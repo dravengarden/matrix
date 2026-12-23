@@ -31,11 +31,7 @@ export function seriesPointLabel(
     ? formatTimestamp(point.bucket_start_ms)
     : formatTimestamp(point.bucket_start_ms).slice(0, 10);
   const estimate = formatValue(point.estimate, unit);
-  const interval = intervalLabel(
-    point.ci,
-    point.ci ? null : hourly ? "hourly_tier" : "insufficient_units",
-    unit,
-  );
+  const interval = intervalLabel(point.ci, point.ci_unavailable, unit);
   return `${when}: ${estimate} ${interval}, ${formatCount(point.n_units)} sessions${point.partial ? ", partial bucket" : ""}`;
 }
 

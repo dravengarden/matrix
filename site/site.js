@@ -247,7 +247,7 @@ const zhMessages = {
   "auth.betterAuthGuide": "Better Auth OIDC 配置指南 →",
   "telemetry.title": "默认本地记录，三种信号，一个可选插件。",
   "telemetry.default":
-    "诊断日志、指标和链路默认保存在私有的本地 SQLite 分段中，并提供本地 Clio 诊断。这些诊断记录不是会话或用量账本数据库。",
+    "诊断日志、指标和链路默认保存在私有的本地 SQLite 分段中。这些诊断记录不是会话或用量账本数据库。",
   "telemetry.logs": "诊断事件与错误日志",
   "telemetry.metrics": "计数器与延迟直方图",
   "telemetry.traces": "采样的客户端 → Controller → Machine → worker 链路",

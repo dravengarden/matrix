@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
 use crate::server::AppState;
+use crate::server::automations::now_ms;
 use crate::server::capability_exposure::test_support::{Fixture, OWNER_ID};
 use crate::server::home_admission_http::Automations;
 use crate::server::peer_notices::tests::fixture;
@@ -19,13 +20,13 @@ const LIMITS: AdmissionLimits = AdmissionLimits {
     manual_run_min_interval_ms: 60_000,
 };
 
-async fn rig() -> (Fixture, Automations) {
+pub(in crate::server) async fn rig() -> (Fixture, Automations) {
     let fixture = fixture().await;
     let home = Automations::install(&fixture.state).await;
     (fixture, home)
 }
 
-fn ledger(state: &AppState) -> &Ledger {
+pub(in crate::server) fn ledger(state: &AppState) -> &Ledger {
     state.automations.ledger().unwrap()
 }
 
@@ -167,7 +168,7 @@ pub(in crate::server) fn admitted(outcome: AdmitRunOutcome) -> AutomationRunReco
 }
 
 /// An approved automation with a run that is ready to send its prompt.
-async fn prepared(ledger: &Ledger, slug: &str) -> String {
+pub(in crate::server) async fn prepared(ledger: &Ledger, slug: &str) -> String {
     let input = stage_input(OWNER_ID, slug, slug, &manual());
     let staged = ledger.stage_automation_revision(&input).await.unwrap();
     approve(ledger, &staged, None).await.unwrap();
@@ -678,95 +679,221 @@ async fn missed_slots_run_at_most_once() {
     home.close().await;
 }
 
+/// An automation of an earlier release that has no actor would be missing
+/// without a word. So none is offered, and the owner is told why.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_import_is_repeatable_and_leaves_the_old_rows() {
-    let fixture = fixture().await;
-    let state = &fixture.state;
-    let store = state.store.clone().unwrap();
-    let input = stage_input(OWNER_ID, "old", "stage", &manual());
-    let text = |value: &str| value.replace('\'', "''");
-    let revision = |id: &str, sequence: i64, status: &str| {
-        format!(
-            "INSERT INTO automation_revisions(id,automation_id,owner_user_id,revision_seq,approval_status,definition_digest,bundle_definition_digest,context_tree_digest,bundle_bytes,canonical_config_json,prompt_text,context_files_json,pinned_files_json,execution_machine_id,execution_machine_fingerprint,runtime_machine_id,runtime_machine_fingerprint,workspace_id,workspace_canonical_path,execution_profile,provider_id,provider_account_id,created_at_ms)
-             VALUES('{id}','auto-old','{OWNER_ID}',{sequence},'{status}','{}','{}','{}',{},'{}','{}','{}','{}','hawk','sha256:fp','hawk','sha256:fp','ws-main','/srv/workspace','read_only_offline','codex','acct-1',{sequence})",
-            input.definition_digest, input.bundle_definition_digest, input.context_tree_digest,
-            input.bundle_bytes, text(&input.canonical_config_json), text(&input.prompt_text),
-            text(&input.context_files_json), text(&input.pinned_files_json),
-        )
+async fn automations_stay_off_while_an_old_one_has_no_actor() {
+    let (first, home) = rig().await;
+    let moved = stage_input(OWNER_ID, "moved", "stage", &manual());
+    let moved = ledger(&first.state).stage_automation_revision(&moved);
+    let moved = moved.await.unwrap().automation.id;
+    let moved_ledger = ledger(&first.state);
+    // An actor is never deleted. Archiving is all an owner can do.
+    let archived = decide(moved_ledger, &moved, ChallengeAction::Archive).await;
+    assert_eq!(archived.unwrap().state, AutomationState::Archived);
+    let old = async |state: &AppState, id: &str| {
+        let row = format!(
+            "INSERT INTO automations(id,owner_user_id,slug,title,state,created_at_ms,updated_at_ms) VALUES('{id}','{OWNER_ID}','{id}','Old','active',1,2)"
+        );
+        let store = state.store.as_ref().unwrap();
+        store.execute_for_test(&row).await.unwrap();
     };
-    let mut sql = vec![
-        format!("INSERT INTO automations(id,owner_user_id,slug,title,state,active_revision_id,pending_revision_id,last_run_id,next_slot_at_ms,next_due_at_ms,created_at_ms,updated_at_ms) VALUES('auto-old','{OWNER_ID}','old','Old','active','arev-1','arev-2','arun-119',500,505,1,2)"),
-        revision("arev-1", 1, "approved"),
-        revision("arev-2", 2, "pending"),
-        "INSERT INTO automation_approval_challenges(challenge_id,automation_id,owner_user_id,action,revision_id,token_sha256,state,expires_at_ms,created_at_ms) SELECT 'achg-old','auto-old',owner_user_id,'approve','arev-2','token','pending',9,1 FROM automations".into(),
-        format!("INSERT INTO automation_operation_receipts VALUES('{OWNER_ID}','stage','stage','hash','committed','{}',1)",
-            json!({"automation": {"id": "auto-old"}, "revision": {"id": "arev-1"}})),
-    ];
-    for at in 0..121 {
-        let state = if at == 120 { "stopping" } else { "completed" };
-        sql.push(format!("INSERT INTO automation_runs(id,automation_id,revision_id,owner_user_id,trigger_source,provider_account_id,execution_machine_id,runtime_machine_id,state,headline,created_at_ms,updated_at_ms) VALUES('arun-{at}','auto-old','arev-1','{OWNER_ID}','manual','acct-1','hawk','hawk','{state}','Run {at}',{at},{at})"));
-    }
-    sql.push(
-        "INSERT INTO automation_machine_fences VALUES('arun-120','hawk','stop_run','pending',1,1)"
-            .into(),
+
+    // One without an actor, among one with.
+    let second = fixture().await;
+    let state = &second.state;
+    old(state, &moved).await;
+    old(state, "auto-lost").await;
+    let (home, stop) = home.restart(state).await;
+    assert!(state.automations.ledger().is_none());
+    assert_eq!(state.automations.not_moved().unwrap().0, 1);
+    let reason = "Automations of an earlier release are missing in this Home: 1.";
+    let told = |error: anyhow::Error| assert!(error.to_string().starts_with(reason), "{error}");
+    told(state.automations.rows(OWNER_ID, true).await.unwrap_err());
+    told(
+        state
+            .automations
+            .triage(OWNER_ID, false, 9)
+            .await
+            .unwrap_err(),
     );
-    for sql in sql {
-        store.execute_for_test(&sql).await.unwrap();
-    }
-    let rows = async || {
-        let all = store.legacy_automations().await.unwrap();
-        let all = all.into_iter().map(|old| {
-            json!([
-                old.automation,
-                old.revisions,
-                old.runs,
-                old.challenges,
-                old.fences
-            ])
-        });
-        let receipts = store.legacy_automation_receipts(OWNER_ID).await.unwrap();
-        json!([all.collect::<Vec<_>>(), receipts])
-    };
-    let before = rows().await;
-
-    let home = Automations::install(state).await;
-    let ledger = ledger(state);
-    let old = store.legacy_automations().await.unwrap().remove(0);
-    let imported = ledger.require("auto-old").await.unwrap();
-    assert_eq!(json!(imported.automation), json!(old.automation));
-    for (revision, _) in &old.revisions {
-        let found = ledger.get_automation_revision(&revision.id).await.unwrap();
-        assert_eq!(json!(found), json!(revision));
-    }
-    assert_eq!(imported.runs.len(), 101, "100 ended ones and the live one");
-    for at in [0, 119, 120] {
-        let found = ledger.get_automation_run(&format!("arun-{at}")).await;
-        assert_eq!(json!(found.unwrap()), json!(old.runs[at]));
-    }
-    assert_eq!(imported.challenges[0].token_sha256, "token");
-    let fences = ledger.list_pending_automation_fences(None, 9).await;
-    assert_eq!(fences.unwrap()[0].run_id, "arun-120");
-    let replayed = StageRevisionInput {
-        request_hash: "hash".into(),
-        ..input
-    };
-    let replayed = ledger.stage_automation_revision(&replayed).await.unwrap();
-    assert!(replayed.replayed && replayed.revision.id == "arev-1");
-
-    // What changed since then stays when the next start imports again.
-    let paused = ledger.pause_automation(OWNER_ID, "auto-old", None, "pause", "pause", NOW);
-    assert_eq!(paused.await.unwrap().0.state, AutomationState::Paused);
-    let again = Ledger::open(home.service(), store.clone()).await.unwrap();
-    let kept = again
-        .get_automation_by_id("auto-old")
+    let answer = crate::server::automations::api::closed(state, "otherwise");
+    assert_eq!(answer.status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
+    let body = axum::body::to_bytes(answer.into_body(), 4096)
         .await
-        .unwrap()
         .unwrap();
-    assert_eq!(kept.state, AutomationState::Paused);
-    assert_eq!(
-        again.list_automations(OWNER_ID, true).await.unwrap().len(),
-        1
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(body["error"]["code"], "automations_not_moved");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with(reason)
     );
-    assert_eq!(rows().await, before);
+    // The old row is as it was, and got no actor.
+    let store = state.store.as_ref().unwrap();
+    assert_eq!(store.old_automations().await.unwrap().len(), 2);
+    let lost = home.service().local_state("automation:auto-lost").await;
+    assert!(lost.unwrap().is_none());
+    stop.send_replace(true);
+
+    // With an actor for each old row they open, and keep what the actor says.
+    let third = fixture().await;
+    let state = &third.state;
+    old(state, &moved).await;
+    let (home, stop) = home.restart(state).await;
+    let kept = ledger(state)
+        .list_automations(OWNER_ID, true)
+        .await
+        .unwrap();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(
+        (kept[0].id.as_str(), kept[0].slug.as_str()),
+        (moved.as_str(), "moved")
+    );
+    assert!(state.automations.not_moved().is_none());
+    stop.send_replace(true);
+    home.close().await;
+}
+
+/// What a backup brings back may have run since. Nothing of it starts until the
+/// owner resumes it, and one notice says so for all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn after_a_restore_nothing_runs_until_its_owner_resumes_it() {
+    let (first, home) = rig().await;
+    let old = ledger(&first.state);
+    let make = async |ledger: &Ledger, slug: &str, next: Option<(i64, i64)>| {
+        let input = stage_input(OWNER_ID, slug, slug, &manual());
+        let staged = ledger.stage_automation_revision(&input).await.unwrap();
+        approve(ledger, &staged, next).await.unwrap().id
+    };
+    let of = async |ledger: &Ledger, run: &str| {
+        let run = ledger.get_automation_run(run).await.unwrap().unwrap();
+        (run.automation_id.clone(), run)
+    };
+    let waiting = make(old, "waiting", None).await;
+    let admitted = admitted(admit(old, &waiting, "now").await.unwrap()).id;
+    let deferred = prepared(old, "deferred").await;
+    let later = old.defer_automation_run(
+        &deferred,
+        RunState::DeferredCapacity,
+        NOW + 20,
+        i64::MAX / 2,
+        "busy",
+        NOW + 12,
+    );
+    assert!(later.await.unwrap());
+    let live = prepared(old, "live").await;
+    let due = make(old, "due", Some((NOW + 20, NOW + 25))).await;
+    let by_hand = make(old, "by-hand", None).await;
+    let paused = old.pause_automation(OWNER_ID, &by_hand, None, "mine", "hash", NOW + 13);
+    paused.await.unwrap();
+    let (delayed, _) = of(old, &deferred).await;
+    let (running, _) = of(old, &live).await;
+    let all = [&waiting, &delayed, &running, &due];
+    home.back_up();
+
+    let second = fixture().await;
+    let state = &second.state;
+    let (home, stop) = home.restore(state).await;
+    let restored = ledger(state);
+    let check = async |ledger: &Ledger| {
+        for id in all {
+            let found = ledger.require(id).await.unwrap();
+            assert_eq!(found.automation.state, AutomationState::Paused);
+            assert_eq!(found.automation.next_due_at_ms, None);
+            let reason = ledger.pause_reason(id).await.unwrap();
+            assert_eq!(reason, Some("restored from a backup"));
+        }
+        assert_eq!(ledger.pause_reason(&by_hand).await.unwrap(), None);
+        for run in [&admitted, &deferred] {
+            let (_, run) = of(ledger, run).await;
+            assert_eq!(run.state, RunState::Skipped);
+            assert_eq!(run.error_code.as_deref(), Some("restored_from_backup"));
+        }
+    };
+    check(restored).await;
+    let (_, run) = of(restored, &live).await;
+    assert_eq!(run.state, RunState::Stopping);
+    assert_eq!(run.stop_reason.as_deref(), Some("restored_from_backup"));
+    let rows = state.automations.rows(OWNER_ID, true).await.unwrap();
+    let told = rows
+        .iter()
+        .filter(|row| row["pause_reason"] == "restored from a backup");
+    assert_eq!(told.count(), 4);
+    // One notice for all of them, and then none.
+    until("the notice", async || {
+        restored.untold_of_restore().await.unwrap().is_empty()
+    })
+    .await;
+
+    // Nothing starts, and the run that may live ends.
+    for _ in 0..3 {
+        super::super::engine::tick(state, restored, NOW, now_ms()).await;
+    }
+    assert!(state.automations.launches.lock().is_empty());
+    let (_, run) = of(restored, &live).await;
+    assert_eq!(run.state, RunState::Cancelled);
+    check(restored).await;
+
+    // A new one runs, and so does one that its owner resumed. The next start
+    // leaves both alone.
+    let new = prepared(restored, "new").await;
+    let (new, _) = of(restored, &new).await;
+    let resumed = decide(restored, &waiting, ChallengeAction::ResumeCircuit).await;
+    assert_eq!(resumed.unwrap().state, AutomationState::Active);
+    assert_eq!(restored.pause_reason(&waiting).await.unwrap(), None);
+    stop.send_replace(true);
+    let third = fixture().await;
+    let (home, stop) = home.restart(&third.state).await;
+    for id in [&new, &waiting] {
+        let kept = ledger(&third.state).require(id).await.unwrap();
+        assert_eq!(kept.automation.state, AutomationState::Active);
+    }
+    stop.send_replace(true);
+
+    // The same backup once more: a restore like any other.
+    let fourth = fixture().await;
+    let (home, stop) = home.restore(&fourth.state).await;
+    check(ledger(&fourth.state)).await;
+    stop.send_replace(true);
+    home.close().await;
+}
+
+/// One notice says how many automations of an owner were paused, also if the
+/// Controller stopped halfway.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pause_that_was_cut_short_is_finished_and_counted_in_full() {
+    let (first, home) = rig().await;
+    for slug in ["one", "two", "three"] {
+        prepared(ledger(&first.state), slug).await;
+    }
+    home.back_up();
+    let second = fixture().await;
+    let (home, stop) = home.restore(&second.state).await;
+    let ledger = ledger(&second.state);
+    until("the notice", async || {
+        ledger.untold_of_restore().await.unwrap().is_empty()
+    })
+    .await;
+    // As if it had stopped after the last pause: the record is not written.
+    ledger
+        .put_body("restore", json!({"dealt_with": null, "untold": {}}))
+        .await
+        .unwrap();
+    ledger.pause_after_restore(now_ms()).await.unwrap();
+    let untold = ledger.untold_of_restore().await.unwrap();
+    assert_eq!(
+        untold.into_iter().collect::<Vec<_>>(),
+        [(OWNER_ID.to_owned(), 3)]
+    );
+    ledger.pause_after_restore(now_ms()).await.unwrap();
+    ledger.told_of_restore().await.unwrap();
+    ledger.pause_after_restore(now_ms()).await.unwrap();
+    assert!(
+        ledger.untold_of_restore().await.unwrap().is_empty(),
+        "told again"
+    );
+    stop.send_replace(true);
     home.close().await;
 }

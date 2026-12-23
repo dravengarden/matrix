@@ -251,7 +251,7 @@ async fn publish(
     }
     // Refuse before fanout if the ordered persistence lane is already
     // unavailable. The second barrier below proves this particular notice.
-    if !barrier(state).await || agent_owner(state, meta, true).await.is_err() {
+    if !barrier(state, &meta.id).await || agent_owner(state, meta, true).await.is_err() {
         return Card::Refused;
     }
     let card_id = cowboy::model::short_id::mint_m("card");
@@ -267,7 +267,7 @@ async fn publish(
     // the normal event writer while holding Clear order, then verify the
     // exact event before recording linkage.
     let durable = async {
-        if !barrier(state).await { return None; }
+        if !barrier(state, &meta.id).await { return None; }
         let (events, _, _) = store.history_page(&meta.id, seq as u64 + 1, 1).await.ok()?;
         events.first().filter(|event| event.seq == seq as u64 && matches!(
             &event.event, Event::Update { update } if update.pointer("/_cowboy/doc_card/card_id") == Some(&json!(card_id))
@@ -297,8 +297,8 @@ async fn publish(
     }
 }
 
-async fn barrier(state: &AppState) -> bool {
-    let Some(barrier) = state.hub.store_barrier() else {
+async fn barrier(state: &AppState, session: &str) -> bool {
+    let Some(barrier) = state.hub.store_barrier_for(&[session]) else {
         return false;
     };
     matches!(

@@ -48,6 +48,7 @@ session_spawned_from:
 session_startup_cleanup:
 session_startup_history:
 session_steer_reservations:
+session_stop_asked:
 session_subagent_parent:
 session_subagent_policy:
 session_swarm_identity:

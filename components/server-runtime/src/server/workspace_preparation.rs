@@ -12,7 +12,7 @@
 use super::*;
 
 /// Wait reason projected while a queued prompt waits for its workspace.
-pub const WAIT_REASON: &str = "preparing the workspace";
+pub const WAIT_REASON: &str = crate::core::wait_reason::WORKSPACE;
 const RECOVERY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// Start preparing `session_id`'s workspace unless that is already running.

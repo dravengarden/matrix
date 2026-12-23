@@ -3,18 +3,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use cowboy::analytical_query::{filter_hash, token_filter, valid_lower_token};
 use serde_json::{Value, json};
 
-use crate::store::eval_facts::{EVAL_DAY_MS, Family};
+use crate::store::eval_facts::EVAL_DAY_MS;
 
 use super::query::{
-    Bounds, Context, Coverage, Data, Detail, Failure, Filters, ReadQuery, ScanPlan, SideEstimate,
-    Slice, Tier, Window, cap, compare, estimate, families, includes, markers, omit, params,
-    partial, plan_markers, raw_floor, route, session_identity_unavailable, trim_array,
+    Bounds, Context, Data, Detail, Failure, Filters, ReadQuery, Scan, SideEstimate, Slice, Window,
+    cap, compare, estimate, families, includes, omit, params, partial, route, trim_array,
 };
 use super::registry::{MetricRegistry, RegistryMetric};
 
 params!(domain: Option<String>, include: Option<String>);
 
-struct Overview {
+pub(super) struct Overview {
     window: Window,
     filters: Filters,
     domains: Option<BTreeSet<String>>,
@@ -62,222 +61,146 @@ impl ReadQuery for Overview {
         ))
     }
 
-    fn compute<'a>(
-        self,
-        ctx: &'a mut Context<'_>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, Failure>> + Send + 'a>>
-    {
-        Box::pin(async move {
-            let selected: Vec<_> = ctx
-                .registry
-                .metrics()
-                .filter(|metric| {
-                    self.domains
-                        .as_ref()
-                        .is_none_or(|domains| domains.contains(&metric.declaration.domain))
-                })
-                .map(|metric| (metric, families(metric)))
-                .collect();
-            let all_families: Vec<_> = selected
-                .iter()
-                .flat_map(|(_, families)| families.iter().copied())
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect();
-            let current = self.window.bounds();
-            let previous = current.previous(self.window.range.duration_ms);
-            let coverage = ctx
-                .cover(&all_families, Bounds::new(previous.from_ms, current.to_ms))
-                .await?;
-            let mut plan = ScanPlan::default();
-            plan.require(Tier::Daily, &[Family::LaneHealth], current);
-            plan_markers(&mut plan, current, raw_floor(ctx));
-            for (_, family) in &selected {
-                plan.require(coverage.tier(family, current), family, current);
-                if coverage.covers(family, current) && coverage.covers(family, previous) {
-                    plan.require(Tier::SessionDaily, family, previous);
-                }
-            }
-            let data = ctx.scan(plan).await?;
-            let release_markers = markers(ctx, &data, current).await?;
-            let capture_drop_rate = data.capture_drop_rate(current);
-            let mut domains = BTreeMap::<String, Vec<Value>>::new();
-            let mut tiers = BTreeSet::new();
-            for (metric, families) in &selected {
-                let tier = coverage.tier(families, current);
-                tiers.insert(tier);
-                let row = self.metric_row(
-                    ctx,
-                    &data,
-                    &coverage,
-                    MetricWindow {
-                        metric,
-                        families,
-                        tier,
-                        current,
-                        previous,
-                        capture_drop_rate,
-                    },
-                );
-                domains
-                    .entry(metric.declaration.domain.clone())
-                    .or_default()
-                    .push(row);
-            }
-            let tier = match tiers.len() {
-                0 => Tier::Daily.name(),
-                1 => tiers.first().unwrap().name(),
-                _ => "mixed",
-            };
-            let resolved = ctx.resolved(
-                &self.window,
-                tier,
-                &self.filters,
-                self.detail,
-                selected.iter().map(|(metric, _)| &metric.pack),
-            );
-            let domains: Vec<_> = domains
-                .into_iter()
-                .map(|(domain, metrics)| {
-                    json!({
-                        "domain": domain, "metrics": metrics,
-                    })
-                })
-                .collect();
-            Ok(cap(
-                json!({
-                    "schema": "matrix.evals.overview/v1", "resolved_query": resolved,
-                    "domains": domains, "release_markers": release_markers, "omitted": {},
-                    "budget": ctx.budget.body(),
-                }),
-                self.detail,
-                trim,
-            ))
-        })
+    fn scan(&self, ctx: &Context) -> Result<Scan, Failure> {
+        let (current, previous) = self.bounds();
+        let mut scan = Scan::new(&self.filters)?;
+        for metric in self.selected(&ctx.registry) {
+            scan.metric(metric)?;
+        }
+        scan.window(previous, previous.to_ms - previous.from_ms);
+        let step = if self.sparkline {
+            sparkline_step(current)
+        } else {
+            current.to_ms - current.from_ms
+        };
+        scan.window(current, step);
+        scan.capture(current);
+        scan.markers(Bounds::new(current.from_ms, current.to_ms.min(ctx.now)));
+        Ok(scan)
+    }
+
+    fn render(self, ctx: &mut Context, data: &Data) -> Result<Value, Failure> {
+        let registry = std::sync::Arc::clone(&ctx.registry);
+        let selected: Vec<_> = self.selected(&registry).collect();
+        let mut domains = BTreeMap::<&str, Vec<Value>>::new();
+        for metric in &selected {
+            let row = self.metric_row(ctx, data, metric);
+            domains
+                .entry(&metric.declaration.domain)
+                .or_default()
+                .push(row);
+        }
+        let resolved = ctx.resolved(
+            &self.window,
+            &self.filters,
+            self.detail,
+            selected.iter().map(|metric| &metric.pack),
+        );
+        let domains: Vec<_> = domains
+            .into_iter()
+            .map(|(domain, metrics)| json!({"domain": domain, "metrics": metrics}))
+            .collect();
+        Ok(cap(
+            json!({
+                "schema": "matrix.evals.overview/v1", "resolved_query": resolved,
+                "domains": domains, "release_markers": data.markers(), "omitted": {},
+                "budget": ctx.budget.body(),
+            }),
+            self.detail,
+            trim,
+        ))
     }
 }
 
-struct MetricWindow<'a> {
-    metric: &'a RegistryMetric,
-    families: &'a [Family],
-    tier: Tier,
-    current: Bounds,
-    previous: Bounds,
-    capture_drop_rate: Option<f64>,
-}
-
 impl Overview {
-    fn metric_row(
-        &self,
-        ctx: &mut Context<'_>,
-        data: &Data,
-        coverage: &Coverage,
-        window: MetricWindow<'_>,
-    ) -> Value {
-        let MetricWindow {
-            metric,
-            families,
-            tier,
-            current,
-            previous,
-            capture_drop_rate,
-        } = window;
+    fn bounds(&self) -> (Bounds, Bounds) {
+        let current = self.window.bounds();
+        (current, current.previous(self.window.range.duration_ms))
+    }
+
+    fn selected<'a>(
+        &'a self,
+        registry: &'a MetricRegistry,
+    ) -> impl Iterator<Item = &'a RegistryMetric> {
+        registry.metrics().filter(|metric| {
+            self.domains
+                .as_ref()
+                .is_none_or(|domains| domains.contains(&metric.declaration.domain))
+        })
+    }
+
+    fn metric_row(&self, ctx: &mut Context, data: &Data, metric: &RegistryMetric) -> Value {
+        let (current, previous) = self.bounds();
+        let families = families(metric);
         let slice = Slice {
-            tier,
             bounds: current,
             metric,
-            families,
-            filters: &self.filters,
+            families: &families,
         };
-        let aggregate = (!coverage.expired)
-            .then(|| slice.total(data, &ctx.budget, None))
-            .flatten();
-        let excluded = coverage.excluded(families, current);
+        let excluded = data.excluded(&families, current);
         let seed = format!(
             "{}|{}|{}",
             ctx.registry.digest,
             metric.declaration.id,
             self.fingerprint()
         );
-        let result = estimate(
+        let total = slice.total(data, &ctx.budget, None);
+        let result = estimate(metric, total.as_ref(), excluded, &mut ctx.budget, &seed);
+        let baseline = Slice {
+            bounds: previous,
+            ..slice
+        }
+        .total(data, &ctx.budget, None);
+        let before = estimate(
             metric,
-            aggregate.as_ref(),
-            tier,
-            excluded,
+            baseline.as_ref(),
+            data.excluded(&families, previous),
             &mut ctx.budget,
-            &seed,
+            &format!("{seed}|previous"),
         );
-        let previous_tier = coverage.tier(families, previous);
-        let (delta, delta_unavailable) = if tier == Tier::SessionDaily
-            && previous_tier == Tier::SessionDaily
-        {
-            let baseline = Slice {
-                bounds: previous,
-                ..slice
-            }
-            .total(data, &ctx.budget, None);
-            let before = estimate(
-                metric,
-                baseline.as_ref(),
-                tier,
-                coverage.excluded(families, previous),
-                &mut ctx.budget,
-                &format!("{seed}|previous"),
-            );
-            let (change, relative) = compare(
-                metric,
-                SideEstimate {
-                    totals: baseline.as_ref(),
-                    estimate: &before,
-                },
-                SideEstimate {
-                    totals: aggregate.as_ref(),
-                    estimate: &result,
-                },
-                &mut ctx.budget,
-                &format!("{seed}|delta"),
-            );
-            if change.estimate.is_some() {
-                (
-                    json!({
-                        "previous": previous, "estimate": change.estimate, "ci": change.ci,
-                        "ci_unavailable": change.ci_unavailable, "relative": relative, "observational": true,
-                    }),
-                    None,
-                )
-            } else {
-                (Value::Null, change.ci_unavailable)
-            }
+        let (change, relative) = compare(
+            metric,
+            SideEstimate {
+                totals: baseline.as_ref(),
+                estimate: &before,
+            },
+            SideEstimate {
+                totals: total.as_ref(),
+                estimate: &result,
+            },
+            &mut ctx.budget,
+            &format!("{seed}|delta"),
+        );
+        let (delta, delta_unavailable) = if change.estimate.is_some() {
+            let delta = json!({
+                "previous": previous, "estimate": change.estimate, "ci": change.ci,
+                "ci_unavailable": change.ci_unavailable, "relative": relative, "observational": true,
+            });
+            (delta, None)
         } else {
-            let reason = result
-                .summary
-                .ci_unavailable
-                .filter(|reason| *reason == "budget_exhausted")
-                .or_else(|| session_identity_unavailable(metric, tier))
-                .or_else(|| session_identity_unavailable(metric, previous_tier))
-                .or(Some("session_tier_not_covered"));
-            (Value::Null, reason)
+            (Value::Null, change.ci_unavailable)
         };
+        let lag = families
+            .iter()
+            .filter_map(|family| ctx.projectors.get(family.as_str()))
+            .map(|at| ctx.now.saturating_sub(*at).max(0))
+            .max();
         let decl = &metric.declaration;
         let mut row = json!(result.summary);
         row.as_object_mut().unwrap().extend(
             json!({
                 "metric": decl.id, "version": decl.version, "role": decl.role, "unit": decl.unit,
-                "direction": decl.direction, "lifecycle": decl.lifecycle, "tier": tier,
+                "direction": decl.direction, "lifecycle": decl.lifecycle,
                 "delta": delta, "delta_unavailable": delta_unavailable,
                 "coverage": {
-                    "projector_lag_ms": coverage.projector_lag_ms(families, ctx.now),
-                    "capture_drop_rate": capture_drop_rate, "capture_scope": "installation",
-                    "excluded_facts": excluded,
+                    "projector_lag_ms": lag, "capture_drop_rate": data.capture_drop_rate(),
+                    "capture_scope": "installation", "excluded_facts": excluded,
                 },
             })
             .as_object()
             .unwrap()
             .clone(),
         );
-        if tier == Tier::Daily {
-            row["covered"] = json!(coverage.covered(families));
-        }
         if self.sparkline {
             row["sparkline"] = sparkline(ctx, data, &slice);
         }
@@ -294,20 +217,26 @@ fn sparkline_step(bounds: Bounds) -> i64 {
     days / buckets * EVAL_DAY_MS
 }
 
-fn sparkline(ctx: &mut Context<'_>, data: &Data, slice: &Slice<'_>) -> Value {
+fn sparkline(ctx: &mut Context, data: &Data, slice: &Slice<'_>) -> Value {
     let step = sparkline_step(slice.bounds);
-    let groups = slice.fold(data, &ctx.budget, step, None, None);
+    let groups = slice.fold(data, &ctx.budget, step, false, None);
     let mut groups = groups
         .and_then(|mut cells| cells.remove(&None))
         .unwrap_or_default();
     if ctx.budget.timed_out() {
         ctx.budget.exhaust(&slice.metric.declaration.id);
     }
-    json!(slice.bounds.buckets(step).map(|at| json!({
-        "bucket_start_ms": at,
-        "estimate": groups.remove(&at).and_then(|group| group.point(slice.metric, slice.tier)),
-        "partial": partial(at, step, ctx.watermark(), ctx.now),
-    })).collect::<Vec<_>>())
+    json!(
+        slice
+            .bounds
+            .buckets(step)
+            .map(|at| json!({
+                "bucket_start_ms": at,
+                "estimate": groups.remove(&at).and_then(|group| group.point(slice.metric)),
+                "partial": partial(at, step, ctx.complete_through_ms, ctx.now),
+            }))
+            .collect::<Vec<_>>()
+    )
 }
 
 fn trim(body: &mut Value) -> bool {
@@ -353,43 +282,19 @@ fn trim(body: &mut Value) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::server::{
-        evals::query::{
-            Budget, ReadSnapshot, Scope,
-            tests::{cache_registry, seed_day},
-        },
-        peer_notices,
-    };
-    use crate::store::eval_facts::{EvalsMode, eval_day_start};
+    use std::sync::Arc;
 
-    async fn fixture_overview(count: usize) {
-        let fixture = peer_notices::tests::fixture().await;
-        let state = &fixture.state;
-        let store = state.store.as_ref().unwrap();
-        store.set_evals_mode(EvalsMode::Monitor);
-        let registry = cache_registry();
-        let now = chrono::Utc::now().timestamp_millis();
-        let last = eval_day_start(now);
-        for n in 0..7 {
-            let count = count / 7 + if n == 0 { count % 7 } else { 0 };
-            seed_day(store, last - n * EVAL_DAY_MS, count).await;
-        }
-        let started = std::time::Instant::now();
-        let scope = Scope::Admin("overview-fixture".into());
-        let mut snapshot = ReadSnapshot::begin(state, &scope).await.unwrap();
-        let budget = Budget::new(snapshot.deadline);
-        let mut ctx = Context {
-            store,
-            state,
-            registry: &registry,
-            scope: &scope,
-            snapshot: &mut snapshot,
-            budget,
-            now,
-        };
-        let query = Overview::prepare(Params::default(), &registry, now).unwrap();
-        let body = query.compute(&mut ctx).await.unwrap();
+    use super::*;
+    use crate::server::evals::query::tests::{Turns, cache_registry, mean_registry, run_fixture};
+    use crate::store::eval_facts::eval_day_start;
+
+    #[tokio::test]
+    async fn evals_overview_compares_with_the_window_before() {
+        let day = eval_day_start(chrono::Utc::now().timestamp_millis());
+        let turns = [day, day - 8 * EVAL_DAY_MS].map(|at| Turns { at, count: 21 });
+        let body = run_fixture::<Overview>(&Arc::new(cache_registry()), "", &turns, 0)
+            .await
+            .unwrap();
         assert_eq!(body["schema"], "matrix.evals.overview/v1");
         assert_eq!(body["budget"]["exhausted"], json!([]));
         let metrics = body["domains"][0]["metrics"].as_array().unwrap();
@@ -397,20 +302,23 @@ mod tests {
             .iter()
             .find(|metric| metric["metric"] == "evals-cache/cache_hit_ratio")
             .unwrap();
-        assert!((hit["estimate"].as_f64().unwrap() - 0.5).abs() < 0.001);
-        assert_eq!(hit["tier"], "session_daily");
-        assert!(started.elapsed().as_millis() <= 1500);
+        assert_eq!(hit["estimate"], 0.5);
+        assert_eq!(hit["n_units"], 14);
+        assert_eq!(hit["delta"]["estimate"], 0.0);
+        assert!(hit["coverage"]["projector_lag_ms"].as_i64().unwrap() >= 5);
     }
 
     #[tokio::test]
-    async fn evals_overview_smoke() {
-        fixture_overview(21).await;
-    }
-
-    #[tokio::test]
-    #[ignore = "100,000 fact performance fixture"]
-    async fn evals_overview_100k_sqlite() {
-        fixture_overview(100_000).await;
+    async fn evals_overview_has_no_delta_without_facts_before() {
+        let at = eval_day_start(chrono::Utc::now().timestamp_millis());
+        let turns = [Turns { at, count: 12 }];
+        let body = run_fixture::<Overview>(&Arc::new(mean_registry()), "", &turns, 0)
+            .await
+            .unwrap();
+        let metric = &body["domains"][0]["metrics"][0];
+        assert_eq!(metric["estimate"], 2.0);
+        assert_eq!(metric["delta"], Value::Null);
+        assert_eq!(metric["delta_unavailable"], "no_exposure");
     }
 
     #[test]
@@ -436,37 +344,5 @@ mod tests {
             40
         );
         assert!(serde_json::to_vec(&body).unwrap().len() <= 10 * 1024);
-    }
-    #[tokio::test]
-    async fn evals_mean_overview_reports_identity_missing_on_either_delta_side() {
-        use crate::server::evals::query::tests::{
-            assert_identity_unavailable, mean_fixture, run_fixture,
-        };
-
-        let (fixture, registry, day) = mean_fixture().await;
-        let end = day + EVAL_DAY_MS;
-        let query = |from| format!("from_ms={from}&to_ms={end}");
-        let covered = run_fixture::<Overview>(&fixture.state, &registry, &query(day), 0)
-            .await
-            .unwrap();
-        let covered = &covered["domains"][0]["metrics"][0];
-        assert_eq!(covered["tier"], "session_daily");
-        assert_eq!(covered["estimate"], 2.0);
-        assert_eq!(covered["delta"], Value::Null);
-        assert_eq!(covered["delta_unavailable"], "session_identity_unavailable");
-
-        let fallback =
-            run_fixture::<Overview>(&fixture.state, &registry, &query(day - EVAL_DAY_MS), 0)
-                .await
-                .unwrap();
-        let fallback = &fallback["domains"][0]["metrics"][0];
-        assert_eq!(fallback["tier"], "daily");
-        assert_identity_unavailable(fallback);
-        assert_eq!(fallback["covered"][0]["from_day_ms"], day);
-        assert_eq!(fallback["delta"], Value::Null);
-        assert_eq!(
-            fallback["delta_unavailable"],
-            "session_identity_unavailable"
-        );
     }
 }

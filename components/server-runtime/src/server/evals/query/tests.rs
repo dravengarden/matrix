@@ -1,14 +1,14 @@
-use std::time::Duration;
+use std::path::Path;
+use std::sync::Arc;
 
 use cowboy_plugin_sdk::EvalMetricStatistic;
 use matrix_evals_stats::{ClusterKey, ClusterSums, difference, proportion_estimate};
 use serde_json::json;
 
+use super::sql::kind;
 use super::*;
-use crate::server::{Store, peer_notices};
 use crate::store::eval_facts::{
-    EVAL_DAY_MS, EvalFact, EvalLane, EvalRollup, EvalRollupGrain, EvalSessionRollupBudget,
-    EvalsMode, Family, eval_day_start,
+    EVAL_DAY_MS, EVAL_HOUR_MS, Family, eval_day_start, metric_registry::RegistryMetric,
 };
 
 pub(in crate::server::evals) fn cache_registry() -> MetricRegistry {
@@ -37,35 +37,7 @@ fn register_cache(pack: &cowboy_plugin_sdk::EvalMetricPack) -> MetricRegistry {
     )])
 }
 
-pub(in crate::server::evals) async fn mean_fixture() -> (
-    crate::server::capability_exposure::test_support::Fixture,
-    MetricRegistry,
-    i64,
-) {
-    let fixture = peer_notices::tests::fixture().await;
-    let store = fixture.state.store.as_ref().unwrap();
-    store.set_evals_mode(EvalsMode::Monitor);
-    let day = eval_day_start(chrono::Utc::now().timestamp_millis()) - EVAL_DAY_MS;
-    seed_day(store, day, 12).await;
-    let rollup = |bucket_start_ms| EvalRollup {
-        family: Family::Turn,
-        bucket_start_ms,
-        dims_key: "interactive".into(),
-        dims: json!({"session_origin":"interactive"}),
-        n: 2,
-        stats: json!({"cache_read":{"count":2,"sum":6,"sumsq":18,"min":3,"max":3}}),
-    };
-    store
-        .upsert_eval_rollups(
-            EvalRollupGrain::Daily,
-            &[rollup(day - EVAL_DAY_MS), rollup(day)],
-        )
-        .await
-        .unwrap();
-    store
-        .upsert_eval_rollups(EvalRollupGrain::Hourly, &[rollup(day)])
-        .await
-        .unwrap();
+pub(in crate::server::evals) fn mean_registry() -> MetricRegistry {
     let mut pack = cache_pack();
     let mut metric = pack
         .metrics
@@ -77,222 +49,206 @@ pub(in crate::server::evals) async fn mean_fixture() -> (
     metric.denominator = None;
     metric.min_units = 2;
     pack.metrics = vec![metric];
-    (fixture, register_cache(&pack), day)
+    register_cache(&pack)
 }
 
-pub(in crate::server::evals) fn assert_identity_unavailable(result: &Value) {
-    assert_eq!(result.get("estimate"), Some(&Value::Null));
-    assert_eq!(result.get("ci"), Some(&Value::Null));
-    assert_eq!(result["ci_unavailable"], "session_identity_unavailable");
+/// A program that answers like `vela`: it keeps the statement, and prints the
+/// file `answer` with the status in `status`.
+pub(in crate::server::evals) fn fake_vela(dir: &Path, status: u8, answer: &Value) -> Reader {
+    use std::os::unix::fs::PermissionsExt as _;
+    let bin = dir.join("vela");
+    std::fs::write(
+        &bin,
+        "#!/bin/sh\ncat >> \"$3/statements\"\ncat \"$3/answer\"\nexit \"$(cat \"$3/status\")\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(dir.join("answer"), answer.to_string()).unwrap();
+    std::fs::write(dir.join("status"), status.to_string()).unwrap();
+    Reader::new(bin, dir.to_owned())
 }
 
-pub(in crate::server::evals) async fn seed_day(store: &Store, day: i64, count: usize) {
-    for start in (0..count).step_by(1000) {
-        let facts: Vec<_> = (start..(start + 1000).min(count))
-            .map(|n| {
-                let origin = if n % 3 == 2 {
-                    "automation"
-                } else {
-                    "interactive"
-                };
-                let key = n % 120;
-                let mut fact =
-                    EvalFact::new(Family::Turn, EvalLane::Projector, day + 100, &(day, n)).unwrap();
-                fact.envelope.session_id = Some(format!("fixture-{key}"));
-                fact.envelope.session_created_at_ms = Some(1);
-                fact.envelope.session_origin = Some(origin.into());
-                fact.envelope.provider = Some(if n % 2 == 0 { "codex" } else { "claude" }.into());
-                fact.measures
-                    .insert("cache_read".into(), if key % 3 == 0 { 3 } else { 1 });
-                fact.measures
-                    .insert("uncached_input".into(), if key % 3 == 0 { 1 } else { 3 });
-                fact
-            })
-            .collect();
-        store.insert_eval_facts(&facts).await.unwrap();
+pub(in crate::server::evals) fn complete(rows: &[Value]) -> Value {
+    json!({"cols": [], "coverage": "complete", "reasons": [], "rows": rows, "truncated": false})
+}
+
+/// `count` turns at `at`. Every third session is an automation, so it is in no
+/// population. The others alternate between 3 of 4 and 1 of 4 tokens cached.
+pub(in crate::server::evals) struct Turns {
+    pub at: i64,
+    pub count: usize,
+}
+
+/// The rows that Vela makes of the turns for `scan`.
+fn rows(registry: &MetricRegistry, scan: &Scan, turns: &[Turns]) -> Vec<Value> {
+    let index = Family::ALL.iter().position(|one| *one == Family::Turn);
+    let mut all = Vec::new();
+    for turns in turns {
+        let segment = scan
+            .segments
+            .iter()
+            .find(|one| (one.bounds.from_ms..one.bounds.to_ms).contains(&turns.at))
+            .expect("the scan has the time of the turns");
+        let from = segment.bounds.from_ms;
+        let bucket = from + (turns.at - from) / segment.step * segment.step;
+        for n in (0..turns.count).filter(|n| n % 3 != 2) {
+            let measures = &scan.families[&Family::Turn].measures;
+            let read = if n % 3 == 0 { 3 } else { 1 };
+            let values = measures.iter().flat_map(|name| match *name {
+                "cache_read" => [json!(1), json!(read)],
+                "uncached_input" => [json!(1), json!(4 - read)],
+                _ => [json!(0), Value::Null],
+            });
+            // The terms that count tokens have no conditions.
+            let mask = registry
+                .metrics()
+                .filter(|metric| metric.declaration.id.contains("/cache_"))
+                .flat_map(|metric| {
+                    let decl = &metric.declaration;
+                    let terms = std::iter::once(&decl.numerator).chain(&decl.denominator);
+                    terms
+                        .filter(|term| term.conditions.is_empty() && term.family == "turn")
+                        .filter_map(|term| scan.bind(metric, term))
+                })
+                .fold(0, |mask, term| mask | term.bit);
+            let mut row = vec![
+                json!(kind::SUMS),
+                json!(index),
+                json!(0),
+                json!(bucket),
+                json!(format!("fixture-{n}")),
+                json!(1),
+                json!(mask),
+                json!(if n % 2 == 0 { "codex" } else { "claude" }),
+                json!(1),
+            ];
+            row.extend(values);
+            all.push(Value::Array(row));
+        }
     }
-    assert!(
-        store
-            .upsert_eval_session_rollups_for_day(
-                Family::Turn,
-                day,
-                &mut EvalSessionRollupBudget::default()
-            )
-            .await
-            .unwrap()
-    );
+    all
 }
 
-#[tokio::test]
-async fn tiers_without_units_return_no_interval() {
-    let fixture = peer_notices::tests::fixture().await;
-    let state = &fixture.state;
-    let store = state.store.as_ref().unwrap();
-    store.set_evals_mode(EvalsMode::Monitor);
+fn prepare<Q: ReadQuery>(
+    registry: &Arc<MetricRegistry>,
+    query: &str,
+    watermark_offset: i64,
+) -> Result<(Q, Context, Instant), Failure> {
+    let uri = format!("/api/test?{query}").parse().unwrap();
+    let axum::extract::Query(params) =
+        axum::extract::Query::<Q::Params>::try_from_uri(&uri).unwrap();
     let now = chrono::Utc::now().timestamp_millis();
-    let day = eval_day_start(now) - EVAL_DAY_MS;
-    seed_day(store, day, 3).await;
-    store
-        .upsert_eval_rollups(
-            EvalRollupGrain::Daily,
-            &[
-                EvalRollup {
-                    family: Family::Turn,
-                    bucket_start_ms: day,
-                    dims_key: "interactive".into(),
-                    dims: json!({"session_origin": "interactive"}),
-                    n: 2,
-                    stats: json!({"cache_read":{"count":2,"sum":5,"sumsq":13,"min":2,"max":3}}),
-                },
-                EvalRollup {
-                    family: Family::Turn,
-                    bucket_start_ms: day + EVAL_DAY_MS,
-                    dims_key: "interactive".into(),
-                    dims: json!({"session_origin": "interactive"}),
-                    n: 4,
-                    stats: json!({"cache_read":{"count":4,"sum":7,"sumsq":13,"min":1,"max":2}}),
-                },
-            ],
-        )
-        .await
-        .unwrap();
-    let mut snapshot = ReadSnapshot::begin(state, &Scope::Admin("tier-test".into()))
-        .await
-        .unwrap();
-    let bounds = Bounds::new(day, day + 2 * EVAL_DAY_MS);
-    let coverage = Coverage::read(store, &mut snapshot, &[Family::Turn], bounds)
-        .await
-        .unwrap();
-    assert!(coverage.covers(&[Family::Turn], Bounds::new(day, day + EVAL_DAY_MS)));
-    let tier = coverage.tier(&[Family::Turn], bounds);
-    assert_eq!(tier, Tier::Daily);
-    let mut plan = ScanPlan::default();
-    plan.require(tier, &[Family::Turn], bounds);
-    let mut budget = Budget::new(snapshot.deadline);
-    let data = plan.read(store, &mut snapshot, &mut budget).await.unwrap();
-    let registry = cache_registry();
-    let metric = registry.metric("evals-cache/cache_hit_ratio").unwrap();
-    let filters = Filters::default();
-    let slice = Slice {
-        tier,
-        bounds,
-        metric,
-        filters: &filters,
-        families: &[Family::Turn],
+    let deadline = Instant::now() + DEADLINE;
+    let ctx = Context {
+        registry: Arc::clone(registry),
+        scope: 7,
+        budget: Budget::new(deadline),
+        now,
+        complete_through_ms: time::round_down(now, EVAL_HOUR_MS) + watermark_offset,
+        projectors: [("turn".to_owned(), now - 5)].into(),
     };
-    let aggregate = slice.total(&data, &budget, None).unwrap();
-    let result = estimate(metric, Some(&aggregate), tier, 0, &mut budget, "daily");
-    assert_eq!(result.summary.n_units, 0);
-    assert_eq!(result.summary.estimate, Some(1.0));
-    assert_eq!(result.summary.ci, None);
-    assert_eq!(
-        result.summary.ci_unavailable,
-        Some("session_tier_not_covered")
-    );
-    let mut mean = metric.clone();
-    mean.declaration.statistic = EvalMetricStatistic::MeanPerUnit;
-    let result = estimate(&mean, Some(&aggregate), tier, 0, &mut budget, "mean");
-    assert_eq!(result.summary.estimate, None);
-    assert_eq!(
-        result.summary.ci_unavailable,
-        Some("session_identity_unavailable")
-    );
+    Ok((Q::prepare(params, registry, now)?, ctx, deadline))
+}
+
+/// Answers `query` from a store of a real `vela`.
+pub(super) async fn run_with<Q: ReadQuery>(
+    registry: &Arc<MetricRegistry>,
+    query: &str,
+    vela: &Reader,
+    anchor: Option<&Anchor>,
+) -> Result<Value, Failure> {
+    let (query, ctx, deadline) = prepare::<Q>(registry, query, 0)?;
+    http::compute(query, ctx, vela, anchor, deadline).await
+}
+
+/// Answers `query` from the rows that Vela would make of `turns`.
+pub(in crate::server::evals) async fn run_fixture<Q: ReadQuery>(
+    registry: &Arc<MetricRegistry>,
+    query: &str,
+    turns: &[Turns],
+    watermark_offset: i64,
+) -> Result<Value, Failure> {
+    let (query, ctx, deadline) = prepare::<Q>(registry, query, watermark_offset)?;
+    let rows = rows(registry, &query.scan(&ctx)?, turns);
+    let dir = tempfile::tempdir().unwrap();
+    let vela = fake_vela(dir.path(), 0, &complete(&rows));
+    http::compute(query, ctx, &vela, None, deadline).await
+}
+
+fn today() -> i64 {
+    eval_day_start(chrono::Utc::now().timestamp_millis())
+}
+
+/// Reads the turns of `windows` for one metric.
+async fn read(
+    metric: &RegistryMetric,
+    registry: &MetricRegistry,
+    windows: &[Bounds],
+    turns: &[Turns],
+) -> Data {
+    let mut scan = Scan::new(&Filters::default()).unwrap();
+    scan.metric(metric).unwrap();
+    scan.windows(windows);
+    let rows = rows(registry, &scan, turns);
+    let dir = tempfile::tempdir().unwrap();
+    let vela = fake_vela(dir.path(), 0, &complete(&rows));
+    Data::read(scan, &vela, None, Instant::now() + DEADLINE)
+        .await
+        .unwrap()
 }
 
 #[tokio::test]
-async fn budget_exhaustion_returns_partial_results() {
-    let fixture = peer_notices::tests::fixture().await;
-    let state = &fixture.state;
-    let store = state.store.as_ref().unwrap();
-    store.set_evals_mode(EvalsMode::Monitor);
-    let day = eval_day_start(chrono::Utc::now().timestamp_millis());
-    seed_day(store, day, 3).await;
-    let mut snapshot = ReadSnapshot::begin(state, &Scope::Admin("budget-test".into()))
-        .await
-        .unwrap();
+async fn a_spent_budget_gives_no_estimate_and_says_so() {
+    let day = today();
     let bounds = Bounds::new(day, day + EVAL_DAY_MS);
-    let mut budget = Budget::new(snapshot.deadline);
-    assert!(budget.charge(POINT_LIMIT - 1));
-    let mut plan = ScanPlan::default();
-    plan.require(Tier::SessionDaily, &[Family::Turn], bounds);
-    let data = plan.read(store, &mut snapshot, &mut budget).await.unwrap();
     let registry = cache_registry();
     let metric = registry.metric("evals-cache/cache_hit_ratio").unwrap();
+    let data = read(metric, &registry, &[bounds], &[Turns { at: day, count: 3 }]).await;
+    let mut budget = Budget::new(Instant::now());
     let slice = Slice {
-        tier: Tier::SessionDaily,
         bounds,
         metric,
         families: &[Family::Turn],
-        filters: &Filters::default(),
     };
     let aggregate = slice.total(&data, &budget, None);
-    let result = estimate(
-        metric,
-        aggregate.as_ref(),
-        slice.tier,
-        0,
-        &mut budget,
-        "budget",
-    );
+    let result = estimate(metric, aggregate.as_ref(), 0, &mut budget, "budget");
     assert_eq!(result.summary.estimate, None);
     assert_eq!(result.summary.ci_unavailable, Some("budget_exhausted"));
     assert_eq!(
         budget.body(),
-        json!({"points": POINT_LIMIT, "exhausted": [metric.declaration.id]})
+        json!({"points": 0, "exhausted": [metric.declaration.id]})
     );
 }
 
 #[tokio::test]
-async fn evals_shared_scan_population_and_clustered_comparison() {
-    let fixture = peer_notices::tests::fixture().await;
-    let state = &fixture.state;
-    let store = state.store.as_ref().unwrap();
-    store.set_evals_mode(EvalsMode::Monitor);
-    let day = eval_day_start(chrono::Utc::now().timestamp_millis()) - EVAL_DAY_MS;
-    seed_day(store, day, 1).await;
-    seed_day(store, day + EVAL_DAY_MS, 3).await;
-    let mut snapshot = ReadSnapshot::begin(state, &Scope::Admin("cluster-test".into()))
-        .await
-        .unwrap();
-    let mut budget = Budget::new(Instant::now() + Duration::from_secs(10));
-    let a = Bounds::new(day, day + EVAL_DAY_MS);
-    let b = Bounds::new(day + EVAL_DAY_MS, day + 2 * EVAL_DAY_MS);
-    let mut plan = ScanPlan::default();
-    for bounds in [a, b, a, b] {
-        plan.require(Tier::SessionDaily, &[Family::Turn], bounds);
-    }
-    let data = plan.read(store, &mut snapshot, &mut budget).await.unwrap();
-    assert_eq!(budget.body()["points"], 4);
+async fn overlapping_windows_share_their_buckets_and_their_sessions() {
+    let day = today() - EVAL_DAY_MS;
     let registry = cache_registry();
     let metric = registry.metric("evals-cache/cache_hit_ratio").unwrap();
-    let filters = Filters::parse(RawFilters {
-        session_origin: Some("all".into()),
-        ..RawFilters::default()
-    })
-    .unwrap();
-    let slice = Slice {
-        tier: Tier::SessionDaily,
-        bounds: a,
-        metric,
-        families: &[Family::Turn],
-        filters: &filters,
+    // `a` has both days and `b` only the second one.
+    let a = Bounds::new(day, day + 2 * EVAL_DAY_MS);
+    let b = Bounds::new(day + EVAL_DAY_MS, day + 2 * EVAL_DAY_MS);
+    let turns = [
+        Turns { at: day, count: 1 },
+        Turns {
+            at: day + EVAL_DAY_MS,
+            count: 3,
+        },
+    ];
+    let data = read(metric, &registry, &[a, b], &turns).await;
+    let mut budget = Budget::new(Instant::now() + DEADLINE);
+    let mut side = |bounds, seed| {
+        let slice = Slice {
+            bounds,
+            metric,
+            families: &[Family::Turn],
+        };
+        let cell = slice.total(&data, &budget, None).unwrap();
+        let result = estimate(metric, Some(&cell), 0, &mut budget, seed);
+        (cell, result)
     };
-    let a_cell = slice.total(&data, &budget, None).unwrap();
-    let b_cell = Slice { bounds: b, ..slice }
-        .total(&data, &budget, None)
-        .unwrap();
-    let a_one = estimate(metric, Some(&a_cell), slice.tier, 0, &mut budget, "a-one");
-    assert_eq!(a_one.summary.ci_unavailable, Some("insufficient_units"));
-    let mut a_cell = a_cell;
-    // Adding one valid exposure gives both sides a CI while keeping two
-    // overlapping session incarnations.
-    a_cell.merge(
-        Slice { bounds: b, ..slice }
-            .total(&data, &budget, None)
-            .unwrap(),
-    );
-    let a_result = estimate(metric, Some(&a_cell), slice.tier, 0, &mut budget, "a");
-    let b_result = estimate(metric, Some(&b_cell), slice.tier, 0, &mut budget, "b");
+    let (a_cell, a_result) = side(a, "a");
+    let (b_cell, b_result) = side(b, "b");
     assert_eq!(b_result.summary.n_units, 2);
     assert_eq!(b_result.summary.estimate, Some(0.5));
     assert_eq!(
@@ -326,46 +282,4 @@ async fn evals_shared_scan_population_and_clustered_comparison() {
     );
     assert_eq!(actual.estimate, manual.absolute.estimate);
     assert_eq!(actual.ci, manual.absolute.ci);
-}
-
-pub(in crate::server::evals) async fn query_fixture()
--> crate::server::capability_exposure::test_support::Fixture {
-    let fixture = peer_notices::tests::fixture().await;
-    let store = fixture.state.store.as_ref().unwrap();
-    store.set_evals_mode(EvalsMode::Monitor);
-    seed_day(
-        store,
-        eval_day_start(chrono::Utc::now().timestamp_millis()),
-        12,
-    )
-    .await;
-    fixture
-}
-
-pub(in crate::server::evals) async fn run_fixture<Q: ReadQuery>(
-    state: &AppState,
-    registry: &MetricRegistry,
-    query: &str,
-    watermark_offset: i64,
-) -> Result<Value, Failure> {
-    let uri = format!("/api/test?{query}").parse().unwrap();
-    let axum::extract::Query(params) =
-        axum::extract::Query::<Q::Params>::try_from_uri(&uri).unwrap();
-    let now = chrono::Utc::now().timestamp_millis();
-    let query = Q::prepare(params, registry, now)?;
-    let scope = Scope::Admin(format!("test-{query_name}", query_name = Q::NAME));
-    let mut snapshot = ReadSnapshot::begin(state, &scope).await?;
-    snapshot.complete_through_ms += watermark_offset;
-    let budget = Budget::new(snapshot.deadline);
-    query
-        .compute(&mut Context {
-            state,
-            registry,
-            scope: &scope,
-            snapshot: &mut snapshot,
-            budget,
-            now,
-            store: state.store.as_ref().unwrap(),
-        })
-        .await
 }

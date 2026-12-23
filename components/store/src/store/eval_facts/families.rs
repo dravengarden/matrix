@@ -1,4 +1,4 @@
-//! Versioned fact schemas shared by live capture, projectors and rollups.
+//! Versioned fact schemas shared by live capture, projectors and metrics.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -49,7 +49,7 @@ pub struct FamilySpec {
     pub schema_version: i32,
     pub dims: &'static [(&'static str, DimSpec)],
     pub measures: &'static [&'static str],
-    pub rollup_dims: &'static [&'static str],
+    pub metric_dims: &'static [&'static str],
     pub histogram_measures: &'static [&'static str],
 }
 
@@ -59,7 +59,7 @@ macro_rules! families {
     ($($variant:ident => $name:literal {
         dims $dims:expr,
         measures $measures:expr,
-        rollup $rollup:expr,
+        metric_dims $metric_dims:expr,
         histograms $histograms:expr $(,)?
     }),+ $(,)?) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -87,7 +87,7 @@ macro_rules! families {
                         schema_version: 1,
                         dims: $dims,
                         measures: $measures,
-                        rollup_dims: $rollup,
+                        metric_dims: $metric_dims,
                         histogram_measures: $histograms,
                     }),+
                 }
@@ -106,7 +106,7 @@ families! {
             ("resume_cause", Closed(RESUME_CAUSES)),
         ],
         measures &["input", "uncached_input", "cache_read", "cache_write", "output", "reasoning", "tool_calls", "idle_gap_ms", "duration_ms"],
-        rollup &["stop_reason", "prompt_origin", "renewed", "compacted", "resume_cause"],
+        metric_dims &["stop_reason", "prompt_origin", "renewed", "compacted", "resume_cause"],
         histograms &["idle_gap_ms", "duration_ms"],
     },
     ToolCall => "tool_call" {
@@ -118,7 +118,7 @@ families! {
             ("retry_of_same_tool", Bool),
         ],
         measures &["duration_ms", "response_bytes"],
-        rollup &["tool_origin", "tool_kind", "tool_name", "status", "retry_of_same_tool"],
+        metric_dims &["tool_origin", "tool_kind", "tool_name", "status", "retry_of_same_tool"],
         histograms &["duration_ms", "response_bytes"],
     },
     UserTurn => "user_turn" {
@@ -129,7 +129,7 @@ families! {
             ("text_key", Hex16),
         ],
         measures &["latency_since_turn_end_ms"],
-        rollup &["after_cancel", "length_bucket", "repeat_of_prior"],
+        metric_dims &["after_cancel", "length_bucket", "repeat_of_prior"],
         histograms &["latency_since_turn_end_ms"],
     },
     McpCall => "mcp_call" {
@@ -145,7 +145,7 @@ families! {
             ("producer_kind", Closed(&["controller_agent_api", "machine_memory_relay", "native_memory_client", "worker_extension_broker"])),
         ],
         measures &["bytes", "duration_ms"],
-        rollup &["server", "tool_name", "mode", "inner_op", "status", "error_code", "repeat_help", "paginated", "producer_kind"],
+        metric_dims &["server", "tool_name", "mode", "inner_op", "status", "error_code", "repeat_help", "paginated", "producer_kind"],
         histograms &["bytes", "duration_ms"],
     },
     SkillLoad => "skill_load" {
@@ -154,7 +154,7 @@ families! {
             ("op", Closed(&["list", "get", "read", "config", "load", "prompt"])),
         ],
         measures &["bytes"],
-        rollup &["skill_id", "op"],
+        metric_dims &["skill_id", "op"],
         histograms &["bytes"],
     },
     Delegation => "delegation" {
@@ -168,7 +168,7 @@ families! {
             ("event", Closed(&["started", "refused", "routed", "preflight", "finished"])),
         ],
         measures &["total_tokens", "uncached_input", "output", "wall_ms", "findings"],
-        rollup &["purpose", "preset", "risk", "state", "error_code", "verdict", "event"],
+        metric_dims &["purpose", "preset", "risk", "state", "error_code", "verdict", "event"],
         histograms &["wall_ms"],
     },
     ReviewFinding => "review_finding" {
@@ -178,7 +178,7 @@ families! {
             ("path_key", Hex16),
         ],
         measures &["line_start", "line_end"],
-        rollup &["severity", "has_location"],
+        metric_dims &["severity", "has_location"],
         histograms &[],
     },
     CacheEvent => "cache_event" {
@@ -187,13 +187,13 @@ families! {
             ("outcome", Closed(CACHE_OUTCOMES)),
         ],
         measures &["tokens", "idle_ms"],
-        rollup &["kind", "outcome"],
+        metric_dims &["kind", "outcome"],
         histograms &["idle_ms"],
     },
     ExecutionEvent => "execution_event" {
         dims &[("kind", Closed(INCIDENT_KINDS))],
         measures &["count"],
-        rollup &["kind"],
+        metric_dims &["kind"],
         histograms &[],
     },
     Capability => "capability" {
@@ -202,7 +202,7 @@ families! {
             ("outcome", Closed(&["refused"])),
         ],
         measures &["count"],
-        rollup &["capability", "outcome"],
+        metric_dims &["capability", "outcome"],
         histograms &[],
     },
     PostEdit => "post_edit" {
@@ -211,7 +211,7 @@ families! {
             ("outcome", Closed(&["nothing_to_deliver", "suppressed", "injected", "not_delivered", "unsupported", "unknown", "delivered", "observed", "resolved", "persisted", "refused", "projected", "other"])),
         ],
         measures &["delay_ms", "diagnostics"],
-        rollup &["stage", "outcome"],
+        metric_dims &["stage", "outcome"],
         histograms &["delay_ms"],
     },
     LlmRequest => "llm_request" {
@@ -221,7 +221,7 @@ families! {
             ("source", Closed(&["claude_otlp", "deepseek_gateway"])),
         ],
         measures &["input", "uncached_input", "cache_read", "cache_write", "cache_write_5m", "cache_write_1h", "output", "reasoning", "duration_ms", "request_bytes"],
-        rollup &["semantics", "retention", "source"],
+        metric_dims &["semantics", "retention", "source"],
         histograms &["duration_ms", "request_bytes"],
     },
     Cost => "cost" {
@@ -230,7 +230,7 @@ families! {
             ("price_status", Closed(&["priced", "unknown_model", "unknown_provider"])),
         ],
         measures &["usd_micros"],
-        rollup &["grain", "price_status"],
+        metric_dims &["grain", "price_status"],
         histograms &[],
     },
     AccountWindow => "account_window" {
@@ -240,13 +240,13 @@ families! {
             ("phase", Closed(&["observed", "reset"])),
         ],
         measures &["used_ppm", "expired_unused_ppm"],
-        rollup &["limit_id", "window", "phase"],
+        metric_dims &["limit_id", "window", "phase"],
         histograms &[],
     },
     PromptFootprint => "prompt_footprint" {
         dims &[("component", Closed(&["matrix_mcp_tools", "matrix_mcp_instructions", "session_preamble", "renewal_preamble", "memory_relay_recall"]))],
         measures &["bytes"],
-        rollup &["component"],
+        metric_dims &["component"],
         histograms &["bytes"],
     },
     ReleaseMarker => "release_marker" {
@@ -255,7 +255,7 @@ families! {
             ("change", Closed(&["version", "digest", "transition"])),
         ],
         measures &["count"],
-        rollup &["component", "change"],
+        metric_dims &["component", "change"],
         histograms &[],
     },
     LaneHealth => "lane_health" {
@@ -264,7 +264,7 @@ families! {
             ("family", Closed(&["turn", "tool_call", "user_turn", "cache_event", "execution_event", "llm_request", "llm_request.claude_otlp", "llm_request.deepseek_gateway", "cost", "delegation", "review_finding", "account_window", "release_marker"])),
         ],
         measures &["emitted", "dropped", "lag_ms"],
-        rollup &["lane", "family"],
+        metric_dims &["lane", "family"],
         histograms &["lag_ms"],
     },
 }

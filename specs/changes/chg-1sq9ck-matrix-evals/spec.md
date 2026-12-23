@@ -101,10 +101,11 @@ Cohen's κ, recall@k, etc.); do not simplify for novices.
 - **Clio stays diagnostic** (`req-v10001`/`req-v10002`: 7-day, bounded,
   "must not become the accounting store"). Evals never backfill from Clio
   storage; live signals are captured at emission into the fact ledger.
-- **Vela holds a copy, never the record** (`req-evefk7`, amended 2026-12-23).
-  The Controller may send each content-free fact to a Vela collector on the
-  same host for ad-hoc SQL. The ledger stays authoritative; no metric,
-  rollup, report or decision reads the copy back.
+- **Vela is the store that Evals reads** (`req-evefk7`, decision of the owner,
+  2026-12-23). The Controller sends each content-free fact to a Vela collector
+  on the same host and computes every metric there, from facts. The ledger is
+  the send queue. This replaces the local rollups and the earlier rule that
+  nothing reads the copy.
 - Both store backends (PostgreSQL and SQLite) are first-class
   (`specs/domains/durable-store.md`); SQLite's single writer lock is a
   binding constraint.
@@ -140,8 +141,8 @@ to Langfuse/Phoenix/DuckDB is a leaf addition.
 | Main operational database, unpartitioned `eval_facts` indexed by `(family, observed_at_ms)` with chunked pruning | **Chosen for PostgreSQL**: ~10⁵–10⁶ rows/day fits; no runtime DDL, `store::copy` stays a static table list |
 | PostgreSQL declarative partitions by (family, day) | Rejected: ~1,440 child tables break `store::copy`'s static `BASE TABLE` contract (`copy.rs:321-334`), force partition keys into every unique constraint and need runtime DDL outside `sqlx::migrate!` |
 | SQLite facts in the operational store file | Rejected: high-volume inserts, backfills and pruning would contend with the operational writer lock (`req-v8rdhq`, `req-y10001`) |
-| **Separate SQLite file `evals.sqlite`** for `eval_facts`, rollups and projector state, with its own WAL and writer; scores, reports, budgets, findings and assignments stay in the operational store | **Chosen for SQLite** |
-| Embedded columnar (DuckDB/Parquet) as system of record | Rejected for now; offered as read-only `evals export` with a pinned schema. Revisit above ~50 M raw rows |
+| **Separate SQLite file `evals.sqlite`** for `eval_facts` and projector state, with its own WAL and writer; scores, reports, budgets, findings and assignments stay in the operational store | **Chosen for SQLite** |
+| Embedded columnar (DuckDB/Parquet) as system of record | Rejected as a part of Matrix. Since 2026-12-23 the reads use Vela, a columnar store beside Matrix (`req-evefk7`) |
 | Clio log store as fact source | Rejected (diagnostic, 7-day bounded) |
 
 ### Outcome labels
@@ -176,9 +177,9 @@ to Langfuse/Phoenix/DuckDB is a leaf addition.
 
 - `off` — behaviour equals today: only facts required by running
   experiments are captured, for assigned sessions only; no projectors,
-  rollups, `evals.*` actions beyond `evals.health`, GUI workspace or
+  `evals.*` actions beyond `evals.health`, GUI workspace or
   `/matrix:evals` descriptor.
-- `monitor` — all Core fact families, rollups, `evals.*` reads, the
+- `monitor` — all Core fact families, `evals.*` reads, the
   read-only workspace and the `/matrix:evals` descriptor.
 - `full` — adds labels, the budget ledger, reports, findings and plugin
   extensions (scorers, suites, metric packs).
@@ -215,7 +216,7 @@ generation digests, activation authority, Machine membership):
 
 | Extension | Kind | Contract |
 | --- | --- | --- |
-| Metric packs (cache, memory, review, delegation, Provider-harness comparisons, …) | new `eval_metric_pack` (declarative) | Metric declarations, rollup definitions, default strata, optional web slot views; metrics are namespaced `<plugin>/<metric>`; deactivating a pack hides its metrics and keeps facts |
+| Metric packs (cache, memory, review, delegation, Provider-harness comparisons, …) | new `eval_metric_pack` (declarative) | Metric declarations, default strata, optional web slot views; metrics are namespaced `<plugin>/<metric>`; deactivating a pack hides its metrics and keeps facts |
 | Derived fact families: `task_episode` segmentation and `task_class`, repeat-request detection, prompt-component taxonomy refinements, and any future interpretation of raw facts | new `eval_deriver` | Deterministic and content-free (reads facts only), versioned, namespaced output families, re-derivable over retained raw facts; a new version writes alongside the old until consumers migrate |
 | Deterministic scorers: delivery-closure checklist, commit landed / reverted within maturity window, review-finding disposition, delegation adoption, implicit-feedback rules | new `eval_scorer` with `content_access: none` | Versioned; no lease or budget needed; same calibration gate as every scorer before entering an OEC |
 | Experiment layers and parameters (skills, memory, routing, capability, Provider harness, cache policy, MCP surfaces, …) | declared by the owning plugin or Core component | Layer = name + parameters (typed, default, range) + bound hook point + declared shared resources; a new layer needs no Core change unless it needs a new hook point |
@@ -303,9 +304,9 @@ Initial families:
 | `lane_health` | lane × window | all lanes: emitted, dropped, lag |
 
 Projector or batcher failures record registered signals and never block a
-turn. Retention tiers: raw facts 90 days (configurable), hourly rollups 1
-year, daily rollups indefinitely; suite trials and report snapshots kept
-until retired.
+turn. Vela keeps facts for 365 days. The ledger keeps them for 14 days
+(configurable) and until they are sent. Suite trials and report snapshots are
+kept until retired.
 
 **L1 — Labels and scores.** One polymorphic `eval_scores` table attachable
 to `fact`, `turn`, `task_episode`, `session`, `trial`, `delegation` or
@@ -411,7 +412,7 @@ offline evals and reports; the existing
   variance; experiments that cannot reach power in their horizon are
   refused at proposal.
 - *Observational*: interrupted time series and changepoints (PELT on daily
-  rollups) around `release_marker`s; labeled `observational`; can only open
+  series) around `release_marker`s; labeled `observational`; can only open
   findings or draft experiment proposals.
 - *Oracle*: each estimator declares its reference implementation and
   tolerance; `just evals-stats-oracle` compares on shared vectors (extending
@@ -449,7 +450,7 @@ of record and gains:
   control share and logged propensities for IPW estimates.
 - *Eval-trial pinning*: offline trials use a dedicated `eval_trial`
   assignment source carrying an arbitrary parameter configuration; trials
-  are excluded from live randomization, SRM and production rollups by
+  are excluded from live randomization, SRM and production metrics by
   `session_origin = eval_trial`.
 - *Governance*: unchanged (approved proposals, `read_only |
   draft_and_pause`, transitive `self_promotion_denied`,
@@ -521,8 +522,7 @@ experiment proposal / routing refresh via `model-intel` / suite run) →
 verify → report. The `cache-heartbeat-audit` repo skill is absorbed;
 `model-intel` (repo skill) and the Columbus-installed `matrix-experiments`
 operator skill remain specialist sub-flows. Reads follow the Analytical MCP
-Query Contract with a per-tier maximum window (raw facts 90 d, hourly
-rollups 1 y, daily rollups unbounded) routed to the right rollup tier:
+Query Contract with a maximum window of 365 days (exemplars 90 days):
 `evals.overview`, `evals.metric`, `evals.compare`, `evals.drilldown`,
 `evals.exemplars`, `evals.findings`, `evals.registry`, `evals.suites`,
 `evals.runs`, `evals.reports`, `evals.budget`, `evals.health`. Writes:
@@ -645,7 +645,7 @@ start `incubating` until their instrumentation is validated.
 5. Primary outcome estimates are intention-to-treat; infrastructure
    failures are reported separately and gate validity.
 6. Eval-trial, system and automation sessions never enter production
-   rollups or live experiment analyses unless a metric declares them.
+   metrics or live experiment analyses unless a metric declares them.
 7. Agent-initiated spend is bounded by Controller-enforced, restart-safe
    reservations; trials cannot spawn unbilled work.
 8. Only authenticated human endpoints write gold labels or approve runs,
@@ -672,8 +672,8 @@ code slice it touches.
 
 | Phase | Scope | Release boundary | Exit criterion |
 | --- | --- | --- | --- |
-| **E0 Fact ledger** | `[evals] mode` with `off` default; envelope; lanes 1–3; async MCP batcher; families in the table above; `evals.sqlite`; rollups; retention; price table and `cost`; `account_window` history; `lane_health`; `skills.load` inner op | Controller + full Machine release with protocol > 74 | Durable-source families backfilled as far as sources retain; live lanes running ≥ 7 days with drop rate < 0.1% and projector lag < 5 min; A/A on `time_to_first_response` shows no regression |
-| **E1 Engine + registry (drivers)** | `components/evals-stats`, oracle gate, registry with non-outcome metrics, `eval_metric_pack` contract with first-party cache/MCP/tools packs, `evals.*` reads with tier routing, GUI Scorecard (drivers), Metric explorer, Data health | Controller + Web | Oracle gate green; `evals.overview` within query budgets; analytical query max window parameterized |
+| **E0 Fact ledger** | `[evals] mode` with `off` default; envelope; lanes 1–3; async MCP batcher; families in the table above; `evals.sqlite`; retention; price table and `cost`; `account_window` history; `lane_health`; `skills.load` inner op | Controller + full Machine release with protocol > 74 | Durable-source families backfilled as far as sources retain; live lanes running ≥ 7 days with drop rate < 0.1% and projector lag < 5 min; A/A on `time_to_first_response` shows no regression |
+| **E1 Engine + registry (drivers)** | `components/evals-stats`, oracle gate, registry with non-outcome metrics, `eval_metric_pack` contract with first-party cache/MCP/tools packs, `evals.*` reads, GUI Scorecard (drivers), Metric explorer, Data health | Controller + Web | Oracle gate green; `evals.overview` within query budgets; analytical query max window parameterized |
 | **E2 Labels + budget** | `eval_deriver` contract and first-party episode deriver, `eval_scores`, scorer runtime, first-party deterministic scorers (`content_access: none`), implicit feedback, owner labels and governance-plane labeling, budget ledger and eval account pool, `eval_scorer` contract with read leases, first-party judge plugin with blinding and agreement, OEC metrics, GUI Budget | Controller + Web | Outcome coverage ≥ 80% of applicable episodes; judge agreement measured on ≥ 100 owner labels; budget hard-stop and restart tests green |
 | **E3 Reports + findings + skill** | Report model, snapshots, binding lint, deterministic digest job, findings, `/matrix:evals` (amends `req-g10009` to allow a mode-gated catalog entry), Experiments analysis section, Reports, Findings | Controller + Web | Weekly digest report published automatically; readouts required for live experiment decisions |
 | **E4 Experiments upgrade** | Declarative layer/parameter registry bound to fixed hook points, wiring existing and new layers, forward-compatible layers + SQLite rebuild, `experiment_unit_assignments`, holdouts as exclusion domains, interference rules, multi-arm inference, sequential CS, design-matched inference, standing A/A | Controller + Web; Machine protocol bump for layers that need Machine dispatch | A switchback cache-policy experiment and a paired review-routing experiment each reach a readout |
@@ -696,9 +696,8 @@ inference needs are met; E5 requires E2's budget ledger and E4's
 
 ## Migration / Compatibility
 
-- New tables: PostgreSQL `eval_facts` (unpartitioned), `eval_projector_state`,
-  `eval_rollups_hourly|daily` in the operational database, registered in
-  `store::copy`; on SQLite these live in `evals.sqlite`. Both backends:
+- New tables: PostgreSQL `eval_facts` (unpartitioned), `eval_projector_state`
+  in the operational database, registered in `store::copy`; on SQLite these live in `evals.sqlite`. Both backends:
   `eval_scores`, `eval_findings`, `eval_reports`, `eval_report_snapshots`,
   `eval_runs`, `eval_trials`, `eval_budgets`, `eval_budget_reservations`,
   `eval_budget_ledger`, `experiment_parameters`,
@@ -746,31 +745,46 @@ dropped and lag counts.
 - Verified-by: manual:planned for E0 — test:components/server-runtime/src/server/evals/projectors.rs::projector_resumes_from_watermark_without_duplicates
 - Verified-by: manual:planned for E0 — test:components/server-runtime/src/server/evals/capture.rs::mcp_call_facts_persist_for_unassigned_sessions_without_blocking
 
-### ADDED req-evefk7: Facts may be copied to a local Vela, and the ledger stays authoritative
+### ADDED req-evefk7: Evals reads its numbers from a local Vela
 
 When a collector is configured and Evals is enabled, the Controller sends
-the facts in the ledger to it, in the order the ledger took them, starting
-with the oldest retained fact. The copy has the fact's envelope, dimensions
-and measures and nothing else: no prompt, document, code or tool output. It
-goes only to a loopback address, so facts never leave the host this way.
+the facts in the ledger to it, in the order the ledger took them. A record
+has the fact's envelope, dimensions and measures and nothing else: no
+prompt, document, code or tool output. It goes only to a loopback address,
+so facts never leave the host this way.
 
 Delivery is at least once and each record carries its fact id as its key, so
 a repeated fact counts once. The position advances only after the collector
-accepts a whole batch; a refusal or an outage leaves it unchanged, is
+accepts a whole batch. A refusal or an outage leaves it unchanged, is
 reported in `evals.health` as lane `copy.vela`, and never blocks capture,
-projection or a turn. Nothing in Matrix reads the copy. The collector keeps
-it for 365 days under its own retention; removing a fact from the ledger
-does not remove its copy.
+projection or a turn. On SQLite, which has one writer, a fact is sent within
+seconds. PostgreSQL facts wait 60 seconds for transactions that are still
+open.
 
-The copy can miss a fact in two cases: its transaction took longer than 60
-seconds or the clock went back while others were copied, or it expired in
-the ledger before it was sent. Neither affects the ledger. A comparison of
-both stores by day has to find such facts.
+`evals.metric`, `evals.compare`, `evals.overview`, `evals.drilldown` and
+`evals.exemplars` compute their numbers from the facts in Vela. They run the
+`vela` program on its data directory with limits for rows, bytes, memory and
+time. The ledger is the send queue: it holds facts until they are sent and
+for `evals.raw_retention_days` after that. It never deletes a fact that was
+not sent. There are no local rollups.
 
-- Verified-by: test:components/server-runtime/src/server/evals/vela/tests.rs::only_an_answer_that_accepts_all_moves_the_copy
+A read never gives a wrong number silently. When Vela is not configured, does
+not answer, or its answer is not complete, the read fails with an error that
+says so. The Controller also looks for a fact that it sent earlier; when Vela
+does not have it, the read fails instead of counting zero. Facts that are not
+sent yet move the watermark of the response back.
+
+Names in a statement come from the metric registry. Values are quoted by one
+function.
+
+- Verified-by: test:src/vela.rs::only_an_answer_that_accepts_all_is_a_success
 - Verified-by: test:components/server-runtime/src/server/evals/vela/tests.rs::sqlite_facts_are_copied_once_and_in_order
 - Verified-by: test:components/server-runtime/src/server/evals/vela/tests.rs::a_record_has_all_of_a_fact
-- Verified-by: test:components/server-runtime/src/server/evals/vela/tests.rs::facts_leave_only_to_this_host
+- Verified-by: test:src/vela.rs::records_leave_only_to_this_host
+- Verified-by: test:components/store/src/store/eval_facts/tests.rs::sqlite_eval_ledger_prunes_only_sent_facts
+- Verified-by: test:components/server-runtime/src/server/evals/query/sql_tests.rs::values_from_a_request_stay_inside_literals
+- Verified-by: test:components/server-runtime/src/server/evals/query/sql_tests.rs::a_store_without_the_sent_fact_or_with_too_many_rows_is_an_error
+- Verified-by: test:src/vela/sql/tests.rs::only_a_complete_answer_is_complete
 
 ### ADDED req-ev1zer: Evals add no tokens, resident tools or synchronous work to agent turns
 
@@ -883,7 +897,7 @@ report unbiased pass@k and pass^k only for tasks with more than k valid
 epochs, with task-level confidence intervals and paired comparisons, plus
 cost per success and per-task discrimination. Infrastructure failures are
 retried and not counted as attempts. Trial sessions are excluded from
-production rollups and live experiments.
+production metrics and live experiments.
 
 - Verified-by: manual:planned for E5 — test:components/server-runtime/src/server/evals/runner.rs::trials_are_isolated_fenced_and_excluded_from_production
 - Verified-by: manual:planned for E5 — test:components/evals-stats/src/pass_k.rs::pass_hat_k_requires_more_than_k_valid_epochs
@@ -937,12 +951,11 @@ sequential bands.
 
 `evals.*` read actions follow the Analytical MCP Query Contract (relative
 windows or absolute ranges, resolved query echo, multi-value filters,
-inline budgets, cursors, busy refusal) with a per-tier maximum window
-routed to the matching rollup tier. Write actions (`evals.run.*`,
+inline budgets, cursors, busy refusal) with a maximum window. Write actions (`evals.run.*`,
 `evals.annotate`, `evals.report.publish`, `evals.finding.ack`) are
 governed, budgeted where they spend, and audited.
 
-- Verified-by: manual:planned for E1 — test:components/server-agent-api/src/server/agent_api/evals_reads.rs::reads_echo_resolved_query_and_route_by_tier
+- Verified-by: manual:planned for E1 — test:components/server-agent-api/src/server/agent_api/evals_reads.rs::reads_echo_resolved_query
 
 ### ADDED req-evdpkg: Evals plugins extend only through Core contracts and trust boundaries
 

@@ -5919,7 +5919,7 @@ impl PostgresStorage {
 
     /// Query the unified diagnostic-log index without loading heavy incident
     /// detail. `PostgreSQL` remains the durable correlation layer; raw service
-    /// evidence stays in local Clio logs.
+    /// evidence stays in local logs.
     #[allow(clippy::too_many_lines)] // one SQL read model spanning four existing owners
     pub async fn diagnostic_logs(
         &self,

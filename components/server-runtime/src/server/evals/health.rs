@@ -1,26 +1,31 @@
-//! Operator diagnostics for the Controller fact ledger.
+//! Operator diagnostics for the fact ledger and for the reads from Vela.
 
 use std::{collections::BTreeMap, sync::Arc};
 
 use serde_json::{Value, json};
+use tokio::time::{Duration, Instant};
 
 use crate::server::{
     AppState, AuthenticatedProductRequest, Extension, HeaderMap, IntoResponse, Json, Response,
     State, StatusCode, Uri,
 };
 use crate::store::eval_facts::{
-    EVAL_HOUR_MS, EVAL_ROLLUP_PAGE_SIZE, EvalHealthCounts, EvalRollupGrain, EvalRollupPage,
-    EvalsMode, Family,
+    EVAL_HOUR_MS, EvalHealthCounts, EvalUnsent, EvalsMode, Family,
     capture::{CaptureCounts, capture_counts},
 };
 
 use super::{
     query::{
-        Detail, EVALS_READ, Failure, Flight, FlightKey, POINT_LIMIT, ReadSnapshot, Scope, cap,
-        follow, no_store, omit, trim_array,
+        Anchor, Detail, EVALS_READ, Failure, Horizon, Scope, cap, no_store, omit, reader,
+        trim_array,
     },
     registry,
+    vela::{LANE, ask},
 };
+
+const DEADLINE: Duration = Duration::from_secs(5);
+/// For the question whether Vela answers. The rest of the page does not need it.
+const PROBE: Duration = Duration::from_secs(2);
 
 pub(super) async fn run(state: Arc<AppState>) {
     // The capture collector and projectors write their own health evidence.
@@ -54,9 +59,9 @@ async fn read(state: &AppState, scope: &Scope, uri: &Uri) -> Response {
     let now = chrono::Utc::now().timestamp_millis();
     let mode = store.evals_mode();
     let registry = registry::snapshot(state);
-    let mut body = if mode.enabled() {
-        match shared_health(state, scope, now, &registry).await {
-            Ok(body) => body,
+    let (counts, vela) = if mode.enabled() {
+        match evidence(state, scope, now).await {
+            Ok(evidence) => evidence,
             Err(error) => return error.into_response(),
         }
     } else {
@@ -64,17 +69,11 @@ async fn read(state: &AppState, scope: &Scope, uri: &Uri) -> Response {
             backend: store.backend_name(),
             ..EvalHealthCounts::default()
         };
-        let mut body = health_body(mode, counts, capture_counts(), now);
-        body["rollups"] = json!({
-            "complete_through_ms": null,
-            "dirty_hours": 0,
-            "session_daily": {
-                "covered": [], "pending_days": 0, "late_facts": 0, "excluded_facts": 0,
-            },
-        });
-        body["lanes_24h"] = json!([]);
-        body
+        let probe = reader(state).map(|_| ());
+        (counts, vela_body(probe, None, EvalUnsent::default(), now))
     };
+    let mut body = health_body(mode, counts, capture_counts(), now);
+    body["vela"] = vela;
     body["registry"] = registry::health(&registry);
     body["schemas"] = json!(
         Family::ALL
@@ -87,66 +86,61 @@ async fn read(state: &AppState, scope: &Scope, uri: &Uri) -> Response {
     Json(cap(body, Detail::Compact, trim)).into_response()
 }
 
-async fn shared_health(
+async fn evidence(
     state: &AppState,
     scope: &Scope,
     now: i64,
-    registry: &registry::MetricRegistry,
-) -> Result<Value, Failure> {
+) -> Result<(EvalHealthCounts, Value), Failure> {
     let store = state.store.as_ref().ok_or(Failure::Unavailable)?;
-    let mut snapshot = ReadSnapshot::begin(state, scope).await?;
-    let key = FlightKey {
-        scope: (
+    let _permit = EVALS_READ
+        .admit((
             Arc::as_ptr(&state.plugin_catalog) as usize,
             scope.fingerprint(),
-        ),
-        query: cowboy::analytical_query::filter_hash(&"evals.health"),
-        registry_digest: registry.digest.clone(),
-        complete_through_ms: snapshot.complete_through_ms,
+        ))
+        .await?;
+    let deadline = Instant::now() + DEADLINE;
+    let horizon = Horizon::read(state, now, deadline).await?;
+    let work = async {
+        let counts = store.eval_health_counts(now - 24 * EVAL_HOUR_MS).await?;
+        anyhow::Ok((counts, store.eval_unsent_facts(LANE).await?))
     };
-    let payload = match EVALS_READ.join(key) {
-        Flight::Lead(leader) => {
-            let result =
-                health_evidence(store, &mut snapshot, now)
-                    .await
-                    .map(|(counts, evidence)| {
-                        let mut body =
-                            health_body(store.evals_mode(), counts, capture_counts(), now);
-                        body["rollups"] = evidence["rollups"].clone();
-                        body["lanes_24h"] = evidence["lanes_24h"].clone();
-                        if evidence["lanes_24h_truncated"] == true {
-                            body["lanes_24h_truncated"] = json!(true);
-                        }
-                        json!({"body": body, "computed_at_ms": now})
-                    });
-            leader.publish(result)?
-        }
-        Flight::Follow(receiver) => {
-            let deadline = snapshot.deadline;
-            drop(snapshot);
-            follow(deadline, receiver).await?
-        }
+    let Ok(work) = tokio::time::timeout_at(deadline, work).await else {
+        return Err(Failure::Unavailable);
     };
-    let mut body = payload["body"].clone();
-    let delay = now.saturating_sub(payload["computed_at_ms"].as_i64().unwrap());
-    for projector in body["projectors"].as_array_mut().unwrap() {
-        projector["cursor_age_ms"] = json!(
-            projector["cursor_age_ms"]
-                .as_i64()
-                .unwrap()
-                .saturating_add(delay)
-                .max(0)
-        );
+    let (counts, unsent) = work.map_err(Failure::storage)?;
+    let probe = probe(state, horizon.anchor.as_ref()).await;
+    let through = Some(horizon.complete_through_ms);
+    Ok((counts, vela_body(probe, through, unsent, now)))
+}
+
+/// Whether Vela answers, and has what was sent to it.
+async fn probe(state: &AppState, anchor: Option<&Anchor>) -> Result<(), Failure> {
+    let vela = reader(state)?;
+    let deadline = Instant::now() + PROBE;
+    match anchor {
+        Some(anchor) => anchor.check(vela, deadline).await,
+        None => ask(vela, "SELECT 1", deadline).await.map(|_| ()),
     }
-    let totals = capture_counts();
-    body["capture"]["emitted_total"] = json!(totals.emitted);
-    body["capture"]["dropped_total"] = json!(totals.dropped);
-    Ok(body)
+}
+
+fn vela_body(
+    probe: Result<(), Failure>,
+    complete_through_ms: Option<i64>,
+    unsent: EvalUnsent,
+    now: i64,
+) -> Value {
+    json!({
+        "configured": probe != Err(Failure::VELA_NOT_CONFIGURED),
+        "readable": probe.is_ok(),
+        "error": probe.err().map(Failure::code),
+        "complete_through_ms": complete_through_ms,
+        "unsent_facts": unsent.facts,
+        "oldest_unsent_age_ms": unsent.oldest_ingested_ms.map(|at| now.saturating_sub(at).max(0)),
+    })
 }
 
 fn trim(body: &mut Value) -> bool {
     let changes = [
-        ("/rollups/session_daily/covered", "covered"),
         ("/registry/rejected", "rejected"),
         ("/registry/packs", "packs"),
     ];
@@ -163,47 +157,6 @@ fn trim(body: &mut Value) -> bool {
     trim_array(body, "lanes_24h")
 }
 
-async fn health_evidence(
-    store: &crate::server::Store,
-    snapshot: &mut ReadSnapshot,
-    now: i64,
-) -> Result<(EvalHealthCounts, Value), Failure> {
-    let work = tokio::time::timeout_at(snapshot.deadline, async {
-        let counts = store
-            .eval_health_counts_in_snapshot(&mut snapshot.ledger, now - 24 * EVAL_HOUR_MS)
-            .await?;
-        let covered = store
-            .eval_session_rollup_coverage(&mut snapshot.ledger, Family::ALL)
-            .await?;
-        let rollup_counts = store
-            .eval_rollup_health_counts(&mut snapshot.ledger)
-            .await?;
-        anyhow::Ok((counts, covered, rollup_counts))
-    })
-    .await;
-    let Ok(work) = work else {
-        return Err(Failure::Unavailable);
-    };
-    let (counts, covered, (dirty_hours, pending_days, excluded_facts)) =
-        work.map_err(Failure::storage)?;
-    let (lanes, truncated) = lane_health(store, snapshot, now).await?;
-    let evidence = json!({
-        "rollups": {
-            "complete_through_ms": snapshot.complete_through_ms,
-            "dirty_hours": dirty_hours,
-            "session_daily": {
-                "covered": covered,
-                "pending_days": pending_days,
-                "late_facts": counts.session_daily_late_facts,
-                "excluded_facts": excluded_facts,
-            }
-        },
-        "lanes_24h": lanes,
-        "lanes_24h_truncated": truncated,
-    });
-    Ok((counts, evidence))
-}
-
 #[derive(Default)]
 struct LaneCounts {
     emitted: u64,
@@ -211,77 +164,27 @@ struct LaneCounts {
     lag: matrix_evals_stats::Log2Hist,
 }
 
-async fn lane_health(
-    store: &crate::server::Store,
-    snapshot: &mut ReadSnapshot,
-    now: i64,
-) -> Result<(Vec<Value>, bool), Failure> {
-    let closed = now - now.rem_euclid(EVAL_HOUR_MS);
+fn lanes(counts: &EvalHealthCounts) -> Vec<Value> {
     let mut lanes = BTreeMap::<_, LaneCounts>::new();
-    let mut after = None;
-    let mut points = 0;
-    loop {
-        let limit = (POINT_LIMIT - points).min(EVAL_ROLLUP_PAGE_SIZE);
-        if limit == 0 {
-            return Ok((Vec::new(), true));
-        }
-        let page = tokio::time::timeout_at(
-            snapshot.deadline,
-            store.eval_rollup_page(
-                &mut snapshot.ledger,
-                EvalRollupGrain::Hourly,
-                EvalRollupPage {
-                    families: &[Family::LaneHealth],
-                    from_ms: closed - 24 * EVAL_HOUR_MS,
-                    to_ms: closed,
-                    after: after.as_ref(),
-                    limit,
-                },
-            ),
-        )
-        .await;
-        let Ok(page) = page else {
-            return Ok((Vec::new(), true));
-        };
-        let (mut page, more) = page.map_err(Failure::storage)?;
-        points += page.len();
-        after = page.pop();
-        for row in page.iter().chain(&after) {
-            let Some(lane) = row.dims["lane"].as_str() else {
-                continue;
-            };
-            let key = (
-                lane.to_owned(),
-                row.dims["family"].as_str().map(str::to_owned),
-            );
-            let totals = lanes.entry(key).or_default();
-            for (name, total) in [
-                ("emitted", &mut totals.emitted),
-                ("dropped", &mut totals.dropped),
-            ] {
-                if let Some(measure) = row.stats.get(name) {
-                    let count = measure.sum.clamp(0, i128::from(u64::MAX)) as u64;
-                    *total = total.saturating_add(count);
-                }
-            }
-            if let Some(measure) = row.stats.get("lag_ms") {
-                for (&bucket, &count) in &measure.histogram {
-                    let total = totals.lag.entry(bucket).or_default();
-                    *total = total.saturating_add(count.max(0) as u64);
-                }
-            }
-        }
-        if !more {
-            break;
+    for report in &counts.lanes {
+        let totals = lanes.entry((&report.lane, &report.family)).or_default();
+        let measure = |name| report.measures.get(name).map(|value| value.unsigned_abs());
+        totals.emitted += measure("emitted").unwrap_or(0);
+        totals.dropped += measure("dropped").unwrap_or(0);
+        if let Some(lag) = measure("lag_ms") {
+            *totals.lag.entry(lag.bit_width()).or_default() += 1;
         }
     }
-    Ok((lanes.into_iter().map(|((lane, family), totals)| {
-        json!({
-            "lane": lane, "family": family,
-            "emitted": totals.emitted, "dropped": totals.dropped,
-            "lag_ms_p95": matrix_evals_stats::histogram_quantile(&totals.lag, 0.95).estimate,
+    lanes
+        .into_iter()
+        .map(|((lane, family), totals)| {
+            json!({
+                "lane": lane, "family": family,
+                "emitted": totals.emitted, "dropped": totals.dropped,
+                "lag_ms_p95": matrix_evals_stats::histogram_quantile(&totals.lag, 0.95).estimate,
+            })
         })
-    }).collect(), false))
+        .collect()
 }
 
 fn error(status: StatusCode, code: &'static str) -> Response {
@@ -294,6 +197,12 @@ fn health_body(
     totals: CaptureCounts,
     now: i64,
 ) -> Value {
+    let lanes = lanes(&counts);
+    let sum = |field| {
+        let all = lanes.iter().filter(|one| one["lane"] == "capture");
+        all.filter_map(|one| one[field].as_u64()).sum::<u64>()
+    };
+    let (emitted, dropped) = (sum("emitted"), sum("dropped"));
     let projectors: Vec<_> = counts
         .projectors
         .into_iter()
@@ -319,26 +228,32 @@ fn health_body(
         "capture": {
             "emitted_total": totals.emitted,
             "dropped_total": totals.dropped,
-            "emitted_24h": counts.emitted,
-            "dropped_24h": counts.dropped,
+            "emitted_24h": emitted,
+            "dropped_24h": dropped,
         },
         "projectors": projectors,
         "facts_24h": facts,
+        "lanes_24h": lanes,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::eval_facts::{EvalProjectorError, EvalProjectorState};
+    use crate::store::eval_facts::{EvalLaneCounts, EvalProjectorError, EvalProjectorState};
 
     #[test]
     fn evals_health_projects_bounded_diagnostics_without_cursors() {
         let counts = EvalHealthCounts {
             backend: "postgres",
             rows: 12,
-            emitted: 4,
-            dropped: 1,
+            lanes: [(3, 1), (1, 0)]
+                .map(|(emitted, dropped)| EvalLaneCounts {
+                    lane: "capture".into(),
+                    family: None,
+                    measures: [("emitted".into(), emitted), ("dropped".into(), dropped)].into(),
+                })
+                .into(),
             projectors: [(
                 "turn".into(),
                 EvalProjectorState {
@@ -370,6 +285,7 @@ mod tests {
                 "capture": {"emitted_total":5,"dropped_total":2,"emitted_24h":4,"dropped_24h":1},
                 "projectors": [{"family":"turn","cursor_age_ms":1,"rows_projected":3,"last_error_code":"source_decode"}],
                 "facts_24h": [{"family":"turn","rows":7}],
+                "lanes_24h": [{"lane":"capture","family":null,"emitted":4,"dropped":1,"lag_ms_p95":null}],
             })
         );
     }

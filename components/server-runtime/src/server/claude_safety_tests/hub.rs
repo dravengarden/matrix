@@ -13,7 +13,7 @@ use tokio::task::JoinHandle;
 use super::login::{self, MACHINE};
 use super::machine::Machine;
 use super::{Controller, End};
-use crate::account_controls::AccountState;
+use crate::account_controls::{AccountState, Transition};
 use crate::acp::AgentCommand;
 use crate::agent_model::Status;
 use crate::core::{
@@ -24,7 +24,9 @@ use crate::execution_environment::ExecutionBinding;
 use crate::machine_protocol::{MACHINE_PROTOCOL_VERSION, MachineCapacity};
 use crate::prompt_origin::RequestCaller;
 use crate::remote_runtime::{RemoteBootstrap, RemoteRuntime};
+use crate::server::background_jobs::moved_lane;
 use crate::server::capability_exposure::test_support::{Fixture, OWNER_ID};
+use crate::server::persistence_lifetime::moved_output;
 use crate::server::{
     background_jobs, client_ws, peer_notices, provider_accounts, restore_hub_from_store,
     send_delivery, session_maintenance, startup_tasks,
@@ -32,8 +34,16 @@ use crate::server::{
 
 const SERVICE: &str = "svc-c1a0de5afe00000000000000000000c1";
 
+/// A ledger that has transcripts, and the store writer's way to it.
+pub(super) struct Transcripts {
+    pub(super) home: std::path::PathBuf,
+    pub(super) record: Arc<dyn moved_lane::Record>,
+}
+
 /// Stops prompts that left the queue, before their dispatch begins.
 pub(super) struct Gate {
+    /// For Controllers with moved sessions.
+    pub(super) transcripts: Option<Transcripts>,
     open: watch::Sender<bool>,
     left: Arc<parking_lot::Mutex<Vec<Option<String>>>>,
 }
@@ -41,6 +51,7 @@ pub(super) struct Gate {
 impl Default for Gate {
     fn default() -> Self {
         Self {
+            transcripts: None,
             open: watch::channel(true).0,
             left: Arc::default(),
         }
@@ -128,12 +139,26 @@ impl HubController {
         .await;
         let state = &fixture.state;
         let store = state.store.clone().unwrap();
-        let writer = tokio::spawn(background_jobs::run_store_writer_with_acks(
+        let mut lane = None;
+        if let Some(Transcripts { home, record }) = &gate.transcripts {
+            store.locate_transcripts(home.clone()).await.unwrap();
+            store.settle_transcript_marks().await.unwrap();
+            let (reports, told) = mpsc::unbounded_channel();
+            lane = Some(moved_lane::LaneConfig {
+                record: Arc::clone(record),
+                reports,
+                limits: moved_lane::Limits::default(),
+            });
+            let machines = Arc::clone(&state.runtime_router);
+            tokio::spawn(moved_output::tell_hub(told, hub.clone(), machines));
+        }
+        let writer = tokio::spawn(background_jobs::run_store_writer_with_lane(
             store.clone(),
             writes,
             health,
             writer_shutdown,
             Some(hub.store_ack_sink()),
+            lane,
         ));
         if !restarted {
             login::sign_in(&store, directory).await;
@@ -220,6 +245,20 @@ impl HubController {
         self.fixture.state.supervisor.send(session, prompt)
     }
 
+    /// As [`Self::start_run`], once the account lets a run start.
+    pub(super) async fn start_run_in_turn(&self, session: &str) {
+        let state = &self.fixture.state.accounts;
+        let account = login::profile(&self.store()).await.account_id;
+        let turn = loop {
+            match provider_accounts::controls::run_turn(state, "claude-code", &account) {
+                Ok(turn) => break turn.expect("a run of Claude takes a turn"),
+                Err(wait) => tokio::time::sleep(wait).await,
+            }
+        };
+        self.start_run(session).await.unwrap();
+        drop(turn);
+    }
+
     /// The session of a run and its prompt, which may be sent once.
     pub(super) async fn prepare_run(&self, session: &str) -> AgentCommand {
         let state = &self.fixture.state;
@@ -304,6 +343,27 @@ impl HubController {
         while !runtime.connected() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
+    }
+}
+
+impl HubController {
+    /// A signal of the account's backend puts it in `state`.
+    pub(super) async fn signal_account(&self, state: AccountState, until_ms: Option<i64>) {
+        let controls = &self.fixture.state;
+        let store = controls.store.as_ref().unwrap();
+        let account = login::profile(store).await.account_id;
+        let signal = Transition {
+            state,
+            reason: state.as_str().into(),
+            stop_units: false,
+            until_ms,
+        };
+        let written = provider_accounts::controls::of(&controls.accounts)
+            .unwrap()
+            .raise(account.as_str(), OWNER_ID, "claude-code", &signal)
+            .await
+            .unwrap();
+        assert!(written, "{state:?}");
     }
 }
 

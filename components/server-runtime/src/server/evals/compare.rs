@@ -5,8 +5,8 @@ use serde_json::{Value, json};
 use crate::store::eval_facts::EVAL_DAY_MS;
 
 use super::query::{
-    Bounds, Context, Detail, Failure, Filters, ReadQuery, ScanPlan, SideEstimate, Slice, Tier,
-    Window, cap, compare, estimate, families, params, route, trim_covered, validate_stratum,
+    Context, Data, Detail, Failure, Filters, MAX_DAYS, ReadQuery, Scan, SideEstimate, Slice,
+    Window, cap, compare, estimate, families, params, route, validate_stratum,
 };
 use super::registry::MetricRegistry;
 
@@ -27,7 +27,7 @@ struct Strata {
     b: String,
 }
 
-struct Compare {
+pub(super) struct Compare {
     metric: String,
     a: Window,
     b: Window,
@@ -68,7 +68,7 @@ impl Params {
                 },
                 now,
                 "28d",
-                3650,
+                MAX_DAYS,
                 EVAL_DAY_MS,
             )
         };
@@ -112,7 +112,7 @@ impl ReadQuery for Compare {
             {
                 validate_stratum(registry, metric, dim, Some(a))?;
                 validate_stratum(registry, metric, dim, Some(b))?;
-                let window = Window::resolve(raw.time(), now, "28d", 3650, EVAL_DAY_MS)?;
+                let window = Window::resolve(raw.time(), now, "28d", MAX_DAYS, EVAL_DAY_MS)?;
                 (
                     window.clone(),
                     window,
@@ -125,8 +125,8 @@ impl ReadQuery for Compare {
             }
             _ => return Err(SELECT_ERROR.into()),
         };
-        if a.bounds().days() > 3650 || b.bounds().days() > 3650 {
-            return Err("aligned compare windows must be at most 3650 days".into());
+        if a.bounds().days() > MAX_DAYS || b.bounds().days() > MAX_DAYS {
+            return Err("aligned compare windows must be at most 365 days".into());
         }
         let filters = raw.filters()?;
         Ok(Self {
@@ -163,141 +163,98 @@ impl ReadQuery for Compare {
         ))
     }
 
-    fn compute<'a>(
-        self,
-        ctx: &'a mut Context<'_>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, Failure>> + Send + 'a>>
-    {
-        Box::pin(async move {
-            let metric = ctx.registry.metric(&self.metric).expect("validated metric");
-            let families = families(metric);
-            let (a, b) = (self.a.bounds(), self.b.bounds());
-            let coverage = ctx
-                .cover(
-                    &families,
-                    Bounds::new(a.from_ms.min(b.from_ms), a.to_ms.max(b.to_ms)),
-                )
-                .await?;
-            let tier = if coverage.covers(&families, a) && coverage.covers(&families, b) {
-                Tier::SessionDaily
-            } else {
-                Tier::Daily
+    fn scan(&self, ctx: &Context) -> Result<Scan, Failure> {
+        let metric = ctx.registry.metric(&self.metric).expect("validated metric");
+        let mut scan = Scan::new(&self.filters)?;
+        scan.metric(metric)?;
+        scan.windows(&[self.a.bounds(), self.b.bounds()]);
+        if let Some(strata) = &self.strata {
+            scan.stratum(&strata.dim, &[&strata.a, &strata.b]);
+        }
+        Ok(scan)
+    }
+
+    fn render(self, ctx: &mut Context, data: &Data) -> Result<Value, Failure> {
+        let registry = std::sync::Arc::clone(&ctx.registry);
+        let metric = registry.metric(&self.metric).expect("validated metric");
+        let families = families(metric);
+        let seed = format!("{}|{}", registry.digest, self.fingerprint());
+        let mut side = |window: &Window, only: Option<&String>, name| {
+            let bounds = window.bounds();
+            let slice = Slice {
+                bounds,
+                metric,
+                families: &families,
             };
-            let mut plan = ScanPlan::default();
-            plan.require(tier, &families, a);
-            plan.require(tier, &families, b);
-            let data = ctx.scan(plan).await?;
-            let build = |bounds, only, budget: &super::query::Budget| {
-                (!coverage.expired)
-                    .then(|| {
-                        Slice {
-                            tier,
-                            bounds,
-                            metric,
-                            families: &families,
-                            filters: &self.filters,
-                        }
-                        .total(&data, budget, only)
-                    })
-                    .flatten()
-            };
-            let a_cell = build(
-                a,
-                self.strata.as_ref().map(|s| (s.dim.as_str(), s.a.as_str())),
-                &ctx.budget,
-            );
-            let b_cell = build(
-                b,
-                self.strata.as_ref().map(|s| (s.dim.as_str(), s.b.as_str())),
-                &ctx.budget,
-            );
-            let seed = format!("{}|{}", ctx.registry.digest, self.fingerprint());
-            let a_est = estimate(
+            let total = slice.total(data, &ctx.budget, only.map(String::as_str));
+            let estimated = estimate(
                 metric,
-                a_cell.as_ref(),
-                tier,
-                coverage.excluded(&families, a),
+                total.as_ref(),
+                data.excluded(&families, bounds),
                 &mut ctx.budget,
-                &format!("{seed}|a"),
+                &format!("{seed}|{name}"),
             );
-            let b_est = estimate(
-                metric,
-                b_cell.as_ref(),
-                tier,
-                coverage.excluded(&families, b),
-                &mut ctx.budget,
-                &format!("{seed}|b"),
-            );
-            let (difference, relative) = compare(
-                metric,
-                SideEstimate {
-                    totals: a_cell.as_ref(),
-                    estimate: &a_est,
-                },
-                SideEstimate {
-                    totals: b_cell.as_ref(),
-                    estimate: &b_est,
-                },
-                &mut ctx.budget,
-                &seed,
-            );
-            let shared = a_cell
-                .as_ref()
-                .zip(b_cell.as_ref())
-                .filter(|_| tier == Tier::SessionDaily)
-                .map(|(a, b)| a.shared_units(b, metric.declaration.statistic));
-            let mut resolved = ctx.resolved(
-                &self.a,
-                tier.name(),
-                &self.filters,
-                self.detail,
-                [&metric.pack],
-            );
-            resolved["metric"] = json!(self.metric);
-            if let Some(strata) = &self.strata {
-                resolved["dim"] = json!(strata.dim);
-                resolved["a"] = json!(strata.a);
-                resolved["b"] = json!(strata.b);
-            } else {
-                let b_resolved = ctx.resolved(
-                    &self.b,
-                    tier.name(),
-                    &self.filters,
-                    self.detail,
-                    [&metric.pack],
-                );
-                resolved["a_window"] = resolved["window"].clone();
-                resolved["b_window"] = b_resolved["window"].clone();
-            }
-            if tier == Tier::Daily {
-                resolved["covered"] = json!(coverage.covered(&families));
-            }
-            Ok(cap(
-                json!({
-                    "schema": "matrix.evals.compare/v1", "resolved_query": resolved,
-                    "a": a_est.summary, "b": b_est.summary,
-                    "difference": difference, "relative": relative, "shared_units": shared,
-                    "observational": true, "omitted": {}, "budget": ctx.budget.body(),
-                }),
-                self.detail,
-                trim_covered,
-            ))
-        })
+            (total, estimated)
+        };
+        let strata = self.strata.as_ref();
+        let (a_cell, a_est) = side(&self.a, strata.map(|one| &one.a), "a");
+        let (b_cell, b_est) = side(&self.b, strata.map(|one| &one.b), "b");
+        let (difference, relative) = compare(
+            metric,
+            SideEstimate {
+                totals: a_cell.as_ref(),
+                estimate: &a_est,
+            },
+            SideEstimate {
+                totals: b_cell.as_ref(),
+                estimate: &b_est,
+            },
+            &mut ctx.budget,
+            &seed,
+        );
+        let shared = a_cell
+            .as_ref()
+            .zip(b_cell.as_ref())
+            .map(|(a, b)| a.shared_units(b, metric.declaration.statistic));
+        let resolved = |window| ctx.resolved(window, &self.filters, self.detail, [&metric.pack]);
+        let mut query = resolved(&self.a);
+        query["metric"] = json!(self.metric);
+        if let Some(strata) = strata {
+            query["dim"] = json!(strata.dim);
+            query["a"] = json!(strata.a);
+            query["b"] = json!(strata.b);
+        } else {
+            query["a_window"] = query["window"].clone();
+            query["b_window"] = resolved(&self.b)["window"].take();
+        }
+        Ok(cap(
+            json!({
+                "schema": "matrix.evals.compare/v1", "resolved_query": query,
+                "a": a_est.summary, "b": b_est.summary,
+                "difference": difference, "relative": relative, "shared_units": shared,
+                "observational": true, "omitted": {}, "budget": ctx.budget.body(),
+            }),
+            self.detail,
+            |_| false,
+        ))
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
-    use crate::server::evals::query::tests::{cache_registry, query_fixture, run_fixture};
+    use crate::server::evals::query::tests::{Turns, cache_registry, run_fixture};
+    use crate::store::eval_facts::eval_day_start;
 
     #[tokio::test]
     async fn evals_compare_reports_aligned_sides_and_observational_change() {
-        let fixture = query_fixture().await;
+        let at = eval_day_start(chrono::Utc::now().timestamp_millis());
         let response = run_fixture::<Compare>(
-            &fixture.state,
-            &cache_registry(),
+            &Arc::new(cache_registry()),
             "metric=evals-cache/cache_hit_ratio&window=1d&dim=provider&a=codex&b=claude",
+            &[Turns { at, count: 12 }],
             0,
         )
         .await
@@ -311,24 +268,5 @@ mod tests {
             response["b"]["estimate"].as_f64().unwrap()
                 - response["a"]["estimate"].as_f64().unwrap()
         );
-    }
-    #[tokio::test]
-    async fn evals_mean_compare_daily_fallback_reports_identity_reason() {
-        use crate::server::evals::query::tests::{assert_identity_unavailable, mean_fixture};
-
-        let (fixture, registry, day) = mean_fixture().await;
-        let query = format!(
-            "metric=evals-cache/cache_read_per_session&a_from_ms={}&a_to_ms={day}&b_from_ms={day}&b_to_ms={}",
-            day - EVAL_DAY_MS,
-            day + EVAL_DAY_MS
-        );
-        let response = run_fixture::<Compare>(&fixture.state, &registry, &query, 0)
-            .await
-            .unwrap();
-        assert_eq!(response["resolved_query"]["tier"], "daily");
-        assert_eq!(response["resolved_query"]["covered"][0]["from_day_ms"], day);
-        for field in ["a", "b", "difference", "relative"] {
-            assert_identity_unavailable(&response[field]);
-        }
     }
 }

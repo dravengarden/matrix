@@ -161,6 +161,29 @@ test("a parked session says why: uncertain effect or account state, never anothe
     "account controls are loading");
 });
 
+test("a wait that ends by itself is no problem of the account; a hold stays one", () => {
+  const until = Date.UTC(2026, 10, 18, 15, 0);
+  const limited = control({ state: "rate_limited", until_ms: until });
+  const parked = (item: AccountControl, kind?: "start_turn" | "transient" | "stopped") =>
+    sessionParkedReason(item, "s1", "x", until - 1, undefined, kind)?.text;
+  assertEquals(parked(control(), "start_turn"), undefined);
+  assertEquals(parked(control(), "transient"), undefined);
+  assertEquals(parked(control(), "stopped"), undefined);
+  // The server gives turns only to an open account: an older snapshot of its
+  // hold must not warn again.
+  assertEquals(parked(control({ state: "verification_required" }), "start_turn"), undefined);
+  // Beside a passing wait the account's own problem is still shown.
+  assertStringIncludes(parked(limited, "transient")!, "Rate limited until");
+  assertStringIncludes(parked(control({ state: "suspended" }), "transient")!, "Suspended");
+  assertEquals(parked(control({ admitted: false }), "transient"), "This account is not admitted for sessions.");
+  const effect = { session_id: "s1", method: "fs/write_text_file", sequence: 2 };
+  const uncertain = control({ uncertain_effects: [effect] });
+  assertEquals(sessionParkedReason(uncertain, "s1", "x", until, undefined, "start_turn")?.uncertain, effect);
+  // Every hold reaches the web without a kind and warns as before.
+  assertEquals(parked(control()), "x");
+  assertStringIncludes(parked(limited)!, "Rate limited until");
+});
+
 test("a rate limit of one quota group leaves the other group's sessions and new sessions free", () => {
   assertEquals(quotaGroup("gemini-4-neon"), "gemini");
   assertEquals(quotaGroup("claude-opus-5-5"), "claude_gpt");

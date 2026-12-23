@@ -42,6 +42,8 @@ mod config_sync;
 mod context_fence_tests;
 mod declarations;
 mod deferred_notice_receipts;
+#[cfg(test)]
+mod moved_output_tests;
 pub use deferred_notice_receipts::reconcile_deferred_undelivered_notices_for_machine;
 mod cache_events;
 mod departing_cleanup;
@@ -157,6 +159,9 @@ pub struct Shared {
     /// Sessions of which this connection dropped events without an ACK, because
     /// their history cannot be read.
     withheld_events: Mutex<HashSet<String>>,
+    /// Workers of moved sessions, and up to where this connection has
+    /// acknowledged their events.
+    stored_acks: Mutex<HashMap<(String, String), u64>>,
     pending: Mutex<PendingCommands>,
     steering: Mutex<HashMap<(String, String), oneshot::Sender<String>>>,
     /// The Machine starts a `native_fork` launch with `session/fork`; an
@@ -369,6 +374,7 @@ impl RemoteRuntime {
                 pending_tail_reads: Mutex::new(HashSet::new()),
                 pending_worker_events: Mutex::new(HashMap::new()),
                 withheld_events: Mutex::new(HashSet::new()),
+                stored_acks: Mutex::default(),
                 pending: Mutex::new(PendingCommands::default()),
                 steering: Mutex::new(HashMap::new()),
                 native_fork_protocol: machine_protocol
@@ -463,6 +469,7 @@ impl RemoteRuntime {
                 pending_tail_reads: Mutex::new(HashSet::new()),
                 pending_worker_events: Mutex::new(HashMap::new()),
                 withheld_events: Mutex::new(HashSet::new()),
+                stored_acks: Mutex::default(),
                 pending: Mutex::new(PendingCommands::default()),
                 steering: Mutex::new(HashMap::new()),
                 native_fork_protocol: true,
@@ -1970,6 +1977,7 @@ async fn connection_manager(
         shared.inventory_seen.store(false, Ordering::Release);
         shared.pending_worker_events.lock().clear();
         shared.withheld_events.lock().clear();
+        shared.stored_acks.lock().clear();
         shared.pending_inventory.lock().clear();
         notice_recovery::set_connected(&shared, false);
         if shared.shutdown.load(Ordering::Acquire) {
@@ -2062,10 +2070,36 @@ async fn connected(
     }
 }
 
+/// R3-M11: mark `key` sent ONLY if `version` is still the current pending
+/// entry; a newer reset staged during socket write must stay unsent and trigger
+/// an immediate retry pass.
+fn mark_sent(shared: &Shared, key: String, version: u64, command: &CoreCommand) {
+    let still_current = {
+        let pending = shared.pending.lock();
+        let mut sent = shared.sent.lock();
+        if pending.version(&key) == Some(version) {
+            sent.insert(key);
+            if let CoreCommand::EnsureSession { session } = command {
+                shared
+                    .sent_ensure_versions
+                    .lock()
+                    .insert(session.session_id.clone(), version);
+            }
+            true
+        } else {
+            false
+        }
+    };
+    if !still_current {
+        let _ = shared.notify.send(());
+    }
+}
+
 async fn send_pending<W: tokio::io::AsyncWrite + Unpin + Send>(
     shared: &Arc<Shared>,
     writer: &mut W,
 ) -> Result<()> {
+    highwaters::send_stored_acks(shared, writer).await?;
     let mut commands: Vec<_> = {
         let pending = shared.pending.lock();
         pending
@@ -2132,28 +2166,7 @@ async fn send_pending<W: tokio::io::AsyncWrite + Unpin + Send>(
         let write = native_admission::send(shared, writer, expected, command.clone());
         match Box::pin(write).await? {
             native_admission::SendOutcome::Sent => {
-                // R3-M11: mark `key` sent ONLY if `version` is still the
-                // current pending entry; a newer reset staged during socket
-                // write must stay unsent and trigger an immediate retry pass.
-                let still_current = {
-                    let pending = shared.pending.lock();
-                    let mut sent = shared.sent.lock();
-                    if pending.version(&key) == Some(version) {
-                        sent.insert(key);
-                        if let CoreCommand::EnsureSession { session } = &command {
-                            shared
-                                .sent_ensure_versions
-                                .lock()
-                                .insert(session.session_id.clone(), version);
-                        }
-                        true
-                    } else {
-                        false
-                    }
-                };
-                if !still_current {
-                    let _ = shared.notify.send(());
-                }
+                mark_sent(shared, key, version, &command);
             }
             native_admission::SendOutcome::Skipped => {
                 if let Some(sid) = adopt_only_session {

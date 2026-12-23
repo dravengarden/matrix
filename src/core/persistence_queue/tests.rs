@@ -334,6 +334,7 @@ async fn saturated_lane_preserves_accepted_intents_and_independent_capacity() {
     assert_eq!(health.pending(), 2);
     assert!(sink.send(StoreWrite::Barrier {
         session_id: None,
+        beside_ledger: false,
         ack_id: None
     }));
     assert!(sink.send(title("b", "after barrier")));

@@ -1,5 +1,5 @@
-//! Content-free Clio projections for the operator HTTP and MCP read surfaces.
-//! Time windows use the local store's observation clock, like the daily Clio
+//! Content-free projections for the operator HTTP and MCP read surfaces.
+//! Time windows use the local store's observation clock, like the daily
 //! report. Neither the projections nor the caches are persisted.
 pub(crate) mod perf;
 pub use crate::analytical_query::OverviewQuery;
@@ -16,7 +16,8 @@ use crate::otlp::performance_evidence::{
 };
 use crate::store::Store;
 pub use crate::ui_logs::UiAnomaliesQuery;
-use crate::ui_logs::{self, UiAnomalyFilter, UiLogWriter};
+use crate::ui_logs::{self, UiLogs};
+use crate::vela::sql::StreamStats;
 use anyhow::Result;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -46,7 +47,7 @@ pub enum PrincipalScope {
 }
 
 impl PrincipalScope {
-    fn owner(&self) -> Option<&str> {
+    pub(crate) fn owner(&self) -> Option<&str> {
         match self {
             Self::All => None,
             Self::Product(owner) => Some(owner),
@@ -850,7 +851,7 @@ fn read_performance(
 pub struct OverviewSources {
     pub frontend_performance_store: Option<SqliteStore>,
     pub logs_dir: Option<PathBuf>,
-    pub ui_logs: UiLogWriter,
+    pub ui_logs: UiLogs,
     pub observability: Observability,
     pub store: Option<Store>,
     pub hub: Hub,
@@ -878,51 +879,58 @@ fn sqlite_health(summary: Option<StoreSummary>, counters: Value, from: i64) -> V
             "available": true, "bytes_used": summary.bytes_used, "segment_count": summary.segment_count,
             "policy": summary.policy, "oldest_record_ms": summary.oldest_record_ms,
             "retention_limited": summary.oldest_record_ms.is_some_and(|at| at > from),
-            "degraded_layout": false, "evictions": summary.capacity_evicted_segments,
+            "evictions": summary.capacity_evicted_segments,
             "expired_records": summary.expired_records, "maintained_ms": summary.maintained_ms, "health": counters,
         }),
         None => json!({"available":false, "health":counters}),
     }
 }
 
-fn ui_health(writer: &UiLogWriter, report: &ui_logs::UiAnomalyReport) -> Value {
-    let health = writer.health();
+/// The size, age and limits are those that Vela reports for the stream.
+fn ui_health(logs: &UiLogs, stats: Option<StreamStats>, ui: &ui_logs::UiAnomalyReport) -> Value {
+    let health = logs.health();
+    let counters = json!({
+        "accepted":health.accepted_batches(), "accepted_events":health.accepted_events(),
+        "refused":health.refused_batches(), "dropped":health.dropped_batches(),
+        "errors":health.write_failures(),
+    });
+    let Some(StreamStats { policy, health }) = stats else {
+        return json!({"available":false, "health":counters});
+    };
     json!({
-        "available": writer.dir().is_some(), "bytes_used": report.bytes_used,
-        "segment_count": report.segment_count, "policy":writer.policy(),
-        "oldest_record_ms":report.oldest_record_ms, "degraded_layout":report.degraded_layout,
-        "retention_limited":report.retention_limited,
-        "evictions": health.evicted_segments(),
-        "eviction_observation_failures": health.eviction_observation_failures(),
-        "health":{
-            "accepted":health.accepted_batches(), "accepted_events":health.accepted_events(),
-            "refused":health.refused_batches(), "dropped":health.dropped_batches(), "errors":health.write_failures(),
-            "maintenance_runs":health.maintenance_runs(), "maintenance_failures":health.maintenance_failures()
-        }
+        "available": true, "bytes_used": health.hot_bytes + health.cold_bytes,
+        "segment_count": health.segment_count,
+        "policy": {
+            "retain_seconds":policy.retain_seconds, "rotate_seconds":policy.rotate_seconds,
+            "segment_bytes":policy.segment_bytes, "max_bytes":policy.max_bytes,
+        },
+        "oldest_record_ms":ui.oldest_record_ms, "retention_limited":ui.retention_limited,
+        "health":counters,
     })
 }
 
-fn read_ui(
-    writer: &UiLogWriter,
+struct UiSummary {
+    anomalies: ui_logs::UiAnomalyReport,
+    health: Value,
+}
+
+async fn read_ui(
+    logs: &UiLogs,
     scope: &PrincipalScope,
-    from: i64,
-    now: i64,
-    filter: &UiAnomalyFilter,
-) -> Result<ui_logs::UiAnomalyReport> {
-    if let Some(dir) = writer.dir() {
-        return ui_logs::read_anomalies(dir, from, now, scope.owner(), filter);
-    }
-    let mut report = ui_logs::UiAnomalyReport {
-        truncated: true,
-        ..Default::default()
-    };
-    report.issues.insert("ui_logs_unavailable");
-    Ok(report)
+    range: &ResolvedTimeRange,
+) -> Result<UiSummary> {
+    let (anomalies, stats) = tokio::join!(
+        logs.anomaly_rollups(range.from_ms, range.to_ms, scope.owner(), UI_READ_TIME),
+        logs.stats(),
+    );
+    let anomalies = anomalies?;
+    let health = ui_health(logs, stats, &anomalies);
+    Ok(UiSummary { anomalies, health })
 }
 
 fn blocking_overview(
     sources: &OverviewSources,
-    scope: &PrincipalScope,
+    ui: UiSummary,
     hours: &Mutex<HourCache>,
     range: ResolvedTimeRange,
     now: i64,
@@ -959,22 +967,16 @@ fn blocking_overview(
         })
         .map(|value| value.unwrap_or_else(|_| json!({"available":false,"reason":"SQLite contention evidence unavailable; retry the local logs query"})))
         .unwrap_or_else(|| json!({"available":false,"reason":"Controller local logs unavailable"}));
-    let ui = read_ui(
-        &sources.ui_logs,
-        scope,
-        from,
-        range.to_ms,
-        &UiAnomalyFilter::default(),
-    )?;
     let health = sources.observability.health();
     let storage = json!({
         "frontend_performance":sqlite_health(summary, health.frontend_performance_health(), from),
-        "ui_logs":ui_health(&sources.ui_logs, &ui),
+        "ui_logs":ui.health,
         "controller_logs":sqlite_health(controller, health.controller_logs_health(), from),
         "runtime":overview_memory(memory),
     });
+    let ui = ui.anomalies;
     let ui_coverage = json!({"oldest_record_ms":ui.oldest_record_ms, "retention_limited":ui.retention_limited,
-        "degraded_layout":ui.degraded_layout,"truncated":ui.truncated,"issues":ui.issues});
+        "truncated":ui.truncated,"issues":ui.issues});
     let cacheable = !performance.truncated && !ui.truncated;
     Ok(OverviewData {
         range,
@@ -1180,6 +1182,8 @@ type Flight = watch::Receiver<Option<FlightResult>>;
 type Key = (PrincipalScope, PresetWindow, MemorySchema);
 
 const ADMISSION_SCOPES: usize = 1024;
+/// Two weeks of records take about half a second.
+const UI_READ_TIME: Duration = Duration::from_secs(5);
 const PERMIT_WAIT: Duration = Duration::from_secs(1);
 const BURST: Duration = Duration::from_secs(4);
 const TOKEN: Duration = Duration::from_secs(1);
@@ -1345,13 +1349,15 @@ impl ObservabilityOverviewCache {
     ) -> ReadResult<OverviewData> {
         let permit = self.admit(&scope, refresh).await?;
         let blocking_sources = sources.clone();
-        let blocking_scope = scope.clone();
+        let ui = read_ui(&sources.ui_logs, &scope, &range)
+            .await
+            .map_err(|_| ReadError::Unavailable)?;
         let hours = Arc::clone(&self.hours);
         let (result, _permit) = tokio::task::spawn_blocking(move || {
             // The blocking job owns its permit even if an HTTP waiter leaves.
             let result = blocking_overview(
                 &blocking_sources,
-                &blocking_scope,
+                ui,
                 &hours,
                 range,
                 crate::logs::now_ms(),
@@ -1371,23 +1377,26 @@ impl ObservabilityOverviewCache {
 
     pub async fn ui_anomalies(
         &self,
-        writer: UiLogWriter,
+        logs: UiLogs,
         scope: PrincipalScope,
         query: UiAnomaliesQuery,
     ) -> ReadResult<Value> {
         let query = query
             .resolve(crate::logs::now_ms(), scope.owner())
             .map_err(ReadError::Invalid)?;
-        let permit = self.admit(&scope, false).await?;
-        tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            let range = query.range();
-            let report = read_ui(&writer, &scope, range.from_ms, range.to_ms, query.filter())
-                .map_err(|_| ReadError::Unavailable)?;
-            Ok(report.fit_response(&query))
-        })
-        .await
-        .map_err(|_| ReadError::Unavailable)?
+        let _permit = self.admit(&scope, false).await?;
+        let range = query.range();
+        let report = logs
+            .anomalies(
+                range.from_ms,
+                range.to_ms,
+                scope.owner(),
+                query.filter(),
+                UI_READ_TIME,
+            )
+            .await
+            .map_err(|_| ReadError::Unavailable)?;
+        Ok(report.fit_response(&query))
     }
 
     async fn get(

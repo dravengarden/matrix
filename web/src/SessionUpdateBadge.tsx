@@ -6,6 +6,7 @@ import Upgrade from "@mui/icons-material/Upgrade";
 
 import type { SessionMeta } from "./protocol";
 import { sessionProviderUpdate } from "./providerUpdateOffer";
+import { resourceWaitLabel, resourceWaitReason } from "./resourceWait";
 import { HintTooltip } from "./HintTooltip";
 import { StatusDiagnosticWidget } from "./ui/tooltip";
 
@@ -13,11 +14,13 @@ import { StatusDiagnosticWidget } from "./ui/tooltip";
  *  Passive: a tap opens the session, whose sheet or top bar offers the update. */
 export function SessionUpdateBadge({ session }: { session: SessionMeta }) {
   const offer = sessionProviderUpdate(session);
-  const waiting = session.resource_wait;
+  const waiting = resourceWaitReason(session);
+  const turn = waiting !== undefined && session.resource_wait_kind === "start_turn";
+  const stopped = waiting !== undefined && session.resource_wait_kind === "stopped";
   if (!offer && !waiting) return null;
   const queued = Boolean(waiting) || offer?.when_idle === true;
   const description = waiting
-    ? `Waiting for resources: ${waiting}`
+    ? resourceWaitLabel(session)
     : queued
       ? `Updates to ${offer?.version ?? ""} after the current turn`
       : `Provider update available: ${session.provider_version ?? ""} → ${offer?.version ?? ""}`;
@@ -27,12 +30,28 @@ export function SessionUpdateBadge({ session }: { session: SessionMeta }) {
       density="card"
       widget={
         <StatusDiagnosticWidget
-          title={waiting ? "Waiting for resources" : "Provider update available"}
-          tone={waiting ? "warning" : "info"}
+          title={
+            turn
+              ? "Waiting to start"
+              : stopped
+                ? "Waiting for you"
+                : waiting
+                  ? "Waiting for resources"
+                  : "Provider update available"
+          }
+          tone={waiting && !turn ? "warning" : "info"}
           node={session.machine_id ?? "local"}
           reason={waiting || undefined}
           timing={
-            waiting ? "When resources permit" : queued ? "After the current turn" : "Available now"
+            turn
+              ? "Starts by itself"
+              : stopped
+                ? "When you send the message"
+                : waiting
+                  ? "When resources permit"
+                  : queued
+                    ? "After the current turn"
+                    : "Available now"
           }
           rows={[
             { label: "Provider", value: session.provider },

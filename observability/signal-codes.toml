@@ -1504,7 +1504,7 @@ channel = "tracing"
 owner = "src/observability.rs"
 disposition = "fix"
 description = "cowboy logs write failed"
-locked_by = ["src/observability.rs::frontend_performance_write_failure_records_cause_and_last_error_code", "src/ui_logs.rs::ui_writer_does_not_acknowledge_failed_append", "src/ui_logs/dedup.rs::ui_writer_loss_is_date_scoped_and_survives_restart", "src/ui_logs/writer.rs::ui_settlement_barrier_follows_queued_batches_and_refusal_is_not_loss", "src/ui_logs/dedup.rs::ui_batch_receipts_outlive_old_cache_and_cover_retry_horizon", "src/ui_logs/dedup.rs::ui_writer_backward_restart_keeps_watermark_and_date_scoped_gap", "src/ui_logs/writer.rs::ui_writer_backward_restart_defers_admission_and_settlement"]
+locked_by = ["src/observability.rs::frontend_performance_write_failure_records_cause_and_last_error_code", "src/ui_logs/tests.rs::a_batch_that_vela_does_not_take_goes_back_to_the_browser"]
 fingerprint = ["error_kind"]
 fields = { "error_kind" = "string", "frontend_performance" = "boolean", "phase" = "string", "reason" = "string" }
 
@@ -2595,7 +2595,7 @@ channel = "shared"
 owner = "src/ui_logs.rs"
 disposition = "fix"
 description = "signals unknown code"
-locked_by = ["src/otlp.rs::browser_otlp_keeps_canonical_unknown_identity_and_default_severity", "src/ui_logs.rs::ui_ingestion_uses_registry_defaults_and_normalizes_explicit_unknowns", "components/server-runtime/src/server/signal_digest/collect.rs::unknown_identity_aggregate_preserves_distinct_legacy_and_canonical_rows"]
+locked_by = ["src/otlp.rs::browser_otlp_keeps_canonical_unknown_identity_and_default_severity", "src/ui_logs/tests.rs::records_have_only_declared_fields_and_registry_levels", "components/server-runtime/src/server/signal_digest/collect.rs::unknown_identity_aggregate_preserves_distinct_legacy_and_canonical_rows"]
 fingerprint = []
 fields = { "submitted_code" = "string" }
 
@@ -2758,7 +2758,7 @@ channel = "ui"
 owner = "src/ui_logs.rs"
 disposition = "fix"
 description = "transcript viewport restore offset fallback"
-locked_by = ["src/ui_logs/signal_rollup.rs::daily_signal_rollup_projects_viewport_fallback_and_excludes_context_copies"]
+locked_by = ["src/ui_logs/tests.rs::daily_signals_count_by_arrival_and_keep_owner_and_loss"]
 fingerprint = []
 fields = { "breadcrumb" = "scalar", "incident" = "scalar", "queue_dropped" = "scalar", "rate_dropped" = "scalar" }
 

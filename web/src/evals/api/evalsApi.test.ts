@@ -49,9 +49,9 @@ test("reads send stable GET queries with CSV filters and parse §5 shapes", asyn
   assertEquals(seen[1]!.searchParams.get("include"), "series,distribution,control");
   assertEquals(seen[1]!.searchParams.has("by"), false);
   const health = await evalsReads.health();
-  assertEquals(health.rollups?.session_daily?.pending_days, 59);
+  assertEquals(health.vela.unsent_facts, 12);
   assertEquals(seen[2]!.search, "");
-  // Exemplars stay inside raw retention.
+  // Exemplars stay inside 90 days.
   await evalsReads.exemplars({ metric: "m/x", window: "90d" });
   await evalsReads.drilldown({ metric: "m/x", window: "28d", dim: "provider" });
 });

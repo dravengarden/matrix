@@ -162,6 +162,7 @@ impl Hub {
             let Some(over) = Self::settle_flight(s, flight::Command::TurnEnded { turn }) else {
                 return;
             };
+            self.forget_stop_asked(session_id);
             (over.freed, over.copy_expired)
         };
         if cleared_handoff {

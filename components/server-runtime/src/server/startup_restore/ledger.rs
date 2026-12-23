@@ -5,6 +5,7 @@ use std::path::Path;
 use anyhow::Context as _;
 use serde::Deserialize;
 
+use crate::core::Hub;
 use crate::ledger_format::{self, LedgerState};
 use crate::serve_args::ServeArgs;
 use crate::store::Store;
@@ -84,6 +85,23 @@ pub(super) async fn locate_transcripts(args: &ServeArgs, store: &Store) -> anyho
         .context("locating the transcripts")?;
     if let Err(error) = store.settle_transcript_marks().await {
         tracing::error!(error = %format!("{error:#}"), "the marks of moved transcripts are not settled");
+    }
+    Ok(())
+}
+
+/// Tell the Hub which sessions have their transcript in the ledger, before it
+/// takes any output of them. A cold session learns the rest with its history.
+pub(super) async fn keep_moved_output(store: &Store, hub: &Hub) -> anyhow::Result<()> {
+    let moved = store.moved_sessions().await;
+    for id in moved.context("listing the moved sessions")? {
+        hub.keep_output_in_ledger(&id);
+        if hub.session_is_cold(&id) {
+            continue;
+        }
+        match store.worker_positions(&id).await {
+            Ok(positions) => hub.learn_durable_output(&id, positions),
+            Err(error) => hub.hold_output(&id, &format!("{error:#}")),
+        }
     }
     Ok(())
 }
