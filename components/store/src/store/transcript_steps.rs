@@ -281,7 +281,8 @@ impl Store {
         Ok(moved)
     }
 
-    pub(super) async fn transcript_moved(&self, session: &str) -> Result<bool> {
+    /// Whether the ledger keeps the transcript of this session.
+    pub async fn transcript_moved(&self, session: &str) -> Result<bool> {
         let moved = self.moved_among(vec![session.to_owned()]).await?;
         Ok(!moved.is_empty())
     }

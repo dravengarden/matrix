@@ -58,8 +58,8 @@ impl Gate {
     }
 
     /// The gate of a later release, which puts the format in use.
-    #[cfg(test)]
-    pub(super) fn switched(floor: PathBuf) -> Self {
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn switched(floor: PathBuf) -> Self {
         Self {
             floor,
             writes: &[TRANSCRIPTS],
@@ -325,6 +325,7 @@ fn moving_commit(
     SessionCommit {
         session_id: session_id.to_owned(),
         cleared_before: None,
+        continues: None,
         next_seq: head.next_seq,
         freeze_floor: head.freeze_floor,
         projection,

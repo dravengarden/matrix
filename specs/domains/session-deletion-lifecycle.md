@@ -274,6 +274,17 @@ current agent.
 - A claim moves the row to `purging` only after rechecking every reference
   across every agent of every surviving session in the scope.
   Pinned rows wait in non-terminal `deferred`.
+- A conversation is deleted only when its session is hard-purged or its owner
+  cleared the session. A session that replaced it (context renewal, a resume
+  that started anew) still keeps it, and so does a session in the Trash, even
+  one cleared before. The claim decides this for every row, also for rows and
+  `purging` claims from before the rule. Such a claim stays `purging`, and the
+  Machine is not asked again.
+- Deletion is held in the Controller code (`HELD` in `native_conversation_gc.rs`)
+  until the owner decides on it: no row is claimed and no Machine is asked,
+  after a restart and for `purging` rows too. No setting or API changes it. The
+  outbox keeps recording, and `GET /api/observability/overview` shows the hold
+  and the rows by class.
 - An expired claim is reconciled under the same operation ID, never a new
   one.
 - Settle, release and backoff compare `expected_attempts`, so a stale attempt
@@ -296,6 +307,9 @@ current agent.
 - Verified-by: `test:components/store/src/store/native_conversation_purges/tests.rs::h4_transactional_purging_claim_blocks_reference_writers_until_reconciled`
 - Verified-by: `test:components/store/src/store/native_conversation_purges/tests.rs::sqlite_r4_f5_prune_retains_completed_row_while_source_session_survives`
 - Verified-by: `test:components/store/src/store/native_conversation_purges/tests.rs::purge_scope_uses_each_agents_provider_and_account`
+- Verified-by: `test:components/store/src/store/native_conversation_purges/tests.rs::replaced_conversations_are_kept_until_clear_or_hard_delete`
+- Verified-by: `test:components/server-runtime/src/server/native_conversation_gc.rs::while_held_no_row_is_claimed_and_no_machine_is_asked`
+- Verified-by: `test:components/store/src/store/native_conversation_purges/tests.rs::rows_queued_before_the_rule_are_judged_by_it`
 - Verified-by: `test:components/server-runtime/src/server/persistence_lifetime/claim.rs::sqlite_claim_slot_remains_busy_until_cancelled_task_is_reaped`
 - Verified-by: `test:components/server-runtime/src/server/persistence_lifetime/claim.rs::sqlite_claim_lost_commit_recovers_original_lease_and_attempt`
 - Verified-by: `test:components/server-runtime/src/server/persistence_lifetime/tests.rs::sqlite_persistence_stop_reaps_real_gc_and_claim_before_writer_drain`

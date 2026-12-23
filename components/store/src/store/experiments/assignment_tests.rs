@@ -15,10 +15,10 @@ const CASES: u32 = 400;
 const LAYERS: [&str; 3] = ["cache_policy", "matrix_mcp", "prompt"];
 
 /// The same numbers on every machine.
-struct Numbers(u64);
+pub(super) struct Numbers(pub(super) u64);
 
 impl Numbers {
-    fn below(&mut self, limit: usize) -> usize {
+    pub(super) fn below(&mut self, limit: usize) -> usize {
         self.0 = self
             .0
             .wrapping_mul(6_364_136_223_846_793_005)
@@ -26,16 +26,16 @@ impl Numbers {
         usize::try_from(self.0 >> 33).unwrap() % limit
     }
 
-    fn percent(&mut self, share: usize) -> bool {
+    pub(super) fn percent(&mut self, share: usize) -> bool {
         self.below(100) < share
     }
 
-    fn pick<'a>(&mut self, from: &[&'a str]) -> &'a str {
+    pub(super) fn pick<'a>(&mut self, from: &[&'a str]) -> &'a str {
         from[self.below(from.len())]
     }
 }
 
-fn overrides(layer: &str, variant: usize) -> Value {
+pub(super) fn overrides(layer: &str, variant: usize) -> Value {
     let all = match layer {
         "cache_policy" => json!([
             {"cache_policy": {"profile": "default"}},
@@ -154,7 +154,10 @@ fn parent_assignment(
     }
 }
 
-fn enrollment(numbers: &mut Numbers, experiments: &[(String, usize)]) -> SessionEnrollmentInput {
+pub(super) fn enrollment(
+    numbers: &mut Numbers,
+    experiments: &[(String, usize)],
+) -> SessionEnrollmentInput {
     let mut input = SessionEnrollmentInput {
         enabled: numbers.percent(90),
         model: numbers.percent(60).then(|| "large".into()),

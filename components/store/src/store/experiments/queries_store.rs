@@ -7,13 +7,15 @@ use crate::store::observed_sql as sql;
 use anyhow::Result;
 use serde_json::Value;
 
+use super::ledger::Definition;
+use super::ledger_changes::Asker;
 use super::queries::{CommitProposalInput, CreateProposalInput, ExperimentMetricsReport, now_ms};
 use super::types::{
     AssignmentSource, ExperimentActorKind, ExperimentAuditRecord, ExperimentDecisionSnapshotRecord,
     ExperimentLayer, ExperimentMcpCallFact, ExperimentPolicyFloors, ExperimentProposalRecord,
     ExperimentRecord, ExperimentRevisionRecord, ExperimentSpec, ExperimentState, ExposureState,
     FactBatchIngestResult, ProposalState, SessionExperimentAdmission,
-    SessionExperimentAssignmentRecord,
+    SessionExperimentAssignmentRecord, salted_owner_hash,
 };
 use crate::store::{StorageBackend, Store};
 
@@ -29,6 +31,25 @@ impl Store {
         operation_id: Option<&str>,
         reason: &str,
     ) -> Result<ExperimentRecord> {
+        let place = self.experiments_place().await?;
+        if let Some(home) = place.home() {
+            let changed = home
+                .create_experiment(
+                    owner_user_id,
+                    spec,
+                    floors,
+                    Asker::new(
+                        actor_kind,
+                        actor_session_id,
+                        origin_principal_json,
+                        operation_id,
+                        reason,
+                    ),
+                )
+                .await?;
+            self.copy_definitions(home).await;
+            return Ok(changed);
+        }
         match &self.backend {
             StorageBackend::Postgres(db) => {
                 db.create_experiment(
@@ -71,6 +92,26 @@ impl Store {
         operation_id: Option<&str>,
         reason: &str,
     ) -> Result<ExperimentRecord> {
+        let place = self.experiments_place().await?;
+        if let Some(home) = place.home() {
+            let changed = home
+                .update_draft(
+                    owner_user_id,
+                    expected_revision,
+                    spec,
+                    floors,
+                    Asker::new(
+                        actor_kind,
+                        actor_session_id,
+                        origin_principal_json,
+                        operation_id,
+                        reason,
+                    ),
+                )
+                .await?;
+            self.copy_definitions(home).await;
+            return Ok(changed);
+        }
         match &self.backend {
             StorageBackend::Postgres(db) => {
                 db.update_experiment_draft(
@@ -147,6 +188,13 @@ impl Store {
         owner_user_id: &str,
         experiment_id: &str,
     ) -> Result<Option<ExperimentRecord>> {
+        let place = self.experiments_place().await?;
+        if let Some(home) = place.home() {
+            return Ok(home
+                .definition(owner_user_id, experiment_id)
+                .await?
+                .map(|row| row.record));
+        }
         match &self.backend {
             StorageBackend::Postgres(db) => db.get_experiment(owner_user_id, experiment_id).await,
             StorageBackend::Sqlite(db) => db.get_experiment(owner_user_id, experiment_id).await,
@@ -159,6 +207,10 @@ impl Store {
         experiment_id: &str,
         revision: i64,
     ) -> Result<Option<ExperimentRevisionRecord>> {
+        let place = self.experiments_place().await?;
+        if let Some(home) = place.home() {
+            return home.revision(owner_user_id, experiment_id, revision).await;
+        }
         match &self.backend {
             StorageBackend::Postgres(db) => {
                 db.get_experiment_revision(owner_user_id, experiment_id, revision)
@@ -179,6 +231,17 @@ impl Store {
         limit: usize,
         offset: usize,
     ) -> Result<Vec<ExperimentRecord>> {
+        let place = self.experiments_place().await?;
+        if let Some(home) = place.home() {
+            let rows = home
+                .experiments(Some(owner_user_id), state_filter, layer_filter)
+                .await?;
+            return Ok(rows
+                .into_iter()
+                .skip(offset)
+                .take(limit.clamp(1, 200))
+                .collect());
+        }
         match &self.backend {
             StorageBackend::Postgres(db) => {
                 db.list_experiments(owner_user_id, state_filter, layer_filter, limit, offset)
@@ -192,6 +255,12 @@ impl Store {
     }
 
     pub async fn list_running_experiments_all_owners(&self) -> Result<Vec<ExperimentRecord>> {
+        let place = self.experiments_place().await?;
+        if let Some(home) = place.home() {
+            return home
+                .experiments(None, Some(ExperimentState::Running), None)
+                .await;
+        }
         match &self.backend {
             StorageBackend::Postgres(db) => db.list_running_experiments_all_owners().await,
             StorageBackend::Sqlite(db) => db.list_running_experiments_all_owners().await,
@@ -204,6 +273,12 @@ impl Store {
         experiment_id: &str,
         limit: usize,
     ) -> Result<Vec<ExperimentAuditRecord>> {
+        let place = self.experiments_place().await?;
+        if let Some(home) = place.home() {
+            let mut rows = home.audit(owner_user_id, experiment_id).await?;
+            rows.truncate(limit.clamp(1, 200));
+            return Ok(rows);
+        }
         match &self.backend {
             StorageBackend::Postgres(db) => {
                 db.list_experiment_audit_log(owner_user_id, experiment_id, limit)
@@ -220,6 +295,10 @@ impl Store {
         &self,
         input: &CreateProposalInput,
     ) -> Result<ExperimentProposalRecord> {
+        let place = self.experiments_place().await?;
+        if let Some(home) = place.home() {
+            return home.propose(input).await;
+        }
         match &self.backend {
             StorageBackend::Postgres(db) => db.create_experiment_proposal(input).await,
             StorageBackend::Sqlite(db) => db.create_experiment_proposal(input).await,
@@ -232,6 +311,12 @@ impl Store {
         experiment_id: Option<&str>,
         state_filter: Option<ProposalState>,
     ) -> Result<Vec<ExperimentProposalRecord>> {
+        let place = self.experiments_place().await?;
+        if let Some(home) = place.home() {
+            return home
+                .proposals(owner_user_id, experiment_id, state_filter)
+                .await;
+        }
         match &self.backend {
             StorageBackend::Postgres(db) => {
                 db.list_experiment_proposals(owner_user_id, experiment_id, state_filter)
@@ -248,6 +333,12 @@ impl Store {
         &self,
         input: &CommitProposalInput,
     ) -> Result<(ExperimentRecord, ExperimentProposalRecord)> {
+        let place = self.experiments_place().await?;
+        if let Some(home) = place.home() {
+            let changed = home.commit(input).await?;
+            self.copy_definitions(home).await;
+            return Ok(changed);
+        }
         match &self.backend {
             StorageBackend::Postgres(db) => db.commit_experiment_proposal(input).await,
             StorageBackend::Sqlite(db) => db.commit_experiment_proposal(input).await,
@@ -261,6 +352,12 @@ impl Store {
         approver_kind: ExperimentActorKind,
         reason: &str,
     ) -> Result<ExperimentProposalRecord> {
+        let place = self.experiments_place().await?;
+        if let Some(home) = place.home() {
+            return home
+                .reject(owner_user_id, proposal_id, approver_kind, reason)
+                .await;
+        }
         match &self.backend {
             StorageBackend::Postgres(db) => {
                 db.reject_experiment_proposal(owner_user_id, proposal_id, approver_kind, reason)
@@ -284,6 +381,25 @@ impl Store {
         operation_id: Option<&str>,
         reason: &str,
     ) -> Result<ExperimentRecord> {
+        let place = self.experiments_place().await?;
+        if let Some(home) = place.home() {
+            let changed = home
+                .pause(
+                    owner_user_id,
+                    experiment_id,
+                    expected_revision,
+                    Asker::new(
+                        actor_kind,
+                        actor_session_id,
+                        origin_principal_json,
+                        operation_id,
+                        reason,
+                    ),
+                )
+                .await?;
+            self.copy_definitions(home).await;
+            return Ok(changed);
+        }
         match &self.backend {
             StorageBackend::Postgres(db) => {
                 db.pause_experiment(
@@ -324,6 +440,25 @@ impl Store {
         origin_principal_json: &str,
         reason: &str,
     ) -> Result<ExperimentRecord> {
+        let place = self.experiments_place().await?;
+        if let Some(home) = place.home() {
+            let changed = home
+                .halt(
+                    owner_user_id,
+                    experiment_id,
+                    fenced_capability,
+                    Asker::new(
+                        actor_kind,
+                        actor_session_id,
+                        origin_principal_json,
+                        None,
+                        reason,
+                    ),
+                )
+                .await?;
+            self.copy_definitions(home).await;
+            return Ok(changed);
+        }
         match &self.backend {
             StorageBackend::Postgres(db) => {
                 db.halt_experiment_safety(
@@ -352,7 +487,28 @@ impl Store {
         }
     }
 
+    /// The assignments of a session, oldest first, from committed state. An empty
+    /// list means that it has none. An error means that this is not known, and
+    /// must not be read as none.
     pub async fn list_session_experiment_assignments(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<SessionExperimentAssignmentRecord>> {
+        let place = self.experiments_place().await?;
+        let assignments: Vec<SessionExperimentAssignmentRecord> = match &self.backend {
+            StorageBackend::Postgres(db) => {
+                db.list_session_experiment_assignments(session_id).await
+            }
+            StorageBackend::Sqlite(db) => db.list_session_experiment_assignments(session_id).await,
+        }?;
+        match place.home() {
+            Some(home) => home.fenced(assignments).await,
+            None => Ok(assignments),
+        }
+    }
+
+    /// The assignments as the transaction that created the session wrote them.
+    async fn main_assignments(
         &self,
         session_id: &str,
     ) -> Result<Vec<SessionExperimentAssignmentRecord>> {
@@ -382,6 +538,11 @@ impl Store {
              JOIN experiments e ON e.id = a.experiment_id \
              WHERE a.session_id = $1 AND a.layer = $2 AND a.arm_id IS NOT NULL \
              ORDER BY a.assigned_at_ms DESC";
+        let place = self.experiments_place().await?;
+        if let Some(home) = place.home() {
+            let assignments = self.main_assignments(session_id).await?;
+            return home.admission(&assignments, layer).await;
+        }
         match &self.backend {
             StorageBackend::Postgres(db) => {
                 let rows: Vec<sqlx::postgres::PgRow> = sql::query(SQL)
@@ -444,7 +605,8 @@ impl Store {
     pub async fn list_active_session_experiment_assignments(
         &self,
     ) -> Result<Vec<SessionExperimentAssignmentRecord>> {
-        match &self.backend {
+        let place = self.experiments_place().await?;
+        let assignments: Vec<SessionExperimentAssignmentRecord> = match &self.backend {
             StorageBackend::Postgres(db) => {
                 let rows: Vec<sqlx::postgres::PgRow> = sql::query(
                     "SELECT a.session_id, a.session_created_at_ms, a.agent_no, a.experiment_id, \
@@ -462,7 +624,7 @@ impl Store {
                 .await?;
                 rows.iter()
                     .map(super::queries::decode_assignment_row_pg)
-                    .collect()
+                    .collect::<Result<Vec<_>>>()
             }
             StorageBackend::Sqlite(db) => {
                 let rows: Vec<sqlx::sqlite::SqliteRow> = sql::query(
@@ -481,8 +643,12 @@ impl Store {
                 .await?;
                 rows.iter()
                     .map(super::queries::decode_assignment_row_sqlite)
-                    .collect()
+                    .collect::<Result<Vec<_>>>()
             }
+        }?;
+        match place.home() {
+            Some(home) => home.fenced(assignments).await,
+            None => Ok(assignments),
         }
     }
 
@@ -495,7 +661,8 @@ impl Store {
         limit: usize,
         offset: usize,
     ) -> Result<Vec<SessionExperimentAssignmentRecord>> {
-        match &self.backend {
+        let place = self.experiments_place().await?;
+        let assignments: Vec<SessionExperimentAssignmentRecord> = match &self.backend {
             StorageBackend::Postgres(db) => {
                 db.list_experiment_assignments(
                     owner_user_id,
@@ -518,6 +685,10 @@ impl Store {
                 )
                 .await
             }
+        }?;
+        match place.home() {
+            Some(home) => home.fenced(assignments).await,
+            None => Ok(assignments),
         }
     }
 
@@ -527,6 +698,22 @@ impl Store {
         session_created_at_ms: i64,
         experiment_id: &str,
     ) -> Result<bool> {
+        let place = self.experiments_place().await?;
+        if let Some(home) = place.home() {
+            let mut assignments = self.main_assignments(session_id).await?;
+            assignments.retain(|row| {
+                row.session_created_at_ms == session_created_at_ms
+                    && row.experiment_id == experiment_id
+            });
+            // A fenced assignment keeps its state.
+            let assignments = home.fenced(assignments).await?;
+            if assignments
+                .iter()
+                .all(|row| row.exposure_state == ExposureState::Fenced)
+            {
+                return Ok(false);
+            }
+        }
         match &self.backend {
             StorageBackend::Postgres(db) => {
                 db.update_assignment_exposure(
@@ -555,6 +742,22 @@ impl Store {
         session_created_at_ms: i64,
         experiment_id: &str,
     ) -> Result<bool> {
+        let place = self.experiments_place().await?;
+        if let Some(home) = place.home() {
+            let mut assignments = self.main_assignments(session_id).await?;
+            assignments.retain(|row| {
+                row.session_created_at_ms == session_created_at_ms
+                    && row.experiment_id == experiment_id
+            });
+            // A fenced assignment keeps its state.
+            let assignments = home.fenced(assignments).await?;
+            if assignments
+                .iter()
+                .all(|row| row.exposure_state == ExposureState::Fenced)
+            {
+                return Ok(false);
+            }
+        }
         match &self.backend {
             StorageBackend::Postgres(db) => {
                 db.update_assignment_exposure(
@@ -582,6 +785,11 @@ impl Store {
         session_id: &str,
         layer: ExperimentLayer,
     ) -> Result<Vec<(String, Option<String>)>> {
+        let place = self.experiments_place().await?;
+        if let Some(home) = place.home() {
+            let assignments = self.main_assignments(session_id).await?;
+            return home.fences(&assignments, layer).await;
+        }
         match &self.backend {
             StorageBackend::Postgres(db) => {
                 db.active_safety_fences_for_session(session_id, layer).await
@@ -632,6 +840,10 @@ impl Store {
         &self,
         snap: &ExperimentDecisionSnapshotRecord,
     ) -> Result<()> {
+        let place = self.experiments_place().await?;
+        if let Some(home) = place.home() {
+            return home.add_snapshot(snap).await;
+        }
         match &self.backend {
             StorageBackend::Postgres(db) => db.insert_experiment_decision_snapshot(snap).await,
             StorageBackend::Sqlite(db) => db.insert_experiment_decision_snapshot(snap).await,
@@ -643,6 +855,11 @@ impl Store {
         owner_user_id: &str,
         experiment_id: &str,
     ) -> Result<Vec<ExperimentDecisionSnapshotRecord>> {
+        let place = self.experiments_place().await?;
+        if let Some(home) = place.home() {
+            let hash = salted_owner_hash(owner_user_id, experiment_id);
+            return home.snapshots(experiment_id, &hash).await;
+        }
         match &self.backend {
             StorageBackend::Postgres(db) => {
                 db.list_experiment_decision_snapshots(owner_user_id, experiment_id)
@@ -665,12 +882,25 @@ impl Store {
         facts_loss_detected: bool,
         cutoff_ms: Option<i64>,
     ) -> Result<ExperimentMetricsReport> {
+        let place = self.experiments_place().await?;
+        let definition = match place.home() {
+            Some(home) => home.definition(owner_user_id, experiment_id).await?,
+            None => match &self.backend {
+                StorageBackend::Postgres(db) => {
+                    db.get_experiment(owner_user_id, experiment_id).await?
+                }
+                StorageBackend::Sqlite(db) => {
+                    db.get_experiment(owner_user_id, experiment_id).await?
+                }
+            }
+            .map(Definition::in_main),
+        }
+        .ok_or_else(|| anyhow::anyhow!("not_found"))?;
         let cutoff = cutoff_ms.unwrap_or_else(now_ms);
         match &self.backend {
             StorageBackend::Postgres(db) => {
                 db.compute_experiment_metrics_report(
-                    owner_user_id,
-                    experiment_id,
+                    definition,
                     mode,
                     provider_filter,
                     floors,
@@ -681,8 +911,7 @@ impl Store {
             }
             StorageBackend::Sqlite(db) => {
                 db.compute_experiment_metrics_report(
-                    owner_user_id,
-                    experiment_id,
+                    definition,
                     mode,
                     provider_filter,
                     floors,

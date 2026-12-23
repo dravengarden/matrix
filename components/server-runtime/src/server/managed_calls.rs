@@ -12,6 +12,11 @@ mod cleared_workers;
 mod coordinator;
 mod history;
 mod implicit;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "Stage 7 of chg-n24pzc connects it")
+)]
+mod moved_session;
 mod notice_delivery;
 mod p10_gate;
 mod runner;

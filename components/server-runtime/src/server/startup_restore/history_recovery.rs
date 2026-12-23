@@ -4,7 +4,8 @@ use std::time::Duration;
 
 use tokio::sync::watch;
 
-use super::Hub;
+use super::super::moved_rows::{self, Seen};
+use super::{Hub, Store};
 
 /// Between two attempts.
 const RETRY: Duration = Duration::from_secs(10);
@@ -13,21 +14,32 @@ const RETRY: Duration = Duration::from_secs(10);
 const GAP: Duration = Duration::from_secs(15);
 
 /// Try the held sessions again and again, and let them go on one by one.
-pub fn spawn_history_recovery(hub: &Hub, shutdown: &watch::Receiver<bool>) {
-    let (hub, mut shutdown) = (hub.clone(), shutdown.clone());
+pub fn spawn_history_recovery(hub: &Hub, store: Option<&Store>, shutdown: &watch::Receiver<bool>) {
+    let (hub, store, mut shutdown) = (hub.clone(), store.cloned(), shutdown.clone());
     tokio::spawn(async move {
         tokio::select! {
-            () = recover(&hub, RETRY, GAP) => {}
+            () = recover(&hub, store.as_ref(), RETRY, GAP) => {}
             _ = shutdown.wait_for(|stop| *stop) => {}
         }
     });
 }
 
-async fn recover(hub: &Hub, retry: Duration, gap: Duration) {
+/// Read the history again, and first bring the main Store up to its end.
+async fn read_again(hub: &Hub, store: Option<&Store>, id: &str) -> anyhow::Result<()> {
+    if let Some(store) = store
+        && store.transcript_moved(id).await?
+    {
+        moved_rows::apply(store, id, Seen::AtStart).await?;
+    }
+    hub.ensure_resident(id, "history_recovery").await?;
+    Ok(())
+}
+
+async fn recover(hub: &Hub, store: Option<&Store>, retry: Duration, gap: Duration) {
     loop {
         tokio::time::sleep(retry).await;
         for id in hub.sessions_held_for_history() {
-            if let Err(error) = hub.ensure_resident(&id, "history_recovery").await {
+            if let Err(error) = read_again(hub, store, &id).await {
                 tracing::debug!(session = %id, error = %format!("{error:#}"), "session history still unavailable");
                 continue;
             }
@@ -40,7 +52,6 @@ async fn recover(hub: &Hub, retry: Duration, gap: Duration) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::Store;
     use super::*;
     use crate::core::{DispatchReq, Status};
 
@@ -78,7 +89,7 @@ mod tests {
         }
 
         let (retry, gap) = (Duration::from_millis(20), Duration::from_millis(500));
-        let recovery = recover(&hub, retry, gap);
+        let recovery = recover(&hub, Some(&store), retry, gap);
         let look = async {
             tokio::time::sleep(retry * 5).await;
             assert!(rx.try_recv().is_err(), "nothing is sent while held");
