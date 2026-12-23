@@ -208,13 +208,13 @@ async fn dispatched(store: &Store, parent: &str, cmid: &str, origin: DeliveryOri
 }
 
 async fn in_flight(store: &Store, parent: &str, cmid: &str) {
-    let cowboy = DeliveryOrigin::cowboy("session_notice");
+    let ours = DeliveryOrigin::cowboy("session_notice");
     store
         .put_setting(
             &crate::store::in_flight_prompts::persisted_in_flight_key(parent),
             &json!({"prompts": [{"command_id": "cmd-1", "prompt": {
                 "session_id": parent, "turn_id": "turn-1", "cmid": cmid,
-                "content": [], "origin": cowboy, "initiator": cowboy, "model": null,
+                "content": [], "origin": ours, "initiator": ours, "model": null,
             }}], "seen_receipts": []}),
         )
         .await
@@ -249,7 +249,7 @@ async fn peer_notice(store: &Store, parent: &str, cmid: &str, kind: PeerNoticeKi
 #[tokio::test]
 async fn recovery_of_an_unclaimed_peer_notice_decides_as_recorded() {
     let (store, root) = setup_store("recorded-peers").await;
-    let cowboy = DeliveryOrigin::cowboy("session_notice");
+    let ours = DeliveryOrigin::cowboy("session_notice");
     let client = DeliveryOrigin::peer("someone");
     let mut cases = Vec::new();
     for kind in ["single", "reminder"] {
@@ -278,14 +278,14 @@ async fn recovery_of_an_unclaimed_peer_notice_decides_as_recorded() {
         };
         peer_notice(&store, &parent, &cmid, notice_kind).await;
         match *dispatch {
-            "sent" | "returned" => dispatched(&store, &parent, &cmid, cowboy.clone()).await,
+            "sent" | "returned" => dispatched(&store, &parent, &cmid, ours.clone()).await,
             "client" => dispatched(&store, &parent, &cmid, client.clone()).await,
             _ => {}
         }
         let queue: Vec<_> = match *copy {
-            "ours" => vec![queue_row(&cmid, &cowboy)],
+            "ours" => vec![queue_row(&cmid, &ours)],
             "client" => vec![queue_row(&cmid, &client)],
-            "both" => vec![queue_row(&cmid, &client), queue_row(&cmid, &cowboy)],
+            "both" => vec![queue_row(&cmid, &client), queue_row(&cmid, &ours)],
             _ => Vec::new(),
         };
         let retired = (*dispatch == "returned").then(|| cmid.clone());

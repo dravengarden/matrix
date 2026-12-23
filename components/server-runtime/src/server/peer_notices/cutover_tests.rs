@@ -571,9 +571,9 @@ pub(super) async fn wave_legacy_digest_and_collisions() {
 pub(super) async fn an_unreadable_session_gets_no_notice() {
     let mut harness = Harness::new(&["child"]).await;
     let legacy = "session-notice:child:legacy";
-    let cowboy = DeliveryOrigin::cowboy("session_notice");
+    let ours = DeliveryOrigin::cowboy("session_notice");
     harness.flush().await;
-    let queue = [row(legacy, "from an earlier release", cowboy)];
+    let queue = [row(legacy, "from an earlier release", ours)];
     let saved = harness.store().update_pending(PLANNER, &queue, &[]);
     saved.await.unwrap();
     harness.restart().await;
