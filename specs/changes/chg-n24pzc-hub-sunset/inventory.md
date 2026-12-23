@@ -145,7 +145,7 @@ All retire with Stages 7 and 8. The code is deleted in Stage 11.
 | `agent_advance_reservations`, `agent_advance_gates` | Effect of `session` | 7 |
 | `order`, `folders`, `workspace_orders`, `folder_tx_in_flight`, `folder_tx_lock`, `purging_draft_folders`, `purged_sidebar_continuations` | `library` | 7 |
 | `draft_transfer_locks`, `draft_announcements` | Draft move operation; change message | 7 |
-| `subagent_start_leases`, `swarm_start_leases` | Work leases of `session` | 10 |
+| `subagent_start_leases` | Work leases of `session` | 10 |
 | `provider_update_offers`, `provider_reload_rollbacks`, `automatic_update_failed_sessions` | `plugin` and `session` | 7 |
 | `session_experiment_overrides`, `experiment_debug_pins` | `experiment` | 7, 8 |
 | `settings`, `rollover_policy_epoch`, `preference_announcements`, `review_default_receipts` | `principal`, `catalog` | 10 |
@@ -171,7 +171,7 @@ Fields of `AppState` in `rt/state.rs`:
 | `peer_watches`, `sol_delegation_gate`, `managed_calls` | `session`, `call` | 9 |
 | `background_commands`, `execution_preparations`, `execution_readiness`, `execution_closures` | `task`; process bindings in K3 | 9 |
 | `workspace_preparations`, `project_placement` | `project` | 10 |
-| `automations` | `automation` | 10 |
+| `automations`, `swarms` | Ways to the Packs `automation` and `swarm`, which have moved | 10 |
 | `extensions` (`memory`, `bindings`, `launches`, `mcp`) | K3 bindings and launch cache in Core; the Zion relay stays there | 10 |
 | `accounts`, `provider_auth`, `provider_auth_executors`, `usage` | Core account records and send gate; `quota` | 10 |
 | `plugins`, `plugin_storage`, `plugin_catalog`, `provider_catalog`, `plugin_lifecycle_fences`, `telemetry_resolution_plans`, `telemetry_recovery_plans`, `telemetry_binding_plans`, `telemetry_binding_fence`, `telemetry_writer_admission` | `plugin`, `catalog`; fences become the actor's own state | 10 |
@@ -328,7 +328,7 @@ secrets, `plugins/` files or the launch of Claude. 1 to 3 change no behavior.
    Left outside are the joins of the diagnostic log and of Evals. Done.
 2. Evals sources: one interface per domain instead of SQL on foreign tables, so
    that a move has to provide the source.
-3. The check of this list, described at the end.
+3. The check of this list, described at the end. Done.
 4. Translation cache: a Core table, or dropped. It can be computed again, but
    that costs model calls, so the owner decides.
 5. Task acknowledgements into `principal`, with a ledger format of its own.
@@ -354,30 +354,29 @@ answer, only the wrong one. These exist today:
 | Query | Reads | Effect |
 | --- | --- | --- |
 | `store/eval_sources/` | 12 or more tables of all domains with SQL | Each move silently empties a source of Evals. Only the `events` part is being moved |
-| `eval_sources/context.rs`, origin of a session | `swarm_members`, `automation_runs` | Both moved to the ledger. A swarm member or automation run counts as a normal session |
-| `child_capacity.rs` | `swarm_members` | Swarm agents do not count towards the limit of a Machine |
-| `provider_accounts/revocation/completion.rs` | `swarm_members`, `automation_runs` | A revocation does not wait for them |
-| `session_metadata.rs`, session IDs that must not be used again | `swarm_members` | The ID of a deleted Swarm session is missing. IDs are random |
+| `eval_sources/context.rs`, origin of a session | `automation_runs` | Moved to the ledger. The session of a run counts as a normal session. None has run on Hawk since |
 
-Neither swarms nor automations have rows on Hawk, so nothing is wrong there now.
+`swarm_members` is read in the same file, in `child_capacity.rs`,
+`provider_accounts/revocation/completion.rs` and `session_metadata.rs`. No code
+writes it any more, and nothing is missing: a Swarm worker starts as a subagent
+and is in `subagent_sessions`, which each of these queries reads as well. They
+must not ask the ledger, or a worker counts twice. The dead branches go with the
+table.
 
 ## How this list stays complete
 
-The check below is planned and does not exist yet. Until then this list is
-compared by hand; the last time on 2026-12-23.
-
-It becomes part of `just structure-check`, next to the present write
-inventory (`tools/check-session-mutation-inventory.ts`), reads the names from
-the code and fails if one has no row here, or if a row names nothing:
+`just legacy-inventory-check`, part of `just structure-check`, reads the names
+from the code. It fails if one has no row here, if a row has no target or no
+stage, or if a row names nothing:
 
 | Kind | Source |
 | --- | --- |
-| Tables | A Store migrated from the SQLite and PostgreSQL trees, so that dropped tables do not count |
+| Tables | The SQLite migrations, run in memory, and the statements of the PostgreSQL ones, so that dropped tables do not count |
 | Settings keys | All constants in `components/store/src/model/settings_keys.rs` |
 | Hub fields and messages | `HubInner`, `Session` and `StoreWrite` in `src/core.rs` |
-| Shared memory | Fields of `AppState`; every `static` with a lock, map, channel or notifier in Controller code. A constant that needs such a type is marked in the code |
-| Files | One new registry of data directory names. A path joined to the data directory outside it fails the check |
-| Loops | Task and thread starts in Controller code outside tests |
+| Fields of `AppState` | `components/server-runtime/src/server/state.rs` |
 
-The statics and files above come from a text search, because no registry exists
-for them yet. The first run of the check is what proves these two lists.
+Four lists have no such source and are compared by hand, the last time on
+2026-12-23: statics, files in the data directory, loops, and settings keys that
+SQL writes without a constant. A row also does not say that somebody works on it;
+that is the section above.
