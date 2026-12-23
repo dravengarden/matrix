@@ -25,6 +25,8 @@ pub struct ColdRestoreProjection {
     pub context_has_user_message: bool,
     pub startup_history_only: bool,
     pub awaiting_provider_recovery: bool,
+    /// The history could not be read, so the rest is not known.
+    pub history_unavailable: bool,
 }
 
 pub(super) struct ColdTail {
@@ -246,7 +248,7 @@ impl Hub {
         self.inner.residency_store.lock().clone()
     }
 
-    async fn ensure_resident_with<F, Fut>(
+    pub(super) async fn ensure_resident_with<F, Fut>(
         &self,
         id: &str,
         reason: &'static str,
@@ -293,6 +295,9 @@ impl Hub {
             Ok(tail) => tail,
             Err(error) => {
                 metrics.errors.fetch_add(1, Ordering::Relaxed);
+                if error.is::<crate::store::TranscriptUnavailable>() {
+                    self.hold_for_history(id);
+                }
                 return Err(error);
             }
         };
@@ -382,7 +387,15 @@ impl Hub {
         let crate::store::RestoreTail {
             mut events,
             mut reached_start,
+            history,
         } = tail;
+        if session.history_unavailable
+            && let Some(history) = history
+        {
+            let key = super::startup_failure::checkpoint_key(id);
+            let checkpoint = self.setting(&key).and_then(|value| value.as_u64());
+            session.learn_history(&history, checkpoint);
+        }
         session.history_boundary =
             context_rollover::HistoryBoundary::from_log(&events, reached_start);
         session.log_bytes = session_attention::prepare_restored_log(
@@ -483,6 +496,7 @@ mod tests {
                     context_has_user_message: true,
                     startup_history_only: false,
                     awaiting_provider_recovery: false,
+                    history_unavailable: false,
                 },
             )]),
         );
@@ -496,6 +510,7 @@ mod tests {
             Ok(crate::store::RestoreTail {
                 events: vec![event.clone()],
                 reached_start: true,
+                history: None,
             })
         };
         let (one, two) = tokio::join!(
@@ -546,6 +561,7 @@ mod tests {
         crate::store::RestoreTail {
             events: Vec::new(),
             reached_start: true,
+            history: None,
         }
     }
 

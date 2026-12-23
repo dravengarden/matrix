@@ -24,18 +24,19 @@ follow in Stage 8.
 | `transcript_anchors` | Core record beside the transcript; the reducer reads it at start | 6 |
 | `session_folders`, `workspace_item_order`, `folder_trash_only_receipts`, `draft_workspace_folder_imports` | `library`; the import record ends | 7 |
 | `native_conversation_purges`, `worktree_deletions` | Effects of the purge operation in `library` | 7 |
-| `managed_agent_calls`, `managed_call_approvals`, `managed_call_approval_revisions`, `managed_call_notices`, `managed_review_inputs`, `managed_review_sources`, `approval_notices` | `call`; inputs as Objects | 9 |
-| `peer_notices`, `peer_watches` | Messages; the watch is `session` state | 9 |
+| `managed_agent_calls`, `managed_call_approvals`, `managed_call_approval_revisions`, `managed_call_notices`, `managed_review_inputs`, `managed_review_sources`, `approval_notices` | `call`; inputs as Objects; the delivery state of a notice is `session` state | 9 |
+| `peer_notices`, `peer_watches` | Messages; the watch and the delivery state of a notice are `session` state | 9 |
 | `capacity_waiters` | Messages to `quota` | 10 |
 | `swarms`, `swarm_members`, `swarm_messages`, `swarm_notices`, `swarm_operations`, `swarm_read_cursors`, `swarm_tasks` | `swarm` | 10 |
-| `workflows`, `workflow_agents`, `workflow_events`, `workflow_notices`, `workflow_rpc_receipts` | `workflow`; notices move with `call` | 9 |
+| `workflows`, `workflow_agents`, `workflow_events`, `workflow_notices`, `workflow_rpc_receipts` | `workflow`; the delivery state of a notice is `session` state | 9 |
 | `automations`, `automation_revisions`, `automation_revision_bindings`, `automation_runs`, `automation_run_descendants`, `automation_operation_receipts`, `automation_approval_challenges`, `automation_capacity_locks`, `automation_machine_fences`, `automation_notification_intents`, `automation_notification_deliveries`, `automation_notification_prefs` | `automation`; schedule as wakes, notifications as effects | 10 |
-| `background_commands`, `background_command_notices` | `task` | 9 |
-| `subagent_sessions`, `subagent_turns`, `subagent_notices`, `subagent_events` | `task`; events are transcript rows of the child | 10 |
+| `background_commands`, `background_command_notices` | `task`; the delivery state of a notice is `session` state | 9 |
+| `subagent_sessions`, `subagent_turns`, `subagent_notices` | `task`, with calls; the delivery state of a notice is `session` state | 9 |
+| `subagent_events` | Second timeline in the transcript of the parent; nearly all rows are from Claude | 6, 8 |
 | `policy_profiles`, `skills`, `mcp_servers`, `routes` | `catalog`, in one step with `agents` | 10 |
 | `providers`, `models`, `offerings`, `custom_endpoints` | `catalog`, after accounts | 10 |
 | `entitlements` | Accounts | 10 |
-| `subagent_definitions` | With `subagent_sessions` | 10 |
+| `subagent_definitions` | `session` state of the parent | 9 |
 | `registry_bundles`, `registry_candidates`, `registry_changes`, `registry_releases`, `registry_revisions` | Retired with CI: this was its change registry, not the catalog. No code reads them | 11 |
 | `agents`, `agent_revisions`, `agent_replacements`, `agent_mcp_servers`, `agent_skills`, `agent_policy_profiles`, `agent_offering_shortlists`, `binding_snapshots` | `agent`; snapshots as Objects | 10 |
 | `plugin_install_operations`, `plugin_install_staging_resolutions`, `plugin_uninstall_operations`, `plugin_uninstall_resolutions` | `plugin` effects | 10 |
@@ -80,9 +81,9 @@ Names only. Files with keys are never read or copied by a migration step.
 | `artifacts` | CAS; reading old paths stays until all are copied | 10 |
 | `usage-snapshot.json`, `usage-named.json`, `usage-rate-limits.json`, `usage-renewals.json` | `quota` state; renewal records stay in Core. Claude last | 10 |
 | `web-push-subscriptions.json` | Retired; no code reads or writes it. Deleted with the old files | 11 |
-| `project-placement.json` | `project` state | 10 |
+| `project-placement.json` | Core record beside the Machine registry | 10 |
 | `plugins/live/<id>/state/db.sqlite` | Stays: private store of one Plugin. Its `core_passkeys` rows become Core auth records | 10 |
-| `machine-plugins.json`, `plugin-hosts.json`, `telemetry-plugin.json`, `retired-providers` | Core records, written by effects of `plugin`. The desired set for OVH must not change | 10 |
+| `machine-plugins.json`, `plugin-hosts.json`, `telemetry-plugin.json`, `retired-providers` | Stay Core files, not moved with the journal. The desired set for OVH must not change | 10 |
 | `plugin-catalog`, `provider-catalog`, `model-intel` | Files stay as signed input; `catalog` holds the chosen revision | 10 |
 | `convergence-freeze.json` | Stays in Core | — |
 | `file-buffers.json`, `code-cache` | Stay in Core; can be rebuilt | — |
@@ -127,7 +128,7 @@ Not constants, but keys of the same table:
 | `in_flight`, `in_flight_epoch`, `in_flight_dispatch_cmids`, `dispatch_pending`, `durable_handoff_head`, `delivery_hold`, `explicit`, `pending_retired_dispatches`, `active_turn_id`, `active_turn_compacting`, `turn_completion_latched`, `owner_turn_seq`, `owner_turn_absent` | `session` turn state and effect |
 | `dispatched_cmids`, `dispatched_origins`, `dispatched_origin_order` | `seen_ops` |
 | `pending_echoes`, `pending_echo_order`, `active_echo` | Core ingest lane; matched by effect ID |
-| `log`, `cold_tail`, `log_bytes`, `event_count`, `reached_start`, `next_seq`, `unpersisted_min_seq`, `history_boundary`, `restored_last_event_at_ms`, `startup_history_only` | Transcript and K3 live buffer |
+| `log`, `cold_tail`, `history_unavailable`, `log_bytes`, `event_count`, `reached_start`, `next_seq`, `unpersisted_min_seq`, `history_boundary`, `restored_last_event_at_ms`, `startup_history_only` | Transcript and K3 live buffer |
 | `last_activity`, `last_model_activity`, `usage_evidence`, `compaction_usage`, `restored_context_has_user_message` | `session` state |
 | `meta`, `mobile_review`, `config_options`, `config_preferences`, `config_previews`, `pending_actions` | `session` state; large option lists as Objects |
 | `lineage_pins`, `native_fork_staging`, `handoff_fences`, `clear_pending` | `session` state |
@@ -158,7 +159,7 @@ All retire with Stages 7 and 8. The code is deleted in Stage 11.
 | `tx`, `session_fanout_seq`, `broadcast_last_bytes`, `full_settings_snapshots`, `full_session_list_snapshots`, `sync`, `sync_apply_gate`, `boot_epoch` | Edge fan-out from committed state; ledger position as version | 7 |
 | `store_tx`, `store_acks` | End; the ledger commit is the acknowledgement | 7 |
 | `dispatch_tx`, `scheduler_tx` | Effect scheduler and wake driver | 7 |
-| `notice_claims` | `seen_ops` | 9 |
+| `notice_claims` | Delivery state in `session` | 9 |
 | `next_qid`, `next_error_id` | IDs from the operation ID | 7 |
 
 ## Shared memory outside `HubInner`
@@ -172,7 +173,7 @@ Fields of `AppState` in `rt/state.rs`:
 | `session_supervisor` | Pack `session-supervisor`; observations and backoff are rebuilt at start | 10 |
 | `peer_watches`, `sol_delegation_gate`, `managed_calls` | `session`, `call` | 9 |
 | `background_commands`, `execution_preparations`, `execution_readiness`, `execution_closures` | `task`; process bindings in K3 | 9 |
-| `workspace_preparations`, `project_placement` | `project` | 10 |
+| `workspace_preparations`, `project_placement` | Effect of `session`; Core record beside the Machine registry | 7, 10 |
 | `automations`, `swarms` | Ways to the Packs `automation` and `swarm`, which have moved | 10 |
 | `extensions` (`memory`, `bindings`, `launches`, `mcp`) | K3 bindings and launch cache in Core; the Zion relay stays there | 10 |
 | `accounts`, `provider_auth`, `provider_auth_executors`, `usage` | Core account records and send gate; `quota` | 10 |
@@ -256,9 +257,9 @@ Paths are short: `rt/` is `components/server-runtime/src/server/`, `acc/` is
 | Workflows `rt/workflows.rs`, `rt/workflows/` (`reconcile`, `rpc`) | `workflow` | 9 |
 | Automations `rt/automations/engine.rs`, `rt/automations/engine/observe.rs` | `automation` | 10 |
 | Background commands `rt/background_commands.rs`, `rt/background_commands/reconcile.rs` | `task` | 9 |
-| Subagents `rt/subagents.rs`, `rt/subagents/reconcile.rs` | `task` | 10 |
+| Subagents `rt/subagents.rs`, `rt/subagents/reconcile.rs` | `task` | 9 |
 | Execution `rt/execution/recovery.rs`, `rt/execution/sessions.rs`, execution reconciler | Effects with K3 bindings | 9 |
-| Workspace `rt/workspace_preparation.rs`, `rt/colocated_preparation.rs`, code holdings | `project` effects | 10 |
+| Workspace `rt/workspace_preparation.rs`, `rt/colocated_preparation.rs`, code holdings | Effects of `session` | 7 |
 | Browsers `acc/standalone_browsers/lifecycle.rs`, `acc/provider_accounts/browser/` (`placement`, `shares`, `viewer`), browser observer | `task` and Core K3 | 9, 10 |
 | Account controls `acc/provider_accounts/controls/` (`claude`, `logout`, `reconcile`), `acc/provider_accounts/revocation.rs` | Core generation and effects | 10 |
 | Usage `acc/provider_accounts/usage.rs`, `acc/provider_accounts/usage/` (`portable`, `portable/renewal`, `reset`, `reset/schedule`, `eval_snapshots`), `rt/provider_reset_timer.rs`, `rt/quota_actor.rs`, usage broadcast | `quota` wakes and effects | 10 |
@@ -303,11 +304,11 @@ only), preferences (moved), notifications (built, not in use).
 
 | Domain | Tables or files | Rows | What is missing |
 | --- | --- | --- | --- |
-| Plugins | `plugin_install_operations`, `plugin_uninstall_operations` and their resolutions; `machine-plugins.json`, `plugin-hosts.json` | 1616, 20 | A design. The operations lock `machines`, so they follow the Machine registry. Needs a check that the desired set for OVH does not change |
-| Projects | `project-placement.json`, `workspace_preparations`, placement and defaults | 1 file | A design of `project`. Session creation and folders read it |
-| Agent API receipts | `agent_api_operations` | 4930 | Who splits them: a receipt belongs to the actor that executed the command, and there are many |
-| Subagents | `subagent_sessions`, `subagent_turns`, `subagent_notices`, `subagent_events` | 77k events | A design. The events are a transcript, so the transcript reader has to know this second kind |
-| Experiments | `experiments` and four tables | 3 | Moves with session creation, also the native Claude path. No design |
+| Plugins | `plugin_install_operations`, `plugin_uninstall_operations` and their resolutions; `machine-plugins.json`, `plugin-hosts.json` | 1616, 20 | Design in [domains.md](domains.md#plugins). The code |
+| Projects | `project-placement.json`, `workspace_preparations`, placement and defaults | 1 file | Design in [domains.md](domains.md#projects). The code |
+| Agent API receipts | `agent_api_operations` | 4930 | Design in [domains.md](domains.md#agent-api-receipts): rows of the parent session. The code |
+| Subagents | `subagent_sessions`, `subagent_turns`, `subagent_notices`, `subagent_events` | 77k events | Design in [domains.md](domains.md#subagents). The code |
+| Experiments | `experiments` and four tables | 3 | Design in [domains.md](domains.md#experiments). The code |
 | Widgets and pinned documents | `session_widgets` and six tables, `session_doc_snapshots`, `session_pinned_docs` | 12, 60, 46 | A design of the `doc` side. Clear and purge delete them in the session's transaction |
 | Incidents | `runtime_incidents` | 7729 | A design of `signal`. The event batch and `RecordOccurrence` write it; Evals, digest and overview read it |
 | Task acknowledgements | `task_acknowledgements` | 9 | Goes to `principal`, but with a foreign key to `sessions`; the notification handler reads it before each push |
@@ -368,6 +369,80 @@ writes it any more, and nothing is missing: a Swarm worker starts as a subagent
 and is in `subagent_sessions`, which each of these queries reads as well. They
 must not ask the ledger, or a worker counts twice. The dead branches go with the
 table.
+
+## Accounts, auth and Machines: writers and readers
+
+Every SQL statement outside tests that names one of these tables, at `0d06be085`,
+from a text search. Paths are under `components/store/src/store/` without `.rs`;
+`PG` is `components/store/src/store.rs`, the PostgreSQL twin of `sqlite`. A
+writer of `provider_account_registries` or `machines` is often only a lock
+(`SET revision=revision`). `serialized_account_requirements` moves with
+`sessions` and is listed because it names accounts.
+
+| Table | Writers | Readers |
+| --- | --- | --- |
+| `provider_accounts` | provider_accounts/identities/mod:328 369, supply/extensions:451 548 | agents/replacement:45, agents/stable:66, p10_management/grants:192, provider_accounts/identities/mod:68, provider_accounts/identities/pools:26 35 55, supply/extensions:458 719 735 |
+| `provider_account_registries` | agents/replacement:127, background_commands/queries:276, child_capacity:151 197, portolan:172, provider_accounts:527 603, provider_accounts/browser_placements:154, provider_accounts/browser_share_resets:28 88 114, provider_accounts/browser_shares:704 743 773 841, provider_accounts/grants:143 231 263 320, provider_accounts/legacy_cleanup:56 73, provider_accounts/logins:161 215 245 409, provider_accounts/logins/control_logout:103, provider_accounts/logins/dispatch:44, provider_accounts/logins/native_admission:801, provider_accounts/logins/native_binding:23 59, provider_accounts/logins/native_logout:102, provider_accounts/logins/renewals:192, provider_accounts/portable:12 24, provider_accounts/portable/sign_in:131 171 282, provider_accounts/revocation/account_removals:123, provider_accounts/revocation/browser_revocations:48, provider_accounts/revocation/completion:17, provider_accounts/revocation/grant_admission:97, provider_accounts/revocation/login_stops:52, provider_accounts/revocation/remote_wipes:50, provider_accounts/revocation/stops:140 267, supply/extensions:879 888 | admission_shadow:480, agents:296 323 327, agents/replacement:44, background_commands/queries:289, card_reads:118 120, child_capacity:161 207, p10_management/ceilings:154, p10_management/grants:166, provider_accounts:460 535, provider_accounts/browser_placements:159, provider_accounts/browser_share_resets:97, provider_accounts/browser_shares:712 792, provider_accounts/grants:159 250 330, provider_accounts/identities/mod:189 195 290 294, provider_accounts/identities/overlay:80, provider_accounts/legacy_cleanup:60, provider_accounts/logins:188 421, provider_accounts/logins/control_logout:146, provider_accounts/logins/dispatch:52, provider_accounts/logins/native_admission:841 950, provider_accounts/logins/native_binding:42, provider_accounts/logins/native_logout:140, provider_accounts/portable:71 106 375 446, provider_accounts/portable/sign_in:134 285, provider_accounts/revocation/account_removals:165, provider_accounts/revocation/browser_revocations:62, provider_accounts/revocation/completion:27, provider_accounts/revocation/discovery:140, provider_accounts/revocation/grant_admission:110, provider_accounts/revocation/login_stops:75, provider_accounts/revocation/remote_wipes:73, provider_accounts/revocation/stops:149 303, reader_floor:191, supply:253 255 1122, supply/extensions:775 777 834 836 |
+| `provider_account_grants` | provider_accounts:616 624, provider_accounts/grants:265 341 | provider_accounts:568, provider_accounts/grants:152 184 234 322, provider_accounts/revocation/completion:40, provider_accounts/revocation/grant_admission:105, provider_accounts/revocation/remote_wipes:64 |
+| `provider_account_fences` | account_controls:210 386 413 | account_controls:370 |
+| `provider_account_operations` | provider_accounts:606, provider_accounts/browser_placements:122 303, provider_accounts/browser_shares:746 852, provider_accounts/portable:514 563, provider_accounts/revocation/account_removals:177, provider_accounts/revocation/agent_stops:252, provider_accounts/revocation/browser_revocations:72 76, provider_accounts/revocation/completion:101, provider_accounts/revocation/grant_admission:139, provider_accounts/revocation/login_stops:88, provider_accounts/revocation/remote_wipes:86 | provider_accounts:483 502 529, provider_accounts/browser_placements:82 109, provider_accounts/browser_shares:706, provider_accounts/logins/native_logout:133, provider_accounts/portable:101, provider_accounts/revocation/account_removals:126, provider_accounts/revocation/browser_revocations:51, provider_accounts/revocation/completion:20, provider_accounts/revocation/discovery:62 101 139, provider_accounts/revocation/grant_admission:100, provider_accounts/revocation/login_stops:55, provider_accounts/revocation/remote_wipes:53, provider_accounts/revocation/stops:143 296, session_agents/advance:67 155 |
+| `provider_grant_routes` | provider_accounts/grants:344 | provider_accounts/grants:96 |
+| `provider_login_operations` | provider_accounts:615 623, provider_accounts/logins:194 225 252 440, provider_accounts/logins/control_logout:159, provider_accounts/logins/dispatch:70, provider_accounts/logins/native_binding:62, provider_accounts/logins/native_logout:154, provider_accounts/portable/sign_in:165 304 | PG:6191, provider_accounts:566, provider_accounts/logins:123 164 217 247 299 327 412, provider_accounts/logins/control_logout:33 109, provider_accounts/logins/discovery:19, provider_accounts/logins/dispatch:47, provider_accounts/logins/native_admission:104 115 824 948, provider_accounts/logins/native_binding:26, provider_accounts/logins/native_logout:105, provider_accounts/logins/native_selection:126 208, provider_accounts/logins/renewals:217, provider_accounts/portable/sign_in:31 106, provider_accounts/revocation/account_removals:144, provider_accounts/revocation/completion:34, provider_accounts/revocation/grant_admission:124, provider_accounts/revocation/login_stops:66, sqlite:5066 |
+| `provider_native_generations` | provider_accounts/logins:434 | account_controls:433, auth_generation_retention:57, provider_accounts/browser_placements:284, provider_accounts/logins/discovery:18, provider_accounts/logins/dispatch:58, provider_accounts/logins/native_admission:827 949, provider_accounts/logins/native_binding:32, provider_accounts/logins/native_selection:91 209, provider_accounts/logins/renewals:201, provider_accounts/portable:472, provider_accounts/portable/sign_in:104 174 298 |
+| `provider_native_login_renewals` | provider_accounts/logins/native_binding:66, provider_accounts/logins/renewals:244 289 333 | provider_accounts/logins/renewals:79 132 227 |
+| `provider_usage_producers` | sqlite:5651, usage_ingest:123 | PG:7797 8046, sqlite:1032 1061 |
+| `account_metadata` | agents:342, provider_accounts:559, supply/extensions:897 | p10_management/grants:177 391, provider_accounts/identities/mod:67, reader_floor:191, supply:426 504 1028, supply/extensions:798 849 956 |
+| `entitlements` | provider_accounts/identities/mod:360, supply/extensions:514 | agents/replacement:45, agents/stable:66, p10_management/grants:193, provider_accounts/identities/mod:69 358, provider_accounts/identities/pools:27 54, supply/extensions:500 719 735 |
+| `quota_pools` | provider_accounts/identities/mod:366, provider_accounts/identities/pools:25, supply/extensions:539 | provider_accounts/identities/mod:74 364, provider_accounts/identities/pools:34 53, supply/extensions:530 |
+| `quota_observation_pools` | provider_accounts/identities/pools:33 | provider_accounts/identities/pools:52 |
+| `passive_spend_ledger` | supply:1260, supply/extensions:1019 | supply/extensions:1044 1075 1095 |
+| `provider_account_controls` | account_controls:179 | account_controls:232 243 281 293, background_commands/queries:305, child_capacity:174 220, provider_accounts/portable:139 |
+| `provider_account_agent_stops` | provider_accounts/revocation/agent_stops:49 254, provider_accounts/revocation/stops:321 | provider_accounts/revocation/agent_stops:57 79 178, provider_accounts/revocation/stops:270 324 |
+| `provider_account_stops` | provider_accounts/revocation/agent_stops:61 253, provider_accounts/revocation/stops:327 | provider_accounts/revocation/agent_stops:174, provider_accounts/revocation/stops:182 278 |
+| `provider_account_reset_schedules` | account_reset_schedules:171 242 263 284 | account_reset_schedules:197 209 224 |
+| `scheduled_provider_actions` | PG:3131 3177 3273 3287, provider_accounts/legacy_cleanup:134, sqlite:1881 1929 2024 2038 | PG:3151, sqlite:1903 |
+| `provider_action_logs` | PG:3212, provider_accounts/legacy_cleanup:141, sqlite:1964 | PG:3247 6572 6725, provider_action_reads:23, sqlite:1999 5495 |
+| `specialized_tool_grants` | supply:1045 1068 1190 1253 1285, supply/extensions:966 | supply:1077 1091 1124 1215, supply/extensions:932 |
+| `specialized_tool_holds` | supply:1183 1251 1275 1283 | supply:1212 1297 |
+| `p10_management_profiles` | p10_management/profiles:270 | card_reads:232, p10_management/profiles:103 134 138 164 167 207 227 320 399 414 591 597 695 764 780 813 816 833 836, portolan:291 294 |
+| `p10_profile_bindings` | p10_management/profiles:453 | p10_management/profiles:123 427 502 596 726 917 944 974 991 |
+| `p10_account_grants` | p10_management/grants:272 476 | p10_management/grants:297 318 345 390 458 488 |
+| `p10_admission_freezes` | admission_ledger:308 324 376 443 | admission_ledger:94 297 340 386 425 457 475 492 511 935, p10_management/metrics:230 329 337 |
+| `p10_admission_records` | admission_ledger:562, admission_ledger/atomic:356 | admission_ledger:597 619 646 945 968, admission_ledger/atomic:391 441, p10_management/metrics:321 |
+| `p10_reservation_ledger` | admission_ledger:148 760 | admission_ledger:109 119 133 174 285 366 740 777 798 827 852 908 949 953 958 964, admission_ledger/atomic:460, card_reads:233, p10_management/metrics:279 308 |
+| `provider_browser_shares` | provider_accounts:598, provider_accounts/browser_share_resets:61 103, provider_accounts/browser_shares:729 731 859, provider_accounts/legacy_cleanup:82 | provider_accounts/browser_share_resets:130, provider_accounts/browser_shares:629 843 879 |
+| `provider_browser_share_members` | provider_accounts:600, provider_accounts/browser_share_resets:106 109, provider_accounts/browser_shares:728 739, provider_accounts/legacy_cleanup:90 | provider_accounts:598, provider_accounts/browser_shares:660, provider_accounts/legacy_cleanup:47 83 |
+| `provider_browser_share_bindings` | provider_accounts/browser_shares:645 647 652 861 | provider_accounts/browser_shares:637 |
+| `provider_legacy_browsers` | provider_accounts/legacy_cleanup:96 | provider_accounts/legacy_cleanup:48 |
+| `browser_placements` | provider_accounts/browser_placements:78 105 190 204 301, provider_accounts/browser_shares:850, provider_accounts/revocation/browser_revocations:74 | provider_accounts:572, provider_accounts/browser_placements:222 245 259, provider_accounts/browser_share_resets:95, provider_accounts/browser_shares:717 785 856 |
+| `browser_pending_navigations` | provider_accounts/browser_pending_navigations:53 76 97, provider_accounts/browser_placements:305, provider_accounts/browser_shares:854, provider_accounts/revocation/browser_revocations:78 | provider_accounts/browser_pending_navigations:116 160 187 194, provider_accounts/browser_share_resets:41 |
+| `browser_device_bindings` | browser_devices:45 51 | browser_devices:18 |
+| `users` | PG:3748 3816 3876 3889 5336 5405 5486 5579 5595, sqlite:2358 2427 2496 2508 2567 3578 3809 4122 4191 4279 4373 4389 | PG:2748 3772 3785 3797 4815 5034 5382, portolan:649 654, restore:259, sqlite:2382 2395 2407 4168, sqlite/startup:152 |
+| `user_sessions` | PG:2755 2771 2810 2836 3826 3901 3959 3998 4045 4105 4214 4761 4823 4867 4881, passkey_step_up:18 31, sqlite:2438 2520 2574 2596 2650 2671 2737 2784 2833 2891 3000 3528 3590 3635 3653 | PG:2790 2812 3947 3983 3991 4021 4085 4096 4187 4201, portolan:649 654, sqlite:2616 2637 2721 2768 2777 2809 2871 2882 2975 2988 |
+| `user_devices` | PG:3840 4998 5058 5160 5198 5207 5239 5265, sqlite:2453 3774 3833 3934 3974 3985 4021 4051 | PG:3850 5041 5088 5115 5250, cardea_operations:80, sqlite:2464 3816 3863 3890 4032 |
+| `user_device_refresh_tokens` | PG:349 3848 5140 5218 5248, sqlite:38 2462 3915 3997 4030 | PG:5104, sqlite:3879 |
+| `user_api_tokens` | PG:3832 3864 4900 4961 4974, sqlite:2444 2479 3671 3733 3751 | PG:4930 4945, sqlite:3702 3717 |
+| `user_passkeys` | PG:5298 5320 5359, sqlite:4086 4106 4146 | c/store/src/core_passkeys:296, PG:5284 5328 5381 5414 5618, sqlite:4069 4114 4167 4200 4413 |
+| `admin_passkeys` | PG:5517 5536 5553, sqlite:4311 4332 4349 | c/store/src/core_passkeys:297, PG:5503 5569 5625, sqlite:4294 4364 4420 |
+| `external_passkey_ceremonies` | c/store/src/core_passkeys:204 209 225 230 333, PG:5437 5438, sqlite:4226 4232 | c/store/src/core_passkeys:259 272 298, PG:5464 5634, sqlite:4258 4427 |
+| `identities` | agents/replacement:132, provider_accounts/identities/mod:354, provider_accounts/identities/overlay:121 153, supply/extensions:483 | agents/replacement:45, agents/stable:66, provider_accounts/identities/mod:71 352, provider_accounts/identities/overlay:136, provider_accounts/identities/pools:28, supply/extensions:470 |
+| `identity_links` | provider_accounts/identities/overlay:115 118 135 | provider_accounts/identities/mod:73, provider_accounts/identities/overlay:112 |
+| `identity_link_operations` | provider_accounts/identities/overlay:122 147 | provider_accounts/identities/overlay:85 |
+| `oidc_logout_jtis` | PG:4163 4169, sqlite:2951 2957 | — |
+| `core_security_authority` | core_security:186 223 | copy:727, core_security:47 |
+| `auth_audit_events` | PG:4117 4229 4274 4711, sqlite:2907 3019 3069 3478 | — |
+| `active_client_leases` | PG:378 391 3981 4083 4185 4306 4344 4494 4551 4589 4666, sqlite:62 2766 2870 2973 3095 3131 3274 3327 3363 3435 | PG:4327 4369 4400 4459 4524 4608 4686 4735, sqlite:3115 3155 3185 3239 3301 3381 3454 3503 |
+| `cardea_operations` | cardea_operations:92 97 103 106 | cardea_operations:83 86 |
+| `cardea_operation_capacity` | cardea_operations:90 | — |
+| `cardea_v4_intents` | cardea_v4:87 97 115 129 143 | cardea_v4:74 |
+| `cardea_v4_logins` | cardea_v4:36 | — |
+| `cardea_v4_proofs` | cardea_v4:61 65 | — |
+| `machines` | PG:2686 2916 2977 3036 3069 3093 3114, plugin_operations:575 594, policy_profiles/fence:365, provider_accounts/grants:146 242, provider_accounts/logins:182, provider_accounts/logins/dispatch:62, provider_accounts/logins/native_admission:835, provider_accounts/logins/native_binding:36, provider_accounts/logins/native_logout:145, provider_accounts/portable/sign_in:89, provider_accounts/revocation/account_removals:171, provider_accounts/revocation/browser_revocations:67, provider_accounts/revocation/login_stops:80, provider_accounts/revocation/remote_wipes:78, provider_accounts/revocation/stops:154 308, sqlite:1811, sqlite/machine_status:12 37 56 82 133 177 | PG:2623 2888 2899 2940 3010, card_reads:100 102, eval_sources/context:107 133, p10_management/ceilings:189 195, policy_profiles/fence:367, provider_accounts/browser_pending_navigations:134 162, provider_accounts/browser_share_resets:43, provider_accounts/grants:149 245, provider_accounts/logins:185, provider_accounts/logins/dispatch:65, provider_accounts/logins/native_admission:838 951, provider_accounts/logins/native_binding:39, provider_accounts/logins/native_logout:148, provider_accounts/portable:508 558, provider_accounts/portable/sign_in:52, provider_accounts/revocation/account_removals:159, provider_accounts/revocation/login_stops:83, provider_accounts/revocation/remote_wipes:81, provider_accounts/revocation/stops:157 311, sqlite:1725 1780 1794 1832 1864 5635, usage_ingest:101 |
+| `machine_enrollment_tokens` | PG:2641 2675 2723 2989, sqlite:1747 1768, sqlite/machine_status:120 191 | — |
+| `provider_usage_events` | PG:7460 8221, sqlite:657 5836 | PG:6375 6422 6446 6490 6789 6792 6819 7711 7742 7769 7823 7847 7888 7949 8048, eval_sources/requests:99 123, sqlite:741 763 5546 5560 5584 |
+| `usage_execution_machines` | usage_execution:39 42 | usage_execution:32 |
+| `capacity_waiters` | PG:401 3990 4096 4201 4316 4360 4420 4488 4622 4700, sqlite:71 2776 2882 2988 3104 3146 3203 3268 3395 3467 | PG:4442 4456 4606 4684, sqlite:3224 3237 3379 3452 |
+| `serialized_account_requirements` | serialized_requirements:51 77 | serialized_requirements:58 |
 
 ## How this list stays complete
 

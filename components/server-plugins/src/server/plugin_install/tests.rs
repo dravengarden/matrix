@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 mod interrupted_staging;
 mod journal;
+mod journal_limit;
 
 // Preserve the original continuation/transport tests while exercising the
 // actual durable coordinator, not a parallel in-memory implementation.

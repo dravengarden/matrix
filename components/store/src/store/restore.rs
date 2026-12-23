@@ -4,7 +4,13 @@ use super::*;
 
 #[cfg(test)]
 mod benchmark;
+mod history;
 mod pins;
+
+pub use history::{RestoreHistory, TranscriptUnavailable};
+
+/// The first row of a native fork: its context already has a prompt.
+const FORK_ORIGIN: &str = "cowboy_fork_origin";
 
 /// Persisted metadata needed for the phase-one Hub shell, with no events.
 pub struct RestoreIndexRow {
@@ -24,6 +30,9 @@ pub struct RestoreIndexRow {
     pub awaiting_provider_recovery: bool,
     pub first_event_seq: Option<u64>,
     pub last_event_seq: Option<u64>,
+    /// Why the transcript cannot be read now. What this row says about it is
+    /// then not known, and the session gets no tail.
+    pub unavailable: Option<String>,
 }
 
 /// A loaded bounded canonical transcript. An empty vector here really means
@@ -31,6 +40,8 @@ pub struct RestoreIndexRow {
 pub struct RestoreTail {
     pub events: Vec<Envelope>,
     pub reached_start: bool,
+    /// For a moved session, what the index says about the same moment.
+    pub history: Option<RestoreHistory>,
 }
 
 /// Startup result; the optional tail explicitly distinguishes cold sessions.
@@ -59,36 +70,15 @@ impl RestoreIndexRow {
     /// The indexed marker covers the entire canonical history; gaps alone
     /// cannot prove a user turn.
     pub fn context_has_user_message(&self) -> bool {
-        matches!(
-            self.context_marker.as_deref(),
-            Some("user_message_chunk" | "cowboy_fork_origin")
-        )
+        self.history().context_has_user_message()
     }
 
     /// A first-launch proof uses complete durable sequence coverage (or the
     /// existing monotonic checkpoint), not just the bounded in-memory tail.
     /// Unknown, missing or turn-bearing history never proves an unused launch.
     pub fn startup_history_only(&self, checkpoint: Option<u64>) -> bool {
-        if self.last_event_at_ms.is_some()
-            || self.turn_control_evidence
-            || matches!(self.meta.status, Status::Busy | Status::Interrupted)
-        {
-            return false;
-        }
-        if checkpoint == Some(self.next_seq) {
-            return true;
-        }
-        if self.event_count == 0 {
-            return self.next_seq == 0;
-        }
-        let (Some(first), Some(last)) = (self.first_event_seq, self.last_event_seq) else {
-            return false;
-        };
-        last.checked_add(1) == Some(self.next_seq)
-            && last.checked_sub(first).and_then(|span| span.checked_add(1))
-                == Some(self.event_count)
-            && (first == 0
-                || checkpoint.is_some_and(|through| through >= first && through <= self.next_seq))
+        self.history()
+            .startup_history_only(self.meta.status, checkpoint)
     }
 
     fn with_tail(self, tail: RestoreTail) -> LoadedSession {
@@ -158,6 +148,7 @@ impl Store {
             StorageBackend::Postgres(backend) => backend.load_restore_index().await?,
             StorageBackend::Sqlite(backend) => backend.load_restore_index().await?,
         };
+        self.index_moved_transcripts(&mut index).await?;
         self.arrange_sessions(&mut index).await;
         Ok(index)
     }
@@ -166,6 +157,9 @@ impl Store {
     /// deletion/reset between reading the index and installing this tail.
     pub async fn load_restore_tail(&self, id: &str, event_count: u64) -> Result<RestoreTail> {
         self.frozen_policy(id).await?;
+        if let Some(tail) = self.moved_restore_tail(id).await? {
+            return Ok(tail);
+        }
         match &self.backend {
             StorageBackend::Postgres(backend) => backend.load_restore_tail(id, event_count).await,
             StorageBackend::Sqlite(backend) => backend.load_restore_tail(id, event_count).await,
@@ -219,10 +213,20 @@ where
 {
     use futures::{StreamExt as _, TryStreamExt as _};
     futures::stream::iter(index.into_iter().map(|index| {
-        let tail = needs_tail(&index).then(|| read(index.meta.id.clone(), index.event_count));
+        let wanted = index.unavailable.is_none() && needs_tail(&index);
+        let tail = wanted.then(|| read(index.meta.id.clone(), index.event_count));
         async move {
+            let mut index = index;
             let tail = match tail {
-                Some(read) => Some(read.await?),
+                Some(read) => match read.await {
+                    Ok(tail) => Some(tail),
+                    // One damaged session does not stop the others.
+                    Err(error) if error.is::<TranscriptUnavailable>() => {
+                        index.unavailable = Some(format!("{error:#}"));
+                        None
+                    }
+                    Err(error) => return Err(error),
+                },
                 None => None,
             };
             Ok(StartupSession { index, tail })
@@ -311,6 +315,7 @@ impl PostgresStorage {
                 mobile_review_state,
                 folder_id,
                 last_event_at_ms,
+                unavailable: None,
             });
         }
         Ok(out)
@@ -386,6 +391,7 @@ impl PostgresStorage {
         Ok(RestoreTail {
             events,
             reached_start,
+            history: None,
         })
     }
 }

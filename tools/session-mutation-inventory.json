@@ -1048,6 +1048,12 @@
     "call:update_pending": 1,
     "call:withdraw_unclaimed_peer_reminder": 1
   },
+  "components/server-runtime/src/server/startup_restore/history_recovery.rs": {
+    "call:release_history": 1
+  },
+  "components/server-runtime/src/server/startup_restore/ledger.rs": {
+    "call:settle_transcript_marks": 1
+  },
   "components/server-runtime/src/server/startup_restore/residency.rs": {
     "setting:SESSION_CANCELLED_PROMPTS_PREFIX": 1,
     "setting:SESSION_CONTEXT_PREFIX": 1,
@@ -1446,8 +1452,10 @@
   "components/store/src/store/eval_sources/requests.rs": {
     "call:apply_binding": 2
   },
+  "components/store/src/store/experiments/assignment.rs": {
+    "call:arm_for_bucket": 1
+  },
   "components/store/src/store/experiments/queries.rs": {
-    "call:arm_for_bucket": 1,
     "sql:insert_into:session_experiment_assignments": 1,
     "sql:update:session_experiment_assignments": 2
   },
@@ -2586,6 +2594,10 @@
     "setting:SESSION_STARTUP_CLEANUP_PREFIX": 1,
     "setting:SESSION_STARTUP_HISTORY_PREFIX": 1,
     "store_write:PutSetting": 1
+  },
+  "src/core/unread_history.rs": {
+    "call:settle_restored_cancels": 1,
+    "ordering:sessions": 4
   },
   "src/core/worker_background.rs": {
     "call:mutate_background": 2,

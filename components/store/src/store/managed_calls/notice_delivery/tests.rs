@@ -105,7 +105,7 @@ async fn postgres_begin_dispatch_waits_for_concurrent_settlement_row_lock() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-fn make_notify_call(
+pub(super) fn make_notify_call(
     parent: &str,
     call_id: &str,
     request_id: &str,
@@ -162,7 +162,7 @@ fn make_notify_call(
     (record, request)
 }
 
-fn complete_steps(base: &Record, finished_at_ms: i64) -> Vec<Record> {
+pub(super) fn complete_steps(base: &Record, finished_at_ms: i64) -> Vec<Record> {
     let mut starting = base.clone();
     starting.state = State::Starting;
     starting.revision = base.revision + 1;

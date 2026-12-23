@@ -100,9 +100,9 @@ ownership.
 | `session:<id>` | Queue, draft index, in-flight prompt, holds, turn state, configuration, wakeup, widget index, lineage, work leases, reservation | Rust |
 | `library` | Folders, order and place of top-level sessions, draft documents, Trash and purge operations. One per Home | Rust |
 | `call:<id>`, `task:<id>` | Managed call; background command, subagent or browser job | Rust, taken from existing code |
-| `doc:<id>`, `project:<id>`, `principal:<user>` | Widget bodies; project defaults; preferences | Rust |
-| `catalog`, `plugin:<id>`, `agent:<id>`, `signal` | Models, routes, installs, agent definitions, incidents | Rust |
-| `quota:<account>`, `swarm:<id>`, `workflow:<id>`, `automation:<id>`, `experiment:<id>` | Policy and orchestration at a low rate | TypeScript Pack |
+| `doc:<id>`, `principal:<user>` | Widget bodies; preferences | Rust |
+| `catalog`, `plugin:<machine>/<plugin>`, `agent:<id>`, `signal`, `experiment:<id>` | Models, routes, installs, agent definitions, incidents, experiments | Rust |
+| `quota:<account>`, `swarm:<id>`, `workflow:<id>`, `automation:<id>` | Policy and orchestration at a low rate | TypeScript Pack |
 | Accounts, auth, Machines, Home admission | Credentials references, grants, identity, lanes | Core record |
 
 The rule: extract rules that already work in Rust; use a Pack for policy that
@@ -429,6 +429,12 @@ same rules. The Hub stores its reservation before it answers.
 **Domains.** A domain moves as a whole: fence writes, check, import, compare,
 one ledger commit. "Empty" is checked behind the fence. If rows exist, the
 import runs. Every domain has a tested import, also those that are empty now.
+
+Calls are the one exception. The owner of a call is decided when it is created
+and never changes: old calls end in the main Store, new ones are actors. A
+running call has a prompt whose outcome may be open, and an import could not
+settle it. The reason and the return are in
+"Moving calls, notices, watches, tasks and workflows".
 
 ### Moving a transcript
 
@@ -1119,6 +1125,736 @@ comparison of both sources:
 `just claude-boundary-check` stays unchanged, because no worker, launch or Plugin
 source is touched.
 
+### Moving calls, notices, watches, tasks and workflows
+
+Design only; no actor is written yet. Lines are those of `0d06be085`, rows are
+from the live database of 2026-12-23. Paths below `store/` mean
+`components/store/src/store/`, paths below `server/` mean
+`components/server-runtime/src/server/`.
+
+| Tables | Rows | Goes to |
+| --- | --- | --- |
+| `managed_agent_calls` | 823, all ended. A document has 16 KB on average and 116 KB at most | `call:<id>`. Request and result are Objects; what is left fits in 8 KiB |
+| `managed_call_approvals`, `managed_call_approval_revisions` | 0 | `call:<id>`, as the state before `queued` |
+| `managed_review_inputs`, `managed_review_sources` | 312, 312 | A Core row, input identity → call |
+| `managed_call_notices`, `peer_notices`, `approval_notices`, `background_command_notices` | 812, 559, 0, 37, all settled | A row in the queue of the `session:<id>` that is told |
+| `peer_watches` | 0 | State of the `session:<id>` that waits |
+| `background_commands` | 38, all ended | `task:<id>` |
+| `standalone_browsers`, `standalone_browser_operations` | 0, 6 | `task:<id>` with a K3 binding |
+| `session_worker_task_observations` | 1944 | `task:<session>:native`. Reports of the session's current clear generation, also those of exited workers: the task list shows them. Of all other rows only the worker's ID, which refuses a late report |
+| `workflows` and its four tables | 0 | `workflow:<id>`, a Pack |
+
+#### Who owns what
+
+**A notice has two halves.** What happened belongs to the call, task or workflow.
+Whether the parent was told belongs to the parent session, because only that
+session knows its queue, its prompt in flight, the echo and the end of the turn.
+Today both halves are one row beside the queue. So every step needs a
+transaction over two tables, a lock and a set of claims in memory. The inventory
+puts `managed_call_notices` with `call`. This design moves the delivery half to
+`session`, and nearly all the shared transactions below disappear with it.
+
+| Actor | Keeps | Never does |
+| --- | --- | --- |
+| Parent `session` | Work lease, the notice as a queue row, its delivery state, watches | Read the call to decide a delivery |
+| `call` | State, request, result, deadlines, cancel, approval, "parent told" | Propose a prompt, a launch or a configuration change |
+| Child `session` | The one prompt of the call, worker, configuration, turn, account gate | Know why the prompt was sent, apart from its origin |
+| `task` | Command or browser, its Machine receipt, output reference | Prompt |
+| `workflow` | Script, agents, phases | Prompt. Its agents are sessions like the child of a call |
+
+**One call:**
+
+1. The parent's turn takes the command. It checks Trash, the reservation, the
+   limits of this owner turn and the repeated `request_id`. It grants a lease and
+   sends `create` to `call:<id>`. That commit is the admission, and the caller
+   gets its receipt after it.
+2. `call` checks the rest: approval, target, review input. A refusal ends the call
+   and the lease, and the parent gets a normal result.
+3. `call` proposes Class 1 effects on the Machine: prepare the round, deliver a
+   file, close the child. They have fixed IDs and may be repeated, as today.
+4. `call` sends one message to the child, `call/<id>/round`: session settings,
+   expected configuration, prompt, deadline.
+5. The child starts its worker, confirms the configuration and sends the prompt
+   as described in [Sending a prompt](#sending-a-prompt).
+6. The child reports `started`, `refused`, `unconfirmed` or `ended` with a
+   reference to the answer.
+7. `call` stores the result and sends `call/<id>/told` to the parent, which ends
+   the lease and adds the notice to its queue in one turn.
+
+The ledger delivers each message once per operation ID, so none of these steps
+needs a recovery loop.
+
+#### Transactions of today
+
+"Spans" names what one commit ties together. A transaction that stays inside one
+table is replaced by the turn of the actor that owns the row; those are listed
+last.
+
+| Transaction | Spans | Replaced by |
+| --- | --- | --- |
+| `admit_managed_call`, `store/managed_calls.rs:486` | Parent not in Trash + call row | Step 1: the parent decides. The unique keys (`request_id` per parent, one active call per child) become the parent's Core index row and the child's own queue |
+| `advance_managed_call_through`, `store/managed_calls.rs:507` | Call state + `managed_call_notices` + `notification_intents` | Turn of `call` with one message to the parent and one to the notification domain |
+| `reserve_review_input`, `store/managed_calls.rs:300`, no transaction, up to 128 steps | Review input → original call | One Core row, checked and written in the commit of the call's turn |
+| `adopt_legacy_call_notice_atomic`, `store/managed_calls/notice_delivery.rs:701` | Notice + `events` | Goes away: no notice from before the ledger is left |
+| `begin_call_notice_dispatch`, `:798` | Claim of a notice before the send | The step "prompt in flight" of the parent. There is no separate claim |
+| `call_notice_echo_outcome`, `:1114`, read only | Notice + `events` + `prompt_dispatches` | The echo is an input of the same session |
+| `update_pending_with_notice_ops`, `:1220` | Session queue and drafts + notices + wakeup + widget interactions + retired dispatches | One turn of `session`. All five are its own state |
+| `peer_notices::commit`, `store/managed_calls/peer_approval_notices.rs:616` | Peer notice + queue + removed watches | One turn of the waiting `session` |
+| `peer_notices::withdraw_reminder`, `:684` | Reminder + queue | The same |
+| `rebind_notice_delivery_cmid`, `:722`, two statements | Notice + new delivery ID | Goes away: a client cannot use an ID of an actor's message |
+| `approvals::record`, `decide`, `locked_update`, `settle_failed`, `expire`, `prune`, `store/managed_calls/approvals.rs:595`, `707`, `804`, `911`, `988`, `1034` | Session lock + revision counter + approval + `approval_notices`; `locked_update` also looks for the call | Turns of `call`. The revision of the actor replaces the counter. "Allow for this session" is a message to the parent |
+| `peer_watches::admit`, `store/agent_api_operations/peer_watches.rs:83` | Locks sender and target, checks Trash of both | The sender stores the watch and sends the prompt; the target accepts or refuses |
+| `peer_watches::retarget`, `:160` | Watch moves to the session that took over | Part of the handoff, which moves open watches with the queue |
+| Event batch, `store.rs:5886`, `store/sqlite.rs:4772`, calls `project_events_*` (`notice_delivery/projection.rs:393-425`) | Transcript + state of the notices in seven tables | The session's inbox. Stage 6 already splits this one, see below |
+| Clear, `store/session_metadata.rs:292-344`, `store/sqlite/session_metadata.rs:51-109` | Transcript + notices + old calls + background commands + subagents + workflows | One turn of `session` clears its notices and raises its clear generation. A message tells each lease holder. A later `told` with an older generation is recorded as read and not queued |
+| `trash_idle_sessions`, `store/session_trash.rs:130`, with `BLOCKS_TRASH` at `:152` | Sessions + approvals + all rows of the `session_work` view | `library` asks; the session says no while it has a lease |
+| Purge, `store/session_lineage/sqlite.rs:624-700`, `pg.rs:650-698` | The same for deletion | The same leases |
+| `session_work::upsert_wakeup`, `store/session_work.rs:128` | Session not in Trash + wakeup | Own state since Stage 7 |
+| `admit_background_command`, `store/background_commands/queries.rs:144` | Session + clear generation + account registry + three limits | Session limits: the parent's lease. Owner limit and account: Core rows checked in the commit |
+| `settle_background_command`, `:429` | Command + clear generation + notice | Turn of `task` with one message |
+| `standalone_browsers`, `store/standalone_browsers.rs:321`, `436` | Browser + receipt + owner limit | Turn of `task`; the owner limit is a capacity row |
+| `observe_worker_tasks`, `store/worker_tasks.rs:180` | Session exists + report of its worker | Message of the session to its `task` |
+| `admit_workflow`, `store/workflows/queries.rs:351` | Machine capacity + account + parent + limits | The parent's lease and capacity rows |
+| `settle_workflow_terminal`, `:669`; `try_consume_sync_wait_notice`, `:874`; `release_sync_wait_and_enqueue`, `:937`; `promote_orphaned_pending_sync_notices`, `:976` | End of the workflow + stop of its agents + notice, with or without a waiting caller | One turn of the Pack and one message. A caller that waits reads the state; the parent withdraws the queued notice when it hands out the result. `pending_sync` goes away |
+| `mark_workflows_cancelling_for_parent`, `:1078`; `_for_account`, `:1116` | All workflows of a parent or account | A message to each lease holder |
+| `admit_workflow_agent_run`, `store/workflows/agent_queries.rs:253` | Machine capacity over subagents, swarm and workflows + account | Capacity rows |
+| Account revocation, `store/provider_accounts/revocation/completion.rs:16` | Account + running commands (`:56`) + workflows (`:82`) | A Core row per open task, workflow or worker with its account and generation; revocation counts those rows |
+| Reservations of `store/admission_ledger.rs:22-56`, used by `server/managed_calls/p10_gate.rs` | Limits per owner and operation | Stays a Core record. It already has fixed IDs per call |
+
+Inside one owner, and replaced by its turn: the rest of
+`store/workflows/queries.rs` (`500`, `1037`, `1152`, about `1416`) and
+`agent_queries.rs` (`145`, `402`, `630`, `708`, `842`, `985`, `1081`), and the
+single statements that move a notice (`notice_delivery.rs:864-1108`).
+Subagents (`store/subagents/queries.rs`, `cancel.rs`, `store/subagent_events.rs`)
+follow in Stage 10 and use the same rules.
+
+**Capacity rows.** "At most 8 active and 32 children per Machine"
+(`store/child_capacity.rs`) and "at most N commands per owner" are shared by many
+actors. An actor for each Machine would only be a slower lock. One Core table
+holds a row per open item with Machine, owner, account and kind. A turn adds its
+row, and the commit refuses the turn if the limit is reached. This is free of
+races because the ledger has one writer. No limit gets higher.
+
+#### Locks of today
+
+| Lock | Protects | Afterwards |
+| --- | --- | --- |
+| `pending_commit_lock`, one per session (`src/core/hub_managed_calls.rs:96`), taken in about 20 files, among them `server/managed_calls/notice_delivery.rs:76`, `576`, `856`, `907`, `1002`, `runner/outcome.rs:513`, `552`, `server/background_commands.rs:751`, `798`, `server/workflows.rs:977`, `src/remote_runtime/notice_recovery.rs:807`, `1023`, `1229`, `prompt_tracking.rs:584` | Queue and notice row change together | Lane of the session |
+| `notice_claims`, one for the whole Hub (`src/core/hub_managed_calls/types.rs`), taken after `sessions` in about 60 places | Who is dispatching, withdrawing or returning a notice | The prompt in flight of the session |
+| `managed_calls.admission`, `server/managed_calls/coordinator.rs:92`, taken at `coordinator/limits.rs:39` | One admission at a time in the whole Controller; limits per owner turn | Lane of the parent |
+| `child_lifecycle`, `retiring`, `coordinator.rs:102-104`, taken at `:1327` and `coordinator/preflight.rs:156` | A child is not continued while it is closed | Lane of the child, which refuses `round` once it is closing |
+| `runners`, `coordinator.rs:96`; `changed`, `:97` | One task per call; wake waiting readers | Lane of the call; committed revision |
+| `grants`, `coordinator.rs:94`; `observations`, `coordinator/observation.rs:41`, `54`; `cleared_workers`, `cleared_workers.rs:29` | Gateway access of a live worker | Stay in memory; they are rebuilt from the connections |
+| `UPDATES`, `coordinator/turn_budget/creator_grants.rs:33` | Extra calls granted by the owner | State of the parent |
+| `parents`, `launching`, `policy_locks`, `server/managed_calls/approval.rs:255-259` | Copy of the approvals; one launch per approval | State of the call |
+| `WATCHES`, `GENERATION`, `server/peer_notices.rs:76-78`; `entries`, `publishing`, `inline_handoffs`, `peer_notices/registry.rs:70-75` | 256 watches at most; which start of the Controller a watch belongs to | State of the waiting session; the limit is a capacity row. A generation is not needed |
+| `Waves`, `Wave::pending`, `Wave::driver`, `peer_notices/wave.rs:77-84` | Results of parallel work arrive as one notice | A rule on the watches of one session with one wake |
+| `refusals`, `slots.counts`, `quota.owners`, `sol_delegation/gate.rs:37`, `gate/slots.rs:10`, `gate/quota.rs:173` | Old Sol delegation | State of the parent; quota facts come from `quota:<account>` |
+| `inflight_starts`, `sessions_with_bg`, `server/background_commands.rs:46-50` | Start whose answer is missing | Open effect of the task |
+| `order_session_clear`, `store/session_widgets/order.rs:131` | Clear against the end of a command (`background_commands.rs:717`) | Clear generation |
+| Statics in `server/workflows.rs:53-55`, `workflows/reconcile.rs:46-49`, `workflows/rpc.rs:36`, `workflows/spawn.rs:31` | Waiting callers, committed events, free capacity | Committed revision and messages |
+| `LOG`, `server/execution/writes.rs:122` | Cache of the last written files, not durable | Stays a cache |
+
+The order `sessions` → approval revisions → approvals → notices, and Machine →
+account → sessions → members in `child_capacity.rs`, is needed only because one
+transaction locks rows of several owners. No turn does that, so no order is left.
+
+#### Calls to a Claude session
+
+A call can send a prompt to a Claude child, and its notice can start a turn of a
+Claude parent. Both keep the way of a prompt that the user typed.
+
+| Today | Afterwards |
+| --- | --- |
+| Admission: `agents::initiated::selected_call_refusal`, limit per owner turn, reservation (`coordinator.rs:935`, `limits.rs:30`, `p10_gate.rs`) | The same checks, in the turn of the parent and in the prepare step |
+| Launch and prompt pass the account gate at the last moment (`native_admission.rs:741-763`, `account_gate.rs:83`), which also spaces the starts of one account | Unchanged until accounts move. Then the send gate of the account |
+| The dispatch loop checks the account (`provider_accounts::controls::handoff_refusal`), stores `prompt_dispatches` and only then sends (`background_jobs/dispatch.rs`) | Prepare, `MayHaveSent`, frame |
+
+Rules that make a second or extra prompt impossible:
+
+- **One sender.** Only a `session` actor proposes prompts. `call`, `task` and
+  `workflow` have no prompt effect. The scheduler refuses one from them, also
+  when an error in their rules proposes it.
+- **One prompt per call.** `call/<id>/round` is one operation ID. A second message
+  with it gets the old receipt. A call that wants another round is a new call.
+- **An unknown outcome stays unknown.** The child reports `unconfirmed`. The call
+  shows that, keeps running and waits for an echo, the end of the turn, the end of
+  the worker or a cancel. It has no timer that sends.
+- **A held account holds.** The prompt waits in the child, as today. The call does
+  not fall back to another account or provider and does not ask again.
+- **A start sends nothing new.** Import, move and return create no message. A
+  prompt or notice that was certainly not sent may go out after a start, as today,
+  one at a time and through the gate.
+- **No more parallel turns.** The limits per owner turn, child and account are
+  copied as they are.
+
+**What the code does today about a missing prompt.** After 15 s without a trace
+of its prompt a running call submits it again under the same ID
+(`runner.rs:1321-1339`). This does not repeat an uncertain prompt: the dispatch is
+stored before the send, a start loads the last 256 dispatches of each session,
+and `submit_inner` treats a known ID as a duplicate
+(`hub_queue/submit.rs:627-651`). So only a prompt that was never dispatched goes
+out. The other side of it: if the Controller stops between the stored dispatch and
+the send, the second submission is a duplicate, its answer is ignored, and the
+call stays `running` until someone cancels it or its child crashes. The
+`unconfirmed` report makes this visible. Until then it is a known gap that costs a
+stuck call, never a second prompt. This was read in the code, not reproduced.
+
+#### Watches
+
+A watch asks "tell me when the turn of my message to session T ends". Today a
+task per watch looks every 2 s (`peer_notices.rs:641`) and reads the target's
+memory, because nobody tells it.
+
+- The message to T carries the address of the sender. T answers once:
+  `finished`, `stopped`, `withdrawn` or `gone`. A deleted T answers through
+  "undeliverable".
+- T also reports a new question or approval. The "no activity for 30 minutes"
+  reminder needs the time of the last output, which is not committed. A wake of
+  the waiting session reads it from memory. It is a hint, so a lost one is harmless.
+- `settle` (`peer_notices.rs:1122`), `restart_action` (`recovery.rs:660`) and
+  `waits_for_runtime` (`:817`) are already pure. After the move, a start of the
+  Controller is no event for a watch, so the last two and the text "Controller
+  restarted while watching" go away.
+- Several results become one notice: the first one that may wait sets a wake at 15
+  minutes. The last open watch, a result that may not wait, a new message of the
+  owner or the wake sends all of them. The ID stays the digest of its members
+  (`wave.rs`, `batch_cmid`).
+- A watch ends silently after 24 h, as today. That is a wake.
+- An answer in the same call (`inline.rs`) reads the committed state of the
+  sender. If the caller is gone, the row is still there and becomes a notice.
+
+#### Notifications, route receipts and the model audit
+
+These three belong to calls as well. No code exists for them yet. It comes after
+the bridge.
+
+**Writers of `notification_intents`.** The deliveries are an actor's work already
+("Moving notification deliveries"). The table is the outbox in front of it, and it
+ends with its last writer:
+
+| Writer today | Occurrence | Writer after the move |
+| --- | --- | --- |
+| Event batch (`store.rs:5933`, `sqlite.rs:4816`), in its transaction | Permission request; end of a native subagent | `session`. From **Stage 6** on the transcript track writes them for a moved session, in the commit of the main Store that advances `next_seq`. It takes them from the rows, because the inbox has no entry for the end of a subagent. `project_moved_notices` settles notices only |
+| End of a call (`managed_calls.rs:536`), in its transaction | `call`: completion or failure | `call`, in the commit that ends it |
+| Approval of a call (`coordinator.rs:1136`, `approval/recovery.rs:124`, `astra_gate.rs:248`), queued through the Hub | `approval` | `call`, in the commit that asks |
+| Advice about a watched session (`peer_notices/advisories.rs:107`), on its own | Peer needs input or is idle | `session` that owns the watch |
+| Incidents (`background_jobs.rs:235`, `323`, `790`), after the incident | `incident` | `signal`, with the incidents themselves (their own track) |
+| Session supervisor (`session_supervisor/notify.rs:74`), on its own; it needs to know whether the row is new | A session waits for its owner; sessions with one cause share a row | The Supervisor slice. The answer to its message says whether the operation was new |
+
+Each sends one message to `principal:<user>` with today's `dedupe_key` as
+operation ID, so a repeated one changes nothing. The sender decides what its row
+decides today: a system session or one without an owner sends nothing. The
+actor takes over the due time, the expiry and the later expansion. Until its last
+writer has moved, both ways exist, and the operation ID keeps an occurrence that
+takes both from being pushed twice.
+
+**Route receipts.** `route_receipts` says why a route was advised. A receipt is
+written once, after the admission and outside of its transaction, and a failed
+write is only logged. One reader exists: a later request that names an execution
+in `escalated_from` (`review_routing.rs:1461`).
+
+- For a call the receipt becomes a field of `call:<id>`, sent as its own message
+  after the admission. An admission never waits for it.
+- 575 of the 1366 rows are of the kind `delegation`, and their ID is a session.
+  Those belong to the `session` that was created, not to a call.
+- The reader asks the owner of the ID and checks the parent, as the query does
+  today. A missing receipt stays "unavailable", which refuses the escalation.
+- **Import.** A receipt is copied with its owner: that of an ended call into the
+  call's index row (step 4 of "Move and return"), that of a delegation with its
+  session. Until then the reader asks the main Store.
+- **Receipts that nobody can read are not copied.** The query wants the parent
+  that asks, so a receipt whose parent is gone has no reader. On 2026-12-23 these
+  were all 54 of calls that are gone, and 33 of delegations. The import counts
+  them, reports the number and leaves them where they are. They end with the old
+  Store; nobody deletes them before. If the parent exists and the owner of the
+  receipt does not, the import stops: today there is no such row.
+
+**The daily model audit** opens the database file itself
+(`.agents/skills/model-intel/scripts/`), so every move takes rows away from it
+without an error:
+
+| Reads | Breaks in | Needs |
+| --- | --- | --- |
+| `events`, to see whether `turn_cache_facts` is complete, and as a fallback (`cache-telemetry.ts:640-805`) | **Stage 6**: new turns of a moved session are not in `events`, so the check no longer notices a missing fact | The Store's own answer whether the projection is complete. No fallback to rows. Done by the track of `signal`, not here |
+| `turn_cache_facts` with `sessions` | Stage 7 | The same API, same track |
+| `managed_agent_calls` (`field.ts:225-285`) | Stage 9: only old calls | A page of completed calls |
+| `provider_usage_events` | When usage moves | With usage, not here |
+
+A read-only API of the Controller replaces the file: completed calls in a time
+range, by page, with exactly the fields that `field.ts` reads (provider, purpose,
+model, effort, declared risk, selection, tokens, minutes, verdict, number of
+findings, `reused_from`). It returns no instruction, result text or path. It reads
+old rows and moved calls through the index of calls, in one order. The audit
+switches to it before the first call moves and compares both ways once. If the API
+does not answer, the audit reports "unavailable", as it does today without a
+database, and never counts what is left.
+
+#### Before Stage 9: what Stages 6 to 8 break
+
+Calls stay in the main Store while transcripts and sessions leave it. These must
+work before the first session that uses calls moves:
+
+| Stage | Breaks | Bridge |
+| --- | --- | --- |
+| 6 | `project_events_*` runs in the commit of the event batch. A moved transcript has no such commit | The Hub applies the same decisions when it reads the inbox. They may be read twice, so each must change nothing the second time. One of them also looks for rows between echo and end of the turn (`projection.rs:264-285`) and must read the ledger, with the rule of `echo.rs::outcome` |
+| 6 | `call_notice_echo_outcome`, `has_peer_notice_echo` and the prompt evidence read `events`. Without rows they say "no echo", and recovery turns a delivered notice into `dispatch_unconfirmed` or `transcript_cleared` | They read through `Store::transcript` (`matrix/transcript-reader-b`). A session that is not readable is an error and never "no echo". Still missing: tests that recovery of call, command and peer notices, the dispatch gate and the digest write and send nothing meanwhile, and go on afterwards |
+| 7 | The fence refuses every write to `sessions.queue`: `notice_delivery.rs:1220`, `peer_approval_notices.rs:616`, `684` | The notice row stays in the main Store as an outbox. It becomes a command to the session with the completion ID as operation ID. The session's answer settles the row |
+| 7 | Admission locks the parent's old row (`managed_calls.rs:486`, `queries.rs:144`, `peer_watches.rs:83`), which no longer knows about Trash | First take the lease from the session, then insert. A lease without a call ends at its deadline |
+| 7 | `submit_managed_prompt`, `managed_turn`, `discard_managed_prompt` reach into the Hub | The same three as commands of the session, with `round` as above |
+
+The inbox has no entry for the echo of a prompt. The Hub therefore settles
+notices from the rows themselves: `project_moved_notices(session, next_seq)`
+after the ledger commit and before the commit of the main Store that advances
+`next_seq`. It may start again from any earlier row. At start it runs after
+`settle_transcript_marks` and before the Hub restores sessions, and it is done
+before a clear, Trash, deletion or fork is committed.
+
+- **A row that this release cannot decode** does not stop the others. The Hub
+  warns once and goes on. A notice whose echo or end of turn it may be becomes
+  unconfirmed. It never counts as "no echo", and nothing releases the notice for
+  another send. All other notices settle as usual.
+- **A row or transcript that cannot be read now** is an error. Nothing changes,
+  and the Hub tries again.
+
+The calls track builds the bridge. The rows of Stage 6 must work before that
+stage switches, those of Stage 7 before the first session with calls moves.
+With this bridge a call no longer cares who owns a session. Stage 9 then changes
+only the call's side.
+
+#### Crash points
+
+| The Controller stops after | State | What a start does |
+| --- | --- | --- |
+| Admission in the parent | Lease and message exist, no call | Delivers `create`. Nothing was sent |
+| `create`, before the Machine answered | Call `starting`, effect open | Repeats the preparation; the Machine returns the same receipt for the call ID |
+| `round` stored in the child, prompt not started | Prompt in the child's queue | Sends it once, when the account allows |
+| `MayHaveSent` of the prompt | Outcome unknown | Nothing. The child reports `unconfirmed`. Later evidence settles it |
+| End of the turn stored in the child | Message to the call waits | Delivers it |
+| Call ended, parent not told | Message to the parent waits | Delivers it. Lease and queue row change in one commit |
+| Notice in the parent's queue | Ordinary queue row | Goes out once with the other rows |
+| `MayHaveSent` of the notice | Unknown | Nothing. The result can still be read |
+| Result read by the parent while the notice waits | One turn: read and withdrawn | Nothing |
+| Cancel stored in the call, not at the child | Message waits | Delivers it. If the prompt still waits in the queue, the child removes it and says "never started" |
+| Start of a background command, no answer | Effect unknown | Asks the Machine by command ID, as `background_commands/reconcile.rs` does. It never starts a second one |
+| Clear of the parent before the result | Older clear generation in the call | The result is stored; the notice is recorded as read |
+
+The unclear case of today, "claimed but not confirmed", exists in only one place
+afterwards: a prompt with `MayHaveSent`.
+
+#### Move and return
+
+A running call has no idle point like a session, and new calls start all the time.
+So its owner is decided **when it is created and never changes**:
+
+1. One release can read and write calls, tasks and watches in the ledger. The
+   floor is set. The ledger gets a new format number, the next free one when this
+   is built.
+2. One ledger commit records "new calls are actors". Before it, a mark in the
+   main Store closes the old tables for inserts. The mark is taken under the
+   admission lock, so no old admission is under way.
+3. Calls, commands and watches from before end in the old code. They can still
+   change, but no new ones appear. A watch ends after 24 h at the latest.
+4. When no old one is open, the tables are fenced. Ended calls are copied as Core
+   index rows with Objects, compared by count and digest, and one commit makes the
+   ledger the source. Lists read both until then.
+5. Only then are `session_work`, the recovery loops and the locks deleted.
+
+Kinds move one after the other: background commands, browsers, watches, calls,
+workflows. Calls whose child runs on Claude are the last kind of call, with their
+own mark.
+
+**Return.** Until step 4, a commit takes back "new calls are actors". Calls that
+are actors end as actors; new ones are old rows again. Their results are written
+back when they have ended. No open call changes its owner in either direction, so
+there are never two possible senders. After step 4 the export of the ended calls
+comes first, and then the same commit. Calls that cannot be read are "lost": they
+give an error, and never old rows.
+
+#### What can be deleted
+
+| Part | Where |
+| --- | --- |
+| Loops | `managed_calls/runner.rs` (`recover`, `drive`, 500 ms), `wait_observation.rs` (30 min), `approval/recovery.rs` (30 s), `peer_notices/recovery.rs`, `notice_delivery.rs::recover` and `s3.rs`, `background_commands/reconcile.rs::recover_unsettled_notices`, `workflows/reconcile.rs` (10 s), `background_tasks.rs::repair_call_anchors`, reaping of old children (becomes a wake) |
+| Hub | `hub_managed_calls.rs`, `types.rs`, `withdrawals.rs` (claims, two-step withdrawals and requeues), `hub_peer_notice.rs`, `src/remote_runtime/notice_recovery.rs` except the return of prompts that were not sent |
+| Store | `notice_delivery.rs`, `tables.rs`, `projection.rs`, `peer_approval_notices.rs`, `approvals.rs`, `peer_watches.rs`, `session_work.rs` and its view, `restore/pins.rs`, `child_capacity.rs` when subagents and swarm have moved |
+| Stays | The Machine reconciliation of background commands (it asks a Machine for facts), gateway access, reservations, targets, presets, reviews and texts of notices |
+
+#### Preparation without a change of behavior
+
+Each slice first records the old behavior in tests, then moves a decision into a
+pure function that the old code calls, and compares both on random input.
+
+| Slice | Decision | From |
+| --- | --- | --- |
+| 1 | What recovery does with an unsettled notice: evidence, state, claim, parent → action | `server/managed_calls/notice_delivery.rs:643-880`, `s3.rs` |
+| 2 | Changes of a notice: state and event → state. The SQL keeps its guards; a test runs random events against both databases and the function | `notice_delivery.rs`, `tables.rs`, `projection.rs` |
+| 3 | Next step of a call: record, turn, time → advance, submit, stop, wait | `runner.rs`: `drive`, `launch_source`, `observe` |
+| 4 | Fields that follow from a state change, cancel, end of a turn | `runner.rs::advance_record`, `coordinator.rs:1198-1250`, `runner/outcome.rs` |
+| 5 | Which claim a returned notice belongs to; today written twice | `src/core/hub_managed_calls.rs` |
+| 6 | Watch: outcome of an observation, wave, reminders | `peer_notices.rs`, `wave.rs`, `reminders.rs` |
+| 7 | End of a workflow and which notice it gives | `store/workflows/queries.rs:669-1000` |
+| 8 | Approvals: decide, expire, launch | `approvals.rs`, `approval/launch.rs` |
+
+#### Decided
+
+- The delivery half of a notice belongs to `session`. The queue row there gets a
+  delivery state.
+- The owner of a call is fixed when it is created, see "Domains" above.
+- The bridge is part of this plan and a need of Stages 6 and 7.
+- Reports of native tasks: those of exited workers are read.
+  `worker_task_observations` returns every report of the current clear
+  generation, and `session_tasks/projection.rs` lists their tasks, with a task
+  that was still active as interrupted. A row also refuses later reports of its
+  worker (`worker_tasks.rs`, `observe_worker_tasks`).
+
+- The transcript track writes the occurrences of moved sessions. Incidents and
+  the cache part of the model audit, which breaks in Stage 6, belong to the track
+  of `signal`. The session supervisor belongs to its own slice.
+
+#### Open points
+
+1. **Capacity rows and the index of calls** are new Core tables; track 1 owns the
+   ledger schema.
+2. **Repeated events.** The guards in the SQL are made so that an event read twice
+   changes nothing, but no test shows it. Stage 6 must not rely on it before.
+3. **Recovery of command notices is weaker than that of call notices.**
+   `reconcile_one_bg_notice` (`background_commands/reconcile.rs:411`) writes
+   without checking the state it has read, and does not look for a claim of this
+   Controller. At worst a delivered notice shows "unconfirmed". It sends nothing.
+   To be fixed after the bridge for Stage 6.
+4. **A stuck call** after a crash between dispatch and send, see above. It must
+   end visibly and never send the prompt again. To be fixed after the bridge for
+   Stage 6.
+5. **PostgreSQL** needs no actor. Its locks (`FOR SHARE`, advisory locks) go away
+   with it in Stage 11.
+
+### Moving accounts, auth and Machines
+
+Design only. Nothing here is built, and nothing moves before Stage 8. Every
+statement with file and line is in `inventory.md`, "Accounts, auth and Machines:
+writers and readers". Rows are counts from the live database of 2026-12-23.
+
+These domains are **Core records**, not Packs: a Pack must not decide who may use
+an account or where a credential goes. `quota:<account>` stays a Pack actor for
+policy, with two corrections to the inventory:
+
+- `provider_account_controls` and `provider_account_stops` with their agent stops
+  are listed as `quota` state. They belong to the account records. The Claude hold
+  has to be read by the last check before a send, also when no Pack runs.
+- `provider_usage_producers` is listed with accounts, its events with the usage
+  projection. One transaction writes both, so they move together.
+
+#### What there is and where it goes
+
+`SA/` is `components/server-accounts/src/server/provider_accounts`, `RT/` is
+`components/server-runtime/src/server`.
+
+| Group | Tables | Rows | Goes to |
+| --- | --- | --- | --- |
+| Registry | `provider_account_registries` (one JSON document per owner, also with the Claude accounts), `account_metadata`, `provider_accounts`, `identities`, `entitlements`, `quota_pools`, links | 1, 11, 8, 8, 8, 8, 0 | `core_accounts_*` |
+| Logins and grants | `provider_login_operations`, `provider_native_generations`, renewals, grants, routes | 22, 3, 0, 0, 0 | `core_accounts_*` |
+| Hold and fences | `provider_account_controls`, `provider_account_fences` | 1, 0 | `core_holds_*` |
+| Revocation | `provider_account_operations`, `provider_account_stops`, agent stops | 46, 40, 1 | `core_accounts_*` |
+| Browsers | shares, members, bindings, placements, navigations | 1, 3, 4, 4, 0 | `core_accounts_*` |
+| Quota actions | reset schedules, scheduled actions, action logs | 0, 0, 28 | `quota` wakes and effects |
+| Admission policy | `p10_*`, `specialized_tool_*`, `passive_spend_ledger` | 1 in total | `quota`; `p10_account_grants` is a Core record |
+| Usage | `provider_usage_events` with `provider_usage_producers`; `usage_execution_machines` | 100, 4, 4 | Usage projection, with the watermark in the same commit |
+| Machines | `machines`, `machine_enrollment_tokens` | 5, 5 | `core_machines_*` |
+| Auth | `users`, sessions, devices, tokens, passkeys, ceremonies, logout IDs, audit, leases, waiters, `cardea_*`; also `browser_device_bindings`, which bind a sign-in to a device and no browser | 1 user, 75 sessions, 27 bindings | Core auth; **where is a decision of the owner**, see below |
+
+Credential vaults, signing keys and seeds are files and stay where they are. No
+step of this plan reads them.
+
+**State in memory.** It is not moved. Each entry is built again as it is today.
+
+| State | Writer | Reader | After the move |
+| --- | --- | --- | --- |
+| `Cache` in `SA/controls.rs`: controls, fences, pending signals, `loaded` | `refresh`, `enter`, `raise`, signals | Launch, dispatch and send checks | The same, loaded from the ledger |
+| `claude_paces` (`SA/controls/claude_pace.rs`) | Controller start, Machine connect, cut-off, starts | `start_wait`, `send_gate` | The same, in memory |
+| `quota_holds` (`account_controls/quota_hold.rs`) | Signals, `RT/quota_actor.rs` | `decide_quota`, dispatch | State of `quota`; the stored limit still decides when it is missing |
+| `UsageService`, `OWNER_REFRESHES`, `WAITING` | Collector | Usage views, collector | The same |
+| `BACKOFF`, `NUDGE`, `PENDING_CONTRADICTIONS` (`RT/provider_auth_flow/reconciler.rs:65`) | Login reconciler | The same | The same |
+| `LOCKS` (`RT/machine_handshake.rs:217`), `TARGETS`, Machine links, snapshots, auth sync flights, desired sets | Machine connection | Runtime | The same |
+| OIDC transactions, handoffs, device authorizations | Auth routes | Auth routes | The same |
+
+#### Transactions that span domains
+
+| Today, in one main transaction | Where | Replacement |
+| --- | --- | --- |
+| **Creation and send.** Locks registry and Machine, checks login receipt, generation and key fingerprint, stores the session, and holds the transaction while the frame is written | `provider_accounts/logins/native_admission.rs:777-920,923`, `provider_accounts/portable.rs:288,324`; callers in `src/remote_runtime/native_admission.rs` and `native_donor.rs` | Account generation and send gate. The session turn and the account check are one ledger commit; then the frame is written under the shared gate |
+| **Commands, subagents, workflows.** Lock the registry and refuse if the account is not available | `child_capacity.rs:140-230`, `background_commands/queries.rs:276-305` | `Accounts::admit(tx, account)`: the same pure decision on Core rows, called in the commit of the caller's actor |
+| **Account hold.** Control, revision and stop fences | `account_controls.rs:241,291` | One Core commit with the same rows |
+| **Quota outage.** The limit is a control; parked sessions wait on the cache, not in SQL | `SA/controls/quota.rs`, `SA/controls/dispatch.rs`, `RT/quota_actor.rs` | The control stays Core. `quota` gets a copy by message in the same commit and may only add a refusal |
+| **Usage ingest.** Checks that the Machine is not revoked and its connection epoch is current, stores events and watermark, then acknowledges | `RT/machine_events/usage_batch.rs`, `usage_ingest.rs:76`, `sqlite.rs:5609` | One `Stream` commit with the same check. Acknowledged only after it |
+| **Enrolment.** Consumes the token and writes the Machine | `sqlite/machine_status.rs`, `RT/machine_api.rs`, `RT/machine_handshake.rs:321` | One Core commit |
+| **Machine revocation.** Machine and its tokens | `sqlite/machine_status.rs` | One Core commit under the gates of its accounts. The link is closed after it, as now |
+| **Account revocation.** Registry, receipt, logins, grants, shares; reads sessions, agents and placements | `provider_accounts.rs:506-640` | Gate alone, generation raised in one commit, gate released. Stops are effects |
+| **End of a revocation.** Reads commands, subagents, swarms and workflows before it reports success | `provider_accounts/revocation/completion.rs:16-105`, `revocation/stops.rs:139,266` | Succeeds when each open effect and lease of the old generation has ended |
+| **Login and logout of a person.** Session, device, lease and waiters; revocation and audit | `sqlite.rs:2415,2554,2924,3083` | One commit inside auth, wherever auth lives. No other domain joins it, except the step-up check of `portolan.rs:635` |
+| **Supply and Agents.** An offering or an Agent needs an existing account | `supply/extensions.rs`, `agents.rs:296-342`, `agents/replacement.rs` | With the catalog: same ledger, same commit |
+
+#### What has to move together
+
+Checked by reading each writing transaction, not only the table names. Two tables
+are tied when one transaction **writes** both. If it writes one and only reads or
+locks the other (`SET revision=revision`), they can move apart: a barrier in the
+process takes the place of the lock. Who writes the fact holds it alone; who
+decides on the fact holds it shared from the read to its own commit. No commit
+then spans two databases.
+
+| Group | Rows | Tied by | Can it move alone? |
+| --- | --- | --- | --- |
+| **A. Registry**: registry, metadata, identities, entitlements, pools, links, logins, generations, renewals, grants, receipts, stops, browsers | 168 | See below | No smaller part. One commit |
+| **B. Hold and fences** | 1 | `account_controls.rs` writes only these two tables. Others only read the state (`child_capacity.rs`, `background_commands/queries.rs`, `portable.rs:134`) | Yes |
+| **C. Machines, enrolment tokens, usage** | 114 | Usage only reads `machines`, but refers to it by foreign key. No transaction of A writes a Machine; its 14 no-op updates only lock the row and check "not revoked", mostly also the key | Yes. Usage before or with Machines |
+| **D. Reset schedules and actions** | 28 | Only themselves | Yes, with `quota` |
+| **E. Admission policy and tool grants** | 1 | They write their own rows and read A (`p10_management/grants.rs:259`) | Yes, after A |
+| **F. Auth** with device bindings | about 1,200 | Only themselves. `portolan.rs:635` reads a session for a confirmation | Yes |
+
+Group A holds together through these writes:
+
+- `mutate_provider_accounts` (`provider_accounts.rs:509`) writes registry, receipt
+  and metadata. A revocation also writes logins, grants, links, identities, share
+  members and stops.
+- `mutate_browser_shares` (`browser_shares.rs:688`) raises the registry's revision
+  with the shares and stores the receipt. `browser_revocations.rs:47` writes
+  receipt, placement and navigations.
+- `bind_native_login_identity` (`logins/native_binding.rs:8`) writes registry, login and
+  renewal. A grant writes registry and grant (`grants.rs:263-265`).
+- `ensure_custom_endpoint_account` (`supply/extensions.rs:747`) writes registry,
+  metadata, identity, entitlement and pool.
+
+All its rows belong to one owner, so it could move owner by owner; there is only
+one. An "owed" item as for preferences could split off browsers or pools, but
+12 or 8 rows less do not pay for a second kind of half-finished revocation. The risk of
+A is in its code, not in the number of rows. So each file moves behind the single
+source first, one small commit each, and is compared there.
+
+**When.** A does not technically need Stage 8: creation and send only read it. With
+the barrier it could move earlier. That would replace the check in front of every
+Claude send while Claude still uses the old path, so it waits for Stage 8 by
+choice. B waits for the same reason. C has to wait for the last session, because
+`sessions` refer to `machines`; a Machine enrolled in the ledger could not get a
+session in the main Store. `users` have the same limit through `sessions` and
+`experiments`.
+
+The end of a revocation reads commands, subagents, swarms and workflows. Either
+they moved in Stage 9, or the check reads them in the main Store under the barrier.
+
+#### Claude stays exactly the same
+
+**The hold.** Today `refusal_recorder` first parks the account in memory, then
+stores the control, and only then is the worker's event acknowledged. If storing
+fails, the Machine keeps the event and sends it again. After the move this is the
+same code with another `Store` source. Four rules for the move:
+
+1. It holds `Cache.writes`, so no control can change meanwhile. A refusal that
+   arrives waits: its account is already parked and its event not acknowledged. If
+   a signal is pending at the start of the move, the move does not begin.
+2. State, reason, end, `updated_at_ms` and `revision` are copied as they are. A
+   new revision or time would look like a new release and start another round of
+   spacing, and would detach the holds that `quota` keeps for that revision.
+3. A control that cannot be read closes: `loaded` is false and every Claude send
+   is refused. "No row" means "ok" only after a complete read of a source whose
+   move is recorded with its count and digest.
+4. The move releases nothing, writes no fence and sends nothing to a Machine.
+
+Storing a hold must not wait for a frame. Today a send to an existing session reads
+from a snapshot and does not block the writer of the control. Therefore the barrier
+of B covers a decision and its commit, never the frame. The check in memory, which
+sees a refusal at once, stays the last one before the frame.
+
+**The spacing** is in memory: 15 s between first starts, a round of at most 24 h
+after a release, and recovery after a start or connection. It depends on the start
+of the process and on the control's release time. Rule 2 keeps that time, so the
+move adds no round and skips none. The move runs at a start that happens anyway;
+its spacing is that of every start.
+
+**The usage collector** has its own loop (`SA/usage.rs::run`, one pass every
+60 s, accounts one after another, oldest first). Whether an account is asked is
+decided by `usage-rate-limits.json`. A reservation is written and synced before the
+request. A missing file means a quiet window of 5 minutes, an unreadable one means
+no request at all. This file and `usage-renewals.json` do **not** move with the
+accounts. They follow alone, last, with these rules:
+
+- One commit takes over all timestamps, failures and backoffs. Nothing starts at
+  zero. The reservation is committed before the request, never as background work.
+- The old file is not deleted and not written again. A ledger without the record
+  of the move is closed; it is not "missing", which would allow a request after
+  5 minutes.
+- The loop, its interval, the limits and the order stay. The wake of `quota` may
+  not replace the loop for Claude accounts in the same release.
+- `just claude-boundary-check` fingerprints this code. The change of the limiter's
+  storage has to be named there as an intended change.
+
+#### Why a rollback cannot lose a hold
+
+| Moment | Where the hold is | What a restart or rollback finds |
+| --- | --- | --- |
+| Before the ledger commit | Main Store | The main rows. A mark without a commit is taken back |
+| A refusal during the move | Memory, and unacknowledged at the Machine | The Machine sends the event again; it is stored where the domain is then |
+| After the ledger commit | Ledger | This release or a newer one reads the ledger |
+| Rollback to a release that reads the format | Ledger | The same hold, same revision |
+| Rollback to an older release | Ledger | Refused by the host's floor, and by the release itself. Otherwise it would show the old rows, perhaps without the hold |
+| Only one database restored | Lost | Closed. No Claude send until the matching file is back |
+
+A restore of both files from an older backup can miss a newer hold. That is so
+today as well. After such a restore Claude accounts should start held until a
+person releases them; this is a change and therefore an open point.
+
+#### Order and crash points
+
+1. Write down today's answers as tests, and take the decisions out of the SQL as
+   pure functions (hold, outage, placement). No move, no change.
+2. One source for each domain: main tables, ledger, or **lost**. A test names the
+   files that may contain the SQL. The other domains call its functions.
+3. Core tables, import and comparison, not connected. Generation and gate, first
+   used by moved sessions of other providers next to the old protected write.
+4. A release that reads the new format. Then the host records the floor.
+5. After Stage 8, each at a person's request, each its own commit with its own
+   record of the move, and with some days in between:
+   1. **C**, usage and Machines. No rule about accounts changes. It uses the barrier
+      first, where a mistake cannot open an account.
+   2. **A**, the registry.
+   3. **B**, hold and fences. One row, compared by eye as well.
+6. **E** and supply. **F** as decided by the owner, at any time after its children.
+7. **D**, then the limiter and renewals. Claude last.
+
+C needs the owner's first answer below. If it is late, A and B can go before C; the
+barrier works in both directions.
+
+Each move of step 5 follows preferences:
+
+| Crash | After it |
+| --- | --- |
+| Before the mark | Nothing happened |
+| After the mark, before the ledger commit | Start finds no record in the ledger, takes the mark back and serves the main rows |
+| After the ledger commit, before the mark says "moved" | Start finds the record, completes the mark and serves the ledger. Nothing is copied again |
+| While a login, revocation, wipe or fence is under way | Its receipt is copied with its state. The reconciler continues it with the same operation ID. An uncertain one stays uncertain |
+| While a send is under way | The move takes the gates and the barrier alone and waits. If one does not come free within its limit, the move is given up and the mark taken back |
+
+The way back is the release from step 4, not an older one. There is no export.
+
+**Format.** A, B and C need a number each, because a release may read one and not
+the other, and after a move the floor must exclude every release that cannot. One
+reader may ship for all three. Quota actions with the limiter need one more, and so
+would auth. 2 to 4 are taken and the catalog also needs
+one, so the numbers are given when the readers ship. `READER`
+may rise only in a release that serves everything of the format. For B that means
+the hold in every check, not only in the views.
+
+#### Open points
+
+For the owner. None of these is decided or implemented here:
+
+1. **Auth in the ledger.** Hashed tokens, passkeys, enrolment token hashes and
+   Cardea proofs are in the main Store today. In `home.sqlite3` they would be in
+   its backups and next to Pack state. Options: `home.sqlite3`; a small Core file
+   `auth.sqlite3` with its own backup rule; keep them until Stage 11. Recommended:
+   the separate file. One commit with other domains is hardly needed. `machines`
+   holds public keys and its enrolment tokens; the same answer applies to them.
+   Group C needs this answer first, groups A and B do not. The receipts in A name
+   identities and key fingerprints; step 2 has to confirm that they hold no secret.
+2. **Hold after a restore.** Start Claude accounts held after a restore from a
+   backup? Recommended: yes. It is a change of who may send.
+3. **The old rows** still contain token hashes and login receipts after a move.
+   When are they erased? They also are the only comparison if something is wrong.
+4. **The limiter.** It may also stay a file for good. That is the least risk for
+   Claude, at the price of one more file in the backup. Recommended: leave it.
+
+5. **Who may enroll and revoke a Machine from the command line?** Now whoever can
+   open the Store file. Afterwards a signed-in owner, or also the local operator
+   for the case that nobody can sign in? Needed before group C.
+
+For other tracks:
+
+| Track | Request |
+| --- | --- |
+| Ledger | Format numbers as above. A Core commit that can check another domain's Core rows. The barrier between both databases. A shared gate per account that is held over a frame write, with a time limit |
+| Session rules | The session turn carries account, generation and Machine, and stores them in the commit that proposes the send |
+| Queue | "Account held", "outage" and "next start" stay inputs. They never remove or resend a queued prompt |
+| Calls, commands, subagents, workflows | Call one function for the account check instead of SQL of their own. Open work names its account generation, so that a revocation can count it |
+| Catalog, Agents | `entitlements` move with the registry. Offerings and `agents.rs` stop writing `account_metadata` directly |
+| Subagents | One function each for "how many workers run on this Machine" and "does this account still have one", swarm workers included |
+| Plugins | The Catalog keeps the signed releases that logins were made with. It reads the login receipts for that (`sqlite.rs:5063`) and needs a function instead |
+
+#### Left over from other domains
+
+**Swarms and automations in the account checks.** `child_capacity.rs` and
+`revocation/completion.rs:75` still count `swarm_members`. No code writes that
+table any more. They must **not** ask the ledger instead: a worker of a swarm is
+started through the subagent path (`RT/swarms/effects.rs::start`) and is a row of
+`subagent_sessions` with its account and Machine. Both checks count that row
+already. Counting the actor's members as well would count each worker twice, and
+would fill the limit of a Machine with half of its workers.
+
+A run of an automation is a session. A revocation captures the sessions of the
+account when it begins, and each needs a confirmed stop; `completion.rs` never read
+`automation_runs`. A run without a session yet cannot get one, because the
+creation finds the account revoked.
+
+So both follow the subagents: the terms for `swarm_members` go away together
+with the table, and the count of `subagent_sessions` changes its source when
+subagents move. A test has to show first that a swarm's worker takes a place on
+its Machine and holds back the end of a revocation.
+
+**Push subscriptions** (`web_push_subscriptions`, capabilities, automation
+preferences; no rows). They hold the keys of a browser and an address that anyone
+can send to, so they count as secrets and belong to group F. The three tables move
+together: the generation of the subscription guards the other two and the late
+"gone" answer of a push service. A sign-out removes them in a second transaction
+after the session (`product_auth_api.rs:1003`); in one place both are one commit,
+and a crash can no longer leave a signed-out browser subscribed. A removal also
+writes the Portolan outbox, which stays an "owed" item until `catalog` has it. The
+delivery handler reads one subscription at the moment of the push. No key enters
+an effect, a message or the state of `principal:<user>`. The VAPID key stays a
+file.
+
+**Commands that open the Store themselves** (`components/cli/src/cli.rs`):
+
+| Command | Today | Before group C moves |
+| --- | --- | --- |
+| `machine-enroll`, `machine-revoke` | A second process migrates the main Store and writes `machines` or a token | They ask the Controller. A second process is outside the barrier, and after the move it would write the rows left behind: a revocation would report success and revoke nothing |
+| `store-copy` | Copies PostgreSQL into a new SQLite file | It refuses a source with a mark of a moved domain, because the copy would be without the ledger's part. Ends with PostgreSQL in Stage 11 |
+
+Until the first two can ask the Controller they have to fail, with a clear text,
+as soon as the mark is set. Today access to the file is enough to use them. Asking
+the Controller needs an identity, so this is a question of access for the owner.
+
+**Known gaps today**, found in the review of OVH and not caused by this plan. Both
+are for a later fix of the Machine, which this change does not touch:
+
+- A Machine replaces a worker after a rollout by itself
+  (`try_admit_rollout_cutover` in `machine_broker/crashed_drain.rs`). It asks its
+  own admission, not the Controller's hold. So the worker of a held account can be
+  stopped and started again. Neither the hold nor its move covers this.
+- `authentication_failed` (a 403) and a disabled account, reported as
+  `invalid_request`, are no hold (`claude_hold.rs::classify`). If a start fails
+  with one of them, the Machine can still start a second time with its previous
+  generation (`machine_broker.rs`, "worker generation failed; falling back").
+
+The move copies the rules as they are. It neither closes these gaps nor may widen
+them.
+
+**What has to be proven before step 5.** These tests do not exist yet:
+
+- The same answers from both sources over random changes, errors included.
+- A kill at each crash point, with a Claude hold set before, during and after.
+- A fake Machine sees the same frames at the same times, over a move, a restart
+  and a rollback; a held account gets none.
+- The collector asks a fake provider no more often than without the move.
+- For each barrier: a revocation, an enrolment or a hold against a decision that
+  runs at the same time. The result is one of the two orders, never a mix.
+
+### Moving plugins, projects, subagents, receipts and experiments
+
+Design only, in [domains.md](domains.md), one section for each. Plugins and the
+placement of projects move with the Machine registry in Stage 10 and send nothing
+to a Machine. Observed subagents move with the transcript of their parent, Agent
+API receipts and the assignment to an experiment with their session, managed
+subagents with calls.
+
 ### What the live switch still needs
 
 The writer, its tables and the projection exist and no live path uses them.
@@ -1229,8 +1965,8 @@ before its needs are met; only its switch waits.
 | **3. Transcript reducer** (`matrix/transcript-reducer`) | Reducer with open parts and reload, no I/O | Move `EventReducer` to its own crate; save and load its state; test that a reload at any event gives the same rows | M | — |
 | **4. Claude check** (`matrix/claude-safety`) | A command that passes or fails a Controller release for Claude | Record the baseline; compare launch fields and OVH desired set; compare commands sent to a fake Machine on start, handover and rollback | M | — |
 | **5. Rollback floor** (Matrix and Columbus) | Activator refuses releases that cannot read the ledger | Declare the reader in `source.json`; add the floor; open the ledger in `--check-startup-admission`; return after repeated failed starts | M | 1 for the final format |
-| **6. Transcript switch** | No output lost when the Controller is killed; not yet for Claude | Writer with `D` and inbox; Hub reads the inbox by cursor; sealing and copy of old rows; worker limit on Hawk and Falcon | L | 1, 3, 4, 5, backup |
-| **7. Library and sessions** | All sessions except Claude are actors | `library` with folders, places and draft documents; fence, move and return; provider by provider; experiments move with them | L | 2, 6 |
+| **6. Transcript switch** | No output lost when the Controller is killed; not yet for Claude | Writer with `D` and inbox; Hub reads the inbox by cursor; sealing and copy of old rows; worker limit on Hawk and Falcon | L | 1, 3, 4, 5, backup; the Stage 6 rows of the bridge for calls |
+| **7. Library and sessions** | All sessions except Claude are actors | `library` with folders, places and draft documents; fence, move and return; provider by provider; experiments move with them | L | 2, 6; before the first session with calls, the Stage 7 rows of the bridge for calls |
 | **8. Claude sessions** | Transcript and sessions of Claude are actors | Run the Claude check; move one idle session; move the rest and their experiment assignments | S | 7 with all other providers moved |
 | **9. Calls and work** | Calls, notices, watches and tasks are actors | Move notices and watches; move tasks; move calls and workflows and remove `session_work` and the old locks | L | 8 |
 | **10. Domains** | Each domain in the ledger | Swarm and automation first; then plugins, catalog with agents; preferences once Rust slots exist; then accounts, auth and Machines, Claude rows last | XL, in parts | 1, 4, 5; leases from 2; Claude rows need 8; preferences need Rust slots of 1 |

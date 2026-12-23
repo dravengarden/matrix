@@ -12,11 +12,20 @@ use super::{
     submit_bg_notice_if_enqueued,
 };
 use crate::machine_protocol::background_command::{Command, ReconcileEntry, Response};
+use crate::server::managed_calls::{
+    MAX_CONFLICT_RETRIES, Transition, transition_accepted_if, transition_unknown_if,
+};
 use crate::store::background_commands::{
     BackgroundCleanupState, BackgroundCommandRecord, BackgroundCommandState,
     SettleBackgroundCommand, completion_id_for_bg_command,
 };
-use crate::store::{NoticeDeliveryState, NoticeEchoEvidence};
+use crate::store::{CallNoticeDelivery, NoticeDeliveryState, NoticeEchoEvidence};
+
+/// The session of a notice and its delivery ID.
+type NoticeId = (String, String);
+
+#[cfg(test)]
+mod notice_tests;
 
 const RECONCILE_INTERVAL: Duration = Duration::from_secs(30);
 const FULL_MANIFEST_EVERY_TICKS: u64 = 20; // 20 * 30s = 10 minutes
@@ -42,7 +51,7 @@ pub fn on_machine_connected(state: &Arc<AppState>, machine_id: String) {
 /// on startup, reconciles all active/unconfirmed rows every 30 s, and sweeps
 /// full Target Machine manifests (`include_all_manifests: true`) every 10 m.
 pub async fn run_reconciler(state: Arc<AppState>, mut shutdown: watch::Receiver<bool>) {
-    recover_unsettled_notices(&state).await;
+    let mut waiting = recover_unsettled_notices(&state).await;
     let mut tick_count: u64 = 0;
     loop {
         tokio::select! {
@@ -56,6 +65,7 @@ pub async fn run_reconciler(state: Arc<AppState>, mut shutdown: watch::Receiver<
         if *shutdown.borrow() {
             break;
         }
+        waiting = retry_notices(&state, waiting).await;
         tick_count = tick_count.saturating_add(1);
         let include_all = tick_count.is_multiple_of(FULL_MANIFEST_EVERY_TICKS);
         let machines = state
@@ -374,9 +384,11 @@ async fn should_purge_confirmed_terminal(
 
 /// Recover unsettled `background_command_notices` on Controller startup
 /// (including roll-forward adoption of already-echoed `bg-command-notice:*`).
-pub async fn recover_unsettled_notices(state: &Arc<AppState>) {
+/// Returns the notices to try again, each of them logged once.
+async fn recover_unsettled_notices(state: &Arc<AppState>) -> Vec<NoticeId> {
+    let mut waiting = Vec::new();
     let Some(store) = state.store.as_ref() else {
-        return;
+        return waiting;
     };
     if let Ok(active_sessions) = store
         .active_or_unconfirmed_background_command_sessions()
@@ -393,101 +405,142 @@ pub async fn recover_unsettled_notices(state: &Arc<AppState>) {
             .unsettled_background_command_notices_page(after, NOTICE_PAGE_SIZE)
             .await
         else {
-            return;
+            return waiting;
         };
         let len = page.len();
         if let Some(last) = page.last() {
             cursor = Some((last.created_at_ms, last.completion_id.clone()));
         }
         for notice in page {
-            reconcile_one_bg_notice(state, store, notice).await;
+            let id = (notice.parent_session_id, notice.completion_id);
+            if let Err(error) = reconcile_one_bg_notice(state, store, &id).await {
+                tracing::warn!(
+                    parent = %id.0,
+                    completion_id = %id.1,
+                    error = format!("{error:#}"),
+                    "background command notice cannot be settled yet; trying again until it can"
+                );
+                waiting.push(id);
+            }
         }
         if i64::try_from(len).unwrap_or(0) < NOTICE_PAGE_SIZE {
             break;
         }
     }
+    waiting
 }
 
+/// Settle the notices that the start could not, because their session or the
+/// Store could not be read or written then. Returns those still left.
+async fn retry_notices(state: &Arc<AppState>, waiting: Vec<NoticeId>) -> Vec<NoticeId> {
+    let Some(store) = state.store.as_ref() else {
+        return waiting;
+    };
+    let mut left = Vec::new();
+    for id in waiting {
+        if reconcile_one_bg_notice(state, store, &id).await.is_err() {
+            left.push(id);
+        }
+    }
+    left
+}
+
+/// Settle one notice of an earlier Controller by what its session shows, unless
+/// this Controller is delivering or withdrawing it. An error: try again.
 async fn reconcile_one_bg_notice(
     state: &Arc<AppState>,
     store: &crate::store::Store,
-    notice: crate::store::background_commands::BackgroundCommandNoticeRecord,
-) {
-    let now = now_ms();
-    let parent = &notice.parent_session_id;
-    let cid = &notice.completion_id;
-    let Ok(evidence) = store.call_notice_echo_outcome(parent, cid).await else {
-        return;
-    };
-    match evidence {
+    (parent, cid): &NoticeId,
+) -> anyhow::Result<()> {
+    for _ in 0..MAX_CONFLICT_RETRIES {
+        if state.hub.is_notice_withdrawing(parent, cid) || state.hub.is_notice_claiming(parent, cid)
+        {
+            return Ok(());
+        }
+        let Some(notice) = store
+            .call_notice_by_parent_completion_id(parent, cid)
+            .await?
+        else {
+            return Ok(());
+        };
+        if notice.state == NoticeDeliveryState::Consumed {
+            return Ok(());
+        }
+        let evidence = store.call_notice_echo_outcome(parent, cid).await?;
+        match settle_bg_notice(state, store, &notice, evidence).await? {
+            Transition::Done => return Ok(()),
+            Transition::Retry => anyhow::bail!("the notice could not be written"),
+            Transition::Conflict => {}
+        }
+    }
+    anyhow::bail!("the notice keeps changing")
+}
+
+async fn settle_bg_notice(
+    state: &Arc<AppState>,
+    store: &crate::store::Store,
+    notice: &CallNoticeDelivery,
+    evidence: NoticeEchoEvidence,
+) -> anyhow::Result<Transition> {
+    let (hub, now) = (&state.hub, now_ms());
+    let (parent, cid) = (&notice.parent_session_id, &notice.completion_id);
+    let enqueued = notice.state == NoticeDeliveryState::Enqueued;
+    let settled = notice.state == NoticeDeliveryState::Unknown;
+    let (reason, echo_seq, drop_copy) = match evidence {
         NoticeEchoEvidence::Echoed {
             echo_seq,
             turn_completed: Some(true),
             ..
         } => {
-            let _ = store
+            store
                 .mark_call_notice_consumed(parent, cid, "turn_completed", Some(echo_seq), now)
-                .await;
-            let _ = state.hub.remove_queued_by_cmid(parent, cid);
-            return;
+                .await?;
+            let _ = hub.remove_queued_by_cmid(parent, cid);
+            return Ok(Transition::Done);
         }
+        NoticeEchoEvidence::Echoed {
+            turn_completed: Some(false),
+            ..
+        }
+        | NoticeEchoEvidence::Echoed {
+            superseded_by_user_turn: true,
+            ..
+        } if settled => {
+            let _ = hub.remove_queued_by_cmid(parent, cid);
+            return Ok(Transition::Done);
+        }
+        _ if settled => return Ok(Transition::Done),
         NoticeEchoEvidence::Echoed {
             echo_seq,
             turn_completed: Some(false),
             ..
-        } => {
-            let _ = store
-                .mark_call_notice_unknown(parent, cid, "turn_not_completed", Some(echo_seq), now)
-                .await;
-            let _ = state.hub.remove_queued_by_cmid(parent, cid);
-            return;
-        }
+        } => ("turn_not_completed", Some(echo_seq), true),
         NoticeEchoEvidence::Echoed {
             echo_seq,
             superseded_by_user_turn: true,
             ..
-        } => {
-            let _ = store
-                .mark_call_notice_unknown(
-                    parent,
-                    cid,
-                    "superseded_by_user_turn",
-                    Some(echo_seq),
-                    now,
-                )
-                .await;
-            let _ = state.hub.remove_queued_by_cmid(parent, cid);
-            return;
-        }
+        } => ("superseded_by_user_turn", Some(echo_seq), true),
         NoticeEchoEvidence::Echoed { echo_seq, .. } => {
-            if notice.state == NoticeDeliveryState::Enqueued {
-                let _ = store
-                    .mark_call_notice_accepted(parent, cid, echo_seq, now)
-                    .await;
-            }
-            return;
+            return Ok(if enqueued {
+                transition_accepted_if(hub, store, notice, echo_seq, now).await
+            } else {
+                Transition::Done
+            });
         }
-        NoticeEchoEvidence::Absent => {}
-    }
-
-    if notice.state == NoticeDeliveryState::Accepted {
-        let _ = store
-            .mark_call_notice_unknown(parent, cid, "transcript_cleared", notice.echo_seq, now)
-            .await;
-        return;
-    }
-    if notice.state != NoticeDeliveryState::Enqueued {
-        return;
-    }
-    if notice.dispatch_started_at_ms.is_some() {
-        let _ = store
-            .mark_call_notice_unknown(parent, cid, "dispatch_unconfirmed", None, now)
-            .await;
-        return;
-    }
-    if state.hub.has_queued_cmid(parent, cid) {
-        let _ = state.hub.wake_queued_call_notice(parent, cid);
-    } else if let Ok(Some(rec)) = store.background_command(parent, &notice.command_id).await {
-        submit_bg_notice_if_enqueued(state, &rec).await;
-    }
+        NoticeEchoEvidence::Unclear if enqueued => ("dispatch_unconfirmed", None, true),
+        NoticeEchoEvidence::Unclear => return Ok(Transition::Done),
+        NoticeEchoEvidence::Absent if !enqueued => ("transcript_cleared", notice.echo_seq, false),
+        NoticeEchoEvidence::Absent if notice.dispatch_started_at_ms.is_some() => {
+            ("dispatch_unconfirmed", None, false)
+        }
+        NoticeEchoEvidence::Absent => {
+            if hub.has_queued_cmid(parent, cid) {
+                let _ = hub.wake_queued_call_notice(parent, cid);
+            } else if let Some(record) = store.background_command(parent, &notice.call_id).await? {
+                submit_bg_notice_if_enqueued(state, &record).await;
+            }
+            return Ok(Transition::Done);
+        }
+    };
+    Ok(transition_unknown_if(hub, store, notice, reason, echo_seq, now, drop_copy).await)
 }
