@@ -34,7 +34,7 @@ export function SessionSupervisorToggleView({
       spacing={0.25}
       data-session-supervisor-settings
       data-supervisor-status={state.status}
-      sx={{ pt: desktop ? 0.5 : 0.75 }}
+      sx={desktop ? { pt: 0.5 } : { pt: 0.75, pb: 1 }}
     >
       <Stack
         direction="row"
