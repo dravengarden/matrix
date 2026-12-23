@@ -1,6 +1,9 @@
 use anyhow::Result;
 
-use crate::managed_calls::lifecycle::Record;
+use crate::{
+    managed_calls::lifecycle::Record,
+    store::{experiments::ExperimentTables, ledger_place::Domain as _},
+};
 
 use super::super::super::EvalAccountWindow;
 use super::{EvalLedger, EvalTimeKey, Store, millis, read_ledger, sql};
@@ -99,6 +102,20 @@ impl Store {
         after: i64,
         limit: i64,
     ) -> Result<Vec<EvalExperimentTransition>> {
+        let place = ExperimentTables::place(self).stay().await?;
+        if let Some(home) = place.home() {
+            let rows = home.audit_after(after, limit).await?;
+            return Ok(rows
+                .into_iter()
+                .map(|row| EvalExperimentTransition {
+                    id: row.id,
+                    experiment_id: row.experiment_id,
+                    after_revision: row.after_revision,
+                    action: row.action,
+                    ts_ms: row.ts_ms,
+                })
+                .collect());
+        }
         Ok(read_source!(self, |pool, _postgres| {
             sql::query_as(
                 "SELECT id, experiment_id, after_revision, action, ts_ms FROM experiment_audit_log

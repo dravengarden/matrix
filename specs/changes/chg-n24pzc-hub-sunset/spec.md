@@ -390,6 +390,9 @@ another release writes it.
 | 8 | Task acknowledgements | 9 |
 | 9 | Incidents | 10 |
 | 10 | Sessions are actors | 7 |
+| 11 | Project placement | 10 |
+| 12 | Receipts of the Agent API | 10 |
+| 13 | Definitions of the experiments. Their assignments stay with the sessions | 10 |
 
 | Situation | Way back |
 | --- | --- |
