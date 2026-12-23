@@ -4,20 +4,8 @@ use anyhow::Result;
 
 use super::super::classify_prompt_origin;
 use crate::context_rollover::{AGENT_SWITCH_UPDATE, CLEAR_UPDATE, MARKER, resumes_native};
-use crate::store::transcript_steps::{PROMPT, TURN_END};
+use crate::store::transcript_steps::{PROMPT, Segments, TURN_END};
 use crate::store::transcripts::{Find, Kind, Order, Row, Transcript};
-
-/// Which agent of the session wrote a row: the first sequence and the number of
-/// each, in order.
-pub(super) struct Segments(pub(super) Vec<(i64, i32)>);
-
-impl Segments {
-    fn agent(&self, seq: u64) -> i32 {
-        let begun = |(start, _): &(i64, i32)| u64::try_from(*start).unwrap_or(0) <= seq;
-        let index = self.0.partition_point(begun).checked_sub(1);
-        index.map_or(1, |index| self.0[index].1)
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(clippy::struct_excessive_bools)]

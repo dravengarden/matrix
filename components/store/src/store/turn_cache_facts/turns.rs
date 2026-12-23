@@ -5,8 +5,9 @@ use std::collections::HashSet;
 use anyhow::{Context as _, Result};
 use serde_json::Value;
 
-use super::{BackfillState, ProjectionMode, Segments, Turn, Window};
+use super::{BackfillState, ProjectionMode, Turn, Window, retained_since};
 use crate::store::observed_sql as sql;
+use crate::store::transcript_steps::{Segments, TURN_END};
 use crate::store::transcripts::{Find, Row, Transcript};
 use crate::store::{StorageBackend, Store};
 
@@ -18,9 +19,6 @@ pub(super) struct Scan {
     pub(super) cursor: (String, i64),
     pub(super) completed: bool,
 }
-
-pub(super) const SEGMENTS: &str = "SELECT start_seq, agent_no FROM session_agent_segments \
-     WHERE session_id = $1 ORDER BY start_seq";
 
 macro_rules! known {
     ($created:literal) => {
@@ -135,9 +133,39 @@ impl Store {
         }
     }
 
-    async fn agent_segments(&self, session_id: &str) -> Result<Segments> {
-        let segments = all!(self, SEGMENTS, session_id).context("read agent segments")?;
-        Ok(Segments(segments))
+    /// Record the turns without a fact, before a clear or purge takes their rows
+    /// out of the ledger.
+    pub(in crate::store) async fn project_missing_turns(&self, session_id: &str) -> Result<()> {
+        let segments = self.agent_segments(session_id).await?;
+        let known = self.known_turns(session_id).await?;
+        let ends = Find {
+            kinds: &[TURN_END],
+            ..Find::default()
+        };
+        let (turns, _, _) = {
+            let mut rows = self.transcript(session_id).await?;
+            missing(&mut rows, &segments, &known, retained_since(), &ends).await?
+        };
+        for turn in &turns {
+            let mode = ProjectionMode::BackfillMissing;
+            match &self.backend {
+                StorageBackend::Postgres(db) => {
+                    db.write_turn_cache_fact(session_id, turn, mode).await?
+                }
+                StorageBackend::Sqlite(db) => {
+                    db.write_turn_cache_fact(session_id, turn, mode).await?
+                }
+            };
+        }
+        Ok(())
+    }
+
+    async fn known_turns(&self, session_id: &str) -> Result<Vec<(i64,)>> {
+        let known = match &self.backend {
+            StorageBackend::Postgres(_) => KNOWN_PG,
+            StorageBackend::Sqlite(_) => KNOWN_SQLITE,
+        };
+        Ok(all!(self, known, session_id)?)
     }
 
     /// The turns without a fact in the next `limit` rows after the cursor. A
@@ -210,11 +238,7 @@ impl Store {
         cutoff_ms: i64,
         scan: &mut Scan,
     ) -> Result<Option<i64>> {
-        let known = match &self.backend {
-            StorageBackend::Postgres(_) => KNOWN_PG,
-            StorageBackend::Sqlite(_) => KNOWN_SQLITE,
-        };
-        let known: Vec<(i64,)> = all!(self, known, session)?;
+        let known = self.known_turns(session).await?;
         let segments = self.agent_segments(session).await?;
         let mut rows = self.transcript(session).await?;
         let (turns, seen, last) = missing(&mut rows, &segments, &known, cutoff_ms, page).await?;

@@ -2,7 +2,7 @@
 
 use std::ops::ControlFlow;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 
 use super::observed_sql as sql;
 use super::transcripts::{Find, Kind, Order, Row, Transcript, Within};
@@ -89,15 +89,55 @@ impl Transcript<'_> {
     }
 }
 
+/// Which agent of the session wrote a row: the first sequence and the number of
+/// each, in order.
+pub(super) struct Segments(pub(super) Vec<(i64, i32)>);
+
+pub(super) const SEGMENTS: &str = "SELECT start_seq, agent_no FROM session_agent_segments \
+     WHERE session_id = $1 ORDER BY start_seq";
+
+impl Segments {
+    pub(super) fn agent(&self, seq: u64) -> i32 {
+        let begun = |(start, _): &(i64, i32)| u64::try_from(*start).unwrap_or(0) <= seq;
+        let index = self.0.partition_point(begun).checked_sub(1);
+        index.map_or(1, |index| self.0[index].1)
+    }
+}
+
 impl Store {
-    /// Whether a transaction of the main Store cannot read this session. It
+    pub(super) async fn agent_segments(&self, session_id: &str) -> Result<Segments> {
+        let segments = match &self.backend {
+            StorageBackend::Postgres(db) => {
+                let query = sql::query_as(SEGMENTS).bind(session_id);
+                query.fetch_all(&db.pool).await
+            }
+            StorageBackend::Sqlite(db) => {
+                let query = sql::query_as(SEGMENTS).bind(session_id);
+                query.fetch_all(&db.pool).await
+            }
+        };
+        Ok(Segments(segments.context("read agent segments")?))
+    }
+
+    /// Which of the sessions a transaction of the main Store cannot read. Others
     /// may move right after the answer.
-    pub(super) async fn transcript_moved(&self, session: &str) -> Result<bool> {
+    pub(super) async fn moved_among(&self, sessions: Vec<String>) -> Result<Vec<String>> {
         let StorageBackend::Sqlite(db) = &self.backend else {
-            return Ok(false);
+            return Ok(Vec::new());
         };
         let mut connection = sql::acquire(&db.pool).await?;
-        let rows = Self::transcript_in(&mut *connection, session).await?;
-        Ok(matches!(rows, Within::Moved))
+        let mut moved = Vec::new();
+        for session in sessions {
+            let rows = Self::transcript_in(&mut *connection, &session).await?;
+            if matches!(rows, Within::Moved) {
+                moved.push(session);
+            }
+        }
+        Ok(moved)
+    }
+
+    pub(super) async fn transcript_moved(&self, session: &str) -> Result<bool> {
+        let moved = self.moved_among(vec![session.to_owned()]).await?;
+        Ok(!moved.is_empty())
     }
 }

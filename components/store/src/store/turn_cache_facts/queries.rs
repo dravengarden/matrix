@@ -25,8 +25,8 @@ use transactions::{
     begin_read_tx_pg, begin_read_tx_sqlite, begin_write_tx_pg, begin_write_tx_sqlite,
 };
 
-use turns::{KNOWN_PG, KNOWN_SQLITE, SEGMENTS, ended, missing};
-use window::{Segments, Window};
+use turns::{KNOWN_PG, KNOWN_SQLITE, ended, missing};
+use window::Window;
 
 use super::{
     AccountCacheMetrics, BackfillProgress, CacheMetricsCoverage, CacheMetricsTotals,
@@ -37,9 +37,17 @@ use super::{
 };
 use crate::agent_model::{Event, TurnUsage};
 use crate::model::Envelope;
-use crate::store::transcript_steps::TURN_END;
+use crate::store::transcript_steps::{SEGMENTS, Segments, TURN_END};
 use crate::store::transcripts::{Find, Within};
 use crate::store::{PostgresStorage, SqliteStorage, StorageBackend, Store};
+
+/// Older turns get no fact.
+fn retained_since() -> i64 {
+    let retention_ms = DEFAULT_RETENTION_DAYS.saturating_mul(86_400_000);
+    chrono::Utc::now()
+        .timestamp_millis()
+        .saturating_sub(retention_ms)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ProjectionMode {
@@ -707,9 +715,6 @@ macro_rules! impl_turn_cache_backend {
             tx: &mut sqlx::Transaction<'_, $db>,
             session_id: &str,
         ) -> Result<usize> {
-            let cutoff_ms = chrono::Utc::now()
-                .timestamp_millis()
-                .saturating_sub(DEFAULT_RETENTION_DAYS.saturating_mul(86_400_000));
             let segments = Segments(
                 sql::query_as(SEGMENTS).bind(session_id).fetch_all(&mut **tx).await?,
             );
@@ -718,7 +723,7 @@ macro_rules! impl_turn_cache_backend {
             let ends = Find { kinds: &[TURN_END], limit: usize::MAX, ..Find::default() };
             let (turns, _, _) = match Store::transcript_in(&mut **tx, session_id).await? {
                 Within::Here(mut rows) => {
-                    missing(&mut rows, &segments, &known, cutoff_ms, &ends).await?
+                    missing(&mut rows, &segments, &known, retained_since(), &ends).await?
                 }
                 // `eval_sources::pre_delete` did it before the transaction.
                 Within::Moved => return Ok(0),

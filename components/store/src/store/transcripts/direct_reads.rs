@@ -20,11 +20,9 @@ const OWN: &[&str] = &[
 const LEFT: &[(&str, usize)] = &[
     ("store.rs", 13),
     ("store/context_start.rs", 3),
-    ("store/eval_sources/pre_delete.rs", 1),
     ("store/managed_calls.rs", 1),
     ("store/managed_calls/notice_delivery/projection.rs", 3),
-    ("store/native_conversation_purges/queries.rs", 6),
-    ("store/native_conversation_purges/writers.rs", 2),
+    ("store/native_conversation_purges/queries.rs", 2),
     ("store/restore.rs", 8),
     ("store/session_agents/advance.rs", 1),
     ("store/session_lineage/explore.rs", 8),

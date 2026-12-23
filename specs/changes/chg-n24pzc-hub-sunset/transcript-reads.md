@@ -83,15 +83,15 @@ before the ledger's commit.
 | the same: `undelivered_widget_decisions` | Decisions without an echo, joined with widgets | Two steps, `outline` by `cmid` |
 | `managed_calls/notice_delivery.rs`: `adopt_legacy_call_notice_atomic`, `update_pending_with_notice_ops`, with `notice_delivery/echo.rs` | What became of a notice. **T** | `find` by `cmid` and by kind. For a moved session before the transaction, and after an adoption again (done) |
 | `managed_calls/wait_observation.rs`: counts | Notices with an echo, joined with calls, under a time limit | Two steps, `outline` by `cmid` |
-| `native_conversation_purges/queries.rs`: `check_references_*` | Is a native conversation still named, over all sessions. **T** | Two steps, `anchor`, `find` by kind. An error must keep the conversation |
-| `native_conversation_purges/writers.rs`: scopes of a purge | Child conversations of a session. **T** | `anchored`, `find` by kind |
+| `native_conversation_purges/queries.rs`: `check_references_*` | Is a native conversation still named, over all sessions. **T** | The transaction asks the rows it can read. Moved sessions are asked before it and again after the claim, `anchor`, `find` by kind. An error keeps the conversation (done) |
+| `native_conversation_purges/writers.rs`: scopes of a purge | Child conversations of a session. **T** | `anchored`, `find` by kind; a moved session before the transaction (done) |
 | `session_pinned_docs/queries.rs`: message lookup | First row of a message | `find` by kind, message ID in Rust |
 | `card_reads.rs`: `card_event_bounds`, `card_positions` | Bounds and positions of a card | `bounds`; `outline` |
 | `workflows/agent_queries.rs`: `durable_session_events_after` | Rows after a sequence, in steps | `find` |
 | the same: `record_workflow_agent_dispatch` | Highest sequence at a dispatch. **T** | `bounds` before the write, and the Hub's newest sequence (done) |
-| `turn_cache_facts/queries.rs`: `project_one`, `project_missing_for_session_*`, `backfill_turn_cache_facts_batch` | Facts of a turn, live, before a delete, and backfill over all sessions. **T** | `find` by kind; the agent of a row from `session_agent_segments` in Rust |
+| `turn_cache_facts/queries.rs`: `project_one`, `project_missing_for_session_*`, `backfill_turn_cache_facts_batch` | Facts of a turn, live, before a delete, and backfill over all sessions. **T** | `find` by kind; the agent of a row from `session_agent_segments` in Rust. `Store::project_turn_end` is for a moved session, after the commit of the ledger (done) |
 | `eval_sources/events.rs`: turn, event and previous-turn pages | Evals, joined with sessions and facts | `find` with `limit`, session and facts first |
-| `eval_sources/pre_delete.rs`: `completed_turn_query` | Last turn before a delete | `outline` newest by `turn_end` |
+| `eval_sources/pre_delete.rs`: `completed_turn_query` | Last turn before a delete, and for a moved session all that the delete needs from its transcript. **T** | `outline` newest by `turn_end`. A clear without an answer fails, a purge leaves out the session (done) |
 | `provider_accounts/legacy_cleanup.rs` | Sessions without any row. **T** | `bounds`. An error keeps the session (done) |
 | `copy.rs` | Copy of a whole Store to another backend | Must refuse a Store with moved sessions |
 

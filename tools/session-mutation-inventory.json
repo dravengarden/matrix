@@ -1402,6 +1402,7 @@
   },
   "components/store/src/store/eval_sources/pre_delete.rs": {
     "call:project_eval_session_batch": 1,
+    "call:project_missing_turns": 1,
     "call:purge_deleted_pg": 1,
     "call:purge_deleted_sqlite": 1,
     "call:purge_orphaned_prompt_dispatches": 1
@@ -1470,6 +1471,7 @@
   "components/store/src/store/native_conversation_purges/mod.rs": {
     "call:claim_pg": 1,
     "call:claim_sqlite": 1,
+    "call:claim_with_ledger": 1,
     "call:release_claim_to_pending": 1,
     "call:settle_completed": 1,
     "setting:SESSION_FORK_PREFIX": 2,
@@ -1862,7 +1864,7 @@
     "call:begin_with": 2
   },
   "components/store/src/store/turn_cache_facts/turns.rs": {
-    "call:write_turn_cache_fact": 2
+    "call:write_turn_cache_fact": 4
   },
   "components/store/src/store/usage_execution.rs": {
     "call:set_usage_execution_machine": 2
