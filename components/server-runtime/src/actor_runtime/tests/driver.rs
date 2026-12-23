@@ -384,7 +384,8 @@ async fn a_stop_with_nothing_to_finish_ends_at_once() -> Result<()> {
     stop.send_replace(true);
     running.await?;
     assert!(since.elapsed() < Duration::from_millis(500));
-    host.shutdown().await
+    host.shutdown().await?;
+    Ok(())
 }
 
 /// Records when each prompt went out, and fails after the send if told to.

@@ -438,13 +438,16 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
             let mut failed = None;
             tokio::select! {
                 biased;
-                _ = shutdown.wait_for(|stop| *stop) => {
+                // Without the guard that `wait_for` returns.
+                () = async { drop(shutdown.wait_for(|stop| *stop).await) } => {
                     unfinished.values().for_each(AbortHandle::abort);
                     // Nothing new starts. What is late is cut off after all.
                     let drained = async { while running.join_next().await.is_some() {} };
                     if tokio::time::timeout(DRAIN, drained).await.is_err() {
                         tracing::warn!("a stop cut off effects that did not finish in time");
                     }
+                    // They hold the ledger until they are gone.
+                    running.shutdown().await;
                     return;
                 }
                 Some(done) = running.join_next_with_id() => {
