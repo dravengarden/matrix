@@ -1470,6 +1470,7 @@ pub mod provider_reset_timer;
 pub use provider_reset_timer::*;
 
 pub mod persistence_lifetime;
+pub mod startup_phases;
 pub mod startup_restore;
 pub mod startup_tasks;
 pub use startup_restore::*;

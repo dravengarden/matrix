@@ -88,6 +88,7 @@ pub(super) async fn load_restored_sessions(
         .await
         .context("loading durable session recovery pins")?;
     add_setting_pins(hub, &mut pins);
+    super::super::startup_phases::done("recovery_pins");
     let loaded = store
         .load_startup_sessions(&pins)
         .await

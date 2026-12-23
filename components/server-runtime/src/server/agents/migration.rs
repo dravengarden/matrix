@@ -426,6 +426,7 @@ pub async fn startup(state: &AppState) {
     let Some(db) = state.store.as_ref() else {
         return;
     };
+    startup_phases::done("home_actors");
     let sessions = state.hub.session_list();
     let ids: Vec<&str> = sessions.iter().map(|meta| meta.id.as_str()).collect();
     for (meta, policy) in sessions.iter().zip(db.frozen_policies(&ids).await) {
@@ -439,6 +440,7 @@ pub async fn startup(state: &AppState) {
             Ok(None) => {}
         }
     }
+    startup_phases::done("agent_policies");
     defaults::observe(&state.accounts);
     match db.agent_owners().await {
         Err(error) => tracing::warn!(%error,"Agent owner scan failed"),
@@ -450,6 +452,7 @@ pub async fn startup(state: &AppState) {
             }
         }
     }
+    startup_phases::done("agent_migration");
     match db.load_session_folders().await {
         Ok(folders) => state.hub.restore_session_folders(folders),
         Err(error) => tracing::warn!(%error,"Agent folder refresh failed"),
