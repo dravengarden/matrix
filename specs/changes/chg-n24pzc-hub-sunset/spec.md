@@ -1700,9 +1700,37 @@ against a fake session. Nothing in production uses it yet. Its rules:
   `prompt_dispatches` row, which such a session does not write. An echo without
   an origin settles none of them.
 - **An error or no answer** changes nothing. The Controller looks and tries again.
-- **Known limit.** An echo that this release cannot decode and that names no
-  message leaves its notice waiting in the main Store. The session does not send
-  it again, but the row does not end by itself.
+- **An echo that nobody can read.** It cannot be decoded and names no message, so
+  its notice would wait for ever. The session says when the turn that could have
+  used the notice is over. The Controller then reads the transcript to its end. A
+  row that still waits without an echo becomes `unknown` with the reason
+  `echo_unreadable`. Nothing is sent again. A readable echo that is found later
+  still marks it as arrived.
+- **The owner closes such a notice.** The view says that delivery was never
+  confirmed. Closing is a task acknowledgement of its own kind, not the "seen" of
+  a finished task. Only a person may do it, and only for `echo_unreadable`. The
+  row stays `unknown`, and the session is not told.
+
+##### Recovery skips moved sessions
+
+**Hard condition for Stage 7:** no session with calls moves before this holds.
+
+The recovery of today reads every `enqueued` or `dispatch_unconfirmed` notice,
+whoever owns the session, and acts through the Hub. For a moved session the actor
+does this work. If both did it, two sides would settle one row, and the Hub could
+queue a notice that the actor has sent.
+
+- Before it reads or writes a notice, recovery asks who owns the session. An owner
+  that cannot be read means "not now", never "the Hub".
+- This holds for all of them: calls (`notice_delivery.rs`), peer and approval
+  notices and the sweep of unconfirmed ones (`notice_delivery/s3.rs`), approvals
+  (`approval/recovery.rs`, `approval/launch.rs`), background commands, subagents
+  and workflows (their `reconcile.rs`), and the return of prompts by a Machine
+  (`src/remote_runtime/notice_recovery.rs`).
+- One test runs both sides against one moved session: every recovery above and
+  the actor, in either order and again after a restart. Each notice is queued
+  once, only the actor's side changes its row, and the Hub queues nothing. The
+  test needs the owner table of the session actor and is written with it.
 
 #### Crash points
 
@@ -2248,7 +2276,7 @@ before its needs are met; only its switch waits.
 | **4. Claude check** (`matrix/claude-safety`) | A command that passes or fails a Controller release for Claude | Record the baseline; compare launch fields and OVH desired set; compare commands sent to a fake Machine on start, handover and rollback | M | — |
 | **5. Rollback floor** (Matrix and Columbus) | Activator refuses releases that cannot read the ledger | Declare the reader in `source.json`; add the floor; open the ledger in `--check-startup-admission`; return after repeated failed starts | M | 1 for the final format |
 | **6. Transcript switch** | No output lost when the Controller is killed; not yet for Claude | Writer with `D` and inbox; Hub reads the inbox by cursor; sealing and copy of old rows; worker limit on Hawk and Falcon | L | 1, 3, 4, 5, backup; the Stage 6 rows of the bridge for calls |
-| **7. Library and sessions** | All sessions except Claude are actors | `library` with folders, places and draft documents; fence, move and return; provider by provider. Widgets, pinned documents and experiments move on their own | L | 2, 6; before the first session with calls, the Stage 7 rows of the bridge for calls |
+| **7. Library and sessions** | All sessions except Claude are actors | `library` with folders, places and draft documents; fence, move and return; provider by provider. Widgets, pinned documents and experiments move on their own | L | 2, 6; before the first session with calls, the Stage 7 rows of the bridge for calls, and recovery that [skips moved sessions](#recovery-skips-moved-sessions) |
 | **8. Claude sessions** | Transcript and sessions of Claude are actors | Run the Claude check; move one idle session; move the rest | S | 7 with all other providers moved |
 | **9. Calls and work** | Calls, notices, watches and tasks are actors | Move notices and watches; move tasks; move calls and workflows and remove `session_work` and the old locks | L | 8 |
 | **10. Domains** | Each domain in the ledger | Swarm and automation first; then plugins, catalog with agents; preferences once Rust slots exist; then accounts, auth and Machines, Claude rows last | XL, in parts | 1, 4, 5; leases from 2; Claude rows need 8; preferences need Rust slots of 1 |
