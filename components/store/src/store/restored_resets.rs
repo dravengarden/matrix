@@ -150,15 +150,14 @@ impl Store {
 
     /// `None` if the file should have been observed and was not.
     async fn withdraw_restored_resets(&self, now_ms: i64) -> Result<Option<Vec<String>>> {
-        // Nobody can observe PostgreSQL, and a Store in memory has no copy.
+        // Nobody can observe PostgreSQL.
         let StorageBackend::Sqlite(db) = &self.backend else {
             return Ok(Some(Vec::new()));
         };
-        if db.durable_database_path().is_none() {
-            return Ok(Some(Vec::new()));
-        }
         let Some(last_restore) = self.origins.last_restore(DataFile::Main) else {
-            return Ok(None);
+            // Nor a Store in memory, but that has no copy to restore.
+            let in_memory = db.durable_database_path().is_none();
+            return Ok(in_memory.then(Vec::new));
         };
         let mut tx = sql::immediate(&db.pool, "settings::withdraw_resets").await?;
         let dealt: Option<String> = sql::query_scalar("SELECT value FROM settings WHERE key = $1")
