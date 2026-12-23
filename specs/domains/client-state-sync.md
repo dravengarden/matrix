@@ -63,6 +63,10 @@ events over a hole.
   including upgrade, bootstrap and liveness failures. Failed guards retire
   the socket without waiting for its late close callback. Foreground,
   network and delivery-recovery hints coalesce with pending retry work.
+  A resume (foreground or `online`) may end the wait twice: at once, and when
+  an HTTP response proves the network. Without a resume, HTTP evidence ends at
+  most one wait per 15 s. Early attempts are spread over 250 ms, stay
+  single-flight and do not reset the backoff.
   Exponential backoff uses jitter (first 1–1.25 s, capped at 15 s with
   a spread); admission alone does not reset retry pressure until the
   admitted socket has remained stable for 60 s. Explicit user retry or
@@ -84,6 +88,9 @@ events over a hole.
 - Verified-by: `test:web/src/syncStatus.test.ts::an outage earns a notice only after repeated failed reconnects, then stays until recovery`
 - Verified-by: `test:web/src/storeConnection.isolated.ts::bootstrap watchdog retires a stalled socket into one automatic backoff`
 - Verified-by: `test:web/src/storeConnection.isolated.ts::a failed foreground liveness probe and a stuck upgrade both back off`
+- Verified-by: `test:web/src/storeConnection.isolated.ts::a phone that resumes into a dead socket reconnects at once despite grown backoff`
+- Verified-by: `test:web/src/storeConnection.isolated.ts::an HTTP answer ends one backoff wait; a server that refuses sockets is not stormed`
+- Verified-by: `test:web/src/earlyReconnect.test.ts::a stream of HTTP answers without sockets stays bounded`
 
 ### req-6d3c5d: Durable mutations commit before transport
 
