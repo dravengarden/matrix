@@ -349,7 +349,7 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
             product_authentication,
             agent_api: Arc::new(agent_api::Bridge),
         });
-        capture_task = evals::install(&state, lifetime.store_shutdown())?;
+        capture_task = evals::install(&state, lifetime.store_shutdown(), &args.evals_vela_url)?;
         crate::register_active_app_state(&state);
         let web_push_task = spawn_notifications(&state);
         let automations_task = automations::engine::spawn(&state);
