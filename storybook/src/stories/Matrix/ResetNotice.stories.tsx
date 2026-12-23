@@ -1,10 +1,10 @@
 import React from "react";
 import { Box, Stack, Typography } from "@mui/material";
-import { DesktopProviderUsage } from "@cowboy/web/desktop/DesktopProviderUsage";
-import { ProviderUsageCard } from "@cowboy/web/InfoSheet";
-import type { NativeAccountUsage } from "@cowboy/web/nativeAccountUsage";
-import { UsageQuotaAccountActions } from "@cowboy/web/settings/v4/UsageQuotaAccountActions";
-import { applyUsageHostPlugins } from "@cowboy/web/usageLimits";
+import { DesktopProviderUsage } from "../../../../web/src/desktop/DesktopProviderUsage";
+import { ProviderUsageCard } from "../../../../web/src/InfoSheet";
+import type { NativeAccountUsage } from "../../../../web/src/nativeAccountUsage";
+import { UsageQuotaAccountActions } from "../../../../web/src/settings/v4/UsageQuotaAccountActions";
+import { applyUsageHostPlugins } from "../../../../web/src/usageLimits";
 import preview from "../../../.storybook/preview";
 
 const meta = preview.meta({
