@@ -445,7 +445,8 @@ macro_rules! implement_journal {
                     "INSERT INTO plugin_uninstall_operations \
                      (operation_id, service_id, machine_id, plugin_id, intent, intent_sha256, phase, created_at_ms, updated_at_ms) \
                      SELECT $1, $2, $3, $4, $5, $6, 'prepared', $7, $7 \
-                     WHERE (SELECT COUNT(*) FROM plugin_uninstall_operations) < $8 \
+                     WHERE (SELECT COUNT(*) FROM plugin_uninstall_operations \
+                         WHERE phase NOT IN ('completed', 'compensated', 'aborted')) < $8 \
                        AND NOT EXISTS (SELECT 1 FROM plugin_install_operations \
                          WHERE machine_id = $3 AND plugin_id = $4 \
                            AND phase NOT IN ('completed', 'authentication_pending', 'aborted') \

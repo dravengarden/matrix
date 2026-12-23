@@ -4,7 +4,7 @@ import { expandMatrixSkillCommand } from "../integration/cowboySkillExpansion";
 import { latestClearBoundary } from "../acknowledgedCommand";
 import { type Attachment } from "../attachments";
 import { composeDraftForStagedAgent } from "../contextPendingPrompt";
-import { type CurrentTurnConsumeSource, type CurrentTurnOutcome } from "../currentTurnDelivery";
+import { type CurrentTurnOutcome } from "../currentTurnDelivery";
 import { nativeDeliveryReason } from "../nativeDeliveryState";
 import { shouldUseTranscriptDelivery } from "../durableDelivery.ts";
 import { destinationForPrompt } from "../localFirstDelivery.ts";
@@ -101,7 +101,15 @@ async function retireCurrentTurn(sessionId: string, id: string): Promise<void> {
   persistHeld(sessionId);
 }
 
-const continuedSends = new Set<string>();
+/** Steers of this page that run as the next turn instead. */
+export const continuedSends = new Set<string>();
+
+/** Several of them keep the order in which they were sent. */
+export function continuedSendWaits(sessionId: string): boolean {
+  return (rt.state.queues.get(sessionId) ?? []).some((item) =>
+    !item.currentTurn && item.cmid !== undefined && continuedSends.has(item.cmid)
+  );
+}
 
 /** The captured turn ended before this message reached it, and the receipt
  * proves that nothing was delivered. Run the same send next instead of asking
@@ -114,8 +122,7 @@ async function continueAsNextTurn(sessionId: string, id: string, row: QueuedMess
   const queue = (rt.state.queues.get(sessionId) ?? []).filter((item) => !item.currentTurn);
   const transcript = session?.paused !== true &&
     shouldUseTranscriptDelivery(sessionDispatchable(sessionId), queue.length === 0);
-  // Several late steers keep the order in which they were sent.
-  const behindEarlier = queue.some((item) => item.cmid !== undefined && continuedSends.has(item.cmid));
+  const behindEarlier = continuedSendWaits(sessionId);
   const cmid = newCmid();
   continuedSends.add(cmid);
   // Swap both rows in one frame.
@@ -144,61 +151,11 @@ function holdCurrentTurn(sessionId: string, id: string, row: QueuedMessage, outc
   failDelivery(sessionId, [id]);
 }
 
-export async function currentTurnPrompt(
-  sessionId: string,
-  text: string,
-  attachments: Attachment[] = [],
-  target?: import("../currentTurnDelivery").DeliveryTarget,
-  nextCheckpoint = false,
-  consume?: CurrentTurnConsumeSource,
-  cmid?: string,
-): Promise<void> {
-  const session = rt.state.sessionsById.get(sessionId);
-  // The turn ended while the owner was choosing Steer: the same send runs next.
-  const runNext = (): Promise<void> => consume ? runSourceNext(sessionId, consume)
-    : (session?.paused ? submitPrompt : frontPrompt)(sessionId, text, attachments, cmid);
-  if (isConnected() && session?.status === "running") return runNext();
-  if (!isConnected() || session?.status !== "busy" || !session.supports_current_turn) {
-    throw new Error("The current turn is unavailable. Queue this message instead.");
-  }
-  try { await requireCurrentAgentContext(sessionId); } catch (error) { contextSendError(sessionId, error); }
-  const { captureDeliveryTarget, TurnEndedError } = await import("../currentTurnDelivery");
-  let captured = target;
-  try { captured ??= await captureDeliveryTarget(sessionId); } catch (error) {
-    if (error instanceof TurnEndedError) return runNext();
-    throw error;
-  }
-  cmid ??= newCmid();
-  const settled = currentTurns.stage(cmid, captured, nextCheckpoint, consume);
-  try {
-    await qAdd("queue", sessionId, expandMatrixSkillCommand(text.trimEnd()), attachments, {
-      cmid, currentTurn: true, nativeDelivery: nextCheckpoint ? "next_checkpoint" : "current_turn",
-      ...(consume ? { nativeConsumeSource: consume } : {}),
-    });
-  } catch (error) {
-    currentTurns.cancel(cmid);
-    throw error;
-  }
-  if (settled) {
-    const outcome = await settled;
-    if (outcome === "turn_unavailable" && consume) return runSourceNext(sessionId, consume);
-    if (outcome !== "injected" && outcome !== "submitted") {
-      throw new Error(qFailure.get(cmid) ?? "Not delivered to the current turn.");
-    }
-  }
+export function outgoingText(text: string): string {
+  return expandMatrixSkillCommand(text.trimEnd());
 }
 
-/** A steered saved row whose turn ended still owns its content: run that row
- * next rather than reporting a failed send. */
-async function runSourceNext(sessionId: string, source: CurrentTurnConsumeSource): Promise<void> {
-  if (source.kind === "draft") return activateDraft(sessionId, source.id, { front: true });
-  const rows = (rt.state.queues.get(sessionId) ?? []).filter((item) => !item.currentTurn);
-  if (rows[0]?.id === source.id || !rows.some((item) => item.id === source.id)) return;
-  const order = [source.id, ...rows.filter((item) => item.id !== source.id).map((item) => item.id)];
-  rt.ops.send({ type: "reorder_queue", session_id: sessionId, order });
-}
-
-function contextSendError(sessionId: string, error: unknown): never {
+export function contextSendError(sessionId: string, error: unknown): never {
   setState({ ...rt.state, lastError: {
     seq: ++rt.errorSeq,
     sessionId: error instanceof ContextNavigationNotice ? error.sessionId : sessionId,

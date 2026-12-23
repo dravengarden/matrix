@@ -63,6 +63,22 @@ export function seedLongTranscript(server: MockMatrixServer, sessionId: string):
   }
 }
 
+/** The open session as it is before its first prompt, its agent not started. */
+export function seedUnstarted(server: MockMatrixServer, sessionId: string): void {
+  const { state } = server as unknown as {
+    state: {
+      queues: Map<string, unknown>;
+      sessions: SessionMeta[];
+      timelines: Map<string, unknown[]>;
+    };
+  };
+  state.timelines.set(sessionId, []);
+  state.queues.delete(sessionId);
+  state.sessions = state.sessions.map((session) =>
+    session.id === sessionId ? { ...session, status: "exited" } : session,
+  );
+}
+
 /** More sessions than the demo scenario has, in several states. */
 export function seedSessions(server: MockMatrixServer, now: number): void {
   const { state } = server as unknown as {

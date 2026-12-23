@@ -3,7 +3,7 @@ import type { DeliveryTarget } from "../currentTurnDelivery";
 import { cachedDeliveryOptions, readDeliveryOptionsRetrying } from "../deliveryPolicy";
 import type { Delivery } from "../protocol";
 import { activateDraft, currentTurnPrompt, pauseQueueConfirmed } from "../store";
-import { rt } from "../store/state";
+import { notify, rt } from "../store/state";
 import { type QueuedMessage, sameQueuedContent } from "../store/types";
 
 export type StagedDeliveryChoice = Delivery | "steer" | "wrap_up" | "pause";
@@ -69,6 +69,19 @@ export async function deliverDraftRow(
   return true;
 }
 
+/** A steer that came too late. Its row keeps its place in the queue and runs
+ * from there, so the owner learns what happened and has nothing to repair. */
+export class QueuedSteerTooLate extends Error {
+  constructor() {
+    super("That turn has ended. This message runs from the queue instead.");
+  }
+}
+
+export function notifyDeliveryFailure(error: unknown, fallback: string): void {
+  const message = error instanceof Error ? error.message : fallback;
+  notify(message, error instanceof QueuedSteerTooLate ? "info" : "error");
+}
+
 /** Resolve admission against the exact turn (captured before saving a
  * pending edit); do not steer or wrap up into a subsequent worker/turn. */
 export async function validateStagedTurn(
@@ -84,8 +97,10 @@ export async function validateStagedTurn(
     !options.target ||
     target.worker_epoch !== options.target.worker_epoch ||
     target.turn_id !== options.target.turn_id
-  )
+  ) {
+    if (kind === "queued" && mode === "steer") throw new QueuedSteerTooLate();
     throw new Error("The active turn changed. Review this message before sending.");
+  }
   if (mode === "steer") {
     if (!options.steer || (nextCheckpoint && !options.controls.next_checkpoint))
       throw new Error("Steer is unavailable.");
