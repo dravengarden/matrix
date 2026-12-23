@@ -66,8 +66,9 @@ follow in Stage 8.
 | `_sqlx_migrations` | Ends with the main Store | 11 |
 | `session_reservations` | `session`, as its reservation; new for the library | 8 |
 | `session_draft_transfers` | `session`, its answers to draft transfers; new for the library | 8 |
+| `session_work_leases` | `session`, as its leases; new for the runs of automations | 9 |
 
-View `session_work`: ends in Stage 9. Until then a table of work leases is one
+View `session_work`: ends in Stage 9. Until then the table of work leases is one
 more source of it. Afterwards the leases in `session` state replace it.
 
 ## Files and stores in the data directory

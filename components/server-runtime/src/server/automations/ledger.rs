@@ -10,6 +10,8 @@
 //! and the Store's Agents, one at a time. Take it before any Store
 //! transaction and never keep it while a prompt or a network call is sent.
 
+#[cfg(all(test, target_os = "linux"))]
+mod lease_tests;
 pub mod restored;
 mod runs;
 mod stage;
@@ -187,6 +189,7 @@ impl Ledger {
         let _held = ledger.lock().await;
         ledger.pause_after_restore(super::now_ms()).await?;
         ledger.mark_orphans().await?;
+        ledger.reset_leases().await?;
         ledger.store.set_agent_use(ledger.agent_use_check());
         Ok(ledger)
     }

@@ -11,6 +11,10 @@ async fn open(url: &str) -> (Store, tempfile::TempDir) {
     (store, dir)
 }
 
+fn postgres_url() -> String {
+    std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap()
+}
+
 async fn sessions(store: &Store, ids: &[&str]) {
     for id in ids {
         store.insert_session(&session(id)).await.unwrap();
@@ -514,5 +518,46 @@ async fn restore_pins_match_session_work_view() {
 #[tokio::test]
 #[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
 async fn postgres_restore_pins_match_session_work_view() {
-    restore_pins_contract(&std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap()).await;
+    restore_pins_contract(&postgres_url()).await;
+}
+
+async fn leases_contract(url: &str) {
+    let (store, _dir) = open(url).await;
+    sessions(&store, &["open", "trashed"]).await;
+    let trash = "UPDATE sessions SET trashed_at_ms = 1 WHERE id = 'trashed'";
+    exec(&store, &[trash.to_owned()]).await;
+    let take = async |id: &str| store.take_work_lease(id, "automation_run", "r").await;
+    for _ in 0..2 {
+        assert!(take("open").await.unwrap());
+    }
+    assert!(!take("trashed").await.unwrap());
+    assert!(!take("missing").await.unwrap());
+    let row = ("automation_run", "r", "owner", "active", true, true, true);
+    assert_work(&store, "open", &[row]).await;
+    assert_work(&store, "trashed", &[]).await;
+
+    // What did start holds a session in the Trash as well.
+    let work = ["trashed", "missing"].map(|id| (id.to_owned(), "r".to_owned()));
+    store
+        .reset_work_leases("automation_run", &work)
+        .await
+        .unwrap();
+    assert_work(&store, "open", &[]).await;
+    assert_work(&store, "trashed", &[row]).await;
+    store
+        .end_work_lease("trashed", "automation_run", "r")
+        .await
+        .unwrap();
+    assert_work(&store, "trashed", &[]).await;
+}
+
+#[tokio::test]
+async fn work_recorded_elsewhere_holds_its_session() {
+    leases_contract("sqlite::memory:").await;
+}
+
+#[tokio::test]
+#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
+async fn postgres_work_recorded_elsewhere_holds_its_session() {
+    leases_contract(&postgres_url()).await;
 }
