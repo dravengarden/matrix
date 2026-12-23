@@ -698,6 +698,35 @@ session, category, destination, marker and time, never subscriptions.
 restart can repeat up to 6 of them. An effect whose report is parked keeps its
 deliveries claimed and one of the 6 places until someone resolves it.
 
+### Moving the translation cache
+
+`doc_translation_cache` becomes `core_translations_entries`, written by the
+Store's own methods. There is no actor: nobody decides anything about these rows.
+Callers, answers and caps stay the same.
+
+**No ledger format.** A key is the hash of the block, language, prompt version and
+route, so an old row is as right as a new one. A release from before the move uses
+the rows in the main Store and at worst translates a block again. The host
+therefore has to refuse nobody, and `READER` and `WRITES` do not change.
+
+**The move** happens at a start, before the first request: copy in batches, compare
+each batch in its commit, then compare the counts and write
+`core_translations_moved`. Without that row the next start begins again, and the
+main Store keeps answering. The old rows stay until Stage 11.
+
+**Switching on** is `MOVES` in `doc_translation_cache/ledger.rs`. It is off. A
+release with `MOVES` off still uses a cache that has moved. Afterwards the numbers
+of `GET /api/doc-translation/stats` must be the same as before.
+
+**Clearing** empties both places, or the old rows would come back when a start has no
+Home. While the Home is away, clearing only reaches the main Store.
+
+**Known.** The caps stay at 256 MiB and 50,000 rows, and they now count towards the
+Home ledger and its backup. The live cache has 365 rows and 45 kB.
+
+- Verified-by: `test:components/store/src/store/doc_translation_cache/ledger.rs::the_ledger_answers_like_the_main_store`
+- Verified-by: `test:components/store/src/store/doc_translation_cache/ledger.rs::the_move_keeps_every_translation_and_happens_once`
+
 ### Moving the catalog
 
 Design only; no actor is written yet. The tables named "catalog" are four things.

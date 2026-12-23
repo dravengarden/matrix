@@ -40,7 +40,7 @@ follow in Stage 8.
 | `agents`, `agent_revisions`, `agent_replacements`, `agent_mcp_servers`, `agent_skills`, `agent_policy_profiles`, `agent_offering_shortlists`, `binding_snapshots` | `agent`; snapshots as Objects | 10 |
 | `plugin_install_operations`, `plugin_install_staging_resolutions`, `plugin_uninstall_operations`, `plugin_uninstall_resolutions` | `plugin` effects | 10 |
 | `draft_documents`, `draft_document_history`, `draft_document_operations`, `draft_document_owners`, `draft_document_purged_ops`, `draft_document_tombstones`, `draft_document_trash_meta` | `doc`; list, place and Trash mark in `library` | 7 |
-| `doc_translation_cache` | Cache as Objects; may be deleted | 10 |
+| `doc_translation_cache` | Core table `core_translations_entries`; built, not in use | 10 |
 | `user_preferences`, `user_preference_owners`, `user_preference_operations` | `principal`; needs Rust slots | 10 |
 | `notification_intents`, `notification_deliveries` | Effects of `principal` | 10 |
 | `web_push_subscriptions`, `web_push_subscription_capabilities` | Core (endpoint keys) | 10 |
@@ -315,7 +315,7 @@ only), preferences (moved), notifications (built, not in use).
 | Experiment facts | `experiment_mcp_call_facts` | 201 | With Evals |
 | Route receipts | `route_receipts` | 1365 | With calls; not in that design |
 | Evals | `evals.sqlite` and its sources | — | See the next table |
-| Translation cache | `doc_translation_cache` | 365 | Nothing depends on it. Move or drop |
+| Translation cache | `doc_translation_cache` | 365 | Only to switch it on |
 | Telemetry binding | `telemetry_binding_journal`, `telemetry-plugin.json` | 0 | With plugins |
 | Portolan audit and approvals | `portolan_approvals`, `portolan_audit`, `portolan_outbox`, `portolan_watermark` | 0 | Written in the transactions of agents, routes and accounts, so with `catalog`; that design leaves the outbox open |
 | Artifacts | `artifacts` | directory | Copy into the CAS, and a reader for the old paths |
@@ -331,8 +331,7 @@ secrets, `plugins/` files or the launch of Claude. 1 to 3 change no behavior.
    `store/eval_sources/`. Left outside are `events` and the capture before a
    delete, which belong to the transcript reader. Done.
 3. The check of this list, described at the end. Done.
-4. Translation cache: a Core table, or dropped. It can be computed again, but
-   that costs model calls, so the owner decides.
+4. Translation cache: a Core table. Built, not in use.
 5. Task acknowledgements into `principal`, with a ledger format of its own.
 6. Incidents into `signal`, after the event batch has moved.
 

@@ -530,6 +530,7 @@ pub struct Store {
     project_environment_floor: std::sync::Arc<std::sync::OnceLock<std::path::PathBuf>>,
     ledger_images: std::sync::Arc<ledger_images::LedgerImages>,
     transcripts: std::sync::Arc<transcripts::Place>,
+    translations: std::sync::Arc<doc_translation_cache::Place>,
 }
 
 /// How long a storage gauge observation is reused. Counting every event row

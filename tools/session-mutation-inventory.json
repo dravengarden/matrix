@@ -1347,6 +1347,9 @@
     "sql:insert_into:settings": 2,
     "sql:update:settings": 2
   },
+  "components/store/src/store/doc_translation_cache/ledger.rs": {
+    "call:move_doc_translations": 1
+  },
   "components/store/src/store/draft_documents.rs": {
     "call:mutate_draft_document_with_options": 2,
     "call:sync_revision_bound_trash_meta": 3,
