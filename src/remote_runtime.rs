@@ -159,6 +159,8 @@ pub struct Shared {
     /// Sessions of which this connection dropped events without an ACK, because
     /// their history cannot be read.
     withheld_events: Mutex<HashSet<String>>,
+    /// Sessions whose worker still has a conversation that was cleared.
+    cleared_workers: Mutex<HashSet<String>>,
     /// Workers of moved sessions, and up to where this connection has
     /// acknowledged their events.
     stored_acks: Mutex<HashMap<(String, String), u64>>,
@@ -374,6 +376,7 @@ impl RemoteRuntime {
                 pending_tail_reads: Mutex::new(HashSet::new()),
                 pending_worker_events: Mutex::new(HashMap::new()),
                 withheld_events: Mutex::new(HashSet::new()),
+                cleared_workers: Mutex::default(),
                 stored_acks: Mutex::default(),
                 pending: Mutex::new(PendingCommands::default()),
                 steering: Mutex::new(HashMap::new()),
@@ -469,6 +472,7 @@ impl RemoteRuntime {
                 pending_tail_reads: Mutex::new(HashSet::new()),
                 pending_worker_events: Mutex::new(HashMap::new()),
                 withheld_events: Mutex::new(HashSet::new()),
+                cleared_workers: Mutex::default(),
                 stored_acks: Mutex::default(),
                 pending: Mutex::new(PendingCommands::default()),
                 steering: Mutex::new(HashMap::new()),
@@ -881,6 +885,14 @@ impl RemoteRuntime {
                 )
             })
             .collect()
+    }
+
+    /// Whether the Machine still has the worker of a cleared conversation, and
+    /// nothing replaces it yet.
+    #[must_use]
+    pub fn has_cleared_worker(&self, session_id: &str) -> bool {
+        !self.shared.resetting.lock().contains(session_id)
+            && self.shared.cleared_workers.lock().contains(session_id)
     }
 
     #[must_use]

@@ -8,6 +8,7 @@
 
 mod automation;
 mod cases;
+mod cleared;
 mod hub;
 mod interrupted;
 mod launch;

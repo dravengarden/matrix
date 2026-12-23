@@ -14,12 +14,14 @@ pub(super) fn admits_worker(shared: &Shared, worker: &WorkerSnapshot) -> bool {
 /// `worker` belongs to the session's current context; one of a cleared context
 /// owns nothing, not even the worker cache entry.
 pub(super) fn current_context(shared: &Shared, worker: &WorkerSnapshot) -> bool {
-    admit_epoch(
+    let current = admit_epoch(
         shared,
         &worker.session_id,
         &worker.worker_epoch,
         worker.agent_session_id.as_deref(),
-    )
+    );
+    super::inventory::note_cleared_worker(shared, worker, current);
+    current
 }
 
 /// An epoch reclassified as cleared also loses the worker cache entry it took

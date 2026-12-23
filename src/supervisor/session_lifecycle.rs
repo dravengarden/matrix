@@ -119,6 +119,22 @@ impl Supervisor {
         Ok(true)
     }
 
+    /// The Controller stopped before a Clear had replaced the worker of the
+    /// cleared conversation, so the first prompt after it does. The caller has
+    /// the admission for a start. Nothing else starts a worker for this.
+    pub(super) fn replace_cleared_worker(&self, session_id: &str) -> Result<bool, String> {
+        if self.hub.clear_pending(session_id)
+            || !self
+                .runtime_for_session(session_id)?
+                .has_cleared_worker(session_id)
+        {
+            return Ok(false);
+        }
+        self.resolve_and_persist_cwd(session_id)?;
+        self.recycle_session_inner(session_id)?;
+        Ok(true)
+    }
+
     pub(super) fn resolve_and_persist_cwd(&self, session_id: &str) -> Result<bool, String> {
         let meta = self
             .hub
