@@ -39,6 +39,8 @@ use sqlx::postgres::{PgPool, PgPoolOptions};
 
 mod observed_sql;
 use observed_sql as sql;
+#[cfg(any(test, feature = "test-support"))]
+pub use observed_sql::STATEMENTS;
 pub use observed_sql::SqliteExecutionScope;
 pub mod account_controls;
 pub mod account_reset_schedules;

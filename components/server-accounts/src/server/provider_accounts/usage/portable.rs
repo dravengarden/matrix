@@ -526,6 +526,35 @@ mod tests {
         }
     }
 
+    /// A changed digest is a changed answer.
+    #[test]
+    fn random_candidates_are_chosen_as_recorded() {
+        let mut rng = super::super::native_target_tests::Rng(51);
+        let mut digest = sha2::Sha256::new();
+        for _ in 0..200_000 {
+            let mut candidates = Vec::new();
+            for machine in ["falcon", "hawk", "ovh", "sparrow"] {
+                if rng.below(4) == 0 {
+                    continue;
+                }
+                candidates.push(Candidate {
+                    machine_id: machine.into(),
+                    current: rng.below(3) > 0,
+                    allowed: rng.below(3) > 0,
+                    admission_supported: rng.below(3) > 0,
+                    sessions: usize::try_from(rng.below(3)).unwrap(),
+                    refresh_safe: rng.below(3) > 0,
+                    complete: rng.below(3) > 0,
+                });
+            }
+            digest.update(format!("{:?}\n", choose(&candidates)));
+        }
+        assert_eq!(
+            format!("{:x}", digest.finalize()),
+            "1d4650605ef35e1ff2527d344dcc43c4db35a504e227528cf5cd06ffefe4ed55"
+        );
+    }
+
     #[test]
     fn placement_prefers_the_owner_sessions_then_the_lowest_id() {
         let mut machines = vec![

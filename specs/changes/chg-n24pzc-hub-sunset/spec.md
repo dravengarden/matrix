@@ -2203,6 +2203,12 @@ of the process and on the control's release time. Rule 2 keeps that time, so the
 move adds no round and skips none. The move runs at a start that happens anyway;
 its spacing is that of every start.
 
+**Known behaviour: a refused Machine can be chosen for a usage read.** For a
+native login the choice puts Machines that the host policy refuses last but does
+not leave them out. If no other Machine can serve, a refused one is chosen, and
+the refresh refuses it afterwards, before anything is sent. The account then has no
+new reading. The extracted rule keeps this as it is.
+
 **The usage collector** has its own loop (`SA/usage.rs::run`, one pass every
 60 s, accounts one after another, oldest first). Whether an account is asked is
 decided by `usage-rate-limits.json`. A reservation is written and synced before the

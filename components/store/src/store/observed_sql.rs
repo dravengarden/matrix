@@ -34,6 +34,16 @@ impl SqliteExecutionScope {
     }
 }
 
+/// Statements sent to either database by this process, so that a test can pin
+/// how often a decision reads.
+#[cfg(any(test, feature = "test-support"))]
+pub static STATEMENTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn count_statement() {
+    #[cfg(any(test, feature = "test-support"))]
+    STATEMENTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
 type Args<D> = <D as Database>::Arguments;
 type Site = &'static Location<'static>;
 pub struct Observed<Q>(Q, Site);
@@ -79,6 +89,7 @@ fn result<D: Database, T>(
     future: impl Future<Output = Result<T, Error>>,
     site: Site,
 ) -> impl Future<Output = Result<T, Error>> {
+    count_statement();
     let scope = (D::NAME == "SQLite").then(|| ErrorScope::for_store(site));
     let mut future = Box::pin(future);
     std::future::poll_fn(move |cx| {
@@ -101,6 +112,7 @@ fn stream<'e, D: Database, T: 'e>(
     mut stream: BoxStream<'e, Result<T, Error>>,
     site: Site,
 ) -> BoxStream<'e, Result<T, Error>> {
+    count_statement();
     if D::NAME != "SQLite" {
         return stream;
     }
