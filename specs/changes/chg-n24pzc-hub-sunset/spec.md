@@ -1680,7 +1680,9 @@ only the call's side.
 Agreed with the session track. Calls, commands, watches and notices are still
 rows of the main Store. The commands and their answers are in
 `components/session-rules/src/work.rs`, and the session's side is in the design
-of the session actor. Nothing uses them yet. The rules of the calls side:
+of the session actor. The calls side is
+`components/server-runtime/src/server/managed_calls/moved_session.rs`, tested
+against a fake session. Nothing in production uses it yet. Its rules:
 
 - **Admission** is lease, insert, keep, start. The work starts only after `Kept`.
   If the lease is gone, the work ends without having started, so a slow
@@ -1698,6 +1700,9 @@ of the session actor. Nothing uses them yet. The rules of the calls side:
   `prompt_dispatches` row, which such a session does not write. An echo without
   an origin settles none of them.
 - **An error or no answer** changes nothing. The Controller looks and tries again.
+- **Known limit.** An echo that this release cannot decode and that names no
+  message leaves its notice waiting in the main Store. The session does not send
+  it again, but the row does not end by itself.
 
 #### Crash points
 
