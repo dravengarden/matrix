@@ -77,7 +77,8 @@ deepseek-harness 2, Zed 1, matrix-pi-anthropic 1. They still have three effects:
 1. They keep their release in the Catalog. Of 31 releases kept by the journal, 26
    are kept only by such rows of all Machines.
 2. The upgrade view counts the 17 as unresolved, because its query does not look
-   at the resolution (`store/plugin_installations.rs:20-30`).
+   at the resolution (`store/plugin_installations.rs:20-30`). Fixed on
+   `matrix/plugin-journal-limit`.
 3. The ID of a converge is made from Machine, Plugin and version
    (`src/machine_convergence/plugin_plan.rs:203`). A repeated ID is only looked
    up, so that version is not installed again under that ID.
@@ -146,16 +147,12 @@ request, with no operation in flight.
 the rows are copied back under the same lock and compared, then the mark is
 lifted. Neither sends a command.
 
-**The journal fills up.** It refuses operation 4097
-(`components/store/src/plugin_operation.rs:11`) and never deletes a row. It has 1616, and 805
-came in the last 30 days, so at that rate it is full at about the end of March
-2027. `run_admitted` sets the fence to uncertain before it asks the Store
-(`sp/plugin_install.rs:509`), and the refusal leaves it so. Then prompts of
-that Provider on that Machine wait until a restart, and the hourly timer would do
-the same again, also for Claude on OVH. This is read from the code, not tried.
-A limit reached must refuse before the fence is touched, and old
-completed rows need a retention that keeps the known converge IDs. Both change
-behavior and are not part of a move.
+**The journal filled up.** Every install ever made counted against a limit of
+4,096, which would have been reached at about the end of March 2027. The refusal
+left a fence that held back all prompts of that Provider on that Machine, also for
+Claude on OVH. This is fixed apart from the move, on `matrix/plugin-journal-limit`:
+only open operations count, and a refusal leaves no fence. No row is deleted. The
+slot keeps both rules.
 
 ## Projects
 
@@ -248,12 +245,11 @@ Reads stay as fast as today:
 - Children are never loaded with the session. `session` holds nothing about them.
 
 **Are all rows needed?** For the work, no: nothing decides on them except the
-purge, and it needs only the index row. For the reader, the final state of each tool
-call and the text are needed; the updates in between are replaced by the next.
-Merging them would save up to about two thirds of the bytes. But it changes what
-the Web shows while a child runs, and it cannot be undone. So the move copies all
-rows, and a later change may merge sealed ranges. 36,542 rows belong to Claude
-sessions in Trash. They are not copied early and go with their session's purge.
+purge, and it needs only the index row. All rows are kept and none are merged, as
+decided on 2026-12-23. 45,260 of them are updates of a tool call that the next one
+replaces, so merging later could save up to about two thirds of the bytes. 36,542
+rows belong to Claude sessions in Trash. They are not copied early and go with
+their session's purge.
 
 **Spanning**: the deletion of a session deletes the rows and arms the purge of
 native conversations in one transaction (`writers.rs:234,840-885`). After the
@@ -322,8 +318,8 @@ counts; the list of supervisions merges both. **Return**: with the session, rows
 copied back and compared.
 
 2,674 rows belong to 171 sessions that no longer exist. Nobody can ask for them,
-because the caller is gone. Yet their answers survived the purge. They should not
-be copied, and a purge should delete them; both are for the owner to decide.
+because the caller is gone. The import counts and reports them, and they stay in the
+old Store until it closes. Nothing is deleted.
 
 ## Experiments
 
@@ -390,8 +386,9 @@ are inactive, so at present no new session gets an assignment. The move may run
 only while none is running.
 
 **Noted, not changed**: if the Store fails while the fence is read, the tool call
-goes on (`agent_api/actions.rs:675`, `experiments_runtime.rs:56`). The design keeps
-"lost" as a refusal, so this is a change that needs a decision.
+goes on (`agent_api/actions.rs:675`, `experiments_runtime.rs:56`). It stays so
+until the owner decides. The move keeps this one read as it is: an error does not
+refuse the call.
 
 ## Slices
 
@@ -416,19 +413,21 @@ launch. Each records the answers of the old code first.
 | Track | Request |
 | --- | --- |
 | Transcript | `subagent_events` share the worker's stream. The writer must take or discard them on purpose before it acknowledges. Needed: a second timeline per child with an index row |
-| Library, Trash | The purge guards name `plugin_uninstall_operations` and `subagent_events` directly. They should ask one function of the owner. A purge should also delete the receipts of the session |
+| Library, Trash | The purge guards name `plugin_uninstall_operations` and `subagent_events` directly. They should ask one function of the owner |
 | Session rules | Create command with fields for the debug pin and the Machine's experiment readiness; ownership record readable by the receipts |
 | Accounts, Machines | The placement and the plugin slots move with the Machine registry. The connection epoch must be readable as a fact. The native sign-in keeps the assignment in its create commit |
 | Calls | Managed subagents take the lease, capacity and notice of calls |
 | Catalog | Retention asks the plugin journal for the releases to keep, and must keep skipping its run on an error |
 
+## Decided on 2026-12-23
+
+- The limit of the install journal is fixed on its own branch, before any move.
+- The upgrade view no longer counts resolved operations as unresolved.
+- All rows of observed subagents are kept, and none are merged for now.
+- No receipt is deleted. The import reports those without a session.
+
 ## Open points for the owner
 
-1. The limit of 4,096 install operations, about the end of March 2027. Needs its
-   own change before that date.
-2. Should the upgrade view stop counting resolved operations as unresolved?
-3. The open uninstall on macbook-air needs a person to resolve it.
-4. May updates of tool calls in observed subagents be merged later, and how long
-   are these rows kept?
-5. May receipts of purged sessions be deleted?
-6. Should an unreadable fence refuse the tool call?
+1. The open uninstall on macbook-air needs the owner to resolve it.
+2. Should a tool call be refused when the safety fence of an experiment cannot be
+   read? Today it goes on.
