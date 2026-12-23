@@ -316,6 +316,43 @@ test("cached mounted anchor settles even while the bootstrap loader refreshes", 
   }
 });
 
+test("[PERF-CI-12] a held anchor reveals the transcript while off-screen rows are still mounting", () => {
+  const f = fixture("42", false);
+  const scroller = f.el as unknown as { scrollHeight: number };
+  try {
+    let frames = 0;
+    while (f.masked() && frames < 40) {
+      // Retained history fills a few rows per frame, beyond the anchor.
+      scroller.scrollHeight += 400;
+      f.frame();
+      frames += 1;
+    }
+    assertEquals(frames, 4);
+    assertEquals(f.el.scrollTop, -570);
+    assertEquals(f.telemetry.mock.calls[0]?.[1].timedOut, false);
+  } finally {
+    f.close();
+  }
+});
+
+test("[PERF-CI-12] rows that still move the anchor keep the transcript masked until it holds", () => {
+  const f = fixture("42", false);
+  const scroller = f.el as unknown as { scrollHeight: number };
+  try {
+    for (let i = 0; i < 6; i++) {
+      scroller.scrollHeight += 400;
+      f.el.scrollTop -= 40;
+      f.frame();
+      assertEquals(f.masked(), true);
+    }
+    for (let i = 0; i < 3; i++) f.frame();
+    assertEquals(f.masked(), false);
+    assertEquals(f.el.scrollTop, -570);
+  } finally {
+    f.close();
+  }
+});
+
 test("a failed seek cursor is not requested again within the same restore", () => {
   const f = fixture("1", false);
   try {

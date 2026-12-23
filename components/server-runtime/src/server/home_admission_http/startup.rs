@@ -11,7 +11,7 @@ use std::{
 use crate::{
     actor_ledger::{DEFAULT_WAL_CAP_FRAMES, HomeWriter},
     actor_runtime::{ActorPackExecutor, ActorRuntimeHost, ProposalExecutor, TurnAdmission},
-    file_origin::Origins,
+    file_origin::{self, Origins},
 };
 use crate::{
     deploy_activator::{CardeaV4DeployConsumeClient, DeployConsumeClient, DeployReceiptProfile},
@@ -421,8 +421,8 @@ impl FileNetmapFloorStore {
         Ok(store)
     }
 
-    // Only the lease and interrupted atomic writes can predate the very
-    // first snapshot. Check the entire directory before removing anything.
+    // Only the lease, interrupted atomic writes and the witness of the main
+    // Store can predate the very first snapshot. Check the entire directory before removing anything.
     fn prepare_fresh_directory(dir: &Path) -> Result<()> {
         let mut stale = Vec::new();
         for entry in dir.read_dir()? {
@@ -431,11 +431,16 @@ impl FileNetmapFloorStore {
             if name == LOCK {
                 continue;
             }
+            let regular = entry.file_type()?.is_file();
+            if regular && name == file_origin::WITNESS && file_origin::precedes_home(dir)? {
+                continue;
+            }
             ensure!(
-                entry.file_type()?.is_file()
-                    && name
-                        .to_str()
-                        .is_some_and(|name| name.starts_with(".netmap-") && name.ends_with(".tmp")),
+                regular
+                    && name.to_str().is_some_and(|name| {
+                        name.starts_with(".netmap-") && name.ends_with(".tmp")
+                            || file_origin::is_partial_witness(name)
+                    }),
                 "missing Home floors in initialized directory"
             );
             stale.push(entry.path());

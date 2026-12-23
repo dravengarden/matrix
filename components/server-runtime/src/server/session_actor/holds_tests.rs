@@ -36,7 +36,7 @@ const HOLDS: &[(&str, &str, &str, &str)] = &[
     ("H21, H22", "components/server-runtime/src/server/background_jobs/dispatch.rs", "dispatch_in_places", "b7ed953c7951"),
     ("H29 to H31", "components/server-runtime/src/server/background_jobs/dispatch.rs", "dispatch_one", "50a11963afda"),
     ("H26, H30, H32, H33", "components/server-runtime/src/server/background_jobs/dispatch.rs", "prepare_dispatch_preflight", "f460afdea65a"),
-    ("H29 to H44", "components/server-runtime/src/server/background_jobs/dispatch.rs", "dispatch_admitted", "08cdd3eccbcf"),
+    ("H29 to H44", "components/server-runtime/src/server/background_jobs/dispatch.rs", "dispatch_admitted", "d7e0c2c6688b"),
     ("H37", "components/server-runtime/src/server/background_jobs/dispatch.rs", "dispatch_with_p10_guard", "31893b2c5a6f"),
     ("H35", "components/server-runtime/src/server/background_jobs/dispatch.rs", "record_dispatch_provenance_in", "5cc35124f35b"),
     ("H27, H31, H34, H38", "components/server-runtime/src/server/background_jobs/dispatch.rs", "notice_preflight_gate", "e10c83e1efa3"),

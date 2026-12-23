@@ -1,7 +1,7 @@
 //! Which Machines host projects and which run Providers, as edited by the owner,
 //! and where that is kept.
 use anyhow::ensure;
-use matrix_store::actor_ledger::Ledger;
+use matrix_store::{actor_ledger::Ledger, store::DomainPlace};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -145,6 +145,10 @@ pub trait Source: Send + Sync {
     fn read(&self) -> anyhow::Result<Found>;
     /// Replace the revision `previous` by `value`.
     fn write(&self, previous: &str, value: &Configuration) -> anyhow::Result<()>;
+    /// The first place is the file.
+    fn place(&self) -> DomainPlace {
+        DomainPlace::Main
+    }
     /// What is stored, if the outcome of the last write is not known.
     fn after_doubt(&self) -> anyhow::Result<Option<Found>> {
         Ok(None)
@@ -217,6 +221,11 @@ impl Store {
             next_look: Arc::default(),
             default_runtime_machine_id,
         })
+    }
+
+    /// Where the placement is. Blocking: it waits for an edit or a move.
+    pub fn place(&self) -> DomainPlace {
+        self.source.lock().place()
     }
 
     /// The placement in use. Never waits for the ledger: while that cannot be

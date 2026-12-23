@@ -1,5 +1,4 @@
-//! The placement in the Home ledger, and the way there and back. Not in use:
-//! no start calls this yet, and no release writes the format.
+//! The placement in the Home ledger, and the way there and back.
 //!
 //! The ledger decides where the placement is. A mark beside the file keeps the
 //! file left behind from answering again when the ledger is gone. The file
@@ -14,6 +13,7 @@ use anyhow::{Context as _, Result, bail, ensure};
 use matrix_store::{
     actor_ledger::Ledger,
     placement_record::{self, PlacementTables, Record},
+    store::DomainPlace,
 };
 
 use super::source::{Configuration, File, Found, Source, Store};
@@ -129,6 +129,10 @@ fn found(record: Option<Record>) -> Found {
 }
 
 impl Source for InLedger {
+    fn place(&self) -> DomainPlace {
+        DomainPlace::Home
+    }
+
     fn read(&self) -> Result<Found> {
         Ok(found(match &self.ledger {
             Some(ledger) => ledger.read(placement_record::read)?,
@@ -170,6 +174,10 @@ impl Source for InLedger {
 struct Closed(String);
 
 impl Source for Closed {
+    fn place(&self) -> DomainPlace {
+        DomainPlace::Lost
+    }
+
     fn read(&self) -> Result<Found> {
         Ok(Found::Lost)
     }
@@ -195,6 +203,10 @@ impl Unreadable {
 }
 
 impl Source for Unreadable {
+    fn place(&self) -> DomainPlace {
+        DomainPlace::Unreadable
+    }
+
     fn read(&self) -> Result<Found> {
         Ok(Found::Unreadable)
     }
@@ -220,7 +232,8 @@ type Import = fn(&Ledger, &Path, Record) -> Result<()>;
 /// The way there and back. The text does not change, so neither does any
 /// decision, nor the revision that seeds the egress evidence. All blocking.
 impl Store {
-    /// Give a placement that `locate` found in the ledger the open Home.
+    /// Give a placement that `locate` found in the ledger the open Home. One
+    /// that is in its file stays there, and nothing is written.
     ///
     /// # Errors
     /// When the ledger does not have what was read before it was open.
@@ -229,6 +242,9 @@ impl Store {
         let _ = self.ledger.set(ledger.clone());
         let mut source = self.source.lock();
         self.recover(&mut source)?;
+        if source.place() == DomainPlace::Main {
+            return Ok(());
+        }
         ledger.install_core::<PlacementTables>()?;
         let stored = ledger.read(placement_record::read)?;
         let stored = stored.context("the ledger does not have the placement")?;
@@ -248,6 +264,20 @@ impl Store {
     /// `rollback_release_unverified` until this release and this host allow it.
     pub fn move_to_home(&self, places: &Places, ledger: &Ledger, floor: &Path) -> Result<()> {
         self.move_as(places, ledger, floor, placement_record::import)
+    }
+
+    /// The move of a later release, which writes the format.
+    ///
+    /// # Errors
+    /// Like `move_to_home`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn move_to_home_for_test(
+        &self,
+        places: &Places,
+        ledger: &Ledger,
+        floor: &Path,
+    ) -> Result<()> {
+        self.move_as(places, ledger, floor, placement_record::import_for_test)
     }
 
     pub(super) fn move_as(

@@ -277,8 +277,8 @@ export function startViewportRestoreLoop(args: RestoreLoopArgs): () => void {
       }
       const geometryReady = canSettleGeometry();
       usableDetachedPosition = restoreOffset && frame.stableOffset && geometryReady;
-      const stable = Math.abs(frame.scrollHeight - previousHeight) < 0.5 &&
-        Math.abs(frame.scrollTop - previousTop) < 0.5 && frame.stableOffset &&
+      const stable = (frame.anchorHeld || Math.abs(frame.scrollHeight - previousHeight) < 0.5 &&
+        Math.abs(frame.scrollTop - previousTop) < 0.5) && frame.stableOffset &&
         el.clientHeight === previousClientHeight && geometryReady;
       stableFrames = stable ? stableFrames + 1 : 0;
       previousHeight = frame.scrollHeight;

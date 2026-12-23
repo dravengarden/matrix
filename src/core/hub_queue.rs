@@ -509,10 +509,19 @@ impl Hub {
     /// Clear the in-flight guard (used by the dispatcher when a send fails) and
     /// try the next queued prompt.
     pub fn clear_in_flight(&self, session_id: &str) {
+        self.free_slot(session_id, flight::Owner::Current);
+    }
+
+    /// Drop a dispatch that must not run. The slot is freed only if this
+    /// dispatch still holds it, never for the prompt that has it now.
+    pub fn drop_dispatch(&self, dispatch: &DispatchOwnership) {
+        self.free_slot(&dispatch.session, flight::Owner::Epoch(dispatch.epoch));
+    }
+
+    fn free_slot(&self, session_id: &str, owner: flight::Owner) {
         let cleared_handoff = {
             let mut sessions = self.inner.sessions.lock();
             if let Some(s) = sessions.get_mut(session_id) {
-                let owner = flight::Owner::Current;
                 Self::settle_flight(s, flight::Command::Return { owner })
                     .is_some_and(|over| over.copy_expired)
             } else {

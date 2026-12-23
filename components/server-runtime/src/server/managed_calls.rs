@@ -18,6 +18,8 @@ mod implicit;
 )]
 mod moved_session;
 mod notice_delivery;
+#[cfg(test)]
+pub(in crate::server) use notice_delivery::complete_and_notify;
 mod p10_gate;
 mod runner;
 mod selection;

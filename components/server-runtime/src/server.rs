@@ -119,6 +119,7 @@ pub use matrix_server_code_buffers::server::code_buffers;
 pub mod draft_documents;
 pub mod execution;
 pub mod external_intake;
+pub mod home_domains;
 #[cfg(unix)]
 pub mod local_operator;
 pub mod machine_lanes;
@@ -1481,5 +1482,6 @@ pub mod persistence_lifetime;
 pub mod startup_phases;
 pub mod startup_restore;
 pub mod startup_tasks;
+pub mod stop_deadline;
 pub use startup_restore::*;
 pub use startup_tasks::*;

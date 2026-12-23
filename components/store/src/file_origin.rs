@@ -30,7 +30,9 @@ pub const SNAPSHOT_ID: i64 = 0x4d48_534e;
 /// Beside the ledger. Not a part of `home-epoch.json`: a release from before
 /// this file refuses that record when it has a field more, so a rollback would
 /// not start.
-const WITNESS: &str = "file-witness.json";
+pub const WITNESS: &str = "file-witness.json";
+/// Around the random part of the name while a witness is being written.
+const PARTIAL: (&str, &str) = (".file-witness-", ".tmp");
 const SCHEMA: &str = "dravengarden.matrix.file-witness/v1";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -456,6 +458,31 @@ pub(crate) fn has_table(db: &Connection, name: &str) -> Result<bool> {
     )?)
 }
 
+/// Whether the witness in `dir` can come from before the first start of a new
+/// Home. The main Store is observed before the Home opens, so the first start
+/// finds a witness in a directory that is otherwise empty. It must know nothing
+/// of a ledger and must not have found the main Store restored: a Store that
+/// was started with an earlier witness had a Home.
+pub fn precedes_home(dir: &Path) -> Result<bool> {
+    let bytes = std::fs::read(dir.join(WITNESS)).context("reading the file witness")?;
+    Ok(
+        serde_json::from_slice::<Witness>(&bytes).is_ok_and(|witness| {
+            witness.schema == SCHEMA
+                && witness.introduces
+                && witness
+                    .files
+                    .iter()
+                    .all(|(file, entry)| file == DataFile::Main.as_str() && entry.epoch == 0)
+        }),
+    )
+}
+
+/// Whether `name` is left from a write of the witness that was interrupted.
+#[must_use]
+pub fn is_partial_witness(name: &str) -> bool {
+    name.starts_with(PARTIAL.0) && name.ends_with(PARTIAL.1)
+}
+
 /// The witness to continue, and what it says about `file`. An unreadable one is
 /// replaced by one that introduces nothing, so the other files count as
 /// restored as well.
@@ -491,7 +518,10 @@ fn read(dir: &Path, file: DataFile) -> Result<(Witness, Known)> {
 
 fn write(dir: &Path, witness: &Witness) -> Result<()> {
     ensure!(dir.is_dir(), "the Home state directory is missing");
-    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    let mut file = tempfile::Builder::new()
+        .prefix(PARTIAL.0)
+        .suffix(PARTIAL.1)
+        .tempfile_in(dir)?;
     file.write_all(&serde_json::to_vec(witness)?)?;
     file.as_file().sync_all()?;
     file.persist(dir.join(WITNESS))?;
