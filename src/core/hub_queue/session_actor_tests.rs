@@ -168,9 +168,10 @@ impl Pair {
         if let Some(reports) = &mut self.reports {
             while reports.try_recv().is_ok() {}
             let view = ActorView {
-                queued: self.state.queue.len(),
-                drafts: self.state.drafts.len(),
+                queue: vec![None; self.state.queue.len()],
+                drafts: vec![None; self.state.drafts.len()],
                 paused: self.state.paused,
+                ..ActorView::default()
             };
             self.hub.show_actor(S, Some(view));
         }

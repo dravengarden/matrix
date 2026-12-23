@@ -18,7 +18,7 @@ use crate::home_admission::AdmissionOrigin;
 use crate::matrix_session_rules::{
     Now, Rules as _, Status,
     session::{
-        Command as Rule, Context, Effect, Event, Facts, Identity, Input, Kind, New, Origin,
+        Command as Rule, Context, Effect, Event, Facts, Identity, Input, Item, Kind, New, Origin,
         Refusal, Sent, Session, Stage, State, Text as Given,
     },
     snapshot,
@@ -202,10 +202,15 @@ impl SessionActor {
 
 /// What the Hub's readers need of a session.
 pub(crate) fn view(state: &State) -> ActorView {
+    let due = |draft: &Item| draft.schedule.as_ref().map(|at| at.at_ms);
+    let cmids = |items: &[Item]| items.iter().map(|item| item.cmid.clone()).collect();
     ActorView {
-        queued: state.queue.len(),
-        drafts: state.drafts.len(),
+        queue: cmids(&state.queue),
+        drafts: cmids(&state.drafts),
+        schedules: state.drafts.iter().filter_map(due).collect(),
         paused: state.paused,
+        leaving: state.flight.pending.is_some(),
+        sent: (state.sent.as_ref()).and_then(|sent| sent.item.cmid.clone()),
     }
 }
 
@@ -773,3 +778,5 @@ impl Turn<'_> {
 mod commands_tests;
 #[cfg(test)]
 mod holds_tests;
+#[cfg(test)]
+mod readers_tests;

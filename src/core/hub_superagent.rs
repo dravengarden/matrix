@@ -74,7 +74,7 @@ impl Hub {
                         .is_some_and(|b| b.managed().is_some())
                     && s.meta.trashed_at_ms.is_none()
                     && s.meta.attention.is_empty()
-                    && !waits.queued
+                    && waits.queued == 0
                     && matches!(s.meta.status, Status::Running | Status::Busy)
             })
         }) && sessions.get(context.target()).is_some_and(|s| {
@@ -91,18 +91,17 @@ impl Hub {
             .sessions
             .lock()
             .get(session_id)
-            .is_some_and(|s| s.in_flight)
+            .is_some_and(|s| self.waiting(s).in_flight)
     }
 
     /// Whether `session_id` has an active prompt, a pending dispatch, or queued
     /// prompt items waiting to run.
     #[must_use]
     pub fn session_has_pending_prompt_or_queue(&self, session_id: &str) -> bool {
-        self.inner
-            .sessions
-            .lock()
-            .get(session_id)
-            .is_some_and(|s| s.in_flight || s.dispatch_pending.is_some() || !s.queue.is_empty())
+        self.inner.sessions.lock().get(session_id).is_some_and(|s| {
+            let waits = self.waiting(s);
+            waits.in_flight || waits.leaving || waits.queued > 0
+        })
     }
 
     /// Neither session of the pair is run by a call or an automation.
@@ -126,7 +125,7 @@ impl Hub {
                 && p.meta.trashed_at_ms.is_none()
                 && matches!(p.meta.status, Status::Running | Status::Busy)
                 && p.meta.attention.is_empty()
-                && !waits.queued
+                && waits.queued == 0
                 && p.meta.owner_user_id.as_deref() == Some(context.owner.as_str())
                 && sessions
                     .get(context.target())
@@ -154,7 +153,8 @@ impl Hub {
         cmid: String,
         context: crate::superagent::DispatchContext,
     ) -> bool {
-        if !self.superagent_may_use(&context) {
+        // An actor sends its prompts itself, these too.
+        if !self.superagent_may_use(&context) || self.is_actor_session(session_id) {
             return false;
         }
         let dispatch = self.inner.dispatch_tx.lock();

@@ -2597,13 +2597,9 @@ impl Hub {
     pub fn managed_turn(&self, session_id: &str, after_seq: u64) -> Option<ManagedTurn> {
         let sessions = self.inner.sessions.lock();
         let s = sessions.get(session_id)?;
-        let queued = s.queue.iter().any(|m| {
-            m.cmid
-                .as_deref()
-                .is_some_and(|c| c.starts_with(MANAGED_CALL_CMID_PREFIX))
-        });
+        let queued = self.has_in_queue(s, |cmid| cmid.starts_with(MANAGED_CALL_CMID_PREFIX));
         let mut turn = ManagedTurn {
-            prompted: s.in_flight || queued,
+            prompted: self.waiting(s).in_flight || queued,
             stop_reason: None,
             final_text: String::new(),
             generated_images: Vec::new(),
@@ -2730,11 +2726,14 @@ impl Hub {
         meta.worker_pinned = s.worker_background.pinned();
         meta.startup_failed = s.startup_failed();
         meta.history_unavailable = s.history_reason();
+        let waits = self.waiting(s);
+        meta.paused = waits.paused;
+        let view = self.actor_view(session_id);
         Some(SessionInfo {
             meta,
             event_count: s.event_count,
-            queue_count: s.queue.len(),
-            drafts_count: s.drafts.len(),
+            queue_count: waits.queued,
+            drafts_count: view.map_or(s.drafts.len(), |view| view.drafts.len()),
         })
     }
 
@@ -3414,7 +3413,7 @@ impl Hub {
         let sessions = self.inner.sessions.lock();
         let session = sessions.get(id).ok_or("Session unavailable")?;
         if self.agent_advance_reserved(id)
-            || session.dispatch_pending.is_some()
+            || self.waiting(session).leaving
             || session.delivery_hold.is_some()
         {
             return Err("Wait for the current submission, or clear the pending context to release queued messages".into());
@@ -3435,12 +3434,8 @@ impl Hub {
     }
 
     pub fn has_queued_cmid(&self, id: &str, cmid: &str) -> bool {
-        self.inner.sessions.lock().get(id).is_some_and(|session| {
-            session
-                .queue
-                .iter()
-                .any(|entry| entry.cmid.as_deref() == Some(cmid))
-        })
+        let sessions = self.inner.sessions.lock();
+        (sessions.get(id)).is_some_and(|s| self.has_in_queue(s, |queued| queued == cmid))
     }
 
     pub fn context_state_changed(&self, id: &str) {
@@ -3850,7 +3845,7 @@ impl Hub {
             // unless a prompt waits.
             let steady = from == to
                 && (status == Status::Busy
-                    || (status == Status::Running && !self.waiting(s).queued));
+                    || (status == Status::Running && self.waiting(s).queued == 0));
             if !steady {
                 self.tell_actor(session_id, report);
             }

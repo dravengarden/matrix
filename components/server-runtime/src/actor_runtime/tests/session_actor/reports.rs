@@ -155,7 +155,7 @@ async fn the_next_prompt_leaves_when_the_hub_sees_the_turn_end() -> Result<()> {
         assert_eq!(seen.sent.is_some(), open);
         assert_eq!(seen.queue.len(), usize::from(!open));
         assert_eq!(
-            hub.actor_view(S).map(|view| view.queued),
+            hub.actor_view(S).map(|view| view.queue.len()),
             Some(seen.queue.len())
         );
         check(&host);
@@ -232,9 +232,9 @@ async fn a_supervised_prompt_leaves_only_while_its_peer_takes_part() -> Result<(
     hub.show_actor("worker", None);
     assert!(!ask("1").await?);
     let view = |queued, paused| crate::core::ActorView {
-        queued,
+        queue: vec![None; queued],
         paused,
-        drafts: 0,
+        ..Default::default()
     };
     for busy in [view(1, false), view(0, true)] {
         hub.show_actor("worker", Some(busy));
@@ -253,6 +253,40 @@ async fn a_supervised_prompt_leaves_only_while_its_peer_takes_part() -> Result<(
     assert!(!ask("2").await?);
     assert!(state(&host).queue.is_empty());
     check(&host);
+    host.shutdown().await?;
+    Ok(())
+}
+
+/// After a start the Hub's readers know the queues before anybody decides.
+#[tokio::test]
+async fn a_new_process_shows_every_queue_before_it_decides() -> Result<()> {
+    let dir = tempdir()?;
+    let (first, _rx) = hub(&[S, "s2"]);
+    let host = shown(dir.path(), &first).await?;
+    for id in [S, "s2"] {
+        give_to(&host, id, "request/begin", &begin()).await?;
+    }
+    for id in ["a", "b", "c"] {
+        let op = format!("client/{id}");
+        give(&host, &op, &submit(id, id, id)).await?;
+    }
+    host.shutdown().await?;
+    drop(host);
+
+    let (second, _rx) = hub(&[S, "s2", "s3"]);
+    let host = shown(dir.path(), &second).await?;
+    assert!(!second.session_has_pending_prompt_or_queue(S));
+    reports(&host, &second).show_all()?;
+    for id in [S, "s2"] {
+        assert_eq!(second.actor_view(id), first.actor_view(id), "{id}");
+        assert!(second.actor_view(id).is_some(), "{id}");
+    }
+    let info = second.session_info(S).unwrap();
+    assert_eq!((info.queue_count, info.drafts_count), (2, 0));
+    // The first one was on its way.
+    assert!(second.session_has_in_flight_prompt(S));
+    assert!(!second.session_has_pending_prompt_or_queue("s2"));
+    assert!(!second.is_actor_session("s3"));
     host.shutdown().await?;
     Ok(())
 }

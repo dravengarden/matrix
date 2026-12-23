@@ -8,18 +8,30 @@ use super::*;
 use crate::matrix_session_rules::session::{Command, Context, Origin};
 
 /// What the Hub knows of an actor's session.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ActorView {
-    pub queued: usize,
-    pub drafts: usize,
+    /// The message ID of each prompt that waits, if it has one.
+    pub queue: Vec<Option<String>>,
+    /// The same of its drafts.
+    pub drafts: Vec<Option<String>>,
+    /// When its scheduled drafts are due.
+    pub schedules: Vec<i64>,
     pub paused: bool,
+    /// A prompt left the queue, and no worker is known to have it.
+    pub leaving: bool,
+    /// The message ID of that prompt.
+    pub sent: Option<String>,
 }
 
 /// What stands before a new prompt of a session, whoever has its queue.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Waiting {
     pub paused: bool,
-    pub queued: bool,
+    pub queued: usize,
+    /// A prompt is on its way to the worker.
+    pub leaving: bool,
+    /// The same, or a turn runs.
+    pub in_flight: bool,
 }
 
 /// Something that the actor of this session must hear.
@@ -53,29 +65,105 @@ impl Hub {
 
     /// The session belongs to an actor, whose committed state looks like this.
     pub fn show_actor(&self, session_id: &str, view: Option<ActorView>) {
-        let mut actors = self.inner.actor_sessions.lock();
-        actors.views.insert(session_id.to_owned(), view);
+        let row = |view: &Option<ActorView>| {
+            let view = view.as_ref()?;
+            Some((view.paused, view.schedules.iter().min().copied()))
+        };
+        let now = row(&view);
+        let before = {
+            let views = &mut self.inner.actor_sessions.lock().views;
+            views.insert(session_id.to_owned(), view)
+        };
+        if before.is_none_or(|before| row(&before) != now) {
+            self.broadcast_session(session_id);
+        }
+    }
+
+    /// The state of an actor as it was read, unless it has shown a newer one.
+    pub fn show_read_actor(&self, session_id: &str, view: ActorView) {
+        {
+            let views = &mut self.inner.actor_sessions.lock().views;
+            let known = views.entry(session_id.to_owned()).or_default();
+            if known.is_some() {
+                return;
+            }
+            *known = Some(view);
+        }
+        self.broadcast_session(session_id);
     }
 
     #[must_use]
     pub fn actor_view(&self, session_id: &str) -> Option<ActorView> {
-        (self.inner.actor_sessions.lock().views.get(session_id)).copied()?
+        (self.inner.actor_sessions.lock().views.get(session_id)).cloned()?
     }
 
-    /// A session whose actor cannot be read counts as paused with a full queue,
-    /// so that nobody takes it for idle.
+    /// Every reader who wants to know whether a session is idle or paused asks
+    /// here: the Hub's own queue of an actor's session is empty. A session
+    /// whose actor nobody has read yet counts as paused and busy.
     pub(super) fn waiting(&self, s: &Session) -> Waiting {
         let actors = self.inner.actor_sessions.lock();
         match actors.views.get(&s.meta.id) {
             None => Waiting {
                 paused: s.meta.paused,
-                queued: !s.queue.is_empty(),
+                queued: s.queue.len(),
+                leaving: s.dispatch_pending.is_some(),
+                in_flight: s.in_flight,
             },
-            Some(view) => Waiting {
-                paused: view.is_none_or(|view| view.paused),
-                queued: view.is_none_or(|view| view.queued > 0),
+            Some(None) => Waiting {
+                paused: true,
+                queued: 1,
+                leaving: true,
+                in_flight: true,
+            },
+            Some(Some(view)) => Waiting {
+                paused: view.paused,
+                queued: view.queue.len(),
+                leaving: s.dispatch_pending.is_some() || view.leaving,
+                in_flight: s.in_flight || view.leaving,
             },
         }
+    }
+
+    /// Whether a prompt with this message ID waits in the session's queue. One
+    /// may, as long as nobody has read its actor.
+    pub(super) fn has_in_queue(&self, s: &Session, wanted: impl Fn(&str) -> bool) -> bool {
+        let actors = self.inner.actor_sessions.lock();
+        match actors.views.get(&s.meta.id) {
+            None => (s.queue.iter()).any(|row| row.cmid.as_deref().is_some_and(&wanted)),
+            Some(None) => true,
+            Some(Some(view)) => {
+                (view.queue.iter()).any(|cmid| cmid.as_deref().is_some_and(&wanted))
+            }
+        }
+    }
+
+    /// Whether an actor is known to have this prompt in its queue.
+    pub(super) fn actor_queues(&self, s: &Session, cmid: &str) -> bool {
+        let view = self.actor_view(&s.meta.id);
+        view.is_some_and(|view| view.queue.iter().flatten().any(|queued| queued == cmid))
+    }
+
+    /// Whether an actor keeps this prompt as a draft.
+    pub(super) fn actor_parks(&self, s: &Session, cmid: &str) -> bool {
+        let view = self.actor_view(&s.meta.id);
+        view.is_some_and(|view| view.drafts.iter().flatten().any(|draft| draft == cmid))
+    }
+
+    /// Whether an actor sends this very prompt, and no worker is known to have
+    /// it.
+    pub(super) fn actor_sends(&self, s: &Session, cmid: &str) -> bool {
+        let view = self.actor_view(&s.meta.id);
+        view.is_some_and(|view| view.leaving && view.sent.as_deref() == Some(cmid))
+    }
+
+    /// When the scheduled drafts of the session are due.
+    pub(super) fn schedules(&self, s: &Session) -> Vec<i64> {
+        if self.is_actor_session(&s.meta.id) {
+            let view = self.actor_view(&s.meta.id);
+            return view.map_or_else(Vec::new, |view| view.schedules);
+        }
+        let due = |draft: &QueuedMessage| draft.schedule.as_ref().map(|at| at.fire_at_ms);
+        s.drafts.iter().filter_map(due).collect()
     }
 
     #[must_use]
@@ -155,3 +243,7 @@ impl Hub {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "hub_actor_sessions_tests.rs"]
+mod tests;

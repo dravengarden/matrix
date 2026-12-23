@@ -1013,9 +1013,29 @@ prompt. Tests: `an_actor_that_hears_of_its_worker_decides_the_same_as_the_hub`
 `a_report_that_fails_is_brought_again_and_holds_only_its_session`.
 
 For its own readers the Hub keeps a copy of what an actor committed last
-(`ActorView`: how many prompts and drafts, paused). It changes after the commit
-and before the actor's next turn. An actor that nobody could read yet counts as
-paused with a full queue.
+(`ActorView`: the message IDs of its prompts and drafts, when its timers are due,
+paused, and the prompt that leaves). It changes after the commit and before the
+actor's next turn. A new process shows the state of every actor
+(`Reports::show_all`) before one takes a command. An actor that nobody could read
+yet counts as paused and busy.
+
+**The readers of the Hub's queue.** The Hub's own queue of an actor's session is
+empty, and nobody may take that for idle. `Hub::waiting` answers for both kinds of
+session: paused, how many prompts wait, and whether one is on its way. A prompt
+that left the actor's queue counts as in flight before the Hub has its slot, as in
+the Hub, where both happen at once. Fork, rollover, hibernation, wrap-up,
+triggers, superagent, intake, re-pin, reclaim, Trash, the change of an agent,
+session lists and the Agent API ask it, most of them through `session_info`.
+
+- `every_reader_of_the_hubs_queue_knows_of_the_actors` finds each function of the
+  Hub that looks at its own queue, drafts, pause or slot. A new one asks, or is
+  listed with its reason. `every_reader_of_the_stored_queue_is_known` does the same
+  for the main Store.
+- `nobody_takes_the_session_of_an_actor_for_idle` compares the readers for a
+  session of the Hub and one of an actor in the same state.
+- The rows themselves are not in the view. The Agent API refuses to read them, and
+  a client gets no queue instead of an empty one (condition 11).
+- A child that failed to start is not retired by itself while an actor has it.
 
 The retry has no path of its own: it takes one turn of H25 and H28 and passes
 H23 to H44. A refusal before the worker starts is tried again at each tick of
@@ -1060,6 +1080,11 @@ Conditions for the tests and for the lane, decided on 2026-12-23:
 10. A drain that the ledger fails waits for the next round. It sends nothing
     twice, and no other session of the Machine starts in its place in that round.
     Test: `a_drain_that_the_ledger_fails_neither_repeats_a_prompt_nor_gives_its_turn_away`.
+
+11. The functions that `readers_tests.rs` lists as `Command` change or read rows of
+    the Hub. Before the first move each one goes to the actor or refuses its
+    session, and none can send a prompt past the actor. The client and the Agent API
+    then show the actor's rows with their texts.
 
 What the drains of an actor do not cover yet, each to be closed before the first
 move:

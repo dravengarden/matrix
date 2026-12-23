@@ -704,6 +704,9 @@ impl Hub {
             let Some(s) = sessions.get(session_id) else {
                 return;
             };
+            if self.is_actor_session(session_id) {
+                return;
+            }
             let entry = reg.entry(state.clone()).or_default();
             entry.version += 1;
             let version = entry.version;
@@ -762,6 +765,8 @@ impl Hub {
                 .iter()
                 .chain(&s.drafts)
                 .any(|m| m.cmid.as_deref() == Some(cmid))
+            || self.actor_queues(s, cmid)
+            || self.actor_parks(s, cmid)
             || s.dispatched_cmids
                 .iter()
                 .any(|seen| seen.cmid == cmid && seen.echoed)

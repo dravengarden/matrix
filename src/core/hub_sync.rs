@@ -795,7 +795,8 @@ impl Hub {
             .collect()
     }
 
-    /// The session's queued prompts and parked drafts, in order.
+    /// The session's queued prompts and parked drafts, in order. `None` as well
+    /// when an actor has them: an empty list would be wrong.
     /// Authorize and copy under the same lock so an ownership change cannot
     /// expose a different user's messages between admission and observation.
     #[must_use]
@@ -806,6 +807,9 @@ impl Hub {
     ) -> Option<(Vec<QueuedMessage>, Vec<QueuedMessage>)> {
         let sessions = self.inner.sessions.lock();
         let s = sessions.get(session_id)?;
+        if self.is_actor_session(session_id) {
+            return None;
+        }
         visible(&s.meta).then(|| (s.queue.clone(), s.drafts.clone()))
     }
 
@@ -843,13 +847,17 @@ impl Hub {
     /// A resync `SyncPatch` for one session's queue+drafts state — `resync: true`
     /// so a (re)connecting client adopts it as ground truth. Confirmed = the cmids
     /// present in the value, so any optimistic add that landed while the client was
-    /// away is dropped from its pending. `None` for an unknown session.
+    /// away is dropped from its pending. `None` for an unknown session, and for one
+    /// whose rows an actor has: an empty value would remove them from the client.
     #[must_use]
     pub fn queue_resync(&self, session_id: &str) -> Option<Outbound> {
         let state = format!("queue:{session_id}");
         let reg = self.inner.sync.lock();
         let sessions = self.inner.sessions.lock();
         let s = sessions.get(session_id)?;
+        if self.is_actor_session(session_id) {
+            return None;
+        }
         let version = reg.get(&state).map_or(0, |e| e.version);
         let confirmed = Self::cmids_of(&s.queue, &s.drafts);
         let value = serde_json::json!({

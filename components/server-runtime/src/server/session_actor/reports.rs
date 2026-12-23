@@ -13,11 +13,12 @@ use tokio::{
     time::{Instant, sleep_until},
 };
 
-use super::{Command, Refused, Reply, Text, give, queue::now_ms};
+use super::{Command, PREFIX, Refused, Reply, Text, give, load, queue::now_ms, view};
 use crate::{
     actor_runtime::{ActorPackExecutor, ActorRuntimeHost},
     core::{ActorFacts, ActorReport, Hub},
     matrix_session_rules::session::Command as Rule,
+    session_rows as rows,
     superagent::DispatchContext,
 };
 
@@ -81,6 +82,27 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Reports<B, E> {
             count: 0,
             waiting: BTreeMap::new(),
         }
+    }
+
+    /// Every session of an actor, before anybody asks the Hub whether it is
+    /// idle. One that cannot be read stays busy for the Hub's readers. Call it
+    /// before the actors take commands.
+    ///
+    /// # Errors
+    /// When nobody knows which sessions have an actor.
+    pub fn show_all(&self) -> Result<()> {
+        let owned = self.host.ledger().read(rows::owned)?;
+        for (session, _) in &owned {
+            self.hub.show_actor(session, None);
+        }
+        for (session, _) in owned {
+            let actor = format!("{PREFIX}{session}");
+            match self.host.actor_state(&actor, &self.scope).and_then(load) {
+                Ok(state) => self.hub.show_read_actor(&session, view(&state)),
+                Err(error) => tracing::error!(session, %error, "a session actor cannot be read"),
+            }
+        }
+        Ok(())
     }
 
     fn hear(&mut self, (session, rule): ActorReport) {

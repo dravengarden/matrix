@@ -61,11 +61,11 @@ fn binding(meta: &SessionMeta) -> Binding<'_> {
 }
 
 /// `session` as a release change prepared against `expected` finds it.
-fn holder(session: &Session, expected: &SessionMeta) -> Holder {
+fn holder(hub: &Hub, session: &Session, expected: &SessionMeta) -> Holder {
     let meta = &session.meta;
     Holder {
         status: rule_status(meta.status),
-        in_flight: session.in_flight,
+        in_flight: hub.waiting(session).in_flight,
         managed: meta
             .execution_binding
             .as_ref()
@@ -240,7 +240,7 @@ impl Hub {
                 && (session.meta.status, session.lifecycle_epoch) == expected_status_revision
                 && unresolved_crash_detail_for_session(session) == Some(expected_crash_detail)
                 && session.meta.provider_auth_generation == Some(expected_generation)
-                && !session.in_flight
+                && !self.waiting(session).in_flight
                 && matches!(session.meta.status, Status::Crashed | Status::Running);
             let state = release::State {
                 attempt: session.provider_auth_recovery_attempt,
@@ -402,6 +402,7 @@ impl Hub {
             let session = sessions
                 .get_mut(&expected.id)
                 .ok_or_else(|| "session no longer exists".to_owned())?;
+            let in_flight = self.waiting(session).in_flight;
             let meta = &mut session.meta;
             if expected.provider_account_id.is_default()
                 || target.account_id != expected.provider_account_id
@@ -410,7 +411,7 @@ impl Hub {
                     .provider_auth_generation
                     .is_none_or(|old| old >= target.generation)
                 || meta.closing
-                || session.in_flight
+                || in_flight
                 || meta.status != Status::Exited
                 || meta.owner_user_id != expected.owner_user_id
                 || meta.provider_account_id != expected.provider_account_id
@@ -471,7 +472,7 @@ impl Hub {
                 .get_mut(&expected.id)
                 .ok_or_else(|| "session no longer exists".to_owned())?;
             release::admit_repin(
-                holder(session, expected),
+                holder(self, session, expected),
                 after_rejected_launch.then_some(session.provider_generation_missing),
             )
             .map_err(|refusal| refusal.to_string())?;
@@ -518,7 +519,7 @@ impl Hub {
                 return Err("session requires resident admission".into());
             }
             validate_provider_reload_session(
-                session, expected, version, digest, behavior, automatic, carry,
+                self, session, expected, version, digest, behavior, automatic, carry,
             )?;
             let rollback = ProviderReloadRollback {
                 operation_id: uuid::Uuid::new_v4().to_string(),
@@ -866,6 +867,7 @@ impl Hub {
 }
 
 fn validate_provider_reload_session(
+    hub: &Hub,
     session: &Session,
     expected: &SessionMeta,
     version: &str,
@@ -874,7 +876,7 @@ fn validate_provider_reload_session(
     automatic: bool,
     carry: Option<&NamedReleaseCarry>,
 ) -> Result<(), String> {
-    let mut holder = holder(session, expected);
+    let mut holder = holder(hub, session, expected);
     holder.unchanged &= session.meta.status == expected.status;
     let worker_free = session.worker_background.pins() == Some(0);
     release::admit_reload(holder, automatic, worker_free).map_err(|refusal| refusal.to_string())?;
