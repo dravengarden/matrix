@@ -142,7 +142,9 @@ impl HomeAdmissionHttpService {
             match tokio::time::timeout(std::time::Duration::from_secs(6), task).await {
                 Ok(Ok(())) => {}
                 Ok(Err(error)) => tracing::error!(%error, "the effect scheduler failed"),
-                Err(_) => tracing::warn!("the effect scheduler did not end in time"),
+                Err(error) => {
+                    tracing::warn!(%error, "the effect scheduler did not end in time");
+                }
             }
         }
     }
