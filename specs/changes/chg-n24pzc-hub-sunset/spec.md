@@ -2406,7 +2406,7 @@ policy, with two corrections to the inventory:
 | --- | --- | --- | --- |
 | Registry | `provider_account_registries` (one JSON document per owner, also with the Claude accounts), `account_metadata`, `provider_accounts`, `identities`, `entitlements`, `quota_pools`, links | 1, 11, 8, 8, 8, 8, 0 | `core_accounts_*` |
 | Logins and grants | `provider_login_operations`, `provider_native_generations`, renewals, grants, routes | 22, 3, 0, 0, 0 | `core_accounts_*` |
-| Hold and fences | `provider_account_controls`, `provider_account_fences` | 1, 0 | `core_holds_*` |
+| Hold and fences | `provider_account_controls`, `provider_account_restores`, `provider_account_fences` | 1, 0, 0 | `core_holds_*` |
 | Revocation | `provider_account_operations`, `provider_account_stops`, agent stops | 46, 40, 1 | `core_accounts_*` |
 | Browsers | shares, members, bindings, placements, navigations | 1, 3, 4, 4, 0 | `core_accounts_*` |
 | Quota actions | reset schedules, scheduled actions, action logs | 0, 0, 28 | `quota` wakes and effects |
@@ -2607,7 +2607,8 @@ the hold in every check, not only in the views.
 
 #### Decided
 
-By the owner on 2026-12-23. Nothing of it is built or switched on yet.
+By the owner on 2026-12-23. Point 2 is built and switched off
+(`accounts.hold_after_restore`), the others are not built.
 
 1. **Auth has a file of its own**, `auth.sqlite3`, apart from the ledger and all
    other data. It needs its own backup and its own restore drill, and file
@@ -2627,9 +2628,26 @@ By the owner on 2026-12-23. Nothing of it is built or switched on yet.
 
 What follows for the design, still to be worked out and reviewed before a merge:
 
-- *Restore.* See "Recognising a restore" under "Backup and restore". The hold
-  must be stored before anything is sent and stay until the owner's release. The
-  rows of the hold keep the restore epoch they have dealt with, for each file.
+- *Restore.* Built in `controls/claude_restore.rs`, on "Recognising a restore"
+  under "Backup and restore". If the main Store or the ledger was restored, every
+  named Claude account gets the hold `restored_from_backup`, also one that only a
+  session knows. The holds and the restore dealt with, for each file
+  (`provider_account_restores`), are one transaction, so one restore holds once.
+  - A block or a hold that a person ends stays as it is. Only the hold of a
+    rejected sign-in is replaced, because a newer sign-in would end it.
+  - The owner's "Clear state" on the account releases it. An agent cannot do
+    that, and cannot change the switch. The sessions then start in turn, as after
+    every release. No session gets a notice; its queue shows the reason.
+  - The controls start before the Home opens the ledger. Until both files were
+    looked at and the holds are stored, every Claude account is closed.
+  - A file that could not be observed counts as restored at every start. A Service
+    without a Home or with PostgreSQL would therefore hold at each start.
+  - The default account of the Service has no control record, so nothing holds it.
+    On 2026-12-23 no Claude session used it.
+  - Not covered: the usage reading every five minutes and scheduled resets ask no
+    hold, today as well. A restored main Store can have a reset schedule as due
+    that was already spent. Both are part of the Claude boundary, so changing
+    them needs a decision before this is switched on.
 - *Enrolment tokens* are hashes of secrets and so auth data, but consuming one
   writes the Machine in the same transaction today. With two files this needs an
   order that is safe to repeat. It has to be settled before group C.

@@ -15,6 +15,7 @@ mod library;
 mod login;
 mod machine;
 mod notice_replay;
+mod restored;
 mod turn;
 
 use std::path::Path;
