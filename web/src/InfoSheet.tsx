@@ -57,8 +57,8 @@ import { ClientStorageInfoSection, ServiceStorageInfoSection } from "./InfoRunti
 import { SessionMaintenancePanel } from "./SessionMaintenancePanel";
 import { useSubscriptionAccounts } from "./subscriptionAccounts";
 import { AccountBrowserEntry } from "./machineBrowser/AccountBrowserEntry";
-import { displayPlan, orderUsageAccounts, registeredUsageAccounts, type UsageAccountCard, usageCardBrowserManageLink, usageCardManageUrl, usageCardResetSchedule, usageResetTarget, usageResetUnavailableMessage } from "./usageAccounts";
-import { PendingResetSchedule, UsageResetActions, UsageResetFields, useUsageResetFlow } from "./UsageResetFlow";
+import { displayPlan, orderUsageAccounts, registeredUsageAccounts, type UsageAccountCard, usageCardBrowserManageLink, usageCardManageUrl, usageCardResetSchedule, usageResetTarget, usageResetNotice } from "./usageAccounts";
+import { PendingResetSchedule, ResetNotice, ResetUnavailable, UsageResetActions, UsageResetFields, useUsageResetFlow } from "./UsageResetFlow";
 import { formatCompactCurrency, usageBalanceForAccount } from "./usageWidget";
 
 import { InfoRow } from "./components/InfoRow";
@@ -88,7 +88,7 @@ function LimitRow({ limit }: { limit: UsageLimit }): React.JSX.Element {
   return <QuotaMeter label={limit.label} remaining={limit.remaining} resetsLabel={resetText(limit.resetsAt)} />;
 }
 
-function ProviderUsageCard({ account, usage, schedule, now, onUsageChanged, onRefresh, refreshing = false, historical = false, children, action }: {
+export function ProviderUsageCard({ account, usage, schedule, now, onUsageChanged, onRefresh, refreshing = false, historical = false, children, action }: {
   account: UsageAccountCard;
   children?: React.ReactNode;
   /** Account-level controls shown on the card itself (the browser entry). */
@@ -180,7 +180,7 @@ function ProviderUsageCardBody({ account: identity, usage, schedule: serviceSche
   const nearestCreditId = str(nearestCredit?.id);
   const resetTarget = usageResetTarget(identity);
   const schedule = serviceSchedule ?? usageCardResetSchedule(identity);
-  const resetUnavailable = usageResetUnavailableMessage(identity);
+  const resetNotice = usageResetNotice(identity);
   const manageUrl = usageCardManageUrl(identity);
   const reset = useUsageResetFlow(resetTarget, nearestCreditId, onUsageChanged);
   const summary = record(usage.activity?.summary);
@@ -302,6 +302,7 @@ function ProviderUsageCardBody({ account: identity, usage, schedule: serviceSche
         </PluginSlot>
         </Box>
         {action}
+        <ResetNotice account={identity} />
         {!!(identity.id || detailsContext.creditDetails?.length || manageUrl || usage.activity || usage.observed_at_ms > 0 || Children.toArray(children).length) && (
           <Accordion
             disableGutters
@@ -455,11 +456,7 @@ function ProviderUsageCardBody({ account: identity, usage, schedule: serviceSche
             </AccordionDetails>
           </Accordion>
         )}
-        {resetUnavailable !== undefined && (
-          <Typography variant="caption" color="text.secondary" data-reset-unavailable>
-            {resetUnavailable}
-          </Typography>
-        )}
+        <ResetUnavailable account={identity} />
         {/* Shown with the nearest credit when it can be spent; otherwise here. */}
         {identity.native && schedule && (resetTarget === undefined || nearestCreditId === undefined) && (
           <PendingResetSchedule
@@ -528,7 +525,7 @@ function ProviderUsageCardBody({ account: identity, usage, schedule: serviceSche
         title={reset.mode === "schedule" ? "Schedule nearest reset" : "Use nearest reset now?"}
         actions={<UsageResetActions flow={reset} />}
       >
-        <UsageResetFields flow={reset} />
+        <UsageResetFields flow={reset} notice={resetNotice} />
       </ConfirmSheet>
     </Box>
   );

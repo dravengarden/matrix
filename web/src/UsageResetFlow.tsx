@@ -11,6 +11,7 @@ import {
 import { Kbd, useConfirmEnter } from "./Kbd";
 import { ENTER_LABEL, MOD_LABEL } from "./platform";
 import { NetworkButton } from "./NetworkActionFeedback";
+import { type UsageAccountCard, usageResetNotice, usageResetUnavailableMessage } from "./usageAccounts";
 import { acceptedScheduleTime } from "./usageLimits";
 import {
   cancelNearestResetSchedule,
@@ -187,7 +188,10 @@ export function useUsageResetFlow(
 }
 
 /** The dialog body shared by the Mobile sheet and the Desktop dialog. */
-export function UsageResetFields({ flow }: { flow: UsageResetFlow }): React.JSX.Element {
+export function UsageResetFields({ flow, notice }: {
+  flow: UsageResetFlow;
+  notice?: { paused: boolean; message: string } | undefined;
+}): React.JSX.Element {
   return (
     <>
       <DialogContentText>
@@ -206,6 +210,11 @@ export function UsageResetFields({ flow }: { flow: UsageResetFlow }): React.JSX.
         <ToggleButton value="schedule">Schedule</ToggleButton>
         <ToggleButton value="now" color="error">Now</ToggleButton>
       </ToggleButtonGroup>}
+      {flow.mode === "schedule" && notice?.paused && (
+        <Typography color="warning.main" variant="body2" role="status" sx={{ mt: 2 }}>
+          {notice.message}
+        </Typography>
+      )}
       {flow.mode === "schedule" && (
         <TextField
           type="datetime-local"
@@ -260,6 +269,26 @@ export function UsageResetActions({ flow }: { flow: UsageResetFlow }): React.JSX
         />
       </NetworkButton>
     </>
+  );
+}
+
+/** Why a card cannot spend its reset. */
+export function ResetUnavailable({ account }: { account: UsageAccountCard }): React.JSX.Element | null {
+  const message = usageResetUnavailableMessage(account);
+  return message === undefined ? null : (
+    <Typography variant="caption" color="text.secondary" data-reset-unavailable>
+      {message}
+    </Typography>
+  );
+}
+
+/** Why scheduled resets do not run, or what became of the last one. */
+export function ResetNotice({ account }: { account: UsageAccountCard }): React.JSX.Element | null {
+  const notice = usageResetNotice(account);
+  return notice === undefined ? null : (
+    <Typography variant="caption" color="warning.main" data-reset-notice>
+      {notice.message}
+    </Typography>
   );
 }
 

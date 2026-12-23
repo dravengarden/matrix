@@ -149,6 +149,7 @@ mod read_only;
 mod read_reservations;
 pub use read_reservations::{ContentReads, ControlReads};
 mod restore;
+mod restored_resets;
 mod retired_ci;
 pub use restore::{
     AutomationTurnEvidence, RestoreHistory, RestoreIndexRow, RestoreTail, StartupSession,
@@ -536,6 +537,8 @@ pub struct Store {
     observed_storage_metrics: std::sync::Arc<eval_facts::StoreObservation>,
     project_environment_floor: std::sync::Arc<std::sync::OnceLock<std::path::PathBuf>>,
     origins: std::sync::Arc<crate::file_origin::Origins>,
+    /// Whether the start made the check of `restored_resets`.
+    reset_timers: std::sync::Arc<std::sync::atomic::AtomicBool>,
     ledger_images: std::sync::Arc<ledger_images::LedgerImages>,
     transcripts: std::sync::Arc<transcripts::Place>,
     translations: std::sync::Arc<doc_translation_cache::Place>,

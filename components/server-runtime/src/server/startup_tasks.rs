@@ -74,6 +74,12 @@ pub async fn restore_provider_reset_schedules(
     let Some(store) = store else {
         return Ok(());
     };
+    // A restored Store can have a schedule again that was already sent. Without
+    // this check no timer runs, see `start_provider_reset_timer`.
+    let withdrawn = store.withdraw_resets_after_restore(now_ms()).await;
+    if !withdrawn.is_empty() {
+        tracing::warn!(lanes = ?withdrawn, "withdrew scheduled resets after a restore");
+    }
     // A retired card's pending Service reset would fire again after a
     // rollback, spending a credit of whatever credential is active then.
     // Matched by the retired lanes, also when their Plugin binding is absent.
@@ -113,6 +119,27 @@ pub async fn restore_provider_reset_schedules(
         }
     }
     Ok(())
+}
+
+/// Start the timer of the Service logins' resets, or none if this process could
+/// not check the schedules for a restore.
+pub fn start_provider_reset_timer(
+    usage: &UsageService,
+    store: Option<&Store>,
+    shutdown: &watch::Receiver<bool>,
+) -> tokio::task::JoinHandle<()> {
+    if store.is_some_and(|store| !store.reset_timers_may_run()) {
+        return tokio::spawn(async {});
+    }
+    spawn_provider_reset_timer(usage.clone(), store.cloned(), shutdown.clone())
+}
+
+/// The same for the named accounts' resets.
+pub async fn run_account_resets(state: Arc<AccountsState>) {
+    let store = state.store.as_ref();
+    if store.is_some_and(Store::reset_timers_may_run) {
+        provider_accounts::usage::reset::schedule::run(state).await;
+    }
 }
 
 /// Opens the configured local telemetry backends.
@@ -374,5 +401,47 @@ impl ControllerTasks {
         }
         stop.within(TASKS, "telemetry", telemetry_shutdown.drain())
             .await;
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use crate::file_origin::DataFile;
+
+    #[tokio::test]
+    async fn a_start_after_a_restore_has_no_scheduled_reset_for_a_timer() {
+        let fixture = peer_notices::tests::fixture().await;
+        let state = &fixture.state;
+        let store = state.store.as_ref().unwrap();
+        // Not observed, no restore, restored.
+        for (origin, left, timers) in [
+            (None, 1, false),
+            (Some(None), 1, true),
+            (Some(Some(5)), 0, true),
+        ] {
+            if let Some(last_restore) = origin {
+                store.origins().suppose(DataFile::Main, last_restore);
+            }
+            let set = store.upsert_account_reset_schedule("owner", "acct", 1, "key", "sign-in");
+            set.await.unwrap();
+            restore_provider_reset_schedules(&state.usage, Some(store))
+                .await
+                .unwrap();
+            let due = store.due_account_reset_schedules(now_ms(), 9).await;
+            assert_eq!(due.unwrap().len(), left);
+            assert_eq!(store.reset_timers_may_run(), timers);
+            // Without the check, both timers end at once instead of running.
+            let (_stop, stopped) = watch::channel(false);
+            let mut service = start_provider_reset_timer(&state.usage, Some(store), &stopped);
+            let mut named = tokio::spawn(run_account_resets(Arc::clone(&state.accounts)));
+            let short = std::time::Duration::from_secs(1);
+            let ended = tokio::time::timeout(short, &mut service).await.is_ok();
+            assert_eq!(ended, !timers);
+            let ended = tokio::time::timeout(short, &mut named).await.is_ok();
+            assert_eq!(ended, !timers);
+            service.abort();
+            named.abort();
+        }
     }
 }

@@ -198,7 +198,10 @@ cancels; `usage.account_reset_schedule` / `usage.account_reset_cancel` in the
 Agent API). One row per owner and account
 (`provider_account_reset_schedules`) replaces the earlier schedule; the usage
 read reports it as `reset_schedule`, and a card shows a pending schedule with
-Cancel even while its reset cannot be spent. Scheduling needs the same
+Cancel even while its reset cannot be spent. If scheduled resets do not run in
+this process, or a restore withdrew the last schedule within the past week, the
+read and the answer to `PUT` carry one sentence for the owner as `reset_notice`
+(`kind` `paused` or `withdrawn`, `message`), which the card shows. Scheduling needs the same
 eligibility as a reset now, including a usage admission ledger that has not
 failed closed. The timer looks every 15 seconds:
 
