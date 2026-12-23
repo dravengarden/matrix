@@ -607,7 +607,12 @@ async fn what_was_seen_stays_seen_when_acknowledgements_move() {
     start_acknowledgements(&rig, true).await;
     let refused = move_acknowledgements(&rig, 6).await.unwrap_err();
     assert!(refused.to_string().contains("rollback_release_unverified"));
-    assert_eq!(seen_in_ledger(&rig), 0);
+    let tables = "SELECT count(*) FROM sqlite_schema WHERE name LIKE 'core_acknowledgements%'";
+    let tables: i64 = rig
+        .ledger()
+        .query_row(tables, [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(tables, 0);
     assert!(seen(&rig, "task:fail-1").await.unwrap());
 
     move_acknowledgements(&rig, 8).await.unwrap();
