@@ -8,9 +8,8 @@ pub(super) fn manifest(state: &AppState, provider: &str) -> Result<ProviderManif
 pub(super) fn provider(state: &AccountsState, backend: &str) -> Result<String> {
     state
         .provider_catalog
-        .entries()
+        .provider_ids()
         .into_iter()
-        .map(|e| e.provider_id)
         .find(|p| legacy_backend(p) == Some(backend))
         .context("unknown_backend")
 }

@@ -215,6 +215,17 @@ mod service_catalog {
             combined
         }
 
+        /// Each Provider of [`Self::entries`] once, in the same order.
+        pub fn provider_ids(&self) -> std::collections::BTreeSet<String> {
+            let external = self.external.read();
+            external
+                .values()
+                .map(|artifact| &artifact.entry)
+                .chain(self.embedded.values())
+                .map(|entry| entry.provider_id.clone())
+                .collect()
+        }
+
         #[cfg(any(test, feature = "test-support"))]
         pub fn install_fixture_package(&self, package: ProviderPackage) -> (String, String) {
             let artifact = Self::fixture_artifact(package);
