@@ -1,6 +1,8 @@
 //! The handler that sends the prompts of session actors, over the real gates,
 //! the real Hub, a real ledger and the Machine of these tests. Sessions of
 //! Claude do not leave through the lane, so their cases ask the handler itself.
+mod refusals;
+
 use std::{path::Path, sync::Arc, time::Duration};
 
 use serde_json::{Value, json};

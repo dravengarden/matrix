@@ -13,7 +13,7 @@ use super::login::{self, MACHINE};
 use super::machine::Machine;
 use super::{Controller, End};
 use crate::agent_model::Status;
-use crate::core::{Hub, SessionOrigin, SessionRegistration};
+use crate::core::{Hub, SessionMeta, SessionOrigin, SessionRegistration};
 use crate::machine_control::ConnectionToken;
 use crate::machine_protocol::{MachineCommand, MachineEvent};
 use crate::mcp_binding::TransportRequest;
@@ -23,7 +23,7 @@ use crate::server::capability_exposure::test_support::OWNER_ID;
 use crate::server::{AppState, agent_tools, client_commands, mcp_bindings, provider_accounts};
 use crate::store::policy_profiles::registry::{Resource, Selection};
 
-const SESSION: &str = "pinned";
+pub(super) const SESSION: &str = "pinned";
 const RECORDED: &str = include_str!("launch.json");
 const RECORDED_BOUND: &str = include_str!("launch_bound.json");
 /// The folder whose default selects one server.
@@ -32,7 +32,7 @@ const FOLDER: &str = "work";
 /// The signed plugin, the account's metadata and the agent made from them, as
 /// a start of the Controller leaves them. Returns the agent of the account and
 /// the installed version and digest of the plugin.
-async fn generate(state: &AppState, account: &str) -> (String, i64, (String, String)) {
+pub(super) async fn generate(state: &AppState, account: &str) -> (String, i64, (String, String)) {
     let report = crate::config::check_text(
         crate::config::Scope::Service,
         "schema = 1\n[accounts]\nnative_claude_sessions = true\n",
@@ -145,9 +145,19 @@ async fn prepare_servers(
     }
 }
 
+/// The session and what it was made from.
+pub(super) struct Registered {
+    meta: SessionMeta,
+    agent: String,
+    revision: i64,
+    installed: (String, String),
+    asked: Arc<Mutex<Vec<Value>>>,
+    _silent: Option<UnboundedReceiver<MachineCommand>>,
+}
+
 /// `bound`: from an agent with a Skill and a server, in a folder that selects
 /// this server.
-async fn recorded(controller: &HubController, machine: &Machine, bound: bool) -> String {
+pub(super) async fn register(controller: &HubController, bound: bool) -> Registered {
     let state = controller.state();
     let store = state.store.as_ref().unwrap();
     let profile = login::profile(store).await;
@@ -209,6 +219,28 @@ async fn recorded(controller: &HubController, machine: &Machine, bound: bool) ->
     }
     // Its first prompt starts the worker, as for any sleeping session.
     state.hub.set_status(SESSION, Status::Exited, None);
+    Registered {
+        meta,
+        agent,
+        revision,
+        installed,
+        asked,
+        _silent: silent,
+    }
+}
+
+async fn recorded(controller: &HubController, machine: &Machine, bound: bool) -> String {
+    let Registered {
+        meta,
+        agent,
+        revision,
+        installed,
+        asked,
+        _silent,
+    } = register(controller, bound).await;
+    let state = controller.state();
+    let store = state.store.as_ref().unwrap();
+    let profile = login::profile(store).await;
 
     let snapshot = store.frozen_policy(SESSION).await.unwrap().unwrap();
     assert_eq!(
@@ -239,7 +271,6 @@ async fn recorded(controller: &HubController, machine: &Machine, bound: bool) ->
         answer["servers"] = json!(*asked.lock());
         answer["selection"] = mcp_bindings::defaults::observation(&state.hub, SESSION);
     }
-    drop(silent);
     let mut text = serde_json::to_string_pretty(&answer).unwrap() + "\n";
     // Names in place of the IDs and keys that every run makes anew.
     let inputs = snapshot["inputs"].as_array().unwrap();

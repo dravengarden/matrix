@@ -15,7 +15,8 @@ use super::{Controller, End};
 use crate::account_controls::AccountState;
 use crate::agent_model::Status;
 use crate::core::{
-    DispatchReq, Hub, Outbound, PersistenceHealth, SessionOrigin, SessionRegistration, StoreSink,
+    DispatchReq, Hub, Outbound, PersistenceHealth, SessionMeta, SessionOrigin, SessionRegistration,
+    StoreSink,
 };
 use crate::machine_protocol::{MACHINE_PROTOCOL_VERSION, MachineCapacity};
 use crate::prompt_origin::RequestCaller;
@@ -36,6 +37,29 @@ pub(super) struct HubController {
     dispatcher: JoinHandle<()>,
     scheduler: JoinHandle<()>,
     writer: JoinHandle<()>,
+}
+
+fn registration(provider: &str, session: &str) -> SessionRegistration {
+    SessionRegistration {
+        id: session.into(),
+        provider: provider.into(),
+        provider_version: "1.0.0".into(),
+        provider_generation_digest: format!("sha256:{}", "a".repeat(64)),
+        provider_account_id: crate::provider_account::ProviderAccountId::default(),
+        provider_auth_generation: None,
+        provider_behavior: Some(crate::provider::legacy_behavior(provider)),
+        machine_id: MACHINE.into(),
+        workspace_id: None,
+        workspace_name: None,
+        workspace_source_path: None,
+        execution_binding: None,
+        cwd: "/tasks/matrix".into(),
+        title: session.into(),
+        origin: SessionOrigin::Api,
+        system: false,
+        owner_user_id: Some(OWNER_ID.into()),
+        owner_username: None,
+    }
 }
 
 impl HubController {
@@ -67,6 +91,21 @@ impl HubController {
     /// The signal of a release. What it stops is waited for by `end`.
     pub(super) fn begin_stop(&self) {
         self.stop.send_replace(true);
+    }
+
+    /// A session of another Provider, changed before anybody knows it.
+    pub(super) async fn add_changed_session(
+        &self,
+        provider: &str,
+        session: &str,
+        change: impl FnOnce(&mut SessionMeta),
+    ) {
+        let hub = self.hub();
+        let mut meta = Hub::prepare_session(registration(provider, session));
+        change(&mut meta);
+        self.store().insert_session(&meta).await.unwrap();
+        assert!(hub.project_persisted_session(meta));
+        hub.set_status(session, Status::Exited, None);
     }
 
     pub(super) fn hub(&self) -> Hub {
@@ -232,26 +271,7 @@ impl Controller for HubController {
 
     async fn add_session_of(&self, provider: &str, session: &str) {
         let state = &self.fixture.state;
-        state.hub.create_session(SessionRegistration {
-            id: session.into(),
-            provider: provider.into(),
-            provider_version: "1.0.0".into(),
-            provider_generation_digest: format!("sha256:{}", "a".repeat(64)),
-            provider_account_id: crate::provider_account::ProviderAccountId::default(),
-            provider_auth_generation: None,
-            provider_behavior: Some(crate::provider::legacy_behavior(provider)),
-            machine_id: MACHINE.into(),
-            workspace_id: None,
-            workspace_name: None,
-            workspace_source_path: None,
-            execution_binding: None,
-            cwd: "/tasks/matrix".into(),
-            title: session.into(),
-            origin: SessionOrigin::Api,
-            system: false,
-            owner_user_id: Some(OWNER_ID.into()),
-            owner_username: None,
-        });
+        state.hub.create_session(registration(provider, session));
         let meta = state.hub.session_info(session).unwrap().meta;
         let store = state.store.as_ref().unwrap();
         store.insert_session(&meta).await.unwrap();
