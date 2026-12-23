@@ -640,12 +640,12 @@ device-cache web/src/uiTelemetry.ts | key `matrix:signal-loss:${this.owner}`
 device-cache web/src/uiTelemetry.ts | key `matrix:signal-loss:${this.owner}`
 device-cache web/src/undoHistoryBrowserChecks.tsx | access globalThis.localStorage
 device-cache web/src/undoHistoryBrowserChecks.tsx | access globalThis.localStorage
-device-cache web/src/undoHistoryBrowserChecks.tsx | getItem "cowboy.undoHistory.v1"
-device-cache web/src/undoHistoryBrowserChecks.tsx | key "cowboy.undoHistory.v1"
-device-cache web/src/undoHistoryBrowserChecks.tsx | key "cowboy.undoHistory.v1"
+device-cache web/src/undoHistoryBrowserChecks.tsx | getItem "matrix.undoHistory.v1"
+device-cache web/src/undoHistoryBrowserChecks.tsx | key "matrix.undoHistory.v1"
+device-cache web/src/undoHistoryBrowserChecks.tsx | key "matrix.undoHistory.v1"
 device-cache web/src/undoHistoryBrowserChecks.tsx | localStorage
 device-cache web/src/undoHistoryBrowserChecks.tsx | localStorage
-device-cache web/src/undoHistoryBrowserChecks.tsx | removeItem "cowboy.undoHistory.v1"
+device-cache web/src/undoHistoryBrowserChecks.tsx | removeItem "matrix.undoHistory.v1"
 device-cache web/src/updateAttempt.ts | access globalThis.localStorage
 device-cache web/src/updateAttempt.ts | getItem UPDATE_ATTEMPT_KEY = "cowboy:update-attempt"
 device-cache web/src/updateAttempt.ts | key "cowboy-rolled-back"
