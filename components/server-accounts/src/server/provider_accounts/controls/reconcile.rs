@@ -191,7 +191,7 @@ impl Controls {
 
     /// One reconciliation pass: deliver fences and logouts.
     pub async fn tick(&self) {
-        self.settle_restore().await;
+        self.hold_restored().await;
         if self.refresh().await.is_err() {
             return;
         }

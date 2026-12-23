@@ -38,7 +38,7 @@ impl Controls {
 
     /// Hold the Claude accounts if a file was restored. Until this succeeds
     /// they stay closed, and the next pass tries again.
-    pub(super) async fn settle_restore(&self) {
+    pub(super) async fn hold_restored(&self) {
         let restore = &self.cache.restore;
         if restore.settled.load(Ordering::Acquire)
             || !restore.observed.load(Ordering::Acquire)
