@@ -272,23 +272,23 @@ export function UsageResetActions({ flow }: { flow: UsageResetFlow }): React.JSX
   );
 }
 
-/** Why a card cannot spend its reset, and what became of its schedule. */
-export function ResetMessages({ account }: { account: UsageAccountCard }): React.JSX.Element {
-  const unavailable = usageResetUnavailableMessage(account);
+/** Why a card cannot spend its reset. */
+export function ResetUnavailable({ account }: { account: UsageAccountCard }): React.JSX.Element | null {
+  const message = usageResetUnavailableMessage(account);
+  return message === undefined ? null : (
+    <Typography variant="caption" color="text.secondary" data-reset-unavailable>
+      {message}
+    </Typography>
+  );
+}
+
+/** Why scheduled resets do not run, or what became of the last one. */
+export function ResetNotice({ account }: { account: UsageAccountCard }): React.JSX.Element | null {
   const notice = usageResetNotice(account);
-  return (
-    <>
-      {unavailable !== undefined && (
-        <Typography variant="caption" color="text.secondary" data-reset-unavailable>
-          {unavailable}
-        </Typography>
-      )}
-      {notice !== undefined && (
-        <Typography variant="caption" color="warning.main" data-reset-notice>
-          {notice.message}
-        </Typography>
-      )}
-    </>
+  return notice === undefined ? null : (
+    <Typography variant="caption" color="warning.main" data-reset-notice>
+      {notice.message}
+    </Typography>
   );
 }
 

@@ -47,7 +47,8 @@ import {
 } from "../usageLimits";
 import {
   PendingResetSchedule,
-  ResetMessages,
+  ResetNotice,
+  ResetUnavailable,
   UsageResetActions,
   UsageResetFields,
   useUsageResetFlow,
@@ -470,7 +471,8 @@ export function DesktopProviderUsage({
           emptyMessage={usageContext.emptyMessage}
         />
       </PluginSlot>
-      <ResetMessages account={account} />
+      <ResetUnavailable account={account} />
+      <ResetNotice account={account} />
       {account.native && resetSchedule && (resetTarget === undefined || !hasCreditList) && (
         <PendingResetSchedule
           accountId={account.id}
