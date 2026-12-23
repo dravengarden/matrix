@@ -163,12 +163,19 @@ impl Store {
     /// `edge.child_session_id` and snapshot the parent's active display hops
     /// onto the child inside one transaction.
     pub async fn upsert_lineage_edge(&self, edge: &LineageEdge) -> Result<()> {
-        dispatch!(self, upsert_lineage_edge(edge))
+        let held = self.hold_for_fork(edge).await?;
+        dispatch!(self, upsert_lineage_edge(edge))?;
+        drop(held);
+        // It can have shown another parent before.
+        self.release_fork_rows(Some(&edge.child_session_id)).await;
+        Ok(())
     }
 
     /// Delete every lineage edge row owned by `child_session_id` (Cancel Switch).
     pub async fn delete_lineage_edge(&self, child_session_id: &str) -> Result<bool> {
-        dispatch!(self, delete_lineage_edge(child_session_id))
+        let deleted = dispatch!(self, delete_lineage_edge(child_session_id))?;
+        self.release_fork_rows(Some(child_session_id)).await;
+        Ok(deleted)
     }
 
     /// Fetch the immediate (`hop_order = 1`) lineage edge for `child_session_id`.

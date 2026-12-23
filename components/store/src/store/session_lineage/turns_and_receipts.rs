@@ -226,7 +226,7 @@ impl Store {
         setting_key: &str,
         setting_value: &serde_json::Value,
     ) -> Result<bool> {
-        dispatch!(
+        let cancelled = dispatch!(
             self,
             commit_handoff_cancellation(
                 destination_session_id,
@@ -234,7 +234,9 @@ impl Store {
                 setting_key,
                 setting_value,
             )
-        )
+        )?;
+        self.release_fork_rows(Some(destination_session_id)).await;
+        Ok(cancelled)
     }
 
     /// Atomically CAS-cancel a handoff destination AND restore its carried
@@ -255,7 +257,7 @@ impl Store {
         setting_key: &str,
         setting_value: &serde_json::Value,
     ) -> Result<bool> {
-        dispatch!(
+        let cancelled = dispatch!(
             self,
             commit_handoff_cancellation_with_restore(
                 destination_session_id,
@@ -268,7 +270,9 @@ impl Store {
                 setting_key,
                 setting_value,
             )
-        )
+        )?;
+        self.release_fork_rows(Some(destination_session_id)).await;
+        Ok(cancelled)
     }
 
     /// Highest `seq` of a `context_cleared` event persisted for `session_id`.

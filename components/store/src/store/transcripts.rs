@@ -22,8 +22,10 @@ use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
 use super::{StorageBackend, Store, observed_sql as sql};
 use crate::actor_ledger::LocalCas;
 
+mod clears;
 #[cfg(test)]
 mod direct_reads;
+mod forks;
 mod lineage;
 mod pages;
 
@@ -263,6 +265,8 @@ macro_rules! on {
     };
 }
 
+pub(super) use clears::note_clear;
+pub use forks::{Changed, ForkRows, Hold};
 // Here, because it uses `on`.
 mod new_rows;
 pub use new_rows::{NewRow, NewRows};
@@ -557,6 +561,8 @@ struct Home {
     in_use: AtomicBool,
     /// Whether the ledger has told what moved, so that `in_use` says it.
     asked: AtomicBool,
+    /// Holds the rows that forks show.
+    forks: forks::Holds,
 }
 
 #[derive(Default)]
@@ -577,6 +583,26 @@ fn mark_key(session_id: &str) -> String {
 /// The last commit of the move may have happened. The ledger tells.
 const MOVING: &str = "\"moving\"";
 const MOVED: &str = "\"moved\"";
+
+/// Whether the rows of the session in this Store are only old ones.
+///
+/// # Errors
+/// While a move is not finished, because only the ledger can tell then.
+pub(super) async fn has_moved(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    session_id: &str,
+) -> Result<bool> {
+    let mark: Option<String> = sql::query_scalar("SELECT value FROM settings WHERE key = $1")
+        .bind(mark_key(session_id))
+        .fetch_optional(&mut **tx)
+        .await
+        .context("ask where the transcript is")?;
+    ensure!(
+        mark.as_deref() != Some(MOVING),
+        "transcript_unavailable: {session_id} is being moved"
+    );
+    Ok(mark.is_some())
+}
 
 async fn has_transcripts(tx: &mut sqlx::Transaction<'static, sqlx::Sqlite>) -> Result<bool> {
     let installed = sql::query_scalar(
@@ -694,6 +720,7 @@ impl Store {
             objects: LocalCas::reader(&home),
             asked: AtomicBool::new(found.is_ok()),
             in_use: AtomicBool::new(found.unwrap_or(false)),
+            forks: forks::Holds::default(),
         };
         ensure!(
             self.transcripts.0.set(home).is_ok(),
@@ -907,11 +934,26 @@ impl Store {
             .fetch_optional(&mut **main)
             .await
             .context("ask where the transcript is")?;
+        // Before the ledger's snapshot begins: a Clear that ends in between is in
+        // the ledger then.
+        let cleared: Option<String> =
+            sql::query_scalar("SELECT value FROM settings WHERE key = $1")
+                .bind(clears::clear_key(session_id))
+                .fetch_optional(&mut **main)
+                .await
+                .context("ask for a pending Clear")?;
         let home = self.transcripts.0.get();
         let home = home.filter(|home| mark.is_some() || home.in_use.load(Ordering::Acquire));
         if let Some(home) = home {
             let mut ledger = sql::begin(&home.pool).await.context("open the ledger")?;
-            if let Some(visible) = kept(&mut ledger, session_id, reader).await? {
+            if let Some(mut visible) = kept(&mut ledger, session_id, reader).await? {
+                if matches!(reader, As::Session)
+                    && let Some(from) = cleared
+                {
+                    // The ledger may not have cleared them yet.
+                    let from = from.parse().context("read a pending Clear")?;
+                    visible.start = visible.start.max(from).min(visible.end);
+                }
                 return Ok(Some(Transcript {
                     session_id: session_id.to_owned(),
                     snapshot: Snapshot::Sqlite(Tx::Own(ledger)),

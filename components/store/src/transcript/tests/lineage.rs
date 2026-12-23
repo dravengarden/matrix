@@ -12,10 +12,10 @@ use crate::model::Envelope;
 use crate::store::{LineageEdge, LineageHistoryOutcome, Store};
 use crate::transcript::import::{Handover, finish};
 
-const PARENT: &str = "parent";
+pub(super) const PARENT: &str = "parent";
 /// Reads the rows of the parent through a second hop too.
 const FORKS: [(&str, u64); 3] = [("early", 6), ("late", 20), ("grandchild", 9)];
-const NEXT: u64 = 24;
+pub(super) const NEXT: u64 = 24;
 
 fn row(seq: u64, event: Value) -> Envelope {
     Envelope {
@@ -49,7 +49,7 @@ fn end(seq: u64) -> Envelope {
     row(seq, json!({"kind": "turn_end", "stop_reason": "end_turn"}))
 }
 
-fn rows() -> Vec<Envelope> {
+pub(super) fn rows() -> Vec<Envelope> {
     let steer = |seq, text| {
         let block = json!({"type": "text", "text": text});
         let echo = crate::prompt_origin::steering_echo(&block, "own");
@@ -83,7 +83,7 @@ fn rows() -> Vec<Envelope> {
     ]
 }
 
-fn edge(fork: &str, before_seq: u64) -> LineageEdge {
+pub(super) fn edge(fork: &str, before_seq: u64) -> LineageEdge {
     LineageEdge {
         child_session_id: fork.into(),
         hop_order: 1,

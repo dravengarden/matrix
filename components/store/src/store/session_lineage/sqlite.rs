@@ -603,6 +603,10 @@ async fn seal_session_prefix_sqlite(
     reason: &str,
     now_ms: i64,
 ) -> Result<()> {
+    // The ledger holds its rows for each fork, and those here are old.
+    if crate::store::transcripts::has_moved(tx, session_id).await? {
+        return Ok(());
+    }
     let meta: Option<(String, String, String)> = sql::query_as(
         "SELECT COALESCE(owner_user_id, ''), title, provider FROM sessions WHERE id = ?1",
     )

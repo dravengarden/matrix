@@ -15,6 +15,7 @@ use crate::agent_model::Event;
 mod crash;
 mod decided;
 mod deletes;
+mod forks;
 mod images;
 mod import;
 mod inbox;
