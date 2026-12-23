@@ -327,7 +327,7 @@ impl Turn<'_> {
         Ok(())
     }
 
-    pub(super) fn returned(&mut self, epoch: u64) -> Done {
+    pub(super) fn returned(&mut self, epoch: u64, keeps_request: bool) -> Done {
         self.sent(epoch)?;
         let Some(sent) = self.s.sent.take() else {
             return Err(Refusal::NotCurrent);
@@ -339,7 +339,7 @@ impl Turn<'_> {
         let request = self.request(request::Command::Returned {
             cmid: Some(sent.item.id.clone()),
             first: at == 0,
-            requested: sent.requested,
+            requested: sent.requested && keeps_request,
             occupied: false,
         });
         let item = Item {
@@ -347,6 +347,15 @@ impl Turn<'_> {
             ..sent.item
         };
         self.s.queue.insert(at, item);
+        Ok(())
+    }
+
+    pub(super) fn never_leaves(&mut self, epoch: u64) -> Done {
+        self.sent(epoch)?;
+        let owner = flight::Owner::Epoch(epoch);
+        self.fly(flight::Command::Return { owner });
+        let gone = self.s.sent.take();
+        (self.effects).extend(gone.map(|sent| Effect::Drop { id: sent.item.id }));
         Ok(())
     }
 

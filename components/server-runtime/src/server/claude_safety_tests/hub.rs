@@ -43,6 +43,32 @@ impl HubController {
         &self.fixture.state
     }
 
+    /// The Machine comes back: every session that exists starts in turn.
+    pub(super) fn pace_starts(&self, gap: Duration) {
+        let accounts = &self.fixture.state.accounts;
+        provider_accounts::controls::set_start_gap(accounts, gap);
+        provider_accounts::controls::machine_connects(accounts, MACHINE);
+    }
+
+    /// The account needs a person, as after a refused sign-in.
+    pub(super) async fn hold_account(&self) {
+        let state = &self.fixture.state;
+        let store = self.store();
+        let account = login::profile(&store).await.account_id;
+        let control = store.account_control(account.as_str()).await.unwrap();
+        let next = AccountState::NeedsAttention;
+        provider_accounts::controls::of(&state.accounts)
+            .unwrap()
+            .enter(&control.unwrap(), next, "test", None, None, false)
+            .await
+            .unwrap();
+    }
+
+    /// The signal of a release. What it stops is waited for by `end`.
+    pub(super) fn begin_stop(&self) {
+        self.stop.send_replace(true);
+    }
+
     pub(super) fn hub(&self) -> Hub {
         self.fixture.state.hub.clone()
     }

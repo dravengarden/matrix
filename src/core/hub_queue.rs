@@ -508,6 +508,9 @@ impl Hub {
     /// Clear the in-flight guard (used by the dispatcher when a send fails) and
     /// try the next queued prompt.
     pub fn clear_in_flight(&self, session_id: &str) {
+        if self.end_actor_prompt(session_id, Of::Uncarried, ActorPromptEnd::Dropped) {
+            return;
+        }
         let cleared_handoff = {
             let mut sessions = self.inner.sessions.lock();
             if let Some(s) = sessions.get_mut(session_id) {
@@ -610,6 +613,16 @@ impl Hub {
         expected_in_flight_epoch: Option<u64>,
         unconditional_clear: bool,
     ) {
+        if let Some(id) = cmid.as_deref() {
+            let of = Of::Message(id, expected_in_flight_epoch);
+            let end = ActorPromptEnd::Returned {
+                reason: "the prompt came back before it reached the agent".into(),
+                keeps_request: explicit,
+            };
+            if self.end_actor_prompt(session_id, of, end) {
+                return;
+            }
+        }
         if let Some(id) = cmid
             .as_deref()
             .filter(|id| id.starts_with("cowboy-superagent:"))

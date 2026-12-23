@@ -17,12 +17,12 @@ use std::{
     time::Duration,
 };
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use futures::future::BoxFuture;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use tokio::{
-    sync::{Semaphore, watch},
+    sync::{OwnedSemaphorePermit, Semaphore, watch},
     task::JoinSet,
     time::Instant,
 };
@@ -90,6 +90,7 @@ struct Offer {
     /// Not offered by this decision of the session.
     stale: bool,
     shutdown: watch::Receiver<bool>,
+    place: Mutex<Option<OwnedSemaphorePermit>>,
 }
 
 impl Offer {
@@ -126,7 +127,9 @@ impl EffectHandler for Offer {
             if let Some(reason) = self.stays(&session, line.as_ref()) {
                 return Ok(refused(reason));
             }
-            let reply = self.handler.dispatch(request).await?;
+            let place = self.place.lock().take();
+            let place = place.context("this prompt was offered before")?;
+            let reply = self.handler.dispatch_from(request, place).await?;
             if reply.outcome == EffectOutcome::NotApplied {
                 self.refusals.note(session);
                 if reply.result.get(ACCOUNT_REFUSED) == Some(&Value::Bool(true))
@@ -151,12 +154,13 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
         let mut shutdown = offer.shutdown.clone();
         // Without a place nothing is claimed, so the prompt is still certainly
         // unsent when the process stops here.
-        let _place = tokio::select! {
+        let place = tokio::select! {
             biased;
             _ = shutdown.wait_for(|stop| *stop) => return None,
             // Never closed.
             place = places.acquire_owned() => place.ok()?,
         };
+        *offer.place.lock() = Some(place);
         self.try_effect(effect, Arc::new(offer)).await
     }
 
@@ -207,6 +211,7 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
                             refusals: Arc::clone(&refusals),
                             stale: earlier || effect.attempts > 0,
                             shutdown: shutdown.clone(),
+                            place: Mutex::new(None),
                         };
                         let who = (effect.actor.clone(), effect.attempt.effect_id.clone());
                         let task = self.clone().offer(effect, offer, Arc::clone(&places));

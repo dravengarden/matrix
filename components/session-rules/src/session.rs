@@ -266,6 +266,13 @@ pub enum Command {
     /// The prompt certainly did not reach the agent.
     Returned {
         epoch: u64,
+        /// The reason goes away by itself, so a request to send it now holds.
+        keeps_request: bool,
+    },
+    /// The prompt certainly did not reach the agent, and there is nothing to
+    /// send again: it has no content, or its message ID was retired.
+    Dropped {
+        epoch: u64,
     },
     /// Nobody knows whether the prompt left.
     Unconfirmed {
@@ -455,7 +462,11 @@ impl Turn<'_> {
                 Ok(())
             }
             Command::Delivered { epoch } => self.delivered(epoch),
-            Command::Returned { epoch } => self.returned(epoch),
+            Command::Returned {
+                epoch,
+                keeps_request,
+            } => self.returned(epoch, keeps_request),
+            Command::Dropped { epoch } => self.never_leaves(epoch),
             Command::Unconfirmed { epoch } => self.unconfirmed(epoch),
             Command::NoTrace { epoch } => self.no_trace(epoch),
             Command::TurnStarted { turn } => self.turn_started(turn),

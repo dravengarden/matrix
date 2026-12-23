@@ -520,6 +520,13 @@ impl Hub {
         content: Vec<serde_json::Value>,
         cmid: Option<String>,
     ) {
+        if let Some(id) = cmid.as_deref() {
+            let reason = "nobody knows whether the prompt reached the agent".to_owned();
+            let end = ActorPromptEnd::Unconfirmed { reason };
+            if self.end_actor_prompt(session_id, Of::Message(id, None), end) {
+                return;
+            }
+        }
         let Some(notice_cid) = cmid
             .as_deref()
             .filter(|id| crate::agent_model::is_runtime_ledger_notice_cmid(id))

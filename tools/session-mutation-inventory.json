@@ -879,6 +879,9 @@
     "setting:SESSION_DELIVERY_HOLD_PREFIX": 2,
     "setting:SESSION_DELIVERY_POLICY_PREFIX": 1
   },
+  "components/server-runtime/src/server/session_actor/dispatch.rs": {
+    "call:begin_actor_prompt": 1
+  },
   "components/server-runtime/src/server/session_api.rs": {
     "call:drain_now": 1,
     "call:set_status": 1,
@@ -2093,6 +2096,13 @@
   },
   "src/core/experiments.rs": {
     "call:set_session_experiment_overrides": 1
+  },
+  "src/core/hub_actor_prompt.rs": {
+    "call:note_dispatched": 1,
+    "call:remove_pending_echo": 1,
+    "call:settle_flight": 2,
+    "ordering:DispatchOwnership": 1,
+    "ordering:sessions": 2
   },
   "src/core/hub_config.rs": {
     "call:apply_config_option_filter": 6,

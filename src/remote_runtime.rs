@@ -1716,6 +1716,29 @@ impl RemoteRuntime {
         Ok(())
     }
 
+    /// Take back a prompt that still waits here. True only when no byte of it
+    /// was written, and then none will be.
+    #[must_use]
+    pub fn withdraw_unsent_prompt(&self, session_id: &str, command_id: &str) -> bool {
+        let shared = &self.shared;
+        {
+            // `reserve_for_write` marks an attempt under the same lock.
+            let mut pending = shared.pending.lock();
+            let waits = matches!(pending.get(command_id),
+                Some(CoreCommand::Prompt { session_id: owner, .. }) if owner == session_id);
+            if !waits
+                || shared.sent.lock().contains(command_id)
+                || shared.attempted_sends.lock().contains(command_id)
+            {
+                return false;
+            }
+            pending.remove(command_id);
+            shared.fenced_commands.lock().remove(command_id);
+        }
+        prompt_tracking::retire_command(shared, session_id, command_id);
+        true
+    }
+
     fn queue(&self, key: String, command: CoreCommand) {
         insert_pending(&self.shared, key, command);
         let _ = self.shared.notify.send(());
@@ -2474,6 +2497,11 @@ async fn apply_command_ack(
         && shared.hub.status(&session_id) == Some(Status::Starting)
     {
         shared.hub.set_status(&session_id, Status::Exited, None);
+    }
+    if accepted && matches!(&command, Some(CoreCommand::Prompt { .. })) {
+        let of = crate::core::Of::Command(&command_id);
+        let end = crate::core::ActorPromptEnd::Delivered;
+        shared.hub.end_actor_prompt(&session_id, of, end);
     }
     if !accepted && !parked_ambiguous {
         notice_recovery::handle_rejected_ack(

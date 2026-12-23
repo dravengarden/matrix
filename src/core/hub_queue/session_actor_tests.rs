@@ -549,6 +549,8 @@ impl Pair {
         if let Some(cmid) = returned.and_then(|sent| sent.item.cmid.as_ref()) {
             self.known.remove(cmid);
         }
+        // Some reasons end the request to send it now.
+        let keeps_request = dice.roll(2) == 0;
         self.hub.requeue_dispatch(
             S,
             req.text.clone(),
@@ -556,9 +558,13 @@ impl Pair {
             req.cmid.clone(),
             req.origin.clone(),
             req.initiator.clone(),
-            req.explicit,
+            req.explicit && keeps_request,
         );
-        self.actor(Command::Returned { epoch }, None)
+        let returned = Command::Returned {
+            epoch,
+            keeps_request,
+        };
+        self.actor(returned, None)
     }
 
     fn turn(&mut self, dice: &mut Dice) -> Option<String> {

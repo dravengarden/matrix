@@ -13,7 +13,7 @@ use anyhow::{Context, Result, ensure};
 use futures::future::BoxFuture;
 use serde_json::{Value, json};
 use tokio::{
-    sync::{Semaphore, watch},
+    sync::{OwnedSemaphorePermit, Semaphore, watch},
     task::{Id, JoinSet, spawn_blocking},
     time::Instant,
 };
@@ -75,6 +75,20 @@ pub enum Reconciled {
 /// outcome is uncertain; report a refusal as `NotApplied`.
 pub trait EffectHandler: Send + Sync + 'static {
     fn dispatch(&self, request: EffectRequest) -> BoxFuture<'_, Result<EffectReply>>;
+
+    /// Only for session prompts: like `dispatch`, but the handler gives `place`
+    /// back as soon as the Hub's dispatcher would.
+    fn dispatch_from(
+        &self,
+        request: EffectRequest,
+        place: OwnedSemaphorePermit,
+    ) -> BoxFuture<'_, Result<EffectReply>> {
+        let reply = self.dispatch(request);
+        Box::pin(async move {
+            let _place = place;
+            reply.await
+        })
+    }
 
     /// Whether a prompt could go out now. While it cannot, the effect waits
     /// unsent and gives up its place to the next prompt.

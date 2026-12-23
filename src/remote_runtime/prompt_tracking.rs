@@ -291,6 +291,9 @@ pub(super) fn admit_and_track_prompt(
         .hub
         .admit_durable_in_flight_prompt(session_id, command_id, prompt_json.clone())
         .map_err(str::to_owned)?;
+    if let Some(cmid) = &prompt.cmid {
+        (shared.hub).carry_actor_prompt(session_id, cmid, command_id);
+    }
     let mut tracked = shared.in_flight_prompts.lock();
     tracked.record(command_id.to_owned(), prompt);
     if let Some(rx) = ack_rx {
@@ -467,6 +470,9 @@ pub(super) fn observe_worker_event(shared: &Shared, session_id: &str, event: &Ru
             .and_then(serde_json::Value::as_str)
             == Some("user_message_chunk") =>
         {
+            // The acknowledgement may be lost; the echo proves the same.
+            let of = crate::core::Of::Message(id, None);
+            (shared.hub).end_actor_prompt(session_id, of, crate::core::ActorPromptEnd::Delivered);
             shared.in_flight_prompts.lock().retire_cmid(session_id, id);
             shared.hub.withdraw_echoed_draft(session_id, id);
             shared.hub.mutate_in_flight_prompts(

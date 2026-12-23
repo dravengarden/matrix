@@ -1,6 +1,7 @@
 //! Queued prompt dispatcher and dispatch fencing.
 
 use super::super::*;
+use crate::core::{ActorPromptEnd, Of};
 
 /// Drain the Hub→dispatcher channel: each [`DispatchReq`] is a queued prompt the
 /// Hub decided is ready to send. We forward it to the session's agent. On
@@ -655,7 +656,7 @@ pub(crate) async fn record_dispatch_provenance_in(
                 "conflicting provenance for reserved message id",
             ));
         }
-        dispatch_cmid = fresh_cmid();
+        dispatch_cmid = hub.rename_dispatch(session_id, &dispatch_cmid, fresh_cmid());
     }
     let dispatched_at_ms = chrono::Utc::now().timestamp_millis();
     if let Some(store) = store {
@@ -693,7 +694,7 @@ pub(crate) async fn record_dispatch_provenance_in(
                         "conflicting provenance for reserved message id",
                     ));
                 }
-                dispatch_cmid = fresh_cmid();
+                dispatch_cmid = hub.rename_dispatch(session_id, &dispatch_cmid, fresh_cmid());
                 record.cmid = dispatch_cmid.clone();
                 if let Err(error) = store.record_prompt_dispatch(&record).await {
                     tracing::error!(%error, session = %session_id, "prompt_dispatches write failed");
@@ -1015,6 +1016,17 @@ pub fn retain_failed_dispatch(
                 session_maintenance::MACHINE_CONNECTION_WAIT
             })
         });
+    // The Hub's queue and its waits are not for a prompt of a session actor.
+    let returned = cmid.as_deref().is_some_and(|cmid| {
+        let end = ActorPromptEnd::Returned {
+            reason: reason.unwrap_or(error).to_owned(),
+            keeps_request: explicit && reason.is_some(),
+        };
+        hub.end_actor_prompt(&session_id, Of::Message(cmid, None), end)
+    });
+    if returned && reason.is_some() {
+        return;
+    }
     if let Some(reason) = reason {
         // A disconnected Machine or missing capacity refused the handoff.
         // Keep the exact automatic row eligible even across a crashed owner.
@@ -1035,7 +1047,9 @@ pub fn retain_failed_dispatch(
         );
         return;
     }
-    hub.requeue_prompt(&session_id, text, content, cmid, origin, initiator);
+    if !returned {
+        hub.requeue_prompt(&session_id, text, content, cmid, origin, initiator);
+    }
     // A refusal that is not a wait ends an earlier retry: the prompt stays
     // queued for explicit intervention instead of failing every two seconds.
     // A Send now held meanwhile for another row keeps the wait it needs.

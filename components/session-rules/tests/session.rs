@@ -288,9 +288,13 @@ fn command(state: &State, n: usize, what: u8, pick: usize) -> Command {
             token: None,
         },
         16 => Command::Delivered { epoch },
-        17 => Command::Returned { epoch },
+        17 => Command::Returned {
+            epoch,
+            keeps_request: pick % 2 == 0,
+        },
         18 | 19 => Command::Unconfirmed { epoch },
         20 => Command::NoTrace { epoch },
+        21 if pick == 7 => Command::Dropped { epoch },
         21 => Command::TurnEnded { turn: None },
         22 => Command::StatusChanged {
             to: [Status::Busy, Status::Running, Status::Crashed][pick % 3],
@@ -314,7 +318,7 @@ proptest! {
         let mut uncertain = HashSet::new();
         for (n, (what, pick)) in steps.into_iter().enumerate() {
             let command = command(&state, n, what, pick);
-            let proof = matches!(command, Command::Returned { .. });
+            let proof = matches!(command, Command::Returned { .. } | Command::Dropped { .. });
             let Ok(outcome) = decide(&state, command) else { continue };
             if proof && let Some(sent) = &state.sent {
                 // The worker proved that it never reached the agent.

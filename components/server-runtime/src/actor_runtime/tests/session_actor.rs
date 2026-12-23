@@ -85,6 +85,13 @@ fn submit(id: &str, cmid: &str, text: &str) -> Command {
     command(rule, Some(text))
 }
 
+fn returned(epoch: u64) -> Rule {
+    Rule::Returned {
+        epoch,
+        keeps_request: true,
+    }
+}
+
 fn state(host: &Host) -> State {
     let state = host.actor_state(ACTOR, AUTH.owner_scope).unwrap().unwrap();
     snapshot::decode::<Session>(state.to_string().as_bytes()).unwrap()
@@ -218,7 +225,7 @@ async fn a_very_old_repeat_is_seen_and_a_returned_prompt_is_not_a_repeat() -> Re
     // It never arrived: it waits as a draft and leaves under its own ID.
     let hold = command(Rule::Pause { on: true }, None);
     give(&host, "client/pause", &hold).await?;
-    give(&host, "worker/1", &command(Rule::Returned { epoch }, None)).await?;
+    give(&host, "worker/1", &command(returned(epoch), None)).await?;
     let by = Origin::Owner;
     let to_draft = Rule::QueuedToDraft { id: "a".into(), by };
     give(&host, "client/d", &command(to_draft, None)).await?;
@@ -550,7 +557,7 @@ fn random(state: &State, n: usize, dice: &mut StdRng) -> (Rule, bool) {
         9 => (Rule::SendAllDrafts { by }, false),
         10 => (Rule::Delivered { epoch }, false),
         11 => (Rule::TurnEnded { turn: None }, false),
-        12 => (Rule::Returned { epoch }, false),
+        12 => (returned(epoch), false),
         13 => (Rule::Unconfirmed { epoch }, false),
         14 => (Rule::NoTrace { epoch }, false),
         _ => (Rule::ClearQueue, false),

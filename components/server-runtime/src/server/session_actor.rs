@@ -1,10 +1,10 @@
 //! The `session:<id>` actor (Stage 7 of `chg-n24pzc-hub-sunset`). It connects
 //! the rules of a session to the ledger: its state, its rows and the effect
-//! that sends a prompt. Nothing outside tests adds it to a Home yet, and no
-//! handler sends its prompts.
+//! that sends a prompt, and hears from that effect what became of it. Nothing
+//! outside tests adds it, or the handler in `dispatch`, to a Home yet.
 use anyhow::{Context as _, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::actor_ledger::{Connection, EffectClass, LocalCas};
 use crate::actor_runtime::{ActorCall, ActorInput, Decision, Delivered, NewEffect, RustActor};
@@ -17,6 +17,8 @@ use crate::matrix_session_rules::{
     snapshot,
 };
 use crate::session_rows::{self as rows, Body, ClientId, PromptKey, SessionTables, Use};
+
+pub mod dispatch;
 
 const PREFIX: &str = "session:";
 /// Kept free for the reports on a prompt, which may not be refused because
@@ -244,7 +246,73 @@ impl RustActor for SessionActor {
                     decided => decided,
                 }
             }
+            ActorInput::Delivered(Delivered::Effect { payload }) => {
+                let ended = Ended::deserialize(&payload)?;
+                // A prompt from before the session went to the Hub and back is
+                // not this one, whatever its number is.
+                let Some((generation, epoch)) = (known.generation)
+                    .and_then(|now| Some((now, prompt_epoch(id, now, &ended.effect_id)?)))
+                else {
+                    return Ok(Decision::keep(done()));
+                };
+                let turn = Turn {
+                    id,
+                    generation,
+                    now_ms: call.now_ms,
+                    before: load(state)?,
+                };
+                // Nothing leaves by this: the Controller lets the queue go on.
+                let input = Input {
+                    facts: Facts {
+                        open: false,
+                        unread: false,
+                        context: Context::Open,
+                        known: Vec::new(),
+                    },
+                    command: ended.rule(epoch),
+                };
+                match turn.decide(&self.cas, input, None, None, None) {
+                    // Better evidence came first.
+                    Err(error) if error.is::<Refused>() => Ok(Decision::keep(done())),
+                    decided => decided,
+                }
+            }
             ActorInput::Delivered(_) => bail!("a session takes no messages yet"),
+        }
+    }
+}
+
+fn prompt_effect(session: &str, generation: u64, epoch: u64) -> String {
+    format!("session/{session}/prompt/{generation}/{epoch}")
+}
+
+fn prompt_epoch(session: &str, generation: u64, effect_id: &str) -> Option<u64> {
+    let epoch = effect_id.rsplit_once('/')?.1.parse().ok()?;
+    (prompt_effect(session, generation, epoch) == effect_id).then_some(epoch)
+}
+
+/// The ledger's report on the effect that sends a prompt.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Ended {
+    effect_id: String,
+    outcome: String,
+    #[serde(default)]
+    result: Value,
+}
+
+impl Ended {
+    /// Only a clear word counts as "not sent".
+    fn rule(&self, epoch: u64) -> Rule {
+        let says = |name| self.result.get(name).and_then(Value::as_bool);
+        match self.outcome.as_str() {
+            "applied" => Rule::Delivered { epoch },
+            "not_applied" if says(dispatch::DROPPED) == Some(true) => Rule::Dropped { epoch },
+            "not_applied" => Rule::Returned {
+                epoch,
+                keeps_request: says(dispatch::KEEPS_REQUEST).unwrap_or(true),
+            },
+            _ => Rule::Unconfirmed { epoch },
         }
     }
 }
@@ -327,10 +395,11 @@ impl Turn<'_> {
         request: Option<String>,
     ) -> Result<Decision<Value, Reply>> {
         let ending = match &input.command {
-            Rule::Returned { .. } => rows::Stage::Returned,
+            Rule::Returned { .. } | Rule::Dropped { .. } => rows::Stage::Returned,
             Rule::NoTrace { .. } => rows::Stage::Parked,
             _ => rows::Stage::Ended,
         };
+        let requested = |state: &State| state.sent.as_ref().is_some_and(|sent| sent.requested);
         let out = Session::decide(&self.before, input, Now::from_unix_ms(self.now_ms))
             .map_err(Refused)?;
         let encoded = snapshot::encode::<Session>(&out.state)?;
@@ -358,20 +427,22 @@ impl Turn<'_> {
                     by,
                 } => {
                     ensure!(sent.replace(epoch).is_none(), "two prompts at once");
-                    let effect_id =
-                        format!("session/{}/prompt/{}/{epoch}", self.id, self.generation);
+                    let effect_id = prompt_effect(self.id, self.generation, epoch);
                     effects.push(NewEffect {
                         effect_id: effect_id.clone(),
                         class: EffectClass::Unverifiable,
                         // Without the text, which is a row.
-                        payload: json!({
-                            "kind": "session.prompt",
-                            "session": self.id,
-                            "generation": self.generation,
-                            "epoch": epoch,
-                            "item": id,
-                            "cmid": cmid,
-                        }),
+                        payload: serde_json::to_value(dispatch::Prompt {
+                            kind: dispatch::KIND.to_owned(),
+                            session: self.id.to_owned(),
+                            generation: self.generation,
+                            epoch,
+                            item: id.clone(),
+                            cmid: cmid.clone(),
+                            requested: requested(&out.state),
+                            origin: origin.clone(),
+                            by: by.clone(),
+                        })?,
                     });
                     changes.push(Change::Leaves {
                         epoch,

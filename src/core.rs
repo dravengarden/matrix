@@ -45,9 +45,11 @@ mod session_parent;
 pub use session_fork::{FORK_ORIGIN_UPDATE, ForkPoint, ForkRecord, ForkState};
 pub use session_lineage::{AuthParentEntry, AuthParentStatus, LineageCaptureGuard};
 pub use session_parent::SessionPublication;
+mod hub_actor_prompt;
 mod hub_config;
 pub use crate::matrix_session_rules::configuration::accepts as config_option_accepts;
 use crate::matrix_session_rules::configuration::reconcile as reconcile_config_preferences;
+pub use hub_actor_prompt::{ActorPrompt, ActorPromptEnd, ActorPromptWait, Of};
 mod hub_dispatch_origin;
 pub use hub_dispatch_origin::RetainedOwnerPrompts;
 mod hub_in_flight;
@@ -1807,6 +1809,9 @@ struct HubInner {
     dispatch_tx: Mutex<Option<mpsc::Sender<DispatchReq>>>,
     /// See [`Hub::dispatch_places`].
     dispatch_places: Arc<tokio::sync::Semaphore>,
+    /// The prompt of each session's actor that is on its way. Lock after
+    /// `sessions`.
+    actor_prompts: Mutex<HashMap<String, hub_actor_prompt::Travelling>>,
     /// Hand-off to the background scheduler task that fires agent-armed
     /// `ScheduleWakeup`s. Set once at startup via [`Hub::set_scheduler_tx`];
     /// `None` until then (and in tests) ⇒ wakeups are simply not honored.
@@ -1941,6 +1946,7 @@ impl Hub {
                 store_tx,
                 dispatch_tx: Mutex::new(None),
                 dispatch_places: Arc::new(tokio::sync::Semaphore::new(MAX_DISPATCHES)),
+                actor_prompts: Mutex::default(),
                 scheduler_tx: Mutex::new(None),
                 sync: Mutex::new(HashMap::new()),
                 sync_apply_gate: Mutex::new(()),
