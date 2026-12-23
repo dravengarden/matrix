@@ -232,6 +232,8 @@ pub mod subagent_transcripts;
 #[cfg(any(feature = "full", feature = "machine-host"))]
 pub use matrix_store::provider_behavior;
 #[cfg(feature = "full")]
+pub use matrix_store::transcript;
+#[cfg(feature = "full")]
 pub use matrix_store::transcript_anchors;
 #[cfg(any(feature = "full", feature = "machine-host"))]
 pub use matrix_wire::provider_account;

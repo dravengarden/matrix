@@ -20,9 +20,12 @@ use provider_reload_writes::{
     retry_mark_reload_stop_attempted_write, retry_reload_provider_with_rollback_write,
     retry_rollback_provider_write,
 };
+pub use store_writer::moved_lane;
 #[cfg(test)]
 pub use store_writer::{apply_store_batch, run_store_writer};
-pub use store_writer::{run_store_writer_with_acks, run_store_writer_with_floors};
+pub use store_writer::{
+    run_store_writer_with_acks, run_store_writer_with_floors, run_store_writer_with_lane,
+};
 
 /// Converge signed automatic components continuously instead of only at a
 /// Machine's welcome. Every dispatch here is the same signed record, the same
@@ -904,7 +907,9 @@ pub async fn apply_store_write(store: &Store, write: &StoreWrite) -> anyhow::Res
             .map(drop),
         StoreWrite::DeleteWakeup { session_id } => store.delete_wakeup(session_id).await,
         StoreWrite::PutSetting { key, value } => store.put_setting(key, value).await,
-        StoreWrite::FreezeLineagePrefix { .. } | StoreWrite::Barrier { .. } => Ok(()),
+        StoreWrite::FreezeLineagePrefix { .. }
+        | StoreWrite::Barrier { .. }
+        | StoreWrite::Moved { .. } => Ok(()),
     }
 }
 

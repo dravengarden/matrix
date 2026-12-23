@@ -1312,6 +1312,27 @@ pub struct HubMemoryStats {
     pub broadcast_last_bytes: usize,
 }
 
+/// One worker event and everything it causes become one step of a moved
+/// session's transcript.
+#[derive(Debug, Clone, Serialize)]
+pub enum MovedMark {
+    /// The following rows come from one worker event.
+    Begin,
+    /// They are complete, and the event may be acknowledged once they are
+    /// durable.
+    End {
+        worker_epoch: String,
+        runtime_seq: u64,
+        /// Why the event is refused for good, if it is.
+        #[serde(skip)]
+        skipped: Option<crate::transcript::position::SkipReason>,
+    },
+    /// The projection stopped in the middle. None of it counts.
+    Abort,
+    /// The session was read from the ledger again after it was held.
+    Resume,
+}
+
 /// Persistence intent sent on the write-behind channel from `Hub` to the
 /// background DB writer task in `crate::server`. Each variant maps 1:1 to a
 /// [`crate::store::Store`] call.
@@ -1327,6 +1348,11 @@ pub enum StoreWrite {
     },
     InsertSession(Box<SessionMeta>),
     AppendEvent(Envelope),
+    /// About the rows of a session whose transcript the ledger keeps.
+    Moved {
+        session_id: String,
+        mark: MovedMark,
+    },
     UpdateStatus {
         session_id: String,
         status: Status,
