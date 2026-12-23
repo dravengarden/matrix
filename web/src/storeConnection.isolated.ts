@@ -13,7 +13,7 @@ import * as realDevice from "./browserDevice.ts";
 import * as observability from "./observability.ts";
 import { FakeIndexedDb } from "./idbPersistence.fixture.ts";
 import { bindProductSyncPrincipal, productSyncPrincipal } from "./productSyncIdentity.ts";
-import { FakeSocket } from "./storeConnection.fixture.ts";
+import { FakeSocket, installVirtualClock, settle, until, virtualNow, withClock } from "./storeConnection.fixture.ts";
 
 const dataset: realDatabase.SyncDataset = {
   schema: "dravengarden.cowboy.product-sync-dataset/v1",
@@ -36,56 +36,8 @@ mock.module("./browserDevice.ts", () => ({
   ...realDevice,
   browserDeviceProtocol: () => Promise.resolve("cowboy-device-test"),
 }));
-// Virtual timer clock so backoff and capacity-retry delays are verified at
-// their exact millisecond boundaries without sleeping 10+ real seconds per run.
-const realSetTimeout = globalThis.setTimeout.bind(globalThis);
-const realDateNow = Date.now.bind(Date);
-let virtualNow = 1_700_000_000_000;
-let nextTimerId = 1;
-const pendingTimers = new Map<number, { due: number; fn: () => void }>();
-
-async function flushMicrotasks(): Promise<void> {
-  for (let i = 0; i < 6; i++) {
-    await new Promise<void>((resolve) => {
-      realSetTimeout(resolve, 0);
-    });
-  }
-}
-
-async function advanceTime(ms: number): Promise<void> {
-  const target = virtualNow + ms;
-  await flushMicrotasks();
-  while (true) {
-    let earliestId: number | undefined;
-    let earliestDue = Infinity;
-    for (const [id, entry] of pendingTimers) {
-      if (entry.due <= target && entry.due < earliestDue) {
-        earliestDue = entry.due;
-        earliestId = id;
-      }
-    }
-    if (earliestId === undefined) break;
-    const entry = pendingTimers.get(earliestId)!;
-    pendingTimers.delete(earliestId);
-    virtualNow = Math.max(virtualNow, entry.due);
-    entry.fn();
-    await flushMicrotasks();
-  }
-  virtualNow = target;
-  await flushMicrotasks();
-}
-
 const globals = globalThis as Record<string, unknown>;
-globals.Date = Object.assign(Date, { now: () => virtualNow });
-globals.setTimeout = ((callback: (...args: unknown[]) => void, delay = 0, ...args: unknown[]) => {
-  const id = nextTimerId++;
-  const due = virtualNow + Math.max(0, Number(delay) || 0);
-  pendingTimers.set(id, { due, fn: () => callback(...args) });
-  return id as unknown as ReturnType<typeof setTimeout>;
-}) as typeof setTimeout;
-globals.clearTimeout = ((handle: unknown) => {
-  pendingTimers.delete(Number(handle));
-}) as typeof clearTimeout;
+installVirtualClock();
 globals.WebSocket = FakeSocket;
 globals.location = { protocol: "https:", host: "cowboy.test" };
 // UI modules the store reaches probe the DOM at import; install the document
@@ -104,15 +56,6 @@ globals.document = Object.assign(new EventTarget(), {
   querySelector: () => null,
   querySelectorAll: () => [],
 });
-
-async function until(condition: () => boolean, timeoutMs = 3000): Promise<void> {
-  const deadline = realDateNow() + timeoutMs;
-  while (!condition()) {
-    if (realDateNow() > deadline) throw new Error("condition not reached");
-    await new Promise((resolve) => realSetTimeout(resolve, 2));
-  }
-}
-const settle = (ms: number): Promise<void> => advanceTime(ms);
 
 async function fireScheduledRetry(before: number): Promise<FakeSocket> {
   await until(() => store.getSyncStatus().retryAt !== undefined);
@@ -700,7 +643,7 @@ test("bootstrap watchdog retires a stalled socket into one automatic backoff", a
   await settle(1);
   expect(stalled.readyState).toBe(FakeSocket.CLOSED);
   expect(FakeSocket.all.length).toBe(before + 1);
-  recoverSocket("network_online");
+  recoverSocket("liveness_stale");
   recoverSocket("delivery_unconfirmed");
   connect();
   await settle(10);
@@ -712,8 +655,7 @@ test("bootstrap watchdog retires a stalled socket into one automatic backoff", a
   // The failed socket's late close and automatic recovery hints must not
   // cancel the countdown or dispatch another connection ahead of it.
   stalled.drop();
-  recoverSocket("foreground_stale");
-  recoverSocket("network_online");
+  recoverSocket("liveness_stale");
   recoverSocket("delivery_unconfirmed");
   await settle(retryAt - virtualNow - 1);
   expect(FakeSocket.all.length).toBe(before + 1);
@@ -777,6 +719,63 @@ test("hidden tab silence defers liveness teardown and clean 1001 caps accumulate
   expect(store.getSyncStatus().retryAt! - virtualNow).toBeLessThanOrEqual(2_000);
   await fireScheduledRetry(beforeReload);
 }, 15_000);
+
+async function goLive(socket: FakeSocket): Promise<void> {
+  socket.accept();
+  socket.receive({ type: "bootstrap_complete" });
+  await until(() => store.getSyncStatus().phase === "live");
+}
+
+test("a phone that resumes into a dead socket reconnects at once despite grown backoff", () => withClock(async (advance) => {
+  await goLive(FakeSocket.all.at(-1)!);
+  // Several short visits: every resume finds the socket already gone.
+  for (let i = 0; i < 5; i++) {
+    await advance(10_000);
+    const before = FakeSocket.all.length;
+    const live = FakeSocket.all.at(-1)!;
+    recoverSocket("apple_foreground");
+    live.drop();
+    await advance(250);
+    await until(() => FakeSocket.all.length === before + 1);
+    // Duplicate events of the same return cannot add a second socket.
+    recoverSocket("network_online");
+    recoverSocket("apple_foreground");
+    await advance(100);
+    expect(FakeSocket.all.length).toBe(before + 1);
+    await goLive(FakeSocket.all.at(-1)!);
+  }
+}), 15_000);
+
+test("an HTTP answer ends one backoff wait; a server that refuses sockets is not stormed", () => withClock(async (advance) => {
+  const answer = async (): Promise<void> => {
+    const { createHttpClient } = await import("./api/httpClient.ts");
+    await createHttpClient({ request: (async () => new Response(null, { status: 204 })) as unknown as typeof fetch })("/api/usage");
+  };
+  await advance(10_000);
+  let before = FakeSocket.all.length;
+  recoverSocket("apple_foreground");
+  FakeSocket.all.at(-1)!.drop();
+  await advance(250);
+  await until(() => FakeSocket.all.length === before + 1);
+  // The attempt at once still found no network. The first answer proves it.
+  FakeSocket.all.at(-1)!.drop();
+  for (let i = 0; i < 50 && store.getSyncStatus().retryAt === undefined; i++) await advance(100);
+  expect(store.getSyncStatus().retryAt! - virtualNow).toBeGreaterThan(1_000);
+  await answer();
+  await advance(250);
+  await until(() => FakeSocket.all.length === before + 2);
+  // From here HTTP answers all the time, but every socket is refused.
+  before = FakeSocket.all.length;
+  for (let ms = 0; ms < 60_000; ms += 500) {
+    const socket = FakeSocket.all.at(-1)!;
+    if (socket.readyState !== FakeSocket.CLOSED) socket.drop();
+    await answer();
+    await advance(500);
+  }
+  expect(FakeSocket.all.length - before).toBeLessThanOrEqual(10);
+  store.retrySyncNow();
+  await until(() => FakeSocket.all.at(-1)!.readyState === FakeSocket.CONNECTING);
+}), 30_000);
 
 // Last: an auth-required close pauses until the sign-in cookie changes.
 test("an auth-required close pauses reconnecting until sign-in changes", async () => {

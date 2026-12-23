@@ -1458,6 +1458,29 @@ stage switches, those of Stage 7 before the first session with calls moves.
 With this bridge a call no longer cares who owns a session. Stage 9 then changes
 only the call's side.
 
+#### Messages to a session that has moved
+
+Agreed with the session track. Calls, commands, watches and notices are still
+rows of the main Store. The commands and their answers are in
+`components/session-rules/src/work.rs`, and the session's side is in the design
+of the session actor. Nothing uses them yet. The rules of the calls side:
+
+- **Admission** is lease, insert, keep, start. The work starts only after `Kept`.
+  If the lease is gone, the work ends without having started, so a slow
+  Controller cannot leave work that the session does not know. After a crash the
+  row exists and `Keep` is repeated; without a row the deadline ends the lease.
+- **Both ends hold.** The parent has a lease as owner. The child of a call and the
+  target of a watch have one as participant, because both block Trash today.
+- **`unknown`** means that the session never took the command. Only then is it
+  given again after a crash, under the same ID.
+- **`unconfirmed`** is final for sending. Neither side sends that prompt or notice
+  again. Later rows of the transcript may still settle it.
+- **Echo, answer, usage and end of the turn** are read from the transcript.
+  Notices settle through `project_moved_notices`. For peer and approval notices,
+  `sent` or `unconfirmed` of the session takes the place of the
+  `prompt_dispatches` row, which such a session does not write.
+- **An error or no answer** changes nothing. The Controller looks and tries again.
+
 #### Crash points
 
 | The Controller stops after | State | What a start does |
@@ -1597,7 +1620,7 @@ policy, with two corrections to the inventory:
 | Admission policy | `p10_*`, `specialized_tool_*`, `passive_spend_ledger` | 1 in total | `quota`; `p10_account_grants` is a Core record |
 | Usage | `provider_usage_events` with `provider_usage_producers`; `usage_execution_machines` | 100, 4, 4 | Usage projection, with the watermark in the same commit |
 | Machines | `machines`, `machine_enrollment_tokens` | 5, 5 | `core_machines_*` |
-| Auth | `users`, sessions, devices, tokens, passkeys, ceremonies, logout IDs, audit, leases, waiters, `cardea_*`; also `browser_device_bindings`, which bind a sign-in to a device and no browser | 1 user, 75 sessions, 27 bindings | Core auth; **where is a decision of the owner**, see below |
+| Auth | `users`, sessions, devices, tokens, passkeys, ceremonies, logout IDs, audit, leases, waiters, `cardea_*`; also `browser_device_bindings`, which bind a sign-in to a device and no browser | 1 user, 75 sessions, 27 bindings | `auth.sqlite3`, a Core file of its own, see "Decided" |
 
 Credential vaults, signing keys and seeds are files and stay where they are. No
 step of this plan reads them.
@@ -1675,6 +1698,10 @@ choice. B waits for the same reason. C has to wait for the last session, because
 session in the main Store. `users` have the same limit through `sessions` and
 `experiments`.
 
+Plugin installs and uninstalls follow C in a move of their own. Resolving one only
+reads the connection of the Machine (`plugin_operations.rs:372`), but completing an
+uninstall also deletes its sessions, so they need Stage 8 as well.
+
 The end of a revocation reads commands, subagents, swarms and workflows. Either
 they moved in Stage 9, or the check reads them in the main Store under the barrier.
 
@@ -1736,8 +1763,8 @@ accounts. They follow alone, last, with these rules:
 | Only one database restored | Lost | Closed. No Claude send until the matching file is back |
 
 A restore of both files from an older backup can miss a newer hold. That is so
-today as well. After such a restore Claude accounts should start held until a
-person releases them; this is a change and therefore an open point.
+today as well. Therefore all Claude accounts start held after a restore, see
+"Decided".
 
 #### Order and crash points
 
@@ -1754,11 +1781,10 @@ person releases them; this is a change and therefore an open point.
       first, where a mistake cannot open an account.
    2. **A**, the registry.
    3. **B**, hold and fences. One row, compared by eye as well.
-6. **E** and supply. **F** as decided by the owner, at any time after its children.
-7. **D**, then the limiter and renewals. Claude last.
+6. **E** and supply. **F** into `auth.sqlite3`, at any time after its children.
+7. **D**. The limiter stays a file.
 
-C needs the owner's first answer below. If it is late, A and B can go before C; the
-barrier works in both directions.
+If C is late, A and B can go before it; the barrier works in both directions.
 
 Each move of step 5 follows preferences:
 
@@ -1774,34 +1800,45 @@ The way back is the release from step 4, not an older one. There is no export.
 
 **Format.** A, B and C need a number each, because a release may read one and not
 the other, and after a move the floor must exclude every release that cannot. One
-reader may ship for all three. Quota actions with the limiter need one more, and so
-would auth. 2 to 4 are taken and the catalog also needs
-one, so the numbers are given when the readers ship. `READER`
+reader may ship for all three. Quota actions need one more. The numbers are those
+of the table under "Rollback floor". Auth is not in the ledger: `auth.sqlite3` has
+a format of its own, and the host's floor has to cover it as well. `READER`
 may rise only in a release that serves everything of the format. For B that means
 the hold in every check, not only in the views.
 
+#### Decided
+
+By the owner on 2026-12-23. Nothing of it is built or switched on yet.
+
+1. **Auth has a file of its own**, `auth.sqlite3`, apart from the ledger and all
+   other data. It needs its own backup and its own restore drill, and file
+   protection that is the same as today's main Store or stricter.
+2. **After a restore from a backup all Claude accounts start held.** Only an
+   explicit action of the owner releases them, never a timer and never a
+   successful probe. No probe is sent.
+3. **Old rows with token hashes** are erased only after the new system has run
+   stably and a restore drill has passed, and only after asking the owner again.
+   The erasure itself is not approved.
+4. **The usage limiter stays a file.** What is said above about moving it
+   describes what a move would need; there is none. `usage-renewals.json` was not
+   part of the question. It stays a file as well unless there is a reason.
+5. **Enrolling and revoking a Machine from the command line** needs a signed-in
+   owner. One local emergency path remains. It works only on Hawk itself, is
+   logged, and cannot be reached over the network.
+
+What follows for the design, still to be worked out and reviewed before a merge:
+
+- *Restore.* See "Recognising a restore" under "Backup and restore". The hold
+  must be stored before anything is sent and stay until the owner's release. The
+  rows of the hold keep the restore epoch they have dealt with, for each file.
+- *Enrolment tokens* are hashes of secrets and so auth data, but consuming one
+  writes the Machine in the same transaction today. With two files this needs an
+  order that is safe to repeat. It has to be settled before group C.
+
 #### Open points
 
-For the owner. None of these is decided or implemented here:
-
-1. **Auth in the ledger.** Hashed tokens, passkeys, enrolment token hashes and
-   Cardea proofs are in the main Store today. In `home.sqlite3` they would be in
-   its backups and next to Pack state. Options: `home.sqlite3`; a small Core file
-   `auth.sqlite3` with its own backup rule; keep them until Stage 11. Recommended:
-   the separate file. One commit with other domains is hardly needed. `machines`
-   holds public keys and its enrolment tokens; the same answer applies to them.
-   Group C needs this answer first, groups A and B do not. The receipts in A name
-   identities and key fingerprints; step 2 has to confirm that they hold no secret.
-2. **Hold after a restore.** Start Claude accounts held after a restore from a
-   backup? Recommended: yes. It is a change of who may send.
-3. **The old rows** still contain token hashes and login receipts after a move.
-   When are they erased? They also are the only comparison if something is wrong.
-4. **The limiter.** It may also stay a file for good. That is the least risk for
-   Claude, at the price of one more file in the backup. Recommended: leave it.
-
-5. **Who may enroll and revoke a Machine from the command line?** Now whoever can
-   open the Store file. Afterwards a signed-in owner, or also the local operator
-   for the case that nobody can sign in? Needed before group C.
+The receipts in group A name identities and key fingerprints. Step 2 of the order
+has to confirm that they hold no secret.
 
 For other tracks:
 
@@ -1988,6 +2025,44 @@ After a restore, deleted sessions must not come back:
   told which of them it has deleted. This needs a new question in the Machine
   protocol, so OVH cannot answer it. There a session stays closed until the user
   opens it, and the Machine refuses an ID that is in its journal.
+
+#### Recognising a restore
+
+One component, `components/store/src/file_origin.rs`, for the main Store, the
+ledger and later `auth.sqlite3`. Decided on 2026-12-23.
+
+1. **The copy says that it is one.** The backup marks each finished copy with
+   SQLite's `application_id` and one row with the snapshot ID and its time; the
+   live file never (Columbus, `home-backup.py`). The start that opens a marked file
+   records the restore and removes the mark in one transaction of that file,
+   before anything else writes to it. This also finds a file that was put back alone
+   and a backup of the start that is still running.
+2. **A witness for other copies.** Each start counts up in the file, with a random
+   ID, and writes the same to `file-witness.json` beside the ledger. No backup
+   contains it. Another value, or no witness, means restored. The witness is
+   written before the file and settled after it, so a crash between the two is no
+   difference.
+3. **The first start with this mechanism** is a case of its own. A file without a
+   counter is accepted only if the witness has nothing about it, and if there is no
+   witness at all only in a Home that has its `home-epoch.json` or is being set up.
+   Every other file without a counter was restored.
+
+`restored_since(file, epoch)` compares the last restore of the file with the epoch
+the domain has dealt with, which the domain keeps in its own rows. It compares for
+equality, because a restore can also bring an older epoch back. What could not be
+observed counts as restored.
+
+Until the domains use it, it only records and is shown as `files` in the
+diagnostics of the Home. How the ledger recovers does not change: that is still
+decided by `home-epoch.json`.
+
+The witness is a file of its own because the record in `home-epoch.json` refuses
+unknown fields. With a new field in it, a rollback to an earlier release would not
+start.
+
+Not recognised: a copy without a mark that is put back before the next start, and a
+copy from before this mechanism put back after the witness was lost as well. A main
+Store in PostgreSQL and a Controller without a Home are not observed.
 
 ### Stages and tracks
 

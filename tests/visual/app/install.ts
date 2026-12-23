@@ -11,7 +11,7 @@ import {
 import { activateScenario, isLiveScenario } from "../../../storybook/src/runtime/activateScenario";
 import { installStorybookRuntime } from "../../../storybook/src/runtime/storybookRuntime";
 import type { Boot, Controls } from "./contract";
-import { createControls, seedLongTranscript, seedSessions } from "./controls";
+import { createControls, seedLongTranscript, seedSessions, seedUnstarted } from "./controls";
 
 const page = globalThis as typeof globalThis & {
   matrixVisualBoot?: Boot;
@@ -23,6 +23,7 @@ installStorybookRuntime();
 installDesktopLiveCatalog();
 activateScenario(isLiveScenario(boot.scenario) ? boot.scenario : "workspace");
 seedSessions(mockMatrixServer, DEMO_NOW);
-seedLongTranscript(mockMatrixServer, "sess-live-ui");
+if (boot.unstarted) seedUnstarted(mockMatrixServer, "sess-live-ui");
+else seedLongTranscript(mockMatrixServer, "sess-live-ui");
 if (boot.offline) mockMatrixServer.setConnection("offline");
 page.matrixVisual = createControls(mockMatrixServer);

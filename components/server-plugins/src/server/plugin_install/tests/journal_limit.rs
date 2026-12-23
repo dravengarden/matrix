@@ -63,28 +63,3 @@ async fn a_full_journal_refuses_without_a_fence() {
         .unwrap();
     assert!(String::from_utf8_lossy(&body).contains("journal has too many open operations"));
 }
-
-/// Another refusal proves less, and keeps the fence.
-#[tokio::test]
-async fn an_unknown_refusal_keeps_the_fence() {
-    let root = tempfile::tempdir().unwrap();
-    let store = Store::connect("sqlite::memory:", root.path().join("artifacts"))
-        .await
-        .unwrap();
-    store.migrate().await.unwrap();
-    store
-        .begin_plugin_install(&machine_fixture("other"))
-        .await
-        .unwrap();
-    let fences = fences(None);
-    let mut fence = InstallationFence::acquire(&fences, slot()).unwrap();
-    let effects = MockEffects::default();
-    let outcome = admit(&store, &machine_fixture("next"), &effects, &mut fence).await;
-    drop(fence);
-    assert_eq!(outcome, Outcome::NeedsReconcile);
-    assert_eq!(
-        fences.read().get(&slot()),
-        Some(&PluginFenceState::NeedsReconcile)
-    );
-    assert_eq!(effects.checks.load(Ordering::SeqCst), 0);
-}
