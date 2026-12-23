@@ -770,7 +770,7 @@
   },
   "components/server-runtime/src/server/native_conversation_gc.rs": {
     "call:claim_native_conversation_purge": 1,
-    "call:release_purge_claim_to_pending": 2,
+    "call:release_purge_claim_to_pending": 3,
     "call:release_undispatched_claim_to_deferred": 2,
     "call:settle_native_conversation_purge": 1
   },
