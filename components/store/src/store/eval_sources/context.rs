@@ -3,35 +3,17 @@ use std::collections::BTreeMap;
 use anyhow::Result;
 use serde_json::{Value, json};
 
+use crate::store::session_dimensions::{AgentDimensions, SessionDimensions};
 use crate::store::turn_cache_facts::extract_session_model;
 
 use super::super::super::{EvalDigestKind, EvalEnvelope};
 use super::super::hmac_key;
-use super::{Store, millis, sql};
+use super::Store;
 
-#[derive(sqlx::FromRow)]
 struct SessionContext {
-    id: String,
-    created_ms: i64,
-    owner_user_id: Option<String>,
-    machine_id: String,
-    workspace_id: Option<String>,
-    session_origin: String,
-    inventory: Value,
-    config_options: Option<Value>,
-    last_usage: Option<Value>,
-}
-
-#[derive(sqlx::FromRow)]
-struct AgentContext {
-    agent_no: i32,
-    provider: String,
-    provider_account_id: String,
-    provider_version: String,
-    provider_generation_digest: String,
-    config_preferences: Value,
-    execution_binding: Option<Value>,
-    active: bool,
+    session: SessionDimensions,
+    /// Unless the binding of the agent says more.
+    origin: &'static str,
 }
 
 impl Store {
@@ -65,20 +47,7 @@ impl Store {
         let Some(session) = self.eval_session_context(session_id).await? else {
             return Ok(BTreeMap::new());
         };
-        let agents: Vec<AgentContext> = read_source!(self, |pool, _postgres| {
-            sql::query_as(
-                "SELECT a.agent_no, a.provider, a.provider_account_id, a.provider_version,
-                        a.provider_generation_digest, a.config_preferences, a.execution_binding,
-                        a.state = 'active' AS active
-                 FROM session_agents a WHERE a.session_id = $1
-                   AND (CAST($2 AS BOOLEAN) OR (CAST($3 AS INTEGER) IS NULL AND a.state = 'active') OR a.agent_no = $3)",
-            )
-            .bind(session_id)
-            .bind(all)
-            .bind(agent_no)
-            .fetch_all(pool)
-            .await
-        })?;
+        let agents = self.agent_dimensions(session_id, agent_no, all).await?;
         let mut envelopes = BTreeMap::new();
         for agent in agents {
             let envelope = session.agent_envelope(self, &agent, key).await?;
@@ -88,29 +57,21 @@ impl Store {
     }
 
     async fn eval_session_context(&self, session_id: &str) -> Result<Option<SessionContext>> {
-        Ok(read_source!(self, |pool, postgres| {
-            let created = millis("s.created_at", postgres);
-            let query = format!(
-                "SELECT s.id, {created} AS created_ms, s.owner_user_id, s.machine_id, s.workspace_id,
-                        s.config_options, s.last_usage, m.inventory,
-                        CASE WHEN s.system THEN 'system'
-                             WHEN EXISTS (SELECT 1 FROM automation_runs r WHERE r.session_id = s.id)
-                               THEN 'automation'
-                             WHEN EXISTS (SELECT 1 FROM managed_agent_calls c WHERE c.child_session_id = s.id)
-                               OR EXISTS (SELECT 1 FROM subagent_sessions c WHERE c.child_session_id = s.id)
-                               OR EXISTS (SELECT 1 FROM swarm_members c WHERE c.session_id = s.id)
-                               OR EXISTS (SELECT 1 FROM workflow_agents c WHERE c.session_id = s.id)
-                               OR EXISTS (SELECT 1 FROM settings x WHERE x.key = 'session_created_by:' || s.id)
-                               THEN 'managed_child'
-                             ELSE 'interactive'
-                        END AS session_origin
-                 FROM sessions s JOIN machines m ON m.id = s.machine_id WHERE s.id = $1",
-            );
-            sql::query_as(&query)
-                .bind(session_id)
-                .fetch_optional(pool)
-                .await
-        })?)
+        let Some(session) = self.session_dimensions(session_id).await? else {
+            return Ok(None);
+        };
+        let origin = if session.system {
+            "system"
+        } else if self.session_is_called(session_id).await?
+            || self.session_is_subagent(session_id).await?
+            || self.session_is_workflow_agent(session_id).await?
+            || self.session_has_creator(session_id).await?
+        {
+            "managed_child"
+        } else {
+            "interactive"
+        };
+        Ok(Some(SessionContext { session, origin }))
     }
 }
 
@@ -118,24 +79,19 @@ impl SessionContext {
     async fn agent_envelope(
         &self,
         store: &Store,
-        agent: &AgentContext,
+        agent: &AgentDimensions,
         key: &[u8; 32],
     ) -> Result<EvalEnvelope> {
+        let session = &self.session;
         let binding = agent
             .execution_binding
             .as_ref()
             .map(|raw| crate::execution_environment::ExecutionBinding::from_record(raw.clone()));
-        let (mode, target) = execution_location(binding.as_ref(), &self.machine_id);
-        let inventory = if target == self.machine_id {
-            self.inventory.clone()
+        let (mode, target) = execution_location(binding.as_ref(), &session.machine_id);
+        let inventory = if target == session.machine_id {
+            session.inventory.clone()
         } else {
-            read_source!(store, |pool, _postgres| {
-                sql::query_scalar::<_, Value>("SELECT inventory FROM machines WHERE id = $1")
-                    .bind(target)
-                    .fetch_optional(pool)
-                    .await
-            })?
-            .unwrap_or(Value::Null)
+            store.machine_inventory(&target).await?
         };
         let release = json!({
             "controller": env!("CARGO_PKG_VERSION"),
@@ -148,13 +104,13 @@ impl SessionContext {
             .active
             .then(|| {
                 extract_session_model(
-                    self.last_usage.as_ref(),
+                    session.last_usage.as_ref(),
                     Some(&agent.config_preferences),
-                    self.config_options.as_ref(),
+                    session.config_options.as_ref(),
                 )
             })
             .flatten();
-        let origin = if self.session_origin == "system" {
+        let origin = if self.origin == "system" {
             "system"
         } else if binding
             .as_ref()
@@ -167,12 +123,12 @@ impl SessionContext {
         {
             "managed_child"
         } else {
-            &self.session_origin
+            self.origin
         };
         Ok(EvalEnvelope {
-            session_id: Some(self.id.clone()),
-            session_created_at_ms: Some(self.created_ms).filter(|time| *time > 0),
-            owner_user_id: self.owner_user_id.clone(),
+            session_id: Some(session.id.clone()),
+            session_created_at_ms: Some(session.created_ms).filter(|time| *time > 0),
+            owner_user_id: session.owner_user_id.clone(),
             agent_no: Some(agent.agent_no),
             session_origin: Some(origin.to_owned()),
             provider: Some(agent.provider.clone()),
@@ -182,9 +138,9 @@ impl SessionContext {
                 .into_iter()
                 .find_map(|name| agent.config_preferences[name].as_str().and_then(nonempty)),
             account_id: nonempty(&agent.provider_account_id),
-            machine_id: Some(self.machine_id.clone()),
+            machine_id: Some(session.machine_id.clone()),
             execution_mode: mode.map(str::to_owned),
-            workspace_key: self
+            workspace_key: session
                 .workspace_id
                 .as_deref()
                 .map(|id| hmac_key(key, id.as_bytes())),

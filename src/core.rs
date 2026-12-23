@@ -34,6 +34,7 @@ mod experiments;
 mod mcp_launch;
 mod review_defaults;
 mod rule_inputs;
+pub mod wait_reason;
 pub use review_defaults::LanguageServerTrust;
 use rule_inputs::{rule_now, rule_status};
 mod btw;
@@ -670,7 +671,7 @@ struct Session {
     committed_parked_cmids: VecDeque<String>,
     reserved_recovery_cmids: HashSet<String>,
     in_flight_dispatch_cmids: HashSet<String>,
-    activating_recovery_drafts: HashSet<String>,
+    activating_recovery_drafts: hub_queue::LockedDrafts,
     /// A worker reports the same completed turn through both `TurnEnded` and a
     /// trailing `Busy` -> `Running` lifecycle edge. The first edge may drain the
     /// next prompt before the second arrives. Latch that completion until the
@@ -2453,7 +2454,7 @@ impl Hub {
                         committed_parked_cmids: VecDeque::new(),
                         reserved_recovery_cmids: HashSet::new(),
                         in_flight_dispatch_cmids: HashSet::new(),
-                        activating_recovery_drafts: HashSet::new(),
+                        activating_recovery_drafts: hub_queue::LockedDrafts::default(),
                         turn_completion_latched: false,
                         provider_generation_missing: false,
                         lifecycle_epoch: 0,
@@ -3030,6 +3031,7 @@ impl Hub {
             provider_update: None,
             provider_update_available: None,
             resource_wait: None,
+            resource_wait_kind: None,
             next_schedule_ms: None,
             owner_user_id,
             owner_username,
@@ -3124,7 +3126,7 @@ impl Hub {
                     pending_retired_dispatches: Vec::new(),
                     committed_parked_cmids: VecDeque::new(),
                     reserved_recovery_cmids: HashSet::new(),
-                    activating_recovery_drafts: HashSet::new(),
+                    activating_recovery_drafts: hub_queue::LockedDrafts::default(),
                     in_flight_dispatch_cmids: HashSet::new(),
                     turn_completion_latched: false,
                     provider_generation_missing: false,
@@ -3294,12 +3296,16 @@ impl Hub {
 
     /// One internal setting; JSON null means absent.
     pub fn setting(&self, key: &str) -> Option<serde_json::Value> {
-        self.inner
-            .settings
-            .lock()
-            .get(key)
-            .filter(|value| !value.is_null())
-            .cloned()
+        let [value] = self.settings_at([key]);
+        value.filter(|value| !value.is_null())
+    }
+
+    /// The stored values of `keys` as of one moment, without copying the rest.
+    /// Unlike [`Self::setting`] this returns a stored null as it is.
+    #[must_use]
+    pub fn settings_at<const N: usize>(&self, keys: [&str; N]) -> [Option<serde_json::Value>; N] {
+        let settings = self.inner.settings.lock();
+        keys.map(|key| settings.get(key).cloned())
     }
 
     /// Restore internal auth/admin state before the HTTP server starts.
@@ -3400,6 +3406,7 @@ impl Hub {
             if let Some(s) = sessions.get_mut(session_id)
                 && s.meta.resource_wait != reason
             {
+                s.meta.resource_wait_kind = reason.as_deref().and_then(wait_reason::kind);
                 s.meta.resource_wait = reason;
                 true
             } else {
@@ -4161,6 +4168,7 @@ mod compaction_usage_tests;
 #[cfg(all(test, feature = "full"))]
 mod session_meta_wire_tests;
 
+pub use runtime_reconciliation::RESTART_DETAIL;
 pub(crate) use runtime_reconciliation::normal_turn_completion;
 
 #[cfg(test)]

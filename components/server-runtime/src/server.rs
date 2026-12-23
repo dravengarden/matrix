@@ -18,6 +18,7 @@ pub mod automations;
 pub mod background_commands;
 pub mod cache_metrics_api;
 pub mod capability_exposure;
+pub mod catalog;
 pub mod codex_models;
 pub mod config_revert;
 pub mod doc_translation;
@@ -118,8 +119,8 @@ pub use matrix_server_code_buffers::server::code_buffers;
 pub mod draft_documents;
 pub mod execution;
 pub mod external_intake;
-#[cfg(unix)]
 pub mod home_domains;
+#[cfg(unix)]
 pub mod local_operator;
 pub mod machine_lanes;
 pub mod machine_post_edit;
@@ -466,6 +467,9 @@ pub async fn run_purge_sweeper(store: Store, config: crate::config::Handle) {
             }
             Err(e) => tracing::warn!(error = %e, "purge sweep failed"),
         }
+        if let Err(error) = store.forget_acknowledgements_of_purged_sessions().await {
+            tracing::warn!(%error, "acknowledgements of purged sessions stay for now");
+        }
         let unpinned_cutoff = chrono::Utc::now().timestamp_millis()
             - crate::store::session_pinned_docs::UNPINNED_RETENTION_MS;
         if let Err(error) = store.purge_expired_unpinned_docs(unpinned_cutoff).await {
@@ -750,6 +754,8 @@ pub struct Metrics {
     pub persistence_dropped: u64,
     pub persistence_failed_batches: u64,
     pub persistence_last_error: Option<String>,
+    /// Incidents that could not be written to the Home and were given up.
+    pub incident_writes_lost: u64,
     pub runtime_connected: bool,
     pub runtime_workers: usize,
     pub runtime_busy_workers: usize,
@@ -1476,5 +1482,6 @@ pub mod persistence_lifetime;
 pub mod startup_phases;
 pub mod startup_restore;
 pub mod startup_tasks;
+pub mod stop_deadline;
 pub use startup_restore::*;
 pub use startup_tasks::*;

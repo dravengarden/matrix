@@ -42,7 +42,7 @@ follow in Stage 8.
 | `agents`, `agent_revisions`, `agent_replacements`, `agent_mcp_servers`, `agent_skills`, `agent_policy_profiles`, `agent_offering_shortlists`, `binding_snapshots` | `agent`; snapshots as Objects | 10 |
 | `plugin_install_operations`, `plugin_install_staging_resolutions`, `plugin_uninstall_operations`, `plugin_uninstall_resolutions` | `plugin` effects | 10 |
 | `draft_documents`, `draft_document_history`, `draft_document_operations`, `draft_document_owners`, `draft_document_purged_ops`, `draft_document_tombstones`, `draft_document_trash_meta` | `library` | 7 |
-| `doc_translation_cache` | Cache as Objects; may be deleted | 10 |
+| `doc_translation_cache` | Core table `core_translations_entries`; built, not in use | 10 |
 | `user_preferences`, `user_preference_owners`, `user_preference_operations` | `principal`; needs Rust slots | 10 |
 | `notification_intents`, `notification_deliveries` | Effects of `principal` | 10 |
 | `web_push_subscriptions`, `web_push_subscription_capabilities` | Core (endpoint keys) | 10 |
@@ -60,11 +60,12 @@ follow in Stage 8.
 | `ci_hosts`, `ci_workers`, `ci_jobs` | Retired: Fleet runs CI. No code reads them; dropped with their rows | 11 |
 | `portolan_approvals`, `portolan_audit`, `portolan_outbox`, `portolan_watermark` | `catalog` effects; audit in the Log | 10 |
 | `route_receipts` | With `call`: why a route was advised, written once and never changed | 9 |
-| `runtime_incidents` | `signal` | 10 |
+| `runtime_incidents` | Core table `core_signal_incidents`; built, not in use | 10 |
 | `telemetry_binding_journal` | Core | 10 |
 | `settings` | Split by key, see below | 7, 9, 10 |
 | `_sqlx_migrations` | Ends with the main Store | 11 |
 | `session_reservations` | `session`, as its reservation; new for the library | 8 |
+| `session_draft_transfers` | `session`, its answers to draft transfers; new for the library | 8 |
 
 View `session_work`: ends in Stage 9. Until then a table of work leases is one
 more source of it. Afterwards the leases in `session` state replace it.
@@ -98,7 +99,7 @@ The in-memory request ledger of `external_intake` becomes `seen_ops` (Stage 10).
 
 | Keys | Target | Stage |
 | --- | --- | --- |
-| `session_in_flight_prompts`, `session_steer_reservations`, `session_delivery_hold`, `session_delivery_policy`, `session_held_sends`, `session_queue_paused`, `session_failure_hold`, `session_timer_restart`, `session_cancelled_prompts`, `session_resource_wait`, `session_uncertain_effect_ack`, `session_owner_turn_lost`, `session_turn_budget`, `session_turn_grants`, `session_pending_undelivered_notices` | `session` turn state | 7 |
+| `session_in_flight_prompts`, `session_steer_reservations`, `session_delivery_hold`, `session_delivery_policy`, `session_held_sends`, `session_queue_paused`, `session_failure_hold`, `session_stop_asked`, `session_timer_restart`, `session_cancelled_prompts`, `session_resource_wait`, `session_uncertain_effect_ack`, `session_owner_turn_lost`, `session_turn_budget`, `session_turn_grants`, `session_pending_undelivered_notices` | `session` turn state | 7 |
 | `session_tools`, `session_capabilities`, `session_review_effort`, `session_mcp_default`, `session_mcp_bindings`, `session_config_revert`, `session_subagent_policy`, `session_swarm_policy`, `session_workflow_agent_policy`, `session_context_rollover` | `session` configuration | 7 |
 | `session_context`, `session_context_carrier`, `session_context_paid_consent`, `session_cleared_native`, `session_cleared_worker`, `session_fork`, `session_continued_from`, `session_spawned_from`, `session_created_by`, `session_handoff_resumed`, `session_subagent_parent`, `session_swarm_identity`, `session_workflow_agent_identity`, `session_trigger` | `session` lineage | 7 |
 | `session_hibernated`, `session_dormant_since`, `session_startup_history`, `session_startup_cleanup` | `session` state while the worker is stopped or its start failed | 7 |
@@ -311,16 +312,16 @@ only), preferences (moved), notifications (built, not in use).
 | Agent API receipts | `agent_api_operations` | 4930 | Design in [domains.md](domains.md#agent-api-receipts): rows of the parent session. The code |
 | Subagents | `subagent_sessions`, `subagent_turns`, `subagent_notices`, `subagent_events` | 77k events | Design in [domains.md](domains.md#subagents). The code |
 | Experiments | `experiments` and four tables | 3 | Design in [domains.md](domains.md#experiments). The code |
-| Widgets and pinned documents | `session_widgets` and six tables, `session_doc_snapshots`, `session_pinned_docs` | 12, 60, 46 | A design of the `doc` side. Clear and purge delete them in the session's transaction |
-| Incidents | `runtime_incidents` | 7729 | A design of `signal`. The event batch and `RecordOccurrence` write it; Evals, digest and overview read it |
-| Task acknowledgements | `task_acknowledgements` | 9 | Goes to `principal`, but with a foreign key to `sessions`; the notification handler reads it before each push |
+| Widgets and pinned documents | `session_widgets` and six tables, `session_doc_snapshots`, `session_pinned_docs` | 12, 60, 46 | Designed: widgets with `session`, pinned documents in `principal`. Clear and purge change them in the session's transaction |
+| Incidents | `runtime_incidents` | 7729 | Built, not in use. Needs a reader of format 9 first |
+| Task acknowledgements | `task_acknowledgements` | 9 | Built in `principal`, not in use. Needs a reader of format 6 first |
 | Notification outbox | `notification_intents` | 900 a week | Its writers are the event batch and calls. It ends with them and is nobody's step yet |
 | Push subscriptions | `web_push_subscriptions`, capabilities | 0 | A Core table. The sign-in session owns a subscription, so with auth |
 | Cache facts | `session_cache_events`, `turn_cache_facts`, `turn_cache_backfill_state` | 73k, 17k, 1 | Projection from the transcript exists for `turn_cache_facts` (transcript reader). The other two have no step |
 | Experiment facts | `experiment_mcp_call_facts` | 201 | With Evals |
 | Route receipts | `route_receipts` | 1365 | With calls; not in that design |
 | Evals | `evals.sqlite` and its sources | — | See the next table |
-| Translation cache | `doc_translation_cache` | 365 | Nothing depends on it. Move or drop |
+| Translation cache | `doc_translation_cache` | 365 | Only to switch it on |
 | Telemetry binding | `telemetry_binding_journal`, `telemetry-plugin.json` | 0 | With plugins |
 | Portolan audit and approvals | `portolan_approvals`, `portolan_audit`, `portolan_outbox`, `portolan_watermark` | 0 | Written in the transactions of agents, routes and accounts, so with `catalog`; that design leaves the outbox open |
 | Artifacts | `artifacts` | directory | Copy into the CAS, and a reader for the old paths |
@@ -332,12 +333,17 @@ secrets, `plugins/` files or the launch of Claude. 1 to 3 change no behavior.
    `store/runtime_incidents.rs`, with the same recorded answers on both backends.
    Left outside are the joins of the diagnostic log and of Evals. Done.
 2. Evals sources: one interface per domain instead of SQL on foreign tables, so
-   that a move has to provide the source.
+   that a move has to provide the source. A test refuses foreign tables in
+   `store/eval_sources/`. Left outside are `events` and the capture before a
+   delete, which belong to the transcript reader. Done.
 3. The check of this list, described at the end. Done.
-4. Translation cache: a Core table, or dropped. It can be computed again, but
-   that costs model calls, so the owner decides.
-5. Task acknowledgements into `principal`, with a ledger format of its own.
-6. Incidents into `signal`, after the event batch has moved.
+4. Translation cache: a Core table. Built, not in use.
+5. Task acknowledgements into `principal`, with a ledger format of its own. Built,
+   not in use.
+6. Incidents into the ledger. Built, not in use. They are written after the event
+   batch, not with it, so they need not wait for it.
+7. Pinned documents, then widgets: see "Moving widgets and pinned documents" in the
+   specification.
 
 ### Readers that are not in the Controller
 
@@ -358,14 +364,10 @@ answer, only the wrong one. These exist today:
 
 | Query | Reads | Effect |
 | --- | --- | --- |
-| `store/eval_sources/` | 12 or more tables of all domains with SQL | Each move silently empties a source of Evals. Only the `events` part is being moved |
-| The model audit, `cache-telemetry.ts` | `events`, to see that no turn lacks its cache facts | New turns of a moved session are not there. The audit says "unknown" as soon as one session has moved. Next: the Store's own answer, once the transcript reader is integrated |
+| `store/eval_sources/events.rs`, `pre_delete.rs` | `events` and the rows of a session that is deleted | A moved session gives Evals nothing. The transcript reader provides it. All other sources ask the domain that owns the rows, so whoever moves a domain changes its reader in the same file |
+| The model audit, `cache-telemetry.ts` | `events`, to see that no turn lacks its cache facts | New turns of a moved session are not there. The audit says "unknown" as soon as one session has moved. The Store has the answer, `moved_turns_without_facts`; the read API of the audit has to pass it on, before the first session moves |
 
-Two tables look like such readers and are not. `automation_runs` in
-`eval_sources/context.rs` only names the origin of a session when its execution
-binding does not, and the binding of a run says it.
-
-`swarm_members` is read there, in `child_capacity.rs`,
+`swarm_members` looks like such a table and is not. It is read in `child_capacity.rs`,
 `provider_accounts/revocation/completion.rs` and `session_metadata.rs`. No code
 writes it any more, and nothing is missing: a Swarm worker starts as a subagent
 and is in `subagent_sessions`, which each of these queries reads as well. They

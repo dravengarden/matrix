@@ -52,7 +52,7 @@ pub(super) async fn step(store: &Store, state: &AppState) -> Result<Step> {
     }
     cursor.known = known;
     let rows = store
-        .eval_experiment_transitions(cursor.audit_id, i64::from(BATCH))
+        .experiment_transitions(cursor.audit_id, i64::from(BATCH))
         .await
         .classify(StoreUnavailable)?;
     for row in &rows {

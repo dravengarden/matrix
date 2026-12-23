@@ -152,7 +152,7 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
             Arc::clone(&plugin_catalog),
         )?);
         let provider_auth = provider_accounts::retirement::open_provider_auth(&args.data_dir)?;
-        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let (shutdown_tx, shutdown_rx, stop) = stop_deadline::channel();
         let runtime_health = Arc::new(RuntimeHealth::default());
         // Durable admission fences are restored before any writer, sweeper,
         // Plugin host or runtime starts (see open_persistence).
@@ -358,7 +358,7 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
         let code_holdings_task = tokio::spawn(agent_api::maintain_holdings(Arc::clone(&state)));
 
         let (runtime_router, hub) = (Arc::clone(&state.runtime_router), state.hub.clone());
-        let result = serve_axum(
+        let serving = serve_axum(
             (args.bind, args.home_admission_config, home_files),
             args.data_dir.clone(),
             state,
@@ -366,24 +366,17 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
             mirror,
             intake_config,
             &mut lifetime,
-        )
-        .await;
+        );
+        let served = stop.within(stop_deadline::SERVING, "serving", serving);
+        let result = served.await.unwrap_or(Ok(()));
         if result
             .as_ref()
             .is_err_and(|error| error.is::<FatalPersistenceTeardown>())
         {
             return result;
         }
-        finish_portolan(portolan, result.is_err()).await;
-        code_holdings_task.abort();
-        let _ = code_holdings_task.await;
-        // Persistence closes below; events consumed after this point would be
-        // acknowledged but never stored.
-        runtime_router.disconnect_all();
-        if let Err(error) = catalog_watcher.shutdown().await {
-            tracing::error!(%error, "Catalog observer failed during shutdown");
-        }
-        ControllerTasks {
+        let exported = finish_portolan(portolan, result.is_err());
+        let tasks = ControllerTasks {
             hub,
             scheduler_task,
             automations_task,
@@ -394,8 +387,15 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
             machine_presence_task,
             telemetry_shutdown,
             ui_logs_shutdown,
-        }
-        .shutdown()
+        };
+        stop_tasks(
+            &stop,
+            exported,
+            code_holdings_task,
+            &runtime_router,
+            catalog_watcher,
+            tasks,
+        )
         .await;
         result
     }
@@ -405,7 +405,7 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
         .as_ref()
         .is_err_and(|error| error.is::<FatalPersistenceTeardown>())
     {
-        evals::join_capture(capture_task).await;
+        finish_capture(capture_task).await;
     }
     match log_guard {
         Some(guard) => guard.finish(result),
@@ -949,6 +949,8 @@ async fn start_home_actors(
         let (store, placement) = (state.store.as_ref(), &state.project_placement);
         domains = home_domains::connect(store, placement, files, &home.service).await;
         principal::start(state.store.as_ref(), &home.service).await;
+        matrix_server_runtime::server::doc_translation::start(state.store.as_ref(), &home.service)
+            .await;
         library::start(state.store.as_ref(), &home.service).await;
     }
     matrix_server_runtime::server::session_supervisor::start(
@@ -956,7 +958,10 @@ async fn start_home_actors(
         home.map(|opened| &opened.service),
     )
     .await;
-    notifications::connect(state, home.map(|opened| &opened.service)).await;
+    let service = home.map(|opened| &opened.service);
+    principal::connect_acknowledgements(state.store.as_ref(), service).await;
+    connect_incidents(state.store.as_ref(), service).await;
+    notifications::connect(state, service).await;
     let home = home?;
     quota_actor::start(&state.accounts, &home.service).await;
     let mut effects = swarms::install(state, &home.service).await;
@@ -966,6 +971,22 @@ async fn start_home_actors(
         .start_actors(effects, state.shutdown.clone())
         .await;
     domains
+}
+
+/// Give the incidents the open Home, if it has them.
+async fn connect_incidents(
+    store: Option<&crate::store::Store>,
+    home: Option<&Arc<home_admission_http::HomeAdmissionHttpService>>,
+) {
+    let (Some(store), Some(home)) = (store, home) else {
+        return;
+    };
+    let Some(ledger) = home.ledger().await else {
+        return;
+    };
+    if let Err(error) = store.connect_incidents(&ledger).await {
+        tracing::error!(error = format!("{error:#}"), "incidents are unavailable");
+    }
 }
 
 async fn serve_axum(
@@ -1257,6 +1278,37 @@ async fn start_portolan(
     };
     Ok(portolan.unzip())
 }
+/// Stop what still runs beside the requests, all of it before the deadline.
+async fn stop_tasks(
+    stop: &stop_deadline::StopDeadline,
+    exported: impl Future<Output = ()>,
+    code_holdings_task: tokio::task::JoinHandle<()>,
+    runtime_router: &RuntimeRouter,
+    catalog_watcher: crate::plugin_catalog::CatalogWatcher,
+    tasks: ControllerTasks,
+) {
+    stop.within(stop_deadline::SERVING, "portolan", exported)
+        .await;
+    code_holdings_task.abort();
+    let _ = code_holdings_task.await;
+    // Persistence closes after this; events consumed later would be
+    // acknowledged but never stored.
+    runtime_router.disconnect_all();
+    let watcher = catalog_watcher.shutdown();
+    let watched = stop.within(stop_deadline::TASKS, "Catalog observer", watcher);
+    if let Some(Err(error)) = watched.await {
+        tracing::error!(%error, "Catalog observer failed during shutdown");
+    }
+    tasks.shutdown(stop).await;
+}
+
+async fn finish_capture(task: Option<tokio::task::JoinHandle<()>>) {
+    let captured = evals::join_capture(task);
+    if (tokio::time::timeout(stop_deadline::CAPTURE, captured).await).is_err() {
+        tracing::warn!("eval capture collector was cut at the stop");
+    }
+}
+
 async fn finish_portolan(portolan: Option<ExportTask>, failed: bool) {
     if let Some(task) = portolan {
         if !task.is_finished() && failed {

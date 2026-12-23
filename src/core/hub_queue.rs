@@ -8,6 +8,7 @@ pub(in crate::core) use automatic_restart::HELD_DETAIL;
 use automatic_restart::Start;
 mod draft_transfers;
 mod drain_metrics;
+pub(in crate::core) use draft_transfers::LockedDrafts;
 pub use draft_transfers::{DraftTransferReservation, PendingDraftTransferCommit};
 mod drafts;
 pub use drafts::{
@@ -28,7 +29,7 @@ pub(super) use explicit_intent::ExplicitIntent;
 pub(in crate::core) use explicit_intent::strip_displaced_intents;
 
 /// The wait of a prompt the full dispatch channel returned.
-const DISPATCH_FULL_WAIT: &str = "the dispatch queue is full";
+const DISPATCH_FULL_WAIT: &str = super::wait_reason::DISPATCH_FULL;
 pub use explicit_intent::{
     HELD_SEND_CLOCK_SKEW_MS, HELD_SEND_REPLAY_HORIZON_MS, HoldOutcome, MAX_HELD_COMMAND_BYTES,
     TARGET_RETRY_FIELD, TARGET_WAIT_REASON, next_wait, wait_awaits_target,
@@ -508,10 +509,19 @@ impl Hub {
     /// Clear the in-flight guard (used by the dispatcher when a send fails) and
     /// try the next queued prompt.
     pub fn clear_in_flight(&self, session_id: &str) {
+        self.free_slot(session_id, flight::Owner::Current);
+    }
+
+    /// Drop a dispatch that must not run. The slot is freed only if this
+    /// dispatch still holds it, never for the prompt that has it now.
+    pub fn drop_dispatch(&self, dispatch: &DispatchOwnership) {
+        self.free_slot(&dispatch.session, flight::Owner::Epoch(dispatch.epoch));
+    }
+
+    fn free_slot(&self, session_id: &str, owner: flight::Owner) {
         let cleared_handoff = {
             let mut sessions = self.inner.sessions.lock();
             if let Some(s) = sessions.get_mut(session_id) {
-                let owner = flight::Owner::Current;
                 Self::settle_flight(s, flight::Command::Return { owner })
                     .is_some_and(|over| over.copy_expired)
             } else {

@@ -65,7 +65,9 @@ See also [context renewal](context-rollover.md) and
   including across a worker restart. Late observations can correct a
   successor's daily idle cohort within the seven-day clock horizon.
   Finalized gap fields stay with the retained request detail and its exports
-  after the clock entries expire or the rollup retires their cohort.
+  after the clock entries expire or the rollup retires their cohort. When the
+  full rollup must release pages and a segment cannot be finalized in time, its
+  records keep no gap fields and `maintenance_failures` counts the loss.
   Explicitly attributed DeepSeek requests use a source-scoped fingerprint
   and an inferred start. Codex reconstructs the start from the
   native transport timestamp and duration. Codex 0.172.0 OTLP/JSON logs

@@ -240,9 +240,9 @@ impl HomeDomains {
         domain: Domain,
         target: Target,
     ) -> Result<anyhow::Result<()>, Busy> {
-        let moving = Arc::clone(&self.moving)
-            .try_lock_owned()
-            .map_err(|_| Busy)?;
+        let Ok(moving) = Arc::clone(&self.moving).try_lock_owned() else {
+            return Err(Busy);
+        };
         let parts = Arc::clone(&self.parts);
         let moved = tokio::spawn(async move {
             let _moving = moving;

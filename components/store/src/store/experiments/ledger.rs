@@ -28,7 +28,7 @@ use crate::{
     ledger_format,
     store::{
         StorageBackend, Store,
-        ledger_place::{Domain, DomainPlace, Home, Place, Stay},
+        ledger_place::{Domain, DomainPlace, Home, Place, Return, Stay},
     },
 };
 
@@ -152,23 +152,6 @@ impl Domain for ExperimentTables {
         }
     }
 
-    async fn write_main(store: &Store, rows: Definitions) -> Result<()> {
-        match &store.backend {
-            StorageBackend::Postgres(db) => db.restore_definitions(&rows).await?,
-            StorageBackend::Sqlite(db) => db.restore_definitions(&rows).await?,
-        }
-        let mut expected = rows;
-        for definition in &mut expected.experiments {
-            // Now each assignment has its own mark again.
-            definition.fenced_below = 0;
-        }
-        ensure!(
-            Self::read_main(store).await? == expected,
-            "the returned experiments differ"
-        );
-        Ok(())
-    }
-
     fn read(db: &Connection) -> Result<Definitions> {
         Ok(Definitions {
             experiments: definitions(db)?,
@@ -213,6 +196,25 @@ impl Domain for ExperimentTables {
             "INSERT INTO core_experiments_moved VALUES(1,?,?,?)",
             params![rows.experiments.len(), at_ms, rows.last_audit],
         )?;
+        Ok(())
+    }
+}
+
+impl Return for ExperimentTables {
+    async fn write_main(store: &Store, rows: Definitions) -> Result<()> {
+        match &store.backend {
+            StorageBackend::Postgres(db) => db.restore_definitions(&rows).await?,
+            StorageBackend::Sqlite(db) => db.restore_definitions(&rows).await?,
+        }
+        let mut expected = rows;
+        for definition in &mut expected.experiments {
+            // Now each assignment has its own mark again.
+            definition.fenced_below = 0;
+        }
+        ensure!(
+            Self::read_main(store).await? == expected,
+            "the returned experiments differ"
+        );
         Ok(())
     }
 

@@ -414,17 +414,25 @@ if the domain is there. The way back does not lower the mark of the ledger: rele
 that cannot read the format stay refused.
 
 If the process ends during a move, the next start settles it: the ledger commit
-decides, and the domain is served from the place that commit left it in.
+decides, and the domain is served from the place that commit left it in. A regular
+stop refuses new requests of the operator and waits for a move that runs, up to the
+seven seconds that `StopDeadline` has for serving. After that it is cut like a crash.
+
+The acknowledgements and the incidents, formats 6 and 9, use the same common code.
+They are not among the three: their own `locate` and `connect` find them in the main
+Store.
 
 - Verified-by: `test:components/server-runtime/src/server/home_domains/tests.rs::every_mix_of_places_is_served_over_restarts`
 - Verified-by: `test:components/server-runtime/src/server/home_domains/tests.rs::only_what_this_release_writes_can_move`
 - Verified-by: `test:components/server-runtime/src/server/home_domains/tests.rs::a_caller_who_goes_away_does_not_cut_a_move`
+- Verified-by: `test:components/server-runtime/src/server/home_domains/tests.rs::a_stop_during_a_move_is_settled_by_the_next_start`
 - Verified-by: `test:components/server-runtime/src/server/local_operator/tests.rs::a_domain_is_shown_and_moved_only_with_a_grant`
 
 **Common** (`store/ledger_place.rs`, for the placement
 `src/project_placement/home.rs`): a mark, then one ledger commit that stores and
 compares all rows, then the final mark. The way back is the same in the other
-direction and takes along what was written meanwhile. The marks are rows of the
+direction and takes along what was written meanwhile; a domain has it only if it
+implements `Return`. The marks are rows of the
 reserved owner `matrix.moved` in `agent_api_operations`; for the placement a file
 beside it. Tests: the same random requests in both places, exact equality of all
 reads before and after each move, a failure at every step, a restart after it,
@@ -501,20 +509,64 @@ refuse to start while the list is not empty.
 ## Switching the placement
 
 First of the three. Receipts and experiments follow later, each in a release of its
-own that adds one format to `WRITES`, with the same steps.
+own that adds one format to `WRITES`, with the same steps. The order is: the reader
+release is accepted, a release with the format in `WRITES` raises the floor of the
+host, then a person starts the move.
+
+### Raising the floor
+
+Only the activator raises it, never a person: it does so while it activates a release
+whose `writer` is above the floor. So this step is the activation of the release with
+`WRITES` 2 and 3 (`writer` 3). As user `draven` on Hawk, first read:
+
+    D=$(dirname "$(systemctl show matrix -p Environment --value | tr ' ' '\n' |
+      sed -n 's/^MATRIX_LEDGER_READER_FLOOR=//p')")
+    jq '{revision,activeRelease,outcome}' $D/current.json
+    jq .actorLedger "$(jq -r .activeRelease $D/current.json)"/etc/*-release/source.json
+    jq .readerSchema $D/actor-ledger-reader-floor.json
+
+Expected: `outcome` is `succeeded` and `revision` that of the reader release,
+`readerSchema` 5 with `writerSchema` 2, and floor 2. If the release that serves reads
+less than 3, stop: the activator refuses too, with `first activate a release that only
+reads the format`.
+
+Then, in a clean checkout of the revision to release:
+
+    nix build .#matrix-controller-release --out-link result-controller
+    jq .actorLedger result-controller/etc/*-release/source.json
+    nix develop ~/columbus/infra/machines -c \
+      just --justfile ~/columbus/infra/machines/justfile \
+      matrix-controller-activate "$(readlink -f result-controller)"
+
+The new release must show `readerSchema` 5 and `writerSchema` 3 before the last
+command. Give no recovery release: the activator would then compare with that one too.
+Afterwards repeat the first reads. Expected: the new revision, `succeeded`,
+`writerSchema` 3 and floor 3, with the reader release as `anchorRelease` in the floor
+file. Nothing has moved yet.
+
+**What can no longer be undone.** The activator writes the floor after its checks and
+before it starts the new release. From that moment, also if the new release then fails
+and the host returns to the reader release, and also if nothing ever moves:
+
+- No Controller release that reads less than 3 can be activated or started on this
+  host again. That includes every release before the reader release, their retained
+  recovery releases, and the bootstrap release of NixOS as long as its pin is older.
+- The floor is never lowered. Never write or delete its file by hand.
+- The way back is the reader release or a later one. A fault that needs an older
+  state needs a new release with `reader` 3 or higher.
+
+What stays possible: to go back to the reader release at any time, and to move the
+placement back. Before the activation everything can be undone.
+
+### The move
 
 **Preconditions**
 
-1. A release with `READER` 5 and `WRITES` without 3 serves and is accepted. The host
-   then refuses nothing, and a rollback from the next release selects it.
-2. The release with 3 in `WRITES` (`writer` 3) is activated in the ordinary way,
-   without a recovery release. The activator raises the floor to 3 before the switch.
-   It refuses if the accepted release cannot read 3. **From here on no release below
-   reader 3 can run on this host, also if nothing ever moves.** No start moves it.
-3. The newest backup set is complete and younger than a day
-   (`/var/backup/matrix/complete-*.json`, with its `home-*.tar.zst`). It does not hold
+1. The floor is 3, as above, and the release with `WRITES` 2 and 3 serves.
+2. The newest backup set is complete and younger than a day
+   (`sudo ls -l /var/backup/matrix`: `complete-*.json` and its `home-*.tar.zst`). It does not hold
    `project-placement.json`, so keep a private copy of that file.
-4. Nobody edits the Machine policies meanwhile. An edit would wait and then succeed.
+3. Nobody edits the Machine policies meanwhile. An edit would wait and then succeed.
 
 `matrix` is the binary of the running release, as user `draven` on Hawk:
 `M="$(readlink -f /proc/$(systemctl show matrix -p MainPID --value)/exe) operator --data-dir /var/lib/matrix"`.
@@ -528,7 +580,7 @@ own that adds one format to `WRITES`, with the same steps.
 | `sha256sum /var/lib/matrix/project-placement.json` | Keep it |
 | `/var/lib/matrix/project-placement.place` | Does not exist |
 
-**The move**
+**Command**
 
     $M home-domains --domain placement --to home
 
@@ -553,8 +605,9 @@ Then look once more after the next ordinary restart. No restart only for this.
     $M home-domains --domain placement --to main
 
 It took 5 ms. It writes the current text, with every edit since, into the file and
-removes the mark. Read the same things; `ledger_use` and the floor stay at 3. After
-that the reader release may also be activated again. A release below reader 3 may not.
+removes the mark. Read the same things; `ledger_use` and the floor stay at 3. The
+reader release serves the placement in both places, so it needs no way back first. A
+release below reader 3 stays refused.
 
 **If it stops halfway.** Never edit or delete the file, the mark or a row by hand, and
 do not restart in order to repair.

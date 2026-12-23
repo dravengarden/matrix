@@ -1,11 +1,13 @@
 //! Drafts of today in one Store, and the same changes in the library of another
 //! Home.
 use super::{
+    super::transfers::{answer, moving, settle},
     folders::{Today, command, import, seed},
     *,
 };
 use crate::{
     actor_ledger::WriteClass,
+    matrix_session_rules::transfer::{Answer, Direction, Move, Row},
     model::QueuedMessage,
     store::{
         draft_documents::{
@@ -40,7 +42,7 @@ async fn copy_of(old: &Path, new: &Path) -> Store {
     store(new).await
 }
 
-async fn import_drafts(store: &Store, home: &OpenedHomeAdmission) -> Drafts {
+pub(super) async fn import_drafts(store: &Store, home: &OpenedHomeAdmission) -> Drafts {
     let drafts = store.main_drafts().await.unwrap();
     let rows = drafts.clone();
     let ledger = home.service.ledger().await.unwrap();
@@ -190,7 +192,7 @@ impl Pair {
         drop((home, store));
         gone(&runtime).await;
         let (store, home) = (super::store(&dir).await, open(&dir).await);
-        let mut pair = Self {
+        let pair = Self {
             today,
             dir,
             store,
@@ -198,18 +200,11 @@ impl Pair {
             drafts,
             turn,
         };
+        let hub = Hub::new();
+        settle(&hub, &pair.store, &pair.home.service).await.unwrap();
         let ledger = pair.home.service.ledger().await.unwrap();
-        for open in ledger.read(transfers).unwrap() {
-            let commit = pair.store.draft_transfer_decided(&open).await.unwrap();
-            let end = Command::EndTransfer {
-                transfer: open.id,
-                owner: open.owner,
-                operation: open.operation,
-                commit,
-            };
-            pair.command(end).await.unwrap();
-        }
         assert_eq!(ledger.read(transfers).unwrap(), []);
+        assert_eq!(pair.store.open_draft_transfers().await.unwrap(), []);
         pair
     }
 
@@ -221,6 +216,26 @@ impl Pair {
             commit,
         };
         self.command(end).await.unwrap()
+    }
+
+    /// The session answers one attempt.
+    async fn moves(
+        &self,
+        session: &str,
+        id: &str,
+        direction: Direction,
+        draft: &str,
+        drafts: &[QueuedMessage],
+    ) -> Answer {
+        let draft = draft.to_owned();
+        let row = match direction {
+            Direction::Take => Row::Absent,
+            Direction::Give => Row::Present,
+        };
+        let command = moving(Move { direction, draft }, row);
+        let lists = Some((Vec::new(), drafts.to_vec()));
+        let record = answer(&self.store, session, id, command, lists).await;
+        record.unwrap().unwrap().answer
     }
 
     /// Nobody sees the draft of an open transfer.
@@ -242,7 +257,7 @@ impl Pair {
         let before = self.drafts.entry(session.into()).or_default().clone();
         let with: Vec<_> = before.iter().cloned().chain([row.clone()]).collect();
         for store in [&self.today.store, &self.store] {
-            store.move_session_draft(session, &[], &with).await.unwrap();
+            store.update_pending(session, &[], &with).await.unwrap();
         }
         let mutation = DraftMutation {
             operation_id: format!("archive-{n}"),
@@ -325,8 +340,13 @@ impl Pair {
             }
             self.hidden(owner, &mutation.document_id).await;
         }
-        let moved = self.store.move_session_draft(session, &[], &before);
-        moved.await.unwrap();
+        let answered = self.moves(session, &first, Direction::Give, &row_key, &before);
+        let given_up = stop == Stop::AfterRecord;
+        assert_eq!(answered.await == Answer::Moved, !given_up);
+        if given_up {
+            let answered = self.moves(session, id, Direction::Give, &row_key, &before);
+            assert_eq!(answered.await, Answer::Moved);
+        }
         if stop == Stop::AfterSession {
             self = Box::pin(self.restart()).await;
         } else {
@@ -394,7 +414,7 @@ impl Pair {
             expected_revision: document.revision,
             expected_trashed_at_ms: document.trashed_at_ms.unwrap(),
             row: row.id,
-            row_key: cmid,
+            row_key: cmid.clone(),
         };
         let begin = |id: &str| Command::RestoreDraft {
             transfer: id.into(),
@@ -431,8 +451,13 @@ impl Pair {
             }
             self.hidden(owner, &document.id).await;
         }
-        let moved = self.store.move_session_draft(&session, &[], &after);
-        moved.await.unwrap();
+        let answered = self.moves(&session, &first, Direction::Take, &cmid, &after);
+        let given_up = stop == Stop::AfterRecord;
+        assert_eq!(answered.await == Answer::Moved, !given_up);
+        if given_up {
+            let answered = self.moves(&session, id, Direction::Take, &cmid, &after);
+            assert_eq!(answered.await, Answer::Moved);
+        }
         if stop == Stop::AfterSession {
             self = Box::pin(self.restart()).await;
         } else {

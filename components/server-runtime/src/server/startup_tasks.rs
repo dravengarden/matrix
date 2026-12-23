@@ -2,7 +2,10 @@
 //! Catalog preflight, local telemetry sinks, persisted timer restoration and
 //! the long-running scheduler, reconciliation and dispatcher tasks.
 
-use super::*;
+use super::{
+    stop_deadline::{StopDeadline, TASKS},
+    *,
+};
 
 pub(super) mod lost_handoffs;
 
@@ -321,7 +324,7 @@ pub fn spawn_dispatcher(
 /// The background tasks `serve` drains after Axum stops and the Catalog
 /// observer has shut down. Persistence closes last: the dispatcher returns
 /// undelivered prompts first, telemetry drains, then the write-behind store
-/// flushes.
+/// flushes in the time that [`StopDeadline`] keeps for it.
 pub struct ControllerTasks {
     pub hub: Hub,
     pub scheduler_task: tokio::task::JoinHandle<()>,
@@ -336,7 +339,11 @@ pub struct ControllerTasks {
 }
 
 impl ControllerTasks {
-    pub async fn shutdown(self) {
+    /// Stop within [`TASKS`], so that the store writer keeps its
+    /// share. A dispatch that is cut leaves what a crash leaves: a prompt that
+    /// the Machine's connection has is uncertain and is never sent again by
+    /// itself, and any other is still in the stored queue.
+    pub async fn shutdown(self, stop: &StopDeadline) {
         let Self {
             hub,
             scheduler_task,
@@ -354,27 +361,22 @@ impl ControllerTasks {
         reset_task.abort();
         runtime_reconciliation_task.abort();
         web_push_task.abort();
-        match tokio::time::timeout(std::time::Duration::from_secs(5), &mut dispatcher_task).await {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => tracing::error!(%error, "dispatcher task failed during shutdown"),
-            Err(_) => {
-                tracing::warn!(
-                    "dispatcher still returning undelivered prompts; keeping persistence alive"
-                );
-                if let Err(error) = dispatcher_task.await {
-                    tracing::error!(%error, "dispatcher failed while finishing shutdown retention");
-                }
-            }
+        match stop.within(TASKS, "dispatcher", &mut dispatcher_task).await {
+            Some(Ok(())) => {}
+            Some(Err(error)) => tracing::error!(%error, "dispatcher task failed during shutdown"),
+            // Its dispatches end with it, before the writer takes its last write.
+            None => dispatcher_task.abort(),
         }
         // Finding 6 / Round 2 #12: drain runtime-teardown notice requeues
-        // before closing persistence; warn after 5s and keep persistence alive
-        // until bounded retries finish (matching `dispatcher_task` above).
-        hub.drain_teardown_requeues(std::time::Duration::from_secs(5))
-            .await;
+        // before closing persistence. A cut one leaves what a crash leaves.
+        let requeues = hub.drain_teardown_requeues(std::time::Duration::from_secs(5));
+        stop.within(TASKS, "teardown requeues", requeues).await;
         if let Some(task) = machine_presence_task {
             task.abort();
         }
-        telemetry_shutdown.drain().await;
-        ui_logs_shutdown.drain().await;
+        stop.within(TASKS, "telemetry", telemetry_shutdown.drain())
+            .await;
+        stop.within(TASKS, "UI logs", ui_logs_shutdown.drain())
+            .await;
     }
 }

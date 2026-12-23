@@ -7,6 +7,7 @@ mod extension_broker;
 mod invoke;
 mod ledger;
 mod memory_bridge;
+mod overhead;
 mod post_edit;
 mod pre_auth;
 mod read_only_gate;
@@ -89,6 +90,8 @@ pub struct Client {
     relays: Arc<crate::execution_relay::RelayQuiet>,
     /// Unsequenced Antigravity post-edit diagnostic pull state (R4).
     post_edit: post_edit::State,
+    /// Folds the overhead records of ordinary output polls.
+    poll_overhead: overhead::PollWindow,
 }
 
 /// Wire calls at least this slow are logged individually.
@@ -180,6 +183,7 @@ impl Client {
             workflow_agent_policy: OnceLock::new(),
             relays: Arc::default(),
             post_edit: post_edit::State::default(),
+            poll_overhead: overhead::PollWindow::default(),
         })
     }
 
@@ -497,10 +501,19 @@ impl Client {
             .as_object_mut()
             .and_then(|object| object.remove(crate::execution_protocol::EXECUTED_MS))
             .and_then(|value| value.as_u64());
+        // Without backend timing a long poll's own wait looks like overhead, so
+        // it never counts as slow.
+        let overhead_ms = executed_ms.map_or(0.0, |ms| (total_ms - ms as f64).max(0.0));
+        let Some(folded) = self
+            .poll_overhead
+            .admit(method, overhead_ms, Instant::now())
+        else {
+            return;
+        };
         match executed_ms {
             // `duration_ms` is the metric: `cowboy logs metrics` histograms it
             // per event, so this event's histogram is the Cowboy overhead. One
-            // per call: the local store keeps it, the journal does not
+            // per call, or per minute of output polls: the local store keeps it, the journal does not
             // (logs::EVIDENCE_ONLY).
             Some(executed_ms) => tracing::info!(
                 target: "cowboy::evidence",
@@ -508,9 +521,10 @@ impl Client {
                 session = %self.session,
                 method,
                 %operation,
-                duration_ms = (total_ms - executed_ms as f64).max(0.0),
+                duration_ms = overhead_ms,
                 total_ms,
                 executed_ms,
+                count = folded + 1,
                 "execution tool call overhead"
             ),
             // A keeper that predates timing: only the whole duration is known.
@@ -521,6 +535,7 @@ impl Client {
                 method,
                 %operation,
                 total_ms,
+                count = folded + 1,
                 "execution tool call without backend timing"
             ),
         }

@@ -14,7 +14,7 @@ pub struct Inputs {
     pub identity: i64,
     pub revision: i64,
 }
-#[derive(serde::Deserialize, serde::Serialize, Default)]
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct Selection {
     pub folders: Vec<String>,
@@ -36,6 +36,17 @@ pub struct Replacement<'a> {
     /// For the automations staged for this Agent, with their revisions' IDs.
     pub private: &'a [PrivateRevision],
     pub staged: &'a [String],
+}
+
+pub(super) fn receipt(
+    adopted: bool,
+    id: &str,
+    slug: &str,
+    operation: &str,
+    selected: &Selection,
+    staged: &[String],
+) -> Value {
+    json!({"adopted":adopted,"id":id,"slug":slug,"operation_id":operation,"selected":selected,"staged_automation_revisions":staged})
 }
 
 macro_rules! snapshot {
@@ -140,6 +151,25 @@ impl Store {
             // The caller holds the automations' lock and checked these.
             current.automations.clone_from(&r.inputs.automations);
             ensure!(&current == r.inputs, "agent_conflict");
+            #[cfg(any(test, feature = "test-support"))]
+            crate::store::agents::home::observed::saw(owner, || {
+                home::change::Change::Replace(Box::new(home::change::Replaced {
+                    adopt: r.adopt,
+                    source: r.source.into(),
+                    id: r.id.into(),
+                    name: r.name.into(),
+                    slug: r.slug.into(),
+                    operation: r.operation.into(),
+                    digest: r.digest.into(),
+                    definition: d.clone(),
+                    private: r.private.to_vec(),
+                    staged: r.staged.to_vec(),
+                    selected: r.selected.clone(),
+                    revision: r.inputs.revision,
+                    aliases: r.inputs.aliases.clone(),
+                    routes: r.inputs.routes.clone(),
+                }))
+            });
             let mut projections = Vec::new();
             if r.adopt {
                 let locked=sql::query("UPDATE agents SET current_revision=current_revision WHERE owner_user_id=$1 AND id=$2 AND current_revision=1 AND generation_key IS NOT NULL AND archived=FALSE AND alias_of IS NULL AND slug=$3 AND name=$4")
@@ -181,7 +211,7 @@ impl Store {
                 db.append_replacement_batch(&mut tx, owner, r.operation, r.digest, projections)
                     .await?;
             }
-            let receipt = json!({"adopted":r.adopt,"id":r.id,"slug":r.slug,"operation_id":r.operation,"selected":r.selected,"staged_automation_revisions":r.staged});
+            let receipt = receipt(r.adopt, r.id, r.slug, r.operation, r.selected, r.staged);
             sql::query("INSERT INTO agent_replacements(owner_user_id,operation_id,digest,receipt) VALUES($1,$2,$3,$4)").bind(owner).bind(r.operation).bind(r.digest).bind(receipt.to_string()).execute(&mut *tx).await?;
             sql::commit(tx).await?;
             receipt

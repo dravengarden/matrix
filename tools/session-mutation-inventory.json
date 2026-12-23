@@ -383,9 +383,10 @@
     "call:delete_wakeup": 1,
     "call:insert_session": 1,
     "call:mark_reload_stop_attempted": 1,
+    "call:note_incident_recovery": 1,
+    "call:note_runtime_incident": 3,
     "call:put_setting": 1,
     "call:record_occurrence": 4,
-    "call:recover_runtime_incident": 1,
     "call:reload_provider": 1,
     "call:reload_provider_with_rollback": 1,
     "call:rollback_provider_reload": 1,
@@ -404,7 +405,6 @@
     "call:update_status": 1,
     "call:update_title": 1,
     "call:update_workspace_order": 1,
-    "call:upsert_runtime_incident": 3,
     "call:upsert_turn_completion": 1,
     "call:upsert_wakeup": 1,
     "ordering:folders": 1,
@@ -443,8 +443,9 @@
     "store_write:UpsertWakeup": 2
   },
   "components/server-runtime/src/server/background_jobs/dispatch.rs": {
-    "call:clear_in_flight": 3,
+    "call:clear_in_flight": 2,
     "call:clear_resource_wait_unless_held": 2,
+    "call:drop_dispatch": 1,
     "call:record_prompt_dispatch": 2,
     "call:record_prompt_dispatch_if_compatible": 1,
     "call:reserve_in_flight_dispatch_cmid": 1,
@@ -652,6 +653,13 @@
     "call:settle_library": 1,
     "ordering:folders": 5
   },
+  "components/server-runtime/src/server/library/transfers.rs": {
+    "call:commit_durable_draft_transfer": 2,
+    "call:release_restored_draft": 1,
+    "call:reserve_draft_for_transfer": 1,
+    "call:stage_atomic_draft_removal": 1,
+    "call:stage_atomic_draft_restore": 1
+  },
   "components/server-runtime/src/server/local_operator.rs": {
     "call:set_provider_update_when_idle": 2,
     "ordering:sessions": 1
@@ -739,7 +747,7 @@
     "ordering:pending_commit_lock": 1
   },
   "components/server-runtime/src/server/managed_calls/runner.rs": {
-    "call:delete_session": 3,
+    "call:delete_session": 2,
     "call:finish_turn": 1,
     "call:reserve_review_input": 1,
     "call:submit_managed_prompt": 2
@@ -751,6 +759,10 @@
     "call:remove_queued_by_cmid": 1,
     "call:submit_call_notice": 1,
     "ordering:pending_commit_lock": 2
+  },
+  "components/server-runtime/src/server/managed_calls/runner/refused_child.rs": {
+    "call:delete_session": 1,
+    "call:set_status_if_revision": 1
   },
   "components/server-runtime/src/server/managed_calls/selection/resolve.rs": {
     "call:write_route_receipt": 1
@@ -1261,6 +1273,7 @@
     "setting:SESSION_STARTUP_CLEANUP_PREFIX": 3,
     "setting:SESSION_STARTUP_HISTORY_PREFIX": 3,
     "setting:SESSION_STEER_RESERVATIONS_PREFIX": 3,
+    "setting:SESSION_STOP_ASKED_PREFIX": 3,
     "setting:SESSION_SUBAGENT_PARENT_PREFIX": 3,
     "setting:SESSION_SUBAGENT_POLICY_PREFIX": 3,
     "setting:SESSION_SWARM_IDENTITY_PREFIX": 3,
@@ -1363,6 +1376,13 @@
     "call:create_agent": 3,
     "call:replace_agent": 1
   },
+  "components/store/src/store/agents/sequence/neighbours.rs": {
+    "call:create_agent": 2,
+    "call:replace_agent": 1,
+    "ordering:settings": 3,
+    "sql:insert_into:settings": 1,
+    "sql:update:provider_account_registries": 1
+  },
   "components/store/src/store/agents/stable.rs": {
     "call:write_agent": 1
   },
@@ -1398,6 +1418,9 @@
     "sql:insert_into:settings": 2,
     "sql:update:settings": 2
   },
+  "components/store/src/store/doc_translation_cache/ledger.rs": {
+    "call:move_doc_translations": 1
+  },
   "components/store/src/store/draft_documents.rs": {
     "call:mutate_draft_document_with_options": 2,
     "call:sync_revision_bound_trash_meta": 3,
@@ -1418,6 +1441,9 @@
     "sql:update:draft_documents": 2,
     "sql:update:folder_trash_only_receipts": 1,
     "sql:update:sessions": 4
+  },
+  "components/store/src/store/draft_documents/atomic_transfers/answers.rs": {
+    "sql:insert_into:session_draft_transfers": 1
   },
   "components/store/src/store/draft_documents/trash.rs": {
     "call:purge_trashed_drafts_with_restore_receipt": 1,
@@ -1796,6 +1822,19 @@
     "call:update_agent_session_id": 1,
     "call:upsert_event_batch": 1
   },
+  "components/store/src/store/runtime_incidents.rs": {
+    "call:recover_incident_at": 1,
+    "call:upsert_incident_at": 1
+  },
+  "components/store/src/store/runtime_incidents/best_effort.rs": {
+    "call:recover_incident_at": 1,
+    "call:recover_runtime_incident": 1,
+    "call:upsert_incident_at": 1,
+    "call:upsert_runtime_incident": 2
+  },
+  "components/store/src/store/runtime_incidents/ledger.rs": {
+    "call:move_domain": 2
+  },
   "components/store/src/store/serialized_requirements.rs": {
     "call:remove_serialized_account_requirement": 2
   },
@@ -1965,8 +2004,12 @@
   "components/store/src/store/task_notifications.rs": {
     "call:record_occurrence_inserted": 1
   },
+  "components/store/src/store/task_notifications/acknowledgements.rs": {
+    "call:move_domain": 2
+  },
   "components/store/src/store/task_notifications/ledger.rs": {
     "call:move_notifications_as": 2,
+    "call:note_ledger_has": 1,
     "call:note_notifications_moved": 1,
     "sql:delete_from:settings": 1,
     "sql:insert_into:settings": 1
@@ -2314,7 +2357,7 @@
     "call:cancel_draft_timer": 1,
     "call:finish_in_flight_pending_commit": 3,
     "call:fire_scheduled_draft": 1,
-    "ordering:sessions": 8
+    "ordering:sessions": 10
   },
   "src/core/hub_queue/drafts.rs": {
     "call:activate_draft_with_front": 1,
@@ -2531,9 +2574,11 @@
   },
   "src/core/runtime_reconciliation.rs": {
     "call:record_restart_interruption_at": 1,
+    "call:set_setting": 2,
     "call:set_status_if_revision": 1,
     "call:settle_restart": 4,
-    "ordering:sessions": 4
+    "ordering:sessions": 4,
+    "setting:SESSION_STOP_ASKED_PREFIX": 1
   },
   "src/core/session_agent_advance.rs": {
     "call:apply_canonical_hot_log": 1,
@@ -2703,6 +2748,9 @@
     "call:set_status": 1,
     "ordering:runtime_projection_guard": 1
   },
+  "src/remote_runtime/config_sync.rs": {
+    "call:set_status": 1
+  },
   "src/remote_runtime/deferred_notice_receipts.rs": {
     "call:put_setting": 1,
     "ordering:pending_commit_lock": 1,
@@ -2835,6 +2883,7 @@
     "call:clear_pending": 1,
     "call:create_session": 1,
     "call:mark_context_rolled_over": 1,
+    "call:note_stop_asked": 2,
     "call:reserve_session_id_with": 3,
     "call:set_active_turn_compacting": 1,
     "call:set_owner_config_preference": 1,
@@ -2850,6 +2899,7 @@
     "call:set_status": 1
   },
   "src/supervisor/session_lifecycle.rs": {
+    "call:clear_automation_dispatch_token": 1,
     "call:set_status": 1,
     "call:update_session_cwd": 1
   },

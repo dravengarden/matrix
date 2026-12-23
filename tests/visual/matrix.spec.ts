@@ -93,6 +93,11 @@ const notices: Record<string, (page: Page, backend: Backend) => Promise<void>> =
     await act(page, "approval");
     await expect(page.getByText("Permission required").first()).toBeVisible();
   },
+  "account-hold": async (page) => {
+    await act(page, "accountWait", "hold");
+    await expect(page.getByText(/Verification required/).first()).toBeVisible();
+    if (desktop()) await expect(page.getByRole("button", { name: "Manage" })).toBeVisible();
+  },
   "attention-elsewhere": (page) => act(page, "session", "sess-live-review", OTHER_SESSION_ASKS),
   "connection-lost": lose,
   "machine-offline": async (page) => {
@@ -107,6 +112,14 @@ const notices: Record<string, (page: Page, backend: Backend) => Promise<void>> =
   },
   "queue-row": (page) => act(page, "queue", 2),
   "session-crashed": (page) => act(page, "runState", "error"),
+  "start-wait": async (page) => {
+    await act(page, "accountWait", "start_turn");
+    await expect(page.getByText("Waiting for another session to start").first()).toBeVisible();
+    // It is no problem of the account.
+    await expect(page.getByText(/start first/)).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Manage" })).toHaveCount(0);
+    await expect(page.locator("[data-account-parked-status]")).toHaveCount(0);
+  },
   toast: async (page) => {
     await act(page, "toast", "The file could not be saved.");
     await expect(page.getByText("The file could not be saved.").first()).toBeVisible();
@@ -284,6 +297,10 @@ const cases: Record<string, Case> = {
     change: (page) => act(page, "queue", 3),
   },
   "session crashes": { before: scrollUp, change: (page) => act(page, "runState", "error") },
+  "own prompt waits for its turn": {
+    change: (page) => act(page, "accountWait", "start_turn"),
+    meant: followsEnd,
+  },
   "sessions change status": {
     before: readList,
     change: async (page) => {
