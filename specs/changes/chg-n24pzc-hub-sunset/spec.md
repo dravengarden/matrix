@@ -976,7 +976,7 @@ ends with its last writer:
 
 | Writer today | Occurrence | Writer after the move |
 | --- | --- | --- |
-| Event batch (`store.rs:5933`, `sqlite.rs:4816`), in its transaction | End of a turn, permission request | `session`, in the commit that consumes the inbox entry |
+| Event batch (`store.rs:5933`, `sqlite.rs:4816`), in its transaction | Permission request; end of a native subagent | `session`. A moved transcript has no such batch, so from **Stage 6** on the Hub writes them after the ledger commit, like the states of notices. The inbox has an entry for a permission request, but none for the end of a subagent, which is an update: that one has to come from the rows. The sequence in the `dedupe_key` makes a second reading harmless |
 | End of a call (`managed_calls.rs:536`), in its transaction | `call`: completion or failure | `call`, in the commit that ends it |
 | Approval of a call (`coordinator.rs:1136`, `approval/recovery.rs:124`, `astra_gate.rs:248`), queued through the Hub | `approval` | `call`, in the commit that asks |
 | Advice about a watched session (`peer_notices/advisories.rs:107`), on its own | Peer needs input or is idle | `session` that owns the watch |
@@ -1158,9 +1158,11 @@ pure function that the old code calls, and compares both on random input.
    Stage 6.
 5. **The audit breaks in Stage 6**, before calls move: it reads `events`. Its part
    for `turn_cache_facts` has to be ready before that switch.
-6. **Incidents and the session supervisor** write notifications, but have no actor
+6. **Notifications in Stage 6.** Somebody has to write the occurrences of the event
+   batch for a moved session. The rows are read for the notices already.
+7. **Incidents and the session supervisor** write notifications, but have no actor
    yet.
-7. **PostgreSQL** needs no actor. Its locks (`FOR SHARE`, advisory locks) go away
+8. **PostgreSQL** needs no actor. Its locks (`FOR SHARE`, advisory locks) go away
    with it in Stage 11.
 
 ### What the live switch still needs
