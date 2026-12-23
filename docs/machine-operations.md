@@ -426,6 +426,14 @@ Controllers—retiring the worker slot while preserving `Status::Crashed`, the
 crash detail, any held queued prompts, any unpersisted `uncertain_effect`, and
 any newer replacement epoch.
 
+A recoverable failure (an error rule with `keep_worker_alive`) is different: the
+session is crashed, but its worker still reports itself running, so this sweep
+does not see it. For Antigravity such a worker is put to sleep by the idle
+hibernation pass, under the same idle time, context limit and checks as any
+idle worker. The session stays crashed with its error, and only a new prompt or
+Retry starts a worker again. Workers of every other Provider, Claude included,
+are left as they are.
+
 Older Machines or workers that do not support cooperative drain, or any crashed
 worker that refuses or fails to exit, keep the operator fallback: a crashed
 session whose last reported worker is still in the Crashed state ten minutes

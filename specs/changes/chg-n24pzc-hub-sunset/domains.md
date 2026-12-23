@@ -13,6 +13,7 @@ Store of 2026-12-23. `store/` means `components/store/src/store/`, `rt/` means
 | Observed subagents (`subagent_events`) | A second timeline in the transcript of the parent | With the parent's transcript: Stage 6, Claude in Stage 8 | Own number, unless the reader of format 11 knows it before anyone writes it |
 | Managed subagents (four empty tables) | `task`, parent `session` | Stage 9, with calls | That of calls |
 | Agent API receipts | Core rows with the key owner, session, operation | As a whole, apart from the sessions | 4 |
+| Automations (owner: the accounts track) | Moved already: `automation:<id>`, Pack `automation`. Left are the import of old rows, the browser preferences and the engine | Old rows any time; preferences with the push subscriptions; the engine with the sessions it starts, Claude in Stage 8 | None of its own so far |
 | Experiments | Definitions: Core rows. Assignment: with its `session` | Definitions as a whole, apart from the sessions; assignments with each session | 5 for the definitions |
 
 Common to all, and as for preferences: a mark in the main Store closes the old

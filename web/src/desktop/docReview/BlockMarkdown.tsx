@@ -110,7 +110,9 @@ export function TranslatedCell({
   // Text that failed verification is shown only beside or after its source.
   const [inspectChoice, setInspectEnglish] = useState<boolean>();
   const inspectEnglish = inspectChoice ?? !englishVisible;
-  if (state.status === "pending")
+  // Alone, the source stays until the checked translation takes its place: a
+  // draft that starts short would move everything below it.
+  if (state.status === "pending" || (state.status === "draft" && !englishVisible))
     return (
       // The source is readable meanwhile and takes the translation's place, so
       // nothing is added that would move the text when the translation comes.
@@ -120,6 +122,18 @@ export function TranslatedCell({
         ) : (
           !context.paused && <Skeleton animation="wave" width="62%" />
         )}
+      </Box>
+    );
+  if (state.status === "draft")
+    return (
+      // Unchecked and possibly cut inside a link or code span, so never Markdown.
+      <Box
+        // Beside its source, text that changes many times is noise when read aloud.
+        aria-hidden
+        data-doc-translation-draft
+        sx={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", color: "text.secondary" }}
+      >
+        {state.translated_md}
       </Box>
     );
   if (state.status === "failed") {
@@ -156,6 +170,15 @@ export function TranslatedCell({
         context={context}
       />
       {/* Below the text, so a pair keeps one baseline. */}
+      {state.status === "updating" && (
+        <Box
+          component="span"
+          title="The source changed; this is the last version's translation"
+          sx={{ display: "inline-flex" }}
+        >
+          <StatusBadge label="Updating" tone="neutral" size="xs" />
+        </Box>
+      )}
       {state.status === "unverified" && (
         <Stack direction="row" gap={uiSize(4)} alignItems="center" flexWrap="wrap">
           <Box

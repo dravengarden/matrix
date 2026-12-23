@@ -1,18 +1,103 @@
 //! Service-owned placement for account usage operations, independent of sessions.
 
 use super::{PluginCommandRoute, UsageService};
+use crate::machine_control::ConnectedPluginInventory;
+use crate::machine_protocol::{PluginHostOperation, PluginInstallationState, PluginInventory};
+use crate::plugin_host::PluginUsageSpec;
+use crate::plugin_runtime::ActivatedHostPlugin;
 use anyhow::{Context as _, Result, ensure};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
-pub(super) fn select_candidate<'a>(
+type RouteCandidate<'a> = (&'a str, String, PluginInventory);
+
+/// Where one usage operation of an account runs. A Machine is taken only if
+/// `admits` allows its Plugin there; a preferred one is never replaced by
+/// another. `bootstrap` and `installed` are asked only when the answer needs
+/// them.
+pub(super) fn route(
+    released: &[ActivatedHostPlugin],
     preferred: Option<&str>,
-    mut candidates: Vec<(&'a str, String, crate::machine_protocol::PluginInventory)>,
-    restrictions: &crate::project_placement::RuntimeRestrictions,
-) -> Option<(&'a str, String, crate::machine_protocol::PluginInventory)> {
-    candidates.retain(|candidate| {
-        restrictions.allows_vendor_request(&candidate.2.plugin_id, &candidate.1)
-    });
+    operation: PluginHostOperation,
+    bootstrap: impl FnOnce() -> bool,
+    installed: impl FnOnce() -> Vec<ConnectedPluginInventory>,
+    admits: impl Fn(&str, &str) -> bool,
+) -> PluginCommandRoute {
+    if released.is_empty() {
+        return if preferred.is_none() && bootstrap() {
+            PluginCommandRoute::Bootstrap
+        } else {
+            PluginCommandRoute::Unavailable(
+                "Usage Machine policy requires a released Plugin host".to_owned(),
+            )
+        };
+    }
+    let hosts: Vec<_> = released
+        .iter()
+        .filter(|host| {
+            host.usage
+                .as_ref()
+                .is_some_and(|usage| supports(usage, operation))
+        })
+        .collect();
+    if hosts.is_empty() {
+        return PluginCommandRoute::Unavailable(
+            "Released Plugin host does not support this usage operation".to_owned(),
+        );
+    }
+    let installed = installed();
+    let candidates = hosts
+        .into_iter()
+        .flat_map(|host| {
+            installed
+                .iter()
+                .filter(move |installed| runs(host, &installed.plugin))
+                .map(move |installed| {
+                    (
+                        host.plugin_version.as_deref().unwrap_or_default(),
+                        installed.machine_id.clone(),
+                        installed.plugin.clone(),
+                    )
+                })
+        })
+        .collect();
+    select_candidate(preferred, candidates, admits).map_or_else(
+        || {
+            PluginCommandRoute::Unavailable(preferred.map_or_else(
+                || "Plugin host is temporarily unavailable: no connected Machine has a matching exact generation".to_owned(),
+                |machine| format!("Configured usage Machine {machine} is temporarily unavailable or has no matching active Plugin generation"),
+            ))
+        },
+        |(_, machine_id, plugin)| PluginCommandRoute::Machine { machine_id, plugin },
+    )
+}
+
+fn supports(usage: &PluginUsageSpec, operation: PluginHostOperation) -> bool {
+    match operation {
+        PluginHostOperation::ExportTelemetry
+        | PluginHostOperation::ExportOtlp
+        | PluginHostOperation::RenewCredential
+        | PluginHostOperation::TranslateBlocks => false,
+        PluginHostOperation::CollectUsage => !usage.collector_argv.is_empty(),
+        PluginHostOperation::ResetUsage => !usage.reset_argv.is_empty(),
+        PluginHostOperation::DecorateActivity => usage.activity && !usage.collector_argv.is_empty(),
+    }
+}
+
+/// Whether `plugin` is exactly this release, and active.
+fn runs(host: &ActivatedHostPlugin, plugin: &PluginInventory) -> bool {
+    plugin.state == PluginInstallationState::Active
+        && host.id == plugin.plugin_id
+        && host.plugin_version.as_deref() == Some(plugin.plugin_version.as_str())
+        && host.artifact_digest.as_deref() == Some(plugin.generation_digest.as_str())
+}
+
+fn select_candidate<'a>(
+    preferred: Option<&str>,
+    mut candidates: Vec<RouteCandidate<'a>>,
+    admits: impl Fn(&str, &str) -> bool,
+) -> Option<RouteCandidate<'a>> {
+    candidates.retain(|candidate| admits(&candidate.2.plugin_id, &candidate.1));
     if let Some(machine) = preferred {
         candidates.retain(|candidate| candidate.1 == machine);
     }
@@ -184,9 +269,22 @@ impl UsageService {
 }
 
 #[cfg(test)]
+#[path = "execution_route_tests.rs"]
+mod route_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use crate::machine_protocol::PluginInventory;
+
+    fn select_candidate<'a>(
+        preferred: Option<&str>,
+        candidates: Vec<RouteCandidate<'a>>,
+        restrictions: &crate::project_placement::RuntimeRestrictions,
+    ) -> Option<RouteCandidate<'a>> {
+        super::select_candidate(preferred, candidates, |plugin, machine| {
+            restrictions.allows_vendor_request(plugin, machine)
+        })
+    }
 
     fn inventory(version: &str) -> PluginInventory {
         serde_json::from_value(serde_json::json!({
