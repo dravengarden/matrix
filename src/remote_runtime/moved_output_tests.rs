@@ -417,6 +417,8 @@ async fn a_pause_that_comes_back_is_told_once_and_needs_a_missing_event() {
     world.hub.restore_pause("moved");
     world.heartbeats(20, Some(worker)).await;
     assert!(world.hub.output_is_paused("moved"), "6 and 7 are missing");
+    // Only a new connection can come without a worker that was listed.
+    connected_anew(&world.runtime.shared);
     world.heartbeats(20, None).await;
     assert_eq!(world.told(), 2);
 

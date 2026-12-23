@@ -182,6 +182,11 @@ impl StoreWrite {
             {
                 None
             }
+            // It says that the ledger does not take the rows of its session, so it
+            // cannot wait behind them.
+            Self::PutSetting { key, .. } if key.starts_with(keys::SESSION_OUTPUT_PAUSE_PREFIX) => {
+                None
+            }
             _ => self.persistence_session_id(),
         }
     }
