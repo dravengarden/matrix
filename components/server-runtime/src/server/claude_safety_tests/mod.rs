@@ -6,6 +6,7 @@
 //! and one `suite!` line (specs/changes/chg-zvd8v2-actor-abi-v1, req-ev1a11).
 //! Nothing here starts a Provider or opens a network connection.
 
+mod automation;
 mod cases;
 mod hub;
 mod launch;
