@@ -1,7 +1,10 @@
 //! UTC rollups updated in the detail insert transaction, before either time or
 //! capacity eviction can discard the detail. Side storage shares the store
 //! budget and records failures independently of primary evidence.
-use super::{Connection, PAGE_BYTES, Policy, Result, SqliteStore, params, query_deadline};
+use super::{
+    Connection, PAGE_BYTES, Policy, Result, SqliteStore, params, query_deadline,
+    query_deadline_until,
+};
 use crate::logs::data::Entry;
 use crate::logs::wait_cache::{self as events, DAY_MS, LOSS, utc_day};
 use rusqlite::{OptionalExtension as _, Transaction};
@@ -370,7 +373,11 @@ fn retire_days(
     started: Instant,
 ) -> Result<()> {
     let clock_before = before.max(now.saturating_sub(parent_clock::HORIZON_MS));
-    parent_clock::finalize(store, policy, db, before, clock_before, started)?;
+    let bounds = (before, clock_before);
+    let must_progress = capacity_floor.is_some();
+    if !parent_clock::finalize(policy, store, db, bounds, must_progress, started)? {
+        Health::record_maintenance_failure(&store.directory, now)?;
+    }
     let tx = db.transaction()?;
     tx.execute(
         "DELETE FROM parent_requests WHERE started_at_ms < ?1",
