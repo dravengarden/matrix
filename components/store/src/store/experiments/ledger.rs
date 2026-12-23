@@ -1,5 +1,5 @@
 //! The definitions of the experiments in the Home ledger, and the way there and
-//! back. Not in use.
+//! back.
 //!
 //! The assignments do not move: they are written in the transaction that creates
 //! the session, and belong to the session. That transaction reads the running
@@ -28,7 +28,7 @@ use crate::{
     ledger_format,
     store::{
         StorageBackend, Store,
-        ledger_place::{Domain, Home, Place, Stay},
+        ledger_place::{Domain, DomainPlace, Home, Place, Stay},
     },
 };
 
@@ -617,6 +617,10 @@ impl Store {
     /// When the main Store cannot be read.
     pub async fn locate_experiments(&self, home: Option<PathBuf>) -> Result<()> {
         self.locate_domain::<ExperimentTables>(home).await
+    }
+
+    pub async fn definitions_place(&self) -> DomainPlace {
+        self.place_of::<ExperimentTables>().await
     }
 
     /// Give definitions that are in the ledger the open Home.

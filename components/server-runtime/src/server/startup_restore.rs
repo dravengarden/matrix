@@ -4,7 +4,9 @@ use super::*;
 mod history_recovery;
 mod ledger;
 pub(super) use history_recovery::spawn_history_recovery;
-pub use ledger::locate_domains;
+#[cfg(test)]
+pub(super) use ledger::locate_moved;
+pub use ledger::{home_directory, locate_domains};
 mod residency;
 
 /// Warm the Hub from durable state before any client connects: settings,
@@ -486,6 +488,7 @@ pub async fn open_persistence(
         store.migrate().await.context("running migrations")?;
         super::startup_phases::done("migrations");
         ledger::locate_transcripts(args, &store).await?;
+        ledger::locate_moved(args, &store).await?;
         // Before retiring account rows, validate the credentials and sessions.
         // A previously admitted dataset can settle rejected intake rows here.
         provider_accounts::retirement::admit_store(provider_auth, &store, service_id)

@@ -76,7 +76,7 @@ pub use in_flight_prompts::{
     apply_mutation_to_state, apply_op_to_state, encode_persisted_in_flight_state,
     parse_persisted_in_flight_state, persisted_in_flight_key,
 };
-pub use ledger_place::LedgerUnavailable;
+pub use ledger_place::{DomainPlace, LedgerUnavailable};
 pub mod colocated_binding;
 pub mod colocated_recovery;
 mod managed_calls;

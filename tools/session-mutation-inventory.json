@@ -641,6 +641,10 @@
     "call:sync_apply_as": 3,
     "call:sync_value": 1
   },
+  "components/server-runtime/src/server/home_domains.rs": {
+    "call:move_experiments": 1,
+    "call:move_receipts": 1
+  },
   "components/server-runtime/src/server/library.rs": {
     "call:begin_archive": 1,
     "call:begin_restore": 1,

@@ -45,7 +45,7 @@ pub const TRANSCRIPTS: u32 = 11;
 // sessions that are actors.
 
 /// The newest format this release reads.
-pub const READER: u32 = PREFERENCES;
+pub const READER: u32 = EXPERIMENTS;
 /// The formats this release puts in use. A newer one does not imply an older.
 pub const WRITES: &[u32] = &[PREFERENCES];
 /// The newest of `WRITES`; 0 while there is none.

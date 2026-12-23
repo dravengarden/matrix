@@ -24,8 +24,7 @@ pub async fn locate_domains(args: &ServeArgs, store: Option<&Store>) -> anyhow::
     if let Some(floor) = &args.project_environment_reader_floor {
         store.use_project_environment_floor(floor.clone());
     }
-    let home = args.home_admission_config.as_deref().map(state_dir);
-    let (home, floor) = (home.transpose()?, args.ledger_reader_floor.clone());
+    let (home, floor) = (home_directory(args)?, args.ledger_reader_floor.clone());
     store
         .locate_preferences(home.clone(), floor.clone())
         .await
@@ -34,6 +33,30 @@ pub async fn locate_domains(args: &ServeArgs, store: Option<&Store>) -> anyhow::
         .locate_library(home, floor)
         .await
         .context("locating the sidebar orders")
+}
+
+/// The state directory of the configured Home.
+///
+/// # Errors
+/// When its configuration cannot be read.
+pub fn home_directory(args: &ServeArgs) -> anyhow::Result<Option<std::path::PathBuf>> {
+    let config = args.home_admission_config.as_deref();
+    config.map(state_dir).transpose()
+}
+
+/// Tell the Store where the receipts of the Agent API and the experiments are.
+/// Before the Hub restores the sessions with their assignments. A ledger that
+/// cannot be read now makes them unavailable, not the start.
+pub(in crate::server) async fn locate_moved(args: &ServeArgs, store: &Store) -> anyhow::Result<()> {
+    let home = home_directory(args)?;
+    store
+        .locate_receipts(home.clone())
+        .await
+        .context("locating the Agent API receipts")?;
+    store
+        .locate_experiments(home)
+        .await
+        .context("locating the experiments")
 }
 
 /// Record whether the main Store was restored, before anything writes to it.

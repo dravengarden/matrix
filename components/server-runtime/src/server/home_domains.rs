@@ -1,0 +1,269 @@
+//! The project placement, the receipts of the Agent API and the definitions of
+//! the experiments, in their first place or in the Home ledger.
+//!
+//! A start only finds out where each of them is and serves it from there. A
+//! person moves one, or takes it back, through the local operator endpoint of
+//! the running Controller.
+use std::{path::PathBuf, sync::Arc, time::Instant};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::{sync::Mutex, task::spawn_blocking};
+
+use super::home_admission_http::HomeAdmissionHttpService;
+use crate::{
+    actor_ledger::Ledger,
+    ledger_format,
+    project_placement::{self, Places},
+    serve_args::ServeArgs,
+    store::{DomainPlace, Store},
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Domain {
+    Placement,
+    Receipts,
+    Experiments,
+}
+
+impl Domain {
+    const ALL: [Self; 3] = [Self::Placement, Self::Receipts, Self::Experiments];
+
+    const fn format(self) -> u32 {
+        match self {
+            Self::Placement => ledger_format::PLACEMENT,
+            Self::Receipts => ledger_format::RECEIPTS,
+            Self::Experiments => ledger_format::EXPERIMENTS,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Target {
+    /// Back to the first place.
+    Main,
+    Home,
+}
+
+impl Target {
+    const fn place(self) -> DomainPlace {
+        match self {
+            Self::Main => DomainPlace::Main,
+            Self::Home => DomainPlace::Home,
+        }
+    }
+}
+
+/// Where the placement can be, and the host's floor.
+#[derive(Clone)]
+pub struct Files {
+    places: Places,
+    floor: Option<PathBuf>,
+}
+
+/// Open the placement where it is, before anything reads it.
+///
+/// # Errors
+/// When the Home configuration, the data directory or the file is damaged.
+pub fn open_placement(args: &ServeArgs) -> anyhow::Result<(project_placement::Store, Files)> {
+    let files = Files {
+        places: Places {
+            directory: args.data_dir.clone(),
+            home: super::startup_restore::home_directory(args)?,
+        },
+        floor: args.ledger_reader_floor.clone(),
+    };
+    let source = files.places.locate()?;
+    let default = args.execution_runtime_machine.clone();
+    Ok((project_placement::Store::open(source, default)?, files))
+}
+
+struct Parts {
+    store: Store,
+    placement: project_placement::Store,
+    files: Files,
+    ledger: Ledger,
+}
+
+pub struct HomeDomains {
+    parts: Arc<Parts>,
+    /// Held during a move, by its task.
+    moving: Arc<Mutex<()>>,
+}
+
+/// Give each domain that is in the ledger the open Home. A failure leaves it
+/// readable or unavailable, and never moves it.
+pub async fn connect(
+    store: Option<&Store>,
+    placement: &project_placement::Store,
+    files: Files,
+    home: &HomeAdmissionHttpService,
+) -> Option<Arc<HomeDomains>> {
+    let parts = Arc::new(Parts {
+        store: store?.clone(),
+        placement: placement.clone(),
+        files,
+        ledger: home.ledger().await?,
+    });
+    for domain in Domain::ALL {
+        if let Err(error) = parts.connect(domain).await {
+            tracing::error!(
+                ?domain,
+                error = format!("{error:#}"),
+                "a domain is not connected to the Home"
+            );
+        }
+    }
+    Some(Arc::new(HomeDomains {
+        parts,
+        moving: Arc::default(),
+    }))
+}
+
+impl Parts {
+    /// Run `work` on the placement, which blocks.
+    async fn placement<T: Send + 'static>(
+        self: &Arc<Self>,
+        work: impl FnOnce(&Self) -> anyhow::Result<T> + Send + 'static,
+    ) -> anyhow::Result<T> {
+        let parts = Arc::clone(self);
+        spawn_blocking(move || work(&parts)).await?
+    }
+
+    async fn connect(self: &Arc<Self>, domain: Domain) -> anyhow::Result<()> {
+        match domain {
+            Domain::Placement => {
+                self.placement(|own| own.placement.connect(&own.files.places, &own.ledger))
+                    .await
+            }
+            Domain::Receipts => self.store.connect_receipts(&self.ledger).await,
+            Domain::Experiments => self.store.connect_experiments(&self.ledger).await,
+        }
+    }
+
+    async fn place(self: &Arc<Self>, domain: Domain) -> anyhow::Result<DomainPlace> {
+        Ok(match domain {
+            Domain::Placement => self.placement(|own| Ok(own.placement.place())).await?,
+            Domain::Receipts => self.store.receipts_place().await,
+            Domain::Experiments => self.store.definitions_place().await,
+        })
+    }
+
+    async fn move_to(self: &Arc<Self>, domain: Domain, target: Target) -> anyhow::Result<()> {
+        let mut place = self.place(domain).await?;
+        if place == DomainPlace::Unreadable {
+            // The last move may have ended with this, and with its commit.
+            self.connect(domain).await?;
+            place = self.place(domain).await?;
+        }
+        if place == target.place() {
+            return Ok(());
+        }
+        let ledger = &self.ledger;
+        if target == Target::Main {
+            return match domain {
+                Domain::Placement => {
+                    self.placement(|own| own.placement.move_to_file(&own.files.places, &own.ledger))
+                        .await
+                }
+                Domain::Receipts => self.store.return_receipts(ledger).await,
+                Domain::Experiments => self.store.return_experiments(ledger).await,
+            };
+        }
+        let (Some(home), Some(floor)) = (&self.files.places.home, &self.files.floor) else {
+            anyhow::bail!("rollback_release_unverified: the host records no floor");
+        };
+        match domain {
+            Domain::Placement => {
+                let floor = floor.clone();
+                self.placement(move |own| {
+                    own.placement
+                        .move_to_home(&own.files.places, &own.ledger, &floor)
+                })
+                .await
+            }
+            Domain::Receipts => {
+                let moved = self.store.move_receipts(home, ledger, floor).await?;
+                tracing::info!(?moved, "the receipts are in the Home ledger");
+                Ok(())
+            }
+            Domain::Experiments => self.store.move_experiments(home, ledger, floor).await,
+        }
+    }
+}
+
+/// Another move has not ended.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Busy;
+
+impl HomeDomains {
+    /// Where everything is, and what may move. Waits for a move that runs.
+    ///
+    /// # Errors
+    /// When the placement cannot be asked.
+    pub async fn status(&self) -> anyhow::Result<Value> {
+        let floor = self.parts.files.floor.as_deref();
+        let floor = floor.map_or(0, ledger_format::reader_floor);
+        let mut domains = serde_json::Map::new();
+        for domain in Domain::ALL {
+            let format = domain.format();
+            domains.insert(
+                serde_json::to_value(domain)?
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+                json!({
+                    "place": self.parts.place(domain).await?,
+                    "format": format,
+                    "may_move": ledger_format::WRITES.contains(&format) && floor >= format,
+                }),
+            );
+        }
+        Ok(json!({
+            "schema": 1,
+            "reader": ledger_format::READER,
+            "writes": ledger_format::WRITES,
+            "floor": floor,
+            "domains": domains,
+        }))
+    }
+
+    /// Move one domain. It runs in a task of its own, so a caller who goes
+    /// away does not cut it in two. A domain that is there already stays.
+    ///
+    /// # Errors
+    /// `Busy` while another move runs. The inner error is that of the move.
+    pub async fn move_to(
+        &self,
+        domain: Domain,
+        target: Target,
+    ) -> Result<anyhow::Result<()>, Busy> {
+        let moving = Arc::clone(&self.moving)
+            .try_lock_owned()
+            .map_err(|_| Busy)?;
+        let parts = Arc::clone(&self.parts);
+        let moved = tokio::spawn(async move {
+            let _moving = moving;
+            let started = Instant::now();
+            let moved = parts.move_to(domain, target).await;
+            let took_ms = started.elapsed().as_millis();
+            match &moved {
+                Ok(()) => tracing::info!(?domain, ?target, took_ms, "a domain was moved"),
+                Err(error) => tracing::error!(
+                    ?domain,
+                    ?target,
+                    took_ms,
+                    error = format!("{error:#}"),
+                    "a domain was not moved"
+                ),
+            }
+            moved
+        });
+        Ok(moved.await.unwrap_or_else(|error| Err(error.into())))
+    }
+}
+
+#[cfg(test)]
+mod tests;

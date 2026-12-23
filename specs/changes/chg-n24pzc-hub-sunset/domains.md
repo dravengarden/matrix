@@ -1,7 +1,7 @@
 # Moving plugins, projects, subagents, Agent API receipts and experiments
 
-Projects, receipts and experiments are [built and not in use](#built-and-not-in-use).
-The rest is design. Part of [the plan](spec.md). Lines are those of `d824c4b9f`, rows are from the live main
+Projects, receipts and experiments are [built](#built-and-what-a-release-does). The
+rest is design. Part of [the plan](spec.md). Lines are those of `d824c4b9f`, rows are from the live main
 Store of 2026-12-23. `store/` means `components/store/src/store/`, `rt/` means
 `components/server-runtime/src/server/`, `sp/` means
 `components/server-plugins/src/server/`. Other short paths are unique file names.
@@ -393,12 +393,32 @@ goes on (`agent_api/actions.rs:675`, `experiments_runtime.rs:56`). It stays so
 until the owner decides. The move keeps this one read as it is: an error does not
 refuse the call.
 
-## Built and not in use
+## Built, and what a release does
 
-No start calls this code, and no release reads or writes formats 3 to 5. A
-switch needs, in this order: the reader in a release, the floor of the host, the
-format in `WRITES` of a later release, the calls at the start (`locate` before
-anything reads, `connect` once the Home is open), and a person who starts the move.
+A release that reads formats 3 to 5 serves each of the three domains from where it
+is (`rt/home_domains.rs`). A start only looks: `locate` before anything reads,
+`connect` once the Home is open. It never moves one. A person does that through the
+local operator endpoint of the running Controller, or takes one back:
+
+    matrix operator home-domains
+    matrix operator home-domains --domain placement --to home
+    matrix operator home-domains --domain placement --to main
+
+The first line only shows where each domain is and whether it may move. A move there
+is refused with `rollback_release_unverified` until the release has the format in
+`WRITES` and the host's floor covers it. The way back needs neither, so it needs no
+release. A move runs in a task of its own: a caller who goes away does not cut it in
+two, a second move is refused meanwhile, and a repeat after a lost answer does nothing
+if the domain is there. The way back does not lower the mark of the ledger: releases
+that cannot read the format stay refused.
+
+If the process ends during a move, the next start settles it: the ledger commit
+decides, and the domain is served from the place that commit left it in.
+
+- Verified-by: `test:components/server-runtime/src/server/home_domains/tests.rs::every_mix_of_places_is_served_over_restarts`
+- Verified-by: `test:components/server-runtime/src/server/home_domains/tests.rs::only_what_this_release_writes_can_move`
+- Verified-by: `test:components/server-runtime/src/server/home_domains/tests.rs::a_caller_who_goes_away_does_not_cut_a_move`
+- Verified-by: `test:components/server-runtime/src/server/local_operator/tests.rs::a_domain_is_shown_and_moved_only_with_a_grant`
 
 **Common** (`store/ledger_place.rs`, for the placement
 `src/project_placement/home.rs`): a mark, then one ledger commit that stores and
