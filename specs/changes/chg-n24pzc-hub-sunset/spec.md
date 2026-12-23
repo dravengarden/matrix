@@ -994,6 +994,10 @@ For the owner. None of these is decided or implemented here:
 4. **The limiter.** It may also stay a file for good. That is the least risk for
    Claude, at the price of one more file in the backup. Recommended: leave it.
 
+5. **Who may enroll and revoke a Machine from the command line?** Now whoever can
+   open the Store file. Afterwards a signed-in owner, or also the local operator
+   for the case that nobody can sign in? Needed before group C.
+
 For other tracks:
 
 | Track | Request |
@@ -1003,7 +1007,51 @@ For other tracks:
 | Queue | "Account held", "outage" and "next start" stay inputs. They never remove or resend a queued prompt |
 | Calls, commands, subagents, workflows | Call one function for the account check instead of SQL of their own. Open work names its account generation, so that a revocation can count it |
 | Catalog, Agents | `entitlements` move with the registry. Offerings and `agents.rs` stop writing `account_metadata` directly |
+| Subagents | One function each for "how many workers run on this Machine" and "does this account still have one", swarm workers included |
 | Plugins | The Catalog keeps the signed releases that logins were made with. It reads the login receipts for that (`sqlite.rs:5063`) and needs a function instead |
+
+#### Left over from other domains
+
+**Swarms and automations in the account checks.** `child_capacity.rs` and
+`revocation/completion.rs:75` still count `swarm_members`. No code writes that
+table any more. They must **not** ask the ledger instead: a worker of a swarm is
+started through the subagent path (`RT/swarms/effects.rs::start`) and is a row of
+`subagent_sessions` with its account and Machine. Both checks count that row
+already. Counting the actor's members as well would count each worker twice, and
+would fill the limit of a Machine with half of its workers.
+
+A run of an automation is a session. A revocation captures the sessions of the
+account when it begins, and each needs a confirmed stop; `completion.rs` never read
+`automation_runs`. A run without a session yet cannot get one, because the
+creation finds the account revoked.
+
+So both follow the subagents: the terms for `swarm_members` go away together
+with the table, and the count of `subagent_sessions` changes its source when
+subagents move. A test has to show first that a swarm's worker takes a place on
+its Machine and holds back the end of a revocation.
+
+**Push subscriptions** (`web_push_subscriptions`, capabilities, automation
+preferences; no rows). They hold the keys of a browser and an address that anyone
+can send to, so they count as secrets and belong to group F. The three tables move
+together: the generation of the subscription guards the other two and the late
+"gone" answer of a push service. A sign-out removes them in a second transaction
+after the session (`product_auth_api.rs:1003`); in one place both are one commit,
+and a crash can no longer leave a signed-out browser subscribed. A removal also
+writes the Portolan outbox, which stays an "owed" item until `catalog` has it. The
+delivery handler reads one subscription at the moment of the push. No key enters
+an effect, a message or the state of `principal:<user>`. The VAPID key stays a
+file.
+
+**Commands that open the Store themselves** (`components/cli/src/cli.rs`):
+
+| Command | Today | Before group C moves |
+| --- | --- | --- |
+| `machine-enroll`, `machine-revoke` | A second process migrates the main Store and writes `machines` or a token | They ask the Controller. A second process is outside the barrier, and after the move it would write the rows left behind: a revocation would report success and revoke nothing |
+| `store-copy` | Copies PostgreSQL into a new SQLite file | It refuses a source with a mark of a moved domain, because the copy would be without the ledger's part. Ends with PostgreSQL in Stage 11 |
+
+Until the first two can ask the Controller they have to fail, with a clear text,
+as soon as the mark is set. Today access to the file is enough to use them. Asking
+the Controller needs an identity, so this is a question of access for the owner.
 
 **Known gaps today**, found in the review of OVH and not caused by this plan. Both
 are for a later fix of the Machine, which this change does not touch:
