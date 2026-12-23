@@ -1591,6 +1591,13 @@ switches to it before the first call moves and compares both ways once. If the A
 does not answer, the audit reports "unavailable", as it does today without a
 database, and never counts what is left.
 
+The same API passes on `Store::moved_turns_without_facts` for the window of the
+audit, and there is no second entry point for it. The number is a condition for
+the first move of a transcript. If a transcript cannot be read, the number is
+missing from the answer, and the audit says "unknown".
+
+- Verified-by: `test:components/store/src/transcript/tests/deletes.rs::the_store_knows_which_turns_of_moved_sessions_lack_their_facts`
+
 #### Before Stage 9: what Stages 6 to 8 break
 
 Calls stay in the main Store while transcripts and sessions leave it. These must
@@ -2146,6 +2153,13 @@ to every release that claims it. That release, with nothing moved yet:
 
 Both the running and the rollback release must read format 3 before the first
 session moves.
+
+**Condition for the first move:** the read-only API of the model audit exists and
+answers with `Store::moved_turns_without_facts` (see "Notifications, route receipts
+and the model audit"). Without it nothing would notice a turn of a moved session
+that lacks its cache facts. The API is built by the calls track, whose own part is
+needed only in Stage 9, so this part has to come first. Until it exists the audit
+says "unknown" once a session has moved.
 
 Every read goes through `Store::transcript` (`store/transcripts.rs`), which finds
 out for each session where its rows are. A mark in the main Store, written before

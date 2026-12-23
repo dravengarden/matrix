@@ -565,7 +565,7 @@ enum As<'a> {
 
 /// The mark of one session in the main Store: a private key beside the Hub's
 /// settings, as in `creation_receipts`.
-fn mark_key(session_id: &str) -> String {
+pub(super) fn mark_key(session_id: &str) -> String {
     format!("transcript_ledger:session:{session_id}")
 }
 /// The last commit of the move may have happened. The ledger tells.

@@ -130,6 +130,28 @@ async fn a_purge_skips_only_the_session_that_cannot_be_read() {
     assert_eq!(count(&old, facts), 1);
 }
 
+#[tokio::test]
+async fn the_store_knows_which_turns_of_moved_sessions_lack_their_facts() {
+    let old = Old::new().await;
+    let home = directory();
+    let ledger = Ledger::start(open_home(home.path()));
+    session(&old, "here", OTHER).await;
+    session(&old, "moved", CHILD).await;
+    let missing = async |since| old.store.moved_turns_without_facts(since).await;
+    assert_eq!(missing(0).await.unwrap(), 0, "nothing has moved");
+
+    move_out(&old, &ledger, "moved").await;
+    assert!(missing(0).await.is_err(), "unknown, not zero");
+    let root = home.path().to_owned();
+    old.store.locate_transcripts(root).await.unwrap();
+    assert_eq!(missing(0).await.unwrap(), 1);
+    assert_eq!(missing(i64::MAX).await.unwrap(), 0);
+
+    let stored = old.store.project_turn_end("moved", 2, false).await;
+    assert!(stored.unwrap());
+    assert_eq!(missing(0).await.unwrap(), 0);
+}
+
 /// Let a purge of `child` begin. The state, and the detail of a kept one.
 async fn claim(old: &Old, child: &str) -> (String, Option<String>) {
     old.db

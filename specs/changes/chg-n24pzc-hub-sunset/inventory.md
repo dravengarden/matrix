@@ -362,7 +362,7 @@ answer, only the wrong one. These exist today:
 | Query | Reads | Effect |
 | --- | --- | --- |
 | `store/eval_sources/events.rs`, `pre_delete.rs` | `events` and the rows of a session that is deleted | A moved session gives Evals nothing. The transcript reader provides it. All other sources ask the domain that owns the rows, so whoever moves a domain changes its reader in the same file |
-| The model audit, `cache-telemetry.ts` | `events`, to see that no turn lacks its cache facts | New turns of a moved session are not there. The audit says "unknown" as soon as one session has moved. Next: the Store's own answer, once the transcript reader is integrated |
+| The model audit, `cache-telemetry.ts` | `events`, to see that no turn lacks its cache facts | New turns of a moved session are not there. The audit says "unknown" as soon as one session has moved. The Store has the answer, `moved_turns_without_facts`; the read API of the audit has to pass it on, before the first session moves |
 
 `swarm_members` looks like such a table and is not. It is read in `child_capacity.rs`,
 `provider_accounts/revocation/completion.rs` and `session_metadata.rs`. No code

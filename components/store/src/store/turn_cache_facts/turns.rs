@@ -8,7 +8,7 @@ use serde_json::Value;
 use super::{BackfillState, ProjectionMode, Turn, Window, retained_since};
 use crate::store::observed_sql as sql;
 use crate::store::transcript_steps::{Segments, TURN_END};
-use crate::store::transcripts::{Find, Row, Transcript};
+use crate::store::transcripts::{Find, Row, Transcript, mark_key};
 use crate::store::{StorageBackend, Store};
 
 /// What one step of the backfill found.
@@ -158,6 +158,34 @@ impl Store {
             };
         }
         Ok(())
+    }
+
+    /// How many turns since `since_ms` of the sessions in the ledger lack their
+    /// cache facts. Who reads only the main Store cannot tell: `events` does not
+    /// have those turns. Reads one session after the other, so do not ask often.
+    ///
+    /// # Errors
+    /// When one of the transcripts cannot be read. The number is unknown then.
+    pub async fn moved_turns_without_facts(&self, since_ms: i64) -> Result<usize> {
+        const MOVED: &str = "SELECT s.id FROM sessions s JOIN settings m ON m.key = $1 || s.id";
+        let moved: Vec<(String,)> = all!(self, MOVED, mark_key(""))?;
+        let ends = Find {
+            kinds: &[TURN_END],
+            ..Find::default()
+        };
+        let mut missing = 0;
+        for (session,) in moved {
+            let found = self.transcript(&session).await?.outline(&ends).await?;
+            // After the rows, or a turn that ends meanwhile would seem to lack them.
+            let known = self.known_turns(&session).await?;
+            let known: HashSet<i64> = known.into_iter().map(|(seq,)| seq).collect();
+            for row in found {
+                if row.at_ms >= since_ms && !known.contains(&i64::try_from(row.seq)?) {
+                    missing += 1;
+                }
+            }
+        }
+        Ok(missing)
     }
 
     async fn known_turns(&self, session_id: &str) -> Result<Vec<(i64,)>> {
