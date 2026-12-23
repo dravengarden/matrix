@@ -877,6 +877,15 @@ Conditions for the tests and for the lane, decided on 2026-12-23:
    written after a restart of the Controller either.
 5. H11 (`awaits_target`), H12, H13, H17 and H20 have no complete counterpart yet.
    Each of them prevents the first move. H12 comes with Slice 2.
+6. A prompt that the worker returns after the Machine accepted it goes back to
+   the actor, not into the Hub's queue. The worker's report is acknowledged only
+   after the actor's turn is stored. Until Slice 3 does this, it prevents the
+   first move. Test: Slice 3 `a_prompt_returned_after_its_acceptance_goes_back_to_the_actor`.
+7. A prompt of an earlier process belongs to the actor as well. After a start,
+   the Hub finds the owner of the session in `core_session_owners` and makes no
+   draft of its own from that prompt; the actor keeps it as unconfirmed until
+   there is evidence. Until Slice 3 does this, it prevents the first move. Test:
+   Slice 3 `a_prompt_of_an_earlier_process_stays_with_the_actor`.
 
 What a refusal means does not change: some are shown as a wait and tried again,
 others stay until a person acts (`retain_failed_dispatch`). The actor's handler
