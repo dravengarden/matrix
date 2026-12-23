@@ -1,6 +1,7 @@
 //! The `library` actor, one per Home. For now it keeps the two orders of the
 //! sidebar once they are in the Home ledger; the Hub still decides them.
 use std::{
+    collections::HashMap,
     future::Future,
     pin::Pin,
     sync::{Arc, Weak},
@@ -20,7 +21,7 @@ use crate::store::library::{
     LibraryCommands,
     documents::{self, Began, Beside, Draft, Transfer},
     folder_only::{self, Moved, Receipt},
-    folders,
+    folders, purge,
     rows::{self, Command, LibraryTables, Reply},
     trash::{self, Operation, Phase},
 };
@@ -46,6 +47,11 @@ pub enum Facts {
         /// The operation that the command names.
         named: Option<Box<Operation>>,
         /// The one that holds the folders.
+        open: Option<Box<Operation>>,
+    },
+    PurgeDrafts {
+        tree: SessionFolders,
+        found: HashMap<String, purge::Found>,
         open: Option<Box<Operation>>,
     },
     FolderOnly {
@@ -158,6 +164,18 @@ impl RustActor for LibraryActor {
                 stored: folder_only::receipt(db, receipt)?.map(Box::new),
                 open: trash::open_operation(db)?.map(Box::new),
             },
+            ActorInput::Command(Command::PurgeDrafts { owner, targets }) => Facts::PurgeDrafts {
+                tree: folders::read(db)?.tree()?,
+                found: purge::find(db, owner, targets.iter().map(|target| target.id.as_str()))?,
+                open: trash::open_operation(db)?.map(Box::new),
+            },
+            ActorInput::Command(Command::PurgeExpiredDraft {
+                owner, document, ..
+            }) => Facts::PurgeDrafts {
+                tree: SessionFolders::default(),
+                found: purge::find(db, owner, [document.as_str()])?,
+                open: None,
+            },
             ActorInput::Command(command) => Facts::Folders {
                 tree: folders::read(db)?.tree()?,
                 named: match command {
@@ -261,6 +279,45 @@ impl RustActor for LibraryActor {
                     drafts: done.moved.clone(),
                 };
                 write(move |tx| folder_only::write(tx, &done, undone, now))
+            }
+            (Command::PurgeDrafts { owner, targets }, Facts::PurgeDrafts { tree, found, open }) => {
+                let drafts = purge::drafts(&tree, &owner, &found, &targets)?;
+                if drafts.by_folder {
+                    // The operation may bring that folder back.
+                    trash::refuse_while_open(open.as_deref())?;
+                }
+                decision.reply = Reply::PurgedDrafts(drafts.purged.clone());
+                if drafts.is_empty() {
+                    return Ok(Decision::keep(decision.reply));
+                }
+                write(move |tx| purge::delete_drafts(tx, &owner, &drafts, now))
+            }
+            (
+                Command::PurgeExpiredDraft {
+                    owner,
+                    document,
+                    trashed_at_ms,
+                },
+                Facts::PurgeDrafts { found, .. },
+            ) => {
+                let drafts = purge::expired(&found, &document, trashed_at_ms);
+                decision.reply = Reply::PurgedDrafts(drafts.purged.clone());
+                if drafts.is_empty() {
+                    return Ok(Decision::keep(decision.reply));
+                }
+                write(move |tx| purge::delete_drafts(tx, &owner, &drafts, now))
+            }
+            (Command::PurgeFolders(request), Facts::Folders { tree, open, .. }) => {
+                // As today: they stay, and the sweep tries again.
+                if open.is_some() {
+                    return Ok(Decision::keep(Reply::PurgedFolders(Vec::new())));
+                }
+                let removed = purge::folders(tree, &request);
+                decision.reply = Reply::PurgedFolders(removed.folders.clone());
+                if removed.folders.is_empty() {
+                    return Ok(Decision::keep(decision.reply));
+                }
+                write(move |tx| purge::delete_folders(tx, &removed, now))
             }
             (Command::Draft(_), Facts::Draft { draft, facts, open }) => {
                 let (result, changed) = documents::decide(*facts, &draft, now)?;

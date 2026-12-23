@@ -1144,8 +1144,9 @@ the files that may contain such SQL.
 ### Moving the library
 
 Status: switch A is built and does not run yet. Of B, the reservation of
-sessions, the folders with their places, and moving both into the Trash and back
-are built, and nothing uses them.
+sessions, the folders with their places, moving both into the Trash and back,
+draft documents, moving only a folder, and permanent deletion are built, and
+nothing uses them.
 
 `library` is one Rust actor for the Home. It moves in two switches, and both
 come before the first session becomes an actor.
@@ -1221,6 +1222,30 @@ the folders of every owner who has a changed one, in the same commit. The import
 puts a folder whose parent does not exist at the top level, where the sidebar
 already shows it, and keeps its position. It counts and logs them and drops none.
 A Home with one owner is not affected.
+
+**Only the folder.** Its sessions, folders and drafts move up, and one commit
+writes that with the receipt. The Hub passes the sessions that show in the folder
+only because of its project, and those that this user may not move. An undo
+brings back what has not moved since, once. The folder of pinned documents is in
+the main Store, so clearing it stays a step of its own after the commit, as
+today.
+
+**Permanent deletion** needs no recorded operation, because each part is one
+commit that compares exact Trash times:
+
+- *Drafts of a user:* all that were confirmed, or none. One that is moving between
+  a session and the Trash counts as changed. One that is there only because its
+  folder is in the Trash waits for an open folder operation.
+- *An expired draft:* only if it is in the Trash since the time it was judged by.
+- *Folders:* the Hub names those that still have a session, and they stay. While a
+  folder operation is open none is removed. Drafts left in a removed folder go to
+  the Trash themselves, as today.
+
+Sessions keep their own deletion, and `Forget` removes their places afterwards.
+A folder deletion that still waits for a session is in memory only, so a restart
+forgets it, as today; the retention sweep removes the folder later. `library`
+never asks for the deletion of a native conversation: only the permanent deletion
+of its session or an owner's Clear does.
 
 **Members in the Hub.** While a session is still in the main Store, the Hub
 answers for it, for all members of one operation at once:
@@ -1490,6 +1515,11 @@ Claude session sends the same single stop to its idle worker as today.
 - Verified-by: `test:components/server-runtime/src/server/library/tests/transfers.rs::a_purge_waits_until_the_library_has_every_answer`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/transfers.rs::a_start_needs_no_transfers_but_ends_if_the_table_is_unreadable`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/transfers.rs::an_unreadable_answer_holds_all_drafts_of_its_session_and_no_other`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/folder_only.rs::a_folder_goes_alone_and_comes_back_like_today_over_random_changes`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/folder_only.rs::an_undo_brings_back_only_what_has_not_moved_since_and_only_once`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/folder_only.rs::a_folder_goes_alone_once_and_not_while_an_operation_is_open`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/purge.rs::drafts_and_folders_are_deleted_like_today_over_random_changes`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/purge.rs::nothing_that_still_moves_is_deleted`
 - Verified-by: `test:components/store/src/store/storage_contract_tests/session_reservations.rs::sqlite_a_hold_writes_todays_marks_and_an_abort_removes_them`
 - Verified-by: `test:components/store/src/store/storage_contract_tests/session_reservations.rs::sqlite_two_operations_never_hold_one_session`
 - Verified-by: `test:components/store/src/store/storage_contract_tests/session_reservations.rs::sqlite_work_refuses_a_hold`

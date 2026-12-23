@@ -8,6 +8,7 @@ pub mod documents;
 pub mod folder_only;
 pub mod folders;
 mod place;
+pub mod purge;
 pub mod rows;
 pub mod trash;
 

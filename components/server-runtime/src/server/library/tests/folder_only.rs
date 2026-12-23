@@ -22,7 +22,7 @@ use crate::{
 };
 
 /// In every draft, to look for it where it must not be.
-const TEXT: &str = "private-text";
+pub(super) const TEXT: &str = "private-text";
 /// Session, owner, folder, and whether it is in the Trash. All have the project
 /// `tmp`.
 const SESSIONS: [(&str, Option<&str>, Option<&str>, bool); 7] = [
@@ -35,19 +35,19 @@ const SESSIONS: [(&str, Option<&str>, Option<&str>, bool); 7] = [
     ("s6", Some("alice"), Some(""), false),
 ];
 
-fn actor(user: Option<&str>, sees_all: bool) -> FolderActor {
+pub(super) fn actor(user: Option<&str>, sees_all: bool) -> FolderActor {
     FolderActor {
         user_id: user.map(Into::into),
         sees_all,
     }
 }
 
-struct Pair {
-    today: Server,
+pub(super) struct Pair {
+    pub(super) today: Server,
     old: PathBuf,
     new: PathBuf,
-    store: Store,
-    home: OpenedHomeAdmission,
+    pub(super) store: Store,
+    pub(super) home: OpenedHomeAdmission,
     turn: usize,
 }
 
@@ -74,7 +74,7 @@ fn plain(outcome: Outcome) -> Outcome {
 }
 
 impl Pair {
-    async fn new(old: &Path, new: &Path) -> Self {
+    pub(super) async fn new(old: &Path, new: &Path) -> Self {
         let server = Server::start(old).await;
         for (id, ..) in SESSIONS {
             server.create(id);
@@ -131,7 +131,7 @@ impl Pair {
         }
     }
 
-    async fn restart(self) -> Self {
+    pub(super) async fn restart(self) -> Self {
         let Self {
             today,
             old,
@@ -156,15 +156,20 @@ impl Pair {
         }
     }
 
-    async fn close(self) {
+    pub(super) async fn close(self) {
         self.home.shutdown().await.unwrap();
         self.today.stop().await;
     }
 
-    async fn command(&mut self, step: Command) -> std::result::Result<Reply, String> {
+    pub(super) async fn try_command(&mut self, step: Command) -> Result<Reply> {
         self.turn += 1;
-        match command(&self.home, &format!("turn-{}", self.turn), step).await {
-            Ok(reply) => Ok(serde_json::from_value(reply.expect("each ID is new")).unwrap()),
+        let reply = command(&self.home, &format!("turn-{}", self.turn), step).await?;
+        Ok(serde_json::from_value(reply.expect("each ID is new")).unwrap())
+    }
+
+    pub(super) async fn command(&mut self, step: Command) -> std::result::Result<Reply, String> {
+        match self.try_command(step).await {
+            Ok(reply) => Ok(reply),
             Err(error) => match error.downcast_ref::<Refused>() {
                 Some(refused) => Err(refused.0.clone()),
                 None => panic!("{error:#}"),
@@ -179,13 +184,13 @@ impl Pair {
         }
     }
 
-    async fn contents(&self) -> (Contents, Drafts) {
+    pub(super) async fn contents(&self) -> (Contents, Drafts) {
         let ledger = self.home.service.ledger().await.unwrap();
         let folders = timeless(ledger_folders(&self.home).await);
         (folders, ledger.read(Drafts::read).unwrap())
     }
 
-    async fn agree(&self, what: &str) {
+    pub(super) async fn agree(&self, what: &str) {
         self.today.flushed().await;
         let (folders, mut drafts) = self.contents().await;
         let store = &self.today.store;
@@ -200,7 +205,7 @@ impl Pair {
         assert_eq!(drafts, theirs, "{what}");
     }
 
-    async fn folders(&mut self, user: Option<&str>, mutation: &str, args: Value) {
+    pub(super) async fn folders(&mut self, user: Option<&str>, mutation: &str, args: Value) {
         let id = format!("today-{}", self.turn);
         let theirs =
             self.today
@@ -217,7 +222,13 @@ impl Pair {
         assert_eq!(ours.map(drop), theirs.map(drop));
     }
 
-    async fn draft(&mut self, owner: &str, id: &str, revision: i64, change: DraftChange) -> bool {
+    pub(super) async fn draft(
+        &mut self,
+        owner: &str,
+        id: &str,
+        revision: i64,
+        change: DraftChange,
+    ) -> bool {
         let shared: Vec<_> = self
             .today
             .store
@@ -404,7 +415,7 @@ impl Pair {
     }
 }
 
-fn new_draft(folder: &str) -> DraftChange {
+pub(super) fn new_draft(folder: &str) -> DraftChange {
     DraftChange::Create {
         kind: DraftKind::Document,
         title: "Draft".into(),

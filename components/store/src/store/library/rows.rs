@@ -8,7 +8,7 @@ use super::documents::{Began, Named, Restore};
 use crate::{
     actor_ledger::{Connection, CoreTables, CoreTx},
     session_folders::SessionFolder,
-    store::draft_documents::{DraftResult, FolderTrashOnlyReceiptPayload},
+    store::draft_documents::{DraftResult, FolderTrashOnlyReceiptPayload, PurgeDraftTarget},
 };
 
 pub struct LibraryTables;
@@ -225,6 +225,19 @@ pub enum Command {
     /// Move only a folder into the Trash. What it holds moves up.
     TrashFolderOnly(super::folder_only::Request),
     UndoFolderOnly(super::folder_only::Undo),
+    /// Delete these drafts of the Trash for ever, all or none.
+    PurgeDrafts {
+        owner: String,
+        targets: Vec<PurgeDraftTarget>,
+    },
+    /// Delete a draft that has been in the Trash since exactly then.
+    PurgeExpiredDraft {
+        owner: String,
+        document: String,
+        trashed_at_ms: i64,
+    },
+    /// Delete the folders of the Trash that have no session any more.
+    PurgeFolders(super::purge::Folders),
     /// Change a draft. Its text comes beside the command.
     Draft(Named),
     /// Hide a new draft until its row has left the session. The caller makes a
@@ -264,6 +277,9 @@ pub enum Reply {
         folder: Option<Box<SessionFolder>>,
     },
     Transfer(Began),
+    PurgedDrafts(super::purge::Purged),
+    /// Only those that were removed.
+    PurgedFolders(Vec<String>),
     FolderOnly {
         receipt: Box<FolderTrashOnlyReceiptPayload>,
         /// The drafts that moved, without their texts.
