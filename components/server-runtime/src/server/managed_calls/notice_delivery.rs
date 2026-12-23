@@ -14,6 +14,7 @@ use crate::store::{
     NoticeEchoEvidence, Store,
 };
 
+mod decision;
 mod handoff;
 mod s3;
 pub use handoff::{HandedOff, handed_off_notice, settle_handed_off_notice};
@@ -664,103 +665,12 @@ async fn reconcile_one_notice(hub: &Hub, store: &Store, mut notice: CallNoticeDe
                 return true;
             }
         };
-        let outcome = match evidence {
-            NoticeEchoEvidence::Echoed {
-                echo_seq,
-                turn_completed: Some(true),
-                ..
-            } => {
-                if let Err(error) = store
-                    .mark_call_notice_consumed(
-                        &notice.parent_session_id,
-                        &notice.completion_id,
-                        "turn_completed",
-                        Some(echo_seq),
-                        now,
-                    )
-                    .await
-                {
-                    tracing::warn!(
-                        completion_id = %notice.completion_id,
-                        %error,
-                        "failed to mark echoed notice consumed; will retry recovery"
-                    );
-                    return true;
-                }
-                let _ = hub.remove_queued_by_cmid(&notice.parent_session_id, &notice.completion_id);
-                Transition::Done
-            }
-            NoticeEchoEvidence::Echoed {
-                echo_seq,
-                turn_completed: Some(false),
-                ..
-            } => {
-                if notice.state == NoticeDeliveryState::Unknown {
-                    let _ =
-                        hub.remove_queued_by_cmid(&notice.parent_session_id, &notice.completion_id);
-                    Transition::Done
-                } else {
-                    transition_unknown_if(
-                        hub,
-                        store,
-                        &notice,
-                        "turn_not_completed",
-                        Some(echo_seq),
-                        now,
-                        true,
-                    )
-                    .await
-                }
-            }
-            NoticeEchoEvidence::Echoed {
-                echo_seq,
-                turn_completed: None,
-                superseded_by_user_turn: true,
-            } => {
-                if notice.state == NoticeDeliveryState::Unknown {
-                    let _ =
-                        hub.remove_queued_by_cmid(&notice.parent_session_id, &notice.completion_id);
-                    Transition::Done
-                } else {
-                    transition_unknown_if(
-                        hub,
-                        store,
-                        &notice,
-                        "superseded_by_user_turn",
-                        Some(echo_seq),
-                        now,
-                        true,
-                    )
-                    .await
-                }
-            }
-            NoticeEchoEvidence::Echoed {
-                echo_seq,
-                turn_completed: None,
-                superseded_by_user_turn: false,
-            } => {
-                if notice.state == NoticeDeliveryState::Unknown {
-                    Transition::Done
-                } else if matches!(
-                    hub.status(&notice.parent_session_id),
-                    Some(Status::Busy | Status::Starting)
-                ) {
-                    transition_accepted_if(hub, store, &notice, echo_seq, now).await
-                } else {
-                    transition_unknown_if(
-                        hub,
-                        store,
-                        &notice,
-                        "turn_unconfirmed",
-                        Some(echo_seq),
-                        now,
-                        true,
-                    )
-                    .await
-                }
-            }
-            NoticeEchoEvidence::Absent => reconcile_absent_notice(hub, store, &notice, now).await,
+        let live = LiveNotice {
+            hub,
+            notice: &notice,
         };
+        let action = decision::settle(&notice, evidence, &live);
+        let outcome = carry_out(hub, store, &notice, action, now).await;
         match outcome {
             Transition::Done => return false,
             Transition::Retry => return true,
@@ -787,51 +697,87 @@ pub(super) enum Transition {
     Retry,
 }
 
-async fn reconcile_absent_notice(
+struct LiveNotice<'a> {
+    hub: &'a Hub,
+    notice: &'a CallNoticeDelivery,
+}
+
+impl decision::Live for LiveNotice<'_> {
+    fn parent_busy(&self) -> bool {
+        matches!(
+            self.hub.status(&self.notice.parent_session_id),
+            Some(Status::Busy | Status::Starting)
+        )
+    }
+
+    fn parent_gone(&self) -> bool {
+        self.hub
+            .session_info(&self.notice.parent_session_id)
+            .is_none_or(|info| info.meta.closing)
+    }
+
+    fn owns_claim(&self, stamp: i64) -> bool {
+        let (parent, id) = (&self.notice.parent_session_id, &self.notice.completion_id);
+        self.hub.is_notice_claiming(parent, id)
+            || self.hub.owns_notice_claim(
+                parent,
+                id,
+                stamp,
+                self.notice.dispatch_command_id.as_deref(),
+            )
+    }
+}
+
+async fn carry_out(
+    hub: &Hub,
+    store: &Store,
+    notice: &CallNoticeDelivery,
+    action: decision::Action,
+    now: i64,
+) -> Transition {
+    use decision::Action;
+    let (parent, id) = (&notice.parent_session_id, &notice.completion_id);
+    match action {
+        Action::Leave => {}
+        Action::DropCopy => {
+            let _ = hub.remove_queued_by_cmid(parent, id);
+        }
+        Action::Consume { echo_seq } => {
+            if let Err(error) = store
+                .mark_call_notice_consumed(parent, id, "turn_completed", Some(echo_seq), now)
+                .await
+            {
+                tracing::warn!(
+                    completion_id = %id,
+                    %error,
+                    "failed to mark echoed notice consumed; will retry recovery"
+                );
+                return Transition::Retry;
+            }
+            let _ = hub.remove_queued_by_cmid(parent, id);
+        }
+        Action::Accept { echo_seq } => {
+            return transition_accepted_if(hub, store, notice, echo_seq, now).await;
+        }
+        Action::Unknown {
+            reason,
+            echo_seq,
+            drop_copy,
+        } => {
+            return transition_unknown_if(hub, store, notice, reason, echo_seq, now, drop_copy)
+                .await;
+        }
+        Action::Deliver => return deliver_unclaimed(hub, store, notice, now).await,
+    }
+    Transition::Done
+}
+
+async fn deliver_unclaimed(
     hub: &Hub,
     store: &Store,
     notice: &CallNoticeDelivery,
     now: i64,
 ) -> Transition {
-    if notice.state == NoticeDeliveryState::Unknown {
-        return Transition::Done;
-    }
-    if notice.state == NoticeDeliveryState::Accepted {
-        return transition_unknown_if(
-            hub,
-            store,
-            notice,
-            "transcript_cleared",
-            notice.echo_seq,
-            now,
-            false,
-        )
-        .await;
-    }
-    if let Some(stamp) = notice.dispatch_started_at_ms {
-        if hub.is_notice_claiming(&notice.parent_session_id, &notice.completion_id)
-            || hub.owns_notice_claim(
-                &notice.parent_session_id,
-                &notice.completion_id,
-                stamp,
-                notice.dispatch_command_id.as_deref(),
-            )
-        {
-            return Transition::Done;
-        }
-        // Handed to a worker before restart without a durable echo: fail
-        // closed to `unknown` conditionally on the exact observed state so a
-        // concurrently accepted echo is never overwritten.
-        return transition_unknown_if(hub, store, notice, "dispatch_unconfirmed", None, now, true)
-            .await;
-    }
-    if hub
-        .session_info(&notice.parent_session_id)
-        .is_none_or(|info| info.meta.closing)
-    {
-        return transition_unknown_if(hub, store, notice, "parent_unavailable", None, now, false)
-            .await;
-    }
     if NoticeKind::from_cmid(&notice.completion_id).is_some_and(NoticeKind::rebindable) {
         return s3::reconcile_unclaimed(hub, store, notice, now).await;
     }
