@@ -443,8 +443,9 @@
     "store_write:UpsertWakeup": 2
   },
   "components/server-runtime/src/server/background_jobs/dispatch.rs": {
-    "call:clear_in_flight": 3,
+    "call:clear_in_flight": 2,
     "call:clear_resource_wait_unless_held": 2,
+    "call:drop_dispatch": 1,
     "call:record_prompt_dispatch": 2,
     "call:record_prompt_dispatch_if_compatible": 1,
     "call:reserve_in_flight_dispatch_cmid": 1,
@@ -746,7 +747,7 @@
     "ordering:pending_commit_lock": 1
   },
   "components/server-runtime/src/server/managed_calls/runner.rs": {
-    "call:delete_session": 3,
+    "call:delete_session": 2,
     "call:finish_turn": 1,
     "call:reserve_review_input": 1,
     "call:submit_managed_prompt": 2
@@ -758,6 +759,10 @@
     "call:remove_queued_by_cmid": 1,
     "call:submit_call_notice": 1,
     "ordering:pending_commit_lock": 2
+  },
+  "components/server-runtime/src/server/managed_calls/runner/refused_child.rs": {
+    "call:delete_session": 1,
+    "call:set_status_if_revision": 1
   },
   "components/server-runtime/src/server/managed_calls/selection/resolve.rs": {
     "call:write_route_receipt": 1
@@ -2733,6 +2738,9 @@
     "call:set_status": 1,
     "ordering:runtime_projection_guard": 1
   },
+  "src/remote_runtime/config_sync.rs": {
+    "call:set_status": 1
+  },
   "src/remote_runtime/deferred_notice_receipts.rs": {
     "call:put_setting": 1,
     "ordering:pending_commit_lock": 1,
@@ -2880,6 +2888,7 @@
     "call:set_status": 1
   },
   "src/supervisor/session_lifecycle.rs": {
+    "call:clear_automation_dispatch_token": 1,
     "call:set_status": 1,
     "call:update_session_cwd": 1
   },

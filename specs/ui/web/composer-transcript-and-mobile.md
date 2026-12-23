@@ -50,10 +50,12 @@ Source: `web/src/transcriptLiveWindow.ts`.
 
 ### req-wb8c05: Restoration must not mask useful content or local sends
 
-Block only when loading with no items and no optimistic rows. New local delivery interrupts restore even at stable row count; older history prompts must not yank a detached reader to latest. Compare confirmed prompt sequence against all previously presented rows.
+Block only when loading with no items and no optimistic rows. New local delivery interrupts restore even at stable row count; older history prompts must not yank a detached reader to latest. Compare confirmed prompt sequence against all previously presented rows. A Desktop restore mask ends once the saved row holds its position for three frames; rows still mounting beyond that row must not extend it.
 
 Source: `web/src/transcriptRestorePolicy.ts`.
 
+- Verified-by: `test:web/src/transcript/useTranscriptAnchorEffects.test.ts::[PERF-CI-12] a held anchor reveals the transcript while off-screen rows are still mounting`
+- Verified-by: `test:web/src/transcript/useTranscriptAnchorEffects.test.ts::[PERF-CI-12] rows that still move the anchor keep the transcript masked until it holds`
 - Verified-by: `test:web/src/transcriptRestorePolicy.test.ts::history restore blocks only when there is nothing useful to show`
 - Verified-by: `test:web/src/transcriptRestorePolicy.test.ts::a newly submitted prompt interrupts a saved viewport restore`
 - Verified-by: `test:web/src/transcriptRestorePolicy.test.ts::a fresh local delivery is detected even when an echo keeps the count stable`
