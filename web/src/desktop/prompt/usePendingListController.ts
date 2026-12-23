@@ -17,6 +17,7 @@ import { desktopCompositionActive } from "../commands/keyIntent";
 import { desktopOverlayLayerActive } from "../desktopLayerFocusStore";
 import {
   deliverDraftRow,
+  notifyDeliveryFailure,
   type StagedDeliveryChoice,
   validateListedStagedTurn,
 } from "../../pending/stagedRowDelivery";
@@ -140,7 +141,7 @@ export function demotePendingRow(
 
 function run(action: () => Promise<unknown>): void {
   void action().catch((error: unknown) =>
-    notify(error instanceof Error ? error.message : "Message action failed."),
+    notifyDeliveryFailure(error, "Message action failed."),
   );
 }
 

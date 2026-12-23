@@ -107,6 +107,8 @@ authoritative.
   turn over HTTP. It steers only the chosen turn. If the read fails, the turn
   changed or steering is not available, the same send is saved to run next.
   Once a steer was posted, an unknown outcome stays held.
+- A queued row steered after its turn ended keeps its place in the queue. The
+  page says so as information, not as an error.
 
 - Verified-by: `test:web/src/durableDelivery.integration.test.ts::durable mutation commits its outbox before transport delivery`
 - Verified-by: `test:web/src/durableDelivery.integration.test.ts::offline durable send survives reload and resends the same cmid after reconnect`
@@ -121,6 +123,7 @@ authoritative.
 - Verified-by: `test:web/src/store/currentTurnSend.test.ts::an offline steer is saved and runs next after the reconnect`
 - Verified-by: `test:web/src/store/currentTurnSend.test.ts::several offline steers keep their order`
 - Verified-by: `test:web/src/store/currentTurnSend.test.ts::a steer lost after the socket dropped stays held and is never sent again`
+- Verified-by: `test:web/src/pending/stagedRowDelivery.test.ts::a queued steer that came too late says that the message runs from the queue`
 - Verified-by: `test:web/src/store/currentTurnSend.test.ts::a busy session whose steering support is not known yet asks the Controller`
 
 ### req-6d3c5e: Hydration is single-flight and lossless
