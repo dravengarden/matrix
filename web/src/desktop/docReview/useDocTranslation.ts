@@ -37,18 +37,27 @@ function reportLookupFailure(error: unknown) {
   });
 }
 
+const TRANSLATOR_STATUS_MS = 1_500;
+/** The last answer, so that only the first document of a page waits for one. */
+let connectedTranslator: boolean | null = null;
+
 /** Null until known. Without a connected Plugin, or when its state cannot be
- * read, the Controller's own route translates. */
+ * read in time, the Controller's own route translates. */
 function useStreamingTranslator(wanted: boolean): boolean | null {
-  const [streaming, setStreaming] = useState<boolean | null>(null);
+  const [streaming, setStreaming] = useState(connectedTranslator);
   useEffect(() => {
     if (!wanted) return;
     const request = new AbortController();
-    readTranslatorStatus(request.signal).then(
-      ({ connected }) => setStreaming(connected),
-      () => {
-        if (!request.signal.aborted) setStreaming(false);
-      },
+    const know = (connected: boolean) => {
+      if (request.signal.aborted) return;
+      connectedTranslator = connected;
+      setStreaming(connected);
+    };
+    readTranslatorStatus(
+      AbortSignal.any([request.signal, AbortSignal.timeout(TRANSLATOR_STATUS_MS)]),
+    ).then(
+      ({ connected }) => know(connected === true),
+      () => know(false),
     );
     return () => request.abort();
   }, [wanted]);

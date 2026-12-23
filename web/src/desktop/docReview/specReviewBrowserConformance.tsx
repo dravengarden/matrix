@@ -681,6 +681,93 @@ async function checkDegradedNotice(render: (child: ReactNode) => void) {
   }
 }
 
+/** A connected translator streams into the reader through the same rows, and the
+ * Controller's own route stays unused. */
+async function checkStreamingTranslator(render: (child: ReactNode) => void) {
+  const prior = globalThis.fetch;
+  const text = "# Session reply\n\nThe first paragraph.\n\nThe second paragraph.";
+  const unit = (index: number, kind: string, source: string) => {
+    const from = text.indexOf(source);
+    return { index, kind, from, to: from + source.length, linePrefix: "", key: source };
+  };
+  const units = [
+    unit(0, "heading", "Session reply"),
+    unit(1, "prose", "The first paragraph."),
+    unit(2, "prose", "The second paragraph."),
+  ];
+  let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
+  let blockRoute = 0;
+  let left = 0;
+  globalThis.fetch = async (input, init) => {
+    const { pathname } = new URL(String(input), location.origin);
+    if (/\/doc-translation\/(blocks|cached)$/.test(pathname)) blockRoute++;
+    if (pathname.endsWith("/doc-translation/translator"))
+      return Response.json({ plugin: { id: "targum", version: "1.0.0" }, connected: true });
+    if (!pathname.includes("/doc-translation/documents")) return prior(input, init);
+    if (pathname.endsWith("/documents"))
+      return Response.json({ id: "fixture", units, states: [], degraded: null });
+    if (init?.method === "DELETE") left++;
+    if (!pathname.endsWith("/events")) return new Response(null, { status: 204 });
+    return new Response(new ReadableStream<Uint8Array>({ start: (own) => void (stream = own) }), {
+      headers: { "Content-Type": "text/event-stream" },
+    });
+  };
+  const send = (value: object) =>
+    stream!.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(value)}\n\n`));
+  const state = (index: number, status: string, translation?: string) =>
+    send({ type: "unit", revision: 1, unit: { index, generation: 0, status, translation } });
+  const reader = () => document.querySelector("[data-ui-doc-review]")?.textContent ?? "";
+  const show = (mode: "bilingual" | "zh") =>
+    render(
+      <DesktopDocReview
+        key={mode}
+        kind="message_ref"
+        docPath={`reply:fixture-streaming-${mode}`}
+        title="Session reply"
+        revision="sha256:streaming"
+        text={text}
+        sessionId={SESSION}
+        initialReadingMode={mode}
+        focused
+      />,
+    );
+  const draft = () => {
+    send({ revision: 1, degraded: null });
+    state(0, "verified", "会话回复");
+    state(1, "translating");
+    send({ type: "delta", revision: 1, index: 1, generation: 0, text: "第一" });
+  };
+  try {
+    show("bilingual");
+    await until(() => stream !== undefined, "The reader did not open the translator");
+    draft();
+    await until(
+      () => document.querySelector("[data-doc-translation-draft]")?.textContent === "第一",
+      "Arriving text is not shown beside its source",
+    );
+    check(reader().includes("会话回复"), "A finished unit waited for the others");
+    check(reader().includes("The second paragraph."), "Waiting text lost its source");
+    state(1, "verified", "第一段。");
+    await until(() => reader().includes("第一段。"), "Verified text did not replace the draft");
+    check(!document.querySelector("[data-doc-translation-draft]"), "The draft stayed");
+
+    stream = undefined;
+    show("zh");
+    await until(() => stream !== undefined, "The Chinese reader did not open the translator");
+    check(left === 1, "The closed reader did not leave the translator");
+    draft();
+    await until(() => reader().includes("会话回复"), "Chinese mode shows no translation");
+    check(
+      reader().includes("The first paragraph.") && !reader().includes("第一"),
+      "Chinese mode shows unchecked text",
+    );
+    check(blockRoute === 0, "A connected translator also used the block route");
+    return "Connected translator streams drafts beside the source, keeps English in Chinese mode until verified, and leaves on close";
+  } finally {
+    globalThis.fetch = prior;
+  }
+}
+
 export async function runSpecReviewBrowserConformance(
   onlyPinnedDocs = false,
   capture?: () => Promise<void>,
@@ -738,11 +825,14 @@ export async function runSpecReviewBrowserConformance(
   }
   try {
     if (onlyPinnedDocs) return await runPinnedDocsBrowserConformance(render, capture);
-    // Independent of the artifact browser's state: runs first.
+    // First, while the page has not yet learned that no translator is connected.
+    const streaming = await checkStreamingTranslator(render);
+    // Independent of the artifact browser's state: runs before it.
     const degraded = await checkDegradedNotice(render);
     render(<DesktopArtifactBrowser sessionId={SESSION} root="" focused />);
     const results = [
       degraded,
+      streaming,
       ...(await checkReader(transport, host)),
       ...(await checkSnapshot(transport)),
     ];
