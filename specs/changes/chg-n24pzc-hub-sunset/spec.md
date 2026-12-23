@@ -2674,10 +2674,16 @@ today as well. Therefore all Claude accounts start held after a restore, see
    | Slice | Source | State |
    | --- | --- | --- |
    | Usage: events, producers, execution Machines | `store/usage/` | Built |
-   | Machines: reads and status writes. Enrolment and revocation stay as they are | — | Next |
-   | Admission policy and tool grants | — | |
+   | Machines: reads and status writes. Enrolment, revocation and the binding of the encryption key stay as they are | `store/machines/` | Built |
+   | Admission policy and tool grants | — | Next |
    | Auth and push subscriptions | — | Needs `auth.sqlite3` |
    | Registry, then holds and fences, then reset schedules | — | Last, as a whole: the registry is one document per owner, with the Claude accounts in it |
+
+   Some statements on `machines` stay where they are, because they belong to a
+   transaction of another domain: the accounts lock the row and check the key, the
+   Plugin journal and usage compare the epoch, a session writes the reserved local
+   Machine. The test in `store/machines.rs` names these files. They change with
+   their own domain.
 
    The collector of Claude usage has to give the same results before and after each
    slice (decided by the owner). What it sends and shows is recorded in

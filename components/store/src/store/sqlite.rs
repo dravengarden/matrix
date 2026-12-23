@@ -1,7 +1,7 @@
 //! `SQLite` implementation of the stable [`super::Store`] API.
 
 pub(super) mod durability;
-mod machine_status;
+mod machine_identity;
 mod session_metadata;
 mod startup;
 use crate::store::observed_sql as sql;
@@ -78,20 +78,6 @@ async fn revoke_active_client_session_sqlite(
         .await
         .context("DELETE SQLite capacity waiter for session")?;
     Ok(())
-}
-
-#[derive(sqlx::FromRow)]
-struct SqliteMachineRow {
-    id: String,
-    display_name: String,
-    connection_mode: String,
-    platform: String,
-    architecture: String,
-    status: String,
-    inventory: serde_json::Value,
-    last_seen_at_ms: Option<i64>,
-    revoked_at_ms: Option<i64>,
-    public_key: Option<String>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -1021,31 +1007,6 @@ impl SqliteStorage {
         Ok(())
     }
 
-    pub(super) async fn machine_public_key(&self, machine_id: &str) -> Result<Option<String>> {
-        let value: Option<Option<String>> = sql::query_scalar(
-            "SELECT public_key FROM machines WHERE id = ?1 AND revoked_at_ms IS NULL",
-        )
-        .bind(machine_id)
-        .fetch_optional(&self.pool)
-        .await
-        .context("loading Machine public key")?;
-        Ok(value.flatten())
-    }
-
-    pub(super) async fn machine_encryption_public_key(
-        &self,
-        machine_id: &str,
-    ) -> Result<Option<String>> {
-        let value: Option<Option<String>> = sql::query_scalar(
-            "SELECT encryption_public_key FROM machines WHERE id = ?1 AND revoked_at_ms IS NULL",
-        )
-        .bind(machine_id)
-        .fetch_optional(&self.pool)
-        .await
-        .context("loading SQLite Machine encryption public key")?;
-        Ok(value.flatten())
-    }
-
     pub(super) async fn bind_machine_encryption_public_key(
         &self,
         machine_id: &str,
@@ -1070,51 +1031,6 @@ impl SqliteStorage {
             "Machine encryption public key changed; revoke and re-enroll the Machine"
         );
         Ok(())
-    }
-
-    pub(super) async fn list_machines(&self) -> Result<Vec<MachineRecord>> {
-        let rows: Vec<SqliteMachineRow> = sql::query_as(
-            "SELECT id, display_name, connection_mode, platform, architecture, status, \
-             inventory, last_seen_at_ms, revoked_at_ms, public_key FROM machines \
-             ORDER BY id = 'local' DESC, display_name",
-        )
-        .fetch_all(&self.pool)
-        .await
-        .context("listing Machines")?;
-        Ok(rows
-            .into_iter()
-            .map(|row| MachineRecord {
-                id: row.id,
-                display_name: row.display_name,
-                connection_mode: row.connection_mode,
-                platform: row.platform,
-                architecture: row.architecture,
-                status: row.status,
-                inventory: row.inventory,
-                last_seen_at_ms: row.last_seen_at_ms,
-                revoked: row.revoked_at_ms.is_some(),
-                fingerprint: row
-                    .public_key
-                    .as_deref()
-                    .and_then(|key| crate::machine_auth::fingerprint(key).ok()),
-            })
-            .collect())
-    }
-
-    pub(super) async fn machine_connection_is_current(
-        &self,
-        machine_id: &str,
-        connection_epoch: &str,
-    ) -> Result<bool> {
-        sql::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM machines WHERE id = ?1 \
-             AND connection_epoch = ?2 AND revoked_at_ms IS NULL)",
-        )
-        .bind(machine_id)
-        .bind(connection_epoch)
-        .fetch_one(&self.pool)
-        .await
-        .context("checking Machine connection epoch")
     }
 
     pub(super) async fn upsert_provider_reset(
