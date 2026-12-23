@@ -126,10 +126,12 @@ impl Store {
         // Vela can have dropped a fact from long ago.
         const RECENT_MS: i64 = 30 * super::EVAL_DAY_MS;
         let sent = self.eval_copy_cursor(lane).await?;
+        // With the `+`, SQLite does not take the index on the observed time,
+        // where it would read and sort all facts of the 30 days.
         Ok(read_ledger!(self.eval_ledger()?, |pool| sql::query_as(
             "SELECT fact_id, observed_at_ms FROM eval_facts
              WHERE ingested_at_ms <= $1 AND (ingested_at_ms < $1 OR fact_id <= $2)
-                AND ingested_at_ms < $3 AND observed_at_ms >= $4 AND observed_at_ms <= $5
+                AND ingested_at_ms < $3 AND +observed_at_ms >= $4 AND +observed_at_ms <= $5
              ORDER BY ingested_at_ms DESC, fact_id DESC LIMIT 1"
         )
         .bind(sent.ingested_at_ms)
