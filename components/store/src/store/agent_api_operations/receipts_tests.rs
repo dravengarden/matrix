@@ -190,9 +190,12 @@ async fn sqlite_answers() {
 }
 
 #[tokio::test]
-#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
+#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
 async fn postgres_answers() {
-    contract(&std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap()).await;
+    let (_, url) = std::env::vars()
+        .find(|(key, _)| key.ends_with("_TEST_POSTGRES_URL"))
+        .expect("the PostgreSQL gate names an isolated empty database");
+    contract(&url).await;
 }
 
 fn files_with(directory: &Path, statements: &[String], found: &mut Vec<String>) {
@@ -221,12 +224,5 @@ fn the_statements_on_receipts_are_in_known_files() {
         files_with(&root.join(directory), &statements, &mut found);
     }
     found.sort();
-    assert_eq!(
-        found,
-        [
-            "agent_api_operations.rs",
-            "receipts_tests.rs",
-            "superagent.rs"
-        ]
-    );
+    assert_eq!(found, ["agent_api_operations.rs", "receipts_tests.rs"]);
 }

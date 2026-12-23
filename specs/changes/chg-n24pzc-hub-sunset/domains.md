@@ -296,9 +296,9 @@ A session has up to 197 rows and 136 KB, so they cannot be actor state. They
 become **rows of the parent `session`** with the key owner, session, operation,
 and move with it. No receipt is split among the actors that did the work.
 
-**Statements**: `store/agent_api_operations.rs` (admit, look up, finish, receipt)
-and `store/preferences/superagent.rs:25,52` (reopen a reservation that was never
-sent; list of supervisions across all sessions). **Callers**:
+**Statements**: all in `store/agent_api_operations.rs`: admit, look up, finish,
+receipt, reopen a supervision that was never sent, and the list of supervisions
+across all sessions. A test names the file. **Callers**:
 `agent_api/control/apply.rs:64,151,268`, `agent_api/control.rs:1483`,
 `agent_api/actions.rs:1350`, `agent_api/widgets.rs:392-441`,
 `rt/send_delivery.rs:748,782,806,851`, `rt/superagent/actions.rs:46-260`,
@@ -398,7 +398,8 @@ goes on (`agent_api/actions.rs:675`, `experiments_runtime.rs:56`). The design ke
 Smallest first. None changes behavior, and none touches a Provider, a worker or a
 launch. Each records the answers of the old code first.
 
-1. **Receipts**: every statement on `agent_api_operations` in one module.
+1. **Receipts**: every statement on `agent_api_operations` in one module, with the
+   same recorded answers on both backends. Done.
 2. **Experiments**: the decision of an assignment without SQL, compared with the
    transaction.
 3. **Projects**: one source for the placement that can say "lost"; no caller sees
