@@ -84,7 +84,7 @@ impl RestoreIndexRow {
         }
     }
 
-    fn take_history(&mut self, history: RestoreHistory) {
+    fn learn(&mut self, history: RestoreHistory) {
         self.event_count = history.event_count;
         self.next_seq = history.next_seq;
         self.last_event_at_ms = history.last_event_at_ms;
@@ -269,7 +269,7 @@ impl Store {
                             tracing::error!(session = %row.meta.id, ledger = history.next_seq, store = row.next_seq, "the ledger lacks rows that this session had");
                         }
                         let next_seq = history.next_seq.max(row.next_seq);
-                        row.take_history(RestoreHistory { next_seq, ..history });
+                        row.learn(RestoreHistory { next_seq, ..history });
                     }
                     Err(error) => {
                         let error = error.context(TranscriptUnavailable);
