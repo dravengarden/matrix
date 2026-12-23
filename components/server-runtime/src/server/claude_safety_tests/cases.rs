@@ -175,6 +175,57 @@ pub(super) async fn an_overdue_wakeup_fires_once<C: Controller>() {
     assert_eq!(machine.settled().await.len(), 1);
 }
 
+/// Timers that fell due in the Trash, with the Controller up or down, add no
+/// prompt: not at the restore, and not at any restart or reconnect after it.
+pub(super) async fn timers_missed_in_the_trash_send_nothing_after_restore_and_restart<
+    C: Controller,
+>() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let mut controller = C::start(directory.path(), &machine).await;
+    let due = chrono::Utc::now().timestamp_millis() + 1_500;
+    for session in ["claude-up", "claude-down"] {
+        controller.add_session(session).await;
+        controller.set_timers(session, due).await;
+        controller.trash(session, true).await;
+    }
+    controller.end(End::Crash).await;
+    let left = due + 100 - chrono::Utc::now().timestamp_millis();
+    tokio::time::sleep(Duration::from_millis(left.max(0).unsigned_abs())).await;
+    controller = C::start(directory.path(), &machine).await;
+    assert_eq!(machine.settled().await.len(), 0, "still in the Trash");
+
+    let due = chrono::Utc::now().timestamp_millis() + 1_500;
+    controller.trash("claude-up", false).await;
+    controller.set_timers("claude-up", due).await;
+    controller.trash("claude-up", true).await;
+    let left = due + 100 - chrono::Utc::now().timestamp_millis();
+    tokio::time::sleep(Duration::from_millis(left.max(0).unsigned_abs())).await;
+    for session in ["claude-up", "claude-down"] {
+        controller.trash(session, false).await;
+    }
+    assert_eq!(machine.settled().await.len(), 0, "after the restore");
+
+    for how in [End::Crash, End::Release] {
+        controller.end(how).await;
+        controller = C::start(directory.path(), &machine).await;
+        // Longer than overdue timers of one account stay apart.
+        tokio::time::sleep(RELEASES_OVER).await;
+        assert_eq!(machine.settled().await, [], "{how:?}");
+    }
+    controller.reconnect(&machine).await;
+    assert_eq!(machine.settled().await, [], "reconnect");
+    assert_eq!(machine.launches(), 0, "no worker is started either");
+    assert_eq!(controller.drafts("claude-down"), 2, "both are kept");
+    assert_eq!(controller.drafts("claude-up"), 4, "both are kept twice");
+
+    // Nothing else held them back: what a person sends goes out, alone.
+    controller.submit("claude-down", "person", "go on").await;
+    reached(&controller, &machine, 1).await;
+    assert_eq!(machine.settled().await[0].text, "go on");
+    assert_eq!(machine.delivered().len(), 1);
+}
+
 const HELD: [&str; 4] = ["claude-0", "claude-1", "claude-2", "claude-3"];
 const UNCERTAIN: &str = "claude-uncertain";
 /// Prompts sent before a hold: one per session above and the unanswered one.

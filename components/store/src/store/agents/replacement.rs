@@ -74,9 +74,7 @@ impl Store {
         operation: &str,
         digest: &str,
     ) -> Result<Option<Value>> {
-        let row: Option<(String, String)> = both!(self, db, {
-            sql::query_as("SELECT digest,receipt FROM agent_replacements WHERE owner_user_id=$1 AND operation_id=$2").bind(owner).bind(operation).fetch_optional(&db.pool).await?
-        });
+        let row = self.catalog().replacement(owner, operation).await?;
         let Some((prior, receipt)) = row else {
             return Ok(None);
         };
@@ -87,7 +85,7 @@ impl Store {
         let owner = r.owner;
         let d = r.definition;
         d.validate()?;
-        validate_name(owner, r.name)?;
+        rules::validate_name(owner, r.name)?;
         if r.adopt {
             let existing = self.agent(owner, r.id).await?.context("agent_conflict")?;
             ensure!(
@@ -173,20 +171,7 @@ impl Store {
             for key in &r.selected.routes {
                 let rev = current.routes.get(key).context("agent_conflict")?;
                 let (raw,pins,overlay):(String,Option<String>,Option<String>)=sql::query_as("UPDATE routes SET revision=revision+1 WHERE owner_user_id=$1 AND id=$2 AND revision=$3 AND schema_version IN (1,2) RETURNING agent_ids,pinned_revisions,overlay").bind(owner).bind(key).bind(rev).fetch_optional(&mut *tx).await?.context("agent_conflict")?;
-                let mut ids: Vec<String> = serde_json::from_str(&raw)?;
-                *ids.iter_mut()
-                    .find(|s| s.as_str() == r.source)
-                    .context("agent_conflict")? = r.id.into();
-                ensure!(
-                    ids.iter().filter(|id| id.as_str() == r.id).count() == 1,
-                    "duplicate_route_agent"
-                );
-                let mut pins: Option<BTreeMap<String, i64>> =
-                    pins.as_deref().map(serde_json::from_str).transpose()?;
-                if let Some(map) = &mut pins {
-                    map.remove(r.source).context("agent_conflict")?;
-                    map.insert(r.id.into(), 1);
-                }
+                let (ids, pins) = rules::replaced_member(&raw, pins.as_deref(), r.source, r.id)?;
                 sql::query("UPDATE routes SET agent_ids=$3,pinned_revisions=$4 WHERE owner_user_id=$1 AND id=$2").bind(owner).bind(key).bind(serde_json::to_string(&ids)?).bind(pins.as_ref().map(serde_json::to_string).transpose()?).execute(&mut *tx).await?;
                 projections.push(portolan::routes::document(key, &ids, overlay.as_deref())?);
             }

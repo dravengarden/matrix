@@ -14,7 +14,7 @@ pub async fn failing_at<T>(point: &'static str, work: impl Future<Output = T>) -
     FAIL.scope(point, work).await
 }
 
-pub(super) fn hit(point: &str) -> Result<()> {
+pub(in crate::store) fn hit(point: &str) -> Result<()> {
     if std::env::var(KILL_AT).is_ok_and(|kill| kill == point) {
         use rustix::process::{Signal, getpid, kill_process};
         kill_process(getpid(), Signal::KILL)?;

@@ -1,6 +1,6 @@
 use super::worktree_deletions::ISOLATED_WEB;
 use crate::store::observed_sql as sql;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
@@ -13,6 +13,7 @@ use super::{
     LineageHistoryPage, MAX_MATERIALIZED_HOPS, decode_lineage_events, empty_sealed_page,
     next_segment_id, to_i64_seq,
 };
+use crate::store::eval_sources::pre_delete::Prepared;
 use crate::store::sqlite::SqliteStorage;
 
 #[derive(sqlx::FromRow)]
@@ -630,13 +631,17 @@ async fn lock_purge_candidates_sqlite<'a>(
     retention_ms: i64,
     guards: &str,
     now_ms: i64,
-) -> Result<(sqlx::Transaction<'a, sqlx::Sqlite>, Vec<String>)> {
+) -> Result<(
+    sqlx::Transaction<'a, sqlx::Sqlite>,
+    Vec<String>,
+    HashMap<String, Prepared>,
+)> {
     let select_sql = format!(
         "SELECT id FROM sessions WHERE deleted_at_ms IS NOT NULL \
          AND COALESCE(purge_after_at_ms, deleted_at_ms + ?1) <= ?2 {} ORDER BY id",
         crate::store::session_work::NO_PENDING_PLUGIN_UNINSTALL
     );
-    let (mut tx, candidates) =
+    let (mut tx, candidates, prepared) =
         Box::pin(crate::store::eval_sources::pre_delete::begin_purge_sqlite(
             store,
             &storage.pool,
@@ -658,7 +663,7 @@ async fn lock_purge_candidates_sqlite<'a>(
         .await
         .context("recheck SQLite purge candidates against session_work")?
     };
-    Ok((tx, purging))
+    Ok((tx, purging, prepared))
 }
 
 /// See `purge_deleted_pg`. Uses `BEGIN IMMEDIATE` so WAL write upgrades never
@@ -671,7 +676,7 @@ pub(in crate::store) async fn purge_deleted_sqlite(
     let now_ms = Utc::now().timestamp_millis();
     let retention_ms = retention_days.saturating_mul(86_400_000);
     let guards = crate::store::session_work::work_purge_guards();
-    let (mut tx, purging) =
+    let (mut tx, purging, prepared) =
         lock_purge_candidates_sqlite(store, storage, retention_ms, &guards, now_ms).await?;
 
     let purging_json = serde_json::to_string(&purging)?;
@@ -705,7 +710,7 @@ pub(in crate::store) async fn purge_deleted_sqlite(
             .await?;
         let scopes =
             crate::store::native_conversation_purges::writers::collect_purging_session_scope_sqlite(
-                &mut tx, session_id,
+                &mut tx, session_id, prepared.get(session_id).and_then(Prepared::children),
             )
             .await?;
         native_scopes.insert(session_id.clone(), scopes);

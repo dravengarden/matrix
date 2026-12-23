@@ -1,5 +1,8 @@
 //! Read-only projections. Absence is distinct from corrupt or incomplete evidence.
-use super::{StorageBackend, Store, observed_sql as sql, provider_accounts::Registry};
+use super::{
+    StorageBackend, Store, agents::source::RouteRow, observed_sql as sql,
+    provider_accounts::Registry,
+};
 use anyhow::{Context as _, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -227,14 +230,7 @@ impl Store {
         id: &str,
         revision: i64,
     ) -> Result<Option<AgentRevision>> {
-        let Some((version, payload)) = one!(
-            self,
-            (i64, String),
-            "SELECT schema_version,payload FROM agent_revisions WHERE owner_user_id=$1 AND agent_id=$2 AND revision=$3",
-            owner,
-            id,
-            revision
-        ) else {
+        let Some((version, payload)) = self.catalog().revision(owner, id, revision).await? else {
             return Ok(None);
         };
         ensure!(version == 1 && revision > 0, "unsupported agent revision");
@@ -255,50 +251,39 @@ impl Store {
         id: &str,
         pin: Option<i64>,
     ) -> Result<Option<Agent>> {
-        let Some((name, archived, current_revision, slug, alias_of)) = one!(
-            self,
-            (String, bool, i64, Option<String>, Option<String>),
-            "SELECT name,archived,current_revision,slug,alias_of FROM agents WHERE owner_user_id=$1 AND id=$2",
-            owner,
-            id
-        ) else {
+        let Some(head) = self.catalog().head(owner, id).await? else {
             return Ok(None);
         };
-        ensure!(!name.trim().is_empty(), "missing agent name");
-        let current_revision = pin.unwrap_or(current_revision);
+        ensure!(!head.name.trim().is_empty(), "missing agent name");
+        let current_revision = pin.unwrap_or(head.current_revision);
         let definition = self
             .agent_revision(owner, id, current_revision)
             .await?
             .context("missing agent revision")?;
         Ok(Some(Agent {
-            slug,
-            alias_of,
-            name,
-            archived,
+            slug: head.slug,
+            alias_of: head.alias_of,
+            name: head.name,
+            archived: head.archived,
             current_revision,
             definition,
         }))
     }
 
     pub async fn agent_route(&self, owner: &str, id: &str) -> Result<Option<Route>> {
-        let Some((role, class, version, json, pins, revision, overlay)) = one!(
-            self,
-            (
-                String,
-                String,
-                i64,
-                String,
-                Option<String>,
-                i64,
-                Option<String>
-            ),
-            "SELECT role,class,schema_version,agent_ids,pinned_revisions,revision,overlay FROM routes WHERE owner_user_id=$1 AND id=$2",
-            owner,
-            id
-        ) else {
+        let Some(row) = self.catalog().route(owner, id).await? else {
             return Ok(None);
         };
-        let agent_ids: Vec<String> = serde_json::from_str(&json)?;
+        let RouteRow {
+            role,
+            class,
+            schema_version: version,
+            agent_ids,
+            pinned_revisions: pins,
+            revision,
+            overlay,
+        } = row;
+        let agent_ids: Vec<String> = serde_json::from_str(&agent_ids)?;
         ensure!(
             revision > 0
                 && ((version == 1 && overlay.is_none()) || (version == 2 && overlay.is_some()))

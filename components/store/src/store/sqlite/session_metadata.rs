@@ -48,13 +48,14 @@ impl SqliteStorage {
         fence: Option<crate::store::session_metadata::ClearFence<'_>>,
         also: &[crate::store::session_metadata::ClearFence<'_>],
     ) -> Result<Option<serde_json::Value>> {
-        let mut tx = Box::pin(crate::store::eval_sources::pre_delete::begin_clear_sqlite(
-            store,
-            &self.pool,
-            session_id,
-            transcript.is_some(),
-        ))
-        .await?;
+        let (mut tx, prepared) =
+            Box::pin(crate::store::eval_sources::pre_delete::begin_clear_sqlite(
+                store,
+                &self.pool,
+                session_id,
+                transcript.is_some(),
+            ))
+            .await?;
         let now = now_ms();
         let merged = if let Some((key, proposed)) = fence {
             Some(
@@ -78,6 +79,7 @@ impl SqliteStorage {
             session_id,
             transcript.is_some(),
             fence.is_some(),
+            prepared.children(),
             now,
         )
         .await?;

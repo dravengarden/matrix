@@ -1,5 +1,8 @@
 //! Read exact immutable pins, including those whose registry heads have moved.
-use super::registry::{Resource, Selection};
+use super::{
+    registry::{Resource, Selection},
+    rules,
+};
 use crate::store::{PostgresStorage, SqliteStorage, StorageBackend, Store, observed_sql as sql};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -65,7 +68,7 @@ impl Bound {
         }
     }
 }
-type Row = (String, i64, Option<String>, String, String);
+pub(in crate::store) type Row = (String, i64, Option<String>, String, String);
 fn decode((id, revision, limits, payload, digest): Row) -> Result<Bound> {
     let (version, definition): (u8, Resource) = serde_json::from_str(&payload)?;
     ensure!(
@@ -130,23 +133,7 @@ impl Store {
         revision: i64,
     ) -> Result<Bound> {
         let table = crate::store::card_reads::resource_table(kind)?;
-        let query = format!(
-            "SELECT id,revision,CAST(NULL AS TEXT),payload,digest FROM {table} r WHERE owner_user_id=$1 AND id=$2 AND revision=$3 AND NOT archived AND schema_version=1 AND NOT EXISTS(SELECT 1 FROM {table} h WHERE h.owner_user_id=r.owner_user_id AND h.id=r.id AND h.revision>r.revision)"
-        );
-        macro_rules! read {
-            ($db:expr) => {
-                sql::query_as::<_, Row>(&query)
-                    .bind(owner)
-                    .bind(id)
-                    .bind(revision)
-                    .fetch_one(&$db.pool)
-                    .await?
-            };
-        }
-        decode(match &self.backend {
-            StorageBackend::Postgres(db) => read!(db),
-            StorageBackend::Sqlite(db) => read!(db),
-        })
+        decode(self.catalog().resource(table, owner, id, revision).await?)
     }
     pub async fn resource_heads(&self, owner: &str) -> Result<Vec<Bound>> {
         self.resource_index(owner, None).await
@@ -161,22 +148,7 @@ impl Store {
             if kind.is_some_and(|name| name != k) {
                 continue;
             }
-            let limit = if kind.is_some() { "LIMIT 301" } else { "" };
-            let query = format!(
-                "SELECT id,revision,CAST(NULL AS TEXT),payload,digest FROM {table} r WHERE owner_user_id=$1 AND NOT archived AND schema_version=1 AND NOT EXISTS(SELECT 1 FROM {table} h WHERE h.owner_user_id=r.owner_user_id AND h.id=r.id AND h.revision>r.revision) ORDER BY id {limit}"
-            );
-            macro_rules! read {
-                ($db:expr) => {
-                    sql::query_as::<_, Row>(&query)
-                        .bind(owner)
-                        .fetch_all(&$db.pool)
-                        .await?
-                };
-            }
-            let rows = match &self.backend {
-                StorageBackend::Postgres(db) => read!(db),
-                StorageBackend::Sqlite(db) => read!(db),
-            };
+            let rows = self.catalog().heads(table, owner, kind.is_some()).await?;
             ensure!(kind.is_none() || rows.len() <= 300, "catalog too large");
             for row in rows {
                 let b = decode(row)?;
@@ -195,7 +167,7 @@ impl Store {
 impl Store {
     /// Build the compatible inline projection. The transaction re-reads each
     /// immutable head and checks the exact selection digest and Cardea receipt
-    /// before the CAS can commit. An omitted existing pin still fails parity.
+    /// before the CAS can commit.
     pub(in crate::store) async fn project_additions(
         &self,
         owner: &str,
@@ -203,41 +175,10 @@ impl Store {
         previous: &[Bound],
         set: &[Selection],
     ) -> Result<()> {
-        let changed = set
-            .iter()
-            .filter(|p| !p.id.starts_with("pol-") && !previous.iter().any(|b| b.selection == **p))
-            .collect::<Vec<_>>();
-        if changed.is_empty() {
+        let added = rules::added(previous, set);
+        if added.is_empty() {
             return Ok(());
         }
-        let heads = self.resource_heads(owner).await?;
-        for pin in changed {
-            let head = heads
-                .iter()
-                .find(|b| b.selection.id == pin.id && b.selection.revision == pin.revision)
-                .ok_or_else(|| anyhow::anyhow!("resource_conflict"))?;
-            match &head.definition {
-                Resource::Skill(skill) => {
-                    ensure!(
-                        crate::store::preferences::skills::catalog::by_id(&skill.catalog_id)
-                            .is_some(),
-                        "unknown_skill"
-                    );
-                    if !d.skills.iter().any(|id| {
-                        crate::store::preferences::skills::catalog::get(id)
-                            .is_some_and(|entry| entry.id == skill.catalog_id)
-                    }) {
-                        d.skills.push(skill.catalog_id.clone());
-                    }
-                }
-                Resource::Mcp(server) => {
-                    if !d.mcp_bindings.contains(&server.name) {
-                        d.mcp_bindings.push(server.name.clone());
-                    }
-                }
-                _ => anyhow::bail!("invalid_resource"),
-            }
-        }
-        Ok(())
+        rules::name_added(d, &added, &self.resource_heads(owner).await?)
     }
 }

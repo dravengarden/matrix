@@ -9,6 +9,9 @@ use crate::{
 use serde_json::json;
 use tokio::sync::{mpsc, watch};
 
+/// The CLI that a Machine names for its own sessions.
+pub(in crate::server) const LOCAL_CLI: &str = "/local/bin/cowboy";
+
 struct Fixture {
     hub: Hub,
     meta: SessionMeta,
@@ -142,7 +145,7 @@ impl Fixture {
         assert_eq!(profile.service_id, self.service);
         let mut response = json!({"handle":format!("native-{}", "e".repeat(32)),"path":"/private/suger.json","descriptor":{"schema":1,"binding":profile.binding,"epoch":profile.epoch,"server_version":"1.0.0","tools":[{"name":"suger_status","description":"Status","inputSchema":{"type":"object"}},{"name":"suger_read","description":"Read","inputSchema":{"type":"object"}}]}});
         if binding.is_colocated() {
-            response["command"] = json!("/local/bin/cowboy");
+            response["command"] = json!(LOCAL_CLI);
         }
         self.control.record_remote(
             &self.execution,
@@ -204,7 +207,7 @@ async fn colocated_launch_prepares_without_keeper_and_is_bound_to_one_connection
     )
     .unwrap();
     let plan = launches.resolve(&context, &f.meta).unwrap();
-    assert_eq!(plan.command, "/local/bin/cowboy");
+    assert_eq!(plan.command, LOCAL_CLI);
     assert_eq!(plan.bindings[0].descriptor, "/private/suger.json");
     assert!(launches.ready_authority(&context, &f.meta).is_err());
     f.worker(&plan, "worker-one");

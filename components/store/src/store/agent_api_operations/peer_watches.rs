@@ -2,7 +2,10 @@
 use super::{StorageBackend, Store};
 use crate::prompt_origin::DeliveryOrigin;
 use crate::store::observed_sql as sql;
+use crate::store::transcript_steps::{PROMPT, TURN_END};
+use crate::store::transcripts::{Find, Row};
 use anyhow::Result;
+use std::ops::ControlFlow;
 
 #[derive(Clone, Debug, PartialEq, Eq, sqlx::FromRow)]
 pub struct PeerWatch {
@@ -53,16 +56,21 @@ pub enum PeerWatchRetarget {
     Unavailable,
 }
 
-/// ` AND EXISTS (...)` requiring an authoritative trusted Cowboy dispatch of
-/// the peer-notice kind for `(session $1, cmid $2)`.
-fn trusted_peer_dispatch() -> String {
-    let origin = serde_json::to_string(&DeliveryOrigin::cowboy("session_notice"))
-        .expect("origin serializes");
-    format!(
-        " AND EXISTS (SELECT 1 FROM prompt_dispatches AS pd \
-         WHERE pd.session_id = $1 AND pd.cmid = $2 AND pd.origin = '{}')",
-        origin.replace('\'', "''")
-    )
+/// Whether the row is an echo that the Controller's own notice left. An echo
+/// from before origins were recorded has none.
+fn notice_origin(row: &Row, or_unrecorded: bool) -> bool {
+    match row.payload.pointer("/update/promptOrigin") {
+        None | Some(serde_json::Value::Null) => or_unrecorded,
+        Some(origin) => origin["actor"] == "cowboy" && origin["source"] == "session_notice",
+    }
+}
+
+fn echoes(cmid: &str) -> Find<'_> {
+    Find {
+        kinds: &[PROMPT],
+        cmid: Some(cmid),
+        ..Find::default()
+    }
 }
 
 impl Store {
@@ -409,68 +417,65 @@ impl Store {
     /// row backs the cmid: a client-authored message that reused the
     /// `session-notice:` prefix never proves a Controller notice was handed off.
     pub async fn has_peer_notice_echo(&self, sender: &str, cmid: &str) -> Result<bool> {
-        let trusted = trusted_peer_dispatch();
-        match &self.backend {
-            StorageBackend::Postgres(db) => Ok(sql::query_scalar(&format!(
-                "SELECT EXISTS(SELECT 1 FROM events WHERE session_id=$1 AND payload->>'cmid'=$2 AND payload->'update'->>'sessionUpdate'='user_message_chunk' AND (payload->'update'->'promptOrigin' IS NULL OR (payload->'update'->'promptOrigin'->>'actor'='cowboy' AND payload->'update'->'promptOrigin'->>'source'='session_notice')){trusted})",
-            )).bind(sender).bind(cmid).fetch_one(&db.pool).await?),
-            StorageBackend::Sqlite(db) => Ok(sql::query_scalar(&format!(
-                "SELECT EXISTS(SELECT 1 FROM events WHERE session_id=$1 AND json_extract(payload,'$.cmid')=$2 AND json_extract(payload,'$.update.sessionUpdate')='user_message_chunk' AND (json_extract(payload,'$.update.promptOrigin') IS NULL OR (json_extract(payload,'$.update.promptOrigin.actor')='cowboy' AND json_extract(payload,'$.update.promptOrigin.source')='session_notice')){trusted})",
-            )).bind(sender).bind(cmid).fetch_one(&db.pool).await?),
-        }
+        let echoed = {
+            let mut rows = self.transcript(sender).await?;
+            let echoes = rows.find(&echoes(cmid)).await?;
+            echoes.iter().any(|row| notice_origin(row, true))
+        };
+        Ok(echoed && self.trusted_peer_dispatch(sender, cmid).await?)
     }
 
     /// Cold proof for failed-launch cleanup. Unlike the watch's result read,
     /// this needs neither assistant text nor tool facts, and a later completed
     /// turn also qualifies after an interrupted notice turn.
     pub async fn startup_notice_consumed(&self, sender: &str, cmid: &str) -> Result<bool> {
-        macro_rules! consumed {
-            ($db:expr, $cmid:literal, $update:literal, $actor:literal, $source:literal, $kind:literal, $reason:literal) => {
-                sql::query_scalar(&format!(
-                    "{}{}))",
-                    concat!(
-                        "SELECT EXISTS (SELECT 1 FROM events WHERE session_id=$1 AND ",
-                        $kind,
-                        "='turn_end' AND lower(replace(",
-                        $reason,
-                        ", '_', '')) IN ('endturn','done') ",
-                        "AND seq > (SELECT MIN(seq) FROM events WHERE session_id=$1 AND ",
-                        $cmid,
-                        "=$2 AND ",
-                        $update,
-                        "='user_message_chunk' AND ",
-                        $actor,
-                        "='cowboy' AND ",
-                        $source,
-                        "='session_notice'"
-                    ),
-                    trusted_peer_dispatch()
-                ))
-                .bind(sender)
-                .bind(cmid)
-                .fetch_one(&$db.pool)
-                .await?
+        let consumed = {
+            let mut rows = self.transcript(sender).await?;
+            let echoes = rows.find(&echoes(cmid)).await?;
+            let echo = echoes.iter().find(|row| notice_origin(row, false));
+            let Some(echo) = echo else {
+                return Ok(false);
+            };
+            let ends = Find {
+                range: echo.seq.saturating_add(1)..u64::MAX,
+                kinds: &[TURN_END],
+                ..Find::default()
+            };
+            let mut completed = false;
+            rows.each(ends, |end| {
+                let reason = end.text("/stop_reason").unwrap_or_default();
+                let reason = reason.replace('_', "").to_ascii_lowercase();
+                completed = matches!(reason.as_str(), "endturn" | "done");
+                if completed {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+            .await?;
+            completed
+        };
+        Ok(consumed && self.trusted_peer_dispatch(sender, cmid).await?)
+    }
+
+    /// Whether the Controller itself dispatched the prompt as a peer notice.
+    async fn trusted_peer_dispatch(&self, session: &str, cmid: &str) -> Result<bool> {
+        let origin = serde_json::to_string(&DeliveryOrigin::cowboy("session_notice"))?;
+        let query = "SELECT EXISTS (SELECT 1 FROM prompt_dispatches \
+                     WHERE session_id = $1 AND cmid = $2 AND origin = $3)";
+        macro_rules! dispatched {
+            ($db:expr) => {
+                sql::query_scalar(query)
+                    .bind(session)
+                    .bind(cmid)
+                    .bind(origin)
+                    .fetch_one(&$db.pool)
+                    .await?
             };
         }
         Ok(match &self.backend {
-            StorageBackend::Postgres(db) => consumed!(
-                db,
-                "payload->>'cmid'",
-                "payload->'update'->>'sessionUpdate'",
-                "payload->'update'->'promptOrigin'->>'actor'",
-                "payload->'update'->'promptOrigin'->>'source'",
-                "payload->>'kind'",
-                "payload->>'stop_reason'"
-            ),
-            StorageBackend::Sqlite(db) => consumed!(
-                db,
-                "json_extract(payload,'$.cmid')",
-                "json_extract(payload,'$.update.sessionUpdate')",
-                "json_extract(payload,'$.update.promptOrigin.actor')",
-                "json_extract(payload,'$.update.promptOrigin.source')",
-                "json_extract(payload,'$.kind')",
-                "json_extract(payload,'$.stop_reason')"
-            ),
+            StorageBackend::Postgres(db) => dispatched!(db),
+            StorageBackend::Sqlite(db) => dispatched!(db),
         })
     }
 

@@ -76,6 +76,7 @@ impl Store {
             cardea_v4_subject: None,
             project_environment_floor: std::sync::Arc::default(),
             ledger_images: std::sync::Arc::default(),
+            library: std::sync::Arc::default(),
             transcripts: std::sync::Arc::default(),
             translations: std::sync::Arc::default(),
             acknowledgements: std::sync::Arc::default(),
