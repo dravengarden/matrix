@@ -597,6 +597,23 @@ waiting costs nothing. The handler then:
 4. Settles on the worker's `CommandAck`: accepted is applied, refused is not
    applied and withdraws the echo. No answer is unknown.
 
+**The lane** (`actor_runtime/session_lane.rs`) stands between the ledger and the
+handler:
+
+- One prompt at a time for each session. Hub and actor sessions together have
+  the 32 places of today. The pause between the prompts of Packs does not apply.
+- It offers a prompt to the handler once. What it does not offer, or what the
+  handler refuses, is "not applied", and only a new `Drain` proposes it again.
+  This includes every unsent prompt from before a start of the Controller, so a
+  start sends nothing by itself.
+- After a refusal it does not ask the handler again for two seconds, for that
+  session. If the account refused, this holds for all sessions of the account.
+  Two seconds is the tick of session maintenance, which retries today. Only one
+  thing is slower than today: somebody who presses "send now" within two seconds
+  after a refusal waits for the next tick.
+- It refuses every provider of the vendor Anthropic, and a session that the
+  handler does not know.
+
 **An unconfirmed prompt** holds the queue. Three things end that: its echo or
 turn in the transcript (it was sent), the worker's `PromptUndelivered` (it was
 not, and goes back to the queue as today), or a full report of the Machine
@@ -815,7 +832,7 @@ Where the actor checks it:
 | H19 | A draft of a transfer that has not ended | Being built for the Hub | Rules | `transfer::touch_held` | Slice 5 `a_restored_draft_waits_for_the_end_of_its_transfer` |
 | H20 | A super-agent prompt: the two sessions must be idle, unpaused and of one owner | `dispatch_superagent_once` | Rules | Not there yet: a command that is refused and never queued | Slice 3 `a_supervised_prompt_is_refused_unless_both_sessions_are_idle` |
 | H21 | The dispatcher is not running yet, or stops | `drain_head_inner`, `dispatch_preflight` | Controller | `Facts::open` | `nothing_leaves_while_the_controller_sees_no_way`, Slice 2 `the_queue_goes_on_only_when_the_controller_sees_a_way` |
-| H22 | 32 prompts are being prepared | `run_dispatcher` | Controller | The lane has a limit of its own, not above 32 | Slice 2 `many_sessions_of_one_account_leave_as_through_the_hub` |
+| H22 | 32 prompts are being prepared | `run_dispatcher` | Controller | `Hub::dispatch_places`: the dispatcher and the lane take their places from the same 32 | `sessions_share_the_places_and_each_sends_one_prompt_at_a_time`, `the_dispatcher_waits_while_others_have_every_place`, Slice 2 `many_sessions_of_one_account_leave_as_through_the_hub` |
 | H23 | The Machine is not connected, or was not heard yet | `resource_block`, `cut_off` | Controller | The same functions decide `Facts::open` | Slice 2 `the_queue_goes_on_only_when_the_controller_sees_a_way` |
 | H24 | No capacity known, draining, all slots taken, or too little memory | `resource_block`, `memory_wait`, `admit` | Controller | The same functions, again in the handler | Slice 2 `the_queue_goes_on_only_when_the_controller_sees_a_way`, Slice 2 `a_refusal_before_the_frame_brings_the_prompt_back` |
 | H25 | One start for each Machine and tick; maintenance decides on it now | `retry_waiting_sessions`, `admit`, `reload_lease` | Controller | The same loop gives the drains of both kinds of sessions | Slice 2 `hub_and_actor_sessions_share_one_start_per_tick` |

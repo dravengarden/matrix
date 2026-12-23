@@ -12,6 +12,7 @@ mod resources;
 mod rust_actor;
 mod scheduler;
 mod session;
+mod session_lane;
 #[cfg(test)]
 pub(crate) mod tests;
 mod turn;
@@ -28,6 +29,7 @@ use lanes::Lanes;
 pub use maintenance::MaintenanceReport;
 pub use rust_actor::{ActorCall, ActorInput, Decision, Delivered, NewEffect, RustActor};
 pub use scheduler::{EffectHandler, EffectHandlers, EffectReply, EffectRequest, Reconciled};
+pub use session_lane::{ACCOUNT_REFUSED, Line};
 
 use anyhow::Result;
 use matrix_codeact_runtime::bluegreen_pool::{

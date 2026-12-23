@@ -5,14 +5,15 @@
 //!
 //! The Pack picks the class, so the host decides separately which kinds may
 //! prompt an agent. Those must be Class 3, and they run one at a time and
-//! spaced out, so that no fault or restart repeats or bunches prompts.
+//! spaced out, so that no fault or restart repeats or bunches prompts. Only the
+//! prompts of sessions have a lane of their own (`session_lane`).
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, ensure};
 use futures::future::BoxFuture;
 use serde_json::{Value, json};
 use tokio::{
-    sync::watch,
+    sync::{Semaphore, watch},
     task::{Id, JoinSet, spawn_blocking},
     time::Instant,
 };
@@ -22,6 +23,7 @@ use super::{
     driver::{IDLE, backoff_ms},
     effects::Sent,
     now_ms,
+    session_lane::Line,
 };
 use crate::actor_ledger::{
     Authority, EffectClass, EffectOutcome, ExecutionState, LedgerReads, ScheduledEffect, WriteClass,
@@ -42,7 +44,7 @@ pub(super) const PROMPT_SPACING: Duration = if cfg!(test) {
 };
 
 /// Finds retries that were scheduled before this process started.
-const POLL: Duration = Duration::from_secs(5);
+pub(super) const POLL: Duration = Duration::from_secs(5);
 
 /// What a handler acts on. `effect_id` is the idempotency key.
 #[derive(Clone, Debug)]
@@ -85,9 +87,43 @@ pub trait EffectHandler: Send + Sync + 'static {
         true
     }
 
+    /// Only for a host's own handler of session prompts: they leave through
+    /// `session_lane` and count towards this limit, which the Hub's dispatcher
+    /// uses as well.
+    fn session_places(&self) -> Option<Arc<Semaphore>> {
+        None
+    }
+
+    /// Whose session it is. The session lane sends nothing without it.
+    fn line(&self, _: &EffectRequest) -> Option<Line> {
+        None
+    }
+
     /// Class 2 only: what became of an earlier dispatch.
     fn reconcile(&self, _: EffectRequest) -> BoxFuture<'_, Result<Reconciled>> {
         Box::pin(async { Ok(Reconciled::Unknown) })
+    }
+}
+
+/// Which effects leave together.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Lane {
+    /// They prompt nobody.
+    Free,
+    /// One at a time, spaced out.
+    Prompts,
+    Sessions,
+}
+
+impl Lane {
+    fn of(handler: &dyn EffectHandler) -> Self {
+        if handler.session_places().is_some() {
+            Self::Sessions
+        } else if handler.sends_prompt() {
+            Self::Prompts
+        } else {
+            Self::Free
+        }
     }
 }
 
@@ -107,15 +143,19 @@ impl EffectHandlers {
         self.0.extend(other.0);
     }
 
-    fn keys(&self, prompts: bool) -> Vec<(&str, &str)> {
+    fn keys(&self, lane: Lane) -> Vec<(&str, &str)> {
         self.0
             .iter()
-            .filter(|(_, handler)| handler.sends_prompt() == prompts)
+            .filter(|(_, handler)| Lane::of(handler.as_ref()) == lane)
             .map(|((component, kind), _)| (component.as_str(), kind.as_str()))
             .collect()
     }
 
-    fn get(&self, component: &str, kind: &str) -> Option<Arc<dyn EffectHandler>> {
+    pub(super) fn places(&self) -> Option<Arc<Semaphore>> {
+        self.0.values().find_map(|handler| handler.session_places())
+    }
+
+    pub(super) fn get(&self, component: &str, kind: &str) -> Option<Arc<dyn EffectHandler>> {
         self.0.get(&(component.into(), kind.into())).cloned()
     }
 }
@@ -266,7 +306,7 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
     }
 
     /// Returns when to look at the effect again if it did not settle.
-    async fn try_effect(
+    pub(super) async fn try_effect(
         self: Arc<Self>,
         effect: ScheduledEffect,
         handler: Arc<dyn EffectHandler>,
@@ -300,7 +340,7 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
     }
 
     /// The unwinding task fenced its effect. Back off before the next try.
-    async fn panicked(&self, id: String, error: &tokio::task::JoinError) {
+    pub(super) async fn panicked(&self, id: String, error: &tokio::task::JoinError) {
         tracing::error!(effect_id = id, %error, "Actor effect task failed");
         let due = now_ms() + i64::try_from(IDLE.as_millis()).unwrap_or(i64::MAX);
         if self
@@ -312,15 +352,15 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
         }
     }
 
-    async fn due_effects(
+    pub(super) async fn due_effects(
         &self,
         handlers: &EffectHandlers,
-        prompts: bool,
+        lane: Lane,
         limit: usize,
     ) -> Result<Vec<ScheduledEffect>> {
         let (ledger, handlers) = (self.ledger.clone(), handlers.clone());
         spawn_blocking(move || {
-            ledger.read(|db| db.due_effects(&handlers.keys(prompts), now_ms(), limit))
+            ledger.read(|db| db.due_effects(&handlers.keys(lane), now_ms(), limit))
         })
         .await?
     }
@@ -330,7 +370,10 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
         self: &Arc<Self>,
         handlers: &EffectHandlers,
     ) -> Result<Option<ScheduledEffect>> {
-        for effect in self.due_effects(handlers, true, READINESS_CHECKS).await? {
+        for effect in self
+            .due_effects(handlers, Lane::Prompts, READINESS_CHECKS)
+            .await?
+        {
             // These are only reported or refused, not sent.
             if effect.sent
                 || effect.execution == ExecutionState::Abandoned
@@ -367,6 +410,17 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
     pub(crate) async fn run_effects(
         self: Arc<Self>,
         handlers: EffectHandlers,
+        shutdown: watch::Receiver<bool>,
+    ) {
+        let sessions = self
+            .clone()
+            .run_sessions(handlers.clone(), shutdown.clone());
+        tokio::join!(self.run_packs(handlers, shutdown), sessions);
+    }
+
+    async fn run_packs(
+        self: Arc<Self>,
+        handlers: EffectHandlers,
         mut shutdown: watch::Receiver<bool>,
     ) {
         let mut committed = self.ledger.committed();
@@ -378,7 +432,9 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
         let mut retry_at = Instant::now() + POLL;
         loop {
             committed.borrow_and_update();
-            let mut due = self.due_effects(&handlers, false, CONCURRENCY * 2).await;
+            let mut due = self
+                .due_effects(&handlers, Lane::Free, CONCURRENCY * 2)
+                .await;
             if prompting.is_none() && Instant::now() >= prompt_at {
                 due = match (self.next_prompt(&handlers).await, due) {
                     (Ok(prompt), Ok(others)) => Ok(prompt.into_iter().chain(others).collect()),
