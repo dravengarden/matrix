@@ -32,6 +32,9 @@
   "components/server-accounts/src/server/provider_accounts/controls/claude.rs": {
     "ordering:sessions": 1
   },
+  "components/server-accounts/src/server/provider_accounts/controls/claude_restore.rs": {
+    "ordering:sessions": 1
+  },
   "components/server-accounts/src/server/provider_accounts/controls/logout.rs": {
     "call:put_setting": 1,
     "call:record_control_logout": 1,
@@ -1327,8 +1330,10 @@
     "sql:update:sessions": 12
   },
   "components/store/src/store/account_controls.rs": {
+    "sql:delete_from:provider_account_restores": 1,
     "sql:insert_into:provider_account_controls": 1,
     "sql:insert_into:provider_account_fences": 2,
+    "sql:insert_into:provider_account_restores": 1,
     "sql:update:provider_account_fences": 1
   },
   "components/store/src/store/account_reset_schedules.rs": {

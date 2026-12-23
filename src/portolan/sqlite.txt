@@ -105,6 +105,7 @@ provider_account_fences
 provider_account_grants
 provider_account_operations
 provider_account_registries
+provider_account_restores
 provider_account_reset_schedules
 provider_account_stops
 provider_accounts

@@ -8,6 +8,9 @@ const LOGIN_REJECTED: &str = "login_rejected:";
 /// The stored reason of a rejected sign-in nobody can name. No later sign-in
 /// is known to replace it, so a person releases it.
 pub const UNKNOWN_LOGIN: &str = "unknown_login_rejected";
+/// The stored reason of an account held because a database was restored from a
+/// backup, which may lack a newer hold. Only a person releases it.
+pub const RESTORED: &str = "restored_from_backup";
 /// The reason of the `ok` state after a newer sign-in ended a hold.
 pub const SIGNED_IN_AGAIN: &str = "signed_in_again";
 
@@ -37,10 +40,15 @@ fn parse(reason: &str) -> Option<(&str, u64)> {
 /// Claude on a single Machine (`RuntimeRestrictions`), for signing in as for
 /// running. A rejection from another one changes nothing; should the pin have
 /// moved in between, a person releases the hold.
+///
+/// A restore replaces only a hold that a newer sign-in would end.
 #[must_use]
 pub fn keeps(current: (AccountState, &str), next: (AccountState, &str)) -> bool {
     if current.0 != AccountState::VerificationRequired || next.0 != current.0 {
         return false;
+    }
+    if next.1 == RESTORED {
+        return parse(current.1).is_none();
     }
     let Some((machine, generation)) = parse(next.1) else {
         return false;
@@ -52,6 +60,8 @@ const LOGIN_WAIT: &str = "Claude rejected this account's sign-in; sign in to it 
 const UNKNOWN_LOGIN_WAIT: &str =
     "Claude rejected this account's sign-in; sign in to it again, then release it";
 const ON_HOLD_WAIT: &str = "Anthropic put this account on hold; release it when that is resolved";
+const RESTORED_WAIT: &str =
+    "Matrix was restored from a backup; check this Claude account, then release it";
 
 /// What a waiting session shows, when `reason` is one of these holds. A
 /// requested verification keeps the account state's own text.
@@ -63,6 +73,7 @@ pub fn describe(reason: &str) -> Option<&'static str> {
     match reason {
         UNKNOWN_LOGIN => Some(UNKNOWN_LOGIN_WAIT),
         "account_on_hold" => Some(ON_HOLD_WAIT),
+        RESTORED => Some(RESTORED_WAIT),
         _ => None,
     }
 }
@@ -173,5 +184,18 @@ mod tests {
         assert!(!keeps(&old, &new));
         assert!(!keeps(&old, "verification_required"));
         assert!(!super::keeps((AccountState::Ok, ""), (held, &old)));
+    }
+
+    #[test]
+    fn a_restore_replaces_only_what_a_sign_in_would_end() {
+        let held = AccountState::VerificationRequired;
+        let login = login_reason("hawk", 4);
+        let keeps = |current: &str, next: &str| keeps((held, current), (held, next));
+        assert!(!keeps(&login, RESTORED) && keeps(RESTORED, &login));
+        for person in ["verification_required", "account_on_hold", UNKNOWN_LOGIN] {
+            assert!(keeps(person, RESTORED), "{person}");
+        }
+        assert!(keeps(RESTORED, RESTORED) && parse(RESTORED).is_none());
+        assert!(!super::keeps((AccountState::Ok, ""), (held, RESTORED)));
     }
 }
