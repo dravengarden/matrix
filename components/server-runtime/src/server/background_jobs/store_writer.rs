@@ -1085,6 +1085,30 @@ async fn lane_changed(lane: &mut Option<MovedLane>) {
     }
 }
 
+/// Let the lane finish what it has begun. What is not durable by the end was
+/// not acknowledged.
+async fn close_lane(
+    lane: &mut Option<MovedLane>,
+    store: &Store,
+    reducer: &mut EventReducer,
+    queue: &mut PendingQueue,
+    acks: Option<&crate::core::StoreAckSink>,
+) -> bool {
+    let until = tokio::time::Instant::now() + LANE_SHUTDOWN;
+    let mut ok = true;
+    loop {
+        if let Some(lane) = lane {
+            lane.close();
+        }
+        ok &= pump_lane(lane, store, reducer, queue, acks).await;
+        let active = lane.as_ref().is_some_and(MovedLane::is_active);
+        let changed = tokio::time::timeout_at(until, lane_changed(lane));
+        if !active || changed.await.is_err() {
+            return ok;
+        }
+    }
+}
+
 async fn write_until_closed(
     store: Store,
     mut rx: StoreReceiver,
@@ -1203,26 +1227,8 @@ async fn write_until_closed(
             health.mark_failed_batch();
         }
     }
-    if let Some(lane) = &mut lane {
-        lane.close();
-    }
-    let until = tokio::time::Instant::now() + LANE_SHUTDOWN;
-    loop {
-        if !pump_lane(&mut lane, &store, &mut reducer, &mut queue, acks.as_ref()).await {
-            health.mark_failed_batch();
-        }
-        let active = lane.as_ref().is_some_and(MovedLane::is_active);
-        // What is not durable by then was not acknowledged.
-        if !active
-            || tokio::time::timeout_at(until, lane_changed(&mut lane))
-                .await
-                .is_err()
-        {
-            break;
-        }
-        if let Some(lane) = &mut lane {
-            lane.close();
-        }
+    if !close_lane(&mut lane, &store, &mut reducer, &mut queue, acks.as_ref()).await {
+        health.mark_failed_batch();
     }
     if !queue
         .drain(&store, &mut reducer, acks.as_ref())

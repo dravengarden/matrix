@@ -763,7 +763,7 @@ async fn apply_provider_reload_write(store: &Store, write: &StoreWrite) -> anyho
 pub async fn apply_store_write(store: &Store, write: &StoreWrite) -> anyhow::Result<()> {
     match write {
         StoreWrite::InsertSession(meta) => store.insert_session(meta).await,
-        StoreWrite::AppendEvent(_) => Ok(()),
+        StoreWrite::AppendEvent(_) | StoreWrite::Moved { .. } => Ok(()),
         StoreWrite::UpdateStatus { session_id, status } => {
             store.update_status(session_id, *status).await
         }
@@ -907,9 +907,7 @@ pub async fn apply_store_write(store: &Store, write: &StoreWrite) -> anyhow::Res
             .map(drop),
         StoreWrite::DeleteWakeup { session_id } => store.delete_wakeup(session_id).await,
         StoreWrite::PutSetting { key, value } => store.put_setting(key, value).await,
-        StoreWrite::FreezeLineagePrefix { .. }
-        | StoreWrite::Barrier { .. }
-        | StoreWrite::Moved { .. } => Ok(()),
+        StoreWrite::FreezeLineagePrefix { .. } | StoreWrite::Barrier { .. } => Ok(()),
     }
 }
 

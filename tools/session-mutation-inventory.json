@@ -419,6 +419,7 @@
     "store_write:FreezeLineagePrefix": 1,
     "store_write:InsertSession": 1,
     "store_write:MarkReloadStopAttempted": 3,
+    "store_write:Moved": 1,
     "store_write:MutateInFlightPrompts": 1,
     "store_write:PutSetting": 1,
     "store_write:RecordOccurrence": 1,
@@ -473,7 +474,7 @@
   },
   "components/server-runtime/src/server/background_jobs/store_writer.rs": {
     "call:apply_session_metadata_batch": 2,
-    "call:mark_failed_batch": 5,
+    "call:mark_failed_batch": 8,
     "call:remove_session": 2,
     "call:set_limited_lanes": 1,
     "call:set_writer_backlog": 3,
@@ -487,7 +488,7 @@
     "store_write:UpdateConfigOptions": 2,
     "store_write:UpdateSessionOrder": 2,
     "store_write:UpdateSessionPlacement": 2,
-    "store_write:UpdateSessionUsage": 2,
+    "store_write:UpdateSessionUsage": 3,
     "store_write:UpdateStatus": 2
   },
   "components/server-runtime/src/server/background_jobs/store_writer/clear.rs": {
@@ -495,6 +496,14 @@
   },
   "components/server-runtime/src/server/background_jobs/store_writer/dependencies.rs": {
     "store_write:InsertSession": 2
+  },
+  "components/server-runtime/src/server/background_jobs/store_writer/moved_lane.rs": {
+    "store_write:AppendEvent": 2,
+    "store_write:Barrier": 2,
+    "store_write:ClearEvents": 2,
+    "store_write:FreezeLineagePrefix": 1,
+    "store_write:Moved": 3,
+    "store_write:UpdateSessionUsage": 1
   },
   "components/server-runtime/src/server/background_jobs/wakeup_writes.rs": {
     "call:upsert_wakeup": 1,
@@ -2472,6 +2481,7 @@
     "store_write:FreezeLineagePrefix": 1,
     "store_write:InsertSession": 1,
     "store_write:MarkReloadStopAttempted": 1,
+    "store_write:Moved": 1,
     "store_write:MutateInFlightPrompts": 1,
     "store_write:PutSetting": 1,
     "store_write:RecordOccurrence": 1,

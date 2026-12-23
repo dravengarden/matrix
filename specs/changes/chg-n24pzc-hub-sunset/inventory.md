@@ -221,6 +221,7 @@ counters and test helpers are not state and are not listed:
 | --- | --- | --- |
 | `AppendEvent` | Core append | 6 |
 | `Barrier` | Not needed | 7 |
+| `Moved` | Not needed: it marks the rows of one worker event while the Hub still writes them for a moved session; the `session` actor commits them itself | 7 |
 | `InsertSession`, `DeleteSession`, `UpdateStatus`, `UpdateTitle`, `UpdateCwd`, `SetAgentSessionId`, `ClearAgentSession`, `UpdateConfigOptions`, `UpdateConfigPreferences`, `UpdateMobileReviewState`, `FreezeLineagePrefix`, `ClearEvents` | `session` transitions | 7 |
 | `RecordTurnCompletion`, `UpdatePending`, `UpdatePendingInFlight`, `MutateInFlightPrompts` | `session` transitions | 7 |
 | `ReloadProvider`, `ReloadProviderWithRollback`, `MarkReloadStopAttempted`, `RollbackProvider` | Effects of `session` | 7 |
