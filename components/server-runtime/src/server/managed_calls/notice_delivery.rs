@@ -26,7 +26,7 @@ mod tests;
 mod unreadable_tests;
 
 const RECOVERY_PAGE_SIZE: i64 = 200;
-const MAX_CONFLICT_RETRIES: usize = 3;
+pub(in crate::server) const MAX_CONFLICT_RETRIES: usize = 3;
 const IRRECOVERABLE_SWEEPS: usize = 6;
 const IRRECOVERABLE_SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -693,7 +693,7 @@ async fn reconcile_one_notice(hub: &Hub, store: &Store, mut notice: CallNoticeDe
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Transition {
+pub(in crate::server) enum Transition {
     Done,
     Conflict,
     Retry,
@@ -796,7 +796,7 @@ async fn deliver_unclaimed(
 }
 
 /// Apply a conditional recovery transition to `accepted`.
-async fn transition_accepted_if(
+pub(in crate::server) async fn transition_accepted_if(
     hub: &Hub,
     store: &Store,
     notice: &CallNoticeDelivery,
@@ -845,7 +845,7 @@ async fn transition_accepted_if(
 }
 
 /// Apply a conditional recovery transition to `unknown`.
-async fn transition_unknown_if(
+pub(in crate::server) async fn transition_unknown_if(
     hub: &Hub,
     store: &Store,
     notice: &CallNoticeDelivery,
