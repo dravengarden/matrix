@@ -1,4 +1,8 @@
 //! Bounded reads of the Controller's durable projector sources.
+//!
+//! What a domain keeps is read by a method in the module of that domain, so
+//! that a move has to say where Evals gets it. Here is only what makes facts of
+//! it. `events.rs` and `pre_delete.rs` read the transcript and follow it.
 
 use crate::store::{Store, observed_sql as sql};
 
@@ -21,19 +25,23 @@ macro_rules! read_source {
     };
 }
 
+pub(in crate::store) use read_source;
+
+mod account_windows;
 mod context;
 mod events;
-mod operations;
 pub(crate) mod pre_delete;
 pub(super) mod prices;
 mod requests;
 
 pub use context::component_versions;
 pub use events::{EventProgress, mark_session_dirty};
-pub use operations::{EvalExperimentTransition, EvalIncident, EvalManagedCall};
-pub use requests::{EvalCacheObservation, EvalGatewayRequest, EvalProducer, EvalTimeKey};
+pub use requests::{EvalProducer, EvalTimeKey};
 
-fn millis(column: &str, postgres: bool) -> String {
+#[cfg(test)]
+mod boundary_tests;
+
+pub(in crate::store) fn millis(column: &str, postgres: bool) -> String {
     if postgres {
         format!("round(extract(epoch FROM {column}) * 1000)::bigint")
     } else {

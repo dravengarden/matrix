@@ -15,7 +15,7 @@ use crate::{
     ledger_format,
     store::{
         StorageBackend, Store,
-        ledger_place::{Domain, Home, Place, main},
+        ledger_place::{Domain, Home, Place, Return, main},
         observed_sql as sql,
     },
 };
@@ -101,37 +101,6 @@ impl Domain for ReceiptTables {
         })
     }
 
-    async fn write_main(store: &Store, receipts: Receipts) -> Result<()> {
-        main!(store, db, {
-            let mut tx = sql::begin(&db.pool).await?;
-            for row in &receipts.rows {
-                sql::query(
-                    "INSERT INTO agent_api_operations (owner_user_id,parent_session_id,\
-                     operation_id,request_hash,result,created_at_ms) VALUES ($1,$2,$3,$4,$5,$6) \
-                     ON CONFLICT (owner_user_id,parent_session_id,operation_id) DO UPDATE SET \
-                     request_hash=excluded.request_hash,result=excluded.result,\
-                     created_at_ms=excluded.created_at_ms",
-                )
-                .bind(&row.0)
-                .bind(&row.1)
-                .bind(&row.2)
-                .bind(&row.3)
-                .bind(&row.4)
-                .bind(row.5)
-                .execute(&mut *tx)
-                .await?;
-            }
-            // Also of sessions that were deleted after the move.
-            let all = format!("{MAIN}1=1");
-            let mut stored: Vec<Row> = sql::query_as(&all).fetch_all(&mut *tx).await?;
-            stored.retain(|row| !receipts.left.contains(&row.1));
-            stored.sort_unstable();
-            ensure!(stored == receipts.rows, "the returned receipts differ");
-            sql::commit(tx).await?;
-        });
-        Ok(())
-    }
-
     fn read(db: &Connection) -> Result<Receipts> {
         let mut query = db.prepare(
             "SELECT owner,session,operation,request_hash,result,created_at_ms
@@ -175,6 +144,39 @@ impl Domain for ReceiptTables {
             "INSERT INTO core_receipts_moved VALUES(1,?,?,?)",
             params![receipts.rows.len(), receipts.left_count, at_ms],
         )?;
+        Ok(())
+    }
+}
+
+impl Return for ReceiptTables {
+    async fn write_main(store: &Store, receipts: Receipts) -> Result<()> {
+        main!(store, db, {
+            let mut tx = sql::begin(&db.pool).await?;
+            for row in &receipts.rows {
+                sql::query(
+                    "INSERT INTO agent_api_operations (owner_user_id,parent_session_id,\
+                     operation_id,request_hash,result,created_at_ms) VALUES ($1,$2,$3,$4,$5,$6) \
+                     ON CONFLICT (owner_user_id,parent_session_id,operation_id) DO UPDATE SET \
+                     request_hash=excluded.request_hash,result=excluded.result,\
+                     created_at_ms=excluded.created_at_ms",
+                )
+                .bind(&row.0)
+                .bind(&row.1)
+                .bind(&row.2)
+                .bind(&row.3)
+                .bind(&row.4)
+                .bind(row.5)
+                .execute(&mut *tx)
+                .await?;
+            }
+            // Also of sessions that were deleted after the move.
+            let all = format!("{MAIN}1=1");
+            let mut stored: Vec<Row> = sql::query_as(&all).fetch_all(&mut *tx).await?;
+            stored.retain(|row| !receipts.left.contains(&row.1));
+            stored.sort_unstable();
+            ensure!(stored == receipts.rows, "the returned receipts differ");
+            sql::commit(tx).await?;
+        });
         Ok(())
     }
 

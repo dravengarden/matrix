@@ -18,7 +18,12 @@ pub(super) async fn incident_step(store: &Store) -> Result<Step> {
     let scan: TimeScan = cursor(store, LANE).await?;
     let (since, through) = scan.bounds(24 * 3_600_000);
     let rows = store
-        .eval_incidents(since, through, &scan.after, i64::from(BATCH))
+        .incidents_received(
+            since,
+            through,
+            (scan.after.at_ms, &scan.after.id),
+            i64::from(BATCH),
+        )
         .await
         .classify(StoreUnavailable)?;
     let mut facts = Vec::new();
@@ -75,7 +80,7 @@ pub(super) async fn call_step(store: &Store) -> Result<Step> {
         None => {
             cursor.through = Some(
                 store
-                    .eval_historical_call_max()
+                    .last_call_admission()
                     .await
                     .classify(StoreUnavailable)?,
             );
@@ -85,7 +90,7 @@ pub(super) async fn call_step(store: &Store) -> Result<Step> {
         }
     };
     let rows = store
-        .eval_historical_calls(cursor.after, through, i64::from(BATCH))
+        .ended_calls(cursor.after, through, i64::from(BATCH))
         .await
         .classify(StoreUnavailable)?;
     let mut facts = Vec::new();

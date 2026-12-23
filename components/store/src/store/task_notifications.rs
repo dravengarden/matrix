@@ -1,6 +1,7 @@
 //! Notification intents, deliveries, subscriptions and acknowledgements
 //! (docs/task-notifications.md).
 
+pub mod acknowledgements;
 pub mod ledger;
 
 use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
@@ -203,6 +204,18 @@ impl Store {
         marker: &str,
         now_ms: i64,
     ) -> Result<()> {
+        let place = self
+            .stay::<acknowledgements::AcknowledgementTables>()
+            .await?;
+        if place.home().is_some() {
+            let command = acknowledgements::Command::Acknowledge {
+                session: session_id.into(),
+                task_key: task_key.into(),
+                marker: marker.into(),
+                at_ms: now_ms,
+            };
+            return self.acknowledgements.command(owner, command).await;
+        }
         dispatch!(
             self,
             acknowledge_task(owner, session_id, task_key, marker, now_ms)
@@ -216,6 +229,13 @@ impl Store {
         task_key: &str,
         marker: &str,
     ) -> Result<bool> {
+        let place = self
+            .stay::<acknowledgements::AcknowledgementTables>()
+            .await?;
+        if let Some(home) = place.home() {
+            let key = [owner, session_id, task_key, marker];
+            return acknowledgements::acknowledged(home, key).await;
+        }
         dispatch!(self, task_acknowledged(owner, session_id, task_key, marker))
     }
 
@@ -225,6 +245,12 @@ impl Store {
         owner: &str,
         session_id: &str,
     ) -> Result<Vec<(String, String)>> {
+        let place = self
+            .stay::<acknowledgements::AcknowledgementTables>()
+            .await?;
+        if let Some(home) = place.home() {
+            return acknowledgements::of_session(home, owner, session_id).await;
+        }
         dispatch!(self, task_acknowledgements(owner, session_id))
     }
 }

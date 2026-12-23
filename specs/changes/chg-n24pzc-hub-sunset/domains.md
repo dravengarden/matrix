@@ -396,15 +396,18 @@ refuse the call.
 
 ## Built and not in use
 
-No start calls this code, and no release reads or writes formats 3 to 5. A
-switch needs, in this order: the reader in a release, the floor of the host, the
+No start calls this code, and no release reads or writes formats 3 to 5. (The
+acknowledgements and the incidents, formats 6 and 9, use the same common code.
+Their `locate` and `connect` are called already and find them in the main Store.)
+A switch needs, in this order: the reader in a release, the floor of the host, the
 format in `WRITES` of a later release, the calls at the start (`locate` before
 anything reads, `connect` once the Home is open), and a person who starts the move.
 
 **Common** (`store/ledger_place.rs`, for the placement
 `src/project_placement/home.rs`): a mark, then one ledger commit that stores and
 compares all rows, then the final mark. The way back is the same in the other
-direction and takes along what was written meanwhile. The marks are rows of the
+direction and takes along what was written meanwhile; a domain has it only if it
+implements `Return`. The marks are rows of the
 reserved owner `matrix.moved` in `agent_api_operations`; for the placement a file
 beside it. Tests: the same random requests in both places, exact equality of all
 reads before and after each move, a failure at every step, a restart after it,
