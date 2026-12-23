@@ -370,7 +370,11 @@ async fn a_row_ends_as_its_session_says() {
     for (state, result, end) in [
         (NoticeState::Waiting, Told::Queued, (Enqueued, None)),
         (NoticeState::Sending, Told::Queued, (Enqueued, None)),
-        (NoticeState::Sent, Told::Queued, (Enqueued, None)),
+        (
+            NoticeState::Sent { turn_over: false },
+            Told::Queued,
+            (Enqueued, None),
+        ),
         (
             NoticeState::Unconfirmed,
             Told::Over,

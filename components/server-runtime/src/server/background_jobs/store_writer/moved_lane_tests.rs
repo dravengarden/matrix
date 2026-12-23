@@ -394,7 +394,7 @@ async fn dispatched(world: &World) {
          VALUES ('{NOTICE}', 'one', 'moved', 'enqueued', 5, 1, 1)"
     );
     // Its call is not needed here.
-    let db = rusqlite::Connection::open(world.dir.path().join("m.sqlite3")).unwrap();
+    let db = crate::actor_ledger::Connection::open(world.dir.path().join("m.sqlite3")).unwrap();
     db.execute_batch(&format!("PRAGMA foreign_keys = OFF; {notice}"))
         .unwrap();
 }

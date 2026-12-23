@@ -459,3 +459,85 @@ fn managed_turn_keeps_its_final_message_across_a_marked_late_tool_event() {
         assert_eq!(turn.final_text, expected, "{provider} marked={marked}");
     }
 }
+
+/// Calls whose child has moved read the turn from the transcript instead.
+#[tokio::test]
+async fn the_stored_turn_reads_like_the_one_in_memory() {
+    use rand::{Rng as _, SeedableRng as _, rngs::StdRng};
+    let store = crate::store::Store::connect("sqlite::memory:", std::env::temp_dir())
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    let usage = crate::agent_model::TurnUsage::from_acp(
+        &agent_client_protocol::v1::schema::Usage::new(100, 90, 10),
+    );
+    let (mut ended, mut images, mut answers) = (0, 0, 0);
+    for seed in 0..80 {
+        let id = format!("child-{seed}");
+        let hub = Hub::new();
+        let mut meta = child(&id);
+        if seed % 2 == 0 {
+            meta.provider = "antigravity".into();
+            meta.provider_version = "0.2.15".into();
+        }
+        let mut row = crate::store::fixtures::session(&id);
+        row.provider.clone_from(&meta.provider);
+        row.provider_version.clone_from(&meta.provider_version);
+        hub.create_session(meta);
+        store.insert_session(&row).await.unwrap();
+        hub.push(&id, update("agent_message_chunk", "the turn before"));
+        let mut rng = StdRng::seed_from_u64(seed);
+        for step in 0..rng.gen_range(5..40) {
+            let text = format!("{step} ");
+            let event = match rng.gen_range(0..12) {
+                0..=3 => update("agent_message_chunk", &text),
+                4 | 5 => Event::Update {
+                    update: serde_json::json!({
+                        "sessionUpdate": "agent_message_chunk",
+                        "messageId": (["a", "b"][rng.gen_range(0..2)]),
+                        "content": {"type": "text", "text": text},
+                    }),
+                },
+                6 => update("agent_thought_chunk", &text),
+                7 => update("notice", &text),
+                8 => Event::Update {
+                    update: serde_json::json!({
+                        "sessionUpdate": "tool_call_update", "toolCallId": "t",
+                        "_meta": {"cowboy.dev/afterAnswer": true},
+                    }),
+                },
+                9 => {
+                    let mut image = serde_json::json!({
+                        "sessionUpdate": "tool_call_update", "toolCallId": text,
+                        "status": "completed",
+                    });
+                    image[crate::managed_calls::media::ARTIFACT_MARKER] = true.into();
+                    Event::Update { update: image }
+                }
+                10 => update("user_message_chunk", &text),
+                _ => Event::TurnEnd {
+                    stop_reason: ["end_turn", "cancelled"][rng.gen_range(0..2)].into(),
+                    usage: usage.filter(|_| rng.gen_bool(0.5)),
+                },
+            };
+            hub.push(&id, event);
+        }
+        let log = hub.inspect_session(&id, |s| s.log.to_vec()).unwrap();
+        store
+            .upsert_event_batch(&log, &std::collections::HashMap::new())
+            .await
+            .unwrap();
+        for after in 0..log.last().unwrap().seq {
+            let memory = hub.managed_turn(&id, after).unwrap();
+            let stored = store.call_turn(&id, after + 1).await.unwrap();
+            assert_eq!(stored.stop_reason, memory.stop_reason, "{id} after {after}");
+            assert_eq!(stored.final_text, memory.final_text, "{id} after {after}");
+            assert_eq!(stored.generated_images, memory.generated_images);
+            assert_eq!(stored.usage, memory.usage);
+            ended += usize::from(stored.stop_reason.is_some());
+            images += stored.generated_images.len();
+            answers += usize::from(!stored.final_text.is_empty());
+        }
+    }
+    assert!(ended > 50 && images > 50 && answers > 50);
+}

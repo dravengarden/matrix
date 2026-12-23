@@ -6,7 +6,7 @@ use anyhow::{Result, ensure};
 use rusqlite::{OptionalExtension as _, params};
 use serde::{Deserialize, Serialize};
 
-use super::{StorageBackend, Store, rows::LibraryTables, sql};
+use super::{StorageBackend, Store, documents, rows::LibraryTables, sql};
 use crate::{
     actor_ledger::{Connection, CoreTx},
     session_folders::{FolderActor, FolderEffects, SessionFolder, SessionFolders, defaults},
@@ -322,11 +322,12 @@ fn replace(
     folders: &[SessionFolder],
     now_ms: i64,
 ) -> Result<()> {
-    let stored: Vec<String> = tx
-        .prepare("SELECT id FROM core_library_folders WHERE owner IS ?")?
-        .query_map([owner], |row| row.get(0))?
+    let stored: Vec<(String, Option<String>, Option<i64>)> = tx
+        .prepare("SELECT id,parent,trashed_at_ms FROM core_library_folders WHERE owner IS ?")?
+        .query_map([owner], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
         .collect::<Result<_, _>>()?;
-    for id in &stored {
+    documents::leave_removed(tx, owner, &stored, folders)?;
+    for (id, ..) in &stored {
         if !folders.iter().any(|folder| folder.id == *id) {
             tx.execute("DELETE FROM core_library_folders WHERE id=?", [id])?;
         }
@@ -337,7 +338,11 @@ fn replace(
     Ok(())
 }
 
-fn upsert(tx: &CoreTx<'_, LibraryTables>, folder: &SessionFolder, now_ms: i64) -> Result<()> {
+pub(super) fn upsert(
+    tx: &CoreTx<'_, LibraryTables>,
+    folder: &SessionFolder,
+    now_ms: i64,
+) -> Result<()> {
     let previous: Option<String> = tx
         .query_row(
             "SELECT defaults FROM core_library_folders WHERE id=? AND owner IS ?",

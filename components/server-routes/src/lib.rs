@@ -30,7 +30,7 @@ pub fn platform_routes(state: &AppState) -> Router<Arc<AppState>> {
     Router::new()
         .merge(cardea_authorization::routes())
         .merge(agents::routes())
-        .merge(doc_translation::routes())
+        .merge(doc_translation::routes(state.shutdown.clone()))
         .merge(peer_notices::routes())
         .merge(telemetry)
         .route("/healthz", get(healthz))

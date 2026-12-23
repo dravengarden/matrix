@@ -371,10 +371,8 @@
   },
   "components/server-runtime/src/server/background_commands/reconcile.rs": {
     "call:mark_background_command_running": 1,
-    "call:mark_call_notice_accepted": 1,
     "call:mark_call_notice_consumed": 1,
-    "call:mark_call_notice_unknown": 4,
-    "call:remove_queued_by_cmid": 3,
+    "call:remove_queued_by_cmid": 2,
     "call:settle_background_command": 1
   },
   "components/server-runtime/src/server/background_jobs.rs": {
@@ -502,6 +500,7 @@
     "store_write:AppendEvent": 2,
     "store_write:Barrier": 2,
     "store_write:ClearEvents": 2,
+    "store_write:DeleteSession": 1,
     "store_write:FreezeLineagePrefix": 1,
     "store_write:Moved": 3,
     "store_write:UpdateSessionUsage": 1
@@ -654,6 +653,8 @@
     "call:sync_value": 1
   },
   "components/server-runtime/src/server/library.rs": {
+    "call:begin_archive": 1,
+    "call:begin_restore": 1,
     "call:set_order": 1,
     "call:settle_library": 1,
     "ordering:folders": 5
@@ -722,7 +723,7 @@
     "call:mark_call_notice_consumed_for_result_read": 2,
     "call:mark_call_notice_unknown_if": 1,
     "call:record_ambiguous_notice_claim": 3,
-    "call:remove_queued_by_cmid": 3,
+    "call:remove_queued_by_cmid": 2,
     "call:remove_queued_by_id_if_cmid": 4,
     "call:restore_pending_notice_release": 3,
     "call:take_pending_notice_release": 1,
@@ -784,7 +785,8 @@
   "components/server-runtime/src/server/moved_rows.rs": {
     "call:project_moved_notices": 1,
     "call:project_turn_end": 1,
-    "call:settle_new_rows": 1
+    "call:settle_new_rows": 1,
+    "call:settle_restore": 1
   },
   "components/server-runtime/src/server/native_conversation_gc.rs": {
     "call:claim_native_conversation_purge": 1,
@@ -1335,9 +1337,6 @@
   "components/store/src/store/agent_api_operations/peer_watches.rs": {
     "call:update_peer_watch": 2
   },
-  "components/store/src/store/agent_api_operations/prompt_evidence.rs": {
-    "call:begin_with": 1
-  },
   "components/store/src/store/agents.rs": {
     "call:insert_private_tx": 2,
     "call:project_additions": 1,
@@ -1474,7 +1473,9 @@
     "call:project_missing_turns": 1,
     "call:purge_deleted_pg": 1,
     "call:purge_deleted_sqlite": 1,
-    "call:purge_orphaned_prompt_dispatches": 1
+    "call:purge_orphaned_prompt_dispatches": 1,
+    "call:settle_deleted_status": 1,
+    "sql:update:sessions": 1
   },
   "components/store/src/store/eval_sources/requests.rs": {
     "call:apply_binding": 2
@@ -1484,11 +1485,17 @@
   },
   "components/store/src/store/experiments/ledger.rs": {
     "call:move_domain": 2,
-    "call:restore_definitions": 2
+    "call:restore_definitions": 2,
+    "call:settle_deletions": 2
   },
   "components/store/src/store/experiments/ledger_main.rs": {
     "call:restore_decisions": 1,
     "sql:update:session_experiment_assignments": 1
+  },
+  "components/store/src/store/experiments/ledger_users.rs": {
+    "call:delete_main_user": 2,
+    "call:finish_deletions": 2,
+    "call:note_deletion": 1
   },
   "components/store/src/store/experiments/queries.rs": {
     "sql:insert_into:session_experiment_assignments": 1,
@@ -1501,6 +1508,7 @@
     "call:create_experiment_proposal": 2,
     "call:insert_experiment_decision_snapshot": 2,
     "call:insert_experiment_mcp_call_facts_batch": 2,
+    "call:settle_deletions": 1,
     "call:update_assignment_exposure": 4,
     "call:update_draft": 1,
     "call:update_experiment_draft": 3,
@@ -1519,6 +1527,12 @@
   "components/store/src/store/ledger_place.rs": {
     "call:set_moved_mark": 8,
     "call:write_main": 1
+  },
+  "components/store/src/store/library/documents.rs": {
+    "ordering:folders": 5
+  },
+  "components/store/src/store/library/documents/transfers.rs": {
+    "ordering:folders": 1
   },
   "components/store/src/store/library/folders.rs": {
     "ordering:folders": 2
@@ -1576,7 +1590,6 @@
   },
   "components/store/src/store/native_conversation_purges/mod.rs": {
     "call:claim_pg": 1,
-    "call:claim_sqlite": 1,
     "call:claim_with_ledger": 1,
     "call:release_claim_to_pending": 1,
     "call:settle_completed": 1,
@@ -1977,6 +1990,8 @@
   },
   "components/store/src/store/transcripts/new_rows.rs": {
     "call:mark_session_dirty": 1,
+    "call:note_restore": 2,
+    "sql:insert_into:settings": 1,
     "sql:update:sessions": 1
   },
   "components/store/src/store/turn_cache_facts/queries.rs": {

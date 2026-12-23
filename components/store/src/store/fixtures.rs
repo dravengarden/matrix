@@ -399,7 +399,9 @@ impl TranscriptHome {
         use crate::transcript::import::{Gate, Handover, finish};
         use crate::transcript::position::Position;
         let floor = self.dir.path().join("floor.json");
-        std::fs::write(&floor, r#"{"schema":1,"readerSchema":3}"#).unwrap();
+        let reader = crate::ledger_format::TRANSCRIPTS;
+        let text = format!(r#"{{"schema":1,"readerSchema":{reader}}}"#);
+        std::fs::write(&floor, text).unwrap();
         let positions = positions.iter().map(|(epoch, durable)| Position {
             worker_epoch: (*epoch).to_owned(),
             durable: *durable,

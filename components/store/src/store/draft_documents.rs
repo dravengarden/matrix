@@ -14,11 +14,12 @@ pub use trash::{
     DraftArchiveOptions, DraftMutationOutcome, DraftTombstone, DraftTrashRestoreRecord,
     PurgeDraftError, PurgeDraftTarget, RestoreReceiptRef,
 };
+pub(in crate::store) use trash::{has_unrepresented_acp_blocks, resolve_live_restore_parent};
 
 const MAX_BODY: usize = 2 * 1024 * 1024;
 const MAX_ENTRIES: usize = 10_000;
 /// Recovery snapshots per document.
-const HISTORY_LIMIT: i64 = 30;
+pub(in crate::store) const HISTORY_LIMIT: i64 = 30;
 /// Snapshot spacing, as Obsidian's File recovery: autosave writes every few
 /// hundred milliseconds of typing, so a snapshot per write would leave only
 /// the last minute in the history.
@@ -28,7 +29,11 @@ const HISTORY_INTERVAL_MS: i64 = 5 * 60 * 1000;
 /// first one, one that rested unchanged for an interval (the text before an
 /// editing session resumed), or one an interval after the newest snapshot
 /// (periodic snapshots while writing continuously).
-fn keeps_snapshot(now: i64, replaced_at: i64, newest_snapshot_at: Option<i64>) -> bool {
+pub(in crate::store) fn keeps_snapshot(
+    now: i64,
+    replaced_at: i64,
+    newest_snapshot_at: Option<i64>,
+) -> bool {
     newest_snapshot_at.is_none_or(|newest| {
         now - replaced_at >= HISTORY_INTERVAL_MS || replaced_at - newest >= HISTORY_INTERVAL_MS
     })
@@ -134,7 +139,8 @@ impl From<&DraftDocument> for DraftSnapshotSummary {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum DraftResult {
     Applied(DraftDocument),
     Conflict(Option<DraftDocument>),
@@ -145,7 +151,7 @@ pub enum DraftResult {
 /// Strip fields added after the base Controller so `draft_documents.value`,
 /// `draft_documents.metadata`, and `draft_document_history.value` stay 100%
 /// readable if the Controller rolls back.
-pub(super) fn legacy_stored(doc: &DraftDocument) -> DraftDocument {
+pub(in crate::store) fn legacy_stored(doc: &DraftDocument) -> DraftDocument {
     let mut stored = doc.clone();
     stored.trashed_at_ms = None;
     stored.source_session_id = None;
@@ -208,7 +214,7 @@ fn apply_create(
     Ok(())
 }
 
-fn apply(
+pub(in crate::store) fn apply(
     entries: &[DraftDocument],
     mutation: &DraftMutation,
     now: i64,

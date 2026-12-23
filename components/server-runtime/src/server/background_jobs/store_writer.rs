@@ -872,11 +872,8 @@ impl PendingQueue {
 
     /// Sessions with a write that failed and is tried again.
     fn retrying(&self) -> HashSet<&str> {
-        let writes = self.units.iter().filter_map(|unit| match unit {
-            PendingUnit::Other { write, .. } => write.persistence_ordering_lane(),
-            _ => None,
-        });
-        writes.collect()
+        let units = self.units.iter();
+        units.filter_map(PendingUnit::other_lane).collect()
     }
 
     fn retained_items(&self) -> usize {

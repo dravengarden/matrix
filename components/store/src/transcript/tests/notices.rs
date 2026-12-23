@@ -535,3 +535,22 @@ async fn an_actors_echo_needs_its_origin() {
         assert_eq!(all[0].0, "call-notice:s-a consumed turn_completed 2");
     }
 }
+
+/// Nobody could read the echo at first. When it turns up it counts, but only for
+/// a session whose actor sends its notices.
+#[tokio::test]
+async fn a_late_echo_settles_an_unreadable_one() {
+    use crate::store::{ECHO_UNREADABLE, NoticeDeliveryState};
+    let home = directory();
+    let old = moved(home.path(), &[prompt(0, "call-notice:s-a", "a"), end(1)]).await;
+    let lost = (NoticeDeliveryState::Unknown, ECHO_UNREADABLE);
+    let settled = old
+        .store
+        .settle_told_notice("s", "call-notice:s-a", lost, 5);
+    assert!(settled.await.unwrap());
+    let state = || notices(&old.db, "s")[0].0.clone();
+    old.store.project_moved_notices("s", 0).await.unwrap();
+    assert_eq!(state(), "call-notice:s-a unknown echo_unreadable ");
+    old.store.project_actor_notices("s", 0).await.unwrap();
+    assert_eq!(state(), "call-notice:s-a consumed turn_completed 0");
+}

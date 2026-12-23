@@ -56,10 +56,10 @@ uninstall has already removed its inventory entry. Inspect the original
 uninstall history instead of retrying under another identity.
 
 Everything else convergence already refuses still applies: a release that is
-not `ready` or that does not declare the platform is not a target, a Plugin
-holding an active session lease is not recycled under a live worker, an
+not `ready` or that does not declare the platform is not a target, an
 installed version ahead of the Catalog is never downgraded, and each step
-carries one deterministic operation identity.
+carries one deterministic operation identity. Running sessions do not hold an
+upgrade back; see [converging](agent-driven-plugin-release.md#converging-instead-of-typing-digests).
 
 ## Why the client has no buttons
 

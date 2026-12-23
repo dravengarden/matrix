@@ -817,6 +817,16 @@ impl MovedLane {
     }
 }
 
+impl super::PendingUnit {
+    /// The session of a write that is not grouped with others.
+    pub(super) fn other_lane(&self) -> Option<&str> {
+        match self {
+            Self::Other { write, .. } => write.persistence_ordering_lane(),
+            _ => None,
+        }
+    }
+}
+
 /// Whether a write must not happen when rows before it are missing.
 fn needs_rows(write: &StoreWrite) -> bool {
     store_write_ack_id(write).is_some()
