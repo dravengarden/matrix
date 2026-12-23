@@ -17,6 +17,7 @@ import {
   type DropCause,
   type SpoolLimits,
 } from "./uiSignalSpool";
+import { storageFailureFields } from "./actionErrorMessage";
 import { productSyncPrincipal } from "./productSyncIdentity";
 import {
   clearProductSignalSpool,
@@ -584,6 +585,7 @@ export class UiTelemetryClient {
           ? error.name
           : "unavailable",
       phase: "persistence",
+      ...storageFailureFields(error),
     });
   }
 

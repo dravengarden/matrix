@@ -84,6 +84,7 @@ pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<
     // missing worker become Interrupted.
     hub.set_residency_store(store.clone());
     hub.restore_reconciling_runtime_with_cold_tails(restored, &cold_projections);
+    super::library::transfers::hold_open(store, hub).await?;
     lap!("hub_restore");
     let dispatches = store
         .recent_prompt_dispatches(crate::store::prompt_dispatches::STARTUP_HYDRATE_PER_SESSION)
@@ -489,6 +490,7 @@ pub async fn open_persistence(
         super::startup_phases::done("migrations");
         ledger::locate_transcripts(args, &store).await?;
         ledger::locate_moved(args, &store).await?;
+        ledger::locate_records(args, &store).await?;
         // Before retiring account rows, validate the credentials and sessions.
         // A previously admitted dataset can settle rejected intake rows here.
         provider_accounts::retirement::admit_store(provider_auth, &store, service_id)

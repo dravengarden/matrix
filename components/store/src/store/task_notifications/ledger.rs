@@ -182,13 +182,17 @@ pub fn claimed(db: &Connection, push: &str) -> Result<Vec<Delivery>> {
     deliveries(db, "d.push=?1 ORDER BY i.dedupe_key", [push])
 }
 
-/// How many pushes have not reported yet.
+/// How many pushes have not reported yet. One whose report is parked keeps its
+/// deliveries claimed, but it is not running.
 ///
 /// # Errors
 /// When the ledger cannot be read.
 pub fn open_pushes(db: &Connection) -> Result<usize> {
     let open: i64 = db.query_row(
-        "SELECT count(DISTINCT push) FROM core_notifications_deliveries WHERE push IS NOT NULL",
+        "SELECT count(DISTINCT d.push) FROM core_notifications_deliveries d
+         JOIN effects e ON e.effect_id=d.push
+         LEFT JOIN effect_schedule s ON s.effect_id=d.push
+         WHERE d.push IS NOT NULL AND coalesce(s.reported,0)=0",
         [],
         |row| row.get(0),
     )?;

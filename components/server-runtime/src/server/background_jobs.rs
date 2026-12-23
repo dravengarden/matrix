@@ -218,7 +218,7 @@ pub async fn record_lifecycle_incident(
         );
         let incident_id = format!("turn-error:{}:{}", envelope.session_id, envelope.seq);
         store
-            .upsert_runtime_incident(&crate::store::RuntimeIncidentWrite {
+            .note_runtime_incident(&crate::store::RuntimeIncidentWrite {
                 id: incident_id.clone(),
                 occurred_at_ms,
                 source: "controller".to_owned(),
@@ -264,7 +264,7 @@ pub async fn record_lifecycle_incident(
     };
     if let Some(recovery_outcome) = lifecycle_incident_recovery_outcome(*status) {
         let recovered = store
-            .recover_runtime_incident(&envelope.session_id, occurred_at_ms, recovery_outcome)
+            .note_incident_recovery(&envelope.session_id, occurred_at_ms, recovery_outcome)
             .await?;
         if recovered > 0 {
             tracing::info!(
@@ -295,7 +295,7 @@ pub async fn record_lifecycle_incident(
     );
     let incident_id = format!("lifecycle:{}:{}", envelope.session_id, envelope.seq);
     store
-        .upsert_runtime_incident(&crate::store::RuntimeIncidentWrite {
+        .note_runtime_incident(&crate::store::RuntimeIncidentWrite {
             id: incident_id.clone(),
             occurred_at_ms,
             source: "controller".to_owned(),
@@ -776,7 +776,7 @@ pub async fn apply_store_write(store: &Store, write: &StoreWrite) -> anyhow::Res
                 Sha256::digest(format!("{classification}:{message}").as_bytes())
             );
             store
-                .upsert_runtime_incident(&crate::store::RuntimeIncidentWrite {
+                .note_runtime_incident(&crate::store::RuntimeIncidentWrite {
                     id: id.clone(),
                     occurred_at_ms: *occurred_at_ms,
                     source: "controller".to_owned(),

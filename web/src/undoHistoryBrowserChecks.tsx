@@ -164,7 +164,7 @@ export async function runUndoHistoryBrowserChecks(): Promise<void> {
     check(rows()[1]!.textContent?.includes("retry safely"), "a failed undo shows its reason");
     check(!button("Undo", rows()[1]!), "a failed undo is not offered again");
     check(
-      globalThis.localStorage.getItem("cowboy.undoHistory.v1")?.includes("1 call cleared"),
+      globalThis.localStorage.getItem("matrix.undoHistory.v1")?.includes("1 call cleared"),
       "history survives a reload",
     );
     const closeHistory = document.querySelector<HTMLButtonElement>(
@@ -179,7 +179,7 @@ export async function runUndoHistoryBrowserChecks(): Promise<void> {
     flushSync(() => root.unmount());
     container.remove();
     globalThis.fetch = realFetch;
-    globalThis.localStorage.removeItem("cowboy.undoHistory.v1");
+    globalThis.localStorage.removeItem("matrix.undoHistory.v1");
     globalThis.removeEventListener("error", onError);
     console.error = realConsoleError;
   }

@@ -34,6 +34,7 @@ import {
   type TelemetrySummary,
   writeFileGuarded,
 } from "./field.ts";
+import { askController } from "./cache-telemetry.ts";
 import {
   agentManifests,
   audit,
@@ -112,6 +113,9 @@ export type PeriodicAuditReport = {
 export type PeriodicAuditOptions = {
   repoRoot?: string;
   database?: string;
+  /** The Controller binary and the state directory of its Home. */
+  controller?: string;
+  home?: string;
   usageFile?: string;
   quotaHistoryPath?: string;
   days?: number;
@@ -259,7 +263,12 @@ export async function runPeriodicAudit(
         threshold: options.driftThreshold ?? 0.3,
       });
       const deepseekGateway = readDeepSeekGatewayStats(database, since);
-      const cacheTelemetry = readCacheTelemetryAudit(database, windowDays, nowMs);
+      const cacheTelemetry = readCacheTelemetryAudit(
+        database,
+        windowDays,
+        nowMs,
+        askController(options.controller, options.home, database),
+      );
       fieldTelemetry = {
         available: true,
         window_days: windowDays,
@@ -522,7 +531,10 @@ export function renderMarkdown(report: PeriodicAuditReport): string {
     const ct = ft.cache_telemetry;
     const state = [
       ct.projection === "incomplete" ? "backfill incomplete" : "",
-      ct.moved_sessions > 0
+      (ct.moved_turns_without_facts ?? 0) > 0
+        ? `${ct.moved_turns_without_facts} turns of moved sessions lack their facts`
+        : "",
+      ct.moved_sessions > 0 && ct.moved_turns_without_facts === null
         ? `completeness unknown for ${ct.moved_sessions} moved sessions`
         : "",
     ]
@@ -662,6 +674,8 @@ if (import.meta.main) {
     ? "/var/lib/matrix/matrix.sqlite3"
     : "/var/lib/cowboy/cowboy.sqlite3";
   const database = option("--database") ?? defaultDatabase;
+  const controller = option("--controller");
+  const home = option("--home");
   const usageFile = option("--usage-file");
   const days = Number(option("--days") ?? "14");
   const asOf = option("--as-of");
@@ -683,6 +697,8 @@ if (import.meta.main) {
   const report = await runPeriodicAudit({
     repoRoot,
     database,
+    controller,
+    home,
     usageFile,
     quotaHistoryPath,
     days,

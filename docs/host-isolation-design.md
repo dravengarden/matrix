@@ -118,6 +118,25 @@ Fourteen days of production L0 telemetry on OVH recorded 122 `cowboy.machine.hea
 
 This confirmed the **A broker-side stall** row above: neither L-split nor L-lane would have helped. Offloading blocking `MachinePluginStore` operations to `spawn_blocking` and scoping non-Agent inventory queries (`inventory_non_agent`) away from Agent Provider runtime archives eliminates every observed OVH stall as a host-only Machine release; L-split and L-lane remain deferred until future L0 telemetry shows actual worker-cgroup pressure.
 
+#### L0 finding (Hawk, 2026-12-22)
+
+Between 09:11 and 09:36 UTC the broker isolated four healthy sessions after
+48-59 s of silence. This time the first row of the table was the cause:
+
+- The shared agents slice stood at 69.5 GB against `MemoryHigh` 68.7 GB (64 GiB),
+  with 125,000 to 384,000 `high` events per gap. The host itself had about half
+  of its memory available.
+- The workers' own cgroups had every task waiting for memory for 37-53 % of the
+  gap. The broker ran in another slice, with at most 0.6 ms of stall and 4 ms
+  of lag.
+
+A throttled worker is alive, so stopping it loses its turn and frees almost
+nothing. The sweep now waits for a worker whose latest cgroup sample shows such a
+stall, up to the 300 s it already allows for queued output
+(`machine_broker/heartbeat_sweep.rs`). This uses the sampler's readings, so
+`diagnostics.heartbeat_gap_sampler = false` restores the earlier rule. It does
+not remove the throttling: L-split, or a different slice limit, still would.
+
 ### L0 requirements
 
 Revision 3.1 amends this section with the round-3 findings

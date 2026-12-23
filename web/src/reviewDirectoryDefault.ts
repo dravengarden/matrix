@@ -175,6 +175,31 @@ export function resolveReviewDirectory(
   };
 }
 
+/** What Review reads for a session, and whether that is another code context.
+ * Automatic resolves to the session's own worktree, which is not a project
+ * override: remote PRs and linked sessions are offered only without one. */
+export function reviewCodeContext<
+  Explicit extends { sessionId: string; cwd: string },
+  Bound extends { sessionId: string; cwd: string },
+>({ explicit, resolved, ownerSessionId, bound, executionUsable }: {
+  explicit: Explicit | undefined;
+  resolved: { context?: ReviewDirectoryContext; error?: string };
+  ownerSessionId: string | null;
+  bound: Bound | null;
+  executionUsable: boolean;
+}): {
+  project: Explicit | (ReviewDirectoryContext & { ownerSessionId: string | null }) | undefined;
+  workspace: Explicit | (ReviewDirectoryContext & { ownerSessionId: string | null }) | Bound | null;
+} {
+  const project = explicit ??
+    (resolved.context && resolved.context.sessionId !== ownerSessionId
+      ? { ...resolved.context, ownerSessionId }
+      : undefined);
+  if (project) return { project, workspace: project };
+  const readable = !resolved.error && bound && (bound.cwd || !executionUsable);
+  return { project: undefined, workspace: readable ? bound : null };
+}
+
 export function reviewDirectoryLabel(
   value: string | null | undefined,
   machines: readonly MachineSummary[],

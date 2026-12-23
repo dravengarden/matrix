@@ -130,6 +130,52 @@ async fn a_purge_skips_only_the_session_that_cannot_be_read() {
     assert_eq!(count(&old, facts), 1);
 }
 
+/// The same number, as another process reads it beside the Controller.
+async fn beside(old: &Old, home: &std::path::Path) -> anyhow::Result<usize> {
+    let main = old.db.path().unwrap();
+    let artifacts = std::path::Path::new(main).with_file_name("images");
+    let store = Store::connect_read_only(&format!("sqlite://{main}"), artifacts).await?;
+    store.locate_transcripts(home.to_owned()).await?;
+    store.moved_turns_without_facts(0, i64::MAX).await
+}
+
+#[tokio::test]
+async fn the_store_knows_which_turns_of_moved_sessions_lack_their_facts() {
+    let old = Old::new().await;
+    let home = directory();
+    let ledger = Ledger::start(open_home(home.path()));
+    session(&old, "here", OTHER).await;
+    session(&old, "moved", CHILD).await;
+    let missing = async |since, until| old.store.moved_turns_without_facts(since, until).await;
+    const END: i64 = i64::MAX;
+    assert_eq!(missing(0, END).await.unwrap(), 0, "nothing has moved");
+    let empty = directory();
+    let elsewhere = beside(&old, empty.path()).await;
+    assert_eq!(elsewhere.unwrap(), 0, "no ledger, and no mark");
+
+    move_out(&old, &ledger, "moved").await;
+    assert!(missing(0, END).await.is_err(), "unknown, not zero");
+    assert!(beside(&old, empty.path()).await.is_err());
+    std::fs::write(empty.path().join("home.sqlite3"), "no database at all").unwrap();
+    assert!(beside(&old, empty.path()).await.is_err());
+    assert_eq!(beside(&old, home.path()).await.unwrap(), 1);
+
+    let root = home.path().to_owned();
+    old.store.locate_transcripts(root).await.unwrap();
+    assert_eq!(missing(0, END).await.unwrap(), 1);
+    let ended = "SELECT created_at_ms FROM core_transcript_rows WHERE event_kind = 'turn_end'";
+    let ledger_file = rusqlite::Connection::open(home.path().join("home.sqlite3")).unwrap();
+    let ended: i64 = ledger_file.query_row(ended, [], |row| row.get(0)).unwrap();
+    for (since, until, count) in [(ended, ended + 1, 1), (0, ended, 0), (ended + 1, END, 0)] {
+        assert_eq!(missing(since, until).await.unwrap(), count);
+    }
+
+    let stored = old.store.project_turn_end("moved", 2, false).await;
+    assert!(stored.unwrap());
+    assert_eq!(missing(0, END).await.unwrap(), 0);
+    assert_eq!(beside(&old, home.path()).await.unwrap(), 0);
+}
+
 /// Let a purge of `child` begin. The state, and the detail of a kept one.
 async fn claim(old: &Old, child: &str) -> (String, Option<String>) {
     old.db

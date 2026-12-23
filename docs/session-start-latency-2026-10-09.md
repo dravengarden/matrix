@@ -244,7 +244,10 @@ verify with POSIX cksum, and `agent_transcript_path` gets the same private
 incremental copy. Only a new transcript file or a lost cache sends a full copy.
 
 Metrics: `cowboy.execution.tool_overhead` records, per call, the whole duration
-less the keeper's measured backend time (the command and any requested wait);
+less the keeper's measured backend time (the command and any requested wait).
+Ordinary `process/read` polls keep one record per session and minute, whose
+`count` includes the polls folded into it; polls with a second or more of
+overhead are always recorded.
 `cowboy.session.startup.<phase>` records startup milestones. Both are
 `duration_ms` histograms in `cowboy logs metrics`. Executors started before this
 release do not time replies; their calls appear as

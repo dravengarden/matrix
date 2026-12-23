@@ -89,6 +89,8 @@ const PHRASES: &[(&str, &str)] = &[
     ("Connection reset", "connection_reset"),
     ("Connection refused", "connection_refused"),
     ("timed out", "timeout"),
+    (super::source::REMOTE_READER_FAILED, "remote_reader_failed"),
+    ("remote source unavailable", "remote_source_unavailable"),
 ];
 
 /// The reason for a Cowboy-worded error message.

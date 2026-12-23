@@ -43,13 +43,17 @@ pub(in crate::store) trait Domain: CoreTables + Sized {
     fn place(store: &Store) -> &Place<Self>;
     /// Every row of the main Store, sorted.
     fn read_main(store: &Store) -> impl Future<Output = Result<Self::Rows>> + Send;
-    /// Make the main Store have exactly these rows again, and compare them,
-    /// in one commit.
-    fn write_main(store: &Store, rows: Self::Rows) -> impl Future<Output = Result<()>> + Send;
     /// Every row of the ledger, sorted.
     fn read(db: &Connection) -> Result<Self::Rows>;
     /// Store the rows and the row in `core_<NAME>_moved`.
     fn write(tx: &CoreTx<'_, Self>, rows: &Self::Rows, at_ms: i64) -> Result<()>;
+}
+
+/// A domain that can also move back.
+pub(in crate::store) trait Return: Domain {
+    /// Make the main Store have exactly these rows again, and compare them,
+    /// in one commit.
+    fn write_main(store: &Store, rows: Self::Rows) -> impl Future<Output = Result<()>> + Send;
     /// Remove every row, and the one in `core_<NAME>_moved`.
     fn clear(tx: &CoreTx<'_, Self>) -> Result<()>;
 }
@@ -403,6 +407,19 @@ impl Store {
         }
     }
 
+    /// The main Store, if the domain is there. Unlike `stay` it never asks a
+    /// ledger, so only a move can hold it up.
+    pub(in crate::store) async fn stay_in_main<D: Domain>(&self) -> Option<Stay<'_>> {
+        let source = D::place(self).source.read().await;
+        matches!(&*source, Source::Main).then(|| Stay(source))
+    }
+
+    /// Whether the ledger has the domain and the Home is open.
+    pub(in crate::store) async fn is_open<D: Domain>(&self) -> bool {
+        let place = D::place(self);
+        matches!(&*place.source.read().await, Source::Home(_)) && place.ledger.get().is_some()
+    }
+
     /// One request at a time looks, and nobody waits for it.
     async fn look_again<D: Domain>(&self) -> Result<()> {
         let place = D::place(self);
@@ -532,7 +549,7 @@ impl Store {
     ///
     /// # Errors
     /// A failure leaves it where the next start finds it.
-    pub(in crate::store) async fn return_domain<D: Domain>(&self, ledger: &Ledger) -> Result<()> {
+    pub(in crate::store) async fn return_domain<D: Return>(&self, ledger: &Ledger) -> Result<()> {
         let mut place = D::place(self).source.write().await;
         let home = match &*place {
             Source::Home(home) => home.path.clone(),
@@ -564,7 +581,7 @@ impl Store {
         }
     }
 
-    async fn export_domain<D: Domain>(&self, ledger: &Ledger, rows: D::Rows) -> Result<()> {
+    async fn export_domain<D: Return>(&self, ledger: &Ledger, rows: D::Rows) -> Result<()> {
         D::write_main(self, rows.clone()).await?;
         #[cfg(any(test, feature = "test-support"))]
         faults::hit("before the ledger commit")?;

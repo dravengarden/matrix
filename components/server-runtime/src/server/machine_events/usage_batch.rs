@@ -75,6 +75,8 @@ pub enum Settled {
 
 /// Store the accepted events, and keep each broken one as an incident. An
 /// error leaves the whole batch to the Machine; repeating it changes nothing.
+/// After the acknowledgement the incident is the only copy of a broken event, so
+/// never store it with `note_runtime_incident`, which may give up.
 pub async fn settle(
     store: &Store,
     machine_id: &str,

@@ -949,6 +949,8 @@ async fn start_home_actors(
         let (store, placement) = (state.store.as_ref(), &state.project_placement);
         domains = home_domains::connect(store, placement, files, &home.service).await;
         principal::start(state.store.as_ref(), &home.service).await;
+        matrix_server_runtime::server::doc_translation::start(state.store.as_ref(), &home.service)
+            .await;
         library::start(state.store.as_ref(), &home.service).await;
     }
     matrix_server_runtime::server::session_supervisor::start(
@@ -956,7 +958,10 @@ async fn start_home_actors(
         home.map(|opened| &opened.service),
     )
     .await;
-    notifications::connect(state, home.map(|opened| &opened.service)).await;
+    let service = home.map(|opened| &opened.service);
+    principal::connect_acknowledgements(state.store.as_ref(), service).await;
+    connect_incidents(state.store.as_ref(), service).await;
+    notifications::connect(state, service).await;
     let home = home?;
     quota_actor::start(&state.accounts, &home.service).await;
     let mut effects = swarms::install(state, &home.service).await;
@@ -966,6 +971,22 @@ async fn start_home_actors(
         .start_actors(effects, state.shutdown.clone())
         .await;
     domains
+}
+
+/// Give the incidents the open Home, if it has them.
+async fn connect_incidents(
+    store: Option<&crate::store::Store>,
+    home: Option<&Arc<home_admission_http::HomeAdmissionHttpService>>,
+) {
+    let (Some(store), Some(home)) = (store, home) else {
+        return;
+    };
+    let Some(ledger) = home.ledger().await else {
+        return;
+    };
+    if let Err(error) = store.connect_incidents(&ledger).await {
+        tracing::error!(error = format!("{error:#}"), "incidents are unavailable");
+    }
 }
 
 async fn serve_axum(
