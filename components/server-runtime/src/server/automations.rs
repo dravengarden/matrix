@@ -53,8 +53,9 @@ pub struct Coordinator {
     pub stop_wake: Arc<Notify>,
     pub in_flight_runs: Arc<parking_lot::Mutex<std::collections::HashSet<String>>>,
     retry_backoff: Arc<parking_lot::Mutex<std::collections::HashMap<String, RetryBackoffEntry>>>,
-    /// Set at startup if the Home runs the Pack; None if it could not open.
-    ledger: Arc<OnceLock<Option<ledger::Ledger>>>,
+    /// Set at startup if the Home runs the Pack. An error if it could not open,
+    /// with the reason if the owner can act on it.
+    ledger: Arc<OnceLock<Result<ledger::Ledger, Option<ledger::NotMoved>>>>,
     /// Prepared runs that wait for their turn to send a prompt.
     launches: Arc<parking_lot::Mutex<std::collections::HashMap<String, engine::launch::Start>>>,
 }
@@ -72,24 +73,34 @@ pub async fn install(
         return Default::default();
     }
     let opened = ledger::Ledger::open(home, store.clone()).await;
-    let ledger = opened
-        .inspect_err(|error| tracing::error!(%error, "Automations could not be opened"))
-        .ok();
-    if ledger.is_none() {
+    let ledger = opened.map_err(|error| {
+        tracing::error!(%error, "Automations could not be opened");
+        let reason = error.downcast_ref().copied();
         // Nobody can say which Agents the automations use.
-        store.set_agent_use(Arc::new(|_, _| {
-            Box::pin(async { anyhow::bail!("automations_unavailable") })
+        store.set_agent_use(Arc::new(move |_, _| {
+            Box::pin(async move { Err(unavailable(reason)) })
         }));
-    }
+        reason
+    });
     let _ = state.automations.ledger.set(ledger);
     state.automations.wake();
     effects::handlers(state)
 }
 
+fn unavailable(reason: Option<ledger::NotMoved>) -> anyhow::Error {
+    reason.map_or_else(|| anyhow::anyhow!("automations_unavailable"), Into::into)
+}
+
 impl Coordinator {
+    /// Why automations are off, if the owner has to repair something.
+    #[must_use]
+    pub fn not_moved(&self) -> Option<ledger::NotMoved> {
+        self.ledger.get()?.as_ref().err().copied().flatten()
+    }
+
     #[must_use]
     pub fn ledger(&self) -> Option<&ledger::Ledger> {
-        self.ledger.get().and_then(Option::as_ref)
+        self.ledger.get()?.as_ref().ok()
     }
 
     /// An owner's automations as clients see them. A host without Automations
@@ -123,8 +134,8 @@ impl Coordinator {
     /// None if the host does not offer Automations, an error if it should.
     pub fn ledger_or_none(&self) -> anyhow::Result<Option<&ledger::Ledger>> {
         match self.ledger.get() {
-            Some(None) => anyhow::bail!("automations_unavailable"),
-            Some(Some(ledger)) => Ok(Some(ledger)),
+            Some(Err(reason)) => Err(unavailable(*reason)),
+            Some(Ok(ledger)) => Ok(Some(ledger)),
             None => Ok(None),
         }
     }

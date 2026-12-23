@@ -171,7 +171,7 @@ Every unlisted combination is rejected. `read_only_snapshot` is read-only at bot
 - `server/automations/ledger.rs` is the only caller. It checks what the Pack cannot see: grants, the runs of other automations, and the owner's quotas. One Controller lock makes these decisions one at a time. It is always taken before the Store and never held while a prompt or a network call is sent.
 - An automation keeps its newest 100 ended runs (those nobody has seen are dropped last) and 100 receipts. An older run can still be read by its ID. The text of one revision is at most 1,000,000 bytes as JSON.
 - A host offers Automations only if its Home runs the Pack (`pack_runtime.components`). Without it, lists are empty and every other call answers `503`.
-- **Import**: at start, rows of earlier releases (`automations` and its child tables) are copied one way. The rows stay untouched, and an automation that has an actor is never imported again. To go back to an earlier release, remove the component first; that release continues with the old rows and does not know later changes.
+- **Rows of earlier releases** (`automations` and its child tables) are not read or imported any more; only their IDs are compared at start. If one of them has no actor, automations do not open: nothing runs, nothing is changed, and each request says why (`automations_not_moved`). The rest of the Controller starts normally. A release that still imports can move them. To go back to an earlier release, remove the component first; that release continues with the old rows and does not know later changes.
 - `automation_notification_prefs`, `web_push_subscriptions` and `web_push_subscription_capabilities` stay in SQL, because they belong to a browser and not to an automation.
 
 ### 5.2 Agents
