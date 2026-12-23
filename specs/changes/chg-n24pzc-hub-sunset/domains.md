@@ -622,6 +622,133 @@ do not restart in order to repair.
 | `unreadable` | The ledger cannot be read now. After a move the last placement stays in use; after a start nothing is allowed until it can be read | Wait and read `project-policies` again, which looks once a second. If it stays, report the error of the journal |
 | `lost` | The mark says moved, and the ledger has no placement. No new session is placed anywhere | Stop. A person finds the ledger: a wrong `state_dir` or a restored old copy |
 
+## Switching the catalog
+
+Later than the three, and not possible yet: no release has format 10 in `WRITES`. How
+the catalog is served is in `spec.md`, "Moving the catalog".
+
+### Before `WRITES` may have the format
+
+1. **A reader release.** `READER` is 5. It may be 10 only in a release that serves the
+   formats 6 to 9 completely as well, because reader N reads everything up to N. The
+   tracks of the acknowledgements, the library, the notifications and the incidents
+   have to confirm that. The release must have the repair that waits for the owner's
+   actor (`a_change_whose_caller_has_gone_reaches_the_copy`), because it is also the
+   release that a rollback selects.
+2. **Claude.** The catalog moves as a whole, with the Agents of Claude. Its move waits
+   for Stage 8, or for a decision of the owner to do it earlier.
+3. **A restore.** Not tested: a main Store and a ledger from different backups. The
+   ledger decides. If it is the older one, the repair removes newer Agents from the
+   copy, or fails where a session refers to them, and then what needs the copy is
+   refused. Needed: a test for both orders, and the steps for a person.
+4. **An alarm.** A copy that cannot be repaired, and a profile that does not follow its
+   defaults, are only lines in the journal. A signal needs the approval of the owner.
+5. **PostgreSQL.** The tests with a moved catalog have to pass there too.
+6. **A new trial** of all rows on a private copy with the release that will move them
+   (`real_rows_move_unchanged`). The number of rows changes with each release that
+   brings Skills.
+
+Then, as for the placement: the reader release is activated and accepted, and only a
+later one adds 10 to `WRITES`.
+
+### Raising the floor
+
+The steps and commands are those of the placement. The reader release must show
+`readerSchema` 10 or more. The release to activate must show the same and `writerSchema`
+10, and the floor is 10 afterwards. From then on no release that reads less than 10 can
+run on this host, also if nothing ever moves.
+
+### The move
+
+**Preconditions**
+
+1. The floor is 10, and the release with 10 in `WRITES` serves.
+2. The newest backup set is complete and younger than a day, with the main Store and
+   the ledger in it.
+3. Nobody edits Agents, routes, resources or defaults meanwhile, and no Agent is being
+   replaced. An edit would wait and then succeed.
+4. The last trial of item 6 above was equal in all rows and answers.
+
+**Before**, with `$M` as for the placement:
+
+| Read | Expected |
+| --- | --- |
+| `$M home-domains` | `floor` 10, 10 in `writes`, catalog `main` with `may_move` true |
+| The Agents in the app, one of each Provider | Keep name, model, tools and Skills |
+| Journal of `matrix.service` since its start | No error that names the catalog |
+
+**Command**
+
+    $M home-domains --domain catalog --to home
+
+On a copy of the live rows it took 10 ms. Whatever reads the catalog waits that long,
+also the check before a prompt. No prompt is sent because of the move, and no session
+starts. No restart is needed.
+
+**After**
+
+| Read | Expected |
+| --- | --- |
+| `$M home-domains` | catalog `home`, the others unchanged |
+| `SELECT rows FROM core_catalog_moved` in the ledger, read-only | The number of all rows at the move |
+| `SELECT count(*) FROM core_catalog_owed` | 0. During a change it can be 1 for a moment |
+| `SELECT reader FROM ledger_use` | At least 10 |
+| The comparison below | For each table two equal numbers, then `0` and `0` |
+| The Agents in the app | As before |
+| Journal of `matrix.service` | `a domain was moved`, with `took_ms`; no `the copy of the catalog is not up to date` |
+
+The comparison only reads, and prints numbers but no contents. `S` is the file of the
+main Store and `L` is `home.sqlite3` in the state directory of the Home:
+
+    same() {  # main table, its columns, ledger table, its columns, filter
+      sqlite3 -readonly "$S" "
+        ATTACH 'file:$L?mode=ro' AS home; BEGIN;
+        CREATE TEMP VIEW a AS SELECT $2 FROM main.$1;
+        CREATE TEMP VIEW b AS SELECT $4 FROM home.$3 WHERE ${5:-1};
+        SELECT '$1', (SELECT count(*) FROM a), (SELECT count(*) FROM b),
+          (SELECT count(*) FROM (SELECT * FROM a EXCEPT SELECT * FROM b)),
+          (SELECT count(*) FROM (SELECT * FROM b EXCEPT SELECT * FROM a));"
+    }
+    same agents owner_user_id,id,name,current_revision,archived,generation_key,slug,alias_of,model_override \
+      core_catalog_agents owner,id,name,current_revision,archived,generation_key,slug,alias_of,model_override
+    same agent_revisions owner_user_id,agent_id,revision,schema_version,payload \
+      core_catalog_revisions owner,agent,revision,schema_version,payload
+    for k in policy_profiles skills mcp_servers; do
+      same $k owner_user_id,id,revision,schema_version,payload,digest,archived \
+        core_catalog_resources owner,id,revision,schema_version,payload,digest,archived "kind='$k'"
+      same agent_$k owner_user_id,agent_id,agent_revision,resource_id,resource_revision,constraints \
+        core_catalog_links owner,agent,agent_revision,resource,resource_revision,constraints "kind='$k'"
+    done
+    same routes owner_user_id,id,role,class,schema_version,agent_ids,revision,pinned_revisions,overlay \
+      core_catalog_routes owner,id,role,class,schema_version,agent_ids,revision,pinned_revisions,overlay
+    same agent_replacements owner_user_id,operation_id,digest,receipt \
+      core_catalog_replacements owner,operation,digest,receipt
+
+Then change the name of an Agent that no session of Claude uses, change it back, and
+compare again. Look once more after the next ordinary restart. No restart only for this.
+
+**The way back**, at any time, with this release or the reader:
+
+    $M home-domains --domain catalog --to main
+
+It took 8 ms. It first settles what the ledger owes, then makes the tables equal to the
+ledger, clears the ledger's rows and removes the mark. Expected: catalog `main`, no row
+in `core_catalog_moved` and in the other `core_catalog_*` tables, and the Agents as they
+were last. `ledger_use` and the floor stay at 10.
+
+**If it stops halfway.** Never edit a row, the mark or the copy by hand, and do not
+restart in order to repair. The table of the placement holds for the answers of the
+command. In addition:
+
+| Seen | Meaning | Do |
+| --- | --- | --- |
+| `a change of the catalog is not finished; try again` on the way back | A change whose caller has gone was still running. Nothing changed | Repeat the command |
+| `the main Store and the ledger make different catalogs` for one change | The copy differed. Nothing was written, and the next use repairs it | Repeat the change once. If it comes again, report it and take the catalog back |
+| `the copy of the catalog is not up to date` in the journal | The repair failed. Each use tries again and is refused until it succeeds | Report the error beside it. Do not go back: that needs the repair too |
+| `Session policy unavailable` at a prompt | The catalog could not be read. The prompt stays in the queue and is not sent by itself | Find the cause first. Then a person sends it |
+| `unreadable` | The ledger cannot be read now. Everything that needs the catalog is refused | Wait and read the status again. If it stays, report the error of the journal |
+| `lost` | The mark says moved, and the ledger has no catalog. The copy never answers for it | Stop. A person finds the ledger |
+
 ## Slices
 
 Smallest first. None changes behavior, and none touches a Provider, a worker or a
