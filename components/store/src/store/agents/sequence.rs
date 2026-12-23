@@ -219,6 +219,24 @@ async fn damaged_rows(store: &Store) -> Result<()> {
     Ok(())
 }
 
+/// The export of a damaged row stops the start.
+///
+/// # Errors
+/// When a statement fails.
+pub async fn without_damage(store: &Store) -> Result<()> {
+    for table in [
+        "agent_policy_profiles",
+        "policy_profiles",
+        "routes",
+        "agent_revisions",
+        "agents",
+    ] {
+        let clear = format!("DELETE FROM {table} WHERE owner_user_id='{}'", OWNERS[2]);
+        store.execute_for_test(&clear).await?;
+    }
+    Ok(())
+}
+
 fn draft(runtime: &str, backend: &str) -> AgentRevision {
     AgentRevision {
         required_policy_schema: None,
@@ -1174,6 +1192,8 @@ pub async fn rows(store: &Store) -> Result<Vec<String>> {
 
 #[cfg(test)]
 mod adoption;
+#[cfg(test)]
+mod neighbours;
 
 #[cfg(test)]
 mod tests {
@@ -1208,21 +1228,23 @@ mod tests {
 
     pub(super) async fn store(dir: &Path, capture: bool) -> Store {
         let url = format!("sqlite://{}?mode=rwc", dir.join("catalog.sqlite").display());
-        let store = Store::connect(&url, dir.into()).await.unwrap();
+        open(&url, dir, capture).await
+    }
+
+    /// The empty database that `just test-postgres` made for this test.
+    pub(super) async fn postgres(dir: &Path, capture: bool) -> Store {
+        let (_, url) = std::env::vars()
+            .find(|(key, _)| key.ends_with("_TEST_POSTGRES_URL"))
+            .expect("run nix develop -c just test-postgres");
+        open(&url, dir, capture).await
+    }
+
+    async fn open(url: &str, dir: &Path, capture: bool) -> Store {
+        let store = Store::connect(url, dir.into()).await.unwrap();
         store.migrate().await.unwrap();
         seed(&store).await.unwrap();
         if capture {
-            // The export of a damaged row stops the start.
-            for table in [
-                "agent_policy_profiles",
-                "policy_profiles",
-                "routes",
-                "agent_revisions",
-                "agents",
-            ] {
-                let clear = format!("DELETE FROM {table} WHERE owner_user_id='{}'", OWNERS[2]);
-                store.execute_for_test(&clear).await.unwrap();
-            }
+            without_damage(&store).await.unwrap();
             store.index_agent_resources().await.unwrap();
             store
                 .start_capture(|_| Ok(()), |_, value| value, None, false)
@@ -1336,6 +1358,7 @@ mod tests {
                 "store/agents.rs",
                 "store/agents/replacement.rs",
                 "store/agents/sequence.rs",
+                "store/agents/sequence/neighbours.rs",
                 // The reads outside a change, but for those named here.
                 "store/agents/source.rs",
                 "store/agents/stable.rs",
