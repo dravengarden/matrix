@@ -8,11 +8,13 @@ use tokio::task::JoinHandle;
 
 mod claim;
 mod domain;
+mod moved_output;
 mod writer;
 
 pub(super) use claim::{ClaimExecutionLoss, PurgeClaims};
 
 use domain::Domain;
+use moved_output::MovedOutput;
 use writer::{WriterControl, WriterWork};
 
 const WRITER_DRAIN: Duration = Duration::from_secs(10);
@@ -49,6 +51,8 @@ pub struct PersistenceLifetime {
     // during normal quiescence. Keep its original producer alive until
     // explicit shutdown has signaled the writer.
     _writer_hub: Option<Hub>,
+    /// Only while sessions keep their transcripts in the ledger.
+    moved_output: Option<MovedOutput>,
 }
 
 impl Default for PersistenceLifetime {
@@ -61,6 +65,7 @@ impl Default for PersistenceLifetime {
             local_gc: None,
             gc_stop: Arc::new(AtomicBool::new(false)),
             _writer_hub: None,
+            moved_output: None,
         }
     }
 }
@@ -82,6 +87,14 @@ impl PersistenceLifetime {
         runtime_health: Arc<RuntimeHealth>,
         persistence_health: Arc<PersistenceHealth>,
     ) -> anyhow::Result<()> {
+        let lane = match store.moved_sessions().await?.is_empty() {
+            true => None,
+            false => {
+                let (moved, lane) = MovedOutput::new();
+                self.moved_output = Some(moved);
+                Some(lane)
+            }
+        };
         let writer = WriterWork::new(
             store,
             rx,
@@ -89,7 +102,8 @@ impl PersistenceLifetime {
             runtime_health,
             persistence_health,
             self.store_shutdown.clone(),
-        );
+        )
+        .with_lane(lane);
         self._writer_hub = Some(hub.clone());
         if writer.isolated() {
             let lock = self
@@ -104,6 +118,22 @@ impl PersistenceLifetime {
             self.local_writer = Some((writer.spawn(&tokio::runtime::Handle::current()), control));
         }
         Ok(())
+    }
+
+    /// Give the store writer the ledger once the Home is open, and tell the Hub
+    /// what it has. Before any Machine connects.
+    pub async fn connect_ledger(
+        &mut self,
+        home: Option<&super::home_admission_http::startup::OpenedHomeAdmission>,
+        state: &AppState,
+    ) {
+        if let Some(moved) = &mut self.moved_output {
+            let ledger = match home {
+                Some(home) => home.service.ledger().await,
+                None => None,
+            };
+            moved.connect(ledger, &state.hub, &state.runtime_router);
+        }
     }
 
     pub fn check_writer_ready(&self) -> anyhow::Result<()> {

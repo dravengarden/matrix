@@ -47,7 +47,7 @@ const STEPS: usize = 64;
 /// Sessions kept open while nothing happens in them.
 const OPEN_IDLE: usize = 64;
 
-type Answer<T> = Pin<Box<dyn Future<Output = anyhow::Result<T>> + Send>>;
+pub type Answer<T> = Pin<Box<dyn Future<Output = anyhow::Result<T>> + Send>>;
 
 /// Where the rows go.
 pub trait Record: Send + Sync {

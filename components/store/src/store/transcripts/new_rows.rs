@@ -14,6 +14,7 @@ use anyhow::{Context as _, Result, bail, ensure};
 use super::{Find, Kind, Snapshot, StorageBackend, Store, Stored, Transcript};
 use super::{bound, content, decoded, sql};
 use crate::model::Envelope;
+use crate::store::TranscriptUnavailable;
 use crate::task_notifications::Occurrence;
 use crate::transcript_anchors::SUBAGENT_UPDATE;
 
@@ -222,6 +223,26 @@ impl Store {
             }
         }
         Ok(purging)
+    }
+
+    /// The last event of each worker that the ledger has for a moved session.
+    /// Fails with [`TranscriptUnavailable`] when it cannot tell.
+    pub async fn worker_positions(&self, session_id: &str) -> Result<Vec<(String, u64)>> {
+        let read = async {
+            let home = self.transcripts.0.get();
+            let home = home.context("the ledger is not located")?;
+            let rows: Vec<(String, i64)> = sql::query_as(
+                "SELECT worker_epoch, durable_seq FROM core_transcript_positions \
+                 WHERE session_id = $1",
+            )
+            .bind(session_id)
+            .fetch_all(&home.pool)
+            .await?;
+            let rows = rows.into_iter();
+            rows.map(|(epoch, seq)| Ok((epoch, u64::try_from(seq)?)))
+                .collect::<Result<Vec<_>>>()
+        };
+        read.await.context(TranscriptUnavailable)
     }
 
     /// The sessions of this Store that have moved, for the catch-up at start.

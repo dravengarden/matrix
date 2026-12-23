@@ -966,8 +966,7 @@ pub async fn run_store_writer_with_acks(
     run_store_writer_with_lane(store, rx, health, shutdown, acks, None).await;
 }
 
-/// `lane` is where the rows of moved sessions go. Without it the main Store
-/// refuses them.
+/// See [`run_store_writer_with_floors`].
 pub async fn run_store_writer_with_lane(
     store: Store,
     rx: StoreReceiver,
@@ -976,20 +975,6 @@ pub async fn run_store_writer_with_lane(
     acks: Option<crate::core::StoreAckSink>,
     lane: Option<moved_lane::LaneConfig>,
 ) {
-    let lane = match lane {
-        None => None,
-        Some(config) => match store.moved_sessions().await {
-            Ok(moved) => Some(MovedLane::new(store.clone(), moved, config, acks.clone())),
-            Err(error) => {
-                tracing::error!(%error, "store writer failed to list the moved sessions");
-                health.mark_failed_batch();
-                if let Some(acks) = acks {
-                    acks.fail_all("store writer failed to list the moved sessions");
-                }
-                return;
-            }
-        },
-    };
     let mut initial_floors = Vec::new();
     match store.load_all_lineage_edges().await {
         Ok(edges) => {
@@ -1011,9 +996,11 @@ pub async fn run_store_writer_with_lane(
     if let Ok(reserved_floors) = store.load_reserved_duplicate_freeze_floors().await {
         initial_floors.extend(reserved_floors);
     }
-    write_until_closed(store, rx, health, shutdown, acks, initial_floors, lane).await;
+    run_store_writer_with_floors(store, rx, health, shutdown, acks, initial_floors, lane).await;
 }
 
+/// `lane` is where the rows of moved sessions go. Without it the main Store
+/// refuses them.
 pub async fn run_store_writer_with_floors(
     store: Store,
     rx: StoreReceiver,
@@ -1021,7 +1008,22 @@ pub async fn run_store_writer_with_floors(
     shutdown: watch::Receiver<bool>,
     acks: Option<crate::core::StoreAckSink>,
     initial_freeze_floors: Vec<(String, u64)>,
+    lane: Option<moved_lane::LaneConfig>,
 ) {
+    let lane = match lane {
+        None => None,
+        Some(config) => match store.moved_sessions().await {
+            Ok(moved) => Some(MovedLane::new(store.clone(), moved, config, acks.clone())),
+            Err(error) => {
+                tracing::error!(%error, "store writer failed to list the moved sessions");
+                health.mark_failed_batch();
+                if let Some(acks) = acks {
+                    acks.fail_all("store writer failed to list the moved sessions");
+                }
+                return;
+            }
+        },
+    };
     write_until_closed(
         store,
         rx,
@@ -1029,7 +1031,7 @@ pub async fn run_store_writer_with_floors(
         shutdown,
         acks,
         initial_freeze_floors,
-        None,
+        lane,
     )
     .await;
 }

@@ -92,6 +92,7 @@ pub use hub_queue::{
 mod hub_superagent;
 mod hub_sync;
 mod mobile_review;
+mod moved_output;
 use mobile_review::*;
 mod session_attention;
 mod session_residency;
@@ -1825,6 +1826,8 @@ struct HubInner {
     /// Optional write-behind channel to the DB writer. `None` ⇒ in-memory
     /// only (no `--database-url` configured).
     store_tx: Option<StoreSink>,
+    /// The sessions whose transcript the ledger keeps.
+    moved: Mutex<HashMap<String, moved_output::Moved>>,
     /// Hand-off to the background dispatcher task that owns the `Supervisor`.
     /// Set once at startup via [`Hub::set_dispatch_tx`]; `None` until then (and
     /// in tests), in which case a drain decision is computed but no prompt is
@@ -1962,6 +1965,7 @@ impl Hub {
                 #[cfg(any(test, feature = "test-support"))]
                 full_session_list_snapshots: AtomicU64::new(0),
                 store_tx,
+                moved: Mutex::default(),
                 dispatch_tx: Mutex::new(None),
                 scheduler_tx: Mutex::new(None),
                 sync: Mutex::new(HashMap::new()),

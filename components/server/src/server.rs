@@ -973,6 +973,7 @@ async fn serve_axum(
     lifetime: &mut PersistenceLifetime,
 ) -> anyhow::Result<()> {
     let home = open_home_service(home_config.as_deref(), &state).await?;
+    lifetime.connect_ledger(home.as_deref(), &state).await;
     start_home_actors(home.as_deref(), &state).await;
     agents::policy::install(&state);
     agents::startup(&state).await;
