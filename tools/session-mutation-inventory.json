@@ -1474,11 +1474,17 @@
   },
   "components/store/src/store/experiments/ledger.rs": {
     "call:move_domain": 2,
-    "call:restore_definitions": 2
+    "call:restore_definitions": 2,
+    "call:settle_deletions": 2
   },
   "components/store/src/store/experiments/ledger_main.rs": {
     "call:restore_decisions": 1,
     "sql:update:session_experiment_assignments": 1
+  },
+  "components/store/src/store/experiments/ledger_users.rs": {
+    "call:delete_main_user": 2,
+    "call:finish_deletions": 2,
+    "call:note_deletion": 1
   },
   "components/store/src/store/experiments/queries.rs": {
     "sql:insert_into:session_experiment_assignments": 1,
@@ -1491,6 +1497,7 @@
     "call:create_experiment_proposal": 2,
     "call:insert_experiment_decision_snapshot": 2,
     "call:insert_experiment_mcp_call_facts_batch": 2,
+    "call:settle_deletions": 1,
     "call:update_assignment_exposure": 4,
     "call:update_draft": 1,
     "call:update_experiment_draft": 3,

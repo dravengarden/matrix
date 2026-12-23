@@ -5,6 +5,8 @@ mod floor;
 mod home;
 #[cfg(test)]
 mod home_tests;
+#[cfg(test)]
+mod rehearsal_tests;
 mod source;
 // The resident release excludes Controller placement sources. Both releases
 // include these two resident contracts, independent of the retained wire.

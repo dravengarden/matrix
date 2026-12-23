@@ -15,6 +15,7 @@ const START: (i64, String, String) = (i64::MAX, String::new(), String::new());
 
 struct Host {
     dir: tempfile::TempDir,
+    url: String,
     store: Store,
 }
 
@@ -38,13 +39,19 @@ impl Host {
         std::fs::create_dir(dir.path().join("home")).unwrap();
         floor(dir.path(), ledger_format::RECEIPTS);
         let file = format!("sqlite://{}/main.sqlite?mode=rwc", dir.path().display());
-        let store = connect(dir.path(), url.unwrap_or(&file)).await;
+        let url = url.unwrap_or(&file).to_owned();
+        let store = connect(dir.path(), &url).await;
         for id in SESSIONS {
             let meta = crate::store::fixtures::session(id);
             store.insert_session(&meta).await.unwrap();
         }
         store.delete_session("trash").await.unwrap();
-        Self { dir, store }
+        Self { dir, url, store }
+    }
+
+    /// Another process with the same main Store.
+    async fn restart(&mut self) {
+        self.store = connect(self.dir.path(), &self.url).await;
     }
 
     fn home(&self) -> PathBuf {
@@ -137,7 +144,7 @@ async fn step(store: &Store, choice: &[usize; 6], now_ms: i64) -> String {
 /// The same requests get the same answers in the main Store, in the ledger,
 /// after a restart in each, and back in the main Store.
 async fn both_places(url: Option<&str>) {
-    let (moved, stays) = (Host::new(url).await, Host::new(None).await);
+    let (mut moved, stays) = (Host::new(url).await, Host::new(None).await);
     let ledger = moved.ledger();
     let mut numbers = Numbers(12);
     let mut now_ms = 0;
@@ -171,6 +178,7 @@ async fn both_places(url: Option<&str>) {
                 assert_eq!(moved.mark().await.as_deref(), Some("moved"));
             }
             1 => {
+                moved.restart().await;
                 moved.locate().await;
                 // Before the Home is open the receipts answer, and nothing is
                 // admitted: a caller gets an error and sends nothing.
@@ -180,14 +188,19 @@ async fn both_places(url: Option<&str>) {
                     .store
                     .admit_agent_operation("owner", "one", "early", "h")
                     .await;
-                assert_eq!(refused.unwrap_err().to_string(), "the Home is not open");
+                let refused = refused.unwrap_err();
+                assert!(refused.is::<crate::store::LedgerUnavailable>());
+                assert!(refused.to_string().ends_with("the Home is not open"));
                 moved.store.connect_receipts(&ledger).await.unwrap();
             }
             2 => {
                 moved.store.return_receipts(&ledger).await.unwrap();
                 assert_eq!(moved.mark().await, None);
             }
-            3 => moved.locate().await,
+            3 => {
+                moved.restart().await;
+                moved.locate().await;
+            }
             _ => {}
         }
     }
@@ -317,18 +330,18 @@ async fn a_move_that_fails_leaves_one_place() {
 #[tokio::test]
 async fn receipts_that_moved_and_are_not_readable_are_lost() {
     for damage in ["missing", "damaged", "no home"] {
-        let host = Host::new(None).await;
-        let store = &host.store;
-        store
+        let mut host = Host::new(None).await;
+        host.store
             .admit_agent_operation("owner", "one", "a", "h")
             .await
             .unwrap();
         let ledger = host.ledger();
         host.move_there(&ledger).await.unwrap();
         // Another process with the same main Store, which still reads there.
-        let url = format!("sqlite://{}/main.sqlite", host.dir.path().display());
-        let other = connect(host.dir.path(), &url).await;
+        let other = connect(host.dir.path(), &host.url).await;
         drop(ledger);
+        host.restart().await;
+        let store = &host.store;
         for suffix in ["-wal", "-shm", ""] {
             let file = host.home().join(format!("home.sqlite3{suffix}"));
             let _ = std::fs::remove_file(&file);
@@ -370,4 +383,103 @@ async fn receipts_that_moved_and_are_not_readable_are_lost() {
         }
         assert_eq!(host.mark().await.as_deref(), Some("moved"));
     }
+}
+
+/// While the ledger cannot be read, every answer is "try again" and nothing is
+/// admitted. The same process goes on once it can be read.
+#[tokio::test]
+async fn a_ledger_that_can_be_read_again_needs_no_restart() {
+    let mut host = Host::new(None).await;
+    let key = ("owner", "one", "a", "h");
+    let known = Admission::Existing(None);
+    let first = host
+        .store
+        .admit_agent_operation(key.0, key.1, key.2, key.3)
+        .await;
+    assert_eq!(first.unwrap(), Admission::New);
+    let ledger = host.ledger();
+    host.move_there(&ledger).await.unwrap();
+    drop(ledger);
+    host.restart().await;
+    let path = host.home().join("home.sqlite3");
+    // The log would still answer, so all of it goes into the file first.
+    let folded = rusqlite::Connection::open(&path).unwrap();
+    folded
+        .pragma_update(None, "journal_mode", "DELETE")
+        .unwrap();
+    drop(folded);
+    let file = std::fs::read(&path).unwrap();
+    std::fs::write(&path, "not a database, not at all").unwrap();
+    host.locate().await;
+    let store = &host.store;
+    for operation in ["a", "new"] {
+        let refused = [
+            store
+                .admit_agent_operation(key.0, key.1, operation, key.3)
+                .await
+                .unwrap_err(),
+            store
+                .agent_operation_receipt(key.0, key.1, operation)
+                .await
+                .unwrap_err(),
+            store.superagent_activity(key.0, &START).await.unwrap_err(),
+        ];
+        for error in refused {
+            assert!(error.is::<crate::store::LedgerUnavailable>(), "{error:#}");
+        }
+    }
+    // Missing for a moment is not lost either.
+    std::fs::remove_file(&path).unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    let missing = store.agent_operation_receipt(key.0, key.1, key.2).await;
+    assert!(missing.unwrap_err().is::<crate::store::LedgerUnavailable>());
+
+    std::fs::write(&path, file).unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    let read = store.agent_operation_receipt(key.0, key.1, key.2).await;
+    assert_eq!(read.unwrap(), Some(None));
+    let ledger = host.ledger();
+    store.connect_receipts(&ledger).await.unwrap();
+    let again = store
+        .admit_agent_operation(key.0, key.1, key.2, key.3)
+        .await;
+    assert_eq!(again.unwrap(), known);
+    let new = store
+        .admit_agent_operation(key.0, key.1, "new", key.3)
+        .await;
+    assert_eq!(new.unwrap(), Admission::New);
+}
+
+/// The list of supervisions still has those of deleted sessions.
+#[tokio::test]
+async fn supervisions_of_deleted_sessions_stay_in_the_list() {
+    let host = Host::new(None).await;
+    for (at, (session, operation)) in [
+        ("one", "sa-a"),
+        ("gone", "sa-b"),
+        ("trash", "sa-c"),
+        ("gone", "other"),
+        ("away", "sa-d"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let at = i64::try_from(at).unwrap();
+        host.store
+            .admit_agent_operation_at("owner", session, operation, "h", at)
+            .await
+            .unwrap();
+    }
+    let before = host.store.superagent_activity("owner", &START).await;
+    let before = before.unwrap();
+    assert_eq!(before.len(), 4);
+    let ledger = host.ledger();
+    host.move_there(&ledger).await.unwrap();
+    // Its row in the main Store is an old copy, and is not shown twice.
+    host.store
+        .execute_for_test("DELETE FROM sessions WHERE id='one'")
+        .await
+        .unwrap();
+    let after = host.store.superagent_activity("owner", &START).await;
+    assert_eq!(after.unwrap(), before);
 }

@@ -76,6 +76,7 @@ pub use in_flight_prompts::{
     apply_mutation_to_state, apply_op_to_state, encode_persisted_in_flight_state,
     parse_persisted_in_flight_state, persisted_in_flight_key,
 };
+pub use ledger_place::LedgerUnavailable;
 pub mod colocated_binding;
 pub mod colocated_recovery;
 mod managed_calls;
@@ -2046,11 +2047,7 @@ impl Store {
         dispatch_storage!(self, set_user_disabled_at(id, disabled_at_ms))
     }
 
-    /// Delete a product user. Login sessions and API tokens cascade.
-    ///
-    /// # Errors
-    /// Returns when the delete fails.
-    pub async fn delete_user(&self, id: &str) -> Result<()> {
+    async fn delete_main_user(&self, id: &str) -> Result<()> {
         dispatch_storage!(self, delete_user(id))
     }
 

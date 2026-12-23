@@ -9,6 +9,7 @@ use super::{
         Definition, ExperimentTables, add_audit, add_revision, add_snapshot, definition, owned,
         proposal, proposal_of_operation, put_definition, put_proposal,
     },
+    ledger_users::ensure_present,
     queries::{CommitProposalInput, CreateProposalInput, now_ms},
     types::{
         ExperimentActorKind, ExperimentAuditRecord, ExperimentDecisionSnapshotRecord,
@@ -127,6 +128,7 @@ impl Home {
                 |row| row.get(0),
             )?;
             ensure!(!known, "INSERT experiment {}", record.id);
+            ensure_present(tx, &record.owner_user_id)?;
             put_definition(
                 tx,
                 &Definition {
