@@ -18,6 +18,10 @@ use crate::runtime_wire::{
 /// Two rounds of the 2 s retry of held prompts, the slowest path to a send.
 const QUIET: Duration = Duration::from_secs(5);
 
+/// The broker's own words, which the Controller reads.
+const CRASHED_REFUSAL: &str =
+    "unhanded: crashed worker is draining for rollout; retry on replacement";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Delivered {
     pub(super) session: String,
@@ -251,6 +255,13 @@ impl Machine {
         self.0.lock().loses_launches = lose;
     }
 
+    /// Every worker is gone, and nothing reports it.
+    pub(super) fn lose_workers(&self) {
+        let mut state = self.0.lock();
+        state.workers.clear();
+        state.staged.clear();
+    }
+
     pub(super) fn asked_to_start(&self) -> Vec<(String, Instant)> {
         self.0.lock().asked_to_start.clone()
     }
@@ -474,13 +485,22 @@ fn describe(frame: &Frame) -> String {
     )
 }
 
-fn fail_start(state: &mut State, id: String, how: Reported, detail: String) {
+/// Whether the worker that `command` has just started fails, as configured.
+fn fails_to_start(state: &mut State, id: &str, command: String) -> bool {
+    let refusal = state.refused_starts.get(id).cloned();
+    if let Some((how, detail)) = refusal.clone() {
+        fail_start(state, id.to_owned(), command, how, detail);
+    }
+    refusal.is_some()
+}
+
+fn fail_start(state: &mut State, id: String, command: String, how: Reported, detail: String) {
     let snapshot = |state: &State| Frame::Snapshot {
         worker: Box::new(state.snapshot(&id)),
     };
     state.workers.get_mut(&id).unwrap().starting = true;
     state.send(snapshot(state));
-    acknowledge(state, id.clone(), format!("ensure:{id}"));
+    acknowledge(state, id.clone(), command);
     let worker = state.workers.get_mut(&id).unwrap();
     worker.crashed = true;
     worker.exit_detail = Some(detail.clone());
@@ -522,8 +542,8 @@ fn command_received(state: &mut State, command: CoreCommand) {
                 }
                 if state.workers.get(&id).is_none_or(|worker| worker.crashed) {
                     state.start(&id, session);
-                    if let Some((how, detail)) = state.refused_starts.get(&id).cloned() {
-                        return fail_start(state, id, how, detail);
+                    if fails_to_start(state, &id, format!("ensure:{id}")) {
+                        return;
                     }
                 }
             } else {
@@ -547,6 +567,9 @@ fn command_received(state: &mut State, command: CoreCommand) {
                 state.asked_to_start.push(asked);
             }
             state.start(&session_id, staged);
+            if fails_to_start(state, &session_id, command_id.clone()) {
+                return;
+            }
             acknowledge(state, session_id.clone(), command_id);
             state.send(Frame::Snapshot {
                 worker: Box::new(state.snapshot(&session_id)),
@@ -571,6 +594,16 @@ fn command_received(state: &mut State, command: CoreCommand) {
                 .filter_map(|block| block["text"].as_str())
                 .collect::<Vec<_>>()
                 .join("\n");
+            // The broker hands no prompt to a worker that has crashed.
+            if state.workers.get(&session_id).is_some_and(|w| w.crashed) {
+                return state.send(Frame::CommandAck {
+                    busy: None,
+                    session_id,
+                    command_id,
+                    accepted: false,
+                    reason: Some(CRASHED_REFUSAL.into()),
+                });
+            }
             state.delivered.push(Delivered {
                 session: session_id.clone(),
                 id: cmid.clone().unwrap_or_default(),

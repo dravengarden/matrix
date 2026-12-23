@@ -1,5 +1,5 @@
-//! The reasons a queue shows for a wait that ends by itself, and what kind of
-//! wait each one is.
+//! The reasons a queue shows for a wait that is no hold of the account, and
+//! what kind of wait each one is.
 //!
 //! A refusal travels to the queue as text, so the text is the identity of the
 //! wait. Code that refuses for one of these reasons takes the constant; clients
@@ -9,6 +9,10 @@ use crate::model::ResourceWaitKind;
 
 /// Another session of the account started just now (`claude_pace`).
 pub const START_TURN: &str = "other sessions of this account start first";
+
+/// An automatic prompt came back, and more than a restart interrupted the
+/// session: nobody but a person sends it.
+pub const STOPPED: &str = "this session was interrupted; send the queued message to go on";
 
 pub const DISPATCH_FULL: &str = "the dispatch queue is full";
 /// A held send whose wait record was lost.
@@ -58,6 +62,8 @@ const TRANSIENT: &[&str] = &[
 pub fn kind(reason: &str) -> Option<ResourceWaitKind> {
     if reason == START_TURN {
         Some(ResourceWaitKind::StartTurn)
+    } else if reason == STOPPED {
+        Some(ResourceWaitKind::Stopped)
     } else if TRANSIENT.contains(&reason) {
         Some(ResourceWaitKind::Transient)
     } else {
@@ -74,6 +80,7 @@ mod tests {
     #[test]
     fn a_turn_to_start_is_no_hold_of_the_account() {
         assert_eq!(kind(START_TURN), Some(ResourceWaitKind::StartTurn));
+        assert_eq!(kind(STOPPED), Some(ResourceWaitKind::Stopped));
         assert_eq!(kind(MEMORY), Some(ResourceWaitKind::Transient));
         assert_eq!(kind(CONTROLS_LOADING), Some(ResourceWaitKind::Transient));
     }

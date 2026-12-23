@@ -11,6 +11,7 @@ pub(in crate::server) use btw::handle as side_question;
 mod fanout;
 pub(in crate::server) mod legacy_bootstrap;
 use legacy_bootstrap::send_legacy_snapshots;
+pub(in crate::server) mod resume;
 mod sync_receipts;
 use fanout::*;
 #[cfg(test)]
@@ -982,6 +983,7 @@ fn handle_synchronous_command(
         | Inbound::ResumeTurn { .. }
         | Inbound::SetSetting { .. } => Ok(()),
         Inbound::SetPaused { session_id, paused } => {
+            resume::end_stop_on_resume(state, caller, &session_id, paused);
             state.hub.set_paused(&session_id, paused);
             Ok(())
         }

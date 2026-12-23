@@ -164,10 +164,11 @@ test("a parked session says why: uncertain effect or account state, never anothe
 test("a wait that ends by itself is no problem of the account; a hold stays one", () => {
   const until = Date.UTC(2026, 10, 18, 15, 0);
   const limited = control({ state: "rate_limited", until_ms: until });
-  const parked = (item: AccountControl, kind?: "start_turn" | "transient") =>
+  const parked = (item: AccountControl, kind?: "start_turn" | "transient" | "stopped") =>
     sessionParkedReason(item, "s1", "x", until - 1, undefined, kind)?.text;
   assertEquals(parked(control(), "start_turn"), undefined);
   assertEquals(parked(control(), "transient"), undefined);
+  assertEquals(parked(control(), "stopped"), undefined);
   // The server gives turns only to an open account: an older snapshot of its
   // hold must not warn again.
   assertEquals(parked(control({ state: "verification_required" }), "start_turn"), undefined);

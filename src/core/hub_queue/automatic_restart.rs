@@ -151,7 +151,9 @@ impl Hub {
 
     /// An owner acted or a turn ended normally: the count starts again, and
     /// the timers that waited are due. Queued notices follow with the queue.
+    /// A stop from before is over as well; a new one is noted after this.
     pub fn lift_automatic_hold(&self, session_id: &str) {
+        self.forget_stop_asked(session_id);
         let (wakeup, drafts) = {
             let sessions = self.inner.sessions.lock();
             let Some(restart) = self.automatic_restart(session_id) else {

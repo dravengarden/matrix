@@ -16,6 +16,7 @@ export function SessionUpdateBadge({ session }: { session: SessionMeta }) {
   const offer = sessionProviderUpdate(session);
   const waiting = resourceWaitReason(session);
   const turn = waiting !== undefined && session.resource_wait_kind === "start_turn";
+  const stopped = waiting !== undefined && session.resource_wait_kind === "stopped";
   if (!offer && !waiting) return null;
   const queued = Boolean(waiting) || offer?.when_idle === true;
   const description = waiting
@@ -32,9 +33,11 @@ export function SessionUpdateBadge({ session }: { session: SessionMeta }) {
           title={
             turn
               ? "Waiting to start"
-              : waiting
-                ? "Waiting for resources"
-                : "Provider update available"
+              : stopped
+                ? "Waiting for you"
+                : waiting
+                  ? "Waiting for resources"
+                  : "Provider update available"
           }
           tone={waiting && !turn ? "warning" : "info"}
           node={session.machine_id ?? "local"}
@@ -42,11 +45,13 @@ export function SessionUpdateBadge({ session }: { session: SessionMeta }) {
           timing={
             turn
               ? "Starts by itself"
-              : waiting
-                ? "When resources permit"
-                : queued
-                  ? "After the current turn"
-                  : "Available now"
+              : stopped
+                ? "When you send the message"
+                : waiting
+                  ? "When resources permit"
+                  : queued
+                    ? "After the current turn"
+                    : "Available now"
           }
           rows={[
             { label: "Provider", value: session.provider },
