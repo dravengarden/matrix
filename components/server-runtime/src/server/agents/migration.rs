@@ -426,8 +426,10 @@ pub async fn startup(state: &AppState) {
     let Some(db) = state.store.as_ref() else {
         return;
     };
-    for meta in state.hub.session_list() {
-        match db.frozen_policy(&meta.id).await {
+    let sessions = state.hub.session_list();
+    let ids: Vec<&str> = sessions.iter().map(|meta| meta.id.as_str()).collect();
+    for (meta, policy) in sessions.iter().zip(db.frozen_policies(&ids).await) {
+        match policy {
             Ok(Some(snapshot)) => {
                 policy::cache_memory(state, &meta.id, meta.active_agent_no, &snapshot.maximum)
             }

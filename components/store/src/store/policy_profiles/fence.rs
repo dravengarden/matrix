@@ -8,6 +8,8 @@ use super::{
 use crate::store::{StorageBackend, Store, observed_sql as sql};
 use anyhow::{Context as _, Result, ensure};
 
+mod batch;
+
 // Acquire the SQLite writer before reading pins or approval state. A deferred
 // transaction cannot upgrade a stale WAL snapshot after a concurrent commit.
 impl crate::store::SqliteStorage {
