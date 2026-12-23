@@ -525,7 +525,7 @@ provider has moved and works. The same rules apply to them, and three more:
 
 ### The Session actor
 
-Design of Stage 7; only the rules in `components/session-rules` exist. Numbers
+Design of Stage 7. The [slices](#slices) that exist run in tests only. Numbers
 are from the live database of 2026-12-23. What was decided for it is under
 [Decisions](#decisions-on-the-session-actor).
 
@@ -547,7 +547,7 @@ one session.
 | State, target 8 KiB, limit 64 KiB | One field per rule family; identity (Provider, account, Machine, pins); order and kind of queue and draft items, without text; the prompt in flight; holds; timers with their generation; open operations (Clear, fork, handoff, reservation); clear generation; an optional `supervisor`, always empty for now |
 | `core_session_owners` | Session, `hub` or `actor`, generation. No row means Hub |
 | `core_session_items` | Text and attachments of a queue item, draft or notice. A large one is an Object |
-| `core_session_prompts` | One row per dispatch: `cmid`, origin, effect, turn, outcome. It replaces `prompt_dispatches` |
+| `core_session_prompts` | One row per dispatch: `cmid`, origin, effect, turn, outcome. It replaces `prompt_dispatches`. Named by the epoch and by the count of moves to the actor, because the Hub's epoch starts again with each process |
 | `core_session_commands` | A client's `cmid` or request ID and its result, for the life of the session |
 | `core_session_work` | Leases, and the state of each notice and round |
 | `core_session_details` | Option lists of the agent, usage and other values that no rule reads |
@@ -681,6 +681,15 @@ release reads it before another one writes it, and the floor excludes older ones
   an operation is open. From "reserved" on, the session takes no prompt and
   grants no lease. `release` sets or removes the mark. In the Trash no timer
   sends; on restore, missed ones are put aside as drafts.
+- **A draft between the session and the Trash.** `library` records the transfer
+  first, then the session adds or gives away the row, then `library` ends the
+  transfer. In the turn that adds or removes the row, the session also stores
+  its answer under the transfer's ID, for as long as the session exists. After a
+  crash `library` asks for that answer and does not search the lists. A row
+  that came back stays held until `library` has ended the transfer: no edit,
+  send, removal or second archiving, and a timer that comes due waits. Clearing
+  or sending all drafts leaves it out. The hold is part of the state, so it
+  survives a restart. No timer ends it, and the owner sees why the row waits.
 - **Purge.** `library` owns the operation. The session confirms the claim by its
   exact Trash time and stops its worker. Then one commit deletes its rows and the
   actor. Transcript rows that a fork reads stay until the fork gives them up.
@@ -700,10 +709,157 @@ the first proposal:
   prompt. It is stored with the armed echo and survives a crash.
 - A lease that was not kept ends by a wake of the session.
 - A refusal is not stored. The same command can be given again under its ID.
+- A notice whose echo nobody can read gets an end. `sent` says whether the turn
+  of the notice's prompt is over, and the session says so only after the
+  transcript has that end. The calls side then reads the transcript to its end.
+  If the row is still open, it becomes `unknown` with the reason
+  `echo_unreadable`. The owner sees it, and only a person closes it. Nothing is
+  sent again. A readable echo that is found later still counts. How the owner's
+  mark is stored is open.
+- `Drop` and `Untell` also count when they come first. The session remembers the
+  round as never started, or the notice as withdrawn, and a later `Round` or
+  `Tell` queues nothing. A lease that such a `Tell` ends still ends. The Trash
+  and a reservation refuse neither command.
 - A notice names its origin (one of the seven of today), and its ID is the `cmid`
   of its prompt and echo. A client's `cmid` may not start like a notice's, as
   today. The actor writes nothing to `prompt_dispatches`; the calls side takes
   `sent` or `unconfirmed` from the session instead.
+
+#### Commands per Provider
+
+A session can move when everything its Provider offers works on the actor. The
+code offers most commands for every Provider; no Provider package can turn one
+off. The rest depends on what the running worker advertises, and the actor gets
+that as an observation. So the first session of the first Provider already needs
+all slices.
+
+`server::session_actor::commands_tests` compares this table with the commands of
+the WebSocket (`Inbound`) and with the writing operations of the Agent API below
+`sessions`, `queue`, `drafts` and `tools.session`. It does not see HTTP routes
+without a counterpart there, nor the mutations inside `sync`. For those the test
+of the fence in slice 3 goes through `tools/session-mutation-inventory.json`.
+
+"Slice" is the one that brings the command. "Outside" means that no session
+decides it, or that it stays with its present owner.
+
+| Command | Slice | Offered |
+| --- | --- | --- |
+| `submit`, `prompt`, `request_send_queued`, `queue.submit`, `queue.send` | 2 | Always |
+| `cancel_submitted`, `remove_queued`, `edit_queued`, `clear_queue`, `reorder_queue`, `queued_to_draft`, `set_queue_editing`, `queue.edit`, `queue.remove`, `queue.clear`, `queue.reorder`, `queue.to_draft` | 1 | Always |
+| `add_draft`, `edit_draft`, `remove_draft`, `clear_drafts`, `reorder_drafts`, `drafts.add`, `drafts.edit`, `drafts.remove`, `drafts.clear`, `drafts.reorder` | 1 | Always |
+| `activate_draft`, `activate_all_drafts`, `drafts.activate`, `drafts.activate_all` | 2 | Always |
+| `schedule_draft`, `unschedule_draft`, `drafts.schedule`, `drafts.unschedule` | 5 | Always |
+| `move_draft`, `drafts.move` | 5 | Always. Two sessions, perhaps with two owners |
+| `set_paused`, `sessions.pause` | 1 | Always |
+| `cancel`, `permission`, `sessions.cancel` | 2 | Always |
+| `retry_turn`, `sessions.retry` | 2 | Always |
+| `force_push_queued`, `queue.force_send`, `queue.policy_set`, `queue.release_hold` | 2 | Always. Steering inside a turn only if the worker advertises it |
+| `cancel_subagent`, `sessions.cancel_subagent` | 2 | If the worker can stop one subagent |
+| `btw_ask`, `btw_cancel`, `btw_discard` | 2 | If the worker advertises side questions |
+| `open_session`, `sessions.wake`, `sessions.hibernate` | 2 | Always |
+| `trash_items`, `restore_items`, `purge_items`, `delete_session`, `sessions.trash`, `sessions.restore`, `sessions.purge`, `sessions.delete` | 3 | Always |
+| `reset_session`, `sessions.reset` | 5 | Always |
+| `rename_session`, `sessions.rename` | 5 | Always |
+| `set_config_option`, `sessions.configure`, `sessions.config_revert_restore`, `sessions.update_policy`, `sessions.context_rollover_set`, `tools.session_set` | 5 | Always. The choices come from the worker |
+| `sessions.reload` | 5 | Always |
+| `sessions.fork`, `sessions.duplicate`, `sessions.context_set`, `sessions.context_send` | 5 | Always. Without a native fork the new session gets the transcript as text |
+| `sync` | 5 | Always. Only its mutations of a session; the order of the sidebar is `library`'s |
+| `new_session`, `sessions.create`, `sessions.delegate` | 4 | Always. Created in the main Store, then moved |
+| `sessions.call_cancel`, `sessions.calls_dismiss` | Outside | The calls side |
+| `reorder_sessions` | Outside | `library` |
+| `sessions.review_open`, `sessions.review_fetch`, `watch_session_task_output` | Outside | Views |
+| `auth_activity`, `connection_probe` | Outside | About the connection |
+| `set_session_auto_resume`, `resume_turn`, `set_setting`, `sessions.sol_delegation_set`, `sessions.acknowledge_uncertain_effect` | Outside | Retired; accepted without effect |
+
+#### What holds a prompt
+
+Every condition under which the Hub keeps a prompt today, read from its code on
+2026-12-23. **No session moves to the actor while a row below has no counterpart
+or no passing test.** The Hub's rules still change, so
+`server::session_actor::holds_tests` keeps a fingerprint of each function that
+decides here, and a list of the places that give a prompt to the dispatcher. A
+change to one of them fails the test until somebody has looked at this table.
+
+Where the actor checks it:
+
+- **Rules:** in the turn, from its own state or from the facts of the command.
+- **Controller:** before it gives a `Drain`. The check only saves a useless turn;
+  what must hold is checked by the handler as well.
+- **Handler:** between the commit and the frame. A refusal is `NotApplied`, and
+  the prompt goes back to the front of the queue. It leaves again by a new
+  `Drain` only, which the maintenance loop gives as it does today.
+- **None:** cannot occur for a session of the actor.
+
+"Slice" before a test means that it comes with that slice.
+
+| | Hold | In the Hub | Where | In the actor | Test |
+| --- | --- | --- | --- | --- | --- |
+| H1 | The worker is starting, crashed or in a turn; it stopped, and nobody may revive it | `hub_queue::gate`, `drain_head_inner` | Rules | `Gate::status`, `revive` | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, `random_commands_decide_the_same_as_in_the_hub` |
+| H2 | Another prompt is in flight or on its way | `gate` | Rules | `Gate::free`; an unconfirmed prompt counts as well | `random_commands_decide_the_same_as_in_the_hub`, `an_unconfirmed_prompt_holds_the_queue_until_there_is_evidence` |
+| H3 | In the Trash, or on its way there | `gate`, `refuse_trashed` | Rules | `Gate::trashed`; the handler asks again | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, Slice 3 `a_session_reserved_for_the_trash_sends_nothing` |
+| H4 | An interrupting message owns the next turn | `gate`, `dispatch_interrupt_once` | Rules | `Gate::delivery_hold` | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, `random_commands_decide_the_same_as_in_the_hub` |
+| H5 | A Clear runs | `gate` | Rules | `Gate::clearing` | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, Slice 5 `a_clear_holds_the_queue_until_the_transcript_is_empty` |
+| H6 | The conversation moves to another session | `gate` | Rules | `Gate::moving` | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, Slice 5 `a_handoff_holds_the_queue_until_it_ends` |
+| H7 | A native fork is being prepared | `gate`, `dispatch_interrupt_once` | Rules | `Gate::fork_staging` | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, Slice 5 `a_fork_holds_the_queue_until_it_ends` |
+| H8 | The stored history cannot be read | `gate` | Rules | `Facts::unread` | `nothing_leaves_while_the_history_cannot_be_read`, `random_commands_decide_the_same_as_in_the_hub` |
+| H9 | Paused | `queue::drain` | Rules | The same rule | `random_commands_decide_the_same_as_in_the_hub` |
+| H10 | Somebody edits the head or a row | `queue::drain` | Rules | The same rule | `random_commands_decide_the_same_as_in_the_hub` |
+| H11 | The head was requested and waits for its retry, or for its Machine | `queue::drain` | Rules | The same rule. `awaits_target` is set by nothing yet | `random_commands_decide_the_same_as_in_the_hub`, Slice 2 `a_prompt_that_waits_for_its_machine_leaves_by_a_retry_only` |
+| H12 | The row is being withdrawn or steered | `drain_decision` | Rules | Not there yet: the call to `drain` passes "not reserved" | Slice 2 `a_row_that_is_steered_or_withdrawn_does_not_leave` |
+| H13 | A completion notice that belongs to the session that took over | `holds_notice` in `drain_decision` | Rules | Not there yet: `Context::Held` for notices | Slice 5 `notices_of_a_session_that_was_taken_over_stay` |
+| H14 | A context change is not applied, or its delivery is preparing or unknown | `session_context::allows_dispatch` | Rules | `Facts::context` | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, Slice 5 `an_open_context_change_lets_only_its_own_message_leave` |
+| H15 | Somebody edits the context, or the agent is being advanced | `context_allows_dispatch` | Rules | `Facts::context`; both become operations of the actor | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, Slice 5 `an_open_context_change_lets_only_its_own_message_leave` |
+| H16 | A second automatic restart after a failure (`claude-code`) | `automatic_restart::start_unasked` | Rules | The same rule | `random_commands_hold_automatic_restarts_as_in_the_hub` |
+| H17 | The session closes | `wake_queued_call_notice`, `dispatch_superagent_once` | Rules | Not there yet: "reserved" of the Trash covers it | Slice 3 `a_session_reserved_for_the_trash_sends_nothing` |
+| H18 | A scheduled draft is edited, steered or came due in the Trash | `fire_scheduled_draft_at` | Rules | The same rule for the editor. Trash and steering follow | `random_commands_decide_the_same_as_in_the_hub`, Slice 5 `a_timer_missed_in_the_trash_sends_nothing` |
+| H19 | A draft of a transfer that has not ended | Being built for the Hub | Rules | `transfer::touch_held` | Slice 5 `a_restored_draft_waits_for_the_end_of_its_transfer` |
+| H20 | A super-agent prompt: the two sessions must be idle, unpaused and of one owner | `dispatch_superagent_once` | Rules | Not there yet: a command that is refused and never queued | Slice 3 `a_supervised_prompt_is_refused_unless_both_sessions_are_idle` |
+| H21 | The dispatcher is not running yet, or stops | `drain_head_inner`, `dispatch_preflight` | Controller | `Facts::open` | `nothing_leaves_while_the_controller_sees_no_way`, Slice 2 `the_queue_goes_on_only_when_the_controller_sees_a_way` |
+| H22 | 32 prompts are being prepared | `run_dispatcher` | Controller | The lane has a limit of its own, not above 32 | Slice 2 `many_sessions_of_one_account_leave_as_through_the_hub` |
+| H23 | The Machine is not connected, or was not heard yet | `resource_block`, `cut_off` | Controller | The same functions decide `Facts::open` | Slice 2 `the_queue_goes_on_only_when_the_controller_sees_a_way` |
+| H24 | No capacity known, draining, all slots taken, or too little memory | `resource_block`, `memory_wait`, `admit` | Controller | The same functions, again in the handler | Slice 2 `the_queue_goes_on_only_when_the_controller_sees_a_way`, Slice 2 `a_refusal_before_the_frame_brings_the_prompt_back` |
+| H25 | One start for each Machine and tick; maintenance decides on it now | `retry_waiting_sessions`, `admit`, `reload_lease` | Controller | The same loop gives the drains of both kinds of sessions | Slice 2 `hub_and_actor_sessions_share_one_start_per_tick` |
+| H26 | The workspace is being prepared | `retry_blocked`, `workspace_preparation::resume`, `refuse_unprepared_workspace` | Controller | The same functions, again in the handler | Slice 2 `the_queue_goes_on_only_when_the_controller_sees_a_way`, Slice 2 `a_refusal_before_the_frame_brings_the_prompt_back` |
+| H27 | The Provider is removed or repaired on the Machine | `retry_blocked`, `check_sync_dispatch_gates_locked` | Controller | The same functions, again in the handler | Slice 2 `the_queue_goes_on_only_when_the_controller_sees_a_way`, Slice 2 `a_refusal_before_the_frame_brings_the_prompt_back` |
+| H28 | Sessions of a released account, or after an outage, start in turn | `start_waits`, `start_wait` | Controller | The same pace for both kinds of sessions. The handler takes the turn | Slice 2 `many_sessions_of_one_account_leave_as_through_the_hub` |
+| H29 | The colocated workspace is not ready or not admitted | `dispatch_one`, `refuse_colocated_launch` | Handler | The same functions | Slice 2 `a_refusal_before_the_frame_brings_the_prompt_back` |
+| H30 | The policy of the session refuses, or waits for evidence | `admit_dispatch`, `verify_required` | Handler | The same functions | Slice 2 `a_refusal_before_the_frame_brings_the_prompt_back` |
+| H31 | The account is retired, held, limited, not admitted, still loading, or a signal is being stored | `before_dispatch`, `handoff_refusal`, `revival_gate` | Handler | The same functions, in this order, the last one next to the frame | Slice 2 `a_refusal_before_the_frame_brings_the_prompt_back`, Slice 2 `a_hold_that_comes_during_the_preflight_stops_the_prompt` |
+| H32 | The execution environment is lost, being recovered or not permitted | `recovery::preflight`, `start_session`, `try_queue` | Handler | The same functions | Slice 2 `a_refusal_before_the_frame_brings_the_prompt_back` |
+| H33 | The linked context cannot be recorded | `claim_carrier_in` | Handler | The same function until Slice 5; then part of the turn | Slice 2 `a_refusal_before_the_frame_brings_the_prompt_back`, Slice 5 `an_open_context_change_lets_only_its_own_message_leave` |
+| H34 | A notice is being settled, was read, or its claim is not clear | `before_notice_dispatch_in` | Rules | A notice is taken by its row. `Drop`, `Untell` and `sent` replace the claim | Slice 3 `a_notice_that_was_read_or_withdrawn_does_not_leave` |
+| H35 | The message ID was used, is reserved or belongs to somebody else | `record_dispatch_provenance_in` | Rules | `core_session_prompts` and `core_session_commands` | `a_very_old_repeat_is_seen_and_a_returned_prompt_is_not_a_repeat`, `an_id_the_controller_makes_again_is_refused_only_while_it_is_open` |
+| H36 | The old delegation setting is not settled | `sol_delegation::delivery::reconcile` | None | Import refuses a session with that setting | Slice 4 `a_session_with_an_unknown_setting_is_refused` |
+| H37 | The P10 admission refuses, or an earlier attempt is uncertain | `dispatch_with_p10_guard` | Handler | The same functions; the attempt is named by the effect | Slice 2 `a_refusal_before_the_frame_brings_the_prompt_back`, Slice 2 `an_uncertain_attempt_of_the_admission_is_not_sent_again` |
+| H38 | The first message of a continued session has no live worker | `waits_for_agent` | Handler | The same function: start the worker and give the prompt back | Slice 2 `a_refusal_before_the_frame_brings_the_prompt_back` |
+| H39 | Restoring the native conversation timed out | `check_delivery_readiness` | Handler | The same function; only a Reload ends it | Slice 2 `a_refusal_before_the_frame_brings_the_prompt_back` |
+| H40 | The worker is going to sleep | `check_delivery_readiness` | Handler | The same function | Slice 2 `a_refusal_before_the_frame_brings_the_prompt_back` |
+| H41 | The placement is not permitted, or the session is controlled by a call or run | `authorize_prompt_delivery` | Handler | The same function | Slice 2 `a_refusal_before_the_frame_brings_the_prompt_back` |
+| H42 | The configuration of the worker is not applied yet | `reserve_for_write` | Handler | The same function | Slice 2 `a_hold_that_comes_during_the_preflight_stops_the_prompt` |
+| H43 | The account closes, or its turn is not there, when the frame is written | `account_gate::admits` | Handler | The same function. The command waits in the transport as today | Slice 2 `the_claude_safety_suite_passes_on_the_actor` |
+| H44 | The prompt cannot be stored before it is sent | `admit_and_track_prompt` | Handler | The effect is stored in the turn, before the handler runs | `a_prompt_its_text_and_its_effect_are_one_commit` |
+
+Conditions for the tests and for the lane, decided on 2026-12-23:
+
+1. `a_refusal_before_the_frame_brings_the_prompt_back` is a table with a named
+   case for each row and each refusing function. It fails when a row that names
+   it has no case.
+2. The counters and paces of H22, H24, H25 and H28 are one shared state for both
+   kinds of sessions, not two copies with equal limits. The test runs both kinds
+   on one account and one Machine and checks the total.
+3. A `NotApplied` that repeats is not tried again sooner than today for the same
+   reason. A refusal of the account (H31, H43) stops the lane for that account
+   and does not go through its other sessions. Tested with the Claude fake.
+4. A command that waits in the transport while its account closes (H43) is not
+   written after a restart of the Controller either.
+5. H11 (`awaits_target`), H12, H13, H17 and H20 have no complete counterpart yet.
+   Each of them prevents the first move. H12 comes with Slice 2.
+
+What a refusal means does not change: some are shown as a wait and tried again,
+others stay until a person acts (`retain_failed_dispatch`). The actor's handler
+calls the same functions as `dispatch_one`, in the same order, so a new condition
+inside one of them holds for both. A new condition beside them does not, and
+that is what the fingerprints are for.
 
 #### Slices
 
@@ -711,13 +867,15 @@ Each is dark: nothing outside tests calls it.
 
 1. State, rows and transitions of queue, drafts, turn and holds. The same random
    commands go to the Hub and to the actor, and both must show the same queue,
-   drafts, flight and dispatches.
+   drafts, flight and dispatches. One difference is intended: a prompt that
+   comes back keeps its item ID, so an open editor stays with it.
 2. Dispatch with its handler and a fake Machine. Crash tests before and after
    each step, and the `claude_safety` suite on the actor.
 3. Leases, notices, rounds, reservation; the fence with its triggers.
 4. Import and return, on a private copy of the live database: every session in
    and out again, equal in every column and setting.
-5. Clear, fork and handoff, configuration and pins, timers.
+5. Clear, fork and handoff, configuration and pins, timers, drafts to and from
+   the Trash.
 
 #### Decisions on the Session actor
 
