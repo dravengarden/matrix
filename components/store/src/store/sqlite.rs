@@ -4831,7 +4831,6 @@ impl SqliteStorage {
             &mut transaction,
             events,
             &newly_inserted_turn_ends,
-            timestamp,
         )
         .await?;
         sql::commit(transaction)

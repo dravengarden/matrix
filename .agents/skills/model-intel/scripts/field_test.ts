@@ -1,4 +1,4 @@
-import { test } from "bun:test";
+import { expect, test } from "bun:test";
 import { assertEquals } from "../../../../tools/test-assert.ts";
 import { type CacheFactInputRow } from "./cache-telemetry.ts";
 import { aggregate, type Call } from "./field.ts";
@@ -415,6 +415,12 @@ test("readCacheTelemetryAudit fallback uses predecessor outside window, honors c
     assertEquals(audit.shadow_ttl_curves.length, 1);
     assertEquals(audit.shadow_ttl_curves[0]?.model, "unknown");
     assertEquals(audit.shadow_ttl_curves[0]?.renewed, false);
+
+    const moved = new Database(dbPath);
+    moved.exec("CREATE TABLE settings (key TEXT, value TEXT)");
+    moved.exec("INSERT INTO settings VALUES ('transcript_ledger:session:s1', '\"moved\"')");
+    moved.close();
+    expect(() => readCacheTelemetryAudit(dbPath, 14, now)).toThrow("transcript_unavailable");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

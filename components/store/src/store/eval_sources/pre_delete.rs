@@ -1,10 +1,13 @@
 //! Preserve completed turns before Clear or purge destroys their source.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::Result;
 
 use super::{Store, millis, sql};
+use crate::store::native_conversation_purges::children::{Children, named_children};
+use crate::store::transcript_steps::TURN_END;
+use crate::store::transcripts::{Find, Order, Transcript, Within};
 
 type Checkpoint = Option<(i64, i64)>;
 
@@ -20,28 +23,83 @@ async fn project_session_before_delete(store: &Store, session: &str) -> Result<C
     }
 }
 
-async fn project_candidates(
-    store: &Store,
-    sessions: &[String],
-) -> Result<HashMap<String, Checkpoint>> {
-    let mut checkpoints = HashMap::with_capacity(sessions.len());
-    for session in sessions {
-        checkpoints.insert(
-            session.clone(),
-            project_session_before_delete(store, session).await?,
-        );
-    }
-    Ok(checkpoints)
+/// What was read before the transaction that deletes a transcript.
+#[derive(Default)]
+pub(in crate::store) struct Prepared {
+    evals: Checkpoint,
+    moved: Option<Leaving>,
 }
 
-fn completed_turn_query(postgres: bool) -> String {
-    let created = millis("s.created_at", postgres);
-    format!(
-        "SELECT {created}, e.seq
-         FROM events e JOIN sessions s ON s.id = e.session_id
-         WHERE e.session_id = $1 AND e.payload->>'kind' = 'turn_end'
-         ORDER BY e.seq DESC LIMIT 1",
-    )
+/// The transcript of a moved session, which that transaction cannot read.
+struct Leaving {
+    last_turn: Option<u64>,
+    children: Children,
+}
+
+impl Prepared {
+    /// The child conversations that a moved session names.
+    pub(in crate::store) fn children(&self) -> Option<&Children> {
+        self.moved.as_ref().map(|moved| &moved.children)
+    }
+}
+
+async fn last_turn(rows: &mut Transcript<'_>) -> Result<Option<u64>> {
+    let last = Find {
+        kinds: &[TURN_END],
+        order: Order::Newest,
+        limit: 1,
+        ..Find::default()
+    };
+    Ok(rows.outline(&last).await?.pop().map(|row| row.seq))
+}
+
+async fn prepare(store: &Store, session: &str, evals: bool) -> Result<Prepared> {
+    let evals = if evals {
+        project_session_before_delete(store, session).await?
+    } else {
+        None
+    };
+    if !store.transcript_moved(session).await? {
+        return Ok(Prepared { evals, moved: None });
+    }
+    store.project_missing_turns(session).await?;
+    let segments = store.agent_segments(session).await?;
+    let mut rows = store.transcript(session).await?;
+    let moved = Leaving {
+        last_turn: last_turn(&mut rows).await?,
+        children: named_children(&mut rows, &segments).await?,
+    };
+    Ok(Prepared {
+        evals,
+        moved: Some(moved),
+    })
+}
+
+/// Every candidate that can be deleted. A moved session that cannot be read is
+/// left out and stays.
+async fn prepare_candidates(
+    store: &Store,
+    sessions: Vec<String>,
+    evals: bool,
+) -> Result<(HashMap<String, Prepared>, HashSet<String>)> {
+    let (mut prepared, mut kept) = (HashMap::new(), HashSet::new());
+    for session in sessions {
+        match prepare(store, &session, evals).await {
+            Ok(ready) => {
+                prepared.insert(session, ready);
+            }
+            Err(error) if store.transcript_moved(&session).await? => {
+                tracing::warn!(
+                    error = %format_args!("{error:#}"),
+                    session = %session,
+                    "an expired session is not purged: its transcript cannot be read"
+                );
+                kept.insert(session);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok((prepared, kept))
 }
 
 fn covered(projected: Checkpoint, actual: Checkpoint) -> bool {
@@ -54,32 +112,59 @@ fn covered(projected: Checkpoint, actual: Checkpoint) -> bool {
 
 macro_rules! pre_delete {
     (
-        $clear:ident, $purge:ident, $db:ty, $pool:ty, $begin:expr,
+        $clear:ident, $purge:ident, $ready:ident, $db:ty, $pool:ty, $begin:expr,
         $postgres:literal, $guard:expr,
         $( $arg:ident: $ty:ty ),+
     ) => {
+        /// Whether everything that `tx` is about to delete was seen before it.
+        async fn $ready(
+            tx: &mut sqlx::Transaction<'_, $db>,
+            session: &str,
+            prepared: Option<&Prepared>,
+            evals: bool,
+        ) -> Result<bool> {
+            let last = match Store::transcript_in(&mut **tx, session).await? {
+                Within::Here(mut rows) if evals => last_turn(&mut rows).await?,
+                Within::Here(_) => return Ok(true),
+                Within::Moved => match prepared.and_then(|ready| ready.moved.as_ref()) {
+                    Some(moved) => moved.last_turn,
+                    None => return Ok(false),
+                },
+            };
+            let Some(last) = last.filter(|_| evals) else {
+                return Ok(true);
+            };
+            let created = millis("created_at", $postgres);
+            let created: Option<i64> =
+                sql::query_scalar(&format!("SELECT {created} FROM sessions WHERE id = $1"))
+                    .bind(session)
+                    .fetch_optional(&mut **tx)
+                    .await?;
+            let actual = created.zip(Some(i64::try_from(last)?));
+            Ok(covered(prepared.and_then(|ready| ready.evals), actual))
+        }
+
         pub(in crate::store) async fn $clear<'a>(
             store: &Store,
             pool: &'a $pool,
             session: &str,
             clear_transcript: bool,
-        ) -> Result<sqlx::Transaction<'a, $db>> {
+        ) -> Result<(sqlx::Transaction<'a, $db>, Prepared)> {
             let begin = $begin;
-            if !clear_transcript || !store.evals_mode().enabled() {
-                return Ok(begin(pool).await?);
+            if !clear_transcript {
+                return Ok((begin(pool).await?, Prepared::default()));
             }
-            let latest = completed_turn_query($postgres);
+            let evals = store.evals_mode().enabled();
             loop {
-                let projected = project_session_before_delete(store, session).await?;
+                let prepared = prepare(store, session, evals).await?;
                 let mut tx = begin(pool).await?;
                 // In PG the row lock also fences event appends through their
                 // session FK. SQLite's immediate transaction fences writers.
-                if !$guard.is_empty() {
+                if evals && !$guard.is_empty() {
                     sql::query($guard).bind(session).fetch_optional(&mut *tx).await?;
                 }
-                let actual = sql::query_as(&latest).bind(session).fetch_optional(&mut *tx).await?;
-                if covered(projected, actual) {
-                    return Ok(tx);
+                if $ready(&mut tx, session, Some(&prepared), evals).await? {
+                    return Ok((tx, prepared));
                 }
                 tx.rollback().await?;
             }
@@ -90,37 +175,29 @@ macro_rules! pre_delete {
             pool: &'a $pool,
             select: &str,
             $( $arg: $ty ),+
-        ) -> Result<(sqlx::Transaction<'a, $db>, Vec<String>)> {
+        ) -> Result<(sqlx::Transaction<'a, $db>, Vec<String>, HashMap<String, Prepared>)> {
             let begin = $begin;
-            let enabled = store.evals_mode().enabled();
-            let latest = completed_turn_query($postgres);
+            let evals = store.evals_mode().enabled();
             loop {
-                let checkpoints = if enabled {
-                    let unlocked = select.strip_suffix(" FOR UPDATE").unwrap_or(select);
-                    let sessions: Vec<String> = sql::query_scalar(unlocked)
-                        $(.bind($arg))+
-                        .fetch_all(pool).await?;
-                    project_candidates(store, &sessions).await?
-                } else {
-                    HashMap::new()
-                };
+                let unlocked = select.strip_suffix(" FOR UPDATE").unwrap_or(select);
+                let sessions: Vec<String> = sql::query_scalar(unlocked)
+                    $(.bind($arg))+
+                    .fetch_all(pool).await?;
+                let (prepared, kept) = prepare_candidates(store, sessions, evals).await?;
                 let mut tx = begin(pool).await?;
-                let candidates: Vec<String> = sql::query_scalar(select)
+                let mut candidates: Vec<String> = sql::query_scalar(select)
                     $(.bind($arg))+
                     .fetch_all(&mut *tx).await?;
+                candidates.retain(|session| !kept.contains(session));
                 let mut ready = true;
-                if enabled {
-                    for session in &candidates {
-                        let actual = sql::query_as(&latest).bind(session)
-                            .fetch_optional(&mut *tx).await?;
-                        if !covered(checkpoints.get(session).copied().flatten(), actual) {
-                            ready = false;
-                            break;
-                        }
+                for session in &candidates {
+                    ready = $ready(&mut tx, session, prepared.get(session), evals).await?;
+                    if !ready {
+                        break;
                     }
                 }
                 if ready {
-                    return Ok((tx, candidates));
+                    return Ok((tx, candidates, prepared));
                 }
                 tx.rollback().await?;
             }
@@ -129,7 +206,7 @@ macro_rules! pre_delete {
 }
 
 pre_delete!(
-    begin_clear_pg, begin_purge_pg, sqlx::Postgres, sqlx::PgPool, sql::begin,
+    begin_clear_pg, begin_purge_pg, ready_pg, sqlx::Postgres, sqlx::PgPool, sql::begin,
     true, "SELECT id FROM sessions WHERE id = $1 FOR UPDATE", days: i32
 );
 
@@ -140,7 +217,7 @@ async fn begin_sqlite(
 }
 
 pre_delete!(
-    begin_clear_sqlite, begin_purge_sqlite, sqlx::Sqlite, sqlx::SqlitePool, begin_sqlite,
+    begin_clear_sqlite, begin_purge_sqlite, ready_sqlite, sqlx::Sqlite, sqlx::SqlitePool, begin_sqlite,
     false, "", retention_ms: i64, now_ms: i64
 );
 

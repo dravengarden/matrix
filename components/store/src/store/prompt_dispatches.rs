@@ -144,7 +144,10 @@ impl Store {
     /// `prompt_dispatches` or persisted transcript `events` history, even after
     /// leaving Hub's bounded in-memory caches.
     pub async fn operation_id_used_in_history(&self, session_id: &str, cmid: &str) -> Result<bool> {
-        dispatch!(self, operation_id_used_in_history_raw(session_id, cmid))
+        if dispatch!(self, prompt_dispatched(session_id, cmid))? {
+            return Ok(true);
+        }
+        self.prompt_echoed(session_id, cmid).await
     }
 
     /// Load up to `per_session_limit` newest dispatch records per active
@@ -373,10 +376,9 @@ impl PostgresStorage {
         .with_context(|| format!("SELECT prompt_dispatches batch ({session_id})"))
     }
 
-    async fn operation_id_used_in_history_raw(&self, session_id: &str, cmid: &str) -> Result<bool> {
+    async fn prompt_dispatched(&self, session_id: &str, cmid: &str) -> Result<bool> {
         let used: bool = sql::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM prompt_dispatches WHERE session_id = $1 AND cmid = $2) \
-             OR EXISTS (SELECT 1 FROM events WHERE session_id = $1 AND (payload ->> 'cmid') = $2)",
+            "SELECT EXISTS (SELECT 1 FROM prompt_dispatches WHERE session_id = $1 AND cmid = $2)",
         )
         .bind(session_id)
         .bind(cmid)
@@ -436,10 +438,9 @@ impl SqliteStorage {
         Ok(out)
     }
 
-    async fn operation_id_used_in_history_raw(&self, session_id: &str, cmid: &str) -> Result<bool> {
+    async fn prompt_dispatched(&self, session_id: &str, cmid: &str) -> Result<bool> {
         let used: i64 = sql::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM prompt_dispatches WHERE session_id = ?1 AND cmid = ?2) \
-             OR EXISTS (SELECT 1 FROM events WHERE session_id = ?1 AND json_extract(payload, '$.cmid') = ?2)",
+            "SELECT EXISTS (SELECT 1 FROM prompt_dispatches WHERE session_id = ?1 AND cmid = ?2)",
         )
         .bind(session_id)
         .bind(cmid)

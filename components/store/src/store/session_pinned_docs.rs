@@ -4,10 +4,13 @@
 //! layer owns atomic persistence, admission limits, and snapshot reachability;
 //! it does not read a worktree or infer Vasco status.
 
-use anyhow::Result;
+use std::ops::ControlFlow;
+
+use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 
-use super::{NullableFieldUpdate, StorageBackend, Store};
+use super::transcripts::{Find, Kind};
+use super::{NullableFieldUpdate, StorageBackend, Store, observed_sql as sql};
 
 mod queries;
 
@@ -304,7 +307,46 @@ impl Store {
         session: &str,
         message_id: &str,
     ) -> Result<Option<i64>> {
-        dispatch!(self, pinned_doc_message_anchor(owner, session, message_id))
+        macro_rules! live {
+            ($db:expr, $deleted:literal) => {
+                sql::query_scalar(concat!(
+                    "SELECT EXISTS (SELECT 1 FROM sessions \
+                     WHERE id = $1 AND owner_user_id = $2 AND ",
+                    $deleted,
+                    " IS NULL)"
+                ))
+                .bind(session)
+                .bind(owner)
+                .fetch_one(&$db.pool)
+                .await?
+            };
+        }
+        let live: bool = match &self.backend {
+            StorageBackend::Postgres(db) => live!(db, "deleted_at"),
+            StorageBackend::Sqlite(db) => live!(db, "deleted_at_ms"),
+        };
+        if !live {
+            return Ok(None);
+        }
+        let mut anchor = None;
+        let chunks = Find {
+            kinds: &[Kind::Update("agent_message_chunk")],
+            ..Find::default()
+        };
+        let mut rows = self.transcript(session).await?;
+        rows.each(chunks, |row| {
+            let subagent = row.payload.pointer("/update/_cowboy/subagent");
+            if row.text("/update/messageId") != Some(message_id)
+                || subagent.is_some_and(|value| !value.is_null())
+            {
+                return ControlFlow::Continue(());
+            }
+            anchor = Some(row.seq);
+            ControlFlow::Break(())
+        })
+        .await
+        .context("read pinned assistant message anchor")?;
+        Ok(anchor.map(i64::try_from).transpose()?)
     }
 
     pub async fn get_pinned_doc(

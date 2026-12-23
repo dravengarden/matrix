@@ -6,6 +6,11 @@ has to go through `Store::transcript` before the first session moves. Paths are
 under `components/store/src/store/`. Most queries exist twice, for PostgreSQL and
 SQLite; the interface covers both.
 
+The test `store/transcripts/direct_reads.rs` fails when a Store module gets a new
+query of the tables, and holds the number left in each file. Lower it together
+with the query. It does not see `copy.rs`, which has the table in a list, nor the
+tools outside the Store.
+
 ## How to move a query
 
 - `Store::transcript(session)` is one snapshot. Ask all related questions of one
@@ -76,18 +81,18 @@ before the ledger's commit.
 | `prompt_dispatches.rs`: `operation_id_used_in_history_raw`, and its SQLite form | Is an operation ID used | `outline` by `cmid`, limit 1 |
 | `session_widgets/interactions.rs`: `prompt_echoed` | Did a prompt arrive | `outline` by `cmid`, limit 1 |
 | the same: `undelivered_widget_decisions` | Decisions without an echo, joined with widgets | Two steps, `outline` by `cmid` |
-| `managed_calls/notice_delivery.rs`: `call_notice_echo_outcome_in_tx`, with `notice_delivery/tables.rs` | What became of a notice. **T** | `outline` by `cmid`, `find` by kind |
+| `managed_calls/notice_delivery.rs`: `adopt_legacy_call_notice_atomic`, `update_pending_with_notice_ops`, with `notice_delivery/echo.rs` | What became of a notice. **T** | `find` by `cmid` and by kind. For a moved session before the transaction, and after an adoption again (done) |
 | `managed_calls/wait_observation.rs`: counts | Notices with an echo, joined with calls, under a time limit | Two steps, `outline` by `cmid` |
-| `native_conversation_purges/queries.rs`: `check_references_*` | Is a native conversation still named, over all sessions. **T** | Two steps, `anchor`, `find` by kind. An error must keep the conversation |
-| `native_conversation_purges/writers.rs`: scopes of a purge | Child conversations of a session. **T** | `anchored`, `find` by kind |
+| `native_conversation_purges/queries.rs`: `check_references_*` | Is a native conversation still named, over all sessions. **T** | The transaction asks the rows it can read. Moved sessions are asked before it and again after the claim, `anchor`, `find` by kind. An error keeps the conversation (done) |
+| `native_conversation_purges/writers.rs`: scopes of a purge | Child conversations of a session. **T** | `anchored`, `find` by kind; a moved session before the transaction (done) |
 | `session_pinned_docs/queries.rs`: message lookup | First row of a message | `find` by kind, message ID in Rust |
 | `card_reads.rs`: `card_event_bounds`, `card_positions` | Bounds and positions of a card | `bounds`; `outline` |
 | `workflows/agent_queries.rs`: `durable_session_events_after` | Rows after a sequence, in steps | `find` |
-| the same: `record_workflow_agent_dispatch` | Highest sequence at a dispatch. **T** | `bounds` before the write |
-| `turn_cache_facts/queries.rs`: `project_one`, `project_missing_for_session_*`, `backfill_turn_cache_facts_batch` | Facts of a turn, live, before a delete, and backfill over all sessions. **T** | `find` by kind; the agent of a row from `session_agent_segments` in Rust |
+| the same: `record_workflow_agent_dispatch` | Highest sequence at a dispatch. **T** | `bounds` before the write, and the Hub's newest sequence (done) |
+| `turn_cache_facts/queries.rs`: `project_one`, `project_missing_for_session_*`, `backfill_turn_cache_facts_batch` | Facts of a turn, live, before a delete, and backfill over all sessions. **T** | `find` by kind; the agent of a row from `session_agent_segments` in Rust. `Store::project_turn_end` is for a moved session, after the commit of the ledger (done) |
 | `eval_sources/events.rs`: turn, event and previous-turn pages | Evals, joined with sessions and facts | `find` with `limit`, session and facts first |
-| `eval_sources/pre_delete.rs`: `completed_turn_query` | Last turn before a delete | `outline` newest by `turn_end` |
-| `provider_accounts/legacy_cleanup.rs` | Sessions without any row. **T** | `bounds`. An error must keep the session |
+| `eval_sources/pre_delete.rs`: `completed_turn_query` | Last turn before a delete, and for a moved session all that the delete needs from its transcript. **T** | `outline` newest by `turn_end`. A clear without an answer fails, a purge leaves out the session (done) |
+| `provider_accounts/legacy_cleanup.rs` | Sessions without any row. **T** | `bounds`. An error keeps the session (done) |
 | `copy.rs` | Copy of a whole Store to another backend | Must refuse a Store with moved sessions |
 
 `managed_calls/notice_delivery/projection.rs` reads and writes in the Hub's own
@@ -95,9 +100,15 @@ transaction. It belongs to the effects above, so half (a) takes it.
 
 ### Outside the Store
 
-These open the database file themselves and would miss moved sessions without an
-error: `tools/context-rollover-report.ts`, `tools/claude_permission_replay.py`,
-`.agents/skills/model-intel/scripts/cache-telemetry.ts`. They belong to half (b).
+These open the database file themselves, so they cannot use the interface. They
+stop with `transcript_unavailable` when a session that they would read has moved:
+
+- `tools/context-rollover-report.ts`
+- `.agents/skills/model-intel/scripts/cache-telemetry.ts`, where it reads
+  `events` because the cache facts are not complete
+- `tools/claude_permission_replay.py`. Open for Stage 8: it reads only sessions
+  of `claude-code`, which move then, and needs a reader of the ledger by that time.
+
 `tools/background-tasks-live-repro.ts` writes `events` of its own test database.
 
 There is no full-text search over `events`.
