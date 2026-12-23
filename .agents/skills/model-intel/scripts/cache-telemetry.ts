@@ -755,15 +755,7 @@ export function readCacheTelemetryAudit(
     }
 
     // The turns of a session that moved to the home ledger are not in `events`.
-    const hasSettings = db
-      .query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'settings'")
-      .get();
-    const moved = hasSettings
-      ? db
-          .query("SELECT 1 FROM settings WHERE key GLOB 'transcript_ledger:session:*' LIMIT 1")
-          .get()
-      : null;
-    if (moved !== null) {
+    if (movedSessions > 0) {
       throw new Error("transcript_unavailable: sessions have moved to the home ledger");
     }
 
