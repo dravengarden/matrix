@@ -159,7 +159,6 @@ export function partialUiCoverage(coverage: UiCoverage): boolean {
   return (
     coverage.truncated ||
     coverage.retention_limited ||
-    coverage.degraded_layout ||
     coverage.issues.length > 0
   );
 }

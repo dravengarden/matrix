@@ -1,14 +1,13 @@
-//! Shared HTTP and query contracts for the Evals ledger readers.
+//! Shared HTTP and query contracts of the Evals reads. The numbers come from
+//! Vela; the ledger only says what Vela does not have yet.
 
 mod admission;
 mod estimate;
 mod filters;
 mod http;
-mod markers;
 mod scan;
+mod sql;
 mod time;
-
-use std::sync::Arc;
 
 use cowboy::analytical_query::{BUSY_ERROR, ResolvedTimeRange};
 use serde::{Deserialize, Serialize};
@@ -20,25 +19,26 @@ use crate::server::{
     AppState, AuthenticatedProductRequest, HeaderMap, IntoResponse, Json, ProductPrincipal,
     Response, StatusCode, header, require_admin_role,
 };
-use crate::store::eval_facts::EvalReadSnapshot;
+use crate::store::eval_facts::EVAL_HOUR_MS;
+use crate::vela::sql::{InvalidValue, Reader};
 
 use super::registry::{MetricRegistry, PackGeneration};
+use super::vela::LANE;
 
 pub(super) use admission::{EVALS_READ, Flight, FlightKey, follow};
 pub(super) use estimate::{
     Aggregate, Estimation, SideEstimate, Slice, compare, estimate, families,
-    session_identity_unavailable,
 };
 pub(super) use filters::{Filters, RawFilters, validate_stratum};
-pub(super) use http::{
-    Context, ReadQuery, cap, includes, omit, params, route, serve, trim_array, trim_covered,
-};
-pub(super) use markers::{markers, plan_markers, raw_floor};
-pub(super) use scan::{Budget, Coverage, Data, ScanPlan, Tier, partial};
+pub(super) use http::{Context, ReadQuery, cap, includes, omit, params, route, serve, trim_array};
+pub(super) use scan::{Budget, Data, partial};
+pub(super) use sql::{Anchor, Scan, matching_sessions};
 pub(super) use time::{Bounds, Window};
 
-pub(super) const POINT_LIMIT: usize = 65_536;
-const DEADLINE: Duration = Duration::from_millis(1_500);
+/// Vela has the facts of this many days.
+pub(super) const MAX_DAYS: i64 = 365;
+pub(super) const POINT_LIMIT: usize = 262_144;
+pub(super) const DEADLINE: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -90,46 +90,42 @@ impl Scope {
     }
 }
 
-pub(super) struct ReadSnapshot {
-    pub ledger: EvalReadSnapshot,
+/// What the ledger knows about the facts in Vela.
+pub(super) struct Horizon {
+    /// Vela has all facts of the closed hours before this.
     pub complete_through_ms: i64,
-    pub deadline: Instant,
-    _permit: tokio::sync::SemaphorePermit<'static>,
+    pub anchor: Option<Anchor>,
 }
 
-impl ReadSnapshot {
-    pub async fn begin(state: &AppState, scope: &Scope) -> Result<Self, Failure> {
-        let deadline = Instant::now() + DEADLINE;
+impl Horizon {
+    pub async fn read(state: &AppState, now: i64, deadline: Instant) -> Result<Self, Failure> {
         let store = state.store.as_ref().ok_or(Failure::Unavailable)?;
-        let permit = EVALS_READ
-            .admit((
-                Arc::as_ptr(&state.plugin_catalog) as usize,
-                scope.fingerprint(),
-            ))
-            .await?;
-        let result = tokio::time::timeout_at(deadline, async {
-            let mut ledger = store.begin_eval_read_snapshot().await?;
-            let through = store.eval_rollup_complete_through_ms(&mut ledger).await?;
-            anyhow::Ok((ledger, through))
-        })
-        .await;
-        let Ok(result) = result else {
+        let work = async {
+            let unsent = store.eval_unsent_facts(LANE).await?;
+            anyhow::Ok((unsent, store.eval_sent_fact(LANE, now).await?))
+        };
+        let Ok(result) = tokio::time::timeout_at(deadline, work).await else {
             return Err(Failure::Unavailable);
         };
-        let (ledger, complete_through_ms) = result.map_err(Failure::storage)?;
+        let (unsent, anchor) = result.map_err(Failure::storage)?;
+        let until = unsent.oldest_observed_ms.map_or(now, |at| at.min(now));
         Ok(Self {
-            ledger,
-            complete_through_ms,
-            deadline,
-            _permit: permit,
+            complete_through_ms: time::round_down(until, EVAL_HOUR_MS),
+            anchor: anchor.map(|(fact_id, observed_at_ms)| Anchor {
+                fact_id,
+                observed_at_ms,
+            }),
         })
     }
+}
+
+pub(super) fn reader(state: &AppState) -> Result<&Reader, Failure> {
+    state.evals.reader().ok_or(Failure::VELA_NOT_CONFIGURED)
 }
 
 pub(super) struct ResolvedQuery<'a> {
     pub window: ResolvedTimeRange,
     pub aligned: bool,
-    pub tier: &'a str,
     pub filters: &'a Filters,
     pub detail: Detail,
     pub registry: &'a MetricRegistry,
@@ -143,7 +139,6 @@ impl ResolvedQuery<'_> {
         window["aligned"] = json!(self.aligned);
         json!({
             "window": window,
-            "tier": self.tier,
             "filters": self.filters,
             "detail": self.detail,
             "registry_digest": self.registry.digest,
@@ -155,17 +150,33 @@ impl ResolvedQuery<'_> {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Failure {
     Invalid(&'static str),
     Off,
     Busy,
     Unavailable,
+    Vela(&'static str),
 }
 
 impl Failure {
+    pub const VELA_NOT_CONFIGURED: Self = Self::Vela("evals_vela_not_configured");
+    pub const VELA_UNAVAILABLE: Self = Self::Vela("evals_vela_unavailable");
+    pub const VELA_TIMEOUT: Self = Self::Vela("evals_vela_timeout");
+    pub const VELA_INCOMPLETE: Self = Self::Vela("evals_vela_incomplete");
+    pub const VELA_TOO_MUCH: Self = Self::Vela("evals_vela_too_much");
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Invalid(code) | Self::Vela(code) => code,
+            Self::Off => "evals_off",
+            Self::Busy => BUSY_ERROR,
+            Self::Unavailable => "store_unavailable",
+        }
+    }
+
     pub fn storage(error: anyhow::Error) -> Self {
-        tracing::warn!(%error, "evals snapshot read failed");
+        tracing::warn!(%error, "evals ledger read failed");
         Self::Unavailable
     }
 }
@@ -176,15 +187,21 @@ impl From<&'static str> for Failure {
     }
 }
 
+impl From<InvalidValue> for Failure {
+    fn from(_: InvalidValue) -> Self {
+        Self::Invalid("invalid value in evals query")
+    }
+}
+
 impl IntoResponse for Failure {
     fn into_response(self) -> Response {
-        let (status, code) = match self {
-            Self::Invalid(code) => (StatusCode::BAD_REQUEST, code),
-            Self::Off => (StatusCode::CONFLICT, "evals_off"),
-            Self::Busy => (StatusCode::TOO_MANY_REQUESTS, BUSY_ERROR),
-            Self::Unavailable => (StatusCode::SERVICE_UNAVAILABLE, "store_unavailable"),
+        let status = match self {
+            Self::Invalid(_) => StatusCode::BAD_REQUEST,
+            Self::Off => StatusCode::CONFLICT,
+            Self::Busy => StatusCode::TOO_MANY_REQUESTS,
+            Self::Unavailable | Self::Vela(_) => StatusCode::SERVICE_UNAVAILABLE,
         };
-        let mut response = (status, Json(json!({"error": code}))).into_response();
+        let mut response = (status, Json(json!({"error": self.code()}))).into_response();
         if matches!(self, Self::Busy) {
             response
                 .headers_mut()
@@ -202,5 +219,7 @@ pub(super) fn no_store(mut response: Response) -> Response {
     response
 }
 
+#[cfg(test)]
+mod real_tests;
 #[cfg(test)]
 pub(super) mod tests;

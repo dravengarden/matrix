@@ -22,9 +22,7 @@ import {
   intervalLabel,
   omittedLabel,
   reasonLabel,
-  hourlyBuckets,
   seriesCsv,
-  tierLabel,
 } from "./model";
 import { WINDOW_OPTIONS } from "./ScorecardSection";
 import type { EvalsRead } from "./useEvalsWorkspace";
@@ -122,8 +120,7 @@ function ExplorerControls(props: MetricExplorerProps) {
 function SeriesFrame({ data, props }: { data: EvalsMetricResponse; props: MetricExplorerProps }) {
   const { state, compact, frame } = props;
   const unit = data.metric.unit;
-  const hourly =
-    hourlyBuckets(state.window, state.granularity) || data.resolved_query.tier === "hourly";
+  const hourly = data.resolved_query.granularity === "hour";
   const bucketMs = hourly ? 3_600_000 : 86_400_000;
   const summary = data.summary;
   const label = `${data.metric.title} over ${state.window}`;
@@ -132,7 +129,7 @@ function SeriesFrame({ data, props }: { data: EvalsMetricResponse; props: Metric
     <ChartFrame
       id="series"
       title={label}
-      subtitle={`${formatValue(summary.estimate, unit)} ${intervalLabel(summary.ci, summary.ci_unavailable, unit)} · ${tierLabel(String(data.resolved_query.tier ?? ""))} tier · ${directionLabel(data.metric.direction)}`}
+      subtitle={`${formatValue(summary.estimate, unit)} ${intervalLabel(summary.ci, summary.ci_unavailable, unit)} · ${directionLabel(data.metric.direction)}`}
       observational
       source={{
         read: "metric",

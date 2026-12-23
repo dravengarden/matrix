@@ -127,7 +127,6 @@ export interface UiAnomalyRollup {
 export interface UiCoverage {
   oldest_record_ms: number | null;
   retention_limited: boolean;
-  degraded_layout: boolean;
   truncated: boolean;
   issues: string[];
 }
@@ -154,41 +153,40 @@ export interface RuntimeIncident {
   trace_id: string | null;
 }
 
-export interface ClioPolicy {
+export interface StorePolicy {
   retain_seconds: number;
   rotate_seconds: number;
   segment_bytes: number;
   max_bytes: number;
-  // SqliteStore and LogFs share capacity fields, not their format.
+  // The local stores and Vela share capacity fields, not their format.
   schema?: number;
   forward_runtime?: boolean;
   zstd_level?: number;
 }
 
-export interface ClioCounters {
+export interface StoreCounters {
   accepted: number;
   accepted_events?: number;
   refused: number;
   dropped: number;
   errors: number;
-  maintenance_runs: number;
-  maintenance_failures: number;
+  // Vela maintains its own store, so UI logs do not report these.
+  maintenance_runs?: number;
+  maintenance_failures?: number;
 }
 
-export interface ClioStorageHealth {
+export interface StoreHealth {
   available: boolean;
   // Unavailable SQLite stores supply only the health counters.
   bytes_used?: number;
   segment_count?: number;
-  policy?: ClioPolicy;
+  policy?: StorePolicy;
   oldest_record_ms?: number | null;
   retention_limited?: boolean;
-  degraded_layout?: boolean;
   evictions?: number;
   expired_records?: number;
   maintained_ms?: number;
-  eviction_observation_failures?: number;
-  health: ClioCounters;
+  health: StoreCounters;
 }
 
 export interface RuntimeStorageHealth {
@@ -211,9 +209,9 @@ export interface ObservabilityOverview {
   to_ms: number;
   pilot: PilotStatus;
   storage: {
-    frontend_performance: ClioStorageHealth;
-    ui_logs: ClioStorageHealth;
-    controller_logs: ClioStorageHealth;
+    frontend_performance: StoreHealth;
+    ui_logs: StoreHealth;
+    controller_logs: StoreHealth;
     runtime: RuntimeStorageHealth;
   };
   coverage_status: CoverageStatus;
@@ -311,7 +309,8 @@ function sloRow(value: unknown): boolean {
     ]) &&
     ((value.milestone !== "context" && value.milestone !== "observed") ||
       Object.entries(stallContextLabels).every(([key, allowed]) => oneOf(value[key], allowed))) &&
-    (value.operation !== "ui.response" || Object.entries(uiResponseLabels).every(([key, allowed]) => oneOf(value[key], allowed))) &&
+    (value.operation !== "ui.response" ||
+      Object.entries(uiResponseLabels).every(([key, allowed]) => oneOf(value[key], allowed))) &&
     number(value.sample_count) &&
     nullableNumber(value.delivery_ratio) &&
     oneOf(value.coverage_status, COVERAGE_STATUSES) &&
@@ -360,42 +359,37 @@ function uiCoverage(value: unknown): boolean {
   return (
     record(value) &&
     nullableNumber(value.oldest_record_ms) &&
-    booleans(value, ["retention_limited", "degraded_layout", "truncated"]) &&
+    booleans(value, ["retention_limited", "truncated"]) &&
     issueList(value.issues)
   );
 }
 
-function clioHealth(value: unknown): boolean {
+function storeHealth(value: unknown): boolean {
   if (!record(value) || typeof value.available !== "boolean" || !record(value.health)) return false;
   if (
-    !numbers(value.health, [
-      "accepted",
-      "refused",
-      "dropped",
-      "errors",
-      "maintenance_runs",
-      "maintenance_failures",
-    ]) ||
-    !optionalNumber(value.health.accepted_events)
+    !numbers(value.health, ["accepted", "refused", "dropped", "errors"]) ||
+    !optionalNumber(value.health.accepted_events) ||
+    !optionalNumber(value.health.maintenance_runs) ||
+    !optionalNumber(value.health.maintenance_failures)
   )
     return false;
   if (!value.available) return true;
   return (
-    numbers(value, ["bytes_used", "segment_count", "evictions"]) &&
-    booleans(value, ["retention_limited", "degraded_layout"]) &&
+    numbers(value, ["bytes_used", "segment_count"]) &&
+    booleans(value, ["retention_limited"]) &&
     nullableNumber(value.oldest_record_ms) &&
     record(value.policy) &&
     numbers(value.policy, ["retain_seconds", "rotate_seconds", "segment_bytes", "max_bytes"]) &&
     optionalNumber(value.expired_records) &&
     optionalNumber(value.maintained_ms) &&
-    optionalNumber(value.eviction_observation_failures)
+    optionalNumber(value.evictions)
   );
 }
 
 function storage(value: unknown): boolean {
   return (
     record(value) &&
-    [value.frontend_performance, value.ui_logs, value.controller_logs].every(clioHealth) &&
+    [value.frontend_performance, value.ui_logs, value.controller_logs].every(storeHealth) &&
     record(value.runtime) &&
     [
       "db_bytes",

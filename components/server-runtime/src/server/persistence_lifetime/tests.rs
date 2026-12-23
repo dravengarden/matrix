@@ -450,6 +450,5 @@ fn controller_tasks(
         dispatcher_task,
         machine_presence_task: Some(idle()),
         telemetry_shutdown: state.observability.clone(),
-        ui_logs_shutdown: state.ui_logs.clone(),
     }
 }

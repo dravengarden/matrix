@@ -1,23 +1,26 @@
-use std::{future::Future, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc};
 
 use cowboy::analytical_query::{enum_filter, filter_hash};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use tokio::time::Instant;
 
 use crate::server::{
-    AppState, AuthenticatedProductRequest, HeaderMap, IntoResponse, Query, Response, Store, Uri,
+    AppState, AuthenticatedProductRequest, HeaderMap, IntoResponse, Query, Response, Uri,
 };
 
 use super::{
-    Budget, Detail, EVALS_READ, Failure, Flight, FlightKey, ReadSnapshot, Scope, follow, no_store,
+    Anchor, Budget, DEADLINE, Data, Detail, EVALS_READ, Failure, Flight, FlightKey, Horizon, Scan,
+    Scope, follow, no_store, reader,
 };
 use crate::server::evals::registry::{self, MetricRegistry};
+use crate::vela::sql::Reader;
 
 macro_rules! params {
     ($($name:ident : $ty:ty),* $(,)?) => {
         #[derive(Default, serde::Deserialize)]
         #[serde(default, deny_unknown_fields)]
-        struct Params {
+        pub(in crate::server::evals) struct Params {
             window: Option<String>,
             from_ms: Option<String>,
             to_ms: Option<String>,
@@ -80,23 +83,20 @@ macro_rules! route {
 }
 pub(in crate::server::evals) use route;
 
-pub(in crate::server::evals) struct Context<'a> {
-    pub store: &'a Store,
-    pub state: &'a AppState,
-    pub registry: &'a MetricRegistry,
-    pub scope: &'a Scope,
-    pub snapshot: &'a mut ReadSnapshot,
+pub(in crate::server::evals) struct Context {
+    pub registry: Arc<MetricRegistry>,
+    pub scope: u64,
     pub budget: Budget,
     pub now: i64,
+    pub complete_through_ms: i64,
+    /// When each projector last ran.
+    pub projectors: BTreeMap<String, i64>,
 }
 
-impl Context<'_> {
-    pub fn watermark(&self) -> i64 {
-        self.snapshot.complete_through_ms
-    }
-}
-
-pub(in crate::server::evals) trait ReadQuery: Sized + Send {
+/// A read has two parts: what it needs from Vela, and the response from that.
+pub(in crate::server::evals) trait ReadQuery:
+    Sized + Send + 'static
+{
     type Params: DeserializeOwned;
     const NAME: &'static str;
 
@@ -106,10 +106,9 @@ pub(in crate::server::evals) trait ReadQuery: Sized + Send {
     fn echo_windows(&self) -> Vec<(&'static str, Value)> {
         vec![("window", json!(self.window()))]
     }
-    fn compute<'a>(
-        self,
-        ctx: &'a mut Context<'_>,
-    ) -> std::pin::Pin<Box<dyn Future<Output = Result<Value, Failure>> + Send + 'a>>;
+    fn scan(&self, ctx: &Context) -> Result<Scan, Failure>;
+    /// Runs on a thread for blocking work, as the statistics take time.
+    fn render(self, ctx: &mut Context, data: &Data) -> Result<Value, Failure>;
 }
 
 pub(in crate::server::evals) async fn serve<Q: ReadQuery>(
@@ -140,42 +139,69 @@ async fn read<Q: ReadQuery>(state: &AppState, scope: &Scope, uri: &Uri) -> Resul
     };
     let query = Q::prepare(raw, &registry, now)?;
     let echo = query.echo_windows();
-    let mut snapshot = ReadSnapshot::begin(state, scope).await?;
+    let deadline = Instant::now() + DEADLINE;
+    let horizon = Horizon::read(state, now, deadline).await?;
+    let scope_key = (
+        Arc::as_ptr(&state.plugin_catalog) as usize,
+        scope.fingerprint(),
+    );
     let key = FlightKey {
-        scope: (
-            Arc::as_ptr(&state.plugin_catalog) as usize,
-            scope.fingerprint(),
-        ),
+        scope: scope_key,
         query: filter_hash(&(Q::NAME, query.fingerprint())),
         registry_digest: registry.digest.clone(),
-        complete_through_ms: snapshot.complete_through_ms,
+        complete_through_ms: horizon.complete_through_ms,
     };
     let page = match EVALS_READ.join(key) {
+        Flight::Ready(page) => page,
+        Flight::Follow(receiver) => follow(deadline, receiver).await?,
         Flight::Lead(leader) => {
-            let budget = Budget::new(snapshot.deadline);
-            let mut ctx = Context {
-                store,
-                state,
-                registry: &registry,
-                scope,
-                snapshot: &mut snapshot,
-                budget,
-                now,
+            let result = async {
+                let _permit = EVALS_READ.admit(scope_key).await?;
+                let ctx = Context {
+                    registry,
+                    scope: scope.fingerprint(),
+                    budget: Budget::new(deadline),
+                    now,
+                    complete_through_ms: horizon.complete_through_ms,
+                    projectors: store
+                        .eval_projector_updates()
+                        .await
+                        .map_err(Failure::storage)?,
+                };
+                compute(
+                    query,
+                    ctx,
+                    reader(state)?,
+                    horizon.anchor.as_ref(),
+                    deadline,
+                )
+                .await
             };
-            leader.publish(query.compute(&mut ctx).await)?
-        }
-        Flight::Follow(receiver) => {
-            let deadline = snapshot.deadline;
-            drop(snapshot);
-            follow(deadline, receiver).await?
+            leader.publish(result.await)?
         }
     };
     let mut body = (*page).clone();
-    body["resolved_query"]["as_of_ms"] = json!(now);
     for (field, window) in echo {
         body["resolved_query"][field] = window;
     }
     Ok(body)
+}
+
+pub(super) async fn compute<Q: ReadQuery>(
+    query: Q,
+    mut ctx: Context,
+    vela: &Reader,
+    anchor: Option<&Anchor>,
+    deadline: Instant,
+) -> Result<Value, Failure> {
+    let scan = query.scan(&ctx)?;
+    let data = Data::read(scan, vela, anchor, deadline).await?;
+    tokio::task::spawn_blocking(move || query.render(&mut ctx, &data))
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "evals read failed");
+            Failure::Unavailable
+        })?
 }
 
 pub(in crate::server::evals) fn includes(
@@ -222,22 +248,10 @@ pub(in crate::server::evals) fn trim_array(body: &mut Value, field: &str) -> boo
     removed
 }
 
-pub(in crate::server::evals) fn trim_covered(body: &mut Value) -> bool {
-    let removed = body["resolved_query"]["covered"]
-        .as_array_mut()
-        .and_then(Vec::pop)
-        .is_some();
-    if removed {
-        omit(body, "covered", 1);
-    }
-    removed
-}
-
-impl Context<'_> {
+impl Context {
     pub fn resolved(
         &self,
         window: &super::Window,
-        tier: &str,
         filters: &super::Filters,
         detail: Detail,
         packs: impl IntoIterator<Item = impl AsRef<str>>,
@@ -249,28 +263,15 @@ impl Context<'_> {
         super::ResolvedQuery {
             window: window.range.clone(),
             aligned: window.aligned,
-            tier,
             filters,
             detail,
-            registry: self.registry,
+            registry: &self.registry,
             packs: packs
                 .iter()
                 .filter_map(|pack| self.registry.packs.get(pack))
                 .collect(),
-            complete_through_ms: self.watermark(),
+            complete_through_ms: self.complete_through_ms,
         }
         .body(self.now)
-    }
-
-    pub async fn cover(
-        &mut self,
-        families: &[crate::store::eval_facts::Family],
-        window: super::Bounds,
-    ) -> Result<super::Coverage, Failure> {
-        super::Coverage::read(self.store, self.snapshot, families, window).await
-    }
-
-    pub async fn scan(&mut self, plan: super::ScanPlan) -> Result<super::Data, Failure> {
-        plan.read(self.store, self.snapshot, &mut self.budget).await
     }
 }

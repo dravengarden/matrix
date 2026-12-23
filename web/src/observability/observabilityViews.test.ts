@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { BugsAnomaliesPanel } from "./BugsAnomaliesPanel";
-import { ClioStorageHealthPanel } from "./ClioStorageHealthPanel";
+import { StorageHealthPanel } from "./StorageHealthPanel";
 import { PerformanceSloPanel } from "./PerformanceSloPanel";
 import { anomalyDomainOptions, performanceSummary } from "./dashboardModel";
 import { anomaliesFixture, incompleteRow, overviewFixture } from "./fixtures/observabilityFixture";
@@ -79,7 +79,6 @@ test("anomaly and incident lists show scoped rows, trace markers, retention and 
     );
   const ui = render("all");
   assert.match(ui, /Retention-limited UI evidence/);
-  assert.match(ui, /active.prev.jsonl/);
   assert.match(ui, /Trace · s:sess-fixture123/);
   assert.match(ui, /Trace ID not reported/);
   assert.equal((ui.match(/aria-label="Copy \/matrix:perf"/g) ?? []).length, 2);
@@ -97,7 +96,7 @@ test("storage panel shows actual cap and counter readings, not editable policy o
     available: false,
     health: report.storage.controller_logs.health,
   };
-  const html = renderToStaticMarkup(createElement(ClioStorageHealthPanel, { report }));
+  const html = renderToStaticMarkup(createElement(StorageHealthPanel, { report }));
   for (const value of [
     "Frontend performance",
     "3.0 MB",
@@ -108,7 +107,8 @@ test("storage panel shows actual cap and counter readings, not editable policy o
     "Controller logs",
     "Store unavailable",
     "UI logs",
-    "Degraded layout (active.prev.jsonl)",
+    "512.0 MB",
+    "Oldest retained record is after the requested start.",
     "42.0 MB",
     "160.0 MB",
     "250.0 MB",
@@ -117,6 +117,9 @@ test("storage panel shows actual cap and counter readings, not editable policy o
     "Observability settings and remediation are managed by AI via /matrix:perf and Matrix CLI/MCP.",
   ])
     assert.ok(html.includes(value), value);
+  // Vela maintains the UI log store, and Matrix does not know its evictions.
+  assert.equal((html.match(/Evicted segments/g) ?? []).length, 1);
+  assert.equal((html.match(/Maintenance runs/g) ?? []).length, 2);
   assert.doesNotMatch(html, /<button\b/);
   noMutation(html);
 });

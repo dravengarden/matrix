@@ -135,7 +135,8 @@ impl StoreWrite {
             | StoreWrite::MutateInFlightPrompts { session_id, .. }
             | StoreWrite::UpdateMobileReviewState { session_id, .. }
             | StoreWrite::UpsertWakeup { session_id, .. }
-            | StoreWrite::DeleteWakeup { session_id } => Some(session_id),
+            | StoreWrite::DeleteWakeup { session_id }
+            | StoreWrite::Moved { session_id, .. } => Some(session_id),
             StoreWrite::RecordTurnCompletion(row) => Some(&row.session_id),
             StoreWrite::PutSetting { key, .. } => super::settings_keys::session_setting_id(key),
             StoreWrite::Barrier { session_id, .. } => session_id.as_deref(),

@@ -31,16 +31,13 @@ fn start_frontend_performance_store(
     .ok()
 }
 
-fn start_ui_logs(data_dir: &std::path::Path) -> crate::ui_logs::UiLogWriter {
-    match crate::ui_logs::UiLogWriter::start(
-        data_dir.join("ui-logs"),
-        crate::ui_logs::UiLogPolicy::default(),
-    ) {
-        Ok(writer) => writer,
-        Err(error) => {
-            tracing::warn!(%error, "UI diagnostic log store unavailable; continuing disabled");
-            crate::ui_logs::UiLogWriter::disabled()
-        }
+fn start_ui_logs(
+    url: Option<&str>,
+    vela: Option<crate::vela::sql::Reader>,
+) -> anyhow::Result<crate::ui_logs::UiLogs> {
+    match (url, vela) {
+        (Some(url), Some(vela)) => crate::ui_logs::UiLogs::new(url, vela),
+        _ => Ok(crate::ui_logs::UiLogs::disabled()),
     }
 }
 
@@ -274,8 +271,8 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
             start_frontend_performance_store(&args.data_dir),
         );
         let telemetry_shutdown = observability.clone();
-        let ui_logs = start_ui_logs(&args.data_dir);
-        let ui_logs_shutdown = ui_logs.clone();
+        let vela = args.vela_reader();
+        let ui_logs = start_ui_logs(args.ui_logs_vela_url.as_deref(), vela.clone())?;
 
         // Background dispatcher: the Hub owns each session's send-queue but can't
         // call the Supervisor (which holds the Hub) — that cycle is why the queue
@@ -350,7 +347,8 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
             product_authentication,
             agent_api: Arc::new(agent_api::Bridge),
         });
-        capture_task = evals::install(&state, lifetime.store_shutdown(), &args.evals_vela_url)?;
+        let url = args.evals_vela_url.as_deref();
+        capture_task = evals::install(&state, lifetime.store_shutdown(), url, vela)?;
         crate::register_active_app_state(&state);
         let web_push_task = spawn_notifications(&state);
         let automations_task = automations::engine::spawn(&state);
@@ -386,7 +384,6 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
             dispatcher_task,
             machine_presence_task,
             telemetry_shutdown,
-            ui_logs_shutdown,
         };
         stop_tasks(
             &stop,
@@ -1000,6 +997,7 @@ async fn serve_axum(
 ) -> anyhow::Result<()> {
     startup_phases::done("runtime");
     let home = open_home_service(home_config.as_deref(), &state).await?;
+    lifetime.connect_ledger(home.as_deref(), &state).await;
     let home_domains = start_home_actors(home.as_deref(), &state, home_files).await;
     agents::policy::install(&state);
     agents::startup(&state).await;

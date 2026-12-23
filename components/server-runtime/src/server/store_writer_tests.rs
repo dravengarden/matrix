@@ -913,6 +913,7 @@ async fn store_writer_quarantines_conflicting_session_so_existing_row_is_never_m
     assert!(tx.send(StoreWrite::InsertSession(Box::new(peer))));
     assert!(tx.send(StoreWrite::Barrier {
         session_id: None,
+        beside_ledger: false,
         ack_id: Some(barrier_id),
     }));
 
@@ -1133,6 +1134,7 @@ async fn store_writer_never_drops_writes_on_unclassified_global_db_fault() {
         let (bid, brx) = acks.allocate();
         assert!(tx.send(StoreWrite::Barrier {
             session_id: None,
+            beside_ledger: false,
             ack_id: Some(bid)
         }));
         let res = tokio::time::timeout(std::time::Duration::from_secs(5), brx)
@@ -1150,6 +1152,7 @@ async fn store_writer_never_drops_writes_on_unclassified_global_db_fault() {
     let (ok_bid, ok_brx) = acks.allocate();
     assert!(tx.send(StoreWrite::Barrier {
         session_id: None,
+        beside_ledger: false,
         ack_id: Some(ok_bid),
     }));
     let ok_res = tokio::time::timeout(std::time::Duration::from_secs(10), ok_brx)
@@ -1221,6 +1224,7 @@ async fn freeze_lineage_prefix_fails_ack_when_target_session_events_were_dropped
         let (bid, brx) = acks.allocate();
         assert!(tx.send(StoreWrite::Barrier {
             session_id: None,
+            beside_ledger: false,
             ack_id: Some(bid)
         }));
         let _ = tokio::time::timeout(std::time::Duration::from_secs(5), brx)
@@ -1244,6 +1248,7 @@ async fn freeze_lineage_prefix_fails_ack_when_target_session_events_were_dropped
     let (evidence_id, evidence_rx) = acks.allocate();
     assert!(tx.send(StoreWrite::Barrier {
         session_id: Some("sess-ghost".to_owned()),
+        beside_ledger: false,
         ack_id: Some(evidence_id),
     }));
     assert!(
@@ -2058,6 +2063,7 @@ async fn scoped_writer_handler_contract(url: Option<&str>) {
     let (barrier_id, barrier_rx) = acks.allocate();
     assert!(sink.send(StoreWrite::Barrier {
         session_id: None,
+        beside_ledger: false,
         ack_id: Some(barrier_id)
     }));
     assert!(
@@ -2083,6 +2089,7 @@ async fn scoped_writer_handler_contract(url: Option<&str>) {
             let (id, result) = acks.allocate();
             assert!(sink.send(StoreWrite::Barrier {
                 session_id: None,
+                beside_ledger: false,
                 ack_id: Some(id)
             }));
             if result.await.unwrap().is_ok() {

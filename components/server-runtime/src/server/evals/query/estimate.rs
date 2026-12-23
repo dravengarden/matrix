@@ -1,22 +1,21 @@
 use std::collections::BTreeMap;
 
-use cowboy_plugin_sdk::{EvalMetricStatistic as Statistic, EvalMetricTerm};
+pub(super) use cowboy_plugin_sdk::{EvalMetricStatistic as Statistic, EvalMetricTerm as Term};
 use matrix_evals_stats::{
     ClusterHist, ClusterKey, ClusterSums, DiffEstimate, Estimate, Log2Hist, RatioEstimate,
     UnavailableReason, difference, histogram_quantile, mean_per_unit, proportion_estimate,
     quantile_difference_while, quantile_estimate_while, ratio_estimate,
 };
 use serde::Serialize;
-use serde_json::Value;
 
 use crate::store::eval_facts::Family;
 
-use super::scan::Row;
-use super::{Bounds, Budget, Data, Filters, Tier};
+use super::scan::{Row, Values};
+use super::sql::{BoundTerm, Count};
+use super::{Bounds, Budget, Data};
 use crate::server::evals::registry::RegistryMetric;
 
 const BUDGET: &str = "budget_exhausted";
-const IDENTITY: &str = "session_identity_unavailable";
 
 pub(in crate::server::evals) fn families(metric: &RegistryMetric) -> Vec<Family> {
     let terms =
@@ -72,26 +71,14 @@ impl Aggregate {
         self.measure_absent = self
             .measure_absent
             .saturating_add(numerator.missing.saturating_add(denominator.missing));
-        if let Some(histogram) = numerator.histogram {
-            merge_hist(
-                &mut self.histogram,
-                histogram.iter().map(|(&k, &v)| (k, v.max(0) as u64)),
-            );
-        }
-        if let Some(key) = &row.cluster {
-            let cluster = self.clusters.entry(key.clone()).or_default();
-            cluster.numerator += numerator.value;
-            cluster.denominator += match stat {
-                Statistic::MeanPerUnit => f64::from(u8::from(numerator.matched)),
-                _ => denominator.value,
-            };
-            if let Some(histogram) = numerator.histogram {
-                merge_hist(
-                    &mut cluster.histogram,
-                    histogram.iter().map(|(&k, &v)| (k, v.max(0) as u64)),
-                );
-            }
-        }
+        merge_hist(&mut self.histogram, numerator.histogram);
+        let cluster = self.clusters.entry(row.cluster.clone()).or_default();
+        cluster.numerator += numerator.value;
+        cluster.denominator += match stat {
+            Statistic::MeanPerUnit => f64::from(u8::from(numerator.matched)),
+            _ => denominator.value,
+        };
+        merge_hist(&mut cluster.histogram, numerator.histogram);
     }
 
     pub fn merge(&mut self, other: Self) {
@@ -133,14 +120,13 @@ impl Aggregate {
             .count()
     }
 
-    pub fn point(&self, metric: &RegistryMetric, tier: Tier) -> Option<f64> {
+    pub fn point(&self, metric: &RegistryMetric) -> Option<f64> {
         match metric.declaration.statistic {
             Statistic::Quantile => histogram_quantile(&self.histogram, quantile(metric)).estimate,
-            Statistic::MeanPerUnit if tier == Tier::SessionDaily => {
+            Statistic::MeanPerUnit => {
                 let units = self.units(Statistic::MeanPerUnit).count();
                 (units > 0).then_some(self.numerator / units as f64)
             }
-            Statistic::MeanPerUnit => None,
             _ => (self.denominator > 0.0).then_some(self.numerator / self.denominator),
         }
     }
@@ -154,161 +140,132 @@ fn eligible(stat: Statistic, value: &Cluster) -> bool {
 }
 
 #[derive(Default)]
-struct TermValue<'a> {
+struct TermValue {
     matched: bool,
     value: f64,
     events: u64,
     missing: u64,
-    histogram: Option<&'a BTreeMap<u32, i64>>,
+    histogram: Option<(u32, u64)>,
 }
 
-fn term_value<'a>(
-    row: &'a Row,
-    term: &EvalMetricTerm,
+fn term_value(
+    family: Family,
+    row: &Row,
+    term: &BoundTerm,
     quantile: bool,
-    counted_missing: &[String],
-) -> TermValue<'a> {
-    let row = &row.rollup;
-    if row.family.as_str() != term.family
-        || !term
-            .conditions
-            .iter()
-            .all(|(dim, values)| row.dims.get(dim).is_some_and(|v| values.contains(v)))
-    {
-        return TermValue::default();
+    counted_missing: &[usize],
+) -> TermValue {
+    let mut value = TermValue::default();
+    if term.family != family || term.chunk != row.chunk || row.mask & term.bit == 0 {
+        return value;
     }
-    let facts = row.n.max(0) as u64;
-    let mut value = TermValue {
-        matched: true,
-        ..TermValue::default()
+    let measures = match &row.values {
+        Values::Sums(measures) => measures,
+        Values::Histogram { measure, bits } => {
+            if quantile && term.sums.first() == Some(measure) {
+                value.matched = true;
+                value.events = row.facts;
+                value.histogram = Some((*bits, row.facts));
+            }
+            return value;
+        }
     };
-    if let Some(count) = term.count.as_deref() {
-        value.events = if count == "$facts" {
-            facts
-        } else {
-            row.stats.get(count).map_or(0, |m| m.count.max(0) as u64)
+    let measure = |at: usize| measures.get(at).copied().unwrap_or_default();
+    value.matched = true;
+    if let Some(count) = term.count {
+        value.events = match count {
+            Count::Facts => row.facts,
+            Count::Measure(at) => measure(at).0,
         };
         value.value = value.events as f64;
     }
-    for key in term.sum.iter().flatten() {
-        let measure = row.stats.get(key);
-        let count = measure.map_or(0, |m| m.count.max(0) as u64);
-        value.events = value.events.saturating_add(count);
-        if !counted_missing.contains(key) {
-            value.missing = value.missing.saturating_add(facts.saturating_sub(count));
+    for &at in &term.sums {
+        let (count, sum) = measure(at);
+        // The histogram of the measure has the events of a quantile.
+        if !quantile {
+            value.events = value.events.saturating_add(count);
         }
-        if let Some(measure) = measure {
-            value.value += measure.sum as f64;
-            if quantile {
-                value.histogram = Some(&measure.histogram);
-                value.events = measure
-                    .histogram
-                    .values()
-                    .fold(0_u64, |total, &n| total.saturating_add(n.max(0) as u64));
-            }
+        if !counted_missing.contains(&at) {
+            value.missing = value
+                .missing
+                .saturating_add(row.facts.saturating_sub(count));
         }
+        value.value += sum as f64;
     }
     value
-}
-
-pub(in crate::server::evals) fn stratum_value<'a>(dims: &'a Value, dim: &str) -> Option<&'a str> {
-    let value = dims.get(dim)?;
-    value
-        .as_str()
-        .or_else(|| value.as_bool().map(|b| if b { "true" } else { "false" }))
 }
 
 pub(in crate::server::evals) type Cells = BTreeMap<Option<String>, BTreeMap<i64, Aggregate>>;
 
+#[derive(Clone, Copy)]
 pub(in crate::server::evals) struct Slice<'a> {
-    pub tier: Tier,
     pub bounds: Bounds,
     pub metric: &'a RegistryMetric,
     pub families: &'a [Family],
-    pub filters: &'a Filters,
 }
 
 impl Slice<'_> {
+    /// Sums the rows into buckets of `step`, for each value of the dimension
+    /// that the scan keeps apart when `by` is set, or for the value `only`.
     pub fn fold(
         &self,
         data: &Data,
         budget: &Budget,
         step: i64,
-        by: Option<&str>,
-        only: Option<(&str, &str)>,
+        by: bool,
+        only: Option<&str>,
     ) -> Option<Cells> {
-        if !data.covers(self.tier, self.families, self.bounds) || budget.timed_out() {
-            return None;
-        }
-        let origins = self.metric.session_origins(&[]);
         let decl = &self.metric.declaration;
+        let quantile = decl.statistic == Statistic::Quantile;
+        let bind = |term| {
+            let bound = data.scan.bind(self.metric, term);
+            bound.expect("the scan has the terms of its metrics")
+        };
+        let numerator_term = bind(&decl.numerator);
+        let denominator_term = decl.denominator.as_ref().map(bind);
         let mut cells = Cells::new();
-        for row in data.rows(self.tier, self.families, self.bounds) {
-            if budget.timed_out() {
-                return None;
-            }
-            let dims = &row.rollup.dims;
-            if !dims["session_origin"]
-                .as_str()
-                .is_some_and(|origin| origins.contains(origin))
-                || !self.filters.matches(|dim| dims[dim].as_str())
-                || only.is_some_and(|(dim, value)| stratum_value(dims, dim) != Some(value))
-            {
-                continue;
-            }
-            let numerator = term_value(
-                row,
-                &decl.numerator,
-                decl.statistic == Statistic::Quantile,
-                &[],
-            );
-            let counted_missing = if numerator.matched {
-                decl.numerator.sum.as_deref().unwrap_or(&[])
-            } else {
-                &[]
-            };
-            let denominator = decl
-                .denominator
-                .as_ref()
-                .map_or_else(TermValue::default, |term| {
-                    term_value(row, term, false, counted_missing)
-                });
-            if numerator.matched || denominator.matched {
-                let stratum = by
-                    .and_then(|dim| stratum_value(dims, dim))
-                    .map(str::to_owned);
-                let bucket = self.bounds.from_ms
-                    + (row.rollup.bucket_start_ms - self.bounds.from_ms) / step * step;
-                cells
-                    .entry(stratum)
-                    .or_default()
-                    .entry(bucket)
-                    .or_default()
-                    .push(decl.statistic, row, numerator, denominator);
+        for &family in self.families {
+            for (at, row) in data.rows(family, self.bounds).iter().enumerate() {
+                if at % 1024 == 0 && budget.timed_out() {
+                    return None;
+                }
+                if only.is_some_and(|value| row.stratum.as_deref() != Some(value)) {
+                    continue;
+                }
+                let numerator = term_value(family, row, &numerator_term, quantile, &[]);
+                let counted_missing: &[usize] = if numerator.matched {
+                    &numerator_term.sums
+                } else {
+                    &[]
+                };
+                let denominator = denominator_term
+                    .as_ref()
+                    .map_or_else(TermValue::default, |term| {
+                        term_value(family, row, term, false, counted_missing)
+                    });
+                if numerator.matched || denominator.matched {
+                    let from = self.bounds.from_ms;
+                    cells
+                        .entry(row.stratum.clone().filter(|_| by))
+                        .or_default()
+                        .entry(from + (row.bucket - from) / step * step)
+                        .or_default()
+                        .push(decl.statistic, row, numerator, denominator);
+                }
             }
         }
-        Some(cells)
+        (!budget.timed_out()).then_some(cells)
     }
 
-    pub fn total(
-        &self,
-        data: &Data,
-        budget: &Budget,
-        only: Option<(&str, &str)>,
-    ) -> Option<Aggregate> {
-        self.fold(
-            data,
-            budget,
-            (self.bounds.to_ms - self.bounds.from_ms).max(1),
-            None,
-            only,
-        )
-        .map(|mut cells| {
-            cells
-                .remove(&None)
+    pub fn total(&self, data: &Data, budget: &Budget, only: Option<&str>) -> Option<Aggregate> {
+        let length = (self.bounds.to_ms - self.bounds.from_ms).max(1);
+        let mut cells = self.fold(data, budget, length, false, only)?;
+        let total = cells.remove(&None);
+        Some(
+            total
                 .and_then(|buckets| buckets.into_values().next())
-                .unwrap_or_default()
-        })
+                .unwrap_or_default(),
+        )
     }
 }
 
@@ -343,18 +300,9 @@ fn quantile(metric: &RegistryMetric) -> f64 {
         .expect("validated quantile")
 }
 
-pub(in crate::server::evals) fn session_identity_unavailable(
-    metric: &RegistryMetric,
-    tier: Tier,
-) -> Option<&'static str> {
-    (metric.declaration.statistic == Statistic::MeanPerUnit && tier != Tier::SessionDaily)
-        .then_some(IDENTITY)
-}
-
 pub(in crate::server::evals) fn estimate(
     metric: &RegistryMetric,
     aggregate: Option<&Aggregate>,
-    tier: Tier,
     no_session_identity: u64,
     budget: &mut Budget,
     seed: &str,
@@ -382,19 +330,15 @@ pub(in crate::server::evals) fn estimate(
     summary.n_units = aggregate.units(stat).count();
     summary.n_events = aggregate.n_events;
     summary.excluded.measure_absent = aggregate.measure_absent;
-    summary.estimate = aggregate.point(metric, tier);
+    summary.estimate = aggregate.point(metric);
     let min_units = metric.declaration.min_units as usize;
-    summary.ci_unavailable = session_identity_unavailable(metric, tier)
-        .or_else(|| tier.ci_unavailable())
-        .or_else(|| {
-            if summary.estimate.is_none() {
-                Some("no_exposure")
-            } else if summary.n_units < min_units {
-                Some("insufficient_units")
-            } else {
-                None
-            }
-        });
+    summary.ci_unavailable = if summary.estimate.is_none() {
+        Some("no_exposure")
+    } else if summary.n_units < min_units {
+        Some("insufficient_units")
+    } else {
+        None
+    };
     if summary.ci_unavailable.is_some() {
         return Estimation {
             summary,

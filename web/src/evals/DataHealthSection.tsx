@@ -2,14 +2,7 @@ import { Box } from "@mui/material";
 import type { EvalsHealth } from "./api/evalsApi";
 import { ChartFrame, DataTable, type FrameActions } from "./ChartFrame";
 import { ReadGate } from "./EvalsPrimitives";
-import {
-  formatBytes,
-  formatCount,
-  formatDay,
-  formatDuration,
-  formatTimestamp,
-  healthTables,
-} from "./model";
+import { formatBytes, formatCount, formatDuration, formatTimestamp, healthTables } from "./model";
 import type { EvalsRead } from "./useEvalsWorkspace";
 import { Notice, Stack, Text } from "../ui/primitives";
 
@@ -55,46 +48,31 @@ interface FrameProps {
   compact: boolean;
 }
 
-function RollupsFrame({ health, frame, compact }: FrameProps) {
-  const source = { read: "health" as const, query: {}, resolved: health.resolved_query };
-  const tables = healthTables(health);
-  const rollups = health.rollups;
-  const sessionTier = rollups?.session_daily;
+function VelaFrame({ health, frame, compact }: FrameProps) {
+  const vela = health.vela;
   return (
     <ChartFrame
-      id="health-rollups"
-      title="Rollups and session-tier coverage"
-      source={source}
+      id="health-vela"
+      title="Vela, the store of the reads"
+      source={{ read: "health", query: {}, resolved: health.resolved_query }}
       actions={frame}
-      csv={tables.coverage}
       compact={compact}
     >
-      {rollups ? (
-        <Stack gap="sm">
-          <Facts
-            items={[
-              ["Complete through", formatTimestamp(rollups.complete_through_ms)],
-              ["Dirty hours", formatCount(rollups.dirty_hours)],
-              ["Backfill pending days", formatCount(sessionTier?.pending_days)],
-              ["Late facts", formatCount(sessionTier?.late_facts)],
-              ["Excluded facts (no session identity)", formatCount(sessionTier?.excluded_facts)],
-            ]}
-          />
-          <DataTable
-            caption="Session-tier coverage"
-            header={["Family", "From", "To"]}
-            rows={(sessionTier?.covered ?? []).map((c) => [
-              c.family,
-              formatDay(c.from_day_ms),
-              formatDay(c.to_day_ms),
-            ])}
-          />
-        </Stack>
-      ) : (
-        <Text role="caption" tone="secondary">
-          This Controller does not report rollup completeness yet.
-        </Text>
-      )}
+      <Stack gap="sm">
+        {!vela.readable && (
+          <Notice tone="error" compact title="Evals cannot read Vela">
+            Metrics are not available ({vela.error ?? "unknown error"}). Capture continues, and no
+            fact is lost.
+          </Notice>
+        )}
+        <Facts
+          items={[
+            ["Complete through", formatTimestamp(vela.complete_through_ms)],
+            ["Facts not sent yet", formatCount(vela.unsent_facts)],
+            ["Oldest of them", formatDuration(vela.oldest_unsent_age_ms)],
+          ]}
+        />
+      </Stack>
     </ChartFrame>
   );
 }
@@ -230,7 +208,7 @@ function HealthBody({ health, props }: { health: EvalsHealth; props: DataHealthS
           ])}
         />
       </ChartFrame>
-      <RollupsFrame health={health} frame={frame} compact={compact} />
+      <VelaFrame health={health} frame={frame} compact={compact} />
       <RegistryFrame health={health} frame={frame} compact={compact} />
       <ChartFrame
         id="health-facts"

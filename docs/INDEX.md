@@ -394,8 +394,8 @@ part of the primary phone/desktop product path.
 ### Telemetry notes
 
 - [`client-opentelemetry.md`](client-opentelemetry.md) — Client OpenTelemetry
-- [`clio-ui-evals.md`](clio-ui-evals.md) — Read-only Clio UI performance plans and deterministic replay checks
-- [`clio-server-evals.md`](clio-server-evals.md) — Server journal signals, local OTLP schema gaps and offline Clio replay
+- [`vela-ui-evals.md`](vela-ui-evals.md) — Read-only Vela UI performance plans and deterministic checks
+- [`vela-server-evals.md`](vela-server-evals.md) — Server journal signals, local OTLP schema gaps and offline Vela replay
 - [`frontend-performance-budgets.md`](frontend-performance-budgets.md) — Canonical frontend performance budget pointers and machine-readable PERF-CI inventory
 - [`machine-telemetry-writer-preflight.md`](machine-telemetry-writer-preflight.md) — Machine telemetry writer-policy preflight
 - [`resolved-telemetry-ports.md`](resolved-telemetry-ports.md) — Finite live telemetry resolution

@@ -17,7 +17,7 @@ pub(super) async fn read(
     let epoch = state.hub.clear_epoch(session_id);
     // The hot log can contain chunks still in the persistence FIFO. Wait for
     // its existing writes; never substitute a queued/hot-only message.
-    if let Some(barrier) = state.hub.store_barrier()
+    if let Some(barrier) = state.hub.store_barrier_for(&[session_id.to_owned()])
         && !matches!(
             tokio::time::timeout(Duration::from_secs(5), barrier).await,
             Ok(Ok(Ok(true)))

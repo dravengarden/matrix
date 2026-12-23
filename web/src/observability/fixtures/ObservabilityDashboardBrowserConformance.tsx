@@ -396,7 +396,7 @@ class DashboardFixture {
     const input = document.querySelector<HTMLInputElement>('input[aria-label="Search settings"]');
     check(input, "Settings search available");
     const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
-    setValue.call(input, "Clio rotation");
+    setValue.call(input, "Capacity rotation");
     input.dispatchEvent(new Event("input", { bubbles: true }));
     await until(() => hasText("Client storage · this device"), "search opens Storage & Health");
     check(
@@ -470,10 +470,7 @@ class DashboardFixture {
     tab("Bugs & Anomalies");
     await until(() => hasText("Viewport restore exceeded its deadline."), "anomaly list");
     check(group("Domain").querySelectorAll("button").length === 8, "Six domains, all, incidents");
-    check(
-      hasText("Retention-limited UI evidence") && hasText("active.prev.jsonl"),
-      "Retention/degraded-layout notice",
-    );
+    check(hasText("Retention-limited UI evidence"), "Retention notice");
     check(this.mock.last(ANOMALIES)?.query.get("limit") === "50", "Bounded anomaly response");
     noMutationOrOverflow();
     await verifyClipboard(
