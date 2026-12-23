@@ -63,7 +63,7 @@ async fn is_accepted(store: &Store, intent: &InstallIntent) {
 async fn an_approval_that_expired_while_waiting() {
     let (_root, store) = memory().await;
     let mut intent = machine_fixture("expired");
-    intent.expires_at_ms = chrono::Utc::now().timestamp_millis() - 1;
+    intent.expires_at_ms = crate::server::now_ms() - 1;
     refuses_without_a_fence(&store, &intent).await;
 }
 
