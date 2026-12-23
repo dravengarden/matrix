@@ -42,6 +42,8 @@ async function fixture(t, mode = "success") {
     server.close();
   });
   const calls = [];
+  // Replies that the test sends itself.
+  const held = [];
   let reads = 0;
   let initializations = 0;
   server.on("connection", (socket) =>
@@ -80,7 +82,7 @@ async function fixture(t, mode = "success") {
       if (frame.method === "process/read") {
         if (mode === "hang-read") return;
         if (mode === "late-read") {
-          setTimeout(() => reply({ closed: true, exited: true, exitCode: 0, chunks: [] }), 300);
+          held.push(() => reply({ closed: true, exited: true, exitCode: 0, chunks: [] }));
           return;
         }
         const index = reads++;
@@ -102,6 +104,7 @@ async function fixture(t, mode = "success") {
   );
   return {
     calls,
+    held,
     descriptor: {
       schema: 1,
       endpoint: `ws://127.0.0.1:${server.address().port}/`,
@@ -330,7 +333,7 @@ async function until(reached) {
 }
 
 test("a request's own timeout rejects only it and ignores its late reply", async (t) => {
-  const { descriptor } = await fixture(t, "late-read");
+  const { descriptor, held } = await fixture(t, "late-read");
   const connection = await Connection.open(descriptor, { requestTimeoutMs: 5000 });
   t.after(() => connection.close());
   await assert.rejects(
@@ -338,6 +341,8 @@ test("a request's own timeout rejects only it and ignores its late reply", async
     /timed out/,
   );
   assert.equal(connection.abandoned.size, 1);
+  await until(() => held.length === 1);
+  held[0]();
   // The late reply arrives and is consumed; the connection stays usable.
   await until(() => connection.abandoned.size === 0);
   assert.equal(connection.closed, false);
@@ -345,16 +350,18 @@ test("a request's own timeout rejects only it and ignores its late reply", async
 });
 
 test("a reply after an abandoned request's slot was released is still ignored", async (t) => {
-  const { descriptor } = await fixture(t, "late-read");
-  // The slot is released 10 ms after the local timeout; the reply comes at 300 ms.
-  const connection = await Connection.open(descriptor, { requestTimeoutMs: 60 });
+  const { descriptor, held } = await fixture(t, "late-read");
+  // The slot is released 10 ms after the local timeout, and the reply comes later.
+  const connection = await Connection.open(descriptor, { requestTimeoutMs: 2000 });
   t.after(() => connection.close());
   await assert.rejects(
-    connection.call("process/read", { processId: "p" }, { timeoutMs: 50 }),
+    connection.call("process/read", { processId: "p" }, { timeoutMs: 1990 }),
     /timed out/,
   );
   await until(() => connection.abandoned.size === 0);
   assert.equal(connection.retired.size, 1);
+  await until(() => held.length === 1);
+  held[0]();
   await until(() => connection.retired.size === 0);
   assert.equal(connection.closed, false);
 });
