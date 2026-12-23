@@ -258,8 +258,11 @@ Run the parent's remaining deterministic gates and immutable release lifecycle
 once the candidate passes. Publication, installation and actual installed
 generation remain separate facts. For an authorized installation, use the
 existing canary-first convergence and saved operation identities; preserve
-active session leases and retained generations. A failed canary stops further
-rollout. Do not restart live sessions to make them use the new version.
+retained generations. A failed canary stops further
+rollout. Do not restart live sessions to make them use the new version. With
+`plugins.auto_update_idle_sessions` on, the installation itself makes the
+Controller reload idle sessions one by one, and no session lease prevents it, so
+[installing is a decision about running sessions too](../agent-driven-plugin-release.md#converging-instead-of-typing-digests).
 
 The upgrade report should identify the dated official-doc lookup, old/new
 dependency pins and artifact digests, the tool difference table and its

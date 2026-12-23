@@ -1,7 +1,8 @@
 //! Transactional store-writer hooks for native conversation GC:
 //! - Hard-delete scope capture & enqueue (`purge_deleted`)
-//! - Root UUID ownership tracking & release on context renewal (`update_agent_session_id`,
-//!   `apply_session_metadata_batch`, `clear_conversation_inner`)
+//! - Root UUID ownership tracking (`update_agent_session_id`,
+//!   `apply_session_metadata_batch`): a replaced root is only registered
+//! - Release of every conversation on the owner's Clear (`clear_conversation_inner`)
 //! - Transactional `'purging'` claim enforcement on all reference writers
 //!   (`update_agent_session_id`, `apply_session_metadata_batch`,
 //!   `upsert_subagent_events`, `upsert_event_batch`, `put_setting` for `session_fork:*`)
@@ -15,9 +16,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::children::{Children, named_children};
 use super::queries::{resolve_fork_scopes_pg, resolve_fork_scopes_sqlite};
 use super::{
-    NativeConversationPurgeConflictError, PurgedSessionNativeScope, canonical_uuid,
-    collect_candidate_uuids, extract_fork_source_uuid, fork_setting_is_active, purge_operation_id,
-    supports_native_conversation_purge, uuid_advisory_lock_key,
+    DEFERRED_RECHECK_MS, NativeConversationPurgeConflictError, PurgedSessionNativeScope,
+    canonical_uuid, collect_candidate_uuids, extract_fork_source_uuid, fork_setting_is_active,
+    purge_operation_id, supports_native_conversation_purge, uuid_advisory_lock_key,
 };
 use crate::model::settings_keys::SESSION_FORK_PREFIX;
 use crate::store::Store;
@@ -93,6 +94,35 @@ async fn ensure_not_purging_sqlite(
     Ok(())
 }
 
+/// Why a conversation leaves its session, and so how its row starts.
+#[derive(Clone, Copy)]
+struct Release {
+    state: &'static str,
+    due_at_ms: i64,
+    now_ms: i64,
+}
+
+impl Release {
+    /// The owner cleared the session, or it is gone for good.
+    const fn ended(now_ms: i64) -> Self {
+        Self {
+            state: "pending",
+            due_at_ms: now_ms,
+            now_ms,
+        }
+    }
+
+    /// Another conversation took its place. The session still exists, so the
+    /// row only registers it.
+    const fn replaced(now_ms: i64) -> Self {
+        Self {
+            state: "deferred",
+            due_at_ms: now_ms.saturating_add(DEFERRED_RECHECK_MS),
+            now_ms,
+        }
+    }
+}
+
 async fn enqueue_one_and_rearm_pg(
     tx: &mut Transaction<'_, Postgres>,
     machine_id: &str,
@@ -100,7 +130,7 @@ async fn enqueue_one_and_rearm_pg(
     account_id: &str,
     source_session_id: &str,
     native_id: &str,
-    now_ms: i64,
+    release: Release,
 ) -> Result<()> {
     let operation_id = purge_operation_id(
         machine_id,
@@ -109,13 +139,23 @@ async fn enqueue_one_and_rearm_pg(
         source_session_id,
         native_id,
     );
+    // Before the row of this session is written, so that a replaced one stays.
+    rearm_deferred_pg(
+        tx,
+        machine_id,
+        provider_id,
+        account_id,
+        native_id,
+        release.now_ms,
+    )
+    .await?;
     sql::query(
         "INSERT INTO native_conversation_purges \
          (operation_id, machine_id, provider_id, account_id, source_session_id, \
           native_conversation_id, state, attempts, next_attempt_at_ms, created_at_ms, updated_at_ms) \
-         VALUES ($1, $2, $3, $4, $5, $6, 'pending', 0, $7, $7, $7) \
+         VALUES ($1, $2, $3, $4, $5, $6, $8, 0, $9, $7, $7) \
          ON CONFLICT (operation_id) DO UPDATE \
-         SET state = CASE WHEN native_conversation_purges.state = 'deferred' THEN 'pending' ELSE native_conversation_purges.state END, \
+         SET state = CASE WHEN native_conversation_purges.state = 'deferred' THEN EXCLUDED.state ELSE native_conversation_purges.state END, \
              next_attempt_at_ms = CASE WHEN native_conversation_purges.state = 'deferred' THEN EXCLUDED.next_attempt_at_ms ELSE native_conversation_purges.next_attempt_at_ms END, \
              updated_at_ms = CASE WHEN native_conversation_purges.state = 'deferred' THEN EXCLUDED.updated_at_ms ELSE native_conversation_purges.updated_at_ms END",
     )
@@ -125,11 +165,13 @@ async fn enqueue_one_and_rearm_pg(
     .bind(account_id)
     .bind(source_session_id)
     .bind(native_id)
-    .bind(now_ms)
+    .bind(release.now_ms)
+    .bind(release.state)
+    .bind(release.due_at_ms)
     .execute(&mut **tx)
     .await
     .with_context(|| format!("enqueue PG native purge {operation_id}"))?;
-    rearm_deferred_pg(tx, machine_id, provider_id, account_id, native_id, now_ms).await
+    Ok(())
 }
 
 async fn enqueue_one_and_rearm_sqlite(
@@ -139,7 +181,7 @@ async fn enqueue_one_and_rearm_sqlite(
     account_id: &str,
     source_session_id: &str,
     native_id: &str,
-    now_ms: i64,
+    release: Release,
 ) -> Result<()> {
     let operation_id = purge_operation_id(
         machine_id,
@@ -148,13 +190,23 @@ async fn enqueue_one_and_rearm_sqlite(
         source_session_id,
         native_id,
     );
+    // Before the row of this session is written, so that a replaced one stays.
+    rearm_deferred_sqlite(
+        tx,
+        machine_id,
+        provider_id,
+        account_id,
+        native_id,
+        release.now_ms,
+    )
+    .await?;
     sql::query(
         "INSERT INTO native_conversation_purges \
          (operation_id, machine_id, provider_id, account_id, source_session_id, \
           native_conversation_id, state, attempts, next_attempt_at_ms, created_at_ms, updated_at_ms) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', 0, ?7, ?7, ?7) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?8, 0, ?9, ?7, ?7) \
          ON CONFLICT (operation_id) DO UPDATE \
-         SET state = CASE WHEN native_conversation_purges.state = 'deferred' THEN 'pending' ELSE native_conversation_purges.state END, \
+         SET state = CASE WHEN native_conversation_purges.state = 'deferred' THEN excluded.state ELSE native_conversation_purges.state END, \
              next_attempt_at_ms = CASE WHEN native_conversation_purges.state = 'deferred' THEN excluded.next_attempt_at_ms ELSE native_conversation_purges.next_attempt_at_ms END, \
              updated_at_ms = CASE WHEN native_conversation_purges.state = 'deferred' THEN excluded.updated_at_ms ELSE native_conversation_purges.updated_at_ms END",
     )
@@ -164,11 +216,13 @@ async fn enqueue_one_and_rearm_sqlite(
     .bind(account_id)
     .bind(source_session_id)
     .bind(native_id)
-    .bind(now_ms)
+    .bind(release.now_ms)
+    .bind(release.state)
+    .bind(release.due_at_ms)
     .execute(&mut **tx)
     .await
     .with_context(|| format!("enqueue SQLite native purge {operation_id}"))?;
-    rearm_deferred_sqlite(tx, machine_id, provider_id, account_id, native_id, now_ms).await
+    Ok(())
 }
 
 pub(in crate::store) async fn rearm_deferred_pg(
@@ -276,7 +330,7 @@ pub(in crate::store) async fn enqueue_purged_session_scope_pg(
             &scope.account_id,
             &scope.session_id,
             native_id,
-            now_ms,
+            Release::ended(now_ms),
         )
         .await?;
     }
@@ -296,7 +350,7 @@ pub(in crate::store) async fn enqueue_purged_session_scope_sqlite(
             &scope.account_id,
             &scope.session_id,
             native_id,
-            now_ms,
+            Release::ended(now_ms),
         )
         .await?;
     }
@@ -330,7 +384,7 @@ pub(in crate::store) async fn track_agent_session_id_change_pg(
         let tracked = sql::query(
             "INSERT INTO session_native_conversations(session_id, native_conversation_id, created_at_ms, released_at_ms, agent_no) \
              VALUES ($1, $2, $3, NULL, $4) \
-             ON CONFLICT (session_id, native_conversation_id) DO UPDATE SET released_at_ms = NULL WHERE session_native_conversations.agent_no = excluded.agent_no",
+             ON CONFLICT (session_id, native_conversation_id) DO UPDATE SET released_at_ms = NULL, cleared_at_ms = NULL WHERE session_native_conversations.agent_no = excluded.agent_no",
         )
         .bind(session_id)
         .bind(new_id)
@@ -370,7 +424,7 @@ pub(in crate::store) async fn track_agent_session_id_change_pg(
             &account_id,
             session_id,
             old_id,
-            now_ms,
+            Release::replaced(now_ms),
         )
         .await?;
     }
@@ -404,7 +458,7 @@ pub(in crate::store) async fn track_agent_session_id_change_sqlite(
         let tracked = sql::query(
             "INSERT INTO session_native_conversations(session_id, native_conversation_id, created_at_ms, released_at_ms, agent_no) \
              VALUES (?1, ?2, ?3, NULL, ?4) \
-             ON CONFLICT (session_id, native_conversation_id) DO UPDATE SET released_at_ms = NULL WHERE session_native_conversations.agent_no = excluded.agent_no",
+             ON CONFLICT (session_id, native_conversation_id) DO UPDATE SET released_at_ms = NULL, cleared_at_ms = NULL WHERE session_native_conversations.agent_no = excluded.agent_no",
         )
         .bind(session_id)
         .bind(new_id)
@@ -444,7 +498,7 @@ pub(in crate::store) async fn track_agent_session_id_change_sqlite(
             &account_id,
             session_id,
             old_id,
-            now_ms,
+            Release::replaced(now_ms),
         )
         .await?;
     }
@@ -480,7 +534,7 @@ pub(in crate::store) async fn enqueue_released_on_clear_pg(
             {
                 continue;
             }
-            sql::query("INSERT INTO session_native_conversations(session_id,native_conversation_id,created_at_ms,released_at_ms,agent_no) VALUES ($1,$2,$3,$3,$4) ON CONFLICT(session_id,native_conversation_id) DO UPDATE SET released_at_ms=excluded.released_at_ms WHERE session_native_conversations.agent_no=excluded.agent_no")
+            sql::query("INSERT INTO session_native_conversations(session_id,native_conversation_id,created_at_ms,released_at_ms,cleared_at_ms,agent_no) VALUES ($1,$2,$3,$3,$3,$4) ON CONFLICT(session_id,native_conversation_id) DO UPDATE SET released_at_ms=excluded.released_at_ms,cleared_at_ms=excluded.cleared_at_ms WHERE session_native_conversations.agent_no=excluded.agent_no")
                 .bind(session_id).bind(id).bind(now_ms).bind(scope.agent_no).execute(&mut **tx).await?;
             enqueue_one_and_rearm_pg(
                 tx,
@@ -489,7 +543,7 @@ pub(in crate::store) async fn enqueue_released_on_clear_pg(
                 &scope.account_id,
                 session_id,
                 id,
-                now_ms,
+                Release::ended(now_ms),
             )
             .await?;
         }
@@ -532,7 +586,7 @@ pub(in crate::store) async fn enqueue_released_on_clear_sqlite(
             {
                 continue;
             }
-            sql::query("INSERT INTO session_native_conversations(session_id,native_conversation_id,created_at_ms,released_at_ms,agent_no) VALUES ($1,$2,$3,$3,$4) ON CONFLICT(session_id,native_conversation_id) DO UPDATE SET released_at_ms=excluded.released_at_ms WHERE session_native_conversations.agent_no=excluded.agent_no")
+            sql::query("INSERT INTO session_native_conversations(session_id,native_conversation_id,created_at_ms,released_at_ms,cleared_at_ms,agent_no) VALUES ($1,$2,$3,$3,$3,$4) ON CONFLICT(session_id,native_conversation_id) DO UPDATE SET released_at_ms=excluded.released_at_ms,cleared_at_ms=excluded.cleared_at_ms WHERE session_native_conversations.agent_no=excluded.agent_no")
                 .bind(session_id).bind(id).bind(now_ms).bind(scope.agent_no).execute(&mut **tx).await?;
             enqueue_one_and_rearm_sqlite(
                 tx,
@@ -541,7 +595,7 @@ pub(in crate::store) async fn enqueue_released_on_clear_sqlite(
                 &scope.account_id,
                 session_id,
                 id,
-                now_ms,
+                Release::ended(now_ms),
             )
             .await?;
         }

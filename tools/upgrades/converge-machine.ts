@@ -11,10 +11,11 @@
  * different bytes.
  *
  * It fails closed there, not here: a dry run is the default, a Plugin holding
- * an active session lease is reported rather than recycled under a live
- * worker, a release that is not `ready` or that does not declare the Machine's
- * platform is not a target, an installed version ahead of the Catalog is never
- * downgraded, and a Machine that does not converge stops the rollout.
+ * reported session leases is skipped (Machines report zero, so running
+ * sessions do not hold an upgrade back), a release that is not `ready` or
+ * that does not declare the Machine's platform is not a target, an installed
+ * version ahead of the Catalog is never downgraded, and a Machine that does not
+ * converge stops the rollout.
  *
  * It does NOT publish, sign, or decide what "latest" should be: it converges
  * to what the Catalog already advertises. Publication stays the separate,

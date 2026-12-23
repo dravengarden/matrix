@@ -37,6 +37,20 @@ fn agy_session(id: &str, account: &ProviderAccountId) -> SessionMeta {
     }
 }
 
+fn postgres_url() -> String {
+    std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap()
+}
+
+/// The owner's Clear: the only release of a conversation while its session lives.
+async fn clear(store: &Store, id: &str) {
+    let fence = format!("session_cleared_native:{id}");
+    let fence = Some((fence.as_str(), &serde_json::json!([])));
+    store
+        .clear_conversation(id, i64::MAX, fence, None, None)
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn h1_soft_delete_retains_conversation_until_hard_purge_and_uninstall_completes() {
     let (_dir, store) = test_sqlite_store().await;
@@ -383,8 +397,8 @@ async fn h8_m17_m18_m19_legacy_events_staging_forks_context_renewal_and_rearm() 
         "M19: staging fork without destination row must retain source UUID"
     );
 
-    // M18 + M17: Context renewal A -> B enqueues A; another session holding A defers
-    // it (NOT terminal), and when that second session switches away, A is immediately
+    // M18 + M17: Context renewal A -> B registers A; another session holding A defers
+    // it (NOT terminal), and when both sessions are cleared, A is immediately
     // rearmed back to due `pending`!
     store
         .insert_session(&agy_session("sess-renew", &account))
@@ -403,7 +417,7 @@ async fn h8_m17_m18_m19_legacy_events_staging_forks_context_renewal_and_rearm() 
         .await
         .unwrap();
 
-    // Context renewal moves sess-renew from A to B -> enqueues A!
+    // Context renewal moves sess-renew from A to B -> registers A!
     store
         .update_agent_session_id("sess-renew", Some(&root_b))
         .await
@@ -415,12 +429,12 @@ async fn h8_m17_m18_m19_legacy_events_staging_forks_context_renewal_and_rearm() 
     let op_a = due
         .iter()
         .find(|r| r.native_conversation_id == root_a)
-        .expect("M18: replaced root A must be enqueued on context renewal")
+        .expect("M18: replaced root A must be registered on context renewal")
         .operation_id
         .clone();
 
     // Claiming A sees sess-holder still owns A -> transitions to non-terminal `'deferred'`.
-    let claim_now = Utc::now().timestamp_millis() + 1_000;
+    let claim_now = Utc::now().timestamp_millis() + DEFERRED_RECHECK_MS + 1_000;
     let claim1 = store
         .claim_native_conversation_purge(&op_a, claim_now, PURGE_CLAIM_LEASE_MS)
         .await
@@ -450,11 +464,9 @@ async fn h8_m17_m18_m19_legacy_events_staging_forks_context_renewal_and_rearm() 
             .any(|r| r.operation_id == op_a && r.state == "deferred")
     );
 
-    // M17: When sess-holder releases A (clear/renew), op_a is IMMEDIATELY rearmed to `pending`!
-    store
-        .update_agent_session_id("sess-holder", None)
-        .await
-        .unwrap();
+    // M17: When sess-holder releases A, op_a is IMMEDIATELY rearmed to `pending`!
+    clear(&store, "sess-renew").await;
+    clear(&store, "sess-holder").await;
     let rearmed = store
         .list_due_native_conversation_purges(Utc::now().timestamp_millis() + 1_000, 32)
         .await
@@ -639,10 +651,7 @@ async fn sqlite_r2_nul_event_guard_numeric_sweep_fork_states_and_cross_scope_fen
         )
         .await
         .unwrap();
-    store
-        .update_agent_session_id("sess-fork-owner", None)
-        .await
-        .unwrap();
+    clear(&store, "sess-fork-owner").await;
     let op_fork = store
         .list_due_native_conversation_purges(i64::MAX, 32)
         .await
@@ -783,7 +792,8 @@ async fn sqlite_r4_f5_prune_retains_completed_row_while_source_session_survives(
         .await
         .unwrap();
 
-    // Context renewal switches root -> enqueues purge of old_root while session lives.
+    // The owner's Clear enqueues purge of old_root while session lives.
+    clear(&store, &sess.id).await;
     store
         .update_agent_session_id(&sess.id, Some(&new_root))
         .await
@@ -1014,10 +1024,7 @@ async fn agent_advance_is_not_a_native_release() {
 #[tokio::test]
 #[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
 async fn postgres_agent_advance_is_not_a_native_release() {
-    agent_advance_is_not_a_native_release_contract(
-        &std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap(),
-    )
-    .await;
+    agent_advance_is_not_a_native_release_contract(&postgres_url()).await;
 }
 
 #[tokio::test]
@@ -1027,10 +1034,7 @@ async fn purge_scope_uses_each_agents_provider_and_account() {
 #[tokio::test]
 #[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
 async fn postgres_purge_scope_uses_each_agents_provider_and_account() {
-    purge_scope_uses_each_agents_provider_and_account_contract(
-        &std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap(),
-    )
-    .await;
+    purge_scope_uses_each_agents_provider_and_account_contract(&postgres_url()).await;
 }
 
 #[tokio::test]
@@ -1040,8 +1044,7 @@ async fn references_cover_retired_agents() {
 #[tokio::test]
 #[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
 async fn postgres_references_cover_retired_agents() {
-    references_cover_retired_agents_contract(&std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap())
-        .await;
+    references_cover_retired_agents_contract(&postgres_url()).await;
 }
 
 #[tokio::test]
@@ -1055,7 +1058,7 @@ async fn clear_releases_every_agents_native_conversations_under_their_own_scope(
 #[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
 async fn postgres_clear_releases_every_agents_native_conversations_under_their_own_scope() {
     clear_releases_every_agents_native_conversations_under_their_own_scope_contract(
-        &std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap(),
+        &postgres_url(),
     )
     .await;
 }
@@ -1067,8 +1070,304 @@ async fn switch_back_segments_attribute_legacy_subagent_events() {
 #[tokio::test]
 #[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
 async fn postgres_switch_back_segments_attribute_legacy_subagent_events() {
-    switch_back_segments_attribute_legacy_subagent_events_contract(
-        &std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap(),
-    )
-    .await;
+    switch_back_segments_attribute_legacy_subagent_events_contract(&postgres_url()).await;
+}
+
+/// Everything a session had stays while the session can come back, whoever
+/// asks: replaced conversations wait for the Clear or the hard delete.
+#[allow(clippy::too_many_lines)] // One history of a replaced conversation on both backends.
+async fn replaced_conversations_are_kept_contract(url: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::connect(url, dir.path().join("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    let account: ProviderAccountId = uuid::Uuid::new_v4().to_string().try_into().unwrap();
+    let mut now = Utc::now().timestamp_millis();
+    let ids = ["kept-live", "kept-trash", "kept-clear", "kept-gone"];
+    let mut operations = Vec::new();
+    for id in ids {
+        store
+            .insert_session(&agy_session(id, &account))
+            .await
+            .unwrap();
+        let old = uuid::Uuid::new_v4().to_string();
+        for root in [old.clone(), uuid::Uuid::new_v4().to_string()] {
+            let batch = SessionMetadataBatchEntry {
+                session_id: id.to_owned(),
+                agent_session_id: NullableFieldUpdate::Set(Some(root)),
+                ..Default::default()
+            };
+            store.apply_session_metadata_batch(&[batch]).await.unwrap();
+        }
+        operations.push(purge_operation_id(
+            "hawk",
+            "antigravity",
+            account.as_str(),
+            id,
+            &old,
+        ));
+    }
+    let row = |now: i64, operation: String| {
+        let store = store.clone();
+        async move {
+            let rows = store.list_due_native_conversation_purges(now, 1_000).await;
+            let mut rows = rows.unwrap().into_iter();
+            rows.find(|row| row.operation_id == operation)
+        }
+    };
+    for operation in &operations {
+        // Registered at once, and not due.
+        assert_eq!(
+            row(i64::MAX, operation.clone()).await.unwrap().state,
+            "deferred"
+        );
+        assert_eq!(row(now + 60_000, operation.clone()).await, None);
+    }
+    store
+        .set_sessions_trashed_with_cascade(&["kept-trash".to_owned()], Some(now), &[])
+        .await
+        .unwrap();
+    store.delete_session("kept-gone").await.unwrap();
+    for _ in 0..2 {
+        now += DEFERRED_RECHECK_MS + 60_000;
+        for operation in &operations {
+            let claim = store
+                .claim_native_conversation_purge(operation, now, PURGE_CLAIM_LEASE_MS)
+                .await
+                .unwrap();
+            assert!(
+                matches!(
+                    claim,
+                    NativeConversationPurgeClaim::Deferred {
+                        state: NativeConversationReferenceState::KeptForSession,
+                        ..
+                    }
+                ),
+                "{claim:?}"
+            );
+        }
+    }
+    let claimed = async |operation: &str, now: i64| {
+        let claim = store
+            .claim_native_conversation_purge(operation, now, PURGE_CLAIM_LEASE_MS)
+            .await
+            .unwrap();
+        matches!(claim, NativeConversationPurgeClaim::Claimed { .. })
+    };
+    // The Clear and the hard delete make the row due at once.
+    clear(&store, "kept-clear").await;
+    assert_eq!(store.purge_deleted(-1).await.unwrap(), 1);
+    let soon = Utc::now().timestamp_millis() + 1_000;
+    assert!(claimed(&operations[2], soon).await);
+    assert!(claimed(&operations[3], soon).await);
+    let counts = store.count_native_conversation_purges().await.unwrap();
+    let counts: Vec<_> = counts
+        .iter()
+        .map(|row| (row.state.as_str(), row.class.as_str(), row.conversations))
+        .collect();
+    // The current conversations of the cleared and the deleted session wait too.
+    assert_eq!(
+        counts,
+        [
+            ("deferred", "kept", 2),
+            ("pending", "releasable", 2),
+            ("purging", "releasable", 2)
+        ]
+    );
+    // Neither the others nor their restore changed.
+    store
+        .set_sessions_trashed_with_cascade(&["kept-trash".to_owned()], None, &[])
+        .await
+        .unwrap();
+    now += DEFERRED_RECHECK_MS + 60_000;
+    assert!(!claimed(&operations[0], now).await);
+    assert!(!claimed(&operations[1], now).await);
+    // Cleared, then in the Trash: kept again until it is gone for good.
+    clear(&store, "kept-trash").await;
+    store
+        .set_sessions_trashed_with_cascade(&["kept-trash".to_owned()], Some(now), &[])
+        .await
+        .unwrap();
+    assert!(!claimed(&operations[1], soon).await);
+}
+
+#[tokio::test]
+async fn replaced_conversations_are_kept_until_clear_or_hard_delete() {
+    replaced_conversations_are_kept_contract("sqlite::memory:").await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
+async fn postgres_replaced_conversations_are_kept_until_clear_or_hard_delete() {
+    replaced_conversations_are_kept_contract(&postgres_url()).await;
+}
+
+/// The rows of a release before the rule: due and `pending`, or already handed
+/// to a Machine. Neither reaches a Machine again.
+async fn queued_rows_are_judged_contract(url: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::connect(url, dir.path().join("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    let account: ProviderAccountId = uuid::Uuid::new_v4().to_string().try_into().unwrap();
+    let session = agy_session("sess-queued", &account);
+    store.insert_session(&session).await.unwrap();
+    for _ in 0..3 {
+        let root = uuid::Uuid::new_v4().to_string();
+        store
+            .update_agent_session_id(&session.id, Some(&root))
+            .await
+            .unwrap();
+    }
+    let rows = store
+        .list_due_native_conversation_purges(i64::MAX, 10)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 2);
+    for (row, state) in rows.iter().zip(["pending", "purging"]) {
+        let queued = "UPDATE native_conversation_purges \
+             SET state = $2, attempts = 7, next_attempt_at_ms = 0 WHERE operation_id = $1";
+        let id = &row.operation_id;
+        match &store.backend {
+            StorageBackend::Sqlite(db) => {
+                let query = sql::query(queued).bind(id).bind(state);
+                query.execute(&db.pool).await.map(drop)
+            }
+            StorageBackend::Postgres(db) => {
+                let query = sql::query(queued).bind(id).bind(state);
+                query.execute(&db.pool).await.map(drop)
+            }
+        }
+        .unwrap();
+    }
+    let now = Utc::now().timestamp_millis();
+    for row in &rows {
+        assert!(matches!(
+            store
+                .claim_native_conversation_purge(&row.operation_id, now, PURGE_CLAIM_LEASE_MS)
+                .await
+                .unwrap(),
+            NativeConversationPurgeClaim::Deferred {
+                state: NativeConversationReferenceState::KeptForSession,
+                ..
+            }
+        ));
+    }
+    let due = async |now| {
+        let rows = store.list_due_native_conversation_purges(now, 10).await;
+        let mut rows: Vec<_> = rows
+            .unwrap()
+            .into_iter()
+            .map(|row| (row.state, row.attempts))
+            .collect();
+        rows.sort();
+        rows
+    };
+    assert!(due(now + DEFERRED_RECHECK_MS - 1).await.is_empty());
+    let kept = [("deferred".to_owned(), 7), ("purging".to_owned(), 7)];
+    assert_eq!(due(now + DEFERRED_RECHECK_MS).await, kept);
+    // Gone for good: both go on, the old claim under its own fence.
+    store.delete_session(&session.id).await.unwrap();
+    assert_eq!(store.purge_deleted(-1).await.unwrap(), 1);
+    for (row, was_claimed) in rows.iter().zip([false, true]) {
+        let later = now + 2 * DEFERRED_RECHECK_MS;
+        let claim = store
+            .claim_native_conversation_purge(&row.operation_id, later, PURGE_CLAIM_LEASE_MS)
+            .await
+            .unwrap();
+        assert!(
+            matches!(claim, NativeConversationPurgeClaim::Claimed { ref record, recovered }
+                if recovered == was_claimed && record.attempts == 8)
+        );
+    }
+}
+
+#[tokio::test]
+async fn rows_queued_before_the_rule_are_judged_by_it() {
+    queued_rows_are_judged_contract("sqlite::memory:").await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
+async fn postgres_rows_queued_before_the_rule_are_judged_by_it() {
+    queued_rows_are_judged_contract(&postgres_url()).await;
+}
+
+/// A claim that never ends keeps its row due. Neither its state nor the
+/// backlog of its account may keep the rows of others from a turn.
+#[tokio::test]
+async fn stuck_claims_do_not_starve_other_accounts_or_older_rows() {
+    let (_dir, store) = test_sqlite_store().await;
+    let accounts: Vec<ProviderAccountId> = (0..2)
+        .map(|_| uuid::Uuid::new_v4().to_string().try_into().unwrap())
+        .collect();
+    for (index, account) in accounts.iter().enumerate() {
+        let session = agy_session(&format!("sess-turn-{index}"), account);
+        store.insert_session(&session).await.unwrap();
+        for _ in 0..[40, 3][index] {
+            let root = uuid::Uuid::new_v4().to_string();
+            store
+                .update_agent_session_id(&session.id, Some(&root))
+                .await
+                .unwrap();
+            clear(&store, &session.id).await;
+        }
+    }
+    let due = |now: i64, limit: i64| {
+        let store = store.clone();
+        async move {
+            store
+                .list_due_native_conversation_purges(now, limit)
+                .await
+                .unwrap()
+        }
+    };
+    let now = Utc::now().timestamp_millis() + 1_000;
+    let stuck: Vec<_> = due(now, 100)
+        .await
+        .into_iter()
+        .filter(|row| row.account_id == accounts[0].as_str())
+        .take(35)
+        .collect();
+    for row in &stuck {
+        assert!(matches!(
+            store
+                .claim_native_conversation_purge(&row.operation_id, now, 1)
+                .await
+                .unwrap(),
+            NativeConversationPurgeClaim::Claimed { .. }
+        ));
+        assert!(
+            store
+                .keep_purge_claim_with_backoff(&row.operation_id, 1, now + 10, Some("stuck"), now)
+                .await
+                .unwrap()
+        );
+    }
+
+    let rows = due(now + 20, 32).await;
+    // Turn by turn between the accounts, then the rest of the longer backlog.
+    for pair in rows[..6].chunks(2) {
+        assert_ne!(pair[0].account_id, pair[1].account_id);
+    }
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row.account_id == accounts[1].as_str())
+            .count(),
+        3
+    );
+    let first: Vec<_> = rows
+        .iter()
+        .filter(|row| row.account_id == accounts[0].as_str())
+        .take(6)
+        .map(|row| row.state.as_str())
+        .collect();
+    assert_eq!(
+        first,
+        [
+            "pending", "pending", "pending", "pending", "pending", "purging"
+        ]
+    );
 }

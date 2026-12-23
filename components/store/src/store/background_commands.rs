@@ -114,7 +114,17 @@ impl Store {
         &self,
         req: AdmitBackgroundCommand,
     ) -> Result<AdmitBackgroundCommandOutcome> {
-        dispatch!(self, admit_background_command(req))
+        dispatch!(self, admit_background_command(req, None))
+    }
+
+    /// The same for a session that has moved. It has granted a lease in this
+    /// clear generation, so its old row is not asked.
+    pub async fn admit_leased_background_command(
+        &self,
+        req: AdmitBackgroundCommand,
+        clear_generation: i64,
+    ) -> Result<AdmitBackgroundCommandOutcome> {
+        dispatch!(self, admit_background_command(req, Some(clear_generation)))
     }
 
     pub async fn mark_background_command_running(

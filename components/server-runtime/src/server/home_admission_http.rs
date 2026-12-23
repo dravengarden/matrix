@@ -95,10 +95,13 @@ struct Home {
     daily_budget_cap_minor: i64,
     clock: Box<dyn Fn() -> i64 + Send + Sync>,
     host: Arc<dyn HomeAdmissionHost>,
+    origins: Option<Arc<crate::file_origin::Origins>>,
 }
 
 pub struct HomeAdmissionHttpService {
     home: Arc<tokio::sync::Mutex<Home>>,
+    /// The texts of draft changes on their way to the library of this Home.
+    pub(in crate::server) drafts: crate::store::library::documents::Beside,
 }
 
 impl HomeAdmissionHttpService {
@@ -183,8 +186,15 @@ impl HomeAdmissionHttpService {
                 daily_budget_cap_minor,
                 clock: Box::new(|| chrono::Utc::now().timestamp_millis()),
                 host,
+                origins: None,
             })),
+            drafts: Default::default(),
         }
+    }
+
+    /// Show in the diagnostics which database files were restored.
+    pub async fn show_origins(&self, origins: Arc<crate::file_origin::Origins>) {
+        self.home.lock().await.origins = Some(origins);
     }
 }
 
@@ -343,9 +353,7 @@ async fn diagnostics(ingress: Ingress) -> Reply {
                 .diagnostics(origin, &home.clock)
                 .map_err(ApiError::runtime)?
                 .ok_or(ApiError::UNAVAILABLE)?;
-            Ok(reply(
-                StatusCode::OK,
-                json!({
+            let mut body = json!({
                     "home_id": home.home_id,
                     "active_generation": d.active_generation,
                     "lkg_generation": d.lkg_generation,
@@ -357,8 +365,11 @@ async fn diagnostics(ingress: Ingress) -> Reply {
                     "components": d.components,
                     "pending_deliveries": d.deliveries.pending,
                     "parked_deliveries": d.deliveries.parked,
-                }),
-            ))
+            });
+            if let Some(origins) = &home.origins {
+                body["files"] = origins.report();
+            }
+            Ok(reply(StatusCode::OK, body))
         })
         .await
 }

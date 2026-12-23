@@ -1,6 +1,7 @@
 //! Controller fact types, capture and durable ledger.
 
 pub mod capture;
+mod copy_out;
 pub mod events_map;
 pub mod exemplars;
 pub mod families;
@@ -28,6 +29,7 @@ use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
 use super::{ObservedStorageMetrics, StorageBackend, Store};
+pub use copy_out::{EvalCopyCursor, EvalStoredFact};
 pub use families::{DimSpec, Family, FamilySpec};
 use families::{is_lower_hex, is_token48};
 pub use ledger::{EvalDigestKind, EvalProjectorError, EvalProjectorState};
@@ -277,9 +279,11 @@ impl Store {
             passkey_storage: Arc::default(),
             cardea_v4_subject: None,
             project_environment_floor: std::sync::Arc::default(),
+            origins: std::sync::Arc::default(),
             ledger_images: std::sync::Arc::default(),
             library: std::sync::Arc::default(),
             transcripts: std::sync::Arc::default(),
+            moved: std::sync::Arc::default(),
             advance_policy: std::sync::Arc::default(),
             portolan: std::sync::Arc::default(),
             agent_use: std::sync::Arc::default(),

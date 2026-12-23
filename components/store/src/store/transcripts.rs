@@ -261,6 +261,10 @@ macro_rules! on {
     };
 }
 
+// Here, because it uses `on`.
+mod new_rows;
+pub use new_rows::{NewRow, NewRows};
+
 fn unsigned(value: i64) -> Result<u64> {
     u64::try_from(value).context("negative stored sequence")
 }

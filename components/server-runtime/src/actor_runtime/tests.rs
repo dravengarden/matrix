@@ -2,6 +2,7 @@ use super::*;
 mod driver;
 mod regressions;
 mod rust_actor;
+mod session_actor;
 use crate::actor_ledger::{Attempt, Authority, Effect, EffectOutcome, ExecutionState, Startup};
 use matrix_codeact_runtime::bluegreen_pool::{
     MultithreadProbe, PoolColor, PoolError, WorkerdCommandSpec,

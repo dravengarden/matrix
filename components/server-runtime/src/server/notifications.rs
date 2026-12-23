@@ -905,9 +905,53 @@ pub struct Acknowledge {
     marker: String,
 }
 
-/// A task key of this session's shape; the row needs no further proof, since
-/// it only ever affects its own account's view of a session it can see.
+/// The kind of a key that closes a notice whose delivery was never confirmed.
+const NOTICE_CLOSED: &str = "notice_closed:";
+
+/// The completion ID in a key of the kind [`NOTICE_CLOSED`].
+fn closed_notice(task_key: &str) -> Option<&str> {
+    task_key.strip_prefix(NOTICE_CLOSED)
+}
+
+/// A person closes a notice of their own session, and only one whose echo nobody
+/// could read. The notice itself stays `unknown`: a late echo still settles it.
+async fn refuse_closing(
+    state: &AppState,
+    store: &Store,
+    authenticated: &AuthenticatedProductRequest,
+    session_id: &str,
+    completion_id: &str,
+    marker: &str,
+) -> Option<StatusCode> {
+    let owned = state.hub.session_info(session_id).is_some_and(|info| {
+        info.meta.owner_user_id.as_deref() == Some(authenticated.principal.user_id.as_str())
+    });
+    if !authenticated.is_person() || !owned {
+        return Some(StatusCode::FORBIDDEN);
+    }
+    if marker != crate::store::ECHO_UNREADABLE {
+        return Some(StatusCode::BAD_REQUEST);
+    }
+    match store
+        .notice_echo_unreadable(session_id, completion_id)
+        .await
+    {
+        Ok(true) => None,
+        Ok(false) => Some(StatusCode::CONFLICT),
+        Err(error) => {
+            tracing::warn!(%error, "reading a notice to close");
+            Some(StatusCode::SERVICE_UNAVAILABLE)
+        }
+    }
+}
+
+/// A task key of this session's shape. A task's row needs no further proof, since
+/// it only ever affects its own account's view of a session it can see. Closing a
+/// notice does: [`refuse_closing`].
 fn valid_task_key(key: &str) -> bool {
+    if let Some(id) = closed_notice(key) {
+        return id.len() <= 300 && crate::agent_model::NoticeKind::from_cmid(id).is_some();
+    }
     key.split_once(':').is_some_and(|(kind, id)| {
         (matches!(kind, "subagent" | "call" | "watch") && crate::transcript_anchors::valid_id(id))
             || (matches!(
@@ -945,6 +989,19 @@ pub async fn acknowledge(
     let Some(store) = &state.store else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
+    if let Some(notice) = closed_notice(&body.task_key)
+        && let Some(refusal) = refuse_closing(
+            &state,
+            store,
+            &authenticated,
+            &session_id,
+            notice,
+            &body.marker,
+        )
+        .await
+    {
+        return refusal.into_response();
+    }
     match store
         .acknowledge_task(
             &authenticated.principal.user_id,
@@ -988,6 +1045,10 @@ mod tests;
 #[cfg(test)]
 #[path = "notifications_delivery_tests.rs"]
 mod delivery_tests;
+
+#[cfg(test)]
+#[path = "notifications_closed_tests.rs"]
+mod closed_tests;
 
 #[cfg(test)]
 mod delegated_inputs_tests {

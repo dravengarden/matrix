@@ -1,0 +1,138 @@
+//! The effects of a moved session's rows in the main Store.
+//!
+//! For a session in the main Store one transaction writes the rows and their
+//! effects. The ledger commits the rows alone, so the effects follow here, in a
+//! fixed order, and `sessions.next_seq` moves last
+//! ([`crate::store::transcripts::NewRows`]). After a crash between any two steps
+//! the next call begins at the same position. Each effect recognizes a repeat.
+
+use crate::agent_model::Event;
+use crate::model::Envelope;
+use crate::store::Store;
+use crate::store::transcripts::{NewRow, NewRows};
+use crate::task_notifications::Occurrence;
+
+use super::background_jobs::record_lifecycle_incident;
+use super::notifications::occurrence_of;
+use super::workflows::reconcile::{notify_prompt_echoes_committed, notify_turn_ends_committed};
+
+/// Whether a turn has just ended in this process, or a start finds that it did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Seen {
+    Live,
+    AtStart,
+}
+
+/// Bring the main Store up to the end of the session's ledger. After an error
+/// the position is the old one; try again.
+pub async fn apply(store: &Store, session_id: &str, seen: Seen) -> anyhow::Result<()> {
+    let Some(new) = store.new_rows(session_id).await? else {
+        return Ok(());
+    };
+    for step in STEPS {
+        #[cfg(test)]
+        tests::crash_before(*step)?;
+        run(*step, store, session_id, &new, seen).await?;
+    }
+    // Only hints for work that also looks for itself.
+    let id = || session_id.to_owned();
+    notify_prompt_echoes_committed(new.prompts.iter().map(|seq| (id(), *seq)).collect());
+    let ends = new.rows.iter().filter_map(|row| match &row.envelope.event {
+        Event::TurnEnd { stop_reason, .. } => Some((id(), row.envelope.seq, stop_reason.clone())),
+        _ => None,
+    });
+    notify_turn_ends_committed(ends.collect());
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// States of managed-call notices.
+    Notices,
+    CacheFacts,
+    Incidents,
+    /// Notifications and the position, in one commit.
+    Settle,
+}
+
+const STEPS: &[Step] = &[
+    Step::Notices,
+    Step::CacheFacts,
+    Step::Incidents,
+    Step::Settle,
+];
+
+async fn run(
+    step: Step,
+    store: &Store,
+    session_id: &str,
+    new: &NewRows,
+    seen: Seen,
+) -> anyhow::Result<()> {
+    match step {
+        // The position it returns is its own: it does not count events without
+        // a row, and rows that came after `new` do not hurt.
+        Step::Notices => store
+            .project_moved_notices(session_id, new.from)
+            .await
+            .map(|_| ()),
+        Step::CacheFacts => {
+            for row in &new.rows {
+                if matches!(row.envelope.event, Event::TurnEnd { .. }) {
+                    let live = seen == Seen::Live;
+                    store
+                        .project_turn_end(session_id, row.envelope.seq, live)
+                        .await?;
+                }
+            }
+            Ok(())
+        }
+        Step::Incidents => {
+            for row in &new.rows {
+                record_lifecycle_incident(store, &row.envelope, row.at_ms).await?;
+            }
+            Ok(())
+        }
+        Step::Settle => {
+            let mut occurrences = Vec::new();
+            for NewRow { at_ms, envelope } in new.rows.iter().chain(&new.ended) {
+                occurrences.extend(occurrence(envelope).map(|one| (one, *at_ms)));
+            }
+            store
+                .settle_new_rows(session_id, new, &occurrences, super::now_ms())
+                .await
+        }
+    }
+}
+
+/// The same occurrence, with the same key, as from the event itself. The row of
+/// a subagent has the sequence of its first event; the key needs the one that
+/// ended it.
+fn occurrence(row: &Envelope) -> Option<Occurrence> {
+    let mut event = row.clone();
+    if let Event::Update { update } = &row.event {
+        event.seq = update["terminalSeq"].as_u64()?;
+    }
+    occurrence_of(&event)
+}
+
+// No release may serve moved sessions before the test in which a notice's echo
+// arrives between the read of the ledger and the release of its claim.
+const _: () = assert!(crate::ledger_format::READER < crate::ledger_format::TRANSCRIPTS);
+
+/// Before the Hub restores its sessions: apply what a crash left behind. A
+/// session that cannot be brought up to date is held, and the others start.
+pub async fn catch_up(store: &Store) -> anyhow::Result<Vec<String>> {
+    let mut behind = Vec::new();
+    for id in store.moved_sessions().await? {
+        if let Err(error) = apply(store, &id, Seen::AtStart).await {
+            tracing::error!(session = %id, error = %format!("{error:#}"), "the rows of a moved session are not applied");
+            behind.push(id);
+        }
+    }
+    Ok(behind)
+}
+
+#[cfg(test)]
+#[path = "moved_rows_tests.rs"]
+mod tests;

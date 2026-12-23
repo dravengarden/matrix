@@ -4,6 +4,7 @@
 //! native thread exists, the source thread to fork. It is both the receipt of
 //! the creating operation and the `forked_from` mark of the session list.
 use super::rule_inputs::{rule_now, rule_row, rule_rows};
+use super::session_parent::RestoredMarks;
 use super::{Hub, settings_keys};
 use crate::agent_model::{Event, Status};
 pub use crate::matrix_session_rules::fork::State as ForkState;
@@ -276,11 +277,16 @@ impl Hub {
 
     /// Project persisted fork marks after settings and sessions load.
     pub fn restore_forks(&self) {
-        for meta in self.session_list() {
-            if let Some(record) = self.session_fork(&meta.id) {
-                self.set_forked_from(&meta.id, Some(record.source_session_id));
-            }
-        }
+        let marks = self
+            .session_list()
+            .into_iter()
+            .filter_map(|meta| {
+                let mut mark = RestoredMarks::new(&meta.id);
+                mark.forked_from = Some(self.session_fork(&meta.id)?.source_session_id);
+                Some(mark)
+            })
+            .collect();
+        self.place_restored_marks(marks);
     }
 }
 
