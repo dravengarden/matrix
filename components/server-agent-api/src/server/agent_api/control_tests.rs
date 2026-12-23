@@ -2360,6 +2360,7 @@ async fn claude_placement_writes_refused_at_both_layers() {
             | "accounts.native_claude_login"
             | "accounts.antigravity_admitted"
             | "accounts.antigravity_orchestrator_grants"
+            | "accounts.hold_after_restore"
             | "accounts.machine_browser"
             | "browsers.standalone" => true,
             // Includes operator-only settings and preferences which cannot override the pin.

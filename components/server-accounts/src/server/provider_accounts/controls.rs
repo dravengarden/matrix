@@ -33,6 +33,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 mod claude;
 mod claude_pace;
+mod claude_restore;
 mod dispatch;
 pub mod http;
 mod logout;
@@ -45,6 +46,7 @@ pub use claude::{
     RunTurn, cut_off, hold_reason as claude_hold, machine_connects, refusal_recorder, run_turn,
     send_gate, start_wait,
 };
+pub use claude_restore::files_observed;
 pub use dispatch::{before_dispatch, handoff};
 pub use quota::{
     ConfirmedQuotaHold, QuotaHoldCheck, account_has_active_issue, account_is_stopped,
@@ -82,6 +84,11 @@ pub trait Env: Send + Sync + 'static {
     /// Off, the durable limit alone does.
     fn quota_holds_enforced(&self) -> bool {
         true
+    }
+    /// Whether a restored database holds the Claude accounts
+    /// (`accounts.hold_after_restore`).
+    fn hold_after_restore(&self) -> bool {
+        false
     }
     fn now_ms(&self) -> i64 {
         now_ms()
@@ -199,6 +206,12 @@ impl Env for AppEnv {
         self.0
             .service_config
             .get(&crate::config::schema::ACCOUNT_QUOTA_HOLDS)
+    }
+
+    fn hold_after_restore(&self) -> bool {
+        self.0
+            .service_config
+            .get(&crate::config::schema::ACCOUNT_HOLD_AFTER_RESTORE)
     }
 
     fn portable_machines(&self, account: &str) -> Result<Vec<String>, &'static str> {
@@ -427,6 +440,7 @@ pub struct Cache {
     /// account's dispatches and revivals wait for them (fail closed).
     pending_signals: parking_lot::Mutex<HashMap<String, usize>>,
     claude_paces: claude::Paces,
+    restore: claude_restore::Restore,
     /// Serializes this process's control writers (state, admission, logout)
     /// with every dispatch's eligibility check and handoff.
     writes: Arc<tokio::sync::Mutex<()>>,
@@ -718,18 +732,23 @@ impl Controls {
         }
     }
 
-    /// Whether a backend signal of `account` is still being recorded.
-    fn signal_pending(&self, account: &ProviderAccountId) -> bool {
+    /// Why nothing is known yet about the account of `meta`: a restore is not
+    /// dealt with, or a backend signal is still being recorded.
+    fn unsettled(&self, meta: &SessionMeta) -> Option<&'static str> {
+        if self.restore_open(meta) {
+            return Some(wait_reason::CONTROLS_LOADING);
+        }
         self.cache
             .pending_signals
             .lock()
-            .get(account.as_str())
+            .get(meta.provider_account_id.as_str())
             .is_some_and(|pending| *pending > 0)
+            .then_some(SIGNAL_PENDING)
     }
 
     fn gate(&self, meta: &SessionMeta) -> Gate {
-        if self.signal_pending(&meta.provider_account_id) {
-            return Gate::Park(SIGNAL_PENDING.into());
+        if let Some(reason) = self.unsettled(meta) {
+            return Gate::Park(reason.into());
         }
         if let Some(reason) = self.orchestrator_gate_error(meta) {
             return Gate::Park(reason);
@@ -785,8 +804,8 @@ impl Controls {
         if !self.cache.loaded.load(Ordering::Acquire) {
             return Err(wait(wait_reason::CONTROLS_LOADING));
         }
-        if self.signal_pending(&meta.provider_account_id) {
-            return Err(wait(SIGNAL_PENDING));
+        if let Some(reason) = self.unsettled(meta) {
+            return Err(wait(reason));
         }
         if let Some(reason) = self.orchestrator_gate_error(meta) {
             return Err(wait(&reason));

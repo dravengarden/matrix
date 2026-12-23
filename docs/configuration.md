@@ -240,6 +240,7 @@ remains available to remove an admission. See the
 | Service | `accounts.antigravity_admitted` | `[]` | live |
 | Service | `accounts.antigravity_admission` | `false` (deprecated, ignored) | live |
 | Service | `accounts.quota_holds` | `true` | live |
+| Service | `accounts.hold_after_restore` | `false` | live |
 | Service | `accounts.machine_browser` | `false` | live |
 | Service | `browsers.standalone` | `false` | live |
 | Service | `plugins.urgent_retention_cooldown` | `"1h"` | live |

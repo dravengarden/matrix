@@ -118,6 +118,16 @@ schema = 1
 # Switching either way needs no repair; the account-wide limit is always recorded.
 # boolean (true or false); applies live.
 # quota_holds = true
+# Hold every named Claude account when a start finds that the main Store or the
+# Home ledger was restored from a backup, or cannot tell. Only the owner's clear
+# releases an account. Switching this off releases nothing.
+# Switching this on holds every named Claude account at once if a file was ever
+# restored before and these holds have not dealt with it, however long ago.
+# Look at the Home diagnostics first: `origins` names the last restore of each
+# file. Without a Home, or with PostgreSQL, no restore of the main Store is seen:
+# the accounts are held once, and a later restore holds nothing.
+# boolean (true or false); applies live.
+# hold_after_restore = false
 # Deprecated and ignored: replaced by accounts.antigravity_admitted.
 # Accepted so an older configuration still starts; it admits nothing.
 # Remove it from the file.

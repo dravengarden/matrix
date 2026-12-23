@@ -4,12 +4,17 @@
 //! requires fences writes them in the same transaction, so a fence is never
 //! lost between the durable state and the Machine command.
 
+use super::provider_accounts::Registry;
 use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
 use crate::account_controls::transition::{self, Stored, bounded};
-use crate::account_controls::{AccountState, Control, Fence, FenceState, fence_operation_id};
+use crate::account_controls::{
+    AccountState, Control, Fence, FenceState, claude_hold, fence_operation_id,
+};
+use crate::file_origin::{DataFile, Origins};
 use crate::provider_account::AccountFenceAction;
 use crate::store::observed_sql as sql;
 use anyhow::{Context as _, Result};
+use std::collections::BTreeMap;
 
 macro_rules! dispatch {
     ($store:expr, $method:ident($($arg:expr),* $(,)?)) => {
@@ -128,6 +133,24 @@ impl Store {
         dispatch!(self, raise_account_state(raise))
     }
 
+    /// Hold every named Claude account if the main Store or the ledger was
+    /// restored since this last did so. A file that this start could not observe
+    /// counts as restored until that was dealt with once; what happened to it
+    /// meanwhile shows when it is observed again. All accounts and what was
+    /// dealt with are one transaction. `used` are the accounts of the sessions with their
+    /// owners: a restored registry may not know them. Returns the owners of the
+    /// accounts that changed.
+    pub async fn hold_claude_after_restore(
+        &self,
+        used: &[(String, String)],
+        now_ms: i64,
+    ) -> Result<Vec<String>> {
+        dispatch!(
+            self,
+            hold_claude_after_restore(self.origins(), used, now_ms)
+        )
+    }
+
     pub async fn account_fences(&self) -> Result<Vec<Fence>> {
         dispatch!(self, account_fences())
     }
@@ -164,6 +187,26 @@ impl Store {
             add_missing_stop_fences(account_id, machines, revision, now_ms)
         )
     }
+}
+
+/// Which accounts a restore holds, each with its owner.
+fn restored_accounts(
+    used: &[(String, String)],
+    registries: Vec<(String, String)>,
+) -> Result<BTreeMap<String, String>> {
+    let mut accounts: BTreeMap<_, _> = used.iter().cloned().collect();
+    for (owner, value) in registries {
+        let registry: Registry =
+            serde_json::from_str(&value).context("reading an account registry")?;
+        accounts.extend(
+            registry
+                .accounts
+                .into_iter()
+                .filter(|account| account.provider_id == "claude-code" && !account.id.is_default())
+                .map(|account| (account.id.as_str().to_owned(), owner.clone())),
+        );
+    }
+    Ok(accounts)
 }
 
 macro_rules! implementation {
@@ -217,6 +260,59 @@ macro_rules! implementation {
             .await
             .context("UPSERT account fence")?;
             Ok(())
+        }
+
+        /// Apply `raise` inside `tx`; `true` when anything was written.
+        async fn raise_in(tx: &mut sqlx::Transaction<'_, $db>, raise: &Raise<'_>) -> Result<bool> {
+            let current: Option<(String, String, Option<i64>, i64)> = sql::query_as(
+                "SELECT state, reason, until_ms, revision FROM provider_account_controls \
+                 WHERE account_id = $1",
+            )
+            .bind(raise.account_id)
+            .fetch_optional(&mut **tx)
+            .await
+            .context("SELECT account control for raise")?;
+            let stored = match current {
+                Some((state, reason, until_ms, revision)) => Stored {
+                    state: AccountState::parse(&state).context("unknown stored account state")?,
+                    reason,
+                    until_ms,
+                    revision,
+                },
+                None => Stored::NONE,
+            };
+            // Decided inside the transaction: an owner's block (or any
+            // more severe state) written meanwhile is never replaced.
+            let Some(next) =
+                transition::raise(stored, raise.state, raise.stop_units, raise.now_ms)
+            else {
+                return Ok(false);
+            };
+            let written = Control {
+                account_id: raise.account_id.to_owned(),
+                owner_user_id: raise.owner_user_id.to_owned(),
+                provider_id: raise.provider_id.to_owned(),
+                state: next.state,
+                reason: next.reason,
+                until_ms: next.until_ms,
+                updated_at_ms: raise.now_ms,
+                revision: next.revision,
+            };
+            write_control(tx, &written).await?;
+            if raise.stop_units || next.state.stops_units() {
+                for machine in raise.machines {
+                    write_fence(
+                        tx,
+                        raise.account_id,
+                        machine,
+                        AccountFenceAction::Stop,
+                        next.revision,
+                        raise.now_ms,
+                    )
+                    .await?;
+                }
+            }
+            Ok(true)
         }
 
         impl $backend {
@@ -282,56 +378,110 @@ macro_rules! implementation {
 
             pub(super) async fn raise_account_state(&self, raise: &Raise<'_>) -> Result<bool> {
                 let mut tx = sql::labeled_begin(&self.pool, $begin, "account_controls::raise_account_state").await.context("begin account raise")?;
-                let current: Option<(String, String, Option<i64>, i64)> = sql::query_as(
-                    "SELECT state, reason, until_ms, revision FROM provider_account_controls \
-                     WHERE account_id = $1",
+                let written = raise_in(&mut tx, raise).await?;
+                if written {
+                    sql::commit(tx).await.context("commit account raise")?;
+                }
+                Ok(written)
+            }
+
+            pub(super) async fn hold_claude_after_restore(
+                &self,
+                origins: &Origins,
+                used: &[(String, String)],
+                now_ms: i64,
+            ) -> Result<Vec<String>> {
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "account_controls::hold_claude_after_restore").await.context("begin hold after a restore")?;
+                let dealt_with: BTreeMap<String, i64> =
+                    sql::query_as::<_, (String, i64)>("SELECT file, epoch FROM provider_account_restores")
+                        .fetch_all(&mut *tx)
+                        .await
+                        .context("SELECT the restores dealt with")?
+                        .into_iter()
+                        .collect();
+                let unobserved: Vec<String> =
+                    sql::query_scalar("SELECT file FROM provider_account_unobserved_files")
+                        .fetch_all(&mut *tx)
+                        .await
+                        .context("SELECT the unobserved files dealt with")?;
+                let files = [DataFile::Main, DataFile::Ledger];
+                let noted = |file: DataFile| unobserved.iter().any(|name| name == file.as_str());
+                let hold = files.iter().any(|file| match origins.last_restore(*file) {
+                    Some(last) => last != dealt_with.get(file.as_str()).copied(),
+                    None => origins.expects(*file) && !noted(*file),
+                });
+                // A noted file that was observed again loses its note.
+                if !hold && !files.iter().any(|file| {
+                    noted(*file) && origins.last_restore(*file).is_some()
+                }) {
+                    return Ok(Vec::new());
+                }
+                let registries = sql::query_as(
+                    "SELECT owner_user_id, value FROM provider_account_registries",
                 )
-                .bind(raise.account_id)
-                .fetch_optional(&mut *tx)
+                .fetch_all(&mut *tx)
                 .await
-                .context("SELECT account control for raise")?;
-                let stored = match current {
-                    Some((state, reason, until_ms, revision)) => Stored {
-                        state: AccountState::parse(&state).context("unknown stored account state")?,
-                        reason,
-                        until_ms,
-                        revision,
-                    },
-                    None => Stored::NONE,
+                .context("SELECT account registries")?;
+                let mut changed = Vec::new();
+                let accounts = if hold {
+                    restored_accounts(used, registries)?
+                } else {
+                    BTreeMap::new()
                 };
-                // Decided inside the transaction: an owner's block (or any
-                // more severe state) written meanwhile is never replaced.
-                let Some(next) =
-                    transition::raise(stored, raise.state, raise.stop_units, raise.now_ms)
-                else {
-                    return Ok(false);
-                };
-                let written = Control {
-                    account_id: raise.account_id.to_owned(),
-                    owner_user_id: raise.owner_user_id.to_owned(),
-                    provider_id: raise.provider_id.to_owned(),
-                    state: next.state,
-                    reason: next.reason,
-                    until_ms: next.until_ms,
-                    updated_at_ms: raise.now_ms,
-                    revision: next.revision,
-                };
-                write_control(&mut tx, &written).await?;
-                if raise.stop_units || next.state.stops_units() {
-                    for machine in raise.machines {
-                        write_fence(
-                            &mut tx,
-                            raise.account_id,
-                            machine,
-                            AccountFenceAction::Stop,
-                            next.revision,
-                            raise.now_ms,
-                        )
-                        .await?;
+                for (account, owner) in accounts {
+                    let raise = Raise {
+                        account_id: &account,
+                        owner_user_id: &owner,
+                        provider_id: "claude-code",
+                        state: (AccountState::VerificationRequired, claude_hold::RESTORED, None),
+                        stop_units: false,
+                        machines: &[],
+                        now_ms,
+                    };
+                    if raise_in(&mut tx, &raise).await? {
+                        changed.push(owner);
                     }
                 }
-                sql::commit(tx).await.context("commit account raise")?;
-                Ok(true)
+                for file in files {
+                    let Some(last) = origins.last_restore(file) else {
+                        if origins.expects(file) {
+                            sql::query(
+                                "INSERT INTO provider_account_unobserved_files(file) VALUES ($1) \
+                                 ON CONFLICT(file) DO NOTHING",
+                            )
+                            .bind(file.as_str())
+                            .execute(&mut *tx)
+                            .await
+                            .context("INSERT the unobserved file dealt with")?;
+                        }
+                        continue;
+                    };
+                    sql::query("DELETE FROM provider_account_unobserved_files WHERE file = $1")
+                        .bind(file.as_str())
+                        .execute(&mut *tx)
+                        .await
+                        .context("DELETE the unobserved file dealt with")?;
+                    if let Some(epoch) = last {
+                        sql::query(
+                            "INSERT INTO provider_account_restores(file, epoch) VALUES ($1, $2) \
+                             ON CONFLICT(file) DO UPDATE SET epoch = EXCLUDED.epoch",
+                        )
+                        .bind(file.as_str())
+                        .bind(epoch)
+                        .execute(&mut *tx)
+                        .await
+                        .context("UPSERT the restore dealt with")?;
+                    } else {
+                        // This copy knows of no restore.
+                        sql::query("DELETE FROM provider_account_restores WHERE file = $1")
+                            .bind(file.as_str())
+                            .execute(&mut *tx)
+                            .await
+                            .context("DELETE the restore dealt with")?;
+                    }
+                }
+                sql::commit(tx).await.context("commit hold after a restore")?;
+                Ok(changed)
             }
 
             pub(super) async fn account_fences(&self) -> Result<Vec<Fence>> {
