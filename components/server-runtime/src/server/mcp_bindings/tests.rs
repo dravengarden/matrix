@@ -33,7 +33,7 @@ pub(super) async fn fixture() -> (Hub, SessionMeta, Policies, Store, tempfile::T
 }
 
 pub(super) fn binding() -> Binding {
-    serde_json::from_value(json!({"name":"suger","server":{"plugin_id":"suger","generation_digest":format!("sha256:{}", "a".repeat(64))},"tools":["suger_status","suger_read"]})).unwrap()
+    serde_json::from_value(json!({"name":"acme","server":{"plugin_id":"acme","generation_digest":format!("sha256:{}", "a".repeat(64))},"tools":["acme_status","acme_read"]})).unwrap()
 }
 
 pub(super) fn update(epoch: Option<String>, bindings: Vec<Binding>) -> Update {
@@ -99,7 +99,7 @@ async fn view_grants_are_owner_policy_with_their_own_epoch() {
     let raw = hub.setting(&key(&meta.id)).unwrap();
     assert!(raw.get("apps").is_none());
     let grant = || -> std::collections::BTreeMap<String, Vec<AppGrant>> {
-        serde_json::from_value(json!({"suger":[{"uri":"ui://suger/status","capabilities":{"call_tools":["suger_refresh"],"open_links":true}}]})).unwrap()
+        serde_json::from_value(json!({"acme":[{"uri":"ui://acme/status","capabilities":{"call_tools":["acme_refresh"],"open_links":true}}]})).unwrap()
     };
     let mut with_view = update(Some(plain.epoch.clone()), vec![binding()]);
     with_view.apps = grant();
@@ -110,7 +110,7 @@ async fn view_grants_are_owner_policy_with_their_own_epoch() {
     assert_ne!(granted.epoch, plain.epoch);
     assert_eq!(granted.apps, grant());
     let view = view(&policies, &hub, &meta);
-    assert_eq!(view["apps"]["suger"][0]["uri"], "ui://suger/status");
+    assert_eq!(view["apps"]["acme"][0]["uri"], "ui://acme/status");
     // The process profile's binding never carries a grant.
     assert!(
         serde_json::to_value(&granted.bindings[0])
@@ -134,7 +134,7 @@ async fn view_grants_are_owner_policy_with_their_own_epoch() {
         .await
         .unwrap();
     assert!(revoked.apps.is_empty());
-    assert!(serde_json::from_value::<Update>(json!({"expected_epoch":null,"bindings":[],"apps":{"suger":[{"uri":"ui://suger/status","capabilities":{"connect":["https://x.invalid"]}}]}})).is_err());
+    assert!(serde_json::from_value::<Update>(json!({"expected_epoch":null,"bindings":[],"apps":{"acme":[{"uri":"ui://acme/status","capabilities":{"connect":["https://x.invalid"]}}]}})).is_err());
 }
 
 #[tokio::test]
@@ -142,7 +142,7 @@ async fn explicit_binding_and_runtime_placement_are_required() {
     let (hub, meta, policies, store, _root) = fixture().await;
     assert!(
         policies
-            .admit(&hub, &meta.id, "runtime", &"0".repeat(32), "suger")
+            .admit(&hub, &meta.id, "runtime", &"0".repeat(32), "acme")
             .is_err()
     );
     let stored = policies
@@ -151,7 +151,7 @@ async fn explicit_binding_and_runtime_placement_are_required() {
         .unwrap();
     assert!(
         policies
-            .admit(&hub, &meta.id, "other", &stored.epoch, "suger")
+            .admit(&hub, &meta.id, "other", &stored.epoch, "acme")
             .is_err()
     );
     assert!(
@@ -160,7 +160,7 @@ async fn explicit_binding_and_runtime_placement_are_required() {
             .is_err()
     );
     let admitted = policies
-        .admit(&hub, &meta.id, "runtime", &stored.epoch, "suger")
+        .admit(&hub, &meta.id, "runtime", &stored.epoch, "acme")
         .unwrap();
     admitted.current(&policies, &hub).unwrap();
     assert!(admitted.current(&Policies::default(), &hub).is_err());
@@ -177,7 +177,7 @@ async fn revoke_and_restore_identical_policy_never_revives_old_admissions() {
         .await
         .unwrap();
     let admitted = policies
-        .admit(&hub, &meta.id, "runtime", &first.epoch, "suger")
+        .admit(&hub, &meta.id, "runtime", &first.epoch, "acme")
         .unwrap();
     let revoked = policies
         .replace(
@@ -202,11 +202,11 @@ async fn revoke_and_restore_identical_policy_never_revives_old_admissions() {
     assert!(admitted.current(&policies, &hub).is_err());
     assert!(
         policies
-            .admit(&hub, &meta.id, "runtime", &first.epoch, "suger")
+            .admit(&hub, &meta.id, "runtime", &first.epoch, "acme")
             .is_err()
     );
     policies
-        .admit(&hub, &meta.id, "runtime", &restored.epoch, "suger")
+        .admit(&hub, &meta.id, "runtime", &restored.epoch, "acme")
         .unwrap()
         .current(&policies, &hub)
         .unwrap();
@@ -270,7 +270,7 @@ async fn delivery_revalidation_rejects_changed_owner_workspace_and_managed_sessi
         .await
         .unwrap();
     let admitted = policies
-        .admit(&hub, &meta.id, "runtime", &first.epoch, "suger")
+        .admit(&hub, &meta.id, "runtime", &first.epoch, "acme")
         .unwrap();
     for mutation in [
         "owner",
@@ -312,7 +312,7 @@ async fn admission_deadline_includes_scheduling_and_source_read_time() {
         .unwrap();
     tokio::time::pause();
     let admitted = policies
-        .admit(&hub, &meta.id, "runtime", &first.epoch, "suger")
+        .admit(&hub, &meta.id, "runtime", &first.epoch, "acme")
         .unwrap();
     tokio::time::advance(std::time::Duration::from_secs(30)).await;
     assert!(admitted.current(&policies, &hub).is_err());
@@ -341,7 +341,7 @@ async fn corrupt_or_conflicting_storage_never_becomes_a_replaceable_empty_policy
     );
     assert!(
         policies
-            .admit(&hub, &meta.id, "runtime", &"0".repeat(32), "suger")
+            .admit(&hub, &meta.id, "runtime", &"0".repeat(32), "acme")
             .is_err()
     );
 }
@@ -392,7 +392,7 @@ async fn colocated_policy_pins_finalized_placement_and_rejects_mismatched_identi
         .await
         .unwrap();
     let admitted = policies
-        .admit(&hub, &meta.id, "hawk", &stored.epoch, "suger")
+        .admit(&hub, &meta.id, "hawk", &stored.epoch, "acme")
         .unwrap();
     let profile = admitted.profile("service");
     assert_eq!(profile.execution_machine, "hawk");
@@ -551,7 +551,7 @@ async fn committed_revoke_notifies_existing_observer_without_polling() {
         .await
         .unwrap();
     let mut admission = policies
-        .admit(&hub, &meta.id, "runtime", &first.epoch, "suger")
+        .admit(&hub, &meta.id, "runtime", &first.epoch, "acme")
         .unwrap();
     assert!(!admission.changes.has_changed().unwrap());
     assert!(

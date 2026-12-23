@@ -75,7 +75,7 @@ async fn bind(state: &AppState, account: &str, agent: &str, revision: i64) -> i6
     let mut set: Vec<_> = bound.unwrap().into_iter().map(|b| b.selection).collect();
     for resource in [
         json!({"skill":{"catalog_id":"review","summary":"Review","triggers":[],"runtimes":["claude-code"],"requires":["skills.list"]}}),
-        json!({"mcp":{"name":"suger","placement":"workspace","transport":"stdio","tools":["suger_read"],"sources":["github"]}}),
+        json!({"mcp":{"name":"acme","placement":"workspace","transport":"stdio","tools":["acme_read"],"sources":["github"]}}),
     ] {
         let resource: Resource = serde_json::from_value(resource).unwrap();
         let made = store.append_resource_revision(OWNER_ID, &resource, None, false);
@@ -90,13 +90,13 @@ async fn bind(state: &AppState, account: &str, agent: &str, revision: i64) -> i6
     let adopted = adopted.await.unwrap();
 
     let inventory = json!({"plugins":[{
-        "plugin_id":"suger","plugin_version":"0.3.0","plugin_kind":"mcp_server","state":"active",
+        "plugin_id":"acme","plugin_version":"0.3.0","plugin_kind":"mcp_server","state":"active",
         "generation_digest":format!("sha256:{}", "b".repeat(64)),
         "contract_fingerprint":format!("sha256:{}", "c".repeat(64)),
     }]});
     let install = format!("UPDATE machines SET inventory='{inventory}' WHERE id='{MACHINE}'");
     store.execute_for_test(&install).await.unwrap();
-    let selected = r#"[{"name":"suger","plugin_id":"suger","tools":["suger_read","suger_write"],"sources":["github","mail"]}]"#;
+    let selected = r#"[{"name":"acme","plugin_id":"acme","tools":["acme_read","acme_write"],"sources":["github","mail"]}]"#;
     let actor = client_commands::folder_actor(state, &owner());
     let folder = json!({"id":FOLDER,"name":"Work","defaults":{"mcp_bindings":selected}});
     state
@@ -130,7 +130,7 @@ async fn prepare_servers(
                 }).collect();
                 json!({
                     "handle":format!("native-{}", "e".repeat(32)),
-                    "path":"/private/suger.json","command":mcp_bindings::launch::LOCAL_CLI,
+                    "path":"/private/acme.json","command":mcp_bindings::launch::LOCAL_CLI,
                     "descriptor":{"schema":1,"binding":profile.binding,"epoch":profile.epoch,"server_version":"1.0.0","tools":tools},
                 })
             }

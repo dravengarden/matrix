@@ -90,12 +90,12 @@ export function renderReviewContextPreview(dense = false, deferDefaults = false,
     },
     {
       id: "project",
-      cwd: "/projects/suger",
-      workspace_id: "suger",
-      workspace_name: "Suger",
-      workspace_source_path: "/projects/suger",
+      cwd: "/projects/acme",
+      workspace_id: "acme",
+      workspace_name: "Acme",
+      workspace_source_path: "/projects/acme",
       machine_id: "hawk",
-      title: "Suger project",
+      title: "Acme project",
       provider: "codex",
       status: "exited",
     },
@@ -148,7 +148,7 @@ export function renderReviewContextPreview(dense = false, deferDefaults = false,
         display_name: "Matrix",
         canonical_path: "/projects/cowboy",
       },
-      { id: "suger", display_name: "Suger", canonical_path: "/projects/suger" },
+      { id: "acme", display_name: "Acme", canonical_path: "/projects/acme" },
       {
         id: "personal",
         display_name: "Matrix",
@@ -194,7 +194,7 @@ export function renderReviewContextPreview(dense = false, deferDefaults = false,
         this.publish({ type: "sessions", sessions });
         for (const session of sessions) this.publish({ type: "sync_patch", state: `mobile-review:${session.id}`, version: 0, resync: true, confirmed: [], value: { mode: "git", tabs: deferDefaults && session.id === "worktree" ? [{path:"README.md",pinned:false}] : [], ...(deferDefaults && session.id === "worktree" ? {active:"README.md"} : {}), progress: {}, positions: {} } });
         const defaults = () => {
-          this.publish({ type: "sync_patch", state: "folders", version: 0, resync: true, confirmed: [], value: deferDefaults ? { folders: [{id:"initial",name:"Initial",parent:null,project:null,position:0,defaults:{review_directory:"workspace::hawk::suger"}}],placement:{worktree:"initial"} } : {folders:[],placement:{}} });
+          this.publish({ type: "sync_patch", state: "folders", version: 0, resync: true, confirmed: [], value: deferDefaults ? { folders: [{id:"initial",name:"Initial",parent:null,project:null,position:0,defaults:{review_directory:"workspace::hawk::acme"}}],placement:{worktree:"initial"} } : {folders:[],placement:{}} });
           this.publish({ type: "bootstrap_complete" });
         };
         if (deferDefaults) setTimeout(defaults, 180);
@@ -785,7 +785,7 @@ export async function runReviewContextBrowserConformance(): Promise<string[]> {
   try {
     await wait(90);
     check(!fixture.requests.some(r => r.includes("/api/code/")), "A hydrated tab fetched files before directory defaults loaded");
-    await until(() => !!fixture.container.textContent?.includes("Project code · Suger"), "Late folder resync should select the inherited root");
+    await until(() => !!fixture.container.textContent?.includes("Project code · Acme"), "Late folder resync should select the inherited root");
     check(!fixture.requests.some(r => r.includes("/sessions/worktree/")), "An early Automatic root was pinned before folders loaded");
     fixture.sync("folders", { folders: [], placement: {} }, 1);
     fixture.sync("mobile-review:worktree", {mode:"git",tabs:[],progress:{},positions:{}}, 1);
@@ -1046,7 +1046,7 @@ export async function runReviewContextBrowserConformance(): Promise<string[]> {
       "A new session should replace the manual project context",
     );
     check(
-      fixture.container.textContent?.includes("Project code · Suger"),
+      fixture.container.textContent?.includes("Project code · Acme"),
       "Shared project was labelled as another session's worktree",
     );
     check(
@@ -1093,9 +1093,9 @@ export async function runReviewContextBrowserConformance(): Promise<string[]> {
         { id: "review-child", name: "Review child", project: null, parent: "review-root", position: 0, defaults: {} },
       ], placement: { worktree: "review-child" },
     });
-    fixture.sync("folders", folders("workspace::hawk::suger"), 2);
+    fixture.sync("folders", folders("workspace::hawk::acme"), 2);
     fixture.select("worktree");
-    await until(() => !!fixture.container.textContent?.includes("Project code · Suger"), "Directory default should choose the inherited project");
+    await until(() => !!fixture.container.textContent?.includes("Project code · Acme"), "Directory default should choose the inherited project");
     await click(labelled("Worktree files"));
     await until(() => !!files()?.textContent?.includes("README.md"), "Inherited project should be browsable");
     await click(document.querySelector('[data-code-tree-path="README.md"]'));
@@ -1103,9 +1103,9 @@ export async function runReviewContextBrowserConformance(): Promise<string[]> {
     const countBeforeParentChange = fixture.requests.length;
     fixture.sync("folders", folders("workspace::hawk::cowboy"), 3);
     await wait(200);
-    check(fixture.container.textContent?.includes("Project code · Suger"), "Parent default stole an open file's directory");
+    check(fixture.container.textContent?.includes("Project code · Acme"), "Parent default stole an open file's directory");
     check(!fixture.requests.slice(countBeforeParentChange).some(r => r.includes("workspace::hawk::cowboy")), "Parent default fetched the open file against another root");
-    await click(labelled("Open context. Current project code Suger"));
+    await click(labelled("Open context. Current project code Acme"));
     await until(() => !!document.querySelector("[data-session-review-directory]")?.textContent?.includes("Inherited from Review root"), "Default provenance is missing");
     await click(document.querySelector("[data-use-review-default]"));
     await until(() => !!fixture.container.textContent?.includes("Project code · Matrix"), "Open default must apply the newest inherited directory");

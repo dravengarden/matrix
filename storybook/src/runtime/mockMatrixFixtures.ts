@@ -102,7 +102,7 @@ function installedPlugin(id: string, version: string, digestByte: string): Machi
 export const DEMO_WORKSPACES = {
   cowboy: { id: "ws-cowboy", display_name: "cowboy", canonical_path: "/srv/storage/fast0/agent/worktrees/cowboy/storybook-11" },
   columbus: { id: "ws-columbus", display_name: "columbus", canonical_path: "/srv/storage/fast0/projects/columbus" },
-  marketplace: { id: "ws-suger", display_name: "marketplace-service", canonical_path: "/srv/storage/fast0/workspaces/suger/projects/marketplace-service" },
+  marketplace: { id: "ws-acme", display_name: "marketplace-service", canonical_path: "/srv/storage/fast0/workspaces/acme/projects/marketplace-service" },
   ios: { id: "ws-ios", display_name: "cowboy-ios", canonical_path: "/Users/demo/src/cowboy-ios" },
   cardea: { id: "ws-cardea", display_name: "Cardea", canonical_path: "/srv/storage/fast0/projects/columbus/cardea" },
   cardeaMac: { id: "ws-cardea", display_name: "Cardea", canonical_path: "/Users/demo/src/columbus/cardea" },

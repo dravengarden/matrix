@@ -1512,7 +1512,7 @@ fn colocated_native_launch_accepts_only_finalized_matching_antigravity_declarati
         "provider_generation_digest": "signed", "provider_auth_generation": 1,
         "provider_account_id": pending.account_id, "cwd": "/source/repo",
         "generation": "worker", "execution_binding": pending,
-        "mcp_plan": {"schema":1,"command":"/local/bin/cowboy","bindings":[{"name":"suger","descriptor":"/private/suger.json"}]},
+        "mcp_plan": {"schema":1,"command":"/local/bin/cowboy","bindings":[{"name":"acme","descriptor":"/private/acme.json"}]},
         "extensions": {"schema":1,"memory_tools":true,"memory_recall":false}
     }))
     .unwrap();

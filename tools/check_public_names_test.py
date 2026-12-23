@@ -45,6 +45,17 @@ class PrivateNameTest(unittest.TestCase):
         self.assertIn("code.rs:1: private name (pattern 1)", result.stderr)
         self.assertNotIn("zebra", (result.stdout + result.stderr).lower())
 
+    def test_an_address_is_found_in_every_list_form(self):
+        names = r"(?<![0-9.])9\.8\.7\.6(?![0-9])" + "\n2620:fe:1:2\n"
+        for content in ["Ipv4Addr::new(9, 8, 7, 6)", "Ipv4Addr::new(\n    9,\n    8,\n    7,\n    6,\n)", "[9u8, 0].len(); [9,8,7,6]",
+                        "[1, 9, 8, 7, 6, 2]", "[0x09, 0x08, 0x07, 0x06]", "2620:00fe:0001:0002::1",
+                        "Ipv6Addr::new(0x2620, 0xfe, 1, 2, 0, 0, 0, 1)"]:
+            result, _ = self.run_check(content, {}, names=names)
+            self.assertEqual(result.returncode, 1, content)
+            self.assertIn("rewritten address", result.stderr)
+        for content in ["Ipv4Addr::new(9, 8, 7, 5)", "Ipv4Addr::new(19, 8, 7, 6)", "[9, 8, 7, 600]", "9.8, 7, 6, 5"]:
+            self.assertEqual(self.run_check(content, {}, names=names)[0].returncode, 0, content)
+
     def test_an_allowance_is_a_ceiling(self):
         self.assertEqual(self.run_check("zebra", {"code.rs": 1})[0].returncode, 0)
         self.assertEqual(self.run_check("zebra zebra", {"code.rs": 1})[0].returncode, 1)

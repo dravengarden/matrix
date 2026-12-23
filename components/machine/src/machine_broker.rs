@@ -8284,7 +8284,7 @@ mod tests {
                 }
                 "cwd" => metadata.cwd = "/other-worktree".into(),
                 "system" => metadata.system = true,
-                "mcp" => metadata.mcp_plan = Some(serde_json::from_value(serde_json::json!({"schema":1,"command":"/bin/cowboy","bindings":[{"name":"suger","descriptor":"/private/suger.json"}]})).unwrap()),
+                "mcp" => metadata.mcp_plan = Some(serde_json::from_value(serde_json::json!({"schema":1,"command":"/bin/cowboy","bindings":[{"name":"acme","descriptor":"/private/acme.json"}]})).unwrap()),
                 _ => unreachable!(),
             }
             broker.update_snapshot(changed, 1);
@@ -8307,7 +8307,7 @@ mod tests {
         for keep_declaration in [false, true] {
             for field in ["missing", "plan", "generation"] {
                 let (broker, mut launch, mut rx) = reconnecting_worker_fixture();
-                launch.mcp_plan = Some(serde_json::from_value(serde_json::json!({"schema":1,"command":"/bin/cowboy","bindings":[{"name":"suger","descriptor":"/private/suger.json"}]})).unwrap());
+                launch.mcp_plan = Some(serde_json::from_value(serde_json::json!({"schema":1,"command":"/bin/cowboy","bindings":[{"name":"acme","descriptor":"/private/acme.json"}]})).unwrap());
                 broker
                     .workers
                     .lock()

@@ -33,7 +33,7 @@ test("a sibling link resolves inside the doc's own directory", () => {
 test("anything that owns its own navigation stays external", () => {
   for (
     const href of [
-      "https://doc.suger.io",
+      "https://docs.example.com",
       "http://example.com/a.md",
       "mailto:a@b.c",
       "tel:+1",

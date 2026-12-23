@@ -7,7 +7,9 @@ Two parts:
 - With MATRIX_PRIVATE_NAMES (a file with one regular expression per line, kept
   in the operator's private deployment repository): no document or code file
   has more matches than tools/public-names-allow.json permits. The output names
-  the file, line and pattern number, never the matched text.
+  the file, line and pattern number, never the matched text. An address counts
+  too when it is written as a list of numbers, such as Ipv4Addr::new(a, b, c, d)
+  or a byte array, or as an IPv6 text with leading zeros.
 
 --update lowers or removes allowances. It never raises one: a new allowance is
 a reviewed edit of the JSON file.
@@ -28,6 +30,10 @@ ALLOW = "tools/public-names-allow.json"
 INVENTORIES = {ALLOW, "ops/namespace-baseline.jsonl"}
 IPV4 = re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.]|\.\d)")
 IPV6 = re.compile(r"(?<![\w:.])(?:[0-9a-f]{1,4}:){2,}[0-9a-f:]*(?![\w:])", re.I)
+NUMBER = r"(?:0x[0-9a-f]{1,4}|[0-9]{1,5})"
+# Lookahead, so that an address inside a longer list is found as well.
+IPV4_LIST = re.compile(rf"(?<![\w.])(?=({NUMBER}(?:\s*,\s*{NUMBER}){{3}})(?![\w.]))", re.I)
+IPV6_LIST = re.compile(rf"(?<![\w.])(?=({NUMBER}(?:\s*,\s*{NUMBER}){{7}})(?![\w.]))", re.I)
 # Public resolvers and well-known examples that identify nobody.
 PUBLIC = {ipaddress.ip_address(a) for a in ("1.1.1.1", "8.8.8.8", "1.2.3.4")}
 EXAMPLE_NETS = [ipaddress.ip_network(n) for n in ("2001:db8::/32", "3fff::/20")]
@@ -44,6 +50,27 @@ def addresses(text):
             continue
         if not any(address in net for net in EXAMPLE_NETS if net.version == address.version):
             yield address
+
+
+def parse(number):
+    return int(number, 16 if number[:2].lower() == "0x" else 10)
+
+
+def rewritten_addresses(text):
+    """Yield (line, usual text) of the addresses written in another way."""
+    for form, size, kind in [(IPV4_LIST, 1, ipaddress.IPv4Address), (IPV6_LIST, 2, ipaddress.IPv6Address)]:
+        for match in form.finditer(text):
+            numbers = [parse(n.strip()) for n in match.group(1).split(",")]
+            if all(number < 256**size for number in numbers):
+                packed = b"".join(number.to_bytes(size, "big") for number in numbers)
+                yield text.count("\n", 0, match.start()) + 1, str(kind(packed))
+    for match in IPV6.finditer(text):
+        try:
+            usual = str(ipaddress.IPv6Address(match.group()))
+        except ValueError:
+            continue
+        if usual != match.group().lower():
+            yield text.count("\n", 0, match.start()) + 1, usual
 
 
 def is_document(name):
@@ -84,11 +111,16 @@ def main():
     errors, counts = [], {}
     for name, text in files(documents_only=not patterns):
         found = []
-        for number, line in enumerate(text.split("\n"), 1):
+        present = any(pattern.search(text) for pattern in patterns)
+        for number, line in enumerate(text.split("\n") if present or is_document(name) else (), 1):
             if is_document(name) and any(addresses(line)):
                 errors.append(f"{name}:{number}: address outside the documentation ranges")
             for index, pattern in enumerate(patterns, 1):
                 found += [f"{name}:{number}: private name (pattern {index})"] * len(pattern.findall(line))
+        for number, address in rewritten_addresses(text) if patterns else ():
+            for index, pattern in enumerate(patterns, 1):
+                if pattern.search(address):
+                    found.append(f"{name}:{number}: private name (pattern {index}), rewritten address")
         if any(pattern.search(name) for pattern in patterns):
             found.append(f"{name}: private name in the path")
         if found:

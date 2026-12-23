@@ -184,7 +184,7 @@ mod tests {
             "current_turn_id":turn,
             "launch":{"session_id":"s","provider":"codex","cwd":"/w","generation":"gen",
                 "mcp_plan":{"schema":1,"command":"/bin/cowboy",
-                    "bindings":[{"name":"suger","descriptor":plan}]}}
+                    "bindings":[{"name":"acme","descriptor":plan}]}}
         }))
         .unwrap()
     }

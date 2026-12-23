@@ -11,7 +11,7 @@ function session(id: string, status: Status = "running"): SessionMeta {
 
 const value: SessionFoldersValue = {
   folders: [
-    { id: "f-a", name: "Suger", parent: null, position: 0, project: null },
+    { id: "f-a", name: "Acme", parent: null, position: 0, project: null },
     { id: "f-sub", name: "Deep", parent: "f-a", position: 0, project: null },
     {
       id: "f-empty",
@@ -50,7 +50,7 @@ test("top-level folders and unfiled sessions become rail groups", () => {
   assertEquals(shape(sessionsRailGroups(rows, "s2")), [
     {
       id: "f-a",
-      name: "Suger",
+      name: "Acme",
       count: 3,
       current: true,
       // Subfolder sections precede the folder's own sessions, as in the tree.
@@ -69,8 +69,8 @@ test("top-level folders and unfiled sessions become rail groups", () => {
 
 test("group activity counts every descendant", () => {
   const rows = buildSessionTree(sessions, value, new Set()).rows;
-  const [suger, , unfiled] = sessionsRailGroups(rows, null);
-  assertEquals(suger?.activity, { working: 1, attention: 1, live: 0 });
+  const [acme, , unfiled] = sessionsRailGroups(rows, null);
+  assertEquals(acme?.activity, { working: 1, attention: 1, live: 0 });
   assertEquals(unfiled?.activity, { working: 1, attention: 0, live: 1 });
 });
 

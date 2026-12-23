@@ -240,7 +240,7 @@ mod tests {
             memory_recall: false,
             experiment: None,
         };
-        let mut plan: crate::mcp_binding::NativeLaunchPlan = serde_json::from_value(json!({"schema":1,"command":"/bin/cowboy","bindings":[{"name":"suger","descriptor":"/private/suger.json"}]})).unwrap();
+        let mut plan: crate::mcp_binding::NativeLaunchPlan = serde_json::from_value(json!({"schema":1,"command":"/bin/cowboy","bindings":[{"name":"acme","descriptor":"/private/acme.json"}]})).unwrap();
         let path = store
             .write_session_extensions(root.path(), "session", switches.clone(), None, Some(&plan))
             .unwrap();

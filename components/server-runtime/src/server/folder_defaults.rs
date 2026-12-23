@@ -357,17 +357,17 @@ mod tests {
             defaults
         };
 
-        let suger = make(Some("claude-code"), Some("claude-code/sonnet-xhigh"));
+        let acme = make(Some("claude-code"), Some("claude-code/sonnet-xhigh"));
         assert_eq!(
-            inherited_preset("claude-code", &suger, false).as_deref(),
+            inherited_preset("claude-code", &acme, false).as_deref(),
             Some("claude-code/sonnet-xhigh")
         );
         assert_eq!(
-            inherited_preset("claude-code", &suger, true).as_deref(),
+            inherited_preset("claude-code", &acme, true).as_deref(),
             Some("claude-code/sonnet-xhigh")
         );
-        assert_eq!(inherited_preset("antigravity", &suger, true), None);
-        assert_eq!(inherited_preset("antigravity", &suger, false), None);
+        assert_eq!(inherited_preset("antigravity", &acme, true), None);
+        assert_eq!(inherited_preset("antigravity", &acme, false), None);
 
         let implicit_claude = make(None, Some("claude-code/sonnet-xhigh"));
         assert_eq!(
@@ -447,7 +447,7 @@ mod tests {
             platform: "linux".into(),
             architecture: "x86_64".into(),
             status: "online".into(),
-            inventory: serde_json::json!({"workspaces":[{"id":"project-id","display_name":"suger","canonical_path":"/trusted/suger"}]}),
+            inventory: serde_json::json!({"workspaces":[{"id":"project-id","display_name":"acme","canonical_path":"/trusted/acme"}]}),
             last_seen_at_ms: None,
             revoked: false,
             fingerprint: None,
@@ -455,7 +455,7 @@ mod tests {
         let mut machines = vec![machine("remote", "remote"), machine("local-host", "local")];
         let policy = crate::project_placement::Configuration::bootstrap(None);
         assert_eq!(
-            select_workspace(&machines, &policy, |_| true, None, Some("suger")).unwrap(),
+            select_workspace(&machines, &policy, |_| true, None, Some("acme")).unwrap(),
             ("local-host".into(), "project-id".into())
         );
         assert_eq!(
@@ -471,7 +471,7 @@ mod tests {
             "remote"
         );
         assert!(
-            select_workspace(&machines, &policy, |_| true, Some("missing"), Some("suger")).is_err()
+            select_workspace(&machines, &policy, |_| true, Some("missing"), Some("acme")).is_err()
         );
         assert!(
             select_workspace(&machines, &policy, |_| true, None, Some("missing-project")).is_err()
@@ -483,7 +483,7 @@ mod tests {
                 &policy,
                 |_| true,
                 Some("local-host"),
-                Some("suger")
+                Some("acme")
             )
             .is_err()
         );
@@ -500,7 +500,7 @@ mod tests {
         let projects = vec![
             MachineWorkspace {
                 id: "one".into(),
-                display_name: "suger".into(),
+                display_name: "acme".into(),
                 canonical_path: "/trusted/one".into(),
             },
             MachineWorkspace {
@@ -510,12 +510,12 @@ mod tests {
             },
         ];
         assert_eq!(workspace(&projects, Some("one")).unwrap().id, "one");
-        assert_eq!(workspace(&projects, Some("suger")).unwrap().id, "one");
+        assert_eq!(workspace(&projects, Some("acme")).unwrap().id, "one");
         assert!(workspace(&projects, Some("/trusted/one")).is_err());
         assert!(workspace(&projects, None).is_err());
         let mut ambiguous = projects.clone();
-        ambiguous[1].display_name = "suger".into();
-        assert!(workspace(&ambiguous, Some("suger")).is_err());
+        ambiguous[1].display_name = "acme".into();
+        assert!(workspace(&ambiguous, Some("acme")).is_err());
         assert_eq!(workspace(&ambiguous, Some("one")).unwrap().id, "one");
     }
 }

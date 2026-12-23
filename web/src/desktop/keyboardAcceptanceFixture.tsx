@@ -213,7 +213,7 @@ export function mountApprovalKeyboardAcceptance(): void {
     const [waiting, setWaiting] = useState<PendingPermission[]>([
       request(
         "first",
-        "cd /home/draven/suger && W=/srv/storage/fast0/agent/worktrees/brazil-2p/marketplace-service; scripts/mp check $W 2>&1 | tail -5 && scripts/mp exec $W bash -c 'make swaggo-marketplace >/tmp/swag.log 2>&1; echo swaggo rc=$?; tail -2 /tmp/swag.log' 2>&1 | tail -3",
+        "cd /home/owner/acme && W=/srv/storage/fast0/agent/worktrees/marketplace-service; scripts/mp check $W 2>&1 | tail -5 && scripts/mp exec $W bash -c 'make swaggo-marketplace >/tmp/swag.log 2>&1; echo swaggo rc=$?; tail -2 /tmp/swag.log' 2>&1 | tail -3",
       ),
       request("second", "git status --short"),
       request("third", "ls -la"),

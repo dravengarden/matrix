@@ -718,8 +718,8 @@ mod colocated_tests {
             schema: 1,
             command: "/local/bin/cowboy".into(),
             bindings: vec![crate::mcp_binding::NativeLaunchBinding {
-                name: "suger".into(),
-                descriptor: "/private/suger.json".into(),
+                name: "acme".into(),
+                descriptor: "/private/acme.json".into(),
             }],
         }));
         let mut spec = signed_spec();
