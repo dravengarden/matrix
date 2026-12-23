@@ -753,9 +753,7 @@ pub async fn run(state: Arc<AppState>, mut shutdown: watch::Receiver<bool>) {
         ticks = ticks.wrapping_add(1);
         let now = now_ms();
         let on = state.service_config.get(&NOTIFICATIONS_DELIVERY);
-        if on
-            && let Err(error) = tick(&state, &store, &place, now).await
-        {
+        if on && let Err(error) = tick(&state, &store, &place, now).await {
             tracing::warn!(%error, "task notification tick failed");
         }
         if ticks.is_multiple_of(MEASURE_EVERY_TICKS)

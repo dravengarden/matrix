@@ -670,9 +670,9 @@ same commit.
 
 | Check | Expected |
 | --- | --- |
-| `cowboy_notification_place` | 1 before, 2 after. 0 means that nothing is delivered; the log says why |
+| `…_notification_place` | 1 before, 2 after. 0 means that nothing is delivered; the log says why |
 | `core_notifications_moved.deliveries` | The pending rows of `notification_deliveries` just before the restart. Usually 0 or a few |
-| `cowboy_notification_overdue_seconds` | Near 0. Above 300 there is also a warning in the log |
+| `…_notification_overdue_seconds` | Near 0. Above 300 there is also a warning in the log |
 
 **A lost push** shows as `overdue_seconds` while it waits, for example when a push
 never reports, and as `expired_total` when its time ended first. `failed_total` is

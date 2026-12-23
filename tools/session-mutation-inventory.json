@@ -777,7 +777,8 @@
     "call:upsert_web_push_subscription": 1
   },
   "components/server-runtime/src/server/notifications/place.rs": {
-    "call:move_notifications": 1
+    "call:move_notifications": 1,
+    "call:note_notifications_moved": 1
   },
   "components/server-runtime/src/server/peer_notices.rs": {
     "call:note_superseded_startup_failures": 1,
@@ -1852,7 +1853,10 @@
     "call:record_occurrence_inserted": 1
   },
   "components/store/src/store/task_notifications/ledger.rs": {
-    "call:move_notifications_as": 2
+    "call:move_notifications_as": 2,
+    "call:note_notifications_moved": 1,
+    "sql:delete_from:settings": 1,
+    "sql:insert_into:settings": 1
   },
   "components/store/src/store/transcript_anchors.rs": {
     "sql:update:events": 1
