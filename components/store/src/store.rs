@@ -5832,11 +5832,17 @@ impl PostgresStorage {
         let mut tx = sql::begin(&self.pool).await?;
         session_lineage::seal_lineage_on_delete_pg(&mut tx, session_id).await?;
         preferences::session_supervisor::remove_session_opt_in_pg(&mut tx, session_id).await?;
-        sql::query("UPDATE sessions SET deleted_at = now() WHERE id = $1 AND deleted_at IS NULL")
-            .bind(session_id)
-            .execute(&mut *tx)
-            .await
-            .with_context(|| format!("soft-delete session {session_id}"))?;
+        // The Hub forgets the session, so a later exit of its worker is not
+        // written any more: the deletion records the end itself.
+        sql::query(
+            "UPDATE sessions SET deleted_at = now(), \
+             status = CASE WHEN status IN ('starting','running','busy') THEN 'exited' ELSE status END \
+             WHERE id = $1 AND deleted_at IS NULL",
+        )
+        .bind(session_id)
+        .execute(&mut *tx)
+        .await
+        .with_context(|| format!("soft-delete session {session_id}"))?;
         sql::commit(tx).await?;
         Ok(())
     }
