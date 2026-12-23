@@ -80,6 +80,7 @@ const TABLES: &[&str] = &[
     "session_agents",
     "session_reservations",
     "session_draft_transfers",
+    "session_work_leases",
     "session_agent_segments",
     "session_agent_advances",
     "session_active_spec",
@@ -665,6 +666,7 @@ async fn check_source(snapshot: &mut PgConnection) -> Result<SourceEras> {
         (&["pi_dispatch_reservations"][..], 146_i64),
         (&["session_reservations"][..], 152_i64),
         (&["session_draft_transfers"][..], 154_i64),
+        (&["session_work_leases"][..], 156_i64),
     ] {
         let missing = tables.iter().all(|name| !available.contains(*name));
         if missing

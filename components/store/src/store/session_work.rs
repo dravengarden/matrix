@@ -8,6 +8,7 @@
 use super::{StorageBackend, Store, sql};
 use anyhow::{Context as _, Result};
 
+mod leases;
 #[cfg(test)]
 mod tests;
 
