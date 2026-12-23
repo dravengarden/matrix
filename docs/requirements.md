@@ -6,8 +6,6 @@ description: Legacy CR and named-section pointers to the canonical Matrix Living
 
 The [Living Specs](../specs/README.md) are the normative contracts. This route preserves the former section names and CR aliases only. Follow the requirements below for current policy; the archived document records the historical decisions and evidence, not a parallel authority.
 
-[Archived original at 68fa6edae](https://github.com/dravengarden/matrix/blob/68fa6edae9e525ce66d550eb02c406847f5a7e8f/docs/requirements.md).
-
 ## Authority
 
 [req-4p2k7a](../specs/architecture/platform-topology.md#req-4p2k7a-one-service-endpoint-separate-execution-lifetimes), [req-4p2k7b](../specs/architecture/platform-topology.md#req-4p2k7b-structural-composition-is-not-activation-authority), [req-4p2k7c](../specs/architecture/platform-topology.md#req-4p2k7c-wire-evolution-is-capability-gated), [req-5r8c2d](../specs/domains/plugin-releases.md#req-5r8c2d-catalog-publication-is-not-activation-cr-7), [req-a8k3sf](../specs/domains/accounts/product-auth-and-security.md#req-a8k3sf-core-owned-passkey-storage-cr-12), [req-a8k3sp](../specs/domains/accounts/product-auth-and-security.md#req-a8k3sp-machine-enrollment-and-connect-proof-cr-12), [req-rr1c01](../specs/architecture/reviewable-resources.md#req-rr1c01-core-review-shell-is-plugin-agnostic), [req-rr1c06](../specs/architecture/reviewable-resources.md#req-rr1c06-signed-data-only-reviewextension-and-workspaceextension-review-contracts).

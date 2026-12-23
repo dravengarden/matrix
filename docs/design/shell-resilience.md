@@ -2,7 +2,7 @@
 
 Status: approved visual contract (2026-12-06, Task `T0.3`).
 Historical decision-row references: [`../desktop-cockpit-v4-requirements.md`](../desktop-cockpit-v4-requirements.md) (`L8`, `L9`, `L19`, `L20`, `L29`, `L38`, `L39`, `L45`, `L50`, `L51`, `L55`, `L56`, `L57`, `L58`, `L63`, `L65`, `L68`, `L70`, `L72`, `L74`, `L77`, `L78`, `L79`, `L86`).
-Historical [completed v4 implementation plan](https://github.com/dravengarden/matrix/blob/0261ae9a5a7f2a88078fabf751d809fe47a7cf92/docs/desktop-cockpit-v4-implementation-plan.md) (`D-08`, `D-09`, `D-10`, `T2.1`, `T4.2a`, `T4.2b`).
+Historical completed v4 implementation plan (`D-08`, `D-09`, `D-10`, `T2.1`, `T4.2a`, `T4.2b`).
 Current normative ownership: [Shell continuity and performance](../../specs/ui/web/shell-continuity-and-perf.md) and
 [Desktop cockpit and keyboard ownership](../../specs/ui/web/desktop-cockpit-and-shortcuts.md), and
 [Desktop layout and control presentation](../../specs/ui/web/desktop-layout-and-controls.md).

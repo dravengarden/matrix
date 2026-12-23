@@ -115,9 +115,9 @@ are kept as `superseded`).
 | Input | Serious | 6.2 Astra Max | 6.2 Astra Medium | 6.2 Sol Medium | GPT-6 Astra Max |
 | --- | --- | --- | --- | --- | --- |
 | keeper-idle-retire (Cowboy) | 5 | 5 | 2 | 3 | 2 |
-| pr8818 buyer profiles (Suger) | 5 | 5 | 4 | 4 | 3 |
-| pr8895 deal suggestions (Suger) | 4 | 4 | 3 | 2 | 3 |
-| pr8874 guard (Suger) | 0 | 0 (1 minor, real) | 0 | 0 | 0 |
+| pr8818 buyer profiles (private repository) | 5 | 5 | 4 | 4 | 3 |
+| pr8895 deal suggestions (private repository) | 4 | 4 | 3 | 2 | 3 |
+| pr8874 guard (private repository) | 0 | 0 (1 minor, real) | 0 | 0 | 0 |
 | **Recall** | 14 | **100%** | **64%** | **64%** | **57%** |
 | Findings / refuted | | 52 / 3 | 23 / 0 | 22 / 0 | 17 / 0 |
 | Tokens (4 inputs) | | 23.5M | 2.1M | 4.0M | 7.9M |

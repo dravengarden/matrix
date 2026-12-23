@@ -2234,7 +2234,7 @@ namespace, so a page can reach the Machine's loopback and private networks.
   it, and the viewer examines nothing beyond framing and the clipboard text
   the owner explicitly copies to the device. This is the owner's
   remote-display path to their own browser on their own Machine. The policy
-  text in the [archived owner decision](https://github.com/dravengarden/matrix/blob/68fa6edae9e525ce66d550eb02c406847f5a7e8f/docs/requirements.md#antigravity-consumer-subscription-boundary)
+  text in the archived owner decision
   records it as the owner's accepted interpretation,
   not as established vendor permission.
 - Credentials: the native login's OAuth files stay Machine-local and

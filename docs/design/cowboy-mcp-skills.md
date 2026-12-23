@@ -5,7 +5,7 @@ rounds: `call-826dbe6cc81c172789b25001` (Rev 1 → 2),
 `call-3b1e614ca70a66905f2bbd17` (Rev 2 → 3), and
 `call-665b6db4089d15999634a360` (Rev 3 → 4; all 21 findings resolved in §0).
 
-Supersedes the [former Sol delegation preference](https://github.com/dravengarden/matrix/blob/0261ae9a5a7f2a88078fabf751d809fe47a7cf92/docs/design/sol-delegation-preference.md), whose transition contract is retained in
+Supersedes the former Sol delegation preference, whose transition contract is retained in
 [Configuration](../configuration.md#legacy-sol-delegation-transition), and
 replaces per-agent Review Settings in `Agent behavior` / Session `Tools` with
 configurable Matrix MCP Skills surfaced under `Settings → Matrix Integration`.
