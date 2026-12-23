@@ -275,7 +275,12 @@ export class TranslationQueue {
       });
   }
 
-  update(visible: VisibleTranslationRows, enabled: boolean, tableRows?: VisibleTableRows) {
+  update(
+    visible: VisibleTranslationRows,
+    enabled: boolean,
+    tableRows?: VisibleTableRows,
+    _onScreen?: number,
+  ) {
     this.visible = visible;
     this.tableRows = tableRows;
     this.enabled = enabled;
@@ -418,6 +423,16 @@ export function translationDegradedMessage(reason: string, message?: string | nu
       return "No API key configured for the translation provider.";
     case "invalid_api_key":
       return "The translation provider rejected its API key.";
+    case "translator_sign_in_required":
+      return "The document translator must sign in to its model provider again.";
+    case "translator_quota_exceeded":
+      return "The document translator's provider quota is used up.";
+    case "translator_unavailable":
+      return "The document translator cannot reach its model provider; it will try again.";
+    case "translator_offline":
+      return "The document translator is offline; reconnecting.";
+    case "translator_refused":
+      return "The document translator refused this document.";
     case "daily_budget_exceeded":
       return "Daily document translation token budget reached.";
     default:
