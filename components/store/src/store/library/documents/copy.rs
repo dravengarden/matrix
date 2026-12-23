@@ -42,6 +42,22 @@ impl Drafts {
         ]
     }
 
+    /// How many rows of each kind are not the same in both. Shows no content.
+    #[must_use]
+    pub fn differences(&self, other: &Self) -> [(&'static str, usize); 5] {
+        fn count<K: Ord, V: PartialEq>(a: &BTreeMap<K, V>, b: &BTreeMap<K, V>) -> usize {
+            let changed = a.iter().filter(|(key, row)| b.get(key) != Some(row));
+            changed.count() + b.keys().filter(|key| !a.contains_key(key)).count()
+        }
+        [
+            ("documents", count(&self.documents, &other.documents)),
+            ("operations", count(&self.receipts, &other.receipts)),
+            ("versions", count(&self.history, &other.history)),
+            ("tombstones", count(&self.tombstones, &other.tombstones)),
+            ("folder imports", count(&self.imports, &other.imports)),
+        ]
+    }
+
     /// Of every row, to compare two copies without showing one.
     ///
     /// # Errors
@@ -169,7 +185,12 @@ impl Drafts {
                 [owner, document, folder],
             )?;
         }
-        ensure!(Self::read(tx)? == *self, "the imported drafts differ");
+        let stored = Self::read(tx)?;
+        ensure!(
+            stored == *self,
+            "the imported drafts differ: {:?}",
+            stored.differences(self)
+        );
         Ok(())
     }
 }

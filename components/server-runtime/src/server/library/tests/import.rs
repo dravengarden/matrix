@@ -222,7 +222,23 @@ async fn a_real_library_moves_unchanged() {
         size()
     );
     let stored = ledger.read(library).unwrap();
+    let folders = |library: &Library| library.folders.folders.clone();
+    let unlike = |a: &Library, b: &Library| {
+        let (a, b) = (folders(a), folders(b));
+        a.iter().filter(|row| !b.contains(row)).count()
+    };
+    println!(
+        "different: folders {}, places equal {}, {:?}",
+        unlike(&stored, &main),
+        stored.folders.places == main.folders.places,
+        stored.drafts.differences(&main.drafts)
+    );
     assert!(stored.drafts == main.drafts, "a draft differs");
+    assert!(unlike(&stored, &main) == orphans, "a folder differs");
+    assert!(
+        stored.folders.places == main.folders.places,
+        "a place differs"
+    );
     assert!(
         orphans > 0 || stored == main,
         "a folder, place or receipt differs"
