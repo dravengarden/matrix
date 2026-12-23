@@ -9,6 +9,8 @@ use super::*;
 use crate::agent_model::{Event, NoticeKind, is_reserved_call_notice_cmid, is_tracked_notice_cmid};
 use crate::model::{Envelope, SessionMeta};
 use crate::prompt_origin::origin_from_cmid;
+use crate::store::child_capacity::MAX_ACTIVE_DURABLE_CHILDREN_PER_MACHINE;
+use crate::store::provider_accounts::{Change, Mutation, MutationResult};
 use crate::store::{DispatchClaim, NoticeDeliveryState, NoticeEchoEvidence, Store};
 
 async fn open_store(url: &str) -> Store {
@@ -546,6 +548,78 @@ async fn run_failed_cleanup_tests(store: &Store, suffix: &str) {
     );
 }
 
+/// Swarms keep their members in the ledger, but each worker starts as a
+/// subagent. That row alone gives it its place on the Machine and holds back
+/// the end of its account's revocation, so neither check may add the members.
+async fn run_swarm_worker_tests(store: &Store, suffix: &str) {
+    let machine = format!("swarm-{suffix}");
+    let worker = |parent: &str, at: i64, machine: &str| {
+        let mut start = start_req(
+            &format!("sub-{parent}-{at}"),
+            parent,
+            &format!("child-{parent}-{at}"),
+            &format!("op-{at}"),
+            machine,
+        );
+        // What `start_subagent` stores for a swarm member.
+        start.type_name = "swarm".to_owned();
+        start
+    };
+    for place in 0..=MAX_ACTIVE_DURABLE_CHILDREN_PER_MACHINE {
+        let parent = format!("lead-{suffix}-{}", place / MAX_ACTIVE_TIER_B_PER_PARENT);
+        let start = worker(&parent, place, &machine);
+        if place % MAX_ACTIVE_TIER_B_PER_PARENT == 0 {
+            insert_session(store, &parent).await;
+        }
+        insert_session(store, &start.child_session_id).await;
+        let admitted = store.admit_subagent_start(start).await.unwrap();
+        if place < MAX_ACTIVE_DURABLE_CHILDREN_PER_MACHINE {
+            assert!(matches!(admitted, AdmitSubagentStartOutcome::Admitted(_)));
+        } else {
+            assert_eq!(admitted, AdmitSubagentStartOutcome::MachineActiveLimit);
+        }
+    }
+
+    let owner = format!("owner-{suffix}");
+    let change = async |operation: &str, expected_revision, change| {
+        let mutation = Mutation {
+            expected_revision,
+            change,
+        };
+        let changed = store.mutate_provider_accounts(&owner, operation, &mutation);
+        let MutationResult::Applied(receipt) = changed.await.unwrap() else {
+            panic!("{operation} was not applied");
+        };
+        receipt
+    };
+    let create = Change::Create {
+        provider_id: "codex".into(),
+        label: "Swarm".into(),
+    };
+    let created = change("op-create", 0, create).await;
+    let account = created.account_id.clone();
+    let parent = format!("lead-{suffix}-account");
+    insert_session(store, &parent).await;
+    let mut start = worker(&parent, 0, &format!("account-{suffix}"));
+    start.owner_user_id.clone_from(&owner);
+    account.as_str().clone_into(&mut start.provider_account_id);
+    let subagent = start.subagent_id.clone();
+    insert_session(store, &start.child_session_id).await;
+    let admitted = store.admit_subagent_start(start).await.unwrap();
+    assert!(matches!(admitted, AdmitSubagentStartOutcome::Admitted(_)));
+
+    let revoke = Change::BeginRevocation { id: account };
+    change("op-revoke", created.registry.revision, revoke).await;
+    let completed = async || {
+        let completed = store.complete_provider_revocation(&owner, "op-revoke");
+        completed.await.unwrap()
+    };
+    assert!(!completed().await, "the worker still runs");
+    let killed = store.confirm_subagent_killed(&subagent, 2_000_000);
+    killed.await.unwrap();
+    assert!(completed().await, "nothing else holds the account");
+}
+
 async fn run_conformance(url: &str) {
     let store = open_store(url).await;
     let suffix = uuid::Uuid::new_v4().simple().to_string();
@@ -553,6 +627,7 @@ async fn run_conformance(url: &str) {
     run_lifecycle_and_notice_tests(&store, &suffix).await;
     run_hard_delete_and_caps_tests(&store, &suffix).await;
     run_failed_cleanup_tests(&store, &suffix).await;
+    run_swarm_worker_tests(&store, &suffix).await;
 }
 
 #[tokio::test]
