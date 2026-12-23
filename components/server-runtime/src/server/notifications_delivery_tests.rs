@@ -30,8 +30,10 @@ enum Answer {
     Silence,
     /// Take the message and never answer.
     Hang,
+    /// Accept the message after a moment.
+    Late,
 }
-use Answer::{Hang, RetryAfter, Silence, Status};
+use Answer::{Hang, Late, RetryAfter, Silence, Status};
 
 /// Device, topic and urgency of each push that arrived in full.
 type Arrived = Vec<(String, String, String)>;
@@ -87,6 +89,10 @@ impl PushService {
                     Status(status) => (status, String::new()),
                     RetryAfter(seconds) => (429, format!("retry-after: {seconds}\r\n")),
                     Silence => continue,
+                    Late => {
+                        tokio::time::sleep(Duration::from_millis(300)).await;
+                        (201, String::new())
+                    }
                     Hang => {
                         hanging.push(stream);
                         continue;
@@ -678,6 +684,58 @@ async fn a_push_cut_off_by_a_restart_is_repeated_under_its_topic() {
     );
     assert!(rig.pass(&[], 30 * MINUTE).await.is_empty());
     rig.stop().await;
+}
+
+/// An orderly stop waits for a push on its way.
+#[tokio::test]
+async fn a_push_that_ends_during_a_stop_is_not_repeated() {
+    let mut rig = Rig::new(true).await;
+    rig.enroll("phone", false).await;
+    rig.occur("ask-1", Category::Input, 0).await;
+    rig.push.answers.lock().push_back(Late);
+    rig.tick(0).await;
+    while rig.push.arrived.lock().is_empty() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    rig.stop().await;
+    rig.push.arrived.lock().clear();
+
+    // Its actor takes the report at the next start.
+    rig.start(false).await;
+    rig.settled().await;
+    assert_eq!(rig.deliveries().await, ["ask-1 phone sent 0"]);
+    assert!(rig.pass(&[], 30 * MINUTE).await.is_empty());
+    rig.stop().await;
+}
+
+/// A report that the actor cannot take is parked. It must not use up a place.
+#[tokio::test]
+async fn a_reported_push_needs_no_place() {
+    let mut rig = Rig::new(true).await;
+    rig.enroll("phone", false).await;
+    rig.occur("ask-1", Category::Input, 0).await;
+    rig.push.answers.lock().push_back(Hang);
+    rig.tick(0).await;
+    assert_eq!(home_rows::open_pushes(&rig.ledger()).unwrap(), 1);
+    rig.stop().await;
+
+    let db = rig.ledger();
+    let push: String = db
+        .query_row(
+            "SELECT push FROM core_notifications_deliveries WHERE push IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    db.execute(
+        "INSERT INTO effect_schedule(effect_id,reported) VALUES(?,1)
+         ON CONFLICT(effect_id) DO UPDATE SET reported=1",
+        [&push],
+    )
+    .unwrap();
+    assert_eq!(home_rows::open_pushes(&db).unwrap(), 0);
+    let claimed = home_rows::claimed(&db, &push).unwrap();
+    assert_eq!(claimed.len(), 1, "its delivery stays claimed");
 }
 
 #[tokio::test]

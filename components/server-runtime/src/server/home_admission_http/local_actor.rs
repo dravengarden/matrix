@@ -5,6 +5,12 @@ use crate::{
     actor_runtime::{CoreRows, EffectHandlers, TurnOutcome},
 };
 
+/// The task that runs the effects, and the signal that ends it.
+pub(super) type Effects = (
+    tokio::task::JoinHandle<()>,
+    tokio::sync::watch::Receiver<bool>,
+);
+
 impl HomeAdmissionHttpService {
     /// The first component whose Packs this Home deploys, if it runs any.
     pub async fn pack_component(&self) -> Option<String> {
@@ -121,7 +127,20 @@ impl HomeAdmissionHttpService {
     ) {
         let (service, _) = self.local().await;
         tokio::spawn(service.run_driver(shutdown.clone()));
-        tokio::spawn(service.run_effects(handlers, shutdown));
+        let effects = tokio::spawn(service.run_effects(handlers, shutdown.clone()));
+        *self.effects.lock() = Some((effects, shutdown));
+    }
+
+    /// Wait for effects that an orderly stop lets finish. The scheduler limits
+    /// the time. Without the signal they do not end, so nothing waits.
+    pub(super) async fn effects_ended(&self) {
+        let effects = self.effects.lock().take();
+        if let Some((task, stop)) = effects
+            && *stop.borrow()
+            && let Err(error) = task.await
+        {
+            tracing::error!(%error, "the effect scheduler failed");
+        }
     }
 
     async fn local(&self) -> (Arc<dyn backend::HomeAdmissionBackend>, String) {

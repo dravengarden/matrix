@@ -694,9 +694,18 @@ a push service that accepts, refuses or drops them. Pushes and final rows must b
 equal. `MATRIX_NOTIFICATION_REPLAY` names a file with recorded occurrences: key,
 session, category, destination, marker and time, never subscriptions.
 
-**Known and kept.** A regular stop also cuts off pushes on their way, so each
-restart can repeat up to 6 of them. An effect whose report is parked keeps its
-deliveries claimed and one of the 6 places until someone resolves it.
+**A regular stop** starts nothing new and waits up to 12 seconds for pushes on
+their way; a push itself ends after 10. The next start delivers their reports.
+Only a handler that says so is waited for, and never one that can prompt: those
+are cut off at once, as before. The service manager allows 30 seconds in all.
+
+**Known and kept.** An effect whose report is parked keeps its deliveries claimed
+until someone resolves it, and shows in `overdue_seconds`. It takes none of the 6
+places.
+
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/driver.rs::a_stop_waits_for_what_finishes_and_never_for_a_prompt`
+- Verified-by: `test:components/server-runtime/src/server/notifications_delivery_tests.rs::a_push_that_ends_during_a_stop_is_not_repeated`
+- Verified-by: `test:components/server-runtime/src/server/notifications_delivery_tests.rs::a_reported_push_needs_no_place`
 
 ### Moving task acknowledgements
 
