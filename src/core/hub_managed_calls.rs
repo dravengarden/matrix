@@ -1334,24 +1334,6 @@ impl Hub {
             self.mark_undelivered_key_seen(session_id, cmid, receipt_key);
             return UndeliveredRequeue::NoStore;
         };
-        let mut next_queue = s.queue.clone();
-        let added_message = if next_queue.iter().any(|m| m.cmid.as_deref() == Some(cmid)) {
-            None
-        } else {
-            let msg = QueuedMessage {
-                id: self.next_qid(),
-                text,
-                content,
-                cmid: Some(cmid.to_owned()),
-                schedule: None,
-                origin: Some(crate::prompt_origin::DeliveryOrigin::cowboy("managed_call")),
-                initiator: Some(crate::prompt_origin::DeliveryOrigin::cowboy("managed_call")),
-                explicit: None,
-            };
-            next_queue.insert(held_front(&next_queue), msg.clone());
-            Some(msg)
-        };
-        let drafts = s.drafts.clone();
         let active_claim = self
             .inner
             .notice_claims
@@ -1359,6 +1341,27 @@ impl Hub {
             .active
             .get(&(session_id.to_owned(), cmid.to_owned()))
             .cloned();
+        let claimed_by = active_claim.as_ref().map(|(_, command)| command.as_str());
+        let on_its_way = Self::notice_on_its_way(s, cmid, claimed_by, expected_command_id);
+        let mut next_queue = s.queue.clone();
+        let added_message =
+            if on_its_way || next_queue.iter().any(|m| m.cmid.as_deref() == Some(cmid)) {
+                None
+            } else {
+                let msg = QueuedMessage {
+                    id: self.next_qid(),
+                    text,
+                    content,
+                    cmid: Some(cmid.to_owned()),
+                    schedule: None,
+                    origin: Some(crate::prompt_origin::DeliveryOrigin::cowboy("managed_call")),
+                    initiator: Some(crate::prompt_origin::DeliveryOrigin::cowboy("managed_call")),
+                    explicit: None,
+                };
+                next_queue.insert(held_front(&next_queue), msg.clone());
+                Some(msg)
+            };
+        let drafts = s.drafts.clone();
         let (expected_stamp, resolved_cmd) = match (active_claim, expected_command_id) {
             (Some((stamp, active_cmd)), Some(req_cmd)) if active_cmd == req_cmd => {
                 (Some(stamp), Some(req_cmd.to_owned()))
@@ -1367,11 +1370,8 @@ impl Hub {
             (Some((stamp, active_cmd)), None) => (Some(stamp), Some(active_cmd)),
             (None, req_cmd) => (None, req_cmd.map(str::to_owned)),
         };
-        let expected_in_flight_epoch = s
-            .dispatched_cmids
-            .iter()
-            .any(|p| p.cmid == cmid && p.epoch == s.in_flight_epoch)
-            .then_some(s.in_flight_epoch);
+        let expected_in_flight_epoch =
+            (!on_its_way && Self::dispatched_now(s, cmid)).then_some(s.in_flight_epoch);
         if self.inner.store_tx.is_none() {
             if let Some(msg) = added_message {
                 s.queue.insert(held_front(&s.queue), msg);

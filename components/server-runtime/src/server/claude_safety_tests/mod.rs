@@ -12,6 +12,7 @@ mod launch;
 mod library;
 mod login;
 mod machine;
+mod notice_replay;
 
 use std::path::Path;
 

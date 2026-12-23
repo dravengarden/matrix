@@ -213,7 +213,7 @@ async fn dispatch_admitted(state: Arc<AppState>, req: DispatchReq) {
         .collect();
     let preflight = prepare_dispatch_preflight(&state, &req, &canonical_content).await;
     let DispatchReq {
-        ownership: _ownership,
+        ownership,
         session_id,
         text,
         content,
@@ -263,7 +263,7 @@ async fn dispatch_admitted(state: Arc<AppState>, req: DispatchReq) {
         match managed_calls::before_notice_dispatch(&state, &session_id, cmid.as_deref()).await {
             managed_calls::DispatchGate::Proceed(token) => token,
             managed_calls::DispatchGate::DropDuplicate => {
-                hub.clear_in_flight(&session_id);
+                hub.drop_dispatch(&ownership);
                 return;
             }
             managed_calls::DispatchGate::Requeue(reason) => {
@@ -331,7 +331,7 @@ async fn dispatch_admitted(state: Arc<AppState>, req: DispatchReq) {
     finish_dispatch_outcome(
         &state,
         outcome,
-        _ownership,
+        ownership,
         session_id,
         text,
         content,

@@ -50,6 +50,8 @@ mod departing_cleanup;
 mod hibernation;
 mod highwaters;
 mod subagent_delivery;
+#[cfg(test)]
+mod undelivered_replay_tests;
 mod worker_tasks;
 pub use highwaters::RuntimeHighwaters;
 #[cfg(test)]

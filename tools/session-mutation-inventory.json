@@ -446,8 +446,9 @@
     "store_write:UpsertWakeup": 2
   },
   "components/server-runtime/src/server/background_jobs/dispatch.rs": {
-    "call:clear_in_flight": 3,
+    "call:clear_in_flight": 2,
     "call:clear_resource_wait_unless_held": 2,
+    "call:drop_dispatch": 1,
     "call:record_prompt_dispatch": 2,
     "call:record_prompt_dispatch_if_compatible": 1,
     "call:reserve_in_flight_dispatch_cmid": 1,
