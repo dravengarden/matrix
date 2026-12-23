@@ -70,7 +70,7 @@ They are not open. None holds a slot or a fence, and none waits for anything.
   open-slot index excludes them.
 - **6 are `authentication_pending`**, which is final. The package is installed and
   only the later copy of the sign-in failed. For Codex this is the newest
-  operation on OVH (2026-12-22).
+  operation on Studio (2026-12-22).
 
 By plugin: Codex 6, Claude Code 6, Grok 3, machine-browser 2, Antigravity 2,
 deepseek-harness 2, Zed 1, matrix-pi-anthropic 1. They still have three effects:
@@ -89,7 +89,7 @@ resolution and times. It resolves nothing, and it does not mark anything as
 interrupted. The three effects stay.
 
 **One operation is really open**: the uninstall of deepseek-harness on
-macbook-air, `needs_attention` since 2026-11-23. It fences that slot and blocks a
+laptop, `needs_attention` since 2026-11-23. It fences that slot and blocks a
 new install there and the purge of one deleted session. It is copied as open.
 
 ### Why the move changes no Claude package
@@ -151,7 +151,7 @@ lifted. Neither sends a command.
 **The journal filled up.** Every install ever made counted against a limit of
 4,096, which would have been reached at about the end of March 2027. The refusal
 left a fence that held back all prompts of that Provider on that Machine, also for
-Claude on OVH. This is fixed apart from the move, on `matrix/plugin-journal-limit`:
+Claude on Studio. This is fixed apart from the move, on `matrix/plugin-journal-limit`:
 only open operations count, and a refusal leaves no fence. No row is deleted. The
 slot keeps both rules. The journal of uninstalls counts the same way now.
 
@@ -195,9 +195,9 @@ reading a snapshot in memory that is replaced after the commit.
   a lost ledger would allow a Provider on a Machine that the rule excludes.
 - **The revision is evidence.** It seeds the egress evidence of each Machine
   connection. A new text with the same content would invalidate that evidence
-  for all Machines, OVH included. The record is copied as bytes.
+  for all Machines, Studio included. The record is copied as bytes.
 
-The pin of Claude to OVH (`--provider-runtime-machine`, runtime restrictions, the
+The pin of Claude to Studio (`--provider-runtime-machine`, runtime restrictions, the
 floor on the host) is separate. It does not move and stays in force if this fails.
 
 **Spanning**: only the check against enrolled Machines, which needs no common commit. **Crash points**: before the commit the file counts, after
@@ -396,8 +396,8 @@ refuse the call.
 
 ## Built, and what a release does
 
-A release that reads formats 3 to 5 serves each of the three domains from where it
-is (`rt/home_domains.rs`). A start only looks: `locate` before anything reads,
+A release serves each of the three domains, formats 3 to 5, and the catalog, format
+10, from where it is (`rt/home_domains.rs`). A start only looks: `locate` before anything reads,
 `connect` once the Home is open. It never moves one. A person does that through the
 local operator endpoint of the running Controller, or takes one back:
 
@@ -419,7 +419,7 @@ stop refuses new requests of the operator and waits for a move that runs, up to 
 seven seconds that `StopDeadline` has for serving. After that it is cut like a crash.
 
 The acknowledgements and the incidents, formats 6 and 9, use the same common code.
-They are not among the three: their own `locate` and `connect` find them in the main
+They are not among the four: their own `locate` and `connect` find them in the main
 Store.
 
 - Verified-by: `test:components/server-runtime/src/server/home_domains/tests.rs::every_mix_of_places_is_served_over_restarts`
@@ -517,7 +517,7 @@ host, then a person starts the move.
 
 Only the activator raises it, never a person: it does so while it activates a release
 whose `writer` is above the floor. So this step is the activation of the release with
-`WRITES` 2 and 3 (`writer` 3). As user `draven` on Hawk, first read:
+`WRITES` 2 and 3 (`writer` 3). As user `operator` on Workshop, first read:
 
     D=$(dirname "$(systemctl show matrix -p Environment --value | tr ' ' '\n' |
       sed -n 's/^MATRIX_LEDGER_READER_FLOOR=//p')")
@@ -529,6 +529,16 @@ Expected: `outcome` is `succeeded` and `revision` that of the reader release,
 `readerSchema` 5 with `writerSchema` 2, and floor 2. If the release that serves reads
 less than 3, stop: the activator refuses too, with `first activate a release that only
 reads the format`.
+
+The Controller bootstrap release of the host must read 3 as well, and be installed
+before this step. NixOS selects it only when the component profile is lost. If it is
+older, the host then refuses to start it and Matrix stays down until a person activates
+a newer release:
+
+    B=$(grep -o '/nix/store/[a-z0-9]*-[a-z]*-controller-release' /run/current-system/activate | sort -u)
+    jq '{revision,actorLedger}' $B/etc/*-release/source.json
+
+Expected: one release, with `readerSchema` 3 or higher. `null` means that it reads none.
 
 Then, in a clean checkout of the revision to release:
 
@@ -554,9 +564,13 @@ and the host returns to the reader release, and also if nothing ever moves:
 - The floor is never lowered. Never write or delete its file by hand.
 - The way back is the reader release or a later one. A fault that needs an older
   state needs a new release with `reader` 3 or higher.
+- Once the new release is accepted, the activator refuses the reader release itself,
+  because its revision is an ancestor of the active one. To return by hand, commit a
+  revert of the faulty change on top of the active revision and activate that. It
+  keeps `writer` 3: `ledger-format-check` refuses a lower one. Only a failed
+  activation or a crash loop returns to the old release itself.
 
-What stays possible: to go back to the reader release at any time, and to move the
-placement back. Before the activation everything can be undone.
+What stays possible: to move the placement back at any time. Before the activation everything can be undone.
 
 ### The move
 
@@ -568,7 +582,7 @@ placement back. Before the activation everything can be undone.
    `project-placement.json`, so keep a private copy of that file.
 3. Nobody edits the Machine policies meanwhile. An edit would wait and then succeed.
 
-`matrix` is the binary of the running release, as user `draven` on Hawk:
+`matrix` is the binary of the running release, as user `operator` on Workshop:
 `M="$(readlink -f /proc/$(systemctl show matrix -p MainPID --value)/exe) operator --data-dir /var/lib/matrix"`.
 
 **Before**
@@ -668,6 +682,6 @@ launch. Each records the answers of the old code first.
 
 ## Open points for the owner
 
-1. The open uninstall on macbook-air needs the owner to resolve it.
+1. The open uninstall on laptop needs the owner to resolve it.
 2. Should a tool call be refused when the safety fence of an experiment cannot be
    read? Today it goes on.

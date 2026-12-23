@@ -65,7 +65,7 @@ mod tests {
             cfg!(windows)
         );
         for address in [
-            "https://suger.awsapps.com/start/#/device",
+            "https://example.awsapps.com/start/#/device",
             "http://localhost:8080",
             "mailto:a@example.com",
             "tel:+123",

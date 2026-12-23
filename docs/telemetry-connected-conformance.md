@@ -9,9 +9,9 @@ loopback WebSocket fault proxy. It supplements the separate
 from clean committed Matrix source in the pinned Linux shell.
 
 The initial
-[36-result acceptance](releases/telemetry-connected-conformance-2026-09-13.md)
+36-result acceptance
 records the first four flows and failed harness attempts. The subsequent
-[45-result managed-delivery acceptance](releases/telemetry-managed-delivery-conformance-2026-09-13.md)
+45-result managed-delivery acceptance
 adds the fifth flow and fresh actual-role/production-continuity evidence.
 The separate [Victoria database gate](telemetry-victoria-conformance.md) adds
 real isolated database ingestion/query/reopen checks; this protocol receiver

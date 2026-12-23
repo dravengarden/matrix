@@ -1,5 +1,5 @@
-//! The project placement, the receipts of the Agent API and the definitions of
-//! the experiments, in their first place or in the Home ledger.
+//! The project placement, the receipts of the Agent API, the definitions of the
+//! experiments and the catalog, in their first place or in the Home ledger.
 //!
 //! A start only finds out where each of them is and serves it from there. A
 //! person moves one, or takes it back, through the local operator endpoint of
@@ -10,13 +10,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{sync::Mutex, task::spawn_blocking};
 
-use super::home_admission_http::HomeAdmissionHttpService;
+use super::{catalog, home_admission_http::HomeAdmissionHttpService};
 use crate::{
     actor_ledger::Ledger,
     ledger_format,
     project_placement::{self, Places},
     serve_args::ServeArgs,
-    store::{DomainPlace, Store},
+    store::{DomainPlace, Store, agents::home::place::CatalogCommands},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,16 +25,24 @@ pub enum Domain {
     Placement,
     Receipts,
     Experiments,
+    /// Agents, what they may use, and routes.
+    Catalog,
 }
 
 impl Domain {
-    const ALL: [Self; 3] = [Self::Placement, Self::Receipts, Self::Experiments];
+    const ALL: [Self; 4] = [
+        Self::Placement,
+        Self::Receipts,
+        Self::Experiments,
+        Self::Catalog,
+    ];
 
     const fn format(self) -> u32 {
         match self {
             Self::Placement => ledger_format::PLACEMENT,
             Self::Receipts => ledger_format::RECEIPTS,
             Self::Experiments => ledger_format::EXPERIMENTS,
+            Self::Catalog => ledger_format::CATALOG,
         }
     }
 }
@@ -85,6 +93,7 @@ struct Parts {
     placement: project_placement::Store,
     files: Files,
     ledger: Ledger,
+    catalogs: Arc<dyn CatalogCommands>,
 }
 
 pub struct HomeDomains {
@@ -99,13 +108,14 @@ pub async fn connect(
     store: Option<&Store>,
     placement: &project_placement::Store,
     files: Files,
-    home: &HomeAdmissionHttpService,
+    home: &Arc<HomeAdmissionHttpService>,
 ) -> Option<Arc<HomeDomains>> {
     let parts = Arc::new(Parts {
         store: store?.clone(),
         placement: placement.clone(),
         files,
         ledger: home.ledger().await?,
+        catalogs: catalog::commands(home),
     });
     for domain in Domain::ALL {
         if let Err(error) = parts.connect(domain).await {
@@ -140,6 +150,10 @@ impl Parts {
             }
             Domain::Receipts => self.store.connect_receipts(&self.ledger).await,
             Domain::Experiments => self.store.connect_experiments(&self.ledger).await,
+            Domain::Catalog => {
+                let commands = Arc::clone(&self.catalogs);
+                self.store.connect_catalog(&self.ledger, commands).await
+            }
         }
     }
 
@@ -148,6 +162,7 @@ impl Parts {
             Domain::Placement => self.placement(|own| Ok(own.placement.place())).await?,
             Domain::Receipts => self.store.receipts_place().await,
             Domain::Experiments => self.store.definitions_place().await,
+            Domain::Catalog => self.store.catalog_domain_place().await,
         })
     }
 
@@ -170,6 +185,7 @@ impl Parts {
                 }
                 Domain::Receipts => self.store.return_receipts(ledger).await,
                 Domain::Experiments => self.store.return_experiments(ledger).await,
+                Domain::Catalog => self.store.return_catalog(ledger).await,
             };
         }
         let (Some(home), Some(floor)) = (&self.files.places.home, &self.files.floor) else {
@@ -190,6 +206,7 @@ impl Parts {
                 Ok(())
             }
             Domain::Experiments => self.store.move_experiments(home, ledger, floor).await,
+            Domain::Catalog => self.store.move_catalog(home, ledger, floor).await,
         }
     }
 }

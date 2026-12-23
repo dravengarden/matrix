@@ -3,7 +3,7 @@
 Status: in progress. Phase 3's package and custody fence are implemented
 (component release 3.113.0, 2026-11-18) but not yet deployed; no real account
 is admitted. The normative
-account-risk boundary is
+account boundary is
 [`requirements.md` — Antigravity consumer-subscription boundary](requirements.md#antigravity-consumer-subscription-boundary).
 The plan was design-reviewed by Codex Astra Max (call
 `call-3e026b2652b50ebd96eecda1`); its eight findings are folded in below.
@@ -15,8 +15,8 @@ Add Google's official Antigravity CLI (`agy`) as a first-party Provider
 Claude Code and Codex for:
 
 1. integrated login from UI and Agent (Matrix CLI/MCP), mobile and desktop;
-2. OVH remote mode: native runtime on OVH, workspace tools on the session's
-   development Machine (Hawk/Falcon), as for current Claude/Codex split
+2. Studio remote mode: native runtime on Studio, workspace tools on the session's
+   development Machine (Workshop/Attic), as for current Claude/Codex split
    execution;
 3. ordinary sessions: resume, model/effort configuration, account cards.
 
@@ -39,8 +39,7 @@ Verified 2026-11-17:
   session (or `agy acp --login` for clients with terminal authentication).
 - Over SSH, login prints an authorization URL and accepts a pasted code.
   Credentials are stored in the OS keyring (Secret Service on Linux).
-- Terms and FAQ: see the requirements section. Enforcement waves occurred in
-  2026-02 and were still reported on 2026-11-16.
+- Terms and FAQ: see the requirements section.
 
 Unverified (Phase 1): headless keyring behaviour and file-storage fallback,
 updater control, tool allow/deny lists, per-session MCP injection, hooks,
@@ -62,8 +61,7 @@ Matrix facts:
   ([execution environments](execution-environments.md#provider-integration)).
 - `plugins.disabled` takes effect on Controller restart and stops neither
   workers nor credentials ([usage execution](usage-execution.md)).
-- OVH is runtime-only and hosts no projects (Columbus
-  `machines/ovh/docs/runtime-only.md`).
+- Studio is runtime-only and hosts no projects.
 
 ## Phases
 
@@ -74,7 +72,7 @@ The requirements section and this plan.
 ### Phase 1 — Feasibility spike
 
 Dedicated free-tier test account only; disposable HOMEs; receipts with exact
-versions. Hawk covers runtime and ACP behaviour; OVH only receives the verified
+versions. Workshop covers runtime and ACP behaviour; Studio only receives the verified
 binary for login, storage, isolation and footprint probes. Pass/fail questions:
 
 1. Pinned install from the versioned URL; updater disabled or provably inert.
@@ -93,10 +91,10 @@ binary for login, storage, isolation and footprint probes. Pass/fail questions:
    suppression), disabling native guidance discovery and subagents.
 6. Background daemons, telemetry, writes outside `$HOME`, memory/CPU per session.
 
-Failing 3 blocks multi-account; failing 5 blocks OVH remote mode (there is no
-colocated OVH session fallback).
+Failing 3 blocks multi-account; failing 5 blocks Studio remote mode (there is no
+colocated Studio session fallback).
 
-#### Phase 1 progress — Hawk, no login (2026-11-17)
+#### Phase 1 progress — Workshop, no login (2026-11-17)
 
 Binary `agy` 1.5.9 from the versioned URL; SHA-512 matched the manifest; the
 tarball (99 MB) contains one static executable `antigravity` (266 MB). Run with
@@ -130,7 +128,7 @@ a disposable `HOME`/`XDG_*` and no D-Bus session:
 
 Remaining Phase 1 items need the dedicated test account.
 
-#### Phase 1 progress — Hawk, dedicated free-tier test account (2026-11-17)
+#### Phase 1 progress — Workshop, dedicated free-tier test account (2026-11-17)
 
 - Login: `antigravity acp --login` under a PTY printed a Google OAuth URL
   (client `1071006060591-…`, PKCE, redirect `https://antigravity.google/oauth-callback`)
@@ -172,14 +170,14 @@ Remaining Phase 1 items need the dedicated test account.
   them and returned target-only content. The model first tries a built-in
   tool each time; steering via `systemPrompt.append` is untested.
 - Context: asked without tools, the model reported the ACP session `cwd`, OS
-  Linux and no other path. A same-path mirror directory on OVH may therefore
+  Linux and no other path. A same-path mirror directory on Studio may therefore
   present the target path; Git status and guidance discovery remain untested.
 
 - Steering: `session/new._meta.antigravity.systemPrompt.append` (string)
   telling the model to use only the facade removed the built-in attempt; the
   only tool call was `mcp_matrix_ReadFile`.
 - Guidance: `agy` loaded `AGENTS.md` and `GEMINI.md` from the runtime `cwd`
-  and obeyed them. On OVH the same-path mirror directory stays empty, so target
+  and obeyed them. On Studio the same-path mirror directory stays empty, so target
   guidance must be injected as a bounded snapshot through `systemPrompt.append`.
   No Git branch or status was injected into model context.
 - Built-in tools reported by the model (free tier): `read_file`,
@@ -193,35 +191,29 @@ Remaining Phase 1 items need the dedicated test account.
   global `PreToolUse` hook (denied). Hooks therefore also gate subagent tools,
   but background work outliving `end_turn` needs its own lifecycle handling.
 
-#### Phase 1 progress — OVH (2026-11-17)
+#### Phase 1 progress — Studio (2026-11-17)
 
-- The verified tarball was copied from Hawk (SHA-512 rechecked on OVH, nothing
+- The verified tarball was copied from Workshop (SHA-512 rechecked on Studio, nothing
   built there). Login with a private `XDG_RUNTIME_DIR` stored the credential
   as `$HOME/.gemini/antigravity-cli/antigravity-oauth-token`; over SSH the log
   states "Using file-based token storage because SSH session detected".
-- Idle authenticated ACP server on OVH: about 166 MB RSS.
-- Location: with default address selection every OVH prompt ended with the
-  agent message "Your current account is not eligible for Gemini Code Assist
-  for individuals because it is not currently available in your location"
-  (`PERMISSION_DENIED`, `UNSUPPORTED_LOCATION`). OVH reaches Google over IPv6
-  (`2604:2dc0:202:300::1cec`), for which `www.google.com` answers with the
-  `/sorry` abuse interstitial, while its IPv4 address (`40.160.141.233`,
-  Hillsboro, Oregon) gets 200 and YouTube reports `GL=US`. Running `agy` (login
-  and runtime) in a unit with
-  `RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK` forces IPv4; the same
-  account then completed prompts on OVH and the full facade path returned
-  `TARGET_SENTINEL` through `mcp_matrix_ReadFile` and `mcp_matrix_RunCommand`
-  with no built-in tool attempt. The restriction is per Provider process only;
-  no other OVH traffic changes. (Hawk's earlier success used a Stormbird exit
-  that Google sees as `GL=FR`, not the OVH address.)
+- Idle authenticated ACP server on Studio: about 166 MB RSS.
+- Address family: with default address selection the Provider refused every
+  prompt on Studio, and over IPv4 the same account completed them. The
+  Provider therefore declares that its processes use IPv4 only, enforced by
+  `RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK` on the unit that runs
+  `agy` (login and runtime). The full facade path returned `TARGET_SENTINEL`
+  through `mcp_matrix_ReadFile` and `mcp_matrix_RunCommand` with no built-in
+  tool attempt. The restriction is per Provider process only; no other
+  traffic of the Machine changes.
 - Logout: ACP `logout` returned `{}`, removed the token file, and the next
   `session/new` failed with `-32000 Authentication required`. A separate grant
-  on Hawk kept working afterwards, so per-Machine logins are independent
+  on Workshop kept working afterwards, so per-Machine logins are independent
   grants. Whether logout revokes the grant at Google was not tested.
 
-- Refresh: at 06:09 UTC the Hawk grant (login 05:07) and the OVH grant (login
-  05:34) were prompted concurrently. Hawk refreshed and rewrote its token file
-  at 06:09:14; OVH was still within its access-token lifetime. Both turns
+- Refresh: at 06:09 UTC the Workshop grant (login 05:07) and the Studio grant (login
+  05:34) were prompted concurrently. Workshop refreshed and rewrote its token file
+  at 06:09:14; Studio was still within its access-token lifetime. Both turns
   succeeded, so a refresh on one Machine did not invalidate the other grant.
 
 Remaining Phase 1: suspension and 429 shapes
@@ -243,7 +235,7 @@ Remaining Phase 1: suspension and 429 shapes
 - A transient capacity failure is retried and logged as
   `run.go:316] Run: attempt 1 failed (UNAVAILABLE (code 503): No capacity available for model gemini-3.8-flash-high on the server), retrying in 4s`;
   the agent message also shows `⚠ API error (attempt 1)`.
-- Not observed: `UNSUPPORTED_LOCATION` lines on Hawk (seen on OVH only as
+- Not observed: `UNSUPPORTED_LOCATION` lines on Workshop (seen on Studio only as
   agent text), 429 and suspension. The classifier in
   [`cowboy-antigravity-acp`](../components/provider-runtime/packages/antigravity-acp/README.md)
   matches the lines above and settles anything else `unknown_refusal`.
@@ -261,16 +253,16 @@ declaration (credential custody, native identity and logout recipes), applying
 to every account including `default`, with the auth method persisted per
 account. Claude behaviour must not change. Tests prove neither default nor named
 native credentials reach candidate, vault or replica storage. SDK bump, worker
-pin advance and OVH maintenance.
+pin advance and Studio maintenance.
 
-### Phase 3 — Provider on Hawk
+### Phase 3 — Provider on Workshop
 
 - Vendor-hosted install: a lock/publisher capability that records URL and
   SHA-512, lets each Machine download and verify, and keeps the binary out of
   the Catalog.
 - `plugins/antigravity`: `agy acp`, isolated environment, reused behaviour
   profiles where Phase 1 allows, OAuth method only.
-- Risk controls from the requirements section: per-account placement and
+- Account controls from the requirements section: per-account placement and
   concurrency caps, backoff, suspension error rule, exclusion from unattended
   work and from every managed call except explicit fresh read-only rounds
   (context asks, and since the owner's extension analyses and reviews; see
@@ -281,7 +273,7 @@ pin advance and OVH maintenance.
 - Reader-first rollout across active, automatic-rollback and cold-bootstrap
   Catalog readers.
 
-Acceptance on Hawk with the test account: sessions, resume after worker
+Acceptance on Workshop with the test account: sessions, resume after worker
 restart, logout, kill switch, and two-account isolation if Phase 1.3 passed.
 
 #### Phase 3 progress — package (2026-11-18)
@@ -301,7 +293,7 @@ restart, logout, kill switch, and two-account isolation if Phase 1.3 passed.
   only, so the pin stays on the tested 1.5.9; macOS waits for one version with
   every target published.
 - Launcher: `owned_archive` `agy-launch` (see
-  [Provider architecture](architecture/04-providers.md)). Verified on Hawk with
+  [Provider architecture](architecture/04-providers.md)). Verified on Workshop with
   the test account: the hooks denied `schedule` and `swarm` while
   `run_command` ran; ACP `logout` piped to `agy acp` removed the token file.
 - Auto-update: `agy --print` with `AGY_CLI_DISABLE_AUTO_UPDATE=1` spawned the
@@ -328,22 +320,22 @@ restart, logout, kill switch, and two-account isolation if Phase 1.3 passed.
   off) gates sign-ins and sessions until acceptance and soak. Deferred: account
   removal deletes the whole native home including `agy` conversations (as for
   Claude); the kill switch must not use that cleanup. Native login/logout
-  still lacks the IPv4 restriction; required before OVH login (Phase 4).
+  still lacks the IPv4 restriction; required before Studio login (Phase 4).
   A follow-up review (call `call-cb3524e2003b057b472a43bf`) found that
   managed-call completion notices still dispatched turns; call notices and
   scheduled wakeups now park as drafts for an explicit human send.
 - Live check: ACP `logout` from a copied home removed only that local token
   file; the original home's grant kept working, so logout does not revoke the
   Google grant.
-- Remaining for Phase 3: deploy with the 3.113.0 OVH maintenance, publish the
-  release, Hawk acceptance with the test account (named login through Matrix,
+- Remaining for Phase 3: deploy with the 3.113.0 Studio maintenance, publish the
+  release, Workshop acceptance with the test account (named login through Matrix,
   keyring untouched, sessions, resume, logout), per-account concurrency caps,
   suspension rule and the dedicated kill switch.
 
-### Phase 4 — OVH split execution
+### Phase 4 — Studio split execution
 
-Designed in [Antigravity real accounts on OVH](antigravity-real-accounts-design.md)
-(owner decision 2026-11-18: four real accounts on OVH, test account first).
+Designed in [Antigravity real accounts on Studio](antigravity-real-accounts-design.md)
+(owner decision 2026-11-18: accounts on Studio, test account first).
 
 
 Disable built-in workspace tools, inject a Matrix MCP facade bound to the
@@ -352,7 +344,7 @@ unless a zero-inference probe proves facade and projection. Declare
 `provider.execution-jsonrpc.v1` only after exact-generation native tests pass for
 fresh, resumed and compacted tool dispatch, implicit filesystem access,
 cancellation, target loss and lost mutation replies. Auth and history stay on
-OVH. Ordinary OVH sessions stay unavailable until this passes. Antigravity
+Studio. Ordinary Studio sessions stay unavailable until this passes. Antigravity
 0.2.2 declares it after the owner accepted the hook as the only layer for
 read-only built-ins (2026-11-20; see the design's "Split execution
 declaration").
@@ -366,7 +358,7 @@ continuations, Auto) stay out of scope.
 ### Managed read-only context asks
 
 Owner decision 2026-11-21: Antigravity (Gemini 4 Hydrogen) may answer
-managed `analysis` and `sessions` context asks, accepting the account risk;
+managed `analysis` and `sessions` context asks;
 reviews, design reviews, image calls and every call that could write stay
 unavailable. Owner extension the same day: explicit, fresh workspace
 analyses, reviews and design reviews are admitted too (reviews only with the
@@ -471,10 +463,10 @@ Each phase is its own component release. Real accounts are admitted only after
 the test-account acceptance and soak. A blocked Antigravity lane must not
 affect other Providers. `gemini` stays in `plugins.disabled`.
 
-### OVH IPv6 retest — 2026-12-12
+### Studio IPv6 retest — 2026-12-12
 
 **Inconclusive. Keep both IPv4 restrictions.** Direct, anonymous curl requests
-from OVH at 14:23:05 UTC used the same source addresses as on November 17.
+from Studio at 14:23:05 UTC used the same source addresses as on November 17.
 The table records the first response without following redirects. The API
 probe was GET `generativelanguage.googleapis.com/v1beta/models`.
 
@@ -490,7 +482,7 @@ locale cannot establish eligibility for a Gemini prompt.
 
 No account or model was used. No credential was copied. The [older shared-home
 analysis](antigravity-real-accounts-design.md)
-assumed non-rotation. The [later preflight](experiments/antigravity-1.5.22-native-preflight.md#p4-credential-path-and-refresh)
+assumed non-rotation. The later preflight
 left rotation unverified. The manifest now pins 1.5.29 with
 `compare_and_swap`. Matrix treats this as potentially rotating in
 `components/server-accounts/src/server/provider_accounts/usage/portable.rs`.

@@ -23,7 +23,7 @@
       }
     },
     "plugin": {
-      "reason": "First recorded state, taken from main at debd10a42. The usage collector (collector/), with its own requests and headers, is existing behaviour, kept by owner decision 2026-12-22.",
+      "reason": "Claude Code 3.20.190 starts the unmodified native client with one more documented setting, CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL=1h, unless the environment already sets it. It changes only the prompt cache lifetime that the client requests for subagents and its other requests outside the main conversation; prompts, tools, credentials, network and what can send a request are unchanged. Subagents had the five-minute default and wrote their whole context again after each longer wait. Recorded before it: the first state, taken from main at debd10a42. The usage collector (collector/), with its own requests and headers, is existing behaviour, kept by owner decision 2026-12-22.",
       "entries": {
         "components/memory-client/index.mjs": "8c0d92b3766461c5a992696524b358bc801682728347d58ca61bd04554e46cb0",
         "components/provider-runtime/diagnostics-client.mjs": "36562d5750f91e589e6e98030f92b37cb011d932e20abd06c9527421e199b2d9",
@@ -52,7 +52,7 @@
         "plugins/claude-code/runtime/idle-compaction.mjs": "d2a99b4c27033de7e7649181331e80d5b5d99e47a7814beb24d353cf49ff4b77",
         "plugins/claude-code/runtime/instructions.mjs": "eddf87b016e557a7fd834d91b6f8bca2c319a24c30f497437a508c737ea8ed13",
         "plugins/claude-code/runtime/keeper-mirrors.mjs": "df7cf3d502494dc45bdc401ce4d3f17c083ce0f463918aa5ca74a4707f7a6b12",
-        "plugins/claude-code/runtime/launch.mjs": "79d1c459803e842fd8405b5b89bd909655d009001fd0248b1fab49330856cae8",
+        "plugins/claude-code/runtime/launch.mjs": "0b0db7bde186029998a3a9df434e707c6dbc1b4f2096450eaff192be8a730d64",
         "plugins/claude-code/runtime/managed.mjs": "53893a42630a6acf445e8abdf4b43c22a64e4ba99a54a082dec9679877ab6fd1",
         "plugins/claude-code/runtime/mcp-proxy.mjs": "d494fe23808380730a4a9a3402f122cf29e1f7e0262fca73c895f00671c8a7eb",
         "plugins/claude-code/runtime/mcp.mjs": "b8c41c6779f8f253a51d3228a4ad156f96cc6faa28f836a8d3110f47865bcae4",

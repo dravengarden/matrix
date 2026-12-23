@@ -67,7 +67,7 @@ Packaging and authority split into three distinct tiers:
 ### 2.1 `Workspace` (Replacing Nested `Dir`), T1/T2 Tabs & Explicit Prompt Target Binding
 
 Matrix replaces legacy arbitrary-depth `Dir` (`session_folders`) nesting with
-first-class **`Workspace`** containers (`Matrix`, `Garden`, `Stormbird`,
+first-class **`Workspace`** containers (`Matrix`, `Garden`, `Gateway`,
 `Inbox`, backwards-compatible with existing top-level folders), keeping UI
 `WorkspaceView` distinct from a Machine execution directory:
 
@@ -91,7 +91,7 @@ first-class **`Workspace`** containers (`Matrix`, `Garden`, `Stormbird`,
   **Navigator** sidebar, toggleable bottom **StatusLine**, active
   `WorkspaceView`, native fullscreen state, and sole input-capture owner.
 - **T1 tab (`␣1–␣9`)** roots one `WorkspaceView` / layout snapshot (analogous to
-  a Tmux Window: e.g., `[1] Cardea 1+2 Orchestration`, `[2] Matrix UI`, `[3] OVH
+  a Tmux Window: e.g., `[1] Cardea 1+2 Orchestration`, `[2] Matrix UI`, `[3] Studio
   Browser`).
 - **Native Tiling Work Stage (`1 / 1×2 / 2×1 / 1+2 / 2×2`) & per-pane T2 tabs:**
   - Retires the narrow bolted-on right `Split` column; every pane `[1]–[4]` in
@@ -334,7 +334,7 @@ primary design states
 
 - **Phase 0 (active):** Codify spec, build `web/src/ui/` L0/L1/L2 library +
   downward-import boundary check, and deliver interactive Storybook 11
-  prototypes (`P-PROTO-001`) for Desktop, iPad, and iPhone review via `hawk route`.
+  prototypes (`P-PROTO-001`) for Desktop, iPad, and iPhone review via `workshop route`.
 - **Phase 1:** Wire first production slices (`Calls`/`Pending` onto `Row` +
   `StatusBadge` + `FocusFrame`), introduce `WorkspaceView` and compiled Desktop
   surface descriptors in `DesktopWorkspace.tsx`.

@@ -1991,7 +1991,7 @@ mod tests {
         );
         hub.load_settings(vec![(
             key.clone(),
-            serde_json::json!({"bindings":[{"name":"suger"}]}),
+            serde_json::json!({"bindings":[{"name":"acme"}]}),
         )]);
         let error = supervisor.start_session("s").unwrap_err();
         assert!(error.contains("MCP"), "{error}");

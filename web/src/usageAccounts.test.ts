@@ -3,7 +3,7 @@ import { assertEquals } from "../../tools/test-assert.ts";
 import type { SessionMeta } from "./protocol";
 import { applyUsageHostPlugins, type UsageSnapshot, usageLimits } from "./usageLimits";
 import type { SubscriptionSnapshot } from "./subscriptionAccounts";
-import { displayPlan, orderUsageAccounts, registeredUsageAccounts, sessionAccountQuota, usageCardBrowserManageLink, usageCardManageUrl, usageCardResetSchedule, usageResetTarget, usageResetUnavailableMessage } from "./usageAccounts";
+import { displayPlan, orderUsageAccounts, registeredUsageAccounts, sessionAccountQuota, usageCardBrowserManageLink, usageCardManageUrl, usageCardResetSchedule, usageResetNotice, usageResetTarget, usageResetUnavailableMessage } from "./usageAccounts";
 import { loadProviderCatalog, resetProviderCatalog } from "./providerCatalogRegistry";
 import { providerUiManifestFixture } from "./providerUiContract.fixture";
 
@@ -308,6 +308,16 @@ test("a card with an available reset it cannot spend says why, and shows its sch
   // The account's own schedule, only in its exact shape.
   assertEquals(usageCardResetSchedule(card(available, { reset_schedule: { fire_at_ms: 42 } })), { fire_at_ms: 42 });
   assertEquals(usageCardResetSchedule(card(available, {})), undefined);
+  // A pause concerns a card with a schedule or one that can set it.
+  const paused = { reset_notice: { kind: "paused", message: "Paused." } };
+  const shown = { paused: true, message: "Paused." };
+  assertEquals(usageResetNotice(card(available, { ...paused, reset_schedule: { fire_at_ms: 42 } })), shown);
+  assertEquals(usageResetNotice(card(available, { ...paused, resets_supported: true })), shown);
+  assertEquals(usageResetNotice(card(available, { ...paused, ...blocked })), undefined);
+  assertEquals(usageResetNotice(card(available, {})), undefined);
+  // A withdrawn schedule is always told.
+  assertEquals(usageResetNotice(card([], { reset_notice: { kind: "withdrawn", message: "Gone." } })),
+    { paused: false, message: "Gone." });
 });
 
 test("retired-default providers keep product order, host labels, and renewal status without snapshot entries", () => {

@@ -5,7 +5,7 @@ The [security priorities and roadmap](secure-connectivity-design.md) defer
 Option 2 until PWA delivery, bootstrap trust and full application integration
 have a reviewed design. No WireGuard product mode is enabled.
 
-Matrix authenticates the account and the device independently. Stormbird or a
+Matrix authenticates the account and the device independently. The overlay network or a
 VPN is not required by this protocol. Every external connection uses HTTPS/WSS;
 the client validates the Service certificate using its platform TLS trust store.
 Matrix never accepts a remote HTTP request, including one with a forged
@@ -25,7 +25,7 @@ Machine deployment-health probe, and signed CLI IPC can still use
 loopback HTTP without forwarded headers. Browser account/admin cookies are
 removed on these local paths. This is a local process trust boundary, not an
 external plaintext transport mode; access from any remote IP is rejected.
-Hawk already uses a same-host Caddy HTTPS terminator. No WireGuard interface is
+Workshop already uses a same-host Caddy HTTPS terminator. No WireGuard interface is
 created by Option 1.
 
 ## Device keys
@@ -86,7 +86,7 @@ application dispatch; the trusted connection then exercises login and device
 proofs as a positive control. The host trust store and normal browser profiles
 are untouched.
 
-The [2026-10-03 follow-up receipt](experiments/option1-browser-security-2026-10-03.json)
+The 2026-10-03 follow-up receipt
 records **22 passing browser checks**, including the original 16 device/login/
 restart cases and six TLS validation/context checks, with source and test-binary
 hashes. This strengthens the test harness; the earlier fixture's certificate

@@ -501,7 +501,7 @@ Waves: **W1** t1 → planner integrates into `main` → **W2** t2, t3, t4 in
 parallel from the integrated t1 commit → planner merges t2, t3, t4 (resolving
 `tools/session-mutation-inventory.json` conflicts), runs
 `nix develop -c just check` once, then deploys a Controller release
-(`.#cowboy-controller-release`) and sets `mode = "monitor"` on Hawk when no
+(`.#cowboy-controller-release`) and sets `mode = "monitor"` on Workshop when no
 delegated executors or managed reviews are active.
 
 ## Migration / Compatibility
@@ -544,4 +544,4 @@ ledger facts.
 
 ## Verification
 
-- Verified-by: manual:After Controller deploy with mode monitor on Hawk, evals.health shows all E0a lanes with dropped = 0 and projector lag under 5 minutes after backfill; recorded in the close commit.
+- Verified-by: manual:After Controller deploy with mode monitor on Workshop, evals.health shows all E0a lanes with dropped = 0 and projector lag under 5 minutes after backfill; recorded in the close commit.

@@ -12,7 +12,7 @@ Owner decisions incorporated:
 - Authoring contract (v1): per-automation context directory with strict declarative **`automation.jsonc`** (`cowboy.automation/v1` JSON IR) + explicit `check` / `stage` / `apply` + human browser approval; preserves a clean path to layer an optional TS DSL compiler (`defineAutomation(...) -> JSON`) in Phase 3 without changing Matrix core.
 - Separate-product **Desktop** and **Mobile** UX.
 - **Pragmatic Phase 1A baseline**:
-  - **Hawk topology**: Keep Hawk's existing single-user (`draven`) deployment without splitting NixOS system accounts; explicitly opt into colocated `trusted_unattended` via host startup flag `--allow-colocated-trusted-unattended` with permanent UI disclosure.
+  - **Workshop topology**: Keep Workshop's existing single-user (`operator`) deployment without splitting NixOS system accounts; explicitly opt into colocated `trusted_unattended` via host startup flag `--allow-colocated-trusted-unattended` with permanent UI disclosure.
   - **Phasing**: Ship Step 0 (reader floor) and Phase 1A MVP first (`automation.jsonc` + browser approval ceremony + SQL scheduler/fences/recovery + `read_only_offline` & `trusted_unattended` + `Continue in Session` + CLI/MCP + Desktop `SA` & Mobile Rail/Inbox); defer `cowboy-automation-sandbox.service` system preflight helper, `interactive_approval`, `allow_calls` subtree delegation, and live `Take Over` to Phase 1B.
 
 ---
@@ -81,7 +81,7 @@ Parsed in Rust by stripping JSONC comments while preserving line/column coordina
     "overlap": "skip"
   },
   "target": {
-    "machine": "hawk",
+    "machine": "workshop",
     "workspace": { "mode": "read_only_snapshot", "project": "cowboy", "branch": "main" }
   },
   "agent": {

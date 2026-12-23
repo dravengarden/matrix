@@ -354,6 +354,8 @@ impl Store {
             .await?
             .context("agent_not_found")?;
         let mut admission = Admission::new(agent, definition, inputs)?;
+        // The intent refers to the catalog in the same database.
+        let _copy = self.catalog_copy().await?;
         macro_rules! reserve {($db:expr)=>{{
                 let mut tx = if session.is_some() {
                     $db.policy_write_tx("policy_profiles::policy_bundle").await?

@@ -40,7 +40,7 @@ still includes every matrix position; top-level `accepted` reflects the
 exercised checks, while `full_coverage: false` explicitly bars the partial
 receipt from full role acceptance.
 
-For full coverage on Hawk, Columbus must run from a clean committed checkout:
+For full coverage on Workshop, Columbus must run from a clean committed checkout:
 
 ```sh
 nix develop -c just telemetry-reader-conformance-privileged /absolute/matrix.json /absolute/new-receipt.json
@@ -48,7 +48,7 @@ nix develop -c just telemetry-reader-conformance-privileged /absolute/matrix.jso
 
 This builds as the caller, then uses non-interactive `sudo -n` to run only
 the compiled test in private mount, PID and loopback network namespaces.
-The existing Hawk authority parent directories must exist; the launcher
+The existing Workshop authority parent directories must exist; the launcher
 does not create them on the host. It masks both with root-owned private
 scratch directories, creates the exact selected release symlink and both
 reader floors bound to each disposable Machine state directory (using the

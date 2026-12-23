@@ -39,7 +39,7 @@ async fn relay_scope_rechecks_epoch_exact_grant_and_cancellation() {
     let session = Arc::new(Session {
         admission: Mutex::new(
             policies
-                .admit(&hub, &meta.id, "runtime", &saved.epoch, "suger")
+                .admit(&hub, &meta.id, "runtime", &saved.epoch, "acme")
                 .unwrap(),
         ),
         grant: grant.clone(),
@@ -55,7 +55,7 @@ async fn relay_scope_rechecks_epoch_exact_grant_and_cancellation() {
         view: false,
     });
     let request = RelayRequest {
-        binding: "suger".into(),
+        binding: "acme".into(),
         epoch: saved.epoch.clone(),
         action: RelayAction::Open,
     };
@@ -67,7 +67,7 @@ async fn relay_scope_rechecks_epoch_exact_grant_and_cancellation() {
     // never addressable by the agent's relay requests, and its profile
     // carries only the view's tools.
     let view_admission = policies
-        .admit(&hub, &meta.id, "runtime", &saved.epoch, "suger")
+        .admit(&hub, &meta.id, "runtime", &saved.epoch, "acme")
         .unwrap()
         .for_view(vec!["only_view".into()]);
     assert_eq!(view_admission.profile("svc").binding.tools, ["only_view"]);
@@ -125,7 +125,7 @@ async fn relay_scope_rechecks_epoch_exact_grant_and_cancellation() {
                 TransportRequest::Request {
                     handle: session.remote.handle.clone(),
                     message: json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
-                "params":{"name":"suger_read","arguments":{"code":"await new Promise(()=>{});"}}}),
+                "params":{"name":"acme_read","arguments":{"code":"await new Promise(()=>{});"}}}),
                 },
             )
             .await
@@ -185,7 +185,7 @@ async fn replacing_either_connection_ends_the_scope() {
         let session = Session {
             admission: Mutex::new(
                 policies
-                    .admit(&hub, &meta.id, "runtime", &saved.epoch, "suger")
+                    .admit(&hub, &meta.id, "runtime", &saved.epoch, "acme")
                     .unwrap(),
             ),
             grant: Grant {
@@ -236,7 +236,7 @@ async fn renewal_ack_cannot_restore_expired_or_replaced_admission() {
             .await
             .unwrap();
         let mut admission = policies
-            .admit(&hub, &meta.id, "runtime", &saved.epoch, "suger")
+            .admit(&hub, &meta.id, "runtime", &saved.epoch, "acme")
             .unwrap();
         tokio::time::pause();
         tokio::time::advance(Duration::from_secs(20)).await;
@@ -312,7 +312,7 @@ impl Served {
         let session = Arc::new(Session {
             admission: Mutex::new(
                 policies
-                    .admit(&hub, &meta.id, "runtime", &saved.epoch, "suger")
+                    .admit(&hub, &meta.id, "runtime", &saved.epoch, "acme")
                     .unwrap(),
             ),
             grant: Grant {
@@ -374,7 +374,7 @@ impl Served {
 }
 
 fn tool_call() -> Value {
-    json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"suger_read","arguments":{}}})
+    json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"acme_read","arguments":{}}})
 }
 
 #[tokio::test]

@@ -7,7 +7,7 @@ legacy Hub), `chg-y04py9` (Session agents and session-owned work), `chg-0hf36e`
 
 ## Context
 
-Slice 1 shipped live on Hawk (`ba94808cc`): `supervisor:<session_id>` observes
+Slice 1 shipped live on Workshop (`ba94808cc`): `supervisor:<session_id>` observes
 opted-in Hub sessions one way and emits read-only suggestions and deduplicated
 outage notifications, moving zero sessions. Two foundations now exist on `main`:
 
@@ -28,22 +28,22 @@ outage notifications, moving zero sessions. Two foundations now exist on `main`:
 
 This specification defines **Slice 2** — real, actor-owned automatic provider
 switching on top of Stage 7 (`session:<id>` Rust actors), together with the
-exact Rust safety and shared-spacing contract required when same-Machine OVH
+exact Rust safety and shared-spacing contract required when same-Machine Studio
 Claude switches activate in Slice 3a (after Stage 4 and Stage 8) and the
-placement of cross-Machine OVH moves (**Slice 3b**) in the delivery order. **No
+placement of cross-Machine Studio moves (**Slice 3b**) in the delivery order. **No
 product code ships in this change.**
 
 ### What the Owner Gets and When (Live Fleet Coverage)
 
-Read-only snapshot of live non-system, non-closing owner sessions on Hawk
+Read-only snapshot of live non-system, non-closing owner sessions on Workshop
 (`2026-12-22`, via `matrix.sessions.list`, `n = 1,186`; note `sessions.list`
 does not separate trashed or managed-child flags, so opted-in-eligible sessions
 are a strict subset with the same provider × runtime-Machine distribution):
 
-| Provider | Runtime `hawk` | Runtime `falcon` | Runtime `ovh` | Total |
+| Provider | Runtime `workshop` | Runtime `attic` | Runtime `studio` | Total |
 | --- | ---: | ---: | ---: | ---: |
 | `codex` | 581 | 92 | 60 | **733** (61.8%) |
-| `claude-code` | 0 | 0 | 209 *(150 exec hawk, 57 exec falcon, 2 local)* | **209** (17.6%) |
+| `claude-code` | 0 | 0 | 209 *(150 exec workshop, 57 exec attic, 2 local)* | **209** (17.6%) |
 | `antigravity` | 122 | 26 | 53 | **201** (16.9%) |
 | `matrix-pi-gemini` | 2 | 1 | 15 | **18** (1.5%) |
 | `matrix-pi-openai` | 6 | 0 | 6 | **12** (1.0%) |
@@ -58,32 +58,32 @@ are a strict subset with the same provider × runtime-Machine distribution):
 1. **Slice 1 (live today):** Observation only (`Suggest` + deduplicated
    `EscalateOnce`); moves `0` sessions.
 2. **Slice 2 (after Stage 7 + S2 + R0/R1 — non-Anthropic same-Machine):**
-   Switches **970 / 1,186 (81.8%)** sessions (`717` on `hawk`, `119` on
-   `falcon`, `134` on `ovh`) among non-Anthropic providers on their current
+   Switches **970 / 1,186 (81.8%)** sessions (`717` on `workshop`, `119` on
+   `attic`, `134` on `studio`) among non-Anthropic providers on their current
    Machine (for example `codex ↔ antigravity ↔ deepseek/pi`). **Does NOT**
    switch any of the `209` `claude-code` sessions away from Claude, and **does
-   NOT** switch any session into OVH Claude.
-3. **Slice 3a (after Stage 4 + Stage 8 + R2 — same-Machine OVH `claude-code`):**
-   Adds same-Machine switching on `ovh` under `C1`–`C10` and shared 15 s
+   NOT** switch any session into Studio Claude.
+3. **Slice 3a (after Stage 4 + Stage 8 + R2 — same-Machine Studio `claude-code`):**
+   Adds same-Machine switching on `studio` under `C1`–`C10` and shared 15 s
    spacing:
-   - **Outbound from Claude:** covers all **209 / 1,186 (17.6%)** OVH
-     `claude-code` sessions moving to another provider already running on `ovh`
+   - **Outbound from Claude:** covers all **209 / 1,186 (17.6%)** Studio
+     `claude-code` sessions moving to another provider already running on `studio`
      (`codex`, `antigravity`, `matrix-pi-{gemini,openai}`), preserving their
      existing split-execution keeper (`req-sg1a08`).
-   - **Inbound into OVH Claude:** covers **ONLY the 134 / 1,186 (11.3%)**
-     non-Anthropic sessions whose runtime is *already* on `ovh` (`60` `codex`,
+   - **Inbound into Studio Claude:** covers **ONLY the 134 / 1,186 (11.3%)**
+     non-Anthropic sessions whose runtime is *already* on `studio` (`60` `codex`,
      `53` `antigravity`, `15` `matrix-pi-gemini`, `6` `matrix-pi-openai`).
-   - **Explicit gap in Slice 3a:** **A session whose runtime is on Hawk (`717`)
-     or Falcon (`119`) — `836 / 970` (86.2%) of all non-Anthropic sessions —
-     CANNOT switch into OVH `claude-code` in Slice 3a**, because reaching OVH
-     Claude requires moving the runtime Machine to `ovh` (**Slice 3b**). The
-     `7` `matrix-pi-anthropic` sessions on `ovh` remain outside Slice 3a.
+   - **Explicit gap in Slice 3a:** **A session whose runtime is on Workshop (`717`)
+     or Attic (`119`) — `836 / 970` (86.2%) of all non-Anthropic sessions —
+     CANNOT switch into Studio `claude-code` in Slice 3a**, because reaching Studio
+     Claude requires moving the runtime Machine to `studio` (**Slice 3b**). The
+     `7` `matrix-pi-anthropic` sessions on `studio` remain outside Slice 3a.
 4. **Slice 3b (directly after Slice 3a, before Slices 4–5 — cross-Machine
-   runtime move `hawk`/`falcon` ↔ `ovh`):** Required to deliver the owner's
-   explicit goal of using OVH Claude as an automatic target for Hawk and Falcon
-   sessions. Unlocks inbound OVH `claude-code` switching (and switch-back) for
-   all **836** Hawk/Falcon non-Anthropic sessions (`717` `hawk` + `119`
-   `falcon`), raising inbound-to-Claude coverage from `134` to **970 / 1,186**
+   runtime move `workshop`/`attic` ↔ `studio`):** Required to deliver the owner's
+   explicit goal of using Studio Claude as an automatic target for Workshop and Attic
+   sessions. Unlocks inbound Studio `claude-code` switching (and switch-back) for
+   all **836** Workshop/Attic non-Anthropic sessions (`717` `workshop` + `119`
+   `attic`), raising inbound-to-Claude coverage from `134` to **970 / 1,186**
    (100% of non-Anthropic sessions) and total bidirectional coverage to
    **1,179 / 1,186 (99.4%)**.
    - **Owner:** Supervisor & Session-Agents track (`session:<id>` Rust actor
@@ -91,15 +91,15 @@ are a strict subset with the same provider × runtime-Machine distribution):
      `src/remote_runtime/session_agent_advance.rs` and
      `components/machine/src/machine_broker/session_agents.rs`).
    - **Prerequisites:** (a) Slice 3a green through R3b (`C1`–`C10` + shared
-     15 s `claude_pace` proven on OVH); (b) a dedicated Slice 3b architecture
+     15 s `claude_pace` proven on Studio); (b) a dedicated Slice 3b architecture
      spec amending `chg-y04py9`'s same-Machine rule and `req-sg1a07` /
-     `req-sg1a08` with: colocated-to-split keeper handoff on Hawk/Falcon so the
-     workspace stays on `exec=hawk|falcon` while runtime moves to `rt=ovh`
-     (matching the `207/209` existing split OVH `claude-code` topology),
+     `req-sg1a08` with: colocated-to-split keeper handoff on Workshop/Attic so the
+     workspace stays on `exec=workshop|attic` while runtime moves to `rt=studio`
+     (matching the `207/209` existing split Studio `claude-code` topology),
      dual-Machine durable retirement tombstones proving the source Machine
-     stopped before OVH admits agent `N+1`, and split-brain partition fault
-     injection; (c) if OVH needs a broker-protocol update for cross-Machine
-     admission, that OVH release goes **alone** after passing Stage 4's
+     stopped before Studio admits agent `N+1`, and split-brain partition fault
+     injection; (c) if Studio needs a broker-protocol update for cross-Machine
+     admission, that Studio release goes **alone** after passing Stage 4's
      byte-identical `PassthroughBaseline` check (`chg-n24pzc` §Claude accounts).
 5. **Slices 4–5 (after Slice 3b):** Missing completion evidence / unhandled
    work (`Slice 4`), then behaviour study and delegated-child L2 (`Slice 5`).
@@ -131,15 +131,15 @@ are a strict subset with the same provider × runtime-Machine distribution):
   owner-listed `deepseek-harness` / `matrix-pi-{deepseek,openai,gemini}`), on
   the session's existing Machine (`session.machine_id`), single-slot FIFO. All
   Anthropic providers are excluded at L0.
-- **Slice 3a (same-Machine OVH `claude-code`, Stage 8 + Stage 4):** Enables
+- **Slice 3a (same-Machine Studio `claude-code`, Stage 8 + Stage 4):** Enables
   `sessions.supervisor_claude_switch_enabled` strictly when
-  `session.machine_id` is already the pinned OVH Machine, under `C1`–`C10` and
+  `session.machine_id` is already the pinned Studio Machine, under `C1`–`C10` and
   the shared 15 s `claude_pace::Pace` contract below.
-- **Slice 3b (cross-Machine `hawk`/`falcon` ↔ `ovh`, directly after Slice 3a):**
+- **Slice 3b (cross-Machine `workshop`/`attic` ↔ `studio`, directly after Slice 3a):**
   Owned by the Supervisor & Session-Agents track (see [What the Owner Gets and
   When](#what-the-owner-gets-and-when-live-fleet-coverage) above for
-  prerequisites and fleet coverage); delivers OVH Claude as an automatic target
-  for the `836` Hawk/Falcon non-Anthropic sessions via its own cross-Machine
+  prerequisites and fleet coverage); delivers Studio Claude as an automatic target
+  for the `836` Workshop/Attic non-Anthropic sessions via its own cross-Machine
   handoff spec and fault-injection gate.
 
 ### 2. Integration with the Stage 7 `session:<id>` Rust Actor
@@ -182,7 +182,7 @@ ledger-delivered `ActorInput::Delivered::{Message, Wake, Effect, Undelivered}`.
 | Effect `kind` | K2 Class & `sends_prompt()` | Purpose & Crash Reconciliation |
 | --- | --- | --- |
 | `session.hibernate_worker` | Class 2 (`Authoritative`), `false` | Stops an idle live source worker cleanly and obtains Rule A exit proof (`tree_exited && stops_settled && admission_released`). Reconcile checks Machine worker-exit journal / live worker snapshot. |
-| `session.prepare_target` | Class 2 (`Authoritative`), `false` | Checks target `ProviderBehaviorContract`, split-binding compatibility (`retain_split_binding`), colocated attestation (`attest_existing_colocated` for Antigravity, idempotent per `req-sg1a08`), OVH `PassthroughBaseline`, and Machine protocol `≥ DIRECT_ERA_FENCE_PROTOCOL_VERSION`. Sends **0 provider requests**. |
+| `session.prepare_target` | Class 2 (`Authoritative`), `false` | Checks target `ProviderBehaviorContract`, split-binding compatibility (`retain_split_binding`), colocated attestation (`attest_existing_colocated` for Antigravity, idempotent per `req-sg1a08`), Studio `PassthroughBaseline`, and Machine protocol `≥ DIRECT_ERA_FENCE_PROTOCOL_VERSION`. Sends **0 provider requests**. |
 | `session.advance_agent` | Class 2 (`Authoritative`), `false` | Sends S1 `MachineCommand::AdvanceSessionAgent { session_id, operation_id, from, to }`. Machine journal guarantees exact-replay idempotency (`Outcome::Advanced` / `AlreadyAdvanced`) and distinct `pre_effect: true` refusals (`req-sg1a07`). Reconcile replays exact `operation_id` (or switches to `session.abort_advance` if abort was requested); a read-only query is **never** abort authority. |
 | `session.abort_advance` | Class 2 (`Authoritative`), `false` | Sends S1 `MachineCommand::AbortSessionAgentAdvance { session_id, operation_id }`. Machine writes a permanent abort tombstone (`Outcome::Aborted`) or returns `Outcome::AlreadyAdvanced { receipt }` if the advance already committed on the Machine. |
 | `session.dispatch_bound_prompt` | Class 3 (`Unverifiable`), **`true`** | The **ordinary Stage 7 prompt-send effect** for the bound owner prompt `Q` (with `Q.cmid` and local Turn-0 digest Object). Commits `MayHaveSent` atomically before touching `RemoteRuntime` (`effects.rs:193-199`), passes `account_gate::admits` (`claude::send_gate`), and **never retries** after `WorkerLost` (`scheduler.rs:208-221`). |
@@ -246,7 +246,7 @@ None ─(Recheck #1 + Reserve)─▶ Planned ─(Prepare + Exit + Recheck #2)─
      observed_at_ms <= now_ms`), root work not in `refused_work_ids`, anti-flap
      caps (`3/30 m`, `5/2 h`, root work `1/cause`, `2/10 m`, `3` total),
      same-Machine placement (`target.machine_id == session.machine_id`),
-     Machine protocol `≥ DIRECT_ERA_FENCE_PROTOCOL_VERSION`, and OVH/Claude
+     Machine protocol `≥ DIRECT_ERA_FENCE_PROTOCOL_VERSION`, and Studio/Claude
      rules (`C1`–`C10` in Slice 3a; all Anthropic rejected in Slice 2).
    - **Live Source & Dormancy:** Source `outage_id` / `source_cause_epoch` is
      **still active** (if recovered, refuse `source_recovered` and let normal
@@ -419,20 +419,20 @@ them.
      is permanently non-retryable on `WorkerLost` (`scheduler.rs:208-221`).
      Rule A (`req-sg1a07`) and `agent_no` frame fencing (`req-sg1a02`) prove
      the retired worker exited before the new agent can ever run `Q`.
-3. **Why it can never move a Claude session outside OVH (`C1`):**
+3. **Why it can never move a Claude session outside Studio (`C1`):**
    - **Same-Machine type invariant:** `SwitchPlan` and `AdvanceSessionAgent`
      have no `target_machine_id` field; Slice 2 and Slice 3a can only change
      the agent on `session.machine_id` (`req-sa4k01`, `req-sg1a08`).
-   - **Strict OVH pin check in Rust:** Whenever `target.provider` is Anthropic
+   - **Strict Studio pin check in Rust:** Whenever `target.provider` is Anthropic
      (`claude-code`), L0 candidate filtering, Recheck #1, Recheck #2, and
      `AccountSwitchGate` all require: (a) `sessions.supervisor_claude_switch_enabled
      == true` (Slice 3a+, always `false` in Slice 2); (b) `session.machine_id`
-     equals the pinned OVH Machine (`claude-code=<ovh_machine>`); (c) OVH is
+     equals the pinned Studio Machine (`claude-code=<studio_machine>`); (c) Studio is
      connected with fresh `egress_facts` (≤ 90 s) and byte-identical
      `PassthroughBaseline` (`NoInet6Sockets`, `StaticIpv4`, `NativePassthrough`,
-     `NativeOwned`). A session on Hawk or Falcon never sees Claude as an
-     admissible candidate in Slice 2/3a, and if OVH is unavailable there is
-     zero fallback Machine. Cross-Machine Hawk/Falcon ↔ OVH moves require Slice
+     `NativeOwned`). A session on Workshop or Attic never sees Claude as an
+     admissible candidate in Slice 2/3a, and if Studio is unavailable there is
+     zero fallback Machine. Cross-Machine Workshop/Attic ↔ Studio moves require Slice
      3b's dedicated dual-journal protocol.
 
 ### 6. Shared 15 s Start Spacing with Recovering Claude Accounts (`claude_pace`)
@@ -516,16 +516,16 @@ skip `GAP` or fail to stamp `account.last` for the next recovering session.
   `supervisor.strategy_eval` handler once implemented in Slice 2 — **before**
   any automatic switching is enabled — with no separate tool or runner touching
   the API key.
-- **Slice 3a (same-Machine OVH Claude) prerequisites:** Slice 2 green through
+- **Slice 3a (same-Machine Studio Claude) prerequisites:** Slice 2 green through
   R2, `matrix/claude-account-hold`, Hub Sunset Stages 4 & 8, `claude_pace`
   unified `enroll_switched`, post-Batch 4 crashed-Claude single-attempt
   preservation, fake-only tests `claude_c1`..`claude_c10`, and explicit owner
   activation of `sessions.supervisor_claude_switch_enabled = true`.
-- **Slice 3b (cross-Machine `hawk`/`falcon` ↔ `ovh` — directly after Slice 3a,
+- **Slice 3b (cross-Machine `workshop`/`attic` ↔ `studio` — directly after Slice 3a,
   owned by the Supervisor & Session-Agents track):** Slice 3a green through
   R3b, dedicated cross-Machine handoff spec (colocated-to-split keeper handoff
-  on Hawk/Falcon + dual-Machine retirement tombstones + partition fault
-  injection), and — if OVH requires a broker update — an isolated OVH release
+  on Workshop/Attic + dual-Machine retirement tombstones + partition fault
+  injection), and — if Studio requires a broker update — an isolated Studio release
   passing Stage 4's byte-identical `PassthroughBaseline` check.
 - **Rollback safety:** Adding `active_switch` and `Gate::switching` to
   `session:<id>` follows `chg-n24pzc` rollback-floor rules (reader release
@@ -587,7 +587,7 @@ at most one delivery of the bound prompt.
 
 - Verified-by: manual:planned for Slice 2 — fault-injection suite injecting Controller crash, Machine disconnect and `workerd` kill at every boundary `C-0`..`C-11`
 
-### ADDED req-sw2a04: Slice 2 excludes Anthropic; Slice 3a Claude admission enforces zero start amplification, zero resend, OVH pinning and crashed-start preservation in Rust
+### ADDED req-sw2a04: Slice 2 excludes Anthropic; Slice 3a Claude admission enforces zero start amplification, zero resend, Studio pinning and crashed-start preservation in Rust
 
 Slice 2 excludes all Anthropic providers at L0. When Slice 3a enables
 `sessions.supervisor_claude_switch_enabled` after Stage 4 and Stage 8, Rust
@@ -604,13 +604,13 @@ from Step 6 cache reset) and **never uses** (consumes or rides on) that
 attempt, refusing crashed sessions at L0/Recheck #1; (c) **zero prompt resend**
 — pre-dispatch only, immutable prompt binding across all three rechecks, K2
 Class 3 `MayHaveSent` fence, Rule A exit proof and `agent_no` frame fence; and
-(d) **OVH-only placement** — `SwitchPlan` and `AdvanceSessionAgent` cannot
+(d) **Studio-only placement** — `SwitchPlan` and `AdvanceSessionAgent` cannot
 change `session.machine_id`, Claude targets require `session.machine_id` to
-equal the pinned OVH Machine with fresh `egress_facts` (≤ 90 s) and
-byte-identical `PassthroughBaseline`, with zero fallback Machine when OVH is
-unavailable (Hawk/Falcon → OVH moves wait for Slice 3b).
+equal the pinned Studio Machine with fresh `egress_facts` (≤ 90 s) and
+byte-identical `PassthroughBaseline`, with zero fallback Machine when Studio is
+unavailable (Workshop/Attic → Studio moves wait for Slice 3b).
 
-- Verified-by: manual:planned for Slice 2/3a — fake-only Rust tests verifying Slice 2 rejects all Anthropic targets, and Slice 3a enforces `C1`–`C10`, byte-identical fake OVH `PassthroughBaseline`, zero non-OVH placement, zero duplicate prompt sends, and `claude_switch_never_resets_or_consumes_crashed_single_attempt`
+- Verified-by: manual:planned for Slice 2/3a — fake-only Rust tests verifying Slice 2 rejects all Anthropic targets, and Slice 3a enforces `C1`–`C10`, byte-identical fake Studio `PassthroughBaseline`, zero non-Studio placement, zero duplicate prompt sends, and `claude_switch_never_resets_or_consumes_crashed_single_attempt`
 
 ### ADDED req-sw2a05: Switches into Claude share the 15 s account-recovery start spacing clock
 

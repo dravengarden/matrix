@@ -8,20 +8,20 @@ import {
 } from "./reviewLinkTarget.ts";
 import { readReviewAppSource } from "../../appSource.test.ts";
 
-const DOC = "docs/marketplace-service/zh/00-orientation.md";
+const DOC = "docs/storefront-service/zh/00-orientation.md";
 
 test("a sibling link resolves inside the doc's own directory", () => {
   assertEquals(resolveReviewLink(DOC, "01-business-primer.md"), {
     kind: "file",
-    path: "docs/marketplace-service/zh/01-business-primer.md",
+    path: "docs/storefront-service/zh/01-business-primer.md",
   });
   assertEquals(resolveReviewLink(DOC, "./01-business-primer.md"), {
     kind: "file",
-    path: "docs/marketplace-service/zh/01-business-primer.md",
+    path: "docs/storefront-service/zh/01-business-primer.md",
   });
   assertEquals(resolveReviewLink(DOC, "../en/00-orientation.md"), {
     kind: "file",
-    path: "docs/marketplace-service/en/00-orientation.md",
+    path: "docs/storefront-service/en/00-orientation.md",
   });
   // Workspace-absolute, as a doc written against the repo root would say.
   assertEquals(resolveReviewLink(DOC, "/AGENTS.md"), {
@@ -33,7 +33,7 @@ test("a sibling link resolves inside the doc's own directory", () => {
 test("anything that owns its own navigation stays external", () => {
   for (
     const href of [
-      "https://doc.suger.io",
+      "https://docs.example.com",
       "http://example.com/a.md",
       "mailto:a@b.c",
       "tel:+1",
@@ -66,7 +66,7 @@ test("fragments choose between an anchor, a line, and a path", () => {
   });
   assertEquals(resolveReviewLink(DOC, "09-engineering-workflow.md#pr-gates"), {
     kind: "file",
-    path: "docs/marketplace-service/zh/09-engineering-workflow.md",
+    path: "docs/storefront-service/zh/09-engineering-workflow.md",
     hash: "pr-gates",
   });
   // Climbing exactly to the root is legitimate reach, not an escape.
@@ -95,11 +95,11 @@ test("fragments choose between an anchor, a line, and a path", () => {
 test("percent escapes and forge query hints are handled", () => {
   assertEquals(resolveReviewLink(DOC, "my%20notes.md"), {
     kind: "file",
-    path: "docs/marketplace-service/zh/my notes.md",
+    path: "docs/storefront-service/zh/my notes.md",
   });
   assertEquals(resolveReviewLink(DOC, "01-business-primer.md?plain=1"), {
     kind: "file",
-    path: "docs/marketplace-service/zh/01-business-primer.md",
+    path: "docs/storefront-service/zh/01-business-primer.md",
   });
   assertEquals(resolveReviewLink(DOC, "?plain=1#top"), {
     kind: "anchor",
@@ -108,7 +108,7 @@ test("percent escapes and forge query hints are handled", () => {
   // A broken escape keeps the literal text rather than dropping the link.
   assertEquals(resolveReviewLink(DOC, "100%.md"), {
     kind: "file",
-    path: "docs/marketplace-service/zh/100%.md",
+    path: "docs/storefront-service/zh/100%.md",
   });
 });
 

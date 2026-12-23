@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "id": "claude-code",
-  "version": "3.20.189",
+  "version": "3.20.190",
   "component_release": "3.271.0",
   "publisher": "cowboy-first-party",
   "kind": "agent_provider",

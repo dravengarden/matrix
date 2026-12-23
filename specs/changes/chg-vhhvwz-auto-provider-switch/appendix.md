@@ -1,5 +1,5 @@
 ---
-description: Source evidence, Hawk live counts, codebase citations and external references backing chg-vhhvwz.
+description: Source evidence, Workshop live counts, codebase citations and external references backing chg-vhhvwz.
 ---
 
 # Appendix — Evidence, Codebase Citations & External Sources (`chg-vhhvwz`)
@@ -14,7 +14,7 @@ and zero paid API calls were made.
 | Area | Verified File / Spec Citations | Key Fact Governing `spec.md` |
 | --- | --- | --- |
 | **Actor runtime & ledger** | `components/server-runtime/src/actor_runtime/{mod,driver,scheduler,turn,effects}.rs`, `components/store/src/actor_ledger/{ledger,delivery}.rs`, `specs/changes/chg-zvd8v2-actor-abi-v1/spec.md` | `driver.rs` runs `BATCH = 16` actors (≤ 1 delivery/actor/batch, `MAX_ATTEMPTS = 10`, non-FIFO on retry); `delivery.rs:152-185` binds uncreated recipients to sender's component (fixed in Hub Sunset Stage 1); `ledger.rs:413-446` aborts sender on deleted recipient (`"undeliverable"` in Stage 1); `seen_ops` has 30-day TTL (`ledger.rs:14-16`); `turn.rs:89-155` may re-evaluate Pack turns on rollout/rollback; `scheduler.rs:212` enforces Class 3 `Unverifiable` + 1-at-a-time + `PROMPT_SPACING = 30s` whenever `sends_prompt() == true`; `server.rs:933-943` starts actors with `Default::default()` handlers today. |
-| **Hub Sunset stages** | `origin/matrix/hub-sunset-plan`: `specs/changes/chg-n24pzc-hub-sunset/{spec,inventory}.md` | Stage 1 (`matrix/ledger-volume`): Log emptying, `"undeliverable"`, prefix routing; Stage 2: Rust `session-rules`; Stage 4 (`matrix/claude-safety`): fake-OVH `PassthroughBaseline` & command-count gate; Stage 6: transcript inbox; **Stage 7:** non-Claude `session:<id>` actors; **Stage 8:** Claude `session:<id>` actors; Stage 10: domains (accounts/quota); Stage 11: Hub deletion. Hawk active sessions: p50 3, p99 9, max 16/min (~2,386 turns / 7 d). |
+| **Hub Sunset stages** | `origin/matrix/hub-sunset-plan`: `specs/changes/chg-n24pzc-hub-sunset/{spec,inventory}.md` | Stage 1 (`matrix/ledger-volume`): Log emptying, `"undeliverable"`, prefix routing; Stage 2: Rust `session-rules`; Stage 4 (`matrix/claude-safety`): fake-Studio `PassthroughBaseline` & command-count gate; Stage 6: transcript inbox; **Stage 7:** non-Claude `session:<id>` actors; **Stage 8:** Claude `session:<id>` actors; Stage 10: domains (accounts/quota); Stage 11: Hub deletion. Workshop active sessions: p50 3, p99 9, max 16/min (~2,386 turns / 7 d). |
 | **S1 / S2 / S3 session agents** | `specs/architecture/session-agents.md`, `specs/changes/chg-y04py9-session-agents-and-work-ownership/spec.md:106-145`, `specs/changes/chg-0hf36e-session-owned-work-s3/spec.md`, `src/core/session_agent_advance.rs:60-85` | S1 and S3 core (`session_work`, durable `peer_notices`, admission locks) are shipped on `main`. `reserve_agent_advance` currently requires `Status::Exited && state.queue.is_empty()` — S2 must relax `queue.is_empty()` for unclaimed pre-dispatch prompts. `chg-y04py9` Invariant 3 and `chg-dn35k8:228-237` restrict S2 switching to **owner-interactive sessions** (forbidding managed calls, delegated and orchestrated children). |
 | **Accounts, holds & Claude gaps** | `components/store/src/account_controls.rs`, `account_controls/quota_hold.rs`, `components/server-accounts/src/server/provider_accounts/controls/{quota,reconcile}.rs`, `controls.rs:484-488`, `components/machine/src/account_admission/policy.rs:36-52`, `plugins/claude-code/{USAGE.md,provider.json:218-226}`, `src/acp.rs:3698-3785,4805-4846`, `src/acp_v2.rs:1103-1128`, `docs/claude-refusals.md` | `provider_account_controls` already enforces monotonic severity raises, person-only release and `stops_units()`. `reconcile.rs:68` (`named_only`) is fixed on prerequisite branch `matrix/claude-account-hold`. `controls.rs:484-488` (`governed()`) distinguishes default vs named Claude accounts (unified in `AccountSwitchGate`). `account_admission/policy.rs:36-52` defaults to `Concurrent` without explicit policy. Existing Claude usage collector polls every 5 min with `stale` marker (`USAGE.md:47-51`, `usage.js:155-160`). `docs/claude-refusals.md` shows 11/12 follow-ups refused after initial refusal and trailing native `Busy -> Running`. |
 | **Task notifications & signal codes** | `docs/task-notifications.md:26-82`, `components/store/src/store/task_notifications.rs:61-71,370-376`, `components/server-runtime/src/server/notifications.rs:124-286`, `specs/architecture/failure-signals.md` (`req-fs1rpk`..`req-fs8gmv`) | `notification_intents` already provides durable deduplicated owner notifications (`input` / `failure` / `completion`) with re-check before Web Push send. `observability/signal-codes.toml` generates typed Rust+TS signal codes, sanitized fields, daily digests and 7-day post-fix recurrence confirmation. |
@@ -23,7 +23,7 @@ and zero paid API calls were made.
 
 ## 2. Hawk Live Store Counts & Root-Fix Triage (2026-12-22, Read-Only)
 
-Source: Hawk `runtime_incidents`, `managed_agent_calls`, `peer_notices`,
+Source: Workshop `runtime_incidents`, `managed_agent_calls`, `peer_notices`,
 `background_commands`, `provider_account_controls`, `events` (counts only, no
 conversation text; 45-day window = **1,264 sessions, 6,129 turn ends**:
 `EndTurn` 6,036, `Cancelled` 72, error **21 (< 0.4%)**).
@@ -121,10 +121,10 @@ exhaustive decision table in [spec.md](spec.md):
 | Scarcity aggregation & margins | Scarcest window wins (weekly vetoes short surplus); `scarce_weekly`: `reset > 48 h` & (`rem < time_left` or `< 40%`) `[ASSUMPTION]`; `expiring_surplus`: `rem > time_left + 15%` & `≤ 24 h` (or 5h `≥ 40%` & `≤ 2 h`) `[ASSUMPTION]` | Linear pace check (`remaining >= remaining_time_percent`) from `docs/review-routing.md:152` across 5h (`300 m`) and weekly (`10080 m`) windows; `40%`/`48 h`/`15%`/`2 h` margins are **`[ASSUMPTION]`** tested with labelled boundary cases in R0. |
 | Close-tie cutoff & `reset ≤ 4 h` wait | `≤ 10%` remaining gap `[ASSUMPTION]`; `4 h` wait for over-provisioned scarce targets `[ASSUMPTION]` | **`[ASSUMPTION]`**, tested with labelled boundary cases in R0. |
 | Hysteresis `min_stay` / `pair_cooldown` | **15 m or 2 turns** `[ASSUMPTION]` / **30 m + post-reset** `[ASSUMPTION]` | **`[ASSUMPTION]`** informed by `history-facts.md` (10 m median gap) and `docs/context-rollover.md` cold-write cost. |
-| R0 offline replay budget | **≤ $0.02** across Hawk history + ≥ 50 pre-labelled scenarios | Only `escalate_l3` cases invoke DeepSeek: ≤ 25 calls × ~900 in / 140 out tokens on `deepseek-flash` peak ($0.30/$1.20 per 1M) ≈ **$0.011** worst-case cache miss (**~$0.006** off-peak). |
+| R0 offline replay budget | **≤ $0.02** across Workshop history + ≥ 50 pre-labelled scenarios | Only `escalate_l3` cases invoke DeepSeek: ≤ 25 calls × ~900 in / 140 out tokens on `deepseek-flash` peak ($0.30/$1.20 per 1M) ≈ **$0.011** worst-case cache miss (**~$0.006** off-peak). |
 
 **R0 replay tool & corpus (`tools/replay-supervisor-strategy.ts`):** Reads a
-read-only snapshot of Hawk Store (`runtime_incidents` quota/rate-limit windows
+read-only snapshot of Workshop Store (`runtime_incidents` quota/rate-limit windows
 and `provider_account_controls`) plus **≥ 50 independently pre-labelled
 scenarios** (expected answers authored before running the policy, covering
 boundary cases around `15 m`/`45 m`/`60 m`, `20%`/`30%` headroom, weekly

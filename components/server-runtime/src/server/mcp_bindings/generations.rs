@@ -103,49 +103,43 @@ mod tests {
         serde_json::from_value(json!({
             "name": plugin_id,
             "server": {"plugin_id": plugin_id, "generation_digest": format!("sha256:{}", digest.to_string().repeat(64))},
-            "tools": ["suger_status"], "sources": ["github"],
+            "tools": ["acme_status"], "sources": ["github"],
         }))
         .unwrap()
     }
 
     #[test]
     fn a_superseded_pin_follows_the_active_generation_and_keeps_the_selection() {
-        let bindings = vec![binding("suger", 'a'), binding("other", 'd')];
+        let bindings = vec![binding("acme", 'a'), binding("other", 'd')];
         let next = advanced(
             &bindings,
             &[
-                installed("suger", "mcp_server", "active", 'b'),
+                installed("acme", "mcp_server", "active", 'b'),
                 installed("other", "mcp_server", "active", 'd'),
             ],
         )
         .expect("the superseded pin advances");
-        assert_eq!(next[0], binding("suger", 'b'));
+        assert_eq!(next[0], binding("acme", 'b'));
         assert_eq!(next[1], bindings[1]);
     }
 
     #[test]
     fn current_missing_or_inactive_plugins_keep_their_pin() {
-        let bindings = vec![binding("suger", 'a')];
+        let bindings = vec![binding("acme", 'a')];
         assert_eq!(
-            advanced(
-                &bindings,
-                &[installed("suger", "mcp_server", "active", 'a')]
-            ),
+            advanced(&bindings, &[installed("acme", "mcp_server", "active", 'a')]),
             None
         );
         assert_eq!(advanced(&bindings, &[]), None);
         assert_eq!(
             advanced(
                 &bindings,
-                &[installed("suger", "agent_provider", "active", 'b')]
+                &[installed("acme", "agent_provider", "active", 'b')]
             ),
             None
         );
         assert_eq!(
-            advanced(
-                &bindings,
-                &[installed("suger", "mcp_server", "failed", 'b')]
-            ),
+            advanced(&bindings, &[installed("acme", "mcp_server", "failed", 'b')]),
             None
         );
     }

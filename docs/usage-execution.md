@@ -198,7 +198,10 @@ cancels; `usage.account_reset_schedule` / `usage.account_reset_cancel` in the
 Agent API). One row per owner and account
 (`provider_account_reset_schedules`) replaces the earlier schedule; the usage
 read reports it as `reset_schedule`, and a card shows a pending schedule with
-Cancel even while its reset cannot be spent. Scheduling needs the same
+Cancel even while its reset cannot be spent. If scheduled resets do not run in
+this process, or a restore withdrew the last schedule within the past week, the
+read and the answer to `PUT` carry one sentence for the owner as `reset_notice`
+(`kind` `paused` or `withdrawn`, `message`), which the card shows. Scheduling needs the same
 eligibility as a reset now, including a usage admission ledger that has not
 failed closed. The timer looks every 15 seconds:
 
@@ -277,7 +280,7 @@ matrix operator usage-executor
 Set one account, then request a fresh sample:
 
 ```sh
-matrix operator usage-executor --provider anthropic --machine ovh
+matrix operator usage-executor --provider anthropic --machine studio
 matrix operator usage --refresh anthropic
 ```
 
@@ -287,7 +290,7 @@ from the response's `providers` map; Machine IDs come from `machines`.
 currently eligible execution target, not proof that the Provider query succeeded.
 
 The Web API uses `GET /api/usage/executors` and operator-authorized
-`PUT /api/usage/{account}/executor` with `{"machine_id":"ovh"}` (or `null` for
+`PUT /api/usage/{account}/executor` with `{"machine_id":"studio"}` (or `null` for
 Automatic). Viewers can inspect settings but cannot change them. The dedicated
 `usage_execution_machines` table belongs to usage, independently of authentication
 settings. Writes serialize with active refreshes; a slow collector can delay a
@@ -400,10 +403,10 @@ card is operated).
 
 Claude and Antigravity vendor requests (usage reads and resets, Service card
 and named accounts) contact the vendor only from a Machine that host policy
-explicitly pins for that Provider (`--provider-runtime-machine claude-code=ovh`,
-`--provider-runtime-machine antigravity=ovh`). Unlike session placement, a
+explicitly pins for that Provider (`--provider-runtime-machine claude-code=studio`,
+`--provider-runtime-machine antigravity=studio`). Unlike session placement, a
 missing restriction fails closed: no Machine is eligible, so a lost or mistyped
-host argument can never move these requests to Hawk, Falcon or a laptop. The
+host argument can never move these requests to Workshop, Attic or a laptop. The
 check runs at selection and again inside the dispatch transaction.
 
 These controls bound Matrix's collection starts; they do

@@ -89,7 +89,7 @@ Implementation note for Decision 9 (R2 req-rf4at2). Automations use the runtime 
     legacy inputs, image calls, continuations) both ways — legacy resolver and
     Agent resolver — and requires identical concrete bindings (account,
     runtime, Machine placement, model, effort, gates). It runs in the gate and
-    once against a copy of the Hawk production store before the switch
+    once against a copy of the Workshop production store before the switch
     release is activated; any mismatch blocks activation.
 
 Implementation note for Decision 11. The store check covers live legacy sessions,
@@ -137,5 +137,5 @@ change.
 
 ## Verification
 
-- Verified-by: manual:conformance run against a copy of the Hawk store with zero mismatches before activation
+- Verified-by: manual:conformance run against a copy of the Workshop store with zero mismatches before activation
 - Verified-by: check:check-compact

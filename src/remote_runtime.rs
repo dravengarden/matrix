@@ -4476,7 +4476,7 @@ pub(crate) mod tests {
                 "{}s",
                 crate::core::settings_keys::SESSION_MCP_BINDINGS_PREFIX
             ),
-            serde_json::json!({"bindings":[{"name":"suger"}]}),
+            serde_json::json!({"bindings":[{"name":"acme"}]}),
         )]);
         assert_eq!(
             native_admission::send(
@@ -4527,7 +4527,7 @@ pub(crate) mod tests {
         launch.mcp_plan = Some(
             serde_json::from_value(serde_json::json!({
                 "schema":1,"command":"/bin/cowboy",
-                "bindings":[{"name":"suger","descriptor":"/private/suger.json"}]
+                "bindings":[{"name":"acme","descriptor":"/private/acme.json"}]
             }))
             .unwrap(),
         );
@@ -4610,7 +4610,7 @@ pub(crate) mod tests {
         let plan: crate::mcp_binding::NativeLaunchPlan =
             serde_json::from_value(serde_json::json!({
                 "schema":1,"command":"/nix/store/fixture/bin/cowboy",
-                "bindings":[{"name":"suger","descriptor":"/private/binding.json"}]
+                "bindings":[{"name":"acme","descriptor":"/private/binding.json"}]
             }))
             .unwrap();
         let runtime = RemoteRuntime::for_test(Hub::new(), vec![snapshot("s")]);
@@ -5325,7 +5325,7 @@ pub(crate) mod tests {
         launch.extensions = None;
         launch.mcp_plan = Some(Box::new(
             serde_json::from_value(serde_json::json!({"schema":1,"command":"/bin/cowboy",
-                "bindings":[{"name":"suger","descriptor":"/d.json"}]}))
+                "bindings":[{"name":"acme","descriptor":"/d.json"}]}))
             .unwrap(),
         ));
         let draining = worker.clone();

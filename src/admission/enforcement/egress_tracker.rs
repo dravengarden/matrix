@@ -794,7 +794,7 @@ mod tests {
             .unwrap();
         let facts = serde_json::json!({
             "authorized": { "anthropic": true, "google": false },
-            "ipv4_egress": "40.160.141.233",
+            "ipv4_egress": "192.0.2.10",
             "global_ipv6_route": false,
             "floor_file_digest": "b".repeat(64),
             "confinement_capable": true,

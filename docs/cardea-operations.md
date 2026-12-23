@@ -56,7 +56,7 @@ file containing only the intended exact Machine, Plugin, signed version, and
 artifact digest:
 
 ```json
-{"machine":"hawk","plugin":"PLUGIN","version":"SIGNED_VERSION","digest":"sha256:EXACT_ARTIFACT_DIGEST"}
+{"machine":"workshop","plugin":"PLUGIN","version":"SIGNED_VERSION","digest":"sha256:EXACT_ARTIFACT_DIGEST"}
 ```
 
 Do not provide `target` or `envelope_digest`; Matrix fills these from the live

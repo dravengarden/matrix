@@ -1,6 +1,6 @@
 # Original Session directory during terminal cleanup
 
-The [October 5 Hawk release](releases/plugin-session-cleanup-root-2026-10-05.md)
+The October 5 Workshop release
 records the active artifact and bounded continuity evidence.
 
 Terminal StopSession captures the validated managed worktree directory before

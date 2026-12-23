@@ -10,7 +10,7 @@
 
 ### Goal
 
-Make delegated execution and cross-provider reviews finish reliably in one executor turn, survive Controller restarts without lost watches or duplicate notices, preserve prompt-cache prefixes across spawn/delegate/review/notice flows, restore Codex request telemetry, unblock full verification gates on Hawk, and remove avoidable provider content-screening refusals through neutral engineering wording.
+Make delegated execution and cross-provider reviews finish reliably in one executor turn, survive Controller restarts without lost watches or duplicate notices, preserve prompt-cache prefixes across spawn/delegate/review/notice flows, restore Codex request telemetry, unblock full verification gates on Workshop, and remove avoidable provider content-screening refusals through neutral engineering wording.
 
 Specifically, resolve all ten verified defects:
 
@@ -192,7 +192,7 @@ Every foreseeable fork is closed below.
   - Keep permanent failures (`Permission denied`, `Authentication failed`, `Repository not found`, `does not appear to be a git repository`, `couldn't find remote ref`, HTTP 401/403/404) failing immediately without retry.
   - *Reason:* Fixes the exact HTTPS/TLS gap that crashed `nf-publish` while staying below the file-size ratchet.
 
-### Problem G — Full Gate Wait/Retry and Hawk Cargo Cache GC
+### Problem G — Full Gate Wait/Retry and Workshop Cargo Cache GC
 
 - **D11 — Wait and retry on exit `75` in Matrix `justfile` `compact` recipe.**
   - Keep `columbus-scratch admit` (`reclaim.py`) non-blocking with exit `75` (`EX_TEMPFAIL`) so speculative callers and existing `reclaim.py` tests stay unchanged.
@@ -203,13 +203,13 @@ Every foreseeable fork is closed below.
   - *Reason:* Simplest fix in one 15-line bash block; eliminates exit-75 gate skips across all executors without altering `reclaim.py`'s contract.
 
 - **D12 — Columbus `native_cargo.py` discovery, cross-device owners, marker admission, and GC throughput.**
-  - Live measurement on Hawk PM1735 (`2026-12-05`): `cargo-build` holds **734 GiB** across 1,920 hash directories (`526 GiB` registered across 66 records, `208 GiB` unregistered), leaving `205 GiB` free (< 214 GiB admission threshold). Four verified causes:
-    1. `discover_owners()` only queries `git worktree list` on `$COLUMBUS_ROOT`, `$SUGER_ROOT`, and their `projects/*`, missing standalone managed-call clones under `$HAWK_HOME/.local/state/cowboy-machine/execution/*/managed/*/workspace` and orphaned session directories under `$FAST0_ROOT/agent/sessions/*` and `$HAWK_HOME/.local/state/cowboy-machine/worktrees/*`.
-    2. `owner_manifests()` puts every worktree whose `st_dev != fast0` (`$HAWK_HOME/.local/state/cowboy-machine/...`, `$NVME0_ROOT/...` — `175` `protected_foreign` entries in `observer.json`) into `protected_foreign`, which **neither registers them nor lets `adopt_unowned` collect them**, pinning their PM1735 build caches forever.
+  - Live measurement on Workshop PM1735 (`2026-12-05`): `cargo-build` holds **734 GiB** across 1,920 hash directories (`526 GiB` registered across 66 records, `208 GiB` unregistered), leaving `205 GiB` free (< 214 GiB admission threshold). Four verified causes:
+    1. `discover_owners()` only queries `git worktree list` on `$COLUMBUS_ROOT`, `$ACME_ROOT`, and their `projects/*`, missing standalone managed-call clones under `$WORKSHOP_HOME/.local/state/cowboy-machine/execution/*/managed/*/workspace` and orphaned session directories under `$FAST0_ROOT/agent/sessions/*` and `$WORKSHOP_HOME/.local/state/cowboy-machine/worktrees/*`.
+    2. `owner_manifests()` puts every worktree whose `st_dev != fast0` (`$WORKSHOP_HOME/.local/state/cowboy-machine/...`, `$NVME0_ROOT/...` — `175` `protected_foreign` entries in `observer.json`) into `protected_foreign`, which **neither registers them nor lets `adopt_unowned` collect them**, pinning their PM1735 build caches forever.
     3. `cache_identity()` requires `CACHEDIR.TAG`, rejecting 7 large `flycheck0`/`gate-clippy` caches (~81 GiB total, including 18.3 GiB for `sess-1796196664673`) that contain valid `.rustc_info.json` and Cargo locks without `CACHEDIR.TAG`.
     4. `collect()` caps per-pass reclamation at `r.MAX_BYTES = 64 GiB` once per hour (`limited: true`), slower than parallel Matrix tasks generate intermediates.
-  - *Fixes in `machines/hawk/nixos/services/agent-scratch/native_cargo.py`:*
-    1. Extend `discover_owners()` with optional Matrix session roots (`COWBOY_SESSION_ROOTS`: `$FAST0_ROOT/agent/sessions/*`, `$HAWK_HOME/.local/state/cowboy-machine/worktrees/*`, `$HAWK_HOME/.local/state/cowboy-machine/execution/*/managed/*/workspace`), skipping missing roots and keeping the `repositories` override parameter clean for unit tests.
+  - *Fixes in `machines/workshop/nixos/services/agent-scratch/native_cargo.py`:*
+    1. Extend `discover_owners()` with optional Matrix session roots (`COWBOY_SESSION_ROOTS`: `$FAST0_ROOT/agent/sessions/*`, `$WORKSHOP_HOME/.local/state/cowboy-machine/worktrees/*`, `$WORKSHOP_HOME/.local/state/cowboy-machine/execution/*/managed/*/workspace`), skipping missing roots and keeping the `repositories` override parameter clean for unit tests.
     2. Add `validate_owner(owner)` validating `owner.resolve() == owner`, `stat.S_ISDIR`, and `st_uid == os.getuid()` **without** requiring `owner.st_dev == fast0_device` (`owner_identity = [st_dev, st_ino]` already binds device + inode). In `owner_manifests()` and `register()`, register every owner (same-device or cross-device) whose Cargo `build_directory` resolves under `BASE` on PM1735 (`directory(cache, device)` still strictly enforces PM1735 device + mount identity on the cache being mutated!). Keep `protected_foreign` only as a fallback if a manifest cannot be registered.
     3. In `cache_identity(cache, device)`, accept a `BASE/[0-9a-f]{2}/[0-9a-f]{14}` directory if **either** `CACHEDIR.TAG` (valid header) **or** `.rustc_info.json` (regular file, owned by `uid`, on `device`, valid JSON object with keys `{"rustc_fingerprint", "outputs", "successes"}`) is present (if both exist, both must be valid); `profiles()` still requires valid Cargo locks before registration or collection.
     4. Define `CARGO_MAX_BYTES = 256 * r.GIB` in `native_cargo.py` and use it as the non-pilot cap in `collect()` (leaving `reclaim.py`'s `MAX_BYTES = 64 * GIB` unchanged). Raise `MAX_RECORDS` from `512` to `1024` (already within `READ_RECORDS = 2048` so rollback stays readable).
@@ -244,7 +244,7 @@ Every foreseeable fork is closed below.
        - Replace `"(security, permissions, concurrency, persistence or migrations, data deletion, money, large cross-cutting refactors)"` with `"(durability, access settings, concurrency, persistence or migrations, deletion paths, billing limits, large cross-cutting refactors)"`.
     4. `plugins/review/contract.json`: Already shortened by `nf-T7` to the neutral 1-line pointer (`Cross-provider asks, reviews and delegation: use Matrix MCP calls...`). Do not touch before `nf-T7` lands; T6 verifies it remains neutral after `nf-T7` merges and leaves `review` unbumped if already clean.
     5. `AGENTS.md` (`## Review risk`, Matrix) and `conventions/review.md` (Columbus): Rewrite high-risk scope lists in neutral engineering terms (`durable storage and deletion paths`, `account handling, access settings, Operator delegation, provider account state`, `usage limits and billing`), update `Code reviewer` lead sentence, and add a short **"Neutral wording for focus, reason, and task briefs"** section specifying preferred engineering vocabulary and minimal-file-pointer discipline.
-    6. `machines/hawk/nixos/.agents/skills/{deep-plan,dispatch-plan}/SKILL.md`: Replace sensitive scope words (`cost, access settings`) and embed the neutral-wording + minimal-file-pointer rule in both planning and dispatch instructions.
+    6. `machines/workshop/nixos/.agents/skills/{deep-plan,dispatch-plan}/SKILL.md`: Replace sensitive scope words (`cost, access settings`) and embed the neutral-wording + minimal-file-pointer rule in both planning and dispatch instructions.
   - *No code filter / auto-retry:* Prompt wording alone is the fix; `runner/outcome.rs` already classifies any residual provider screening refusal cleanly.
   - *Reason:* Removes the exact trigger phrases Matrix and Columbus were injecting into Codex reviews and delegated briefs with zero runtime overhead.
 
@@ -472,28 +472,28 @@ executor: codex/sol-6-2-medium — focused extraction, string-matcher + unit tes
 
 ```text
 id: T5
-goal: Fix Hawk's native Cargo cache GC so Matrix session/managed worktrees, cross-device owners, and .rustc_info.json-only caches are discovered and reclaimed within the 280 GiB budget; update Columbus review conventions and deep-plan/dispatch-plan skills with lean-dispatcher rules, wave-boundary deploys, strict exit-0 gates, and neutral wording.
+goal: Fix Workshop's native Cargo cache GC so Matrix session/managed worktrees, cross-device owners, and .rustc_info.json-only caches are discovered and reclaimed within the 280 GiB budget; update Columbus review conventions and deep-plan/dispatch-plan skills with lean-dispatcher rules, wave-boundary deploys, strict exit-0 gates, and neutral wording.
 owns (in Columbus repo $COLUMBUS_ROOT, workspace id "columbus"):
-  - machines/hawk/nixos/services/agent-scratch/native_cargo.py
-  - machines/hawk/nixos/services/agent-scratch/test_native_cargo.py
+  - machines/workshop/nixos/services/agent-scratch/native_cargo.py
+  - machines/workshop/nixos/services/agent-scratch/test_native_cargo.py
   - conventions/review.md
-  - machines/hawk/nixos/.agents/skills/deep-plan/SKILL.md
-  - machines/hawk/nixos/.agents/skills/dispatch-plan/SKILL.md
+  - machines/workshop/nixos/.agents/skills/deep-plan/SKILL.md
+  - machines/workshop/nixos/.agents/skills/dispatch-plan/SKILL.md
   (Edit files only; do NOT run just sys-build or just sys-activate — planner builds and activates.)
 depends_on: []
 context:
   - Work in the isolated Columbus worktree (workspace id "columbus"); no Matrix commit merge needed.
   - Read Matrix docs/design/delegation-reliability-plan.md §2 D12, D13, D14 (from $FAST0_ROOT/agent/sessions/sess-1796359393574-cowboy-plan/docs/design/delegation-reliability-plan.md once committed, or from the brief).
   - Read minimal Columbus files:
-    - machines/hawk/nixos/services/agent-scratch/native_cargo.py:55-260, 330-485, 656-745, 1180-1355
-    - machines/hawk/nixos/services/agent-scratch/test_native_cargo.py (inspect structure and existing fixtures)
+    - machines/workshop/nixos/services/agent-scratch/native_cargo.py:55-260, 330-485, 656-745, 1180-1355
+    - machines/workshop/nixos/services/agent-scratch/test_native_cargo.py (inspect structure and existing fixtures)
     - conventions/review.md (full file)
-    - machines/hawk/nixos/.agents/skills/deep-plan/SKILL.md (full file)
-    - machines/hawk/nixos/.agents/skills/dispatch-plan/SKILL.md (full file)
+    - machines/workshop/nixos/.agents/skills/deep-plan/SKILL.md (full file)
+    - machines/workshop/nixos/.agents/skills/dispatch-plan/SKILL.md (full file)
 decided:
   - D12, D13, D14 exactly as written.
   - In native_cargo.py:
-    - Add Matrix session root discovery in discover_owners() for $FAST0_ROOT/agent/sessions/*, $HAWK_HOME/.local/state/cowboy-machine/worktrees/*, and $HAWK_HOME/.local/state/cowboy-machine/execution/*/managed/*/workspace (configurable/overridable in tests so unit tests never inspect host paths).
+    - Add Matrix session root discovery in discover_owners() for $FAST0_ROOT/agent/sessions/*, $WORKSHOP_HOME/.local/state/cowboy-machine/worktrees/*, and $WORKSHOP_HOME/.local/state/cowboy-machine/execution/*/managed/*/workspace (configurable/overridable in tests so unit tests never inspect host paths).
     - Validate owner paths with validate_owner(owner) (canonical, owned by uid, regular directory) without requiring owner.st_dev == fast0_device, so cross-device owners whose Cargo build_directory lands under BASE on fast0 are registered and collected instead of pinned in protected_foreign. Keep strict fast0 device and mount-id checks on BASE and every cache path mutated.
     - In cache_identity(), admit a valid BASE/[0-9a-f]{2}/[0-9a-f]{14} directory if either valid CACHEDIR.TAG or valid .rustc_info.json (dict with keys rustc_fingerprint, outputs, successes) is present; if both exist, validate both; reject directories with neither. Keep profiles() lock validation intact.
     - Set CARGO_MAX_BYTES = 256 * r.GIB for non-pilot collect() passes (do not alter reclaim.py MAX_BYTES) and raise MAX_RECORDS from 512 to 1024.
@@ -509,13 +509,13 @@ decided:
     - Add strict gate rule (full verification gates must exit 0; exit 75 means wait and retry, never acceptable).
     - Embed the neutral-wording rule for briefs, focus, and reason; replace "cost, security" with "cost, access settings".
 verify:
-  - python3 -m unittest discover -s machines/hawk/nixos/services/agent-scratch -p 'test_*.py'
+  - python3 -m unittest discover -s machines/workshop/nixos/services/agent-scratch -p 'test_*.py'
   - bash scripts/check-codex-core.sh
   - bash scripts/check-agent-compatibility.sh
   - bash scripts/check-skills.sh
 stop_only_if:
   - Any Columbus compatibility check script asserts exact literal text in conventions/review.md or skills that conflicts with the neutral wording updates.
-executor: codex/sol-6-2-max — modifies Hawk's native Cargo GC invariants (owner/device/marker admission) with a comprehensive Python test suite plus cross-runtime skill contracts.
+executor: codex/sol-6-2-max — modifies Workshop's native Cargo GC invariants (owner/device/marker admission) with a comprehensive Python test suite plus cross-runtime skill contracts.
 ```
 
 ---
@@ -586,7 +586,7 @@ Use a **fresh lean dispatcher session** once this plan is committed (Problem H).
 | **Prep** | Commit `docs/design/delegation-reliability-plan.md` + register it in `docs/INDEX.md` | Matrix | Record `<plan_sha>`. Start a fresh lean dispatcher session for Wave 1. |
 | **Wave 1A** | `T4` (Matrix gate wait/retry + workspace TLS retry) + `T5` (Columbus Cargo GC + conventions/skills) | Matrix + Columbus | 1. Merge `T5` in a clean Columbus worktree, run Columbus `just sys-build` and `just sys-activate ./result`, and trigger one manual `systemctl start columbus-native-cargo-gc.service` to drain PM1735 back under 280 GiB before heavy Matrix gates.<br>2. Merge `T4` onto integration branch in Matrix so subsequent gates inherit exit-75 wait/retry; run `nix develop -c just check-compact`. |
 | **Wave 1B** | `T1` (A + E), `T2` (D + C-ctrl + J), `T3` (B) | Matrix | *(May launch in parallel with Wave 1A if PM1735 headroom permits, or immediately after T4+T5 land so every executor gets reliable gates and neutral skills.)*<br>1. Verify each executor's `STATUS`, `EVIDENCE`, and `git show --stat <commit>`.<br>2. Optional single cross-vendor review (Antigravity `gemini-neon-high`, `risk: "routine"`) of `T1` if desired; other tasks rely on deterministic gates.<br>3. Merge `T1`, `T2`, `T3`, `T4` into one clean integration commit on latest `origin/main`; run **one** combined `nix develop -c just check-compact` (exit 0) + `nix develop -c just test-postgres` (verifying `prompt_evidence` on PostgreSQL!).<br>4. **Deploy 1 (Wave 1 boundary — Controller only):** Build `.#matrix-controller-release` from the verified integration commit and activate once via the machine-owned activator. Verify receipt, `/healthz`, `/version`, and Machine presence. (Activates A, D, E, C-controller, J-cowboy immediately with zero active-session churn.) |
-| **Wave 2** | `T6` (C-plugin MCP await + J-plugin + component release `3.185.0`) | Matrix | **Gate:** Wait until `nf-publish` (3.184.0) and `nf-T7` are merged into `origin/main`.<br>1. Dispatch `T6` with `base: { commit: "<merged_sha>" }`.<br>2. Merge `T6` onto `origin/main`, run **one** combined `nix develop -c just check-compact` (exit 0), push to `origin/main`.<br>3. **Plugin publish (Codex `3.6.68`):** Build, sign, and publish the updated `codex` plugin via `.agents/skills/release-cowboy-plugin/` and install on Hawk/OVH via `matrix operator`.<br>4. **Machine/worker maintenance release (batched with `nf-machine-pin`):** When scheduling the next explicit Machine maintenance boundary (which already advances the worker pin for `nf-machine-pin`), build `.#matrix-machine-release` from `origin/main` so `T3` (`codex.rs` worker telemetry) and `T4` (`session_workspace.rs` Machine TLS retries) activate together in one maintenance window. |
+| **Wave 2** | `T6` (C-plugin MCP await + J-plugin + component release `3.185.0`) | Matrix | **Gate:** Wait until `nf-publish` (3.184.0) and `nf-T7` are merged into `origin/main`.<br>1. Dispatch `T6` with `base: { commit: "<merged_sha>" }`.<br>2. Merge `T6` onto `origin/main`, run **one** combined `nix develop -c just check-compact` (exit 0), push to `origin/main`.<br>3. **Plugin publish (Codex `3.6.68`):** Build, sign, and publish the updated `codex` plugin via `.agents/skills/release-cowboy-plugin/` and install on Workshop/Studio via `matrix operator`.<br>4. **Machine/worker maintenance release (batched with `nf-machine-pin`):** When scheduling the next explicit Machine maintenance boundary (which already advances the worker pin for `nf-machine-pin`), build `.#matrix-machine-release` from `origin/main` so `T3` (`codex.rs` worker telemetry) and `T4` (`session_workspace.rs` Machine TLS retries) activate together in one maintenance window. |
 
 > **Why Wave 1A before/with Wave 1B:** Landing `T5` (Columbus Cargo GC) and `T4` (`justfile` wait/retry) first clears the 734 GiB → <280 GiB PM1735 backlog and eliminates exit-75 gate aborts for `T1`, `T2`, `T3`, and `T6`.
 
@@ -600,7 +600,7 @@ Use a **fresh lean dispatcher session** once this plan is committed (Problem H).
 | **B — Codex OTLP telemetry** | Blindness to Codex cache-hit rate and per-spawn spend (`0` `cowboy.provider.request_usage` rows in 7 days) | Diagnostic enabler (unlocks exact measurement of C, D, and per-task ROI) | Query `cowboy.provider.request_usage` with `provider = 'codex'` after Machine/worker activation (`producer_dropped == 0` for timestamp records); join `cowboy.session.id` against `settings` rows `delegation_task:*` to report input, `cache_read`, and output tokens per `task_id`. |
 | **C — Codex MCP await + prompt-suggestions off** | Mid-turn `tools[]` mutation invalidating Turn 1 prompt cache + one extra high-effort `thread/sample` call per delegated turn | **15–40%** fewer uncached Codex input tokens on turn 1–2 + **1 high-effort response saved per delegated turn** | Using fixed Codex telemetry (B): compare Turn 1–2 `cache_read / input` ratio and requests-per-turn count on delegated Codex sessions before vs after `codex 3.6.68` + Controller deploy (target: zero `thread/sample` auxiliary requests on delegated sessions; stable `tools[]` from request 1). |
 | **D — Delegation parity + static-first prefix** | Failed/retried delegations (`tools_widening_denied`, missing tools/MCP) + missed cross-executor prefix cache hits | Eliminates wasted failed-spawn turns; improves Turn 1 prefix cache hits across parallel executors in a wave | Compare `sessions.delegate` rejection rate (`tools_widening_denied` → `0`) and Turn 1 `cache_read` ratio across parallel wave executors via `cowboy.provider.request_usage`. |
-| **E — Turn facts + delegated idle hibernation** | Extra planner `sessions.history` reads to spot 0-tool refusals; idle abandoned executor workers holding OVH/Hawk slots and RAM indefinitely | **1 read round-trip saved** per empty refusal; **100%** of abandoned delegated executors hibernated within 30 min | Inspect delegated completion notices for `Turn facts:`; check `cowboy.context_rollover.hibernate` events and live worker count on Hawk/OVH 15 min after a wave ends (target: `0` idle abandoned executors holding live workers). |
+| **E — Turn facts + delegated idle hibernation** | Extra planner `sessions.history` reads to spot 0-tool refusals; idle abandoned executor workers holding Studio/Workshop slots and RAM indefinitely | **1 read round-trip saved** per empty refusal; **100%** of abandoned delegated executors hibernated within 30 min | Inspect delegated completion notices for `Turn facts:`; check `cowboy.context_rollover.hibernate` events and live worker count on Workshop/Studio 15 min after a wave ends (target: `0` idle abandoned executors holding live workers). |
 | **F — Workspace TLS/HTTPS retries** | Crashed delegated sessions requiring manual retry + planner wake on transient GitHub TLS blips | Eliminates avoidable crash/retry wakes on transient network blips | Check `remote Git operation failed in transport; retrying` logs vs `Machine could not prepare an isolated workspace` crashes over 7 days. |
 | **G — Gate wait/retry + Cargo GC** | Skipped full gates (`exit 75`), broken merges requiring extra fixup executor turns, and PM1735 disk pressure | Eliminates unverified-merge rework turns; drops `cargo-build` from **734 GiB → <280 GiB** | Inspect `$FAST0_ROOT/agent/cache/cargo-build/.columbus-retention/{observer,apply}.json`: `unclassified_or_metadata_bytes` near `0`, `allocated_before <= 280 GiB`, `free_after > 400 GiB`; confirm 100% of executor `just check-compact` runs exit `0`. |
 | **H & I — Lean dispatcher per wave + wave-boundary deploys** | 929k-context Claude planner re-reading 211M cached tokens ($73) over 17 turns; 4 mid-wave Controller restarts in 13 h | **80–90% reduction** in planner cached-token spend (from ~12M cached tokens/turn at 929k context down to ~0.5–1.5M/turn at 40–100k context) | Compare planner session peak `context_used`, total cached input tokens per wave (from Claude OTLP `cowboy.provider.request_usage`), and mid-wave Controller restarts (target: `0`). Monitor passive `cowboy.notice.drain` (`coalescable_behind`) to confirm whether bursts remain negligible. |

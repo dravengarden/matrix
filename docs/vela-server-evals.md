@@ -19,7 +19,7 @@ action-free rule. In a replay, two error rows in one UTC minute fire the
 rule, and a populated minute without errors clears it. A row with both an
 error level and an embedded error marker counts once. Keep replay.toml offline.
 
-## Read-only Hawk scan
+## Read-only Workshop scan
 
 ```bash
 set -eu
@@ -35,7 +35,7 @@ Exit 3 requires inspecting coverage, reasons, truncation and reducer
 populations. Each invocation uses a rolling window. Pin both bounds for
 comparisons. Do not treat an unverified scan as a release gate.
 
-At 02:47 UTC on 2026-12-14, hawk-victoria returned 413 rows without
+At 02:47 UTC on 2026-12-14, workshop-victoria returned 413 rows without
 truncation. All five plans exited 3 with **unverified** remote coverage.
 The schema exposed only `level`, `msg`, `service` and `ts_ms`.
 
@@ -57,7 +57,7 @@ reducer’s `population.unknown` even when selection reports every row valid.
 - The cowboy-server crate starts the **cowboy-controller** log context
   in [server.rs](../components/server/src/server.rs). The
   [Machine](../components/machine/src/machine_cli.rs) starts
-  **cowboy-machine** in its own state directory. On Hawk, matrix.service
+  **cowboy-machine** in its own state directory. On Workshop, matrix.service
   sends stdout to the journal and stderr inherits it. The unit view
   cannot establish coverage of remote Machines or workers.
 - [Capture](../src/logs/capture.rs) formats plain stderr with EnvFilter

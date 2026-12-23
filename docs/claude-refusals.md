@@ -1,7 +1,7 @@
 # Claude classifier refusals
 
 The September 19, 2026 investigation found nine `reasoning_extraction` refusals
-in the retained, deduplicated top-level Claude transcripts on Hawk. Seven were
+in the retained, deduplicated top-level Claude transcripts on Workshop. Seven were
 in the offline-first development conversation and two in the subsequent
 diagnostic conversation. Both used Claude Code 2.1.272 through the official
 Claude Agent SDK and Claude Agent ACP 0.77.0. The first observed refusal was

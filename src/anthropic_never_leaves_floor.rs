@@ -274,7 +274,7 @@ fn p0_callsite_audit_p10_dual_guard_freeze_and_egress_enforcement() {
         .unwrap();
     let facts = serde_json::json!({
         "authorized": { "anthropic": true, "google": true },
-        "ipv4_egress": "192.168.0.96",
+        "ipv4_egress": "192.168.1.10",
         "global_ipv6_route": false,
         "floor_file_digest": "b".repeat(64),
         "confinement_capable": true,

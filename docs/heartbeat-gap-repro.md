@@ -13,7 +13,7 @@ The test files are in `tools/heartbeat-gap-repro/`:
 | File | Role |
 |---|---|
 | `hbrepro.rs` | A std-only stand-in for the worker → broker heartbeat path |
-| `vm.nix` | The guest: Hawk's slice shape scaled to 4 GiB, plus zram swap |
+| `vm.nix` | The guest: Workshop's slice shape scaled to 4 GiB, plus zram swap |
 | `matrix.sh` | Runs inside the guest, one case at a time, and writes `summary.jsonl` |
 | `run.sh` | Host driver: builds and boots the guest, runs the matrix, collects results, runs the isolation check |
 
@@ -34,7 +34,7 @@ How `hbrepro.rs` models the worker and broker:
   - send latency: from the beat's deadline to write completion.
 - The broker reports the receive gap.
 
-The slices in `vm.nix` follow Hawk's ratio (48G high and 64G max out of
+The slices in `vm.nix` follow Workshop's ratio (48G high and 64G max out of
 93 GiB), scaled to the guest:
 
 | Slice | Settings |
@@ -43,7 +43,7 @@ The slices in `vm.nix` follow Hawk's ratio (48G high and 64G max out of
 | `cowboy.slice/cowboy-control.slice` | `CPUWeight=1000`, `IOWeight=1000`, `MemoryLow=256M` |
 
 The guest runs the harness in the system manager. The cgroup v2 limits behave
-the same way as under Hawk's user manager.
+the same way as under Workshop's user manager.
 
 **Cases.** Each case runs for 180 s. Loads run in `cowboy-agents.slice`. The
 `stress-ng --vm-bytes` value is a total across all workers, not per worker.
@@ -65,7 +65,7 @@ the same way as under Hawk's user manager.
 DUR=180 tools/heartbeat-gap-repro/run.sh
 ```
 
-The script prints the results path. On Hawk, set `FLAKE` to the real path of
+The script prints the results path. On Workshop, set `FLAKE` to the real path of
 the Columbus `machines` flake. `run.sh` does this by default.
 
 ## Results, 2026-11-23 (synthetic stand-in)
@@ -79,11 +79,11 @@ Run conditions:
 - Guest: 4 vCPU and 4 GiB, using the hardened harness. Every case was valid:
   all units stayed active through a window that started after startup and the
   counter baseline.
-- Hawk load average was 15 at the start and 27 at the end.
+- Workshop load average was 15 at the start and 27 at the end.
 - **Host isolation: inconclusive for this run.** The isolation check
   reported a host change: `nixos-fw` nftables chains, with the
-  `rpfilter drop` log rule removed. Another session's Hawk machine
-  transaction overlapped the run; `/var/lib/hawk-deployments/current.json`
+  `rpfilter drop` log rule removed. Another session's Workshop machine
+  transaction overlapped the run; `/var/lib/workshop-deployments/current.json`
   was written at 07:11:43. A user-network guest cannot change host
   nftables. Even so, the diff was not reconciled line by line with that
   deployment, and no clean rerun was recorded.
@@ -128,7 +128,7 @@ How to read the columns:
   `MemoryHigh`, the worker recorded 54 ms of stall and 24 ms of send
   latency.
 - Neither single run establishes how well a remedy works; that decision is
-  L0-7's, from Hawk's own records.
+  L0-7's, from Workshop's own records.
 - **CPU and I/O alone added at most 11 ms** at these weights and sizes.
 - **Only frame blocking crosses 45 s between receipts.**
   - In `frame-block` the heartbeat waited 46 s for the writer lock behind
@@ -137,20 +137,20 @@ How to read the columns:
   - This is a receive-gap measurement, not an isolation. The real broker
     refreshes liveness on any decoded frame, defers isolation while bytes
     are queued, and checks only every 15 s.
-  - Isolation conclusions belong to L0's sweep records on Hawk.
+  - Isolation conclusions belong to L0's sweep records on Workshop.
 
 ### Limits
 
 - **Synthetic, not the real broker.** The stand-in has no broker sweep,
   frame-refresh or backlog-deferral logic. It cannot show what L0 records
   under each load, so L0-5's controlled comparison stays open. The sampler's
-  own cost was measured separately on Hawk: 6.5 ms per 10 s tick over 145
+  own cost was measured separately on Workshop: 6.5 ms per 10 s tick over 145
   scopes, in the
   [L0 implementation](host-isolation-design.md#l0-implementation) section.
-- **Scaled, not identical.** Hawk's pressure profile differs. A 4 GiB guest
+- **Scaled, not identical.** Workshop's pressure profile differs. A 4 GiB guest
   shows that shared `MemoryHigh` throttling stalls an allocating sender for
-  seconds. It cannot show whether that reaches 45 s on Hawk.
-- **Single runs.** Each case ran once while other sessions loaded Hawk. The
+  seconds. It cannot show whether that reaches 45 s on Workshop.
+- **Single runs.** Each case ran once while other sessions loaded Workshop. The
   split and policy rows show reduced stalls (0 ms and 54 ms) in those runs.
   Whether either remedy works is L0-7's decision.
 - **Known harness limits.** Review round 3 of the harness

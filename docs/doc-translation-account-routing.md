@@ -1,9 +1,8 @@
 # Document translation on a named Codex account
 
 Status: implemented (Machine protocol 75, Codex Plugin 3.6.113). Codex
-3.6.113 is published, and Hawk and OVH run protocol 75. Falcon and
-macbook-air are open; see the
-[rollout record](releases/doc-translation-account-rollout-2026-12-11.md). Amends [`req-9d4t6e`](../specs/domains/doc-translation.md#req-9d4t6e-translation-is-opt-in-and-refresh-free).
+3.6.113 is published, and Workshop and Studio run protocol 75. Attic and
+laptop are open. Amends [`req-9d4t6e`](../specs/domains/doc-translation.md#req-9d4t6e-translation-is-opt-in-and-refresh-free).
 
 ## Problem
 
@@ -18,7 +17,7 @@ the account's Service vault, replicated to every Machine at account scope
 and any Machine's refresh is compare-and-swapped into the vault and delivered
 everywhere (`portable/refresh.rs`).
 
-Observed on Hawk (2026-12-11): the Controller user's `~/.codex/auth.json`
+Observed on Workshop (2026-12-11): the Controller user's `~/.codex/auth.json`
 was last refreshed 2026-11-28 and its access token expired 2026-12-08, while
 the default named Codex account (`OpenAI · Pika`) was `ready`, generation 3,
 `distribution_state=current`, updated 2026-12-10. Every translation request
@@ -31,7 +30,7 @@ reason, and the owner reported not seeing the degraded notice.
 ## Goals
 
 1. Codex translation uses a **named Codex account's vault credential**,
-   exactly the credential its sessions use, so one sign-in (on OVH or any
+   exactly the credential its sessions use, so one sign-in (on Studio or any
    Machine) serves translation on every Machine.
 2. The account is configurable; the default follows the owner's Codex
    default account (`registry.defaults.codex`) at request time.
@@ -157,7 +156,7 @@ Per request the Controller, like portable usage:
    75 or without the declaration → `machine_update_required`; disallowed by
    host policy → `machine_not_allowed`.
 4. **Automatic**: order by the Service config list
-   `doc_translation.machine_order` (default `["ovh"]`), then Machine ID. On
+   `doc_translation.machine_order` (its default names the preferred runtime Machine), then Machine ID. On
    `machine_unavailable`, `account_busy`, `portable_usage_busy` or
    `portable_usage_replica_pending` the batch moves to the next candidate,
    once. Authentication failures never fail over.
@@ -255,12 +254,12 @@ tests below.
 
 ## Rollout
 
-1. Matrix Machine protocol 75 to all Machines (Hawk, Falcon, OVH, MacBook
+1. Matrix Machine protocol 75 to all Machines (Workshop, Attic, Studio, MacBook
    Air) through the normal Machine release.
 2. Codex plugin release with the `translate` operation and declaration.
 3. Controller + web. Until a Machine qualifies, translation degrades with
    `machine_update_required` (it already fails today).
-4. Acceptance: translate one real spec in ZH on Hawk with the default
+4. Acceptance: translate one real spec in ZH on Workshop with the default
    account; verify the cache fills and no process on the Controller opens
    `~/.codex/auth.json` (strace-free check: the code path no longer exists).
 
@@ -272,7 +271,7 @@ tests below.
   declaration offers no `idle_renewal`; adding it is a follow-up. The message
   tells the owner which account to use.
 - **Machine load.** Each batch starts one short-lived `codex app-server` on
-  the chosen Machine (as the Controller does today on Hawk). Concurrency stays
+  the chosen Machine (as the Controller does today on Workshop). Concurrency stays
   bounded by `DOC_TRANSLATION_MAX_CONCURRENCY`.
 - **Version skew.** Old Machines/releases are excluded by protocol and
   signed declaration; nothing falls back to the Controller.

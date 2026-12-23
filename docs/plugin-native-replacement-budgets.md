@@ -4,7 +4,7 @@ Zed Plugin/private adapter `1.17.0` selects private server `1.4.0`, retaining
 the exact upstream revision and third-party dependencies. This candidate adds
 finite native replacement admission. It is not a production activation, a new
 core writer grant, a general history limit or completion of the Plugin refactor.
-The [candidate acceptance](releases/native-replacement-budgets-candidate-2026-09-18.md)
+The candidate acceptance
 records the exact static pair, source gates and disposable lifecycle checks.
 
 ## Admission before work and mutation

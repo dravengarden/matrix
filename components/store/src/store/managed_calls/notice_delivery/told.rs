@@ -88,6 +88,26 @@ impl Store {
         Ok(found)
     }
 
+    /// The turn that could have used this notice is over. Settle it by the rows of
+    /// its session; if it still waits then, nobody could read its echo.
+    ///
+    /// Reads from the start: a notice ends here only after all rows were seen.
+    ///
+    /// # Errors
+    /// When the transcript cannot be read. Then the notice stays as it is.
+    pub async fn settle_after_turn(
+        &self,
+        session: &str,
+        completion_id: &str,
+        now_ms: i64,
+    ) -> Result<()> {
+        self.project_actor_notices(session, 0).await?;
+        let unreadable = (NoticeDeliveryState::Unknown, ECHO_UNREADABLE);
+        self.settle_told_notice(session, completion_id, unreadable, now_ms)
+            .await?;
+        Ok(())
+    }
+
     /// End a notice as its session said. Only one without an echo: what the
     /// transcript shows counts more. Repeating it changes nothing.
     pub async fn settle_told_notice(

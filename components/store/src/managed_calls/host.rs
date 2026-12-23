@@ -609,7 +609,7 @@ mod mcp_tests {
         assert!(serde_json::to_value(&grant).unwrap().get("mcp").is_none());
         let action = Action::Mcp {
             request: Box::new(crate::mcp_binding::RelayRequest {
-                binding: "suger".into(),
+                binding: "acme".into(),
                 epoch: "a".repeat(32),
                 action: crate::mcp_binding::RelayAction::Open,
             }),

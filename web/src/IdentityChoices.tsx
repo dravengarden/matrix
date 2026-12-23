@@ -133,7 +133,7 @@ function IdentityChoiceRow({
 }) {
   const tokens = useUiTokens();
   const name = item.identity_name ?? item.name;
-  const { meter, first } = identityWindows(values, id, name);
+  const { meter, first } = identityWindows(values, id);
   const meters = [
     ...new Map(
       choices.usage_order

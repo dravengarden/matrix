@@ -1,8 +1,8 @@
 # Durable core installation attempts
 
 Status: 2026-09-14. The schema-two target/receipt writer is
-[published and active on Controller and Machine](releases/plugin-install-writers-2026-09-14.md)
-after the [actual reader floor](releases/plugin-install-receipt-readers-2026-09-14.md)
+published and active on Controller and Machine
+after the actual reader floor
 was accepted. Its connected installation gate passed twice, followed by 240
 post-activation actual-reader checks. Paused recovery readers may still return
 503 for a fresh install; current writer admission is not a replay grant.
@@ -10,7 +10,7 @@ post-activation actual-reader checks. Paused recovery readers may still return
 The finite Service installer records install and upgrade attempts in
 PostgreSQL/SQLite before any authentication sync or installation dispatch.
 The historical schema-one writer milestone is
-[recorded separately](releases/plugin-install-journal-2026-09-14.md). This remains
+recorded separately. This remains
 one core lifecycle; production Plugin installation, native-generation restoration
 and independently authorized compensation were not performed by this release.
 

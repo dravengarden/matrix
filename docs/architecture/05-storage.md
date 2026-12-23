@@ -4,12 +4,12 @@ cowboy is an **event-sourced stateful daemon**: growing event logs, mobile
 pagination, restart recovery. Persistence is optional and selected by
 `--database-url`: PostgreSQL (`postgresql://...`) and SQLite (`sqlite://...`)
 implement the same stable `Store` API. With no URL the daemon runs fully
-in-memory and forgets on restart. The deployed Hawk service continues to use
+in-memory and forgets on restart. The deployed Workshop service continues to use
 its service-private PostgreSQL database. The legacy `--postgres-url` and
 `MATRIX_POSTGRES_URL` spellings remain accepted for deployment compatibility.
 
 Regenerable Code review data is intentionally separate from durable product
-state. Saved files and lazy directory pages use the bounded Hawk-local
+state. Saved files and lazy directory pages use the bounded Workshop-local
 `data_dir/code-cache` SQLite/CAS store described in
 [13-code-review.md](13-code-review.md). It can be deleted without losing user
 state; Zed owns unsaved buffers.

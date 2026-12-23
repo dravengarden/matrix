@@ -64,7 +64,7 @@ is immutable: a version names one release forever.
 
 ```sh
 matrix operator refresh-catalog
-matrix operator install --machine hawk --plugin ID --version V \
+matrix operator install --machine workshop --plugin ID --version V \
   --digest sha256:<artifact digest> --operation-id <stable id>
 ```
 

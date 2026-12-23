@@ -71,8 +71,8 @@ that sets `LD_*` itself also stays outside. The isolation phase closes this.
 Always keep the workload limit plus 1024 MiB at or below the unit's own memory
 limit, so the workload reaches its limit first. Read the unit limit from the
 kernel at start and lower the workload limit when needed. With
-today's unit limits both profiles resolve to 23 GiB on Hawk and 19 GiB on
-Falcon. The Card shows the effective value.
+today's unit limits both profiles resolve to 23 GiB on Workshop and 19 GiB on
+Attic. The Card shows the effective value.
 
 Clamp each value to the Machine ceiling and to a minimum that still runs basic
 commands: 1024 MiB, weight 10 and 128 tasks. Refuse lower values. An
@@ -132,7 +132,7 @@ The test suite compares the assembled startup context with and without an
 environment, using a project whose shell supplies a
 different `git`, sets `GIT_DIR` and whose hook writes `CLAUDE.local.md`. Before each production step, compare
 executable digest, arguments, variable names, unit properties and observed
-egress address on OVH. Any difference blocks rollout.
+egress address on Studio. Any difference blocks rollout.
 
 This lowers operational risk. It does not guarantee Anthropic's account
 decisions.
@@ -142,7 +142,7 @@ now that the Controller carries an environment.
 
 - Verified-by: test:plugins/claude-code/runtime/startup.test.mjs::startup context ignores the project environment
 - Verified-by: test:components/machine/src/machine_broker/worker_launch.rs::claude_launch_is_identical_with_an_environment
-- Verified-by: manual:Compare the OVH Claude launch and egress address before and after each rollout step
+- Verified-by: manual:Compare the Studio Claude launch and egress address before and after each rollout step
 
 ### req-ev1a06: Keep the execution boundary replaceable
 

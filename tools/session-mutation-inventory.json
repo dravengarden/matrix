@@ -120,7 +120,8 @@
   },
   "components/server-accounts/src/server/provider_accounts/usage.rs": {
     "call:clear_native_login_renewal": 1,
-    "call:record_native_login_renewal": 2
+    "call:record_native_login_renewal": 2,
+    "call:reset_notice": 1
   },
   "components/server-accounts/src/server/provider_accounts/usage/pools.rs": {
     "call:record_verified_pool": 1
@@ -135,6 +136,7 @@
   "components/server-accounts/src/server/provider_accounts/usage/reset/schedule.rs": {
     "call:claim_account_reset_schedule": 2,
     "call:delete_account_reset_schedule": 1,
+    "call:reset_notice": 1,
     "call:upsert_account_reset_schedule": 1
   },
   "components/server-accounts/src/server/standalone_browsers.rs": {
@@ -348,6 +350,10 @@
   },
   "components/server-runtime/src/server/automations/ledger.rs": {
     "call:set_agent_use": 1
+  },
+  "components/server-runtime/src/server/automations/ledger/runs.rs": {
+    "call:reset_work_leases": 1,
+    "call:take_work_lease": 1
   },
   "components/server-runtime/src/server/automations/ledger/stage.rs": {
     "call:add_private_revision": 1
@@ -655,6 +661,7 @@
     "call:sync_value": 1
   },
   "components/server-runtime/src/server/home_domains.rs": {
+    "call:move_catalog": 1,
     "call:move_experiments": 1,
     "call:move_receipts": 1
   },
@@ -723,6 +730,7 @@
     "setting:SESSION_TURN_GRANTS_PREFIX": 1
   },
   "components/server-runtime/src/server/managed_calls/moved_session.rs": {
+    "call:settle_after_turn": 1,
     "call:settle_told_notice": 2
   },
   "components/server-runtime/src/server/managed_calls/notice_delivery.rs": {
@@ -1115,7 +1123,9 @@
     "call:drain_teardown_requeues": 1,
     "call:rearm_scheduled_drafts": 1,
     "call:rearm_wakeup": 1,
-    "call:set_scheduler_tx": 1
+    "call:reset_timers_may_run": 1,
+    "call:set_scheduler_tx": 1,
+    "call:withdraw_resets_after_restore": 1
   },
   "components/server-runtime/src/server/startup_tasks/lost_handoffs.rs": {
     "call:park_lost_handoff": 1,
@@ -1181,6 +1191,10 @@
   },
   "components/server-runtime/src/server/swarms/effects.rs": {
     "call:stop_target": 1
+  },
+  "components/server-runtime/src/server/swarms/hold.rs": {
+    "call:reset_work_leases": 1,
+    "call:take_work_lease": 2
   },
   "components/server-runtime/src/server/usage_api.rs": {
     "call:delete_provider_reset": 1,
@@ -1359,14 +1373,31 @@
     "call:update_peer_watch": 2
   },
   "components/store/src/store/agents.rs": {
+    "call:commit_catalog": 2,
     "call:insert_private_tx": 2,
     "call:project_additions": 1,
     "call:write_agent": 6,
+    "call:write_agent_noted": 1,
     "sql:update:session_agents": 1,
     "sql:update:session_folders": 1
   },
+  "components/store/src/store/agents/home/copy.rs": {
+    "call:put_catalog": 1,
+    "call:record_approval": 1,
+    "call:record_audit": 1,
+    "call:repair_catalog": 2,
+    "sql:update:session_folders": 1
+  },
+  "components/store/src/store/agents/home/place.rs": {
+    "call:move_domain": 2,
+    "call:put_main_catalog": 1,
+    "call:repair_catalog": 1,
+    "call:repair_main_catalog": 1
+  },
   "components/store/src/store/agents/replacement.rs": {
+    "call:commit_catalog": 1,
     "call:insert_private_tx": 1,
+    "call:replace_agent_noted": 1,
     "sql:update:provider_account_registries": 1,
     "sql:update:session_folders": 1
   },
@@ -1400,6 +1431,7 @@
     "sql:update:provider_account_registries": 1
   },
   "components/store/src/store/agents/stable.rs": {
+    "call:commit_catalog": 1,
     "call:write_agent": 1
   },
   "components/store/src/store/background_commands/queries.rs": {
@@ -1602,7 +1634,9 @@
     "sql:update:managed_call_notices": 2
   },
   "components/store/src/store/managed_calls/notice_delivery/told.rs": {
-    "call:admit_managed_call": 1
+    "call:admit_managed_call": 1,
+    "call:project_actor_notices": 1,
+    "call:settle_told_notice": 1
   },
   "components/store/src/store/managed_calls/peer_approval_notices.rs": {
     "call:commit_peer_notice_and_retire_watches": 2,
@@ -1638,7 +1672,11 @@
     "sql:update:sessions": 2
   },
   "components/store/src/store/policy_profiles/catalog.rs": {
+    "call:commit_catalog": 1,
     "setting:SESSION_MCP_BINDINGS_PREFIX": 1
+  },
+  "components/store/src/store/policy_profiles/defaults.rs": {
+    "call:commit_catalog": 1
   },
   "components/store/src/store/policy_profiles/fence.rs": {
     "setting:SESSION_CONTEXT_PREFIX": 1,
@@ -1648,6 +1686,11 @@
   },
   "components/store/src/store/policy_profiles/mod.rs": {
     "call:rollback_parity": 1
+  },
+  "components/store/src/store/policy_profiles/registry.rs": {
+    "call:commit_catalog": 2,
+    "call:note_approval": 1,
+    "call:note_id": 1
   },
   "components/store/src/store/policy_profiles/rules.rs": {
     "call:rollback_parity": 1
@@ -1660,12 +1703,17 @@
     "call:persist_defaults": 1,
     "sql:insert_into:settings": 2
   },
+  "components/store/src/store/portolan/routes.rs": {
+    "call:commit_catalog": 2
+  },
   "components/store/src/store/preferences.rs": {
     "call:update_in_home": 1,
     "call:update_preferences_as": 1
   },
   "components/store/src/store/preferences/home_write.rs": {
     "call:move_preferences_as": 2,
+    "call:record_approval": 1,
+    "call:record_audit": 1,
     "call:set_preference_mark": 3,
     "call:settle_preferences": 1,
     "call:write_with_main": 1
@@ -1829,6 +1877,13 @@
     "call:update_agent_session_id": 1,
     "call:upsert_event_batch": 1
   },
+  "components/store/src/store/restored_resets.rs": {
+    "call:reset_timers_may_run": 1,
+    "call:withdraw_restored_resets": 1,
+    "sql:delete_from:provider_account_reset_schedules": 1,
+    "sql:delete_from:settings": 1,
+    "sql:insert_into:settings": 1
+  },
   "components/store/src/store/runtime_incidents.rs": {
     "call:recover_incident_at": 1,
     "call:upsert_incident_at": 1
@@ -1961,6 +2016,10 @@
     "call:admit_widget_write": 1,
     "ordering:order_session_clear": 1,
     "ordering:order_widget_write": 1
+  },
+  "components/store/src/store/session_work/leases.rs": {
+    "sql:delete_from:session_work_leases": 2,
+    "sql:insert_into:session_work_leases": 1
   },
   "components/store/src/store/sqlite.rs": {
     "call:insert_session_idempotent": 1,

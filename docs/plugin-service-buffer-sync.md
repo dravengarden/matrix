@@ -106,7 +106,7 @@ content reads and cancellation-safe retirement. It also refuses old operations
 after connection/Controller replacement. Fixture signatures, accounts and
 teardown are not production authorization or recovery evidence.
 
-The [accepted Controller-only rollout](releases/service-buffer-sync-2026-09-17.md)
+The accepted Controller-only rollout
 records two successful 11-check runs against exact immutable inputs, the full
 gate and bounded production process continuity. The resident protocol-19
 Machine and installed Zed were not upgraded, so this is not production

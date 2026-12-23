@@ -234,16 +234,16 @@ in the
 and synthetic transport replies, not a production login or native-generation
 acceptance.
 
-The [initial diff/Zed Controller release](releases/plugin-code-read-scopes-2026-09-15.md)
+The initial diff/Zed Controller release
 passed the complete gate and retained its 15 observed workers. The subsequent
-[buffered-reader release](releases/plugin-buffered-code-reads-2026-09-15.md)
+buffered-reader release
 passed the expanded gate, is published and activated, and retained all 16
 observed workers, Machine and Victoria in its own bounded deployment window.
-The [file-page Controller release](releases/plugin-file-page-scopes-2026-09-15.md)
+The file-page Controller release
 passed both complete gates, is published and activated, and retained its 16
 observed workers. Its independent immutable core adapter passed seven disposable
 process cases; a running remote adapter upgrade remains separate.
-The [Zed operation Controller release](releases/plugin-zed-operation-scopes-2026-09-15.md)
+The Zed operation Controller release
 passed the complete gate and exact 72-release reads by candidate, predecessor
 and cold Controllers. It is published and activated with its 12 observed workers
 retained; cross-request buffer recovery and native-generation acceptance remain

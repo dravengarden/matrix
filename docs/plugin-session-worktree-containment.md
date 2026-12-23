@@ -1,6 +1,6 @@
 # Session worktree preparation containment
 
-The [October 4 Hawk release](releases/plugin-session-worktree-containment-2026-10-04.md)
+The October 4 Workshop release
 records the activated writer-host artifact and bounded continuity evidence.
 
 Machine preparation refuses a reused session checkout when the destination is

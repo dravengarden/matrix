@@ -15,7 +15,7 @@ nix develop -c just composition-check
 ```
 
 The example uses synthetic release digests and contract fingerprints. It places
-a Service-scoped Victoria implementation on Machine `hawk` and connects a
+a Service-scoped Victoria implementation on Machine `workshop` and connects a
 Service telemetry ingress to its remote port. It neither installs Victoria nor
 changes the existing exporter. OTLP bodies retain their standard protobuf wire
 format; the proposal contains only port metadata, never telemetry or secrets.

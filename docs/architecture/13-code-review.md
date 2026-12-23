@@ -31,7 +31,7 @@ and the Zed adapter/server pair is pinned and upgraded together.
 
 Matrix's Zed instance uses isolated user data, cache, runtime, and server
 settings. It may read the repository's `.zed/settings.json` because project
-settings describe the worktree. It does not inherit Hawk Zed's UI settings.
+settings describe the worktree. It does not inherit Workshop Zed's UI settings.
 Selected language servers and extensions may be shared through an explicit,
 read-only package/config source rather than by sharing mutable Zed state.
 The process, licensing, trust, and version-pinning contract is defined in
@@ -89,7 +89,7 @@ paint stale data for up to two minutes while revalidating. The in-memory tree
 paints immediately, then revalidates expired pages without blanking expanded
 folders. Explicit refresh uses cache reload.
 
-The Hawk-local store uses SQLite WAL for node/leaf metadata and atomic-renamed
+The Workshop-local store uses SQLite WAL for node/leaf metadata and atomic-renamed
 CAS blobs. Metadata is a fast invalidation key; a cache miss reads the file once
 and hashes those same bytes. Zed buffer leases remain adapter memory and never
 enter the persistent graph. The default 2 GiB quota starts eviction

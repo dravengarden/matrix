@@ -50,7 +50,7 @@ flowchart TB
 ```
 
 Remote Machines initiate outbound authenticated WebSocket connections; the
-Hawk-local fast path uses a Unix-domain socket. The controller never opens a
+Workshop-local fast path uses a Unix-domain socket. The controller never opens a
 public listener on each development host. Machine fencing, command
 deduplication, worker snapshots, and event replay preserve ownership across
 reconnects and rolling updates.

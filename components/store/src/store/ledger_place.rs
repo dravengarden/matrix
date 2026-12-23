@@ -66,6 +66,15 @@ pub struct LedgerUnavailable {
     reason: Arc<str>,
 }
 
+impl LedgerUnavailable {
+    pub(in crate::store) fn new<D: Domain>(reason: &str) -> Self {
+        Self {
+            domain: D::NAME,
+            reason: reason.into(),
+        }
+    }
+}
+
 impl std::fmt::Display for LedgerUnavailable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{} unavailable, try again: {}", self.domain, self.reason)
@@ -155,6 +164,7 @@ impl<D> Default for Place<D> {
 pub(in crate::store) struct Places {
     pub(super) receipts: Place<ReceiptTables>,
     pub(super) experiments: Place<ExperimentTables>,
+    pub(super) catalog: super::agents::home::place::Catalog,
     /// Held during the deletion of a user, and while finishing an earlier one.
     pub(super) deletions: Mutex<()>,
 }
@@ -228,10 +238,10 @@ impl Home {
         &self,
         write: impl FnOnce(&CoreTx<'_, D>) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        let ledger = self.ledger.get().ok_or_else(|| LedgerUnavailable {
-            domain: D::NAME,
-            reason: "the Home is not open".into(),
-        })?;
+        let ledger = self
+            .ledger
+            .get()
+            .ok_or_else(|| LedgerUnavailable::new::<D>("the Home is not open"))?;
         ledger
             .core::<D, T>(WriteClass::Control, move |tx| {
                 ensure!(has::<D>(tx)?, "{} are not in this ledger", D::NAME);

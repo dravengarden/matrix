@@ -187,7 +187,7 @@ and the preference write, so A, B and D share one validation.
   - A queued row drained by a replacement worker relies on its replay of the
     runner-written preferences.
   A narrow Machine-side fix (broker tombstones) was designed and rejected
-  on 2026-11-21; see the [rejected broker-tombstone design](https://github.com/dravengarden/matrix/blob/0261ae9a5a7f2a88078fabf751d809fe47a7cf92/docs/managed-delivery-ledger.md).
+  on 2026-11-21; see the rejected broker-tombstone design.
   A withdrawn call's Stopping and Cancelled commit in one transaction, and a
   recovery resubmission yields to a cancellation committed during its
   reconfirmation.

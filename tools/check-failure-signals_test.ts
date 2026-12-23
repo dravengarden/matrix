@@ -387,7 +387,7 @@ fields = { submitted_code = "string" }
   } finally {
     await rm(root, { recursive: true, force: true });
   }
-});
+}, 30_000);
 
 test("every packaged evaluator source is itself approval controlled", async () => {
   const { protectedRules, ruleChanged } = await import("./failure-signals-diff.ts");

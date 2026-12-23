@@ -6,7 +6,7 @@ separate private protobuf request/response (tags 1002/1003, protocol 1), not a
 new core grant or a generic Plugin executor. Production navigation remains
 closed. Building this candidate does not publish or install it.
 
-The [candidate record](releases/native-navigation-budgets-candidate-2026-09-18.md)
+The candidate record
 identifies the exact static pair, source and acceptance evidence. It is separate
 from the earlier single-input candidate and from any production rollout.
 

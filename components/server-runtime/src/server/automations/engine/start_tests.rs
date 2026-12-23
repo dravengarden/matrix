@@ -12,7 +12,7 @@ use crate::core::{AutomationDispatchToken, Hub};
 use crate::machine_protocol::execution::{Action, Response};
 use crate::machine_protocol::{MACHINE_PROTOCOL_VERSION, MachineCommand, MachineEvent};
 use crate::server::automations::ServicePolicy;
-use crate::server::capability_exposure::test_support::Fixture;
+use crate::server::capability_exposure::test_support::{Fixture, register};
 use crate::server::home_admission_http::Automations;
 use crate::server::peer_notices::tests::UnusedAgentApi;
 use crate::server::provider_accounts::controls::set_start_gap;
@@ -80,6 +80,14 @@ async fn runs_of_an_account_take_turns_and_a_stopped_one_takes_none() {
     state.automations.notify_stop();
     let gave_up = tokio::time::timeout(Duration::from_secs(20), waiting).await;
     assert!(gave_up.expect("still waiting").unwrap());
+}
+
+/// The row of the session `asess_1`, which a run needs. The Hub has no such
+/// session.
+async fn save_session(state: &AppState) {
+    let session = register(&Hub::new(), "asess_1", "codex", false);
+    let store = state.store.as_ref().unwrap();
+    store.insert_session(&session).await.unwrap();
 }
 
 /// A run whose session `asess_1` is bound, as before its prompt is sent.
@@ -208,6 +216,8 @@ async fn a_failed_run_leaves_no_worker_that_starts_later() {
     let _home = Automations::install(&fixture.state).await;
     let (state, ledger) = (&fixture.state, ledger(&fixture.state));
 
+    save_session(state).await;
+
     // The Machine cannot be reached.
     let run = bound_run(ledger, "away").await;
     fail(state, ledger, &run).await;
@@ -229,6 +239,7 @@ async fn a_failed_run_leaves_no_worker_that_starts_later() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_crash_before_a_failed_run_is_settled_ends_its_worker() {
     let (first, home) = rig().await;
+    save_session(&first.state).await;
     let run = bound_run(ledger(&first.state), "crashed").await;
     end_unreported_worker(&first.state, ledger(&first.state), &run, "refused").await;
 
@@ -269,7 +280,7 @@ async fn a_stop_is_seen_before_and_after_the_handover() {
     const SESSION: &str = "asess_1";
     let (fixture, _home) = rig().await;
     let (state, ledger) = (&fixture.state, ledger(&fixture.state));
-    let register = || {
+    let add_token = || {
         let token = AutomationDispatchToken {
             run_id: "run".into(),
             turn_id: "turn".into(),
@@ -287,22 +298,23 @@ async fn a_stop_is_seen_before_and_after_the_handover() {
         assert!(stopped.await.unwrap());
     };
 
+    save_session(state).await;
     let run = bound_run(ledger, "sent").await;
-    register();
+    add_token();
     let sent = hand_over(state, ledger, &run.id, SESSION, async {
         assert!(consume());
         Ok(())
     });
     assert_eq!(sent.await, Handover::Sent);
 
-    register();
+    add_token();
     let refused = async { Err("no".to_owned()) };
     let refused = hand_over(state, ledger, &run.id, SESSION, refused);
     assert_eq!(refused.await, Handover::Refused("no".into()));
     assert!(!consume(), "the token is left");
 
     // Stopped between the first read and the handover, which it refuses.
-    register();
+    add_token();
     let stopped = hand_over(state, ledger, &run.id, SESSION, async {
         stop(&run.id).await;
         Err("no token".to_owned())
@@ -314,7 +326,7 @@ async fn a_stop_is_seen_before_and_after_the_handover() {
     let before = bound_run(ledger, "before").await;
     stop(&before.id).await;
     for run in [before.id.as_str(), "unknown"] {
-        register();
+        add_token();
         let stopped = hand_over(state, ledger, run, SESSION, async {
             panic!("a stopped run was sent")
         });

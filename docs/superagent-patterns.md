@@ -9,7 +9,7 @@ No session participates merely because these files exist.
 
 1. Keep profiles and patterns in their owning repositories. A private library or
    an existing plugin can supply owner-global patterns. Use one explicit chain:
-   **owner global → workspace → project**. Suger and Columbus have separate
+   **owner global → workspace → project**. Acme and Columbus have separate
    workspace procedures; an external project retains its own delivery rules.
 2. Copy the relevant examples into those source repositories and adjust their
    canonical guidance references. Each source root is explicit; a UI folder or
@@ -79,11 +79,9 @@ configuration capability. Dedicated coordinators cannot use that control.
 Examples:
 
 - [Global profile](examples/superagent-patterns/global.md)
-- [Suger workspace](examples/superagent-patterns/suger.md)
 - [Columbus workspace](examples/superagent-patterns/columbus.md)
 - [Matrix project](examples/superagent-patterns/cowboy.md)
 - [Follow-through supervisor](examples/superagent-patterns/patterns/follow-through.md)
-- [Suger procedure](examples/superagent-patterns/patterns/suger-delivery.md)
 - [Columbus procedure](examples/superagent-patterns/patterns/columbus-delivery.md)
 - [Matrix procedure](examples/superagent-patterns/patterns/cowboy-delivery.md)
 
@@ -270,7 +268,7 @@ process.
    updated library. Candidates and worker worktree edits cannot activate
    themselves.
 
-Suger already has session-analysis and delivery workflows; reuse those owners
+Acme already has session-analysis and delivery workflows; reuse those owners
 for retrospective work instead of adding another scanner. Company tooling
 references stay in the personal workspace where required. Global promotion needs
 explicit scope review and generalization; do not copy private transcripts,
@@ -323,7 +321,7 @@ and native [skills](https://learn.chatgpt.com/docs/build-skills) /
 The transferable ideas are a persistent coordinator, explicit task ownership and
 reusable procedures; Matrix keeps native execution ownership.
 
-Suger guidance was inspected at `8e381644c4c17ab5c2236f08a2530d3482d3f75a`;
+Acme guidance was inspected at `8e381644c4c17ab5c2236f08a2530d3482d3f75a`;
 Columbus and Matrix guidance were read in their current task checkouts on
 2026-11-06. These observations do not replace checking current project guidance
 at execution time.

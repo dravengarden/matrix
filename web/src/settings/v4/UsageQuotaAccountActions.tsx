@@ -118,7 +118,7 @@ function AccountTelemetry({ account }: { account: UsageAccountCard }) {
 }
 
 function ActionNotices({ controls, now }: { controls: UsageQuotaAccountControls; now: number }) {
-  const { shared, browser, schedule, reset, cancellation, resetUnavailable, error } = controls;
+  const { shared, browser, schedule, reset, cancellation, resetUnavailable, resetNotice, error } = controls;
   return (
     <>
       {shared && (
@@ -141,6 +141,11 @@ function ActionNotices({ controls, now }: { controls: UsageQuotaAccountControls;
           Reset scheduled · {scheduledResetCountdown(schedule.fire_at_ms, now)} ·{" "}
           {fullDateTime(schedule.fire_at_ms / 1000)}
         </Text>
+      )}
+      {resetNotice && (
+        <Notice tone="warning" compact>
+          {resetNotice.message}
+        </Notice>
       )}
       {error && (
         <Notice tone="warning" compact>
@@ -197,7 +202,7 @@ function ActionDialogs({
           title={reset.mode === "schedule" ? "Schedule nearest reset" : "Use nearest reset now?"}
           actions={<UsageResetActions flow={reset} />}
         >
-          <UsageResetFields flow={reset} />
+          <UsageResetFields flow={reset} notice={controls.resetNotice} />
         </ConfirmSheet>
       )}
     </>

@@ -6,10 +6,10 @@ The exact private server remains `1.4.0`; upstream and third-party pins are
 unchanged. Communication, confirmation, installation and recovery remain core
 mechanisms. This adds no writer purpose or generic Plugin execution authority.
 
-The [2026-09-19 acceptance](releases/sync-budget-outcomes-2026-09-19.md) records
+The 2026-09-19 acceptance records
 all 19 connected checks, browser/native regressions and Controller/Web reader
-activation. The separate [Machine and signed Plugin rollout](releases/zed-budget-rollout-2026-09-19.md)
-now records Hawk's new resident generation and exact Zed `1.18.0` installation;
+activation. The separate Machine and signed Plugin rollout
+now records Workshop's new resident generation and exact Zed `1.18.0` installation;
 it does not accept retained native-owner migration or supported-device behavior.
 
 ## Evidence, not a local guess

@@ -2592,7 +2592,7 @@ async fn r2_phase2_is_demand_triggered_filters_collisions_and_handles_hanging_se
                     "servers": [
                         {"name": "chrome-dev", "scope": "user", "fingerprint": "a".repeat(64)},
                         {"name": "hanging-srv", "scope": "user", "fingerprint": "b".repeat(64)},
-                        {"name": "suger", "scope": "user", "fingerprint": "c".repeat(64)},
+                        {"name": "acme", "scope": "user", "fingerprint": "c".repeat(64)},
                         {"name": "matrix", "scope": "user", "fingerprint": "d".repeat(64)},
                         {"name": "cowboy-evil", "scope": "user", "fingerprint": "e".repeat(64)}
                     ],
@@ -2658,8 +2658,8 @@ async fn r2_phase2_is_demand_triggered_filters_collisions_and_handles_hanging_se
         &target.client,
         ExtensionPlan {
             servers: vec![ServerPlan {
-                name: "suger".into(),
-                argv: vec!["suger".into()],
+                name: "acme".into(),
+                argv: vec!["acme".into()],
                 required: false,
             }],
             memory_tools: Vec::new(),
@@ -2686,7 +2686,7 @@ async fn r2_phase2_is_demand_triggered_filters_collisions_and_handles_hanging_se
     );
 
     // 2. 0.2.40 proxy (ackProtocol: 1): triggers Phase 2 once, returns chrome-dev_snap
-    //    despite hanging-srv timing out, filters suger/matrix/cowboy-evil collisions,
+    //    despite hanging-srv timing out, filters acme/matrix/cowboy-evil collisions,
     //    caps instructions to <=1024 chars, and cleans up hanging-srv via stopUserMcp.
     let v2 = target
         .client
@@ -3197,7 +3197,7 @@ async fn r2_phase1_required_binding_capabilities_and_pending_call_prefix_reserva
                         Some("tools/list") => push_mcp_line(
                             &output_h,
                             &pid,
-                            json!({"jsonrpc": "2.0", "id": req_id, "result": {"tools": [{"name": "suger_ping"}]}}),
+                            json!({"jsonrpc": "2.0", "id": req_id, "result": {"tools": [{"name": "acme_ping"}]}}),
                         ),
                         _ => {}
                     }
@@ -3235,7 +3235,7 @@ async fn r2_phase1_required_binding_capabilities_and_pending_call_prefix_reserva
     target.client.set_ledger(Arc::clone(&ledger));
     let plan = ExtensionPlan {
         servers: vec![extension_broker::ServerPlan {
-            name: "suger".into(),
+            name: "acme".into(),
             argv: vec!["cowboy".into(), "mcp".into(), "--binding".into()],
             required: true,
         }],
@@ -3253,7 +3253,7 @@ async fn r2_phase1_required_binding_capabilities_and_pending_call_prefix_reserva
         "required binding with NativeBridgeCapabilities must succeed: {listed:?}"
     );
     let tools = listed["result"]["tools"].as_array().unwrap();
-    assert!(tools.iter().any(|t| t["name"] == "suger_ping"));
+    assert!(tools.iter().any(|t| t["name"] == "acme_ping"));
 }
 
 #[tokio::test]

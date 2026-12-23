@@ -1,3 +1,4 @@
+use super::super::accept_echo_sql;
 use super::super::tests::{complete_steps, make_notify_call};
 use super::*;
 use crate::store::agent_api_operations::peer_watches::PeerWatch;
@@ -64,6 +65,37 @@ fn watch() -> PeerWatch {
         terminal: None,
         reminders: "[]".into(),
     }
+}
+
+/// What the projection runs when it reads the echo of a notice of `s`.
+async fn echo(store: &Store, cmid: &str, actor: bool) -> bool {
+    let max = match store.backend {
+        StorageBackend::Postgres(_) => "GREATEST",
+        StorageBackend::Sqlite(_) => "MAX",
+    };
+    let accept = accept_echo_sql(cmid, max, actor);
+    let settled = on_pool!(store, db => sql::query(&accept)
+        .bind("s")
+        .bind(cmid)
+        .bind(1_i64)
+        .bind(6_000_i64)
+        .execute(&db.pool)
+        .await
+        .unwrap()
+        .rows_affected());
+    settled == 1
+}
+
+/// `peer` has no readable echo, `call-notice:c` was only unconfirmed.
+async fn late_echoes(store: &Store, peer: &str) {
+    let unreadable = async || store.notice_echo_unreadable("s", peer).await.unwrap();
+    // It counts for the actor's sessions only.
+    assert!(!echo(store, peer, false).await);
+    assert!(unreadable().await);
+    assert!(echo(store, peer, true).await);
+    assert!(!unreadable().await);
+    // The other settles for all, as before.
+    assert!(echo(store, "call-notice:c", false).await);
 }
 
 async fn rows_of_a_moved_session(url: &str) {
@@ -168,6 +200,7 @@ async fn rows_of_a_moved_session(url: &str) {
     assert!(unreadable("s", peer).await);
     assert!(!unreadable("s-t", peer).await, "another session");
     assert!(!settle(peer, read).await.unwrap());
+    late_echoes(&store, peer).await;
     for state in [NoticeDeliveryState::Enqueued, NoticeDeliveryState::Accepted] {
         assert!(settle("call-notice:c", (state, "x")).await.is_err());
     }

@@ -1,9 +1,9 @@
 # MCP Plugin bindings
 
-Status: in production on Hawk. On 2026-11-09 a native Claude Code 3.20.34
-session (runtime OVH, execution Hawk) called the third-party Suger 0.1.0
-binding's `suger_status` and `suger_read` through the owner policy, Controller
-launch plan, OVH worker `--mcp-plan`, relay and Hawk Machine process, reading
+Status: in production on Workshop. On 2026-11-09 a native Claude Code 3.20.34
+session (runtime Studio, execution Workshop) called the third-party Acme 0.1.0
+binding's `acme_status` and `acme_read` through the owner policy, Controller
+launch plan, Studio worker `--mcp-plan`, relay and Workshop Machine process, reading
 the granted `github` and `local_env` sources; a Codex 3.5.27 session repeated it.
 Claude Code 3.20.34 and Codex 3.5.27 declare `provider.mcp-bindings.v1`. A
 Machine probes each worker executable's CLI once and refuses an MCP launch on a
@@ -117,7 +117,7 @@ field in the runtime Machine's private session-extension descriptor:
     "schema": 1,
     "command": "/immutable/generation/bin/cowboy",
     "bindings": [
-      {"name": "suger", "descriptor": "/private/execution-machine/binding.json"}
+      {"name": "acme", "descriptor": "/private/execution-machine/binding.json"}
     ]
   }
 }
@@ -191,7 +191,7 @@ produces the closed schema-one descriptor from verified generation metadata,
 binding selection and epoch. The bridge requires an absolute, private regular
 file owned by its effective user, refuses a final symlink, bounds reads to 64 KiB
 and validates its tool schemas. It never executes a descriptor-supplied command
-or falls back to local Suger mode.
+or falls back to local Acme mode.
 
 Initialize/tools/list are answered from static discovery without gateway access.
 The first admitted tool call lazily opens a relay handle, initializes the backend
@@ -211,7 +211,7 @@ its read-concurrency budget, while preserving exact grant/handle ownership check
 Five bridge tests cover offline startup, first-call handshake/forwarding,
 unsigned-tool refusal, cancellation/EOF cleanup, blocked stdout, oversized input
 suffixes and private-file checks. These use a mock gateway, not native Codex/Claude
-or a real Suger managed server. The Controller renews a live remote lease internally;
+or a real Acme managed server. The Controller renews a live remote lease internally;
 the bridge never replays an uncertain call.
 No provider descriptor injection or compatibility bit is enabled yet.
 
@@ -224,12 +224,12 @@ session visibility and owner mutation checks. PUT accepts:
 {
   "expected_epoch": null,
   "bindings": [{
-    "name": "suger",
+    "name": "acme",
     "server": {
-      "plugin_id": "suger",
+      "plugin_id": "acme",
       "generation_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     },
-    "tools": ["suger_status", "suger_read"],
+    "tools": ["acme_status", "acme_read"],
     "sources": ["github"]
   }]
 }
@@ -279,7 +279,7 @@ only the generation left open:
 
 ```bash
 cowboy dir set <directory> mcp_bindings \
-  '[{"name":"suger","plugin_id":"suger","tools":["suger_status","suger_read"],"sources":["github","local_env"]}]'
+  '[{"name":"acme","plugin_id":"acme","tools":["acme_status","acme_read"],"sources":["github","local_env"]}]'
 ```
 
 It is an owner's explicit selection for new sessions, never an implicit grant
@@ -523,7 +523,7 @@ policy updates retain their authenticated owner/CAS entry point.
   Machine path, including native provider clients and delivery races.
 - Complete descriptor delivery and verify automatic renewal over the authenticated
   transport with long-lived native MCP clients before enabling them.
-- Route Suger managed CLI and MCP through the same binding, generation and policy.
+- Route Acme managed CLI and MCP through the same binding, generation and policy.
 - Run cross-provider lifecycle and whole-task token/latency acceptance before
   claiming availability or enabling a live binding.
 
@@ -674,7 +674,7 @@ a signed `tar_gz` artifact with a nested executable and adjacent JSON resource.
 It exercises download, signed generation installation, live-lease process launch,
 relative resource access and refusal after lease-owner drop. The existing private
 artifact installer supports this layout without a new MCP packaging protocol.
-This shell fixture does not package Suger or its Bun/isolation dependencies;
+This shell fixture does not package Acme or its Bun/isolation dependencies;
 external Nix store paths in a development generation do not prove portability.
 
 ## External CodeAct archive acceptance

@@ -193,7 +193,7 @@ pub(crate) fn test_host(machine: &str) -> (String, impl FnOnce() -> EgressConnec
                 anthropic: true,
                 google: true,
             },
-            ipv4_egress: "40.160.141.233".parse().unwrap(),
+            ipv4_egress: "192.0.2.10".parse().unwrap(),
             global_ipv6_route: true,
             confinement_capable: true,
             floor_file_digest: "b".repeat(64),
@@ -220,9 +220,9 @@ mod tests {
     #[tokio::test]
     async fn antigravity_requires_fresh_signed_authorized_host_and_confinement() {
         for (machine, slot, digest, address) in [
-            ("test-floor-ovh", "a", "b", "40.160.141.233"),
-            ("test-floor-hawk", "c", "d", "192.168.0.96"),
-            ("test-floor-falcon", "e", "f", "192.168.0.57"),
+            ("test-floor-ovh", "a", "b", "192.0.2.10"),
+            ("test-floor-hawk", "c", "d", "192.168.1.10"),
+            ("test-floor-falcon", "e", "f", "192.168.1.11"),
         ] {
             let dir = tempfile::tempdir().unwrap();
             let id = MachineIdentity::load_or_create(dir.path()).unwrap();
@@ -295,7 +295,7 @@ mod tests {
                 ),
                 (
                     Facts {
-                        ipv4_egress: "192.168.0.99".parse().unwrap(),
+                        ipv4_egress: "192.168.1.13".parse().unwrap(),
                         ..facts.clone()
                     },
                     slot != "a",

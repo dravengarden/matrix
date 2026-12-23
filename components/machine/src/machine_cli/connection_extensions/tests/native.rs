@@ -70,7 +70,7 @@ async fn colocated_prepare_emits_command_only_for_colocated_profiles() {
     let cli = root.path().join("cowboy");
     executable(&cli);
     let prepared =
-        json!({"handle":"native-fixture","path":"/private/suger.json","descriptor":{"schema":1}});
+        json!({"handle":"native-fixture","path":"/private/acme.json","descriptor":{"schema":1}});
     for path in [None, Some(cli.as_path())] {
         let split = native_prepare_reply(false, path, std::future::ready(Ok(prepared.clone())))
             .await

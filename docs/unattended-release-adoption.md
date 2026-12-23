@@ -113,9 +113,9 @@ publisher.
   "activate_when": "provider_idle",
   "max_version_jump": "minor",
   "machines": {
-    "hawk": { "track": ["claude-code", "codex", "grok"] },
-    "falcon": { "track": ["*"] },
-    "macbook-air": { "track": [] }
+    "workshop": { "track": ["claude-code", "codex", "grok"] },
+    "attic": { "track": ["*"] },
+    "laptop": { "track": [] }
   }
 }
 ```

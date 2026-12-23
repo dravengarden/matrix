@@ -20,7 +20,7 @@ Related: [mobile Code Review](13-code-review.md),
 3. **No regression:** Code-pane latency and availability, GPL process isolation,
    trust gating, owner/authority scopes for code reads, native buffer ownership,
    agent turn availability (Code Review failure never blocks or fails a turn)
-   and runtime-only Machines (OVH: static artifacts only).
+   and runtime-only Machines (Studio: static artifacts only).
 
 ## Why
 

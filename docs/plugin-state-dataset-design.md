@@ -94,8 +94,7 @@ behaviour-preserving and gated by the existing tests:
 None of these changes release provenance or a floor, so none needs a worker or
 generation change; each is an ordinary Machine or host release. While main
 carries a runtime wire change that host-only releases refuse, Machine-side steps
-wait behind the pending worker-pool maintenance (see the
-[pool candidate](releases/machine-pool-candidate-2026-10-05.md)).
+wait behind the pending worker-pool maintenance.
 
 ## Mapping to the P3 exit
 
@@ -120,7 +119,7 @@ requires that each state its answers to items 2, 6, 8 and 9 in one place.
    string except the unreachable "no parent" wording. The deletion writer's native
    old/new conformance has not been re-run on a built artifact, because host-only
    Machine releases are blocked behind the worker-pool maintenance.
-2. Owner descriptor table (no behaviour change; Hawk and Falcon each need their
+2. Owner descriptor table (no behaviour change; Workshop and Attic each need their
    own host activation to adopt it).
 3. Generic matrix tool.
 4. Then the incarnation writer and later datasets on the shared base.

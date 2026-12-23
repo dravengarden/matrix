@@ -31,11 +31,11 @@ writable for its own sessions. See chg-24jrxg for identity and reachability.
 1. Prepare SQLite separately with `sqlx 0.9.1`, `rusqlite 0.42+` and
    `libsqlite3-sys 0.40` for the v5.3 WAL-reset and `RUSTSEC-2026-0459`
    upgrade. Preserve applied migration bytes and use a data-preserving
-   fixture. Check Hawk writer admission and include `evals.sqlite` in backup.
+   fixture. Check Workshop writer admission and include `evals.sqlite` in backup.
 2. Phase 1a installs the activator before removing ambient root access.
    Split UIDs and cgroups and enforce generic passthrough equivalence from
    the first release. Require zero Domain A drift.
-3. Phase 1b gives Hawk and Falcon independent writers and CAS roots.
+3. Phase 1b gives Workshop and Attic independent writers and CAS roots.
    Validate restored data, journal and floors before opening each Home.
    Never let old and new writers serve the same dataset concurrently.
 4. Phase 2 enables the ABI, SDK and Blue/Green after the six tests below.
@@ -186,7 +186,7 @@ snapshot (req-6d2x7h through req-6d2x7k). Fence missing required or
 invalid evidence. A snapshot cannot revive deleted work, rewind device
 revocation floors or prove a Class 3 effect unsent.
 
-The daily Hawk backup includes the ledger and its referenced Objects, on and
+The daily Workshop backup includes the ledger and its referenced Objects, on and
 off the host. Close these gaps before the transcript moves into the ledger:
 
 - **Size.** Every backup copies all Objects again, within fixed limits (90 s
@@ -279,7 +279,7 @@ or independently polls tokens.
 Enforce static `placement.toml` and root-owned `machine-floor.toml` rules
 for `pin_runtime_host`, `allow_fallback_hosts`, `deny_vendors`,
 `allow_duplicate_login` and directional peer RPC allowlists. Apply the
-OVH runtime-only boundary of req-4p2k7a on every leg. Rust Core contains
+Studio runtime-only boundary of req-4p2k7a on every leg. Rust Core contains
 zero provider-specific branches.
 
 The generic pre-release `passthrough_equivalence_check` compares executable
@@ -406,8 +406,8 @@ before it may own a Claude session.
 
 Rollout rules:
 
-1. No migration stage deploys to OVH. Machine host, worker, Claude Plugin and
-   the desired component and Plugin set for OVH stay as they are. A published
+1. No migration stage deploys to Studio. Machine host, worker, Claude Plugin and
+   the desired component and Plugin set for Studio stay as they are. A published
    component can reach a connected Machine by itself, so compare that set
    before and after every Controller release.
 2. A Controller release of the migration carries no change of
@@ -416,9 +416,9 @@ Rollout rules:
    for seven days. Move one idle session first, then wait one day. Then move
    idle sessions one at a time. A busy session, or one with an uncertain prompt,
    does not move.
-4. Watch these on Hawk before the first move, one hour after each step and once
+4. Watch these on Workshop before the first move, one hour after each step and once
    a day, from the Store opened read-only (`mode=ro`) and the Controller logs.
-   Never ask OVH or Claude for them.
+   Never ask Studio or Claude for them.
    - `prompt_dispatches` of `claude-code` sessions: prompts per minute, hour and
      day, `origin`, and more than one dispatch of the same text
    - `runtime_incidents` of `claude-code` sessions by `classification`
@@ -442,7 +442,7 @@ Rollout rules:
 - Verified-by: `test:components/server-accounts/src/server/routes/tests/usage_restart.rs::restarts_and_refreshes_do_not_collect_claude_usage_more_often`
 - Verified-by: `test:components/server-accounts/src/server/routes/tests/usage_restart.rs::a_collection_cut_off_by_a_restart_is_not_repeated_early`
 - Verified-by: `test:components/server-accounts/src/server/routes/tests/usage_restart.rs::a_scheduled_claude_reset_is_sent_once_across_restarts`
-- Verified-by: manual:Before and after each migration release compare the desired OVH set and the values of rule 4 with the week before.
+- Verified-by: manual:Before and after each migration release compare the desired Studio set and the values of rule 4 with the week before.
 
 ### ADDED req-ab5310: History is pruned, receipts and work are not
 
@@ -558,7 +558,7 @@ Core rows while a backup runs. A turn commits within 10 ms at the median and
 
 **The median meets the budget. The 99th percentile follows the sync latency of
 the disk: fast0 misses it under build load, the root disk met it in one short
-run.** The runs in this table are of 2026-12-22 on Hawk, on fast0 (XFS), with an unoptimised build, a 512 MiB ledger and backups back to back in
+run.** The runs in this table are of 2026-12-22 on Workshop, on fast0 (XFS), with an unoptimised build, a 512 MiB ledger and backups back to back in
 the second minute. All values are milliseconds, p50 / p99.
 
 | Run | Load average | Turn, no backup | Turn, backups | Append, no backup | Append, backups |
@@ -607,7 +607,7 @@ Stage 6 measures the commit time on the live ledger while sessions move. If the
    next move.
 3. If the disk is slow, find what writes to it and slow that down or move it
    away, backups and builds first.
-4. If that is not enough, ask the owner of Hawk for a disk share for Matrix.
+4. If that is not enough, ask the owner of Workshop for a disk share for Matrix.
    `matrix.service` has `IOWeight=2000`, but no I/O controller uses it today.
    Building SQLite with `fdatasync` also shortens each sync. It rebuilds the
    worker and Machine too, so it is a release of its own.
@@ -777,10 +777,10 @@ Source: `components/server-runtime/src/widgets.rs`,
 - Verified-by: `test:components/server-runtime/src/rich_packs/tests.rs::retired_kinds_and_nested_channels_are_denied_before_publication`
 - Verified-by: `test:components/server-runtime/src/rich_packs/tests.rs::reports_preserve_inert_text_but_reject_hidden_fields`
 
-### MODIFIED req-ev1a05 @ sha256:1ece453b9ef1: Environments never change what Claude or its runtime sees
+### MODIFIED req-ev1a05 @ sha256:1d7d39a49c0f: Environments never change what Claude or its runtime sees
 
-Starting in Phase 1a bind OVH `claude-code` to `NativePassthrough` and
-`NativeOwned` under req-ab5308. Pin OVH with no fallback or second
+Starting in Phase 1a bind Studio `claude-code` to `NativePassthrough` and
+`NativeOwned` under req-ab5308. Pin Studio with no fallback or second
 login. Require the generic `passthrough_equivalence_check` before every
 release.
 
@@ -795,7 +795,7 @@ The test suite compares the assembled startup context with and without an
 environment, using a project whose shell supplies a
 different `git`, sets `GIT_DIR` and whose hook writes `CLAUDE.local.md`. Before each production step, compare
 executable digest, arguments, variable names, unit properties and observed
-egress address on OVH. Any difference blocks rollout.
+egress address on Studio. Any difference blocks rollout.
 
 This lowers operational risk. It does not guarantee Anthropic's account
 decisions.
@@ -808,8 +808,8 @@ now that the Controller carries an environment.
 - Verified-by: `test:components/machine/src/peer_runtime/tests.rs::gate_checks_each_canonical_field_and_rejects_malformed_descriptors`
 - Verified-by: `test:components/machine/src/passthrough_policy/tests.rs::pin_allows_only_the_pinned_host_or_an_explicit_fallback`
 - Verified-by: `test:components/machine/src/passthrough_policy/tests.rs::duplicate_login_requires_opt_in_and_never_overrides_a_vendor_denial`
-- Verified-by: manual:Compare the OVH Claude launch and egress address before and after each rollout step
-- Verified-by: manual:Compare the OVH baseline with the candidate, including hooks and Skills. Refuse fallback placement and duplicate login.
+- Verified-by: manual:Compare the Studio Claude launch and egress address before and after each rollout step
+- Verified-by: manual:Compare the Studio baseline with the candidate, including hooks and Skills. Refuse fallback placement and duplicate login.
 
 ### MODIFIED req-g10003 @ sha256:ccd178615b7b: Explicit effect and durable receipt
 

@@ -174,6 +174,16 @@ export function usageCardResetSchedule(card: UsageAccountCard): { fire_at_ms: nu
   return typeof schedule?.fire_at_ms === "number" ? schedule : undefined;
 }
 
+/** The card's one sentence about scheduled resets that are paused or were
+ * withdrawn. A pause concerns only a card that has a schedule or can set one. */
+export function usageResetNotice(card: UsageAccountCard): { paused: boolean; message: string } | undefined {
+  const notice = card.native?.reset_notice;
+  if (typeof notice?.message !== "string") return undefined;
+  const paused = notice.kind === "paused";
+  if (paused && usageCardResetSchedule(card) === undefined && usageResetTarget(card) === undefined) return undefined;
+  return { paused, message: notice.message };
+}
+
 /** Why a card whose own usage reports an available reset cannot spend it,
  * so the card says so instead of only hiding the action. */
 export function usageResetUnavailableMessage(card: UsageAccountCard): string | undefined {

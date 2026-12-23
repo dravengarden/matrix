@@ -3,7 +3,7 @@
 # With --workers, also select the release's worker bundle: idle sessions are
 # hibernated first (through this computer's `matrix login`) and adopt it when
 # next opened; busy ones at their native safe boundary.
-# See docs/ovh-machine-maintenance.md.
+# The runbook is in the private deployment repository.
 # With --max-sessions N, also set the host's worker capacity in the same
 # guarded transition (the flag in the drop-in wins over the Device file).
 # With --controller-url URL, also move the host to that Controller origin.

@@ -1,4 +1,4 @@
-# Antigravity real accounts on OVH — design
+# Antigravity real accounts on Studio — design
 
 Status: design, revision 7, 2026-11-28 (implementation in progress; the
 "Revision 7: elastic account homes" section takes precedence over R3-7's
@@ -35,14 +35,12 @@ which take precedence over earlier sections where they differ.
 
 ## Owner decisions (2026-11-18)
 
-- Four real Google accounts, each a named Matrix account the owner names, each
-  signed in by the owner personally.
-- Runtime and sign-in on **OVH**: sign-in only in that account's isolated
-  Machine browser on OVH; `agy` runs on OVH while workspace tools execute on
-  the session's development Machine.
-- The dedicated test account goes through the whole flow on OVH and a soak
-  first; real accounts are then admitted one at a time, each after a soak.
-- All accounts share OVH's IPv4 egress.
+- Each Google account is a named Matrix account and is signed in by its owner.
+- One Machine per account: runtime, sign-in and the account's isolated browser
+  are on the same Machine, here **Studio**, and use its IPv4 egress. Workspace
+  tools execute on the session's development Machine.
+- A dedicated test account goes through the whole flow first; other accounts
+  are then admitted one at a time.
 - Isolation is done properly before any real account: an OS identity per
   account, not same-user confinement.
 
@@ -51,9 +49,9 @@ which take precedence over earlier sections where they differ.
 The design keeps Matrix's recorded trust boundary
 ([`requirements.md`](requirements.md), [Machine browser](machine-browser.md#account-isolation-core-requirement)):
 root, the Machine supervisor and same-user host processes on a Machine are
-trusted. Revision 2's review asked to treat every `ubuntu` process on OVH as
+trusted. Revision 2's review asked to treat every `ubuntu` process on Studio as
 hostile; the owner declined that model because no model-driven code runs as
-`ubuntu` on OVH: Claude and Codex sessions there are split-execution runtimes
+`ubuntu` on Studio: Claude and Codex sessions there are split-execution runtimes
 whose tools execute on the development Machine, and Antigravity's run in its
 own identity (below). A malicious vendor runtime is trusted to the same degree
 as the Machine itself.
@@ -72,18 +70,18 @@ other account and to the rest of the host.
 3. Even if an Antigravity hook fails, the model cannot read its own account's
    OAuth token through `agy`'s tools (two independent denial layers).
    On 2026-12-03 the owner approved an exception for interactive
-   `direct-native` sessions on Hawk, Falcon, and MacBook Air. These sessions
+   `direct-native` sessions on Workshop, Attic, and laptop. These sessions
    may run native tools inside their own account's credential boundary, as
    native Codex and Claude do on personal development Machines. This
    exception applies only to the session's own credential
-   access. Enforce cross-account isolation for all roles. OVH
+   access. Enforce cross-account isolation for all roles. Studio
    `split-execution`, every `managed-read-only` session, and every read-only
    subagent require own-token isolation even with hooks disabled, with full
    [R3-3 confinement](#revision-4-amendments) on Linux and verified OS
    confinement on Darwin. See [Phase 2.2A](phase2-antigravity-direct-tasks-acpv2-plan.md#30-required-pre-implementation-owner-trust-boundary-decision-r3-2)
    for the admission and canary gates.
 4. Every Antigravity network connection, including login and logout, is IPv4.
-5. No credential leaves OVH; Matrix never reads it.
+5. No credential leaves Studio; Matrix never reads it.
 
 ## Direct-native runtime enforcement
 
@@ -111,11 +109,11 @@ execution whose pin would be released.
 ## Why separate OS identities
 
 Same-user Landlock confinement (revision 1) fails on these kernels: pathname
-Unix-socket restriction needs Landlock ABI 9, and Hawk reports 7, OVH 8
+Unix-socket restriction needs Landlock ABI 9, and Workshop reports 7, Studio 8
 **[R1-1]**. Other Providers' same-user processes would keep plain file access
 to the tokens **[R1-2]**.
 
-**Spike on OVH (2026-11-18, transient units, removed afterwards):** a
+**Spike on Studio (2026-11-18, transient units, removed afterwards):** a
 `systemd-run --pipe --wait` system unit with a dedicated identity,
 `ProtectHome=tmpfs`, `ProtectSystem=strict`, `PrivateTmp=yes`,
 `NoNewPrivileges=yes` and `RestrictAddressFamilies=AF_INET AF_UNIX
@@ -139,9 +137,9 @@ Controller ── Machine (ubuntu) ── worker (ubuntu)
 
 ### Sandbox daemon
 
-A static Rust binary `cowboy-account-sandbox`, built on Hawk from this
-repository and installed by Columbus `machines/ovh` host configuration with an
-activation receipt (OVH builds nothing), as a socket-activated root system
+A static Rust binary `cowboy-account-sandbox`, built on Workshop from this
+repository and installed by Columbus `machines/studio` host configuration with an
+activation receipt (Studio builds nothing), as a socket-activated root system
 service on `/run/cowboy-account-sandbox/socket`, mode 0660, group
 `cowboy-sandbox` (members: `ubuntu`). The caller is the trusted Machine; the
 protocol is still narrow (defense in depth, simple audit):
@@ -218,7 +216,7 @@ returned to the worker as daemon-created pipes. Properties:
 | Identity | `User=cga-<key>`, `Group=cga-<key>`, `SupplementaryGroups=` none |
 | Filesystem | `ProtectSystem=strict`, `ProtectHome=tmpfs`, `PrivateTmp=yes`, `PrivateDevices=yes`, `TemporaryFileSystem=/var/lib/cowboy-account-sandbox`, `BindPaths=` the account `home` and this unit's ledger, `BindReadOnlyPaths=` the runtime store entry |
 | Process | `NoNewPrivileges=yes`, `RestrictSUIDSGID=yes`, `LockPersonality=yes`, `ProtectKernelTunables/Modules/Logs=yes`, `ProtectControlGroups=yes`, `ProtectClock=yes`, `ProtectHostname=yes`, `RestrictNamespaces=yes`, `RestrictRealtime=yes`, `MemoryDenyWriteExecute=no` (Node JIT), `SystemCallArchitectures=native`, `SystemCallFilter=@system-service` without `io_uring_*`, `SystemCallErrorNumber=ENOSYS` (a filtered call fails instead of killing the process: Node's libuv probes `io_uring_setup` and falls back on `ENOSYS`), `CapabilityBoundingSet=` empty, `ProtectProc=invisible`, `ProcSubset=pid`, `PrivateIPC=yes`, `RemoveIPC=yes`, `UMask=0077` |
-| Network | `RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK`; `IPAddressDeny=localhost link-local multicast` so no host loopback service is reachable **[R2-6]**; acceptance enumerates OVH's abstract Unix sockets and pathname sockets reachable from the unit |
+| Network | `RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK`; `IPAddressDeny=localhost link-local multicast` so no host loopback service is reachable **[R2-6]**; acceptance enumerates Studio's abstract Unix sockets and pathname sockets reachable from the unit |
 | Environment | closed: `HOME`, `PATH`, `LANG`, `TZ`, `TMPDIR`, `AGY_CLI_DISABLE_AUTO_UPDATE=true`, `DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent`, `CREDENTIALS_DIRECTORY` **[R1-4]** |
 | Resources | per unit `MemoryMax`, `TasksMax`; `Slice=cowboy-accounts-<key>.slice` (at most `max_runtime_units` `runtime`/`probe` units and one `login`/`logout` unit per account; see Revision 6) under `cowboy-accounts.slice` with a host-wide `MemoryMax` and unit count; home size quota checked by the daemon before each start **[R2-18]** |
 
@@ -270,7 +268,7 @@ spawns `agy acp --disable-telemetry`, relays ACP and rewrites
 `runtime.isolation: "account_sandbox_v1"` (new optional runtime field, SDK
 floor raised; older hosts reject it). A Machine without a reachable daemon
 reports the Provider unavailable and refuses every launch, login, logout and
-probe; the Hawk local mode is removed. Native login, logout and cleanup call
+probe; the Workshop local mode is removed. Native login, logout and cleanup call
 the daemon; the worker starts the agent through it and relays the returned
 pipes; install probes use the `probe` mode.
 
@@ -340,7 +338,7 @@ proxy creates; readiness and tools share that connection.
 **Target permissions [R1-3].** Ordinary execution bindings forward requests
 unchanged; the facade is a model-driven agent with the same rights as a Claude
 or Codex session on the development Machine (full workspace and user access
-there). This is accepted and stated: the four Antigravity tokens are on OVH,
+there). This is accepted and stated: the four Antigravity tokens are on Studio,
 not on the target, so target access cannot cross Antigravity accounts. The
 facade still resolves every path against the session cwd and rejects paths
 outside the workspace root after `fs/canonicalize` (symlinks resolved on the
@@ -381,7 +379,7 @@ target's path (no files, no Git); the home has no guidance, skills, workflows
 or memories except what Matrix mounts (`GEMINI.md` absent; `agy`'s own
 `brain/` and memories are per account and contain only that account's
 Antigravity history); `--include-default-customizations=false`. The runtime
-OS equals the target's on Hawk (Linux); a different target OS is refused.
+OS equals the target's on Workshop (Linux); a different target OS is refused.
 Acceptance plants distinct canary guidance on the runtime side (a `GEMINI.md`
 in a test home and cwd) and the target, and requires that new, load, resume
 and compacted sessions never surface the runtime canary. If `agy` exposes a
@@ -391,7 +389,7 @@ content, separate from Matrix's routing instructions.
 
 **Declaration and placement.** `provider.execution-jsonrpc.v1` with the
 executor digest, only after native acceptance on an exact generation; installed
-on OVH; `--provider-runtime-machine antigravity=ovh`.
+on Studio; `--provider-runtime-machine antigravity=studio`.
 
 ## Account controls
 
@@ -438,7 +436,7 @@ A proven infrastructure interruption (unit lost, target lost) is
 
 ## Sign-in
 
-- The account's Machine browser on OVH, with `accounts.machine_browser` and
+- The account's Machine browser on Studio, with `accounts.machine_browser` and
   the account's `browser_enabled`; one browser identity per account.
 - Browser profile state remains within the recorded same-user trust
   boundary of the Machine browser (owner decision); browsers of different
@@ -461,7 +459,7 @@ A proven infrastructure interruption (unit lost, target lost) is
 
 ## UX
 
-**Account card**: `Antigravity · <name>`, Machine OVH, state (Not signed in ·
+**Account card**: `Antigravity · <name>`, Machine Studio, state (Not signed in ·
 Signed in · Verification required · Location unsupported · Rate limited until
 … · Suspended · Blocked · Needs attention), "In use by 1 turn", usage "Not
 available", the notice "Use of a personal Google account in Matrix is not
@@ -482,25 +480,24 @@ why.
 
 1. Implement: sandbox daemon and host configuration; Machine integration;
    proxy and facade; controls; UX. Gates and Codex review per step.
-2. Release; OVH host activation; OVH Machine maintenance; install on OVH.
+2. Release; Studio host activation; Studio Machine maintenance; install on Studio.
 3. Test account: admit; sign-in; isolation canaries (from account A's unit,
    and from an `ubuntu` process, reads of account B's token, `ubuntu`'s home
    and another Provider's credential fail; daemon refuses foreign argv and
    reused generations); IPv4 evidence; Phase 4 native acceptance; refusal
    evidence; controls.
-4. Test-account soak: 3 days of ordinary use with no verification or
-   enforcement signal; receipts kept.
-5. Real account 1; soak 2 days; then 2, 3, 4, each after the previous soak.
-   Stop conditions: any verification, location, suspension or unknown refusal
-   on any account halts further admissions until the owner decides.
+4. Ordinary use of the test account for some days; receipts kept.
+5. Further accounts, one at a time. Any verification, location, suspension or
+   unknown refusal on an account stops further admissions until the owner
+   decides.
 
 ## Revision 4 amendments
 
-- **[R3-1] Owner decision: accepted.** Every agent session on Hawk runs as
-  `draven`, whose operator SSH reaches OVH as root (`ssh ovh`, passwordless
-  sudo). A prompt-injected session of any Provider can therefore reach every
-  account's state through root on OVH. The owner accepted this residual risk on
-  2026-11-18 rather than restricting operator access; it is listed below.
+- **[R3-1] Operator access.** An agent session that runs as the operator's own
+  user holds the operator's administrative access to other Machines, and with it
+  every account's state there. Account isolation protects against other account
+  sandboxes, not against the operator identity; a deployment that needs more
+  runs agents under a separate user. It is listed below as a residual risk.
 - **[R3-2] Privileged traversal.** Every daemon operation inside an account
   tree (cleanup, token removal, ledger and size reads) opens paths with
   `openat2(RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS |
@@ -509,11 +506,11 @@ why.
 - **[R3-3] Host IPC and addresses.** The unit is started through the daemon's
   own `exec-confined` mode as `ExecStart` wrapper, which applies Landlock
   scoping (`LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET | LANDLOCK_SCOPE_SIGNAL`, ABI 6,
-  available on OVH's ABI 8) before exec, so abstract sockets and signals outside
+  available on Studio's ABI 8) before exec, so abstract sockets and signals outside
   the unit are unreachable. `/run` and `/var/run` are masked
   (`TemporaryFileSystem=`), re-exposing only the unit's own bridge socket and
   `/run/systemd/resolve` read-only. `IPAddressDeny=localhost link-local
-  multicast` plus OVH's own addresses and RFC 1918/6598 ranges, with
+  multicast` plus Studio's own addresses and RFC 1918/6598 ranges, with
   `IPAddressAllow=127.0.0.53/32` for the resolver stub. Acceptance attempts
   connections to host sockets and services and requires refusal.
 - **[R3-4] Daemon account fence.** `stop-account` first persists
@@ -527,7 +524,7 @@ why.
   fence, and terminates recorded processes on cancel, turn end, unit loss and
   teardown, observing completion through `process/read` rather than waiting
   for a consumed `process/exited`. The Machine persists pending terminations
-  per execution binding; if the worker dies or OVH reboots, the Machine
+  per execution binding; if the worker dies or Studio reboots, the Machine
   re-opens the binding on reconnect and completes them. A reservation (even a
   forced release) settles only with target termination evidence or the
   target's proof the process is gone.
@@ -734,7 +731,7 @@ R3-4, R3-9, R3-10, R3-13 and R3-16, with these concrete choices:
   checked first; nothing is resent).
 - **Sign-in dialog** copy is Provider-neutral.
 
-## Step 4 acceptance (Hawk, 2026-11-18)
+## Step 4 acceptance (Workshop, 2026-11-18)
 
 Run with the dedicated test account's home, the official `agy` 1.5.9, no
 daemon, and `bwrap` standing in for the unit: the target path hidden by an
@@ -778,7 +775,7 @@ target directory as a `unix:` execution endpoint.
 
 The owner accepted the `PreToolUse` hook as the only layer that denies `agy`'s
 read-only built-ins (`read_file` and the other tools that never ask
-permission), so Antigravity runs like every other Provider: `agy` on OVH,
+permission), so Antigravity runs like every other Provider: `agy` on Studio,
 workspace tools on the session's development Machine. Antigravity 0.2.2
 (component release 3.117.0) declares `provider.execution-jsonrpc.v1` with the
 same `jsonrpc_v1` executor digest as Claude and Codex.
@@ -797,7 +794,7 @@ independent layer.
 
 An Antigravity session gets what a Claude or Codex session on the same
 runtime gets: Matrix MCP (with managed calls), the folder's MCP bindings
-(Suger, ...) and Zion memory (recall, learning and its tools). The worker,
+(Acme, ...) and Zion memory (recall, learning and its tools). The worker,
 not the confined proxy, runs and admits all of it (first review: call
 `call-a72162e8a6fca973f1a15f84`).
 
@@ -1114,11 +1111,11 @@ part of the "Daemon" decision; everything else in Revision 5 holds.
   socket and process ledger live under its own `units/<nonce>/` directory, so
   units of one account never share a per-unit path.
 - **Resources.** A live runtime unit measured about 190 MiB (peak 220 MiB,
-  29 tasks) on OVH; each unit keeps `MemoryMax=3G`, `MemorySwapMax=0` and
-  `TasksMax=512`. Eight per account covers the owner's parallel work (OVH's
+  29 tasks) on Studio; each unit keeps `MemoryMax=3G`, `MemorySwapMax=0` and
+  `TasksMax=512`. Eight per account covers the owner's parallel work (Studio's
   Machine admits 40 sessions over every Provider) while a runaway client
   cannot start unbounded units. The bound is per account; the host-wide
-  budget of all accounts belongs to the host configuration (an OVH
+  budget of all accounts belongs to the host configuration (a Studio
   `cowboy-accounts.slice` memory and task drop-in), not to the daemon.
 
 **Residuals.**
@@ -1141,7 +1138,7 @@ part of the "Daemon" decision; everything else in Revision 5 holds.
 
 ## Revision 7: elastic account homes (2026-11-28)
 
-**Incident.** On 2026-11-28 an OVH account's home (2 GiB, grown by hand to
+**Incident.** On 2026-11-28 a Studio account's home (2 GiB, grown by hand to
 4 GiB three days earlier) filled up: `agy` keeps every conversation of every
 recoverable session (`conversations/<id>.db` plus `brain/<id>/`, 50 to 550
 MiB each for long sessions) and 33 live sessions held 2.9 GiB. `agy` logged
@@ -1219,7 +1216,7 @@ referenced conversation must never be removed while its session can resume:
 
 Google meters an Antigravity account's Gemini models ("Gemini Models") and
 third-party models ("Claude and GPT models") in separate quotas. On
-2026-11-24 four parallel Claude review sessions used up Husky's Claude and GPT
+2026-11-24 four parallel Claude review sessions used up one account's Claude and GPT
 five-hour window; their `429 RESOURCE_EXHAUSTED` parked the whole account for
 the default hour, although Gemini had its full quota and the Claude window
 reset four hours later. The rate limit is therefore scoped:
@@ -1351,7 +1348,7 @@ browser tools stay outside the allow-list.
 Reachability is the unit's, not the hook's: the account unit has only
 `AF_INET`/`AF_UNIX`/`AF_NETLINK` and `IPAddressDeny=` always covers loopback,
 link-local (cloud metadata), multicast, RFC 1918 and `100.64.0.0/10`, plus the
-host's own public address on OVH (`ip_deny`); only the resolver stub
+host's own public address on Studio (`ip_deny`); only the resolver stub
 `127.0.0.53` is allowed. These are packet filters, so `0.0.0.0` or a DNS name
 that resolves to a private address are refused too; the 2026-11-18 daemon
 acceptance saw TCP to `127.0.0.1`, the host's public address and a Tailscale
@@ -1469,7 +1466,7 @@ refreshes, writes or prints the token, and without a token or a valid summary
 validates and projects the result; its command and wire are unchanged.
 
 **Gemini quota (2026-11-21).** `retrieveUserQuotaSummary` covers only
-third-party models: for Husky (Google AI Pro) it answered one group, "Claude
+third-party models: for a Google AI Pro account it answered one group, "Claude
 and GPT models" (`3p-5h`, `3p-weekly`), so the card showed no Gemini row.
 Gemini's quota is reported per model by Cloud Code's
 `v1internal:fetchAvailableModels` (the catalogue `agy` loads), as
@@ -1491,7 +1488,7 @@ depend on the request's `User-Agent`, not on the account: a capture of
 `agy` 1.5.9's own request (body `{"project":"aicode-consumers"}`, user agent
 `antigravity/cli/1.5.9 (aidev_client; os_type=linux; arch=amd64; cl=…;
 auth_method=consumer)`) returned "Gemini Models" for a free account, and for
-Husky the same token answers three groups as soon as the user agent starts
+the Pro account the same token answers three groups as soon as the user agent starts
 with `antigravity/cli/<version>`: "Gemini Models" (`gemini-weekly`,
 `gemini-5h`), "Claude and GPT models" (`3p-weekly`, `3p-5h`) and "Gemini 4
 Argon" (`gemini-argon-wtu-weekly`, Pro's separate Argon quota). `antigravity`,
@@ -1505,7 +1502,7 @@ before. With the summary's Gemini groups the catalogue group is not added.
 **Egress decides location (2026-11-21).** Gemini models answer
 `FAILED_PRECONDITION` "User location is not supported for the API use" when
 `agy` reaches Google over the host's IPv6 address, while the same account,
-model and prompt succeed over IPv4 (Husky, Gemini 4 Hydrogen; the
+model and prompt succeed over IPv4 (Gemini 4 Hydrogen; the
 Claude models succeed either way). The account units are IPv4-only
 (`network: ipv4_only_v1`), so production sessions are unaffected; a
 diagnostic `agy` run outside a unit must also be restricted to IPv4
@@ -1529,7 +1526,7 @@ the account controls (the plan its sessions report); the Subscriptions card's
   credential.
 - Print mode has no telemetry switch; `agy` may record a local analytics event
   for the command.
-- Acceptance items on a signed-in OVH account: the exact report and window
+- Acceptance items on a signed-in Studio account: the exact report and window
   labels, the absence of any turn in `num_turns`/the quota, and a report
   beside running `acp` units.
 - No new sign-in is needed after an upgrade: the account's credential lives in
@@ -1745,12 +1742,11 @@ waiting, so a model can run two at once and collect both.
   conversation on disk. The frames of a session still opening are held until
   the worker has been told of the child, so its setup traffic is never read as
   the parent's. Child text is never recorded as the owner's memory.
-- **Account risk.** The child's prompts are agent-initiated requests on a
-  consumer subscription inside the owner's own turn: the owner accepted that
-  (requirements, Antigravity consumer-subscription boundary). Managed calls
-  keep the read-only profile and no subagents.
+- **Requests.** The child's prompts are agent-initiated requests inside the
+  owner's own turn (requirements, Antigravity consumer-subscription boundary).
+  Managed calls keep the read-only profile and no subagents.
 
-Accepted with real traffic on 2026-11-22 ([rollout](releases/antigravity-subagents-3-134-rollout-2026-11-22.md)):
+Accepted with real traffic on 2026-11-22:
 `agy` 1.5.9 runs the child session while the parent's tool call is open, sends a
 per-child `model` configuration (the row shows "Gemini 4 Hydrogen"), and
 answers a cancelled child prompt; two children ran at once and a row Stop
@@ -1775,14 +1771,14 @@ fail-closed paths (unit tests only).
 ## Residual risks
 
 - **Accepted by the owner (R3-1):** a prompt-injected agent session of any
-  Provider on Hawk can reach root on OVH through the operator SSH route and
+  Provider on Workshop can reach root on Studio through the operator SSH route and
   read every account's state.
 
 - Linkage of the accounts by shared egress, host fingerprint and timing.
 - Same-user (`ubuntu`) host processes and the Machine are trusted (owner
   decision): a malicious vendor runtime of another Provider could drive the
   daemon or the account browser. No model-driven code runs as `ubuntu` on
-  OVH.
+  Studio.
 - Workspace tools run with the session's full rights on the development
   Machine.
-- Root on OVH can read every account's state.
+- Root on Studio can read every account's state.

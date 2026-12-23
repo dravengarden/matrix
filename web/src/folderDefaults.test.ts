@@ -33,7 +33,7 @@ test("creation saves only explicit defaults and rejects malformed drafts atomica
     id: "root",
     name: "Root",
     parent: null,
-    defaults: { project: "suger", machine: "hawk", provider: "claude-code" },
+    defaults: { project: "acme", machine: "hawk", provider: "claude-code" },
   });
   const overrides = { project: null, provider: "codex" };
   const tree = m.create(parent, {
@@ -66,7 +66,7 @@ test("directory defaults inherit independently, block, restore, and track moves"
     id: "root",
     name: "Root",
     parent: null,
-    project: "suger",
+    project: "acme",
   });
   tree = m.create(tree, { id: "child", name: "Child", parent: "root" });
   tree = m.defaults(tree, {
@@ -74,7 +74,7 @@ test("directory defaults inherit independently, block, restore, and track moves"
     values: { machine: "hawk", provider: "claude-code" },
   });
   assertEquals(resolveFolderDefaults(tree, "child"), {
-    values: { project: "suger", machine: "hawk", provider: "claude-code" },
+    values: { project: "acme", machine: "hawk", provider: "claude-code" },
     sources: { project: "root", machine: "root", provider: "root" },
   });
   tree = m.defaults(tree, {
@@ -87,7 +87,7 @@ test("directory defaults inherit independently, block, restore, and track moves"
     provider: "codex",
   });
   tree = m.defaults(tree, { id: "child", values: {}, inherit: ["project"] });
-  assertEquals(resolveFolderDefaults(tree, "child").values.project, "suger");
+  assertEquals(resolveFolderDefaults(tree, "child").values.project, "acme");
   tree = m.move(tree, { id: "child", parent: null });
   assertEquals(resolveFolderDefaults(tree, "child").values, {
     provider: "codex",

@@ -5,7 +5,7 @@ Owner: Matrix Controller store.
 
 ## Problem
 
-On 2026-12-09 (11:16–13:20 UTC, Hawk) Desktop prompt confirmation
+On 2026-12-09 (11:16–13:20 UTC, Workshop) Desktop prompt confirmation
 (`delivery_confirmed`, send → durable queue confirmation) reached p95 10.6 s
 and max 27.2 s (n=27) while local persistence stayed under 300 ms. In the same
 windows the Controller journal logged 55 sqlx `slow statement` warnings
@@ -17,7 +17,7 @@ which matches SQLite's busy-handler sleep schedule. `matrix.service`,
 `matrix-machine.service`, host fsync latency (p50 0.9 ms) and cgroup PSI were
 all quiet at the time, so the stall is internal to the Controller. Machine
 runtime frame writes then hit the 15 s `WEBSOCKET_FRAME_SEND_TIMEOUT`, both
-Hawk and OVH Machine connections were torn down, and an in-flight prompt was
+Workshop and Studio Machine connections were torn down, and an in-flight prompt was
 retained as a draft.
 
 The existing evidence only shows **waiters**. Nothing records which
