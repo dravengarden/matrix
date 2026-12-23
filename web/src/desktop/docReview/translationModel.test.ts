@@ -145,6 +145,7 @@ test("cached text of the whole document comes first and is never sent to the pro
 test("a failed lookup translates as usual, in viewport priority order with a small first batch", async () => {
   const units = [0, 1, 2, 3].map((i) => unit(i, "word ".repeat(150)));
   const calls: string[][] = [];
+  const failures: unknown[] = [];
   const queue = new TranslationQueue(
     units,
     async (batch) => {
@@ -153,6 +154,7 @@ test("a failed lookup translates as usual, in viewport priority order with a sma
     },
     () => {},
     () => Promise.reject(new Error("HTTP 404")),
+    (error) => failures.push(error),
   );
   try {
     // Scrolling up: the row being read, then the nearest rows above it.
@@ -161,6 +163,7 @@ test("a failed lookup translates as usual, in viewport priority order with a sma
     await tick();
     await tick();
     assert.deepEqual(calls, [["3"], ["2", "1", "0"].slice(0, 2), ["0"]]);
+    assert.deepEqual(failures, [new Error("HTTP 404")]);
   } finally {
     queue.dispose();
   }

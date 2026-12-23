@@ -205,13 +205,15 @@ export class TranslationQueue {
     ) => Promise<TranslationResponse>,
     private readonly publish: (view: TranslationView) => void,
     private readonly lookup?: (blocks: readonly TranslationBlock[]) => Promise<TranslationResponse>,
+    private readonly onLookupFailure?: (error: unknown) => void,
   ) {
     this.unattended =
       units.reduce((sum, unit) => sum + estimatedTokens(unit.en_markdown), 0) <=
       WHOLE_DOCUMENT_TOKENS;
   }
 
-  /** Every cached translation of the document, the viewport's first. */
+  /** Every cached translation of the document, the viewport's first. Rejects
+   * when a page fails; the pages before it stay shown. */
   private async loadCached() {
     const lookup = this.lookup;
     if (!lookup) {
@@ -225,29 +227,33 @@ export class TranslationQueue {
       ...this.units.filter((unit) => wanted.has(unit.rowIndex)),
       ...this.units.filter((unit) => !wanted.has(unit.rowIndex)),
     ]);
-    try {
-      for (const page of pages) {
-        const reply = await lookup(page.map(wireBlock));
-        if (this.disposed) return;
-        const byId = new Map(reply.results.map((result) => [result.id, result]));
-        let found = false;
-        for (const unit of page) {
-          const hit = byId.get(unit.id);
-          if (hit?.status !== "verified" || this.results.has(unit.id)) continue;
-          const result = verifiedResponse(unit, hit);
-          if (result.status !== "verified") continue;
-          this.results.set(unit.id, result);
-          found = true;
-        }
-        if (found) {
-          this.providerModel ??= reply.provider_model;
-          this.emit();
-        }
-        this.lookupAdvanced("rest");
+    for (const page of pages) {
+      const reply = await lookup(page.map(wireBlock));
+      if (this.disposed) return;
+      const byId = new Map(reply.results.map((result) => [result.id, result]));
+      let found = false;
+      for (const unit of page) {
+        const hit = byId.get(unit.id);
+        if (hit?.status !== "verified" || this.results.has(unit.id)) continue;
+        const result = verifiedResponse(unit, hit);
+        if (result.status !== "verified") continue;
+        this.results.set(unit.id, result);
+        found = true;
       }
-    } catch {
-      // Cached text is an improvement, never a condition: translate as usual.
+      if (found) {
+        this.providerModel ??= reply.provider_model;
+        this.emit();
+      }
+      this.lookupAdvanced("rest");
     }
+    this.lookupAdvanced("done");
+  }
+
+  /** Cached text is an improvement, never a condition: after a failed lookup
+   * the queue translates as usual, and the owner records the failure. */
+  private lookupFailed(error: unknown) {
+    if (this.disposed) return;
+    this.onLookupFailure?.(error);
     this.lookupAdvanced("done");
   }
 
@@ -275,7 +281,8 @@ export class TranslationQueue {
     this.enabled = enabled;
     if (!enabled) this.retries.clear();
     // A hidden reader reports no rows: it neither looks up nor translates.
-    if (enabled && visible.length && this.lookupState === "new") void this.loadCached();
+    if (enabled && visible.length && this.lookupState === "new")
+      this.loadCached().catch((error: unknown) => this.lookupFailed(error));
     // Callers list rows by priority, not by position.
     const wanted = new Map(visible.map((row, priority) => [row, priority]));
     const inFlight = new Set(this.inFlight.map((unit) => unit.id));
