@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::machine_plugins::native_profile::purge::{
-    NativePurgeDispatchResult, NativePurgeOpState,
+    NativePurgeDispatchResult, NativePurgeOpState, PURGED_ALL_HOMES,
 };
 use crate::provider_account::{
     NativeConversationPurgeObservation, NativeConversationPurgeOutcome,
@@ -173,7 +173,7 @@ async fn execute(
         return NativePurgeDispatchResult::Observation(NativeConversationPurgeObservation {
             request: purge.clone(),
             outcome: NativeConversationPurgeOutcome::Purged,
-            detail: None,
+            detail: Some(PURGED_ALL_HOMES.into()),
         });
     }
     let already_started = prior_state == Some(NativePurgeOpState::Started);

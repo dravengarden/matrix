@@ -604,7 +604,7 @@ impl Broker {
             return Ok(false);
         }
         if self.args.spawn_mode == SpawnMode::SystemdUser {
-            let unit = format!("{}.service", worker_unit_name(&self.args.socket, sid));
+            let unit = self.worker_service(sid);
             if !systemd_exit::unit_inactive(&unit)
                 .await
                 .with_context(|| format!("checking worker unit state for {sid}"))?
@@ -612,6 +612,22 @@ impl Broker {
                 return Ok(false);
             }
         }
+        self.account_worker_receipt_quiesced(sid, retained_launch)
+            .await
+    }
+
+    fn worker_service(&self, sid: &str) -> String {
+        format!("{}.service", worker_unit_name(&self.args.socket, sid))
+    }
+
+    /// The journal half of [`Self::account_worker_exit_quiesced`], for a caller
+    /// that has just observed the worker unit inactive. A launch after that
+    /// observation journals an unexited receipt before it starts the unit.
+    async fn account_worker_receipt_quiesced(
+        &self,
+        sid: &str,
+        retained_launch: Option<&StartSession>,
+    ) -> Result<bool> {
         let store = &self.args.provider_store;
         store.reconcile_account_worker_boot(sid)?;
         let Some(mut receipt) = store.account_worker_exit_current(sid)? else {
@@ -770,18 +786,43 @@ impl Broker {
         {
             return Ok(false);
         }
-        if !self
-            .account_worker_exit_quiesced(sid, retained_launch.as_ref())
-            .await?
-        {
+        if self.has_account_worker_owner(sid) {
             return Ok(false);
         }
-        if crate::provider_account::named_only(provider_id)
-            && !self.confirm_account_unit_gone(sid).await
-        {
-            return Ok(false);
+        // The caller confirms the account's legacy `cga-*` units once. It holds
+        // for every session, so this must not repeat it for each of them.
+        self.account_worker_receipt_quiesced(sid, retained_launch.as_ref())
+            .await
+    }
+
+    /// Cheap answers first: a worker this broker owns needs no process, and
+    /// one bounded query covers the units of every other candidate.
+    async fn native_conversation_units_quiesced(
+        &self,
+        candidates: &BTreeSet<String>,
+        provider_id: &str,
+        account_id: &crate::provider_account::ProviderAccountId,
+    ) -> Result<bool> {
+        for sid in candidates {
+            if self.has_account_worker_owner(sid)
+                && self.current_agent_account_matches(sid, provider_id, account_id)?
+            {
+                return Ok(false);
+            }
         }
-        Ok(true)
+        if self.args.spawn_mode != SpawnMode::SystemdUser {
+            return Ok(true);
+        }
+        let mut units = Vec::with_capacity(candidates.len());
+        for sid in candidates {
+            if self.current_agent_account_matches(sid, provider_id, account_id)? {
+                units.push(self.worker_service(sid));
+            }
+        }
+        let inactive = systemd_exit::inactive_units(&units)
+            .await
+            .context("checking the worker units of the account")?;
+        Ok(units.iter().all(|unit| inactive.contains(unit)))
     }
 
     /// Verify that EVERY potentially relevant writer for `(provider_id, account_id)`
@@ -805,6 +846,12 @@ impl Broker {
             );
         }
         candidates.insert(source_session_id.to_owned());
+        if !self
+            .native_conversation_units_quiesced(&candidates, provider_id, account_id)
+            .await?
+        {
+            return Ok(false);
+        }
         let declaration_pins_target = |launch: &StartSession| {
             launch.provider == provider_id
                 && &launch.provider_account_id == account_id
@@ -1648,6 +1695,19 @@ pinned_custody_allowed = ["matrix-pi-anthropic"]"#,
                 r#"#!/bin/sh
 set -eu
 test "$1" = --user && test "$2" = show || exit 1
+if [ "${4:-}" = -- ]; then
+    shift 4
+    printf '%s\n' "$#" >> "$COWBOY_ACCOUNT_FENCE_TEST_SYSTEMD_ROOT/batches"
+    for unit in "$@"; do
+        if [ -f "$COWBOY_ACCOUNT_FENCE_TEST_SYSTEMD_ROOT/$unit.show" ]; then
+            cat "$COWBOY_ACCOUNT_FENCE_TEST_SYSTEMD_ROOT/$unit.show"
+        else
+            printf 'Id=%s\nLoadState=not-found\nActiveState=inactive\nJob=\n' "$unit"
+        fi
+        printf '\n'
+    done
+    exit 0
+fi
 file="$COWBOY_ACCOUNT_FENCE_TEST_SYSTEMD_ROOT/$3"
 printf 'show\n' >> "$file.calls"
 if [ -f "$file.pause" ]; then
@@ -1822,6 +1882,62 @@ fi
                     .unwrap();
                 assert_unconfirmed(&broker, &account, sid).await;
             }
+        }
+
+        /// An account keeps a receipt for every session it ever ran. One
+        /// process for each of them cannot end within a purge attempt.
+        #[tokio::test]
+        async fn native_quiescence_asks_systemd_once_for_many_retired_sessions() {
+            let Some(root) =
+                systemd_fixture("native_quiescence_asks_systemd_once_for_many_retired_sessions")
+                    .await
+            else {
+                return;
+            };
+            let (broker, account) = broker_fixture(&root, SpawnMode::SystemdUser);
+            let store = &broker.args.provider_store;
+            for index in 0..100 {
+                let sid = format!("sess-retired-{index}");
+                let launch = store.begin_account_worker(&sid, &account).unwrap();
+                store
+                    .record_account_worker_exit_current(&sid, &account, launch)
+                    .unwrap();
+            }
+            let batches = || std::fs::read_to_string(root.join("batches")).unwrap_or_default();
+            let processes = || {
+                std::fs::read_dir(&root)
+                    .unwrap()
+                    .filter(|entry| {
+                        let name = entry.as_ref().unwrap().file_name();
+                        name.to_string_lossy().ends_with(".calls")
+                    })
+                    .count()
+            };
+
+            // A worker this broker owns answers without any process.
+            let owner = "sess-retired-99";
+            broker.launching.lock().insert(owner.into());
+            assert!(!native_quiesced(&broker, &account, "sess-deleted").await);
+            broker.launching.lock().remove(owner);
+            assert_eq!((batches().as_str(), processes()), ("", 0));
+
+            // 100 retired sessions and the deleted source session.
+            assert!(native_quiesced(&broker, &account, "sess-deleted").await);
+            assert_eq!((batches().as_str(), processes()), ("101\n", 0));
+
+            // One active unit, or one that systemd does not name, is not quiet.
+            let unit = broker.worker_service("sess-retired-50");
+            let show = root.join(format!("{unit}.show"));
+            for answer in [
+                format!("Id={unit}\nLoadState=loaded\nActiveState=active\nJob=\n"),
+                format!("Id={unit}\nLoadState=loaded\nActiveState=inactive\nJob=7 start\n"),
+                String::new(),
+            ] {
+                std::fs::write(&show, answer).unwrap();
+                assert!(!native_quiesced(&broker, &account, "sess-deleted").await);
+            }
+            std::fs::remove_file(show).unwrap();
+            assert!(native_quiesced(&broker, &account, "sess-deleted").await);
         }
 
         #[tokio::test]

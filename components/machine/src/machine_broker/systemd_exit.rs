@@ -1,11 +1,17 @@
 //! Evidence for one observed transient unit incarnation, never a stop ACK.
 use anyhow::{Context as _, Result, ensure};
-use std::{collections::BTreeMap, path::Path, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+    time::Duration,
+};
 use tokio::process::Command;
 
 use crate::machine_plugins::{MachinePluginStore, SystemdWorker};
 
 pub(super) use crate::runtime_wire::WORKER_LAUNCH_ENV as LAUNCH_ENV;
+
+const UNITS_PER_QUERY: usize = 128;
 
 /// A refusal happens before the worker enters the runtime. Retrying is safe
 /// only after the refused incarnation and its launcher have been settled.
@@ -200,13 +206,46 @@ pub(super) async fn unit_owns_worker(unit: &str, pid: u32) -> Result<bool> {
             == Some(pid))
 }
 
+fn inactive(fields: &BTreeMap<&str, &str>) -> bool {
+    fields.get("LoadState") == Some(&"not-found")
+        || (matches!(fields.get("ActiveState"), Some(&"inactive" | &"failed"))
+            && fields.get("Job").is_none_or(|job| job.is_empty()))
+}
+
 /// True when no incarnation of `unit` is loaded or running.
 pub(super) async fn unit_inactive(unit: &str) -> Result<bool> {
     let text = show(unit).await?;
-    let fields = fields(&text)?;
-    Ok(fields.get("LoadState") == Some(&"not-found")
-        || (matches!(fields.get("ActiveState"), Some(&"inactive" | &"failed"))
-            && fields.get("Job").is_none_or(|job| job.is_empty())))
+    Ok(inactive(&fields(&text)?))
+}
+
+/// The members of `units` with no loaded or running incarnation. One process
+/// answers for many units: an account keeps a receipt for every session it
+/// ever ran, so one process per unit does not end within a purge attempt. A
+/// unit that systemd does not name in its answer is not in the result.
+pub(super) async fn inactive_units(units: &[String]) -> Result<BTreeSet<String>> {
+    let mut result = BTreeSet::new();
+    for chunk in units.chunks(UNITS_PER_QUERY) {
+        let output = tokio::time::timeout(
+            Duration::from_secs(5),
+            Command::new("systemctl")
+                .kill_on_drop(true)
+                .args(["--user", "show", "--property=Id,LoadState,ActiveState,Job"])
+                .arg("--")
+                .args(chunk)
+                .output(),
+        )
+        .await??;
+        ensure!(output.status.success(), "unit query failed");
+        let text = String::from_utf8(output.stdout).context("invalid unit encoding")?;
+        for unit in text.split("\n\n").filter(|unit| !unit.trim().is_empty()) {
+            let fields = fields(unit.trim_matches('\n'))?;
+            if inactive(&fields) {
+                let id = fields.get("Id").context("unnamed unit observation")?;
+                result.insert((*id).to_owned());
+            }
+        }
+    }
+    Ok(result)
 }
 
 fn boot() -> Result<uuid::Uuid> {

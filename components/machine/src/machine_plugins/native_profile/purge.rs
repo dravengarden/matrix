@@ -8,13 +8,19 @@
 
 use super::*;
 use crate::machine_plugins::remove_projection::{
-    MountPin, open_named_native_pinned, verify_entry_mount,
+    MountPin, open_named_provider_pinned, verify_entry_mount,
 };
 use std::io::{Read as _, Write as _};
 
 const MAX_CONFINED_PURGE_DEPTH: usize = 32;
 const PURGE_OPS_DIR: &str = "native-purge-ops";
-const PURGE_OP_SCHEMA: u32 = 1;
+/// Schema 1 looked for the conversation in `native/home` only. Its `Completed`
+/// does not cover the homes of a portable login and is checked again.
+const PURGE_OP_SCHEMA_NATIVE_HOME: u32 = 1;
+const PURGE_OP_SCHEMA: u32 = 2;
+/// Starts the detail of every `Purged` answer that covers all homes of the
+/// account. The Controller (`native_conversation_gc`) settles nothing without it.
+pub const PURGED_ALL_HOMES: &str = "absent from all homes";
 const MAX_PURGE_OP_BYTES: usize = 4096;
 
 /// Persisted lifecycle state for one Controller `operation_id` on this Machine.
@@ -149,7 +155,7 @@ fn read_purge_op_journal(
     let record: NativePurgeOpJournal =
         serde_json::from_slice(&bytes).context("parsing native purge op journal")?;
     ensure!(
-        record.schema == PURGE_OP_SCHEMA
+        matches!(record.schema, PURGE_OP_SCHEMA_NATIVE_HOME | PURGE_OP_SCHEMA)
             && record.operation_id == purge.operation_id
             && record.provider_id == purge.provider_id
             && record.account_id == purge.account_id.as_str()
@@ -157,6 +163,9 @@ fn read_purge_op_journal(
         "native purge op journal scope mismatch for operation {}",
         purge.operation_id
     );
+    if record.schema == PURGE_OP_SCHEMA_NATIVE_HOME {
+        return Ok(Some(NativePurgeOpState::Started));
+    }
     Ok(Some(record.state))
 }
 
@@ -245,7 +254,7 @@ impl MachinePluginStore {
     /// Descriptor-confined, mount-pinned, error-propagating removal of one
     /// Antigravity conversation's local artifacts (`conversations/<uuid>.db{,-wal,-shm}`
     /// as one verified unit, `brain/<uuid>`, and `annotations/<uuid>.pbtxt`) in
-    /// this account's persistent `native/home`.
+    /// every home of this account ([`conversation_homes`]).
     pub fn purge_antigravity_conversation_confined(&self, native_session_id: &str) -> Result<()> {
         let _ = self.purge_antigravity_conversation_confined_with_hook(
             native_session_id,
@@ -262,7 +271,7 @@ impl MachinePluginStore {
         recovering_started: bool,
         before_first_unlink: &dyn Fn() -> Result<()>,
         checkpoint: &dyn Fn() -> Result<()>,
-    ) -> Result<bool> {
+    ) -> Result<usize> {
         ensure!(
             !self.account_id.is_default(),
             "named account required for native conversation purge"
@@ -396,7 +405,7 @@ impl MachinePluginStore {
                 NativeConversationPurgeObservation {
                     request: purge.clone(),
                     outcome: NativeConversationPurgeOutcome::Purged,
-                    detail: None,
+                    detail: Some(PURGED_ALL_HOMES.into()),
                 },
             ));
         }
@@ -432,7 +441,7 @@ impl MachinePluginStore {
             )));
         }
         let superseded = std::cell::Cell::new(false);
-        let unlinked = match scoped.purge_antigravity_conversation_confined_with_hook(
+        let removed_homes = match scoped.purge_antigravity_conversation_confined_with_hook(
             &purge.native_conversation_id,
             already_started,
             &|| {
@@ -460,21 +469,23 @@ impl MachinePluginStore {
             },
             checkpoint,
         ) {
-            Ok(unlinked) => unlinked,
+            Ok(removed) => removed,
             Err(error) if superseded.get() => {
                 return Ok(NativePurgeDispatchResult::Uncertain(format!("{error:#}")));
             }
             Err(error) => return Err(error),
         };
         checkpoint()?;
-        if unlinked || already_started {
+        if removed_homes > 0 || already_started {
             write_purge_op_journal(&self.auth_base, purge, NativePurgeOpState::Completed)?;
         }
         Ok(NativePurgeDispatchResult::Observation(
             NativeConversationPurgeObservation {
                 request: purge.clone(),
                 outcome: NativeConversationPurgeOutcome::Purged,
-                detail: None,
+                detail: Some(format!(
+                    "{PURGED_ALL_HOMES}; removed from {removed_homes} homes"
+                )),
             },
         ))
     }
@@ -782,83 +793,144 @@ fn purge_sqlite_unit_atomic(
     Ok(())
 }
 
-fn purge_antigravity_conversation_from_base(
-    auth_base: &Path,
-    account: &str,
-    native_session_id: &str,
-    recovering_started: bool,
-    before_first_unlink: &dyn Fn() -> Result<()>,
-    checkpoint: &dyn Fn() -> Result<()>,
-) -> Result<bool> {
-    use rustix::fs::{AtFlags, unlinkat};
-    checkpoint()?;
-    let owner_uid = rustix::process::geteuid().as_raw();
-    let Some((native_fd, pin)) =
-        open_named_native_pinned(auth_base, account, "antigravity", owner_uid)?
-    else {
-        return Ok(false);
-    };
-    let mut cursor = native_fd;
-    for segment in ["home", ".gemini", "antigravity-cli"] {
-        let Some(next) =
-            open_owned_pinned_dir_opt(&cursor, std::ffi::OsStr::new(segment), owner_uid, pin)?
-        else {
-            return Ok(false);
-        };
-        cursor = next;
-    }
+/// One conversation's artifacts in one Antigravity home, validated read-only.
+struct HomeArtifacts {
+    conversations: Option<rustix::fd::OwnedFd>,
+    has_sqlite: bool,
+    annotations: Option<rustix::fd::OwnedFd>,
+    has_annotation: bool,
+    brain: Option<rustix::fd::OwnedFd>,
+    brain_target: Option<rustix::fd::OwnedFd>,
+}
 
-    // Phase 1: Complete read-only confinement validation BEFORE persisting
-    // `"started"` or touching any file on disk.
-    let conv_fd = open_owned_pinned_dir_opt(
-        &cursor,
-        std::ffi::OsStr::new("conversations"),
-        owner_uid,
-        pin,
-    )?;
-    let has_sqlite = match conv_fd.as_ref() {
+impl HomeArtifacts {
+    fn any(&self) -> bool {
+        self.has_sqlite || self.has_annotation || self.brain_target.is_some()
+    }
+}
+
+/// Every home of the account that can hold a conversation, as path segments
+/// below the provider directory. A native login keeps one home in `native`.
+/// A portable login has one home for each credential generation, and a
+/// conversation stays in the home it started in, so all of them are read.
+fn conversation_homes(
+    provider_fd: &rustix::fd::OwnedFd,
+    owner_uid: u32,
+    pin: MountPin,
+    checkpoint: &dyn Fn() -> Result<()>,
+) -> Result<Vec<Vec<std::ffi::OsString>>> {
+    let mut homes = vec![vec!["native".into(), "home".into()]];
+    let mut cursor = None;
+    for segment in ["runtime", "generations"] {
+        let parent = cursor.as_ref().unwrap_or(provider_fd);
+        let Some(next) = open_owned_pinned_dir_opt(parent, segment.as_ref(), owner_uid, pin)?
+        else {
+            return Ok(homes);
+        };
+        cursor = Some(next);
+    }
+    let Some(generations) = cursor else {
+        return Ok(homes);
+    };
+    let mut numbers = Vec::new();
+    for name in read_confined_entries(&generations, checkpoint)? {
+        // A tombstone of generation retention is already being removed.
+        if let Some(number) = name
+            .to_str()
+            .ok()
+            .and_then(crate::machine_plugins::retirement::auth::numeric_generation)
+        {
+            numbers.push(number);
+        }
+    }
+    numbers.sort_unstable();
+    homes.extend(numbers.into_iter().map(|number| {
+        vec![
+            "runtime".into(),
+            "generations".into(),
+            number.to_string().into(),
+            "home".into(),
+        ]
+    }));
+    Ok(homes)
+}
+
+fn inspect_home(
+    provider_fd: &rustix::fd::OwnedFd,
+    home: &[std::ffi::OsString],
+    native_session_id: &str,
+    owner_uid: u32,
+    pin: MountPin,
+    checkpoint: &dyn Fn() -> Result<()>,
+) -> Result<Option<HomeArtifacts>> {
+    checkpoint()?;
+    let mut cursor = None;
+    for segment in home
+        .iter()
+        .map(std::ffi::OsString::as_os_str)
+        .chain([".gemini".as_ref(), "antigravity-cli".as_ref()])
+    {
+        let parent = cursor.as_ref().unwrap_or(provider_fd);
+        let Some(next) = open_owned_pinned_dir_opt(parent, segment, owner_uid, pin)? else {
+            return Ok(None);
+        };
+        cursor = Some(next);
+    }
+    let Some(cursor) = cursor else {
+        return Ok(None);
+    };
+    let open = |name: &str| open_owned_pinned_dir_opt(&cursor, name.as_ref(), owner_uid, pin);
+
+    let conversations = open("conversations")?;
+    let has_sqlite = match conversations.as_ref() {
         Some(fd) => validate_sqlite_unit(fd, native_session_id, owner_uid, pin)?.any(),
         None => false,
     };
-
-    let ann_fd =
-        open_owned_pinned_dir_opt(&cursor, std::ffi::OsStr::new("annotations"), owner_uid, pin)?;
-    let ann = format!("{native_session_id}.pbtxt");
-    let has_ann = match ann_fd.as_ref() {
-        Some(fd) => validate_owned_pinned_regular_file(fd, &ann, owner_uid, pin)?,
+    let annotations = open("annotations")?;
+    let has_annotation = match annotations.as_ref() {
+        Some(fd) => validate_owned_pinned_regular_file(
+            fd,
+            &format!("{native_session_id}.pbtxt"),
+            owner_uid,
+            pin,
+        )?,
         None => false,
     };
-
-    let brain_fd =
-        open_owned_pinned_dir_opt(&cursor, std::ffi::OsStr::new("brain"), owner_uid, pin)?;
-    let brain_target_fd = match brain_fd.as_ref() {
-        Some(fd) => {
-            open_owned_pinned_dir_opt(fd, std::ffi::OsStr::new(native_session_id), owner_uid, pin)?
-        }
+    let brain = open("brain")?;
+    let brain_target = match brain.as_ref() {
+        Some(fd) => open_owned_pinned_dir_opt(fd, native_session_id.as_ref(), owner_uid, pin)?,
         None => None,
     };
-    if let Some(target_fd) = brain_target_fd.as_ref() {
-        validate_confined_dir_tree(target_fd, owner_uid, pin, 0, checkpoint)?;
+    if let Some(target) = brain_target.as_ref() {
+        validate_confined_dir_tree(target, owner_uid, pin, 0, checkpoint)?;
     }
+    Ok(Some(HomeArtifacts {
+        conversations,
+        has_sqlite,
+        annotations,
+        has_annotation,
+        brain,
+        brain_target,
+    }))
+}
 
-    let found_artifacts = has_sqlite || has_ann || brain_target_fd.is_some();
-    if !found_artifacts && !recovering_started {
-        return Ok(false);
-    }
-
-    // Phase 2: Persist durable `"started"` operation marker BEFORE the first unlink.
-    if found_artifacts {
-        before_first_unlink()?;
-    }
-
-    // Phase 3: Atomic-order confined removal + directory fsyncs.
-    // R3-F6: On recovery from an interrupted `Started` purge, verify absence
-    // and sync EVERY existing relevant parent directory (even when its entries
-    // were already unlinked before the interruption) so no entry can reappear
-    // on power loss after recording `Completed`.
+/// Atomic-order confined removal + directory fsyncs of one validated home.
+/// R3-F6: On recovery from an interrupted `Started` purge, verify absence and
+/// sync EVERY existing relevant parent directory (even when its entries were
+/// already unlinked before the interruption) so no entry can reappear on power
+/// loss after recording `Completed`.
+fn remove_home_artifacts(
+    home: &HomeArtifacts,
+    native_session_id: &str,
+    owner_uid: u32,
+    pin: MountPin,
+    recovering_started: bool,
+    checkpoint: &dyn Fn() -> Result<()>,
+) -> Result<()> {
+    use rustix::fs::{AtFlags, unlinkat};
     checkpoint()?;
-    if let Some(conv_fd) = conv_fd.as_ref() {
-        if has_sqlite {
+    if let Some(conv_fd) = home.conversations.as_ref() {
+        if home.has_sqlite {
             purge_sqlite_unit_atomic(conv_fd, native_session_id, owner_uid, pin, checkpoint)?;
         } else if recovering_started {
             for suffix in [".db", ".db-wal", ".db-shm"] {
@@ -870,8 +942,9 @@ fn purge_antigravity_conversation_from_base(
     }
 
     checkpoint()?;
-    if let Some(ann_fd) = ann_fd.as_ref() {
-        if has_ann {
+    if let Some(ann_fd) = home.annotations.as_ref() {
+        let ann = format!("{native_session_id}.pbtxt");
+        if home.has_annotation {
             unlink_regular_ignore_enoent(ann_fd, &ann)?;
             ensure_entry_absent(ann_fd, &ann)?;
             rustix::fs::fsync(ann_fd).context("fsync annotations dir")?;
@@ -882,8 +955,8 @@ fn purge_antigravity_conversation_from_base(
     }
 
     checkpoint()?;
-    if let Some(brain_fd) = brain_fd.as_ref() {
-        if let Some(target_fd) = brain_target_fd.as_ref() {
+    if let Some(brain_fd) = home.brain.as_ref() {
+        if let Some(target_fd) = home.brain_target.as_ref() {
             remove_confined_dir_tree(target_fd, owner_uid, pin, 0, checkpoint)?;
             checkpoint()?;
             match unlinkat(brain_fd, native_session_id, AtFlags::REMOVEDIR) {
@@ -900,8 +973,79 @@ fn purge_antigravity_conversation_from_base(
             rustix::fs::fsync(brain_fd).context("fsync brain dir on native purge recovery")?;
         }
     }
+    Ok(())
+}
 
-    Ok(found_artifacts)
+/// Returns the number of homes the conversation was removed from.
+fn purge_antigravity_conversation_from_base(
+    auth_base: &Path,
+    account: &str,
+    native_session_id: &str,
+    recovering_started: bool,
+    before_first_unlink: &dyn Fn() -> Result<()>,
+    checkpoint: &dyn Fn() -> Result<()>,
+) -> Result<usize> {
+    checkpoint()?;
+    let owner_uid = rustix::process::geteuid().as_raw();
+    let Some((provider_fd, pin)) =
+        open_named_provider_pinned(auth_base, account, "antigravity", owner_uid)?
+    else {
+        return Ok(0);
+    };
+    let inspect = |home: &[std::ffi::OsString]| {
+        inspect_home(
+            &provider_fd,
+            home,
+            native_session_id,
+            owner_uid,
+            pin,
+            checkpoint,
+        )
+    };
+
+    // Phase 1: Complete read-only confinement validation of every home BEFORE
+    // persisting `"started"` or touching any file on disk. Only homes that
+    // hold the conversation keep their descriptors: an account can have
+    // hundreds of generations.
+    let homes = conversation_homes(&provider_fd, owner_uid, pin, checkpoint)?;
+    let mut found = Vec::new();
+    for home in &homes {
+        if let Some(artifacts) = inspect(home)?.filter(HomeArtifacts::any) {
+            found.push(artifacts);
+        }
+    }
+
+    // Phase 2: Persist durable `"started"` operation marker BEFORE the first unlink.
+    if !found.is_empty() {
+        before_first_unlink()?;
+    }
+
+    // Phase 3: Remove, then on recovery verify and sync every home.
+    for artifacts in &found {
+        remove_home_artifacts(
+            artifacts,
+            native_session_id,
+            owner_uid,
+            pin,
+            recovering_started,
+            checkpoint,
+        )?;
+    }
+    if recovering_started {
+        for home in &homes {
+            if let Some(artifacts) = inspect(home)? {
+                remove_home_artifacts(
+                    &artifacts,
+                    native_session_id,
+                    owner_uid,
+                    pin,
+                    true,
+                    checkpoint,
+                )?;
+            }
+        }
+    }
+    Ok(found.len())
 }
 
 #[cfg(test)]
@@ -1376,5 +1520,120 @@ mod tests {
         // A later attempt 3 after Started still cannot publish Busy.
         assert!(store.fence_native_purge_attempt(op_atomic, 3));
         assert!(!store.can_publish_native_purge_busy(op_atomic, 3));
+    }
+
+    /// A portable login has no `native/home`: each conversation stays in the
+    /// home of the credential generation it started in.
+    #[test]
+    fn purge_removes_a_conversation_from_the_home_of_a_portable_generation() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = MachinePluginStore::new(dir.path(), Platform::Linux, "x86_64".into()).unwrap();
+        let account: ProviderAccountId = uuid::Uuid::new_v4().to_string().try_into().unwrap();
+        let conv_id = uuid::Uuid::new_v4().to_string();
+        let other = uuid::Uuid::new_v4().to_string();
+        let runtime = store
+            .for_account(&account)
+            .unwrap()
+            .auth_provider_root("antigravity")
+            .join("runtime");
+        let home = |generation: &str| {
+            runtime.join(format!(
+                "generations/{generation}/home/.gemini/antigravity-cli"
+            ))
+        };
+        let files = |generation: &str, id: &str| {
+            [
+                home(generation).join(format!("conversations/{id}.db")),
+                home(generation).join(format!("conversations/{id}.db-wal")),
+                home(generation).join(format!("annotations/{id}.pbtxt")),
+                home(generation).join(format!("brain/{id}/step/output.txt")),
+            ]
+        };
+        let purged = [files("3", &conv_id), files("894", &conv_id)].concat();
+        let kept = [files("3", &other), files("894", &other)].concat();
+        write_artifacts(&purged, b"deleted conversation");
+        write_artifacts(&kept, b"other conversation");
+        let token = home("894").join("antigravity-oauth-token");
+        fs::write(&token, b"fixture").unwrap();
+        fs::create_dir_all(home("901")).unwrap();
+        std::os::unix::fs::symlink("generations/894", runtime.join("current")).unwrap();
+
+        let request = NativeConversationPurgeRequest {
+            operation_id: "op-portable".into(),
+            provider_id: "antigravity".into(),
+            account_id: account.clone(),
+            source_session_id: "sess-deleted".into(),
+            native_conversation_id: conv_id,
+            attempt: 1,
+        };
+        let _guard = store.acquire_native_purge_guard(&account);
+        let detail = |request: &NativeConversationPurgeRequest| {
+            let NativePurgeDispatchResult::Observation(observation) =
+                store.purge_native_conversation_fenced(request).unwrap()
+            else {
+                panic!("expected an observation");
+            };
+            assert_eq!(observation.outcome, NativeConversationPurgeOutcome::Purged);
+            observation.detail.unwrap()
+        };
+        assert_eq!(
+            detail(&request),
+            "absent from all homes; removed from 2 homes"
+        );
+        assert!(purged.iter().all(|path| !path.exists()));
+        assert!(kept.iter().all(|path| path.exists()));
+        assert!(token.exists());
+
+        // `Completed` by a release that read `native/home` only proves nothing
+        // about the other homes. It is checked again, and never reports busy.
+        write_artifacts(&purged, b"left by an older release");
+        let journal = store
+            .auth_base
+            .join(PURGE_OPS_DIR)
+            .join(op_journal_filename(&request.operation_id));
+        let current = fs::read_to_string(&journal).unwrap();
+        fs::write(&journal, current.replace("\"schema\":2", "\"schema\":1")).unwrap();
+        assert_eq!(
+            store.read_native_purge_op_state(&request).unwrap(),
+            Some(NativePurgeOpState::Started)
+        );
+        let second = NativeConversationPurgeRequest {
+            attempt: 2,
+            ..request
+        };
+        assert_eq!(
+            detail(&second),
+            "absent from all homes; removed from 2 homes"
+        );
+        assert!(purged.iter().all(|path| !path.exists()));
+        assert_eq!(
+            store.read_native_purge_op_state(&second).unwrap(),
+            Some(NativePurgeOpState::Completed)
+        );
+    }
+
+    #[test]
+    fn a_refused_home_leaves_the_conversation_in_every_home() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = MachinePluginStore::new(dir.path(), Platform::Linux, "x86_64".into()).unwrap();
+        let account: ProviderAccountId = uuid::Uuid::new_v4().to_string().try_into().unwrap();
+        let conv_id = uuid::Uuid::new_v4().to_string();
+        let scoped = store.for_account(&account).unwrap();
+        let generations = scoped
+            .auth_provider_root("antigravity")
+            .join("runtime/generations");
+        let db = generations.join(format!(
+            "3/home/.gemini/antigravity-cli/conversations/{conv_id}.db"
+        ));
+        write_artifacts([&db], b"kept");
+        let outside = tempfile::tempdir().unwrap();
+        fs::create_dir_all(generations.join("4")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), generations.join("4/home")).unwrap();
+        assert!(
+            scoped
+                .purge_antigravity_conversation_confined(&conv_id)
+                .is_err()
+        );
+        assert!(db.exists());
     }
 }

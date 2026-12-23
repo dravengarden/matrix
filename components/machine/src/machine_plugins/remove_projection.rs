@@ -302,10 +302,10 @@ fn owned_enrolled_child_pinned(
     Ok(Some(child))
 }
 
-/// Open `base/accounts/<account>/providers/<provider>/native` component-by-component
+/// Open `base/accounts/<account>/providers/<provider>` component-by-component
 /// with `openat(O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)` starting from `base`,
 /// checking owner UID and pinned mount identity at every step.
-pub(super) fn open_named_native_pinned(
+pub(super) fn open_named_provider_pinned(
     base: &Path,
     account: &str,
     provider: &str,
@@ -338,10 +338,7 @@ pub(super) fn open_named_native_pinned(
     else {
         return Ok(None);
     };
-    let Some(native) = owned_enrolled_child_pinned(&provider_dir, "native", owner_uid, pin)? else {
-        return Ok(None);
-    };
-    Ok(Some((native, pin)))
+    Ok(Some((provider_dir, pin)))
 }
 
 fn enrolled_child_pinned(
