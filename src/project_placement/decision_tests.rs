@@ -137,6 +137,9 @@ fn assert_recorded(out: &str) {
     if out != include_str!("decision_answers.txt") {
         let path = std::env::temp_dir().join("placement-decision-answers.txt");
         std::fs::write(&path, out).unwrap();
-        panic!("the answers differ from the recorded ones: {}", path.display());
+        panic!(
+            "the answers differ from the recorded ones: {}",
+            path.display()
+        );
     }
 }

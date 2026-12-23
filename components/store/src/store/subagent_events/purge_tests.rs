@@ -27,7 +27,11 @@ impl Numbers {
 /// Antigravity is the only Provider whose conversations are purged. The last
 /// session belongs to another one.
 fn provider(session: usize) -> &'static str {
-    if session + 1 == SESSIONS { "codex" } else { "antigravity" }
+    if session + 1 == SESSIONS {
+        "codex"
+    } else {
+        "antigravity"
+    }
 }
 
 /// Every fourth name is not a conversation ID.

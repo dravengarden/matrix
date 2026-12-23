@@ -257,7 +257,9 @@ mod tests {
     #[test]
     fn a_missing_file_is_a_new_installation_and_not_lost() {
         let dir = tempfile::tempdir().unwrap();
-        let new = Store::new(dir.path(), Some("ovh".into())).unwrap().snapshot();
+        let new = Store::new(dir.path(), Some("ovh".into()))
+            .unwrap()
+            .snapshot();
         assert!(!new.lost && new.allows("ovh", "ovh") && new.allows("ovh", "hawk"));
     }
 }
