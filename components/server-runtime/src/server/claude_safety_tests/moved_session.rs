@@ -161,16 +161,26 @@ impl Scene {
         tail.events.iter().filter(|row| has(&row.event)).count()
     }
 
-    /// The texts of `m`, in the order in which the transcript has them.
+    /// The texts of the agent, in the order in which the transcript has them.
     async fn messages(&self) -> Vec<String> {
+        self.texts("agent_message_chunk").await
+    }
+
+    /// How often the transcript has `text` as a message of the owner.
+    async fn said(&self, text: &str) -> usize {
+        let said = self.texts("user_message_chunk").await;
+        said.iter().filter(|one| *one == text).count()
+    }
+
+    async fn texts(&self, kind: &str) -> Vec<String> {
         let store = self.controller.store();
         let (mut texts, mut before) = (Vec::new(), u64::MAX);
         loop {
             let page = store.history_page(MOVED, before, 200).await.unwrap();
             for row in page.0.iter().rev() {
                 if let Event::Update { update } = &row.event
+                    && update["sessionUpdate"] == kind
                     && let Some(text) = update["content"]["text"].as_str()
-                    && text.starts_with('m')
                 {
                     texts.push(text.to_owned());
                 }
@@ -417,6 +427,7 @@ async fn an_outage(scene: &Scene) {
     let (machine, controller) = (&scene.machine, &scene.controller);
     controller.submit(MOVED, "second", "second").await;
     assert!(machine.wait_for(3).await, "{}", controller.explain().await);
+    machine.echo(MOVED, "second", "second");
     controller.submit(MOVED, "third", "third").await;
     scene.taken(MOVED).await;
     assert_eq!(scene.queued(MOVED), 1);
@@ -555,7 +566,8 @@ async fn output_lost_during_a_restart_is_told_once() {
     assert_eq!(machine.settled().await.len(), 3, "nothing by itself");
     assert_eq!(machine.launches(), 2, "no worker starts");
     assert_eq!(scene.queued(MOVED), 1);
-    let (_, drafts, said) = scene.controller.seen(MOVED, "second");
+    let (_, drafts, _) = scene.controller.seen(MOVED, "second");
+    let said = scene.said("second").await;
     assert!(drafts + said > 0, "the owner sees what was sent");
 
     scene = scene.crash().await;
@@ -626,12 +638,14 @@ async fn a_pause_without_history(worker_lives: bool) {
         assert_eq!(machine.unread(MOVED), 1_502, "nothing is acknowledged");
     }
 
+    let connections = machine.connections();
     std::fs::remove_file(&ledger).unwrap();
     std::os::unix::fs::symlink(scene.home.path().join("home.sqlite3"), &ledger).unwrap();
     until("the pause is over", async || scene.reason().is_none()).await;
     assert!(!hub.session_is_cold(MOVED));
     assert!(!scene.is_marked().await);
     assert_eq!(machine.launches(), 2, "no worker starts");
+    assert_eq!(machine.connections(), connections, "no session reconnects");
     if worker_lives {
         scene.taken(MOVED).await;
         assert_eq!(scene.messages().await, many(0..1_500));
@@ -754,8 +768,7 @@ async fn output_lost_with_its_worker_is_told_once_and_the_queue_waits() {
     assert_eq!(machine.settled().await.len(), 3, "nothing by itself");
     assert_eq!(machine.launches(), 2, "no worker starts");
     assert_eq!(scene.queued(MOVED), 1);
-    let (_, _, said) = controller.seen(MOVED, "second");
-    assert_eq!(said, 1, "the owner sees what was sent");
+    assert_eq!(scene.said("second").await, 1, "the owner sees what was sent");
 
     let person = &RequestCaller::Person;
     controller.hub().drain_now(MOVED, person);

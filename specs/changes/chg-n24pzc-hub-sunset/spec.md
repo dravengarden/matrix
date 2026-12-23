@@ -572,7 +572,8 @@ refused. The pause ends by itself:
    applied.
 2. The Controller sends `Frame::Replay` for this session. Its worker repeats what
    is not acknowledged. The request is repeated after 15 seconds, then less often,
-   down to every four minutes.
+   down to every four minutes. With a new connection it goes out at once and the
+   waits begin anew, so a loss is told about 30 seconds after it at the latest.
 3. The missed events were taken. The session goes on under the usual rules, one
    after the other when several come back.
 
@@ -716,6 +717,7 @@ with its history.
 - Verified-by: `test:src/remote_runtime/moved_output_tests.rs::a_full_store_queue_loses_no_row`
 - Verified-by: `test:src/remote_runtime/moved_output_tests.rs::output_lost_with_its_worker_is_told_and_no_prompt_leaves_by_itself`
 - Verified-by: `test:src/remote_runtime/moved_output_tests.rs::a_worker_that_may_have_its_events_is_not_given_up`
+- Verified-by: `test:src/remote_runtime/moved_output_tests.rs::a_new_connection_asks_at_once_and_soon_tells_a_loss`
 - Verified-by: `test:src/remote_runtime/moved_output_tests.rs::no_idle_worker_is_put_to_sleep_during_a_pause`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::the_output_of_an_agent_that_ended_in_an_outage_is_requested`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::output_lost_with_its_worker_is_told_once_and_the_queue_waits`
