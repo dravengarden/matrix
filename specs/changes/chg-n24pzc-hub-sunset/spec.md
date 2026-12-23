@@ -1906,6 +1906,9 @@ tables stay, as a copy that follows the ledger (`home/copy.rs`, `home/place.rs`)
 
 If the process ends or the commit fails between 2 and 3, the ledger decides. The next
 start, or the next use of the copy, makes the copy equal and records the journal once.
+A caller that goes away does not stop its actor, so the repair first passes a command
+through the lane of that owner's actor and reads the ledger after it. A copy that
+differs refuses one change and is repaired by the next use.
 Changes of the catalog run one at a time. A change that alters no row stays in the
 main Store.
 
@@ -1979,6 +1982,8 @@ the ledger:
 - Verified-by: `test:components/server-runtime/src/server/catalog/tests/served.rs::the_recorded_answers_come_from_the_ledger_too`
 - Verified-by: `test:components/server-runtime/src/server/catalog/tests/served.rs::both_places_give_the_same_answers_over_restarts`
 - Verified-by: `test:components/server-runtime/src/server/catalog/tests/served.rs::a_change_that_only_the_ledger_has_is_finished`
+- Verified-by: `test:components/server-runtime/src/server/catalog/tests/served.rs::a_change_whose_caller_has_gone_reaches_the_copy`
+- Verified-by: `test:components/server-runtime/src/server/catalog/tests/served.rs::a_copy_that_differs_is_repaired_by_the_next_change`
 
 `just claude-boundary-check` stays unchanged, because no worker, launch or Plugin
 source is touched.
