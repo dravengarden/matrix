@@ -1630,30 +1630,40 @@ without an error:
 | Reads | Breaks in | Needs |
 | --- | --- | --- |
 | `events`, to see whether `turn_cache_facts` is complete, and as a fallback (`cache-telemetry.ts:640-805`) | **Stage 6**: new turns of a moved session are not in `events`, so the check no longer notices a missing fact | The Store's own answer whether the projection is complete. No fallback to rows. Done by the track of `signal`, not here |
-| `turn_cache_facts` with `sessions` | Stage 7 | The same API, same track |
+| `turn_cache_facts` with `sessions` | Stage 7 | The same answer, same track |
 | `managed_agent_calls` (`field.ts:225-285`) | Stage 9: only old calls | A page of completed calls |
 | `provider_usage_events` | When usage moves | With usage, not here |
 
-A read-only API of the Controller replaces the file: completed calls in a time
-range, by page, with exactly the fields that `field.ts` reads (provider, purpose,
-model, effort, declared risk, selection, tokens, minutes, verdict, number of
-findings, `reused_from`). It returns no instruction, result text or path. It reads
-old rows and moved calls through the index of calls, in one order. The audit
-switches to it before the first call moves and compares both ways once. If the API
-does not answer, the audit reports "unavailable", as it does today without a
-database, and never counts what is left.
+A read-only subcommand of the Controller binary replaces the direct reads. It
+opens the main Store and the ledger read-only and prints JSON. There is no route
+and no new credential: the audit may read these files today, and nothing more is
+granted. The subcommand
 
-The same API says how complete the cache facts of moved transcripts are. This
-part is needed earlier, before the first transcript moves (Stage 6):
+- works while the Controller runs, takes no write lock, creates and migrates
+  nothing;
+- refuses a ledger format that it does not know;
+- reads old rows and moved calls through the index of calls, in one order.
 
-- `moved_turns_without_facts`, at the top level of the first page only, is
-  `Store::moved_turns_without_facts(since)` for the start of the asked range.
-- 0 means complete, more than 0 incomplete. `null` means that a transcript could
-  not be read: it is logged, it is never sent as 0, and the calls are still
-  answered. The audit reports `null`, a missing field and no answer as "unknown".
-- It reads the transcripts of all moved sessions, so only a request to this API
+It gets two parts:
+
+| Part | Before | Prints |
+| --- | --- | --- |
+| Cache facts | The first transcript moves (Stage 6) | `moved_turns_without_facts` for a start time: a number or `null` |
+| Completed calls in a time range, by page | The first call moves (Stage 9) | Exactly the fields that `field.ts` reads: provider, purpose, model, effort, declared risk, selection, tokens, minutes, verdict, number of findings, `reused_from`. No instruction, result text or path |
+
+- `moved_turns_without_facts` is `Store::moved_turns_without_facts(since)`. 0
+  means complete, more than 0 incomplete. A turn that ended a few minutes ago may
+  not have its fact yet. It is left out, so that the audit is not "incomplete" by
+  chance.
+- `null` means that a transcript could not be read. The error goes to stderr, and
+  it is never printed as 0. The audit reports `null`, a missing field and a failed
+  subcommand as "unknown".
+- The first part reads the transcripts of all moved sessions, so only the audit
   asks for it, never a metric or a poll.
 - The audit still checks `events` itself for sessions that have not moved.
+- For the calls, the audit compares both ways once before it switches. If the
+  subcommand fails, it reports "unavailable", as it does today without a database,
+  and never counts what is left.
 
 #### Before Stage 9: what Stages 6 to 8 break
 
