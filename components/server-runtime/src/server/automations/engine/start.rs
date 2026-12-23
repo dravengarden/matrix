@@ -3,6 +3,8 @@ use std::sync::Arc;
 
 use super::super::super::AppState;
 use super::super::ledger::Ledger;
+use super::super::now_ms;
+use super::send_machine_stop;
 use crate::model::short_id::mint_m;
 use crate::provider_account::ProviderAccountId;
 use crate::server::provider_accounts::controls::{RunTurn, run_turn};
@@ -56,6 +58,25 @@ pub(super) async fn wait_for_turn(
         if !in_state(store, &run.id, RunState::PreflightRunning).await {
             return None;
         }
+    }
+}
+
+/// End the worker of a failed run that nobody reported: its launch may have
+/// been written. The Machine then ends it, or refuses the launch if it comes
+/// later. Until it confirms that, the scheduler asks it again and starts no
+/// other run of the automation there, although this one is settled.
+pub(super) async fn end_unreported_worker(
+    state: &AppState,
+    store: &Ledger,
+    run: &AutomationRunRecord,
+    code: &str,
+) {
+    let fenced = store.request_stop_automation_run(&run.id, code, now_ms());
+    if let Err(error) = fenced.await {
+        tracing::warn!(%error, run = %run.id, "the stop of a failed run could not be recorded");
+    }
+    if send_machine_stop(state, run).await {
+        let _ = store.confirm_automation_fence(&run.id, now_ms()).await;
     }
 }
 

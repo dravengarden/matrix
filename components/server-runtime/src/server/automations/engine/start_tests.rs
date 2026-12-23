@@ -1,8 +1,14 @@
 use std::time::{Duration, Instant};
 
 use super::super::super::ledger::tests::{ledger, prepared, rig};
+use super::super::launch::discard_and_fail;
 use super::*;
+use crate::automations::spec::AutomationSpecV1;
+use crate::machine_protocol::execution::{Action, Response};
+use crate::machine_protocol::{MACHINE_PROTOCOL_VERSION, MachineCommand, MachineEvent};
+use crate::server::automations::ServicePolicy;
 use crate::server::provider_accounts::controls::set_start_gap;
+use crate::store::automations::BindRunLaunchInput;
 
 const GAP: Duration = Duration::from_millis(400);
 const ACCOUNT: &str = "33333333-3333-4333-8333-333333333333";
@@ -66,4 +72,117 @@ async fn runs_of_an_account_take_turns_and_a_stopped_one_takes_none() {
     state.automations.notify_stop();
     let gave_up = tokio::time::timeout(Duration::from_secs(20), waiting).await;
     assert!(gave_up.expect("still waiting").unwrap());
+}
+
+/// A run whose session `asess_1` is bound, as before its prompt is sent.
+async fn bound_run(ledger: &Ledger, slug: &str) -> AutomationRunRecord {
+    let run = prepared(ledger, slug).await;
+    assert!(ledger.start_automation_run(&run, now_ms()).await.unwrap());
+    let bind = BindRunLaunchInput {
+        run_id: &run,
+        expected_pause_epoch: 0,
+        session_id: "asess_1",
+        turn_id: "aturn_1",
+        worker_epoch: "awkr_1",
+        command_id: "auto:1",
+        provider_generation_digest: "sha256:generation",
+        target_executor_digest: "sha256:executor",
+        workspace_incarnation_id: "winc_1",
+        base_state_version: 0,
+        now_ms: now_ms(),
+    };
+    let bound = ledger.bind_automation_run_launch(&bind).await;
+    assert!(bound.unwrap());
+    let run = ledger.get_automation_run(&run).await.unwrap().unwrap();
+    assert_eq!(run.state, RunState::Running);
+    run
+}
+
+async fn fail(state: &AppState, ledger: &Ledger, run: &AutomationRunRecord) {
+    let revision = ledger.get_automation_revision(&run.revision_id).await;
+    let revision = revision.unwrap().unwrap();
+    let spec: AutomationSpecV1 = serde_json::from_str(&revision.canonical_config_json).unwrap();
+    let policy = ServicePolicy::from_state(state);
+    discard_and_fail(
+        state, ledger, &revision, &spec, run, 0, policy, "refused", "why",
+    )
+    .await;
+    let run = ledger.get_automation_run(&run.id).await.unwrap().unwrap();
+    assert_eq!(run.state, RunState::Failed);
+    assert_eq!(run.error_code.as_deref(), Some("refused"));
+}
+
+/// Nobody reported a worker for the failed run, but its launch may have been
+/// written: the Machine is asked to end it, and again until it did.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_run_leaves_no_worker_that_starts_later() {
+    let (fixture, _home) = rig().await;
+    let (state, ledger) = (&fixture.state, ledger(&fixture.state));
+
+    // The Machine cannot be reached.
+    let run = bound_run(ledger, "away").await;
+    fail(state, ledger, &run).await;
+    let open = ledger
+        .list_pending_automation_fences(None, 9)
+        .await
+        .unwrap();
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].run_id, run.id);
+
+    // The Machine confirms.
+    let run = bound_run(ledger, "here").await;
+    let (sender, mut commands) = tokio::sync::mpsc::unbounded_channel();
+    let machine = run.execution_machine_id.clone();
+    let connection = state.machine_control.install(
+        machine,
+        "epoch".into(),
+        false,
+        MACHINE_PROTOCOL_VERSION,
+        sender,
+    );
+    let answers = tokio::spawn({
+        let state = state.clone();
+        async move {
+            let mut stopped = Vec::new();
+            while let Some(command) = commands.recv().await {
+                let MachineCommand::Execution {
+                    request_id,
+                    request,
+                } = command
+                else {
+                    continue;
+                };
+                let response = if let Action::StopAutomationRun { session_id, .. } = request.action
+                {
+                    stopped.push(session_id);
+                    Response::AutomationStopped {
+                        quiesced: true,
+                        worker_exited: true,
+                    }
+                } else {
+                    // The checkpoint, which comes after the stop.
+                    assert_eq!(stopped.len(), 1);
+                    Response::Refused {
+                        reason: crate::machine_protocol::execution::Refusal::InvalidRequest,
+                    }
+                };
+                let answer = MachineEvent::ExecutionResponse {
+                    request_id,
+                    response: Box::new(response),
+                };
+                state.machine_control.record_remote(&connection, answer);
+            }
+            stopped
+        }
+    });
+    fail(state, ledger, &run).await;
+    let open = ledger
+        .list_pending_automation_fences(None, 9)
+        .await
+        .unwrap();
+    assert!(open.iter().all(|fence| fence.run_id != run.id));
+    // The scheduler is not running here: only the failure asked.
+    state.machine_control.disconnect(&run.execution_machine_id);
+    let asked = tokio::time::timeout(Duration::from_secs(20), answers).await;
+    assert_eq!(asked.unwrap().unwrap(), [Some("asess_1".to_owned())]);
 }

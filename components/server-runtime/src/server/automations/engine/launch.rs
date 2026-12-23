@@ -14,7 +14,7 @@ use super::super::ledger::Ledger;
 use super::super::{ServicePolicy, auth, check_trusted_unattended_placement, now_ms};
 use super::observe::observe_bound_run;
 use super::quota::{QuotaGate, bounded_defer_backoff_ms, evaluate_quota_gate};
-use super::start::{LaunchIds, wait_for_turn};
+use super::start::{LaunchIds, end_unreported_worker, wait_for_turn};
 use super::{next_slot_after_completion, settle_failed};
 use crate::acp::AgentCommand;
 use crate::automations::spec::{AutomationSpecV1, ExecutionProfile, WorkspaceMode};
@@ -1065,12 +1065,23 @@ impl Launch {
     }
 
     async fn fail(&self, state: &AppState, policy: ServicePolicy, code: &str, detail: &str) {
+        self.fail_as(&self.run, state, policy, code, detail).await;
+    }
+
+    async fn fail_as(
+        &self,
+        run: &AutomationRunRecord,
+        state: &AppState,
+        policy: ServicePolicy,
+        code: &str,
+        detail: &str,
+    ) {
         discard_and_fail(
             state,
             &self.store,
             &self.revision,
             &self.spec,
-            &self.run,
+            run,
             self.prepared.base_state_version,
             policy,
             code,
@@ -1157,7 +1168,12 @@ impl Launch {
                 state.automations.wake();
                 return Err(STOPPED);
             }
-            self.fail(state, policy, "prompt_dispatch_failed", &err)
+            // Its launch may have been written.
+            let bound = AutomationRunRecord {
+                session_id: Some(ids.session_id.clone()),
+                ..run.clone()
+            };
+            self.fail_as(&bound, state, policy, "prompt_dispatch_failed", &err)
                 .await;
             return Err("the prompt was refused");
         }
@@ -1312,8 +1328,10 @@ pub(super) async fn discard_and_fail(
     code: &str,
     detail: &str,
 ) {
-    if let Some(session_id) = run.session_id.as_deref() {
-        let _ = state.supervisor.stop_automation_worker(session_id);
+    if let Some(session_id) = run.session_id.as_deref()
+        && state.supervisor.stop_automation_worker(session_id) != Ok(true)
+    {
+        end_unreported_worker(state, store, run, code).await;
     }
     let (disp, committed_state) = match commit_machine_checkpoint(
         state,
