@@ -4,7 +4,12 @@ use crate::store::observed_sql as sql;
 use anyhow::{Context as _, Result, ensure};
 use sqlx::QueryBuilder;
 
-use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
+use super::{PostgresStorage, SqliteStorage, Store};
+
+mod ledger;
+
+/// The ledger that has the cache. Unset while the main Store has it.
+pub(super) type Place = std::sync::OnceLock<crate::actor_ledger::Ledger>;
 
 pub const DEFAULT_TOUCH_MIN_AGE_MS: i64 = 24 * 60 * 60 * 1_000;
 pub const DEFAULT_MAX_BYTES: i64 = 256 * 1024 * 1024;
@@ -44,11 +49,13 @@ fn unique_keys(cache_keys: &[String]) -> Vec<&str> {
 macro_rules! dispatch {
     ($store:expr, $method:ident($($arg:expr),*)) => {
         match &$store.backend {
-            StorageBackend::Postgres(db) => db.$method($($arg),*).await,
-            StorageBackend::Sqlite(db) => db.$method($($arg),*).await,
+            crate::store::StorageBackend::Postgres(db) => db.$method($($arg),*).await,
+            crate::store::StorageBackend::Sqlite(db) => db.$method($($arg),*).await,
         }
     };
 }
+
+use dispatch;
 
 impl Store {
     /// Return the hits (one per unique key, missing keys omitted).
@@ -56,6 +63,9 @@ impl Store {
         &self,
         cache_keys: &[String],
     ) -> Result<Vec<DocTranslationCacheEntry>> {
+        if let Some(home) = self.translations.get() {
+            return ledger::get(home, cache_keys).await;
+        }
         dispatch!(self, get_doc_translations(&unique_keys(cache_keys)))
     }
 
@@ -66,6 +76,9 @@ impl Store {
             entries.iter().all(|entry| entry.byte_len >= 0),
             "translation cache byte lengths must be nonnegative"
         );
+        if let Some(home) = self.translations.get() {
+            return ledger::put(home, entries).await;
+        }
         // Overlapping writers acquire keys in the same order; a stable sort
         // also preserves the first writer within a batch of duplicate keys.
         let mut ordered: Vec<_> = entries.iter().collect();
@@ -82,13 +95,13 @@ impl Store {
         min_age_ms: i64,
     ) -> Result<()> {
         ensure!(min_age_ms >= 0, "translation touch age must be nonnegative");
+        let older_than_ms = now_ms.saturating_sub(min_age_ms);
+        if let Some(home) = self.translations.get() {
+            return ledger::touch(home, cache_keys, now_ms, older_than_ms).await;
+        }
         dispatch!(
             self,
-            touch_doc_translations(
-                &unique_keys(cache_keys),
-                now_ms,
-                now_ms.saturating_sub(min_age_ms)
-            )
+            touch_doc_translations(&unique_keys(cache_keys), now_ms, older_than_ms)
         )
     }
 
@@ -102,15 +115,27 @@ impl Store {
             max_bytes >= 0 && max_rows >= 0,
             "translation cache caps must be nonnegative"
         );
+        if let Some(home) = self.translations.get() {
+            return ledger::trim(home, max_bytes, max_rows).await;
+        }
         dispatch!(self, trim_doc_translation_cache_lru(max_bytes, max_rows))
     }
 
     /// Clear one translation route, or the entire cache when no route is given.
     pub async fn clear_doc_translation_cache(&self, route_hash: Option<&str>) -> Result<u64> {
-        dispatch!(self, clear_doc_translation_cache(route_hash))
+        // Also the rows that a move left behind: a start without the Home would
+        // use them again.
+        let removed = dispatch!(self, clear_doc_translation_cache(route_hash))?;
+        match self.translations.get() {
+            Some(home) => ledger::clear(home, route_hash).await,
+            None => Ok(removed),
+        }
     }
 
     pub async fn doc_translation_cache_stats(&self) -> Result<DocTranslationCacheStats> {
+        if let Some(home) = self.translations.get() {
+            return ledger::stats(home).await;
+        }
         dispatch!(self, doc_translation_cache_stats())
     }
 }
@@ -145,6 +170,24 @@ macro_rules! implementation {
                     );
                 }
                 Ok(entries)
+            }
+
+            /// The next entries by key, to copy them all.
+            async fn doc_translations_after(
+                &self,
+                key: &str,
+                limit: i64,
+            ) -> Result<Vec<DocTranslationCacheEntry>> {
+                sql::query_as(
+                    "SELECT cache_key, route_hash, target_lang, provider_model, prompt_ver, \
+                     translated_md, byte_len, created_at_ms, last_accessed_ms \
+                     FROM doc_translation_cache WHERE cache_key > $1 ORDER BY cache_key LIMIT $2",
+                )
+                .bind(key)
+                .bind(limit)
+                .fetch_all(&self.pool)
+                .await
+                .context("copy document translations")
             }
 
             async fn put_doc_translations(
@@ -316,7 +359,12 @@ implementation!(SqliteStorage, sqlx::Sqlite);
 mod tests {
     use super::*;
 
-    fn entry(key: &str, route: &str, translated_md: &str, at_ms: i64) -> DocTranslationCacheEntry {
+    pub(super) fn entry(
+        key: &str,
+        route: &str,
+        translated_md: &str,
+        at_ms: i64,
+    ) -> DocTranslationCacheEntry {
         DocTranslationCacheEntry {
             cache_key: key.to_owned(),
             route_hash: route.to_owned(),
@@ -330,7 +378,7 @@ mod tests {
         }
     }
 
-    async fn assert_stats(store: &Store, rows: i64, bytes: i64) {
+    pub(super) async fn assert_stats(store: &Store, rows: i64, bytes: i64) {
         assert_eq!(
             store.doc_translation_cache_stats().await.unwrap(),
             DocTranslationCacheStats {
@@ -340,7 +388,10 @@ mod tests {
         );
     }
 
-    async fn read_entries(store: &Store, keys: &[String]) -> Vec<DocTranslationCacheEntry> {
+    pub(super) async fn read_entries(
+        store: &Store,
+        keys: &[String],
+    ) -> Vec<DocTranslationCacheEntry> {
         let mut entries = store.get_doc_translations(keys).await.unwrap();
         entries.sort_by(|a, b| a.cache_key.cmp(&b.cache_key));
         entries
@@ -471,14 +522,18 @@ mod tests {
         assert_stats(store, 0, 0).await;
     }
 
+    pub(super) async fn contract(store: &Store) {
+        write_touch_and_trim(store).await;
+        batches_and_lru_ties(store).await;
+    }
+
     async fn cache_contract(url: &str) {
         let root = tempfile::tempdir().unwrap();
         let store = Store::connect(url, root.path().join("artifacts"))
             .await
             .unwrap();
         store.migrate().await.unwrap();
-        write_touch_and_trim(&store).await;
-        batches_and_lru_ties(&store).await;
+        contract(&store).await;
     }
 
     #[tokio::test]
@@ -500,7 +555,7 @@ mod tests {
             .put_doc_translations(&[entry("a", "route", "译", 1), entry("b", "route", "文", 2)])
             .await
             .unwrap();
-        let StorageBackend::Sqlite(db) = &store.backend else {
+        let crate::store::StorageBackend::Sqlite(db) = &store.backend else {
             panic!("a SQLite store expected");
         };
         // Opening a connection may itself wait for the writer.

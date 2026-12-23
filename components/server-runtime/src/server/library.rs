@@ -24,6 +24,8 @@ use crate::store::library::{
     trash::{self, Operation, Phase},
 };
 
+pub mod transfers;
+
 const LIBRARY: &str = "library";
 
 /// The lists are rows, because one can be larger than a state may be.

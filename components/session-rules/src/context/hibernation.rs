@@ -11,6 +11,8 @@ use super::super::Status;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Busyness {
     pub status: Status,
+    /// The turn failed, but its worker still runs and may be put to sleep.
+    pub kept_after_failure: bool,
     pub in_flight: bool,
     /// The in-flight prompt has not reached its worker yet.
     pub in_preflight: bool,
@@ -81,7 +83,8 @@ impl Idleness {
 
 /// The sweep over idle sessions: nothing may be running or waiting.
 pub fn admit_idle(session: Busyness, idleness: Idleness) -> Result<(), Refusal> {
-    if session.status != Status::Running
+    let kept = session.status == Status::Crashed && session.kept_after_failure;
+    if !(session.status == Status::Running || kept)
         || session.in_flight
         || session.queued > 0
         || !session.worker_free

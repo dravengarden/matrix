@@ -13,6 +13,7 @@ Store of 2026-12-23. `store/` means `components/store/src/store/`, `rt/` means
 | Observed subagents (`subagent_events`) | A second timeline in the transcript of the parent | With the parent's transcript: Stage 6, Claude in Stage 8 | Own number, unless the reader of format 11 knows it before anyone writes it |
 | Managed subagents (four empty tables) | `task`, parent `session` | Stage 9, with calls | That of calls |
 | Agent API receipts | Core rows with the key owner, session, operation | As a whole, apart from the sessions | 4 |
+| Automations (owner: the accounts track) | Moved already: `automation:<id>`, Pack `automation`. Left are the import of old rows, the browser preferences and the engine | Old rows any time; preferences with the push subscriptions; the engine with the sessions it starts, Claude in Stage 8 | None of its own so far |
 | Experiments | Definitions: Core rows. Assignment: with its `session` | Definitions as a whole, apart from the sessions; assignments with each session | 5 for the definitions |
 
 Common to all, and as for preferences: a mark in the main Store closes the old
@@ -395,15 +396,18 @@ refuse the call.
 
 ## Built and not in use
 
-No start calls this code, and no release reads or writes formats 3 to 5. A
-switch needs, in this order: the reader in a release, the floor of the host, the
+No start calls this code, and no release reads or writes formats 3 to 5. (The
+acknowledgements and the incidents, formats 6 and 9, use the same common code.
+Their `locate` and `connect` are called already and find them in the main Store.)
+A switch needs, in this order: the reader in a release, the floor of the host, the
 format in `WRITES` of a later release, the calls at the start (`locate` before
 anything reads, `connect` once the Home is open), and a person who starts the move.
 
 **Common** (`store/ledger_place.rs`, for the placement
 `src/project_placement/home.rs`): a mark, then one ledger commit that stores and
 compares all rows, then the final mark. The way back is the same in the other
-direction and takes along what was written meanwhile. The marks are rows of the
+direction and takes along what was written meanwhile; a domain has it only if it
+implements `Return`. The marks are rows of the
 reserved owner `matrix.moved` in `agent_api_operations`; for the placement a file
 beside it. Tests: the same random requests in both places, exact equality of all
 reads before and after each move, a failure at every step, a restart after it,

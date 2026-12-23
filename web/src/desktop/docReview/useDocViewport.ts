@@ -49,6 +49,7 @@ export function useDocViewport(blocks: readonly DocumentBlock[]) {
   const anchor = useRef<ScrollAnchor | null>(null);
   const lastScroll = useRef(Number.NEGATIVE_INFINITY);
   const [visible, setVisible] = useState<number[]>([]);
+  const [onScreen, setOnScreen] = useState(0);
   const [tableRows, setTableRows] = useState<ReadonlySet<string>>(new Set());
   const [wide, setWide] = useState(false);
   const capture = useCallback(() => {
@@ -123,7 +124,7 @@ export function useDocViewport(blocks: readonly DocumentBlock[]) {
       const bounds = scroll.getBoundingClientRect();
       if (scroll.scrollTop !== lastTop) upward = scroll.scrollTop < lastTop;
       lastTop = scroll.scrollTop;
-      const onScreen: number[] = [];
+      const shown: number[] = [];
       const above: number[] = [];
       const ahead: number[] = [];
       const table = new Set<string>();
@@ -139,7 +140,7 @@ export function useDocViewport(blocks: readonly DocumentBlock[]) {
           if (rect.top >= below) break;
           if (rect.bottom <= top) continue;
           if (rect.bottom <= bounds.top) above.push(i);
-          else (rect.top < bounds.bottom ? onScreen : ahead).push(i);
+          else (rect.top < bounds.bottom ? shown : ahead).push(i);
           if (blocks[i]?.table) {
             for (const tr of row.querySelectorAll<HTMLElement>("[data-doc-table-row]")) {
               const rect = tr.getBoundingClientRect();
@@ -150,8 +151,9 @@ export function useDocViewport(blocks: readonly DocumentBlock[]) {
         }
       }
       // By priority: what is read now, then the nearest rows ahead.
-      const next = [...onScreen, ...above.reverse(), ...ahead];
+      const next = [...shown, ...above.reverse(), ...ahead];
       setVisible((previous) => (sameIndices(previous, next) ? previous : next));
+      setOnScreen(shown.length);
       setTableRows((previous) => (sameSet(previous, table) ? previous : table));
       setWide(scroll.clientWidth >= 960);
     }
@@ -179,6 +181,8 @@ export function useDocViewport(blocks: readonly DocumentBlock[]) {
     contentRef,
     rowRefs,
     visible,
+    /** How many of `visible`, from its start, are on the screen. */
+    onScreen,
     tableRows,
     wide,
     capture,

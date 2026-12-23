@@ -1,4 +1,5 @@
 import { SignalCodes } from "../signalCodes.generated";
+import { createSuccessSampler } from "./httpSuccessSampling";
 import { recordUiEvent, type UiTelemetryFields } from "../uiTelemetry";
 
 /** Route classes never contain a user id, path, query, host or error body. */
@@ -132,9 +133,12 @@ function telemetryEndpoint(path: string): boolean {
     path === "/api/observability/batches"
   );
 }
+const sampleSuccess = createSuccessSampler();
 function reportHttp(fields: UiTelemetryFields, expected: boolean, completed: boolean): void {
   const code = completed ? SignalCodes.NetworkHttpCompleted : SignalCodes.NetworkHttpFailed;
-  recordUiEvent("network", completed || expected ? "info" : "warn", code, code, fields);
+  const recorded = completed ? sampleSuccess(fields) : fields;
+  if (!recorded) return;
+  recordUiEvent("network", completed || expected ? "info" : "warn", code, code, recorded);
 }
 function emit(
   meta: HttpEvidence,

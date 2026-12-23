@@ -31,12 +31,15 @@ pub const RECEIPTS: u32 = 4;
 /// The definitions of the experiments are in the ledger, no longer in the main
 /// Store. The assignments stay with their sessions.
 pub const EXPERIMENTS: u32 = 5;
-// 6 is for the task acknowledgements.
+/// What users have seen of their sessions' tasks is in the ledger.
+pub const ACKNOWLEDGEMENTS: u32 = 6;
 /// The orders of the sidebar are in the ledger, no longer in the main Store.
 pub const LIBRARY_ORDERS: u32 = 7;
 /// The deliveries of notifications are in the ledger.
 pub const NOTIFICATIONS: u32 = 8;
-// 9 is for the incidents, 10 for the catalog.
+/// The incidents are in the ledger.
+pub const INCIDENTS: u32 = 9;
+// 10 is for the catalog.
 /// Transcripts of sessions are in the ledger, no longer in the main Store.
 /// `READER` reaches this number only in a release that shows, continues and
 /// forks such a session. Until then nothing may put it in use.

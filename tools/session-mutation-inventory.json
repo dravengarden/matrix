@@ -383,9 +383,10 @@
     "call:delete_wakeup": 1,
     "call:insert_session": 1,
     "call:mark_reload_stop_attempted": 1,
+    "call:note_incident_recovery": 1,
+    "call:note_runtime_incident": 3,
     "call:put_setting": 1,
     "call:record_occurrence": 4,
-    "call:recover_runtime_incident": 1,
     "call:reload_provider": 1,
     "call:reload_provider_with_rollback": 1,
     "call:rollback_provider_reload": 1,
@@ -404,7 +405,6 @@
     "call:update_status": 1,
     "call:update_title": 1,
     "call:update_workspace_order": 1,
-    "call:upsert_runtime_incident": 3,
     "call:upsert_turn_completion": 1,
     "call:upsert_wakeup": 1,
     "ordering:folders": 1,
@@ -658,6 +658,13 @@
     "call:set_order": 1,
     "call:settle_library": 1,
     "ordering:folders": 5
+  },
+  "components/server-runtime/src/server/library/transfers.rs": {
+    "call:commit_durable_draft_transfer": 2,
+    "call:release_restored_draft": 1,
+    "call:reserve_draft_for_transfer": 1,
+    "call:stage_atomic_draft_removal": 1,
+    "call:stage_atomic_draft_restore": 1
   },
   "components/server-runtime/src/server/local_operator.rs": {
     "call:set_provider_update_when_idle": 2,
@@ -1406,6 +1413,9 @@
     "sql:insert_into:settings": 2,
     "sql:update:settings": 2
   },
+  "components/store/src/store/doc_translation_cache/ledger.rs": {
+    "call:move_doc_translations": 1
+  },
   "components/store/src/store/draft_documents.rs": {
     "call:mutate_draft_document_with_options": 2,
     "call:sync_revision_bound_trash_meta": 3,
@@ -1426,6 +1436,9 @@
     "sql:update:draft_documents": 2,
     "sql:update:folder_trash_only_receipts": 1,
     "sql:update:sessions": 4
+  },
+  "components/store/src/store/draft_documents/atomic_transfers/answers.rs": {
+    "sql:insert_into:session_draft_transfers": 1
   },
   "components/store/src/store/draft_documents/trash.rs": {
     "call:purge_trashed_drafts_with_restore_receipt": 1,
@@ -1804,6 +1817,19 @@
     "call:update_agent_session_id": 1,
     "call:upsert_event_batch": 1
   },
+  "components/store/src/store/runtime_incidents.rs": {
+    "call:recover_incident_at": 1,
+    "call:upsert_incident_at": 1
+  },
+  "components/store/src/store/runtime_incidents/best_effort.rs": {
+    "call:recover_incident_at": 1,
+    "call:recover_runtime_incident": 1,
+    "call:upsert_incident_at": 1,
+    "call:upsert_runtime_incident": 2
+  },
+  "components/store/src/store/runtime_incidents/ledger.rs": {
+    "call:move_domain": 2
+  },
   "components/store/src/store/serialized_requirements.rs": {
     "call:remove_serialized_account_requirement": 2
   },
@@ -1973,8 +1999,12 @@
   "components/store/src/store/task_notifications.rs": {
     "call:record_occurrence_inserted": 1
   },
+  "components/store/src/store/task_notifications/acknowledgements.rs": {
+    "call:move_domain": 2
+  },
   "components/store/src/store/task_notifications/ledger.rs": {
     "call:move_notifications_as": 2,
+    "call:note_ledger_has": 1,
     "call:note_notifications_moved": 1,
     "sql:delete_from:settings": 1,
     "sql:insert_into:settings": 1
@@ -2324,7 +2354,7 @@
     "call:cancel_draft_timer": 1,
     "call:finish_in_flight_pending_commit": 3,
     "call:fire_scheduled_draft": 1,
-    "ordering:sessions": 8
+    "ordering:sessions": 10
   },
   "src/core/hub_queue/drafts.rs": {
     "call:activate_draft_with_front": 1,

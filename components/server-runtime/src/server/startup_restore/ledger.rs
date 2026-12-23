@@ -79,6 +79,21 @@ pub(super) async fn keep_moved_output(store: &Store, hub: &Hub) -> anyhow::Resul
     Ok(())
 }
 
+/// Tell the Store where the incidents and the acknowledgements are. Before the
+/// rows of moved sessions are applied, which writes incidents.
+pub(super) async fn locate_records(args: &ServeArgs, store: &Store) -> anyhow::Result<()> {
+    let home = args.home_admission_config.as_deref().map(state_dir);
+    let home = home.transpose()?;
+    store
+        .locate_incidents(home.clone())
+        .await
+        .context("locating the incidents")?;
+    store
+        .locate_acknowledgements(home)
+        .await
+        .context("locating the task acknowledgements")
+}
+
 pub(super) struct LedgerCheck {
     pub report: serde_json::Value,
     /// Why this release must not start with the ledger.

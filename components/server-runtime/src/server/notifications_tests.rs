@@ -155,6 +155,90 @@ async fn store_for(url: &str, root: &FsPath, owner: Option<&str>) -> Store {
     store
 }
 
+/// The same answers wherever acknowledgements are kept.
+pub(super) async fn acknowledgement_contract(store: &Store, owner: &str, session: &str) {
+    // Acknowledgement needs no ordering with its intent and is session scoped.
+    assert!(
+        !store
+            .task_acknowledged(owner, session, "call:c1", "500")
+            .await
+            .unwrap()
+    );
+    store
+        .acknowledge_task(owner, session, "call:c1", "500", 1)
+        .await
+        .unwrap();
+    store
+        .acknowledge_task(owner, session, "call:c1", "500", 2)
+        .await
+        .unwrap();
+    assert!(
+        store
+            .task_acknowledged(owner, session, "call:c1", "500")
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .task_acknowledged("other", session, "call:c1", "500")
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .task_acknowledged(owner, session, "call:c1", "501")
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        store
+            .task_acknowledgements(owner, session)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // The same account ledger accepts opaque background rows and a watch's
+    // incident marker; a new incident must not inherit an earlier receipt.
+    for (key, marker) in [
+        ("native_acp:abc123", "600"),
+        ("watch:target", "offline:100:200"),
+    ] {
+        assert!(valid_task_key(key));
+        store
+            .acknowledge_task(owner, session, key, marker, 200)
+            .await
+            .unwrap();
+        assert!(
+            store
+                .task_acknowledged(owner, session, key, marker)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !store
+                .task_acknowledged("other", session, key, marker)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !store
+                .task_acknowledged(owner, session, key, "new")
+                .await
+                .unwrap()
+        );
+    }
+    assert_eq!(
+        store
+            .task_acknowledgements(owner, session)
+            .await
+            .unwrap()
+            .len(),
+        3
+    );
+}
+
 async fn storage_contract(url: &str, root: &FsPath) {
     let store = store_for(url, root, Some(OWNER)).await;
     let failure = Occurrence::call(SESSION, "c1", Category::Failure, 500);
@@ -219,86 +303,7 @@ async fn storage_contract(url: &str, root: &FsPath) {
         (1, "device-b")
     );
 
-    // Acknowledgement needs no ordering with its intent and is session scoped.
-    assert!(
-        !store
-            .task_acknowledged(OWNER, SESSION, "call:c1", "500")
-            .await
-            .unwrap()
-    );
-    store
-        .acknowledge_task(OWNER, SESSION, "call:c1", "500", 1)
-        .await
-        .unwrap();
-    store
-        .acknowledge_task(OWNER, SESSION, "call:c1", "500", 2)
-        .await
-        .unwrap();
-    assert!(
-        store
-            .task_acknowledged(OWNER, SESSION, "call:c1", "500")
-            .await
-            .unwrap()
-    );
-    assert!(
-        !store
-            .task_acknowledged("other", SESSION, "call:c1", "500")
-            .await
-            .unwrap()
-    );
-    assert!(
-        !store
-            .task_acknowledged(OWNER, SESSION, "call:c1", "501")
-            .await
-            .unwrap()
-    );
-    assert_eq!(
-        store
-            .task_acknowledgements(OWNER, SESSION)
-            .await
-            .unwrap()
-            .len(),
-        1
-    );
-
-    // The same account ledger accepts opaque background rows and a watch's
-    // incident marker; a new incident must not inherit an earlier receipt.
-    for (key, marker) in [
-        ("native_acp:abc123", "600"),
-        ("watch:target", "offline:100:200"),
-    ] {
-        assert!(valid_task_key(key));
-        store
-            .acknowledge_task(OWNER, SESSION, key, marker, 200)
-            .await
-            .unwrap();
-        assert!(
-            store
-                .task_acknowledged(OWNER, SESSION, key, marker)
-                .await
-                .unwrap()
-        );
-        assert!(
-            !store
-                .task_acknowledged("other", SESSION, key, marker)
-                .await
-                .unwrap()
-        );
-        assert!(
-            !store
-                .task_acknowledged(OWNER, SESSION, key, "new")
-                .await
-                .unwrap()
-        );
-    }
-    assert_eq!(
-        store
-            .task_acknowledgements(OWNER, SESSION)
-            .await
-            .unwrap()
-            .len(),
-        3
-    );
+    acknowledgement_contract(&store, OWNER, SESSION).await;
 
     // An endpoint belongs to the account that last enrolled it.
     let row = |owner: &str| StoredSubscription {

@@ -83,7 +83,7 @@ pub(crate) use hub_provider_pins::{
     ReloadCommitOutcome, StopAttemptOutcome, UncertainRollbackReconcile,
 };
 mod hub_queue;
-pub use context_rollover::KeepaliveInactiveProof;
+pub use context_rollover::{KeepaliveInactiveProof, status_allows_sleep};
 pub use hub_queue::{
     HELD_SEND_CLOCK_SKEW_MS, HELD_SEND_REPLAY_HORIZON_MS, HoldOutcome, MAX_HELD_COMMAND_BYTES,
     PROMPT_CANCEL_UNCERTAIN, PROMPT_CANCELLED, SteerSource, SteerSourceKind, TARGET_RETRY_FIELD,
@@ -408,6 +408,9 @@ pub struct SessionRegistration {
     pub owner_username: Option<String>,
 }
 
+/// How many prompts are on their way to their runtime at once.
+pub const MAX_DISPATCHES: usize = 32;
+
 /// A request from the Hub to the background dispatcher task (in `crate::server`)
 /// to actually send a queued prompt to its agent. The Hub owns the queue +
 /// serialization state but cannot call the `Supervisor` (which holds the Hub),
@@ -668,7 +671,7 @@ struct Session {
     committed_parked_cmids: VecDeque<String>,
     reserved_recovery_cmids: HashSet<String>,
     in_flight_dispatch_cmids: HashSet<String>,
-    activating_recovery_drafts: HashSet<String>,
+    activating_recovery_drafts: hub_queue::LockedDrafts,
     /// A worker reports the same completed turn through both `TurnEnded` and a
     /// trailing `Busy` -> `Running` lifecycle edge. The first edge may drain the
     /// next prompt before the second arrives. Latch that completion until the
@@ -1836,6 +1839,8 @@ struct HubInner {
     /// in tests), in which case a drain decision is computed but no prompt is
     /// actually sent. See [`DispatchReq`].
     dispatch_tx: Mutex<Option<mpsc::Sender<DispatchReq>>>,
+    /// See [`Hub::dispatch_places`].
+    dispatch_places: Arc<tokio::sync::Semaphore>,
     /// Hand-off to the background scheduler task that fires agent-armed
     /// `ScheduleWakeup`s. Set once at startup via [`Hub::set_scheduler_tx`];
     /// `None` until then (and in tests) ⇒ wakeups are simply not honored.
@@ -1970,6 +1975,7 @@ impl Hub {
                 store_tx,
                 moved: Mutex::default(),
                 dispatch_tx: Mutex::new(None),
+                dispatch_places: Arc::new(tokio::sync::Semaphore::new(MAX_DISPATCHES)),
                 scheduler_tx: Mutex::new(None),
                 sync: Mutex::new(HashMap::new()),
                 sync_apply_gate: Mutex::new(()),
@@ -1987,6 +1993,13 @@ impl Hub {
     /// client connects. Until set, drains compute but dispatch nothing.
     pub fn set_dispatch_tx(&self, tx: mpsc::Sender<DispatchReq>) {
         *self.inner.dispatch_tx.lock() = Some(tx);
+    }
+
+    /// A place for each prompt that is being sent. The dispatcher and the
+    /// prompts of session actors take theirs from the same ones.
+    #[must_use]
+    pub fn dispatch_places(&self) -> Arc<tokio::sync::Semaphore> {
+        Arc::clone(&self.inner.dispatch_places)
     }
 
     /// Wire the background scheduler's hand-off channel (mirrors
@@ -2475,7 +2488,7 @@ impl Hub {
                         committed_parked_cmids: VecDeque::new(),
                         reserved_recovery_cmids: HashSet::new(),
                         in_flight_dispatch_cmids: HashSet::new(),
-                        activating_recovery_drafts: HashSet::new(),
+                        activating_recovery_drafts: hub_queue::LockedDrafts::default(),
                         turn_completion_latched: false,
                         provider_generation_missing: false,
                         lifecycle_epoch: 0,
@@ -3146,7 +3159,7 @@ impl Hub {
                     pending_retired_dispatches: Vec::new(),
                     committed_parked_cmids: VecDeque::new(),
                     reserved_recovery_cmids: HashSet::new(),
-                    activating_recovery_drafts: HashSet::new(),
+                    activating_recovery_drafts: hub_queue::LockedDrafts::default(),
                     in_flight_dispatch_cmids: HashSet::new(),
                     turn_completion_latched: false,
                     provider_generation_missing: false,

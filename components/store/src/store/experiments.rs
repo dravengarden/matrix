@@ -19,6 +19,7 @@ pub mod stats;
 mod telemetry_types;
 #[cfg(test)]
 mod tests;
+mod transitions;
 pub mod types;
 
 pub(in crate::store) use ledger::ExperimentTables;

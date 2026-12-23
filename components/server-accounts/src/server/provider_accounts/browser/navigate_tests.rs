@@ -17,9 +17,15 @@ pub(crate) async fn restricted_state(
     root: &std::path::Path,
     pins: &[String],
 ) -> (Arc<AccountsState>, Store) {
-    let store = Store::connect("sqlite::memory:", root.join("artifacts"))
-        .await
-        .unwrap();
+    restricted_state_on("sqlite::memory:", root, pins).await
+}
+
+pub(crate) async fn restricted_state_on(
+    url: &str,
+    root: &std::path::Path,
+    pins: &[String],
+) -> (Arc<AccountsState>, Store) {
+    let store = Store::connect(url, root.join("artifacts")).await.unwrap();
     store.migrate().await.unwrap();
     let config_path = root.join("service.toml");
     std::fs::write(
@@ -31,17 +37,7 @@ pub(crate) async fn restricted_state(
     let service_config = crate::config::Handle::new(config);
     let hub = Hub::new();
     let runtime_router = RuntimeRouter::new();
-    let supervisor = Arc::new(
-        Supervisor::new(
-            hub.clone(),
-            root.to_path_buf(),
-            0,
-            Arc::clone(&runtime_router),
-        )
-        .with_runtime_restrictions(Arc::new(
-            cowboy::project_placement::RuntimeRestrictions::parse(pins).unwrap(),
-        )),
-    );
+    let supervisor = pinned_supervisor(root, &hub, &runtime_router, pins);
     let machine_control = Arc::new(MachineControl::default());
     let plugin_catalog = Arc::new(crate::plugin_catalog::PluginCatalog::open(root, None).unwrap());
     let provider_catalog = Arc::new(
@@ -85,6 +81,19 @@ pub(crate) async fn restricted_state(
         )),
     });
     (state, store)
+}
+
+pub(crate) fn pinned_supervisor(
+    root: &std::path::Path,
+    hub: &Hub,
+    router: &Arc<RuntimeRouter>,
+    pins: &[String],
+) -> Arc<Supervisor> {
+    let restrictions = cowboy::project_placement::RuntimeRestrictions::parse(pins).unwrap();
+    Arc::new(
+        Supervisor::new(hub.clone(), root.to_path_buf(), 0, Arc::clone(router))
+            .with_runtime_restrictions(Arc::new(restrictions)),
+    )
 }
 
 pub(crate) async fn add_account(

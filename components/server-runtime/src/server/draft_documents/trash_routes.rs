@@ -176,7 +176,7 @@ pub struct TrashSessionDraftRequest {
     attachments: Vec<serde_json::Value>,
 }
 
-fn schedule_exact_eq(
+pub(in crate::server) fn schedule_exact_eq(
     actual: Option<&crate::core::DraftSchedule>,
     expected: Option<&crate::core::DraftSchedule>,
 ) -> bool {

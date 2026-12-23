@@ -6,12 +6,15 @@ use std::sync::atomic::AtomicBool;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use super::*;
-use crate::ledger_format::NOTIFICATIONS;
+use crate::ledger_format::{ACKNOWLEDGEMENTS, NOTIFICATIONS};
 use crate::server::{
     capability_exposure::test_support::{Fixture, OWNER_ID},
     home_admission_http::startup::OpenedHomeAdmission,
     peer_notices::tests::fixture,
-    principal::tests::{open, state as home_state},
+    principal::{
+        self,
+        tests::{open, state as home_state},
+    },
 };
 use crate::store::task_notifications::ledger as home_rows;
 
@@ -28,8 +31,10 @@ enum Answer {
     Silence,
     /// Take the message and never answer.
     Hang,
+    /// Accept the message after a moment.
+    Late,
 }
-use Answer::{Hang, RetryAfter, Silence, Status};
+use Answer::{Hang, Late, RetryAfter, Silence, Status};
 
 /// Device, topic and urgency of each push that arrived in full.
 type Arrived = Vec<(String, String, String)>;
@@ -90,6 +95,10 @@ impl PushService {
                     Status(status) => (status, String::new()),
                     RetryAfter(seconds) => (429, format!("retry-after: {seconds}\r\n")),
                     Silence => continue,
+                    Late => {
+                        tokio::time::sleep(Duration::from_millis(300)).await;
+                        (201, String::new())
+                    }
                     Hang => {
                         hanging.push(stream);
                         continue;
@@ -158,6 +167,16 @@ impl Rig {
     /// Start a Home and delivery like a Controller. With `switch` it is a
     /// later release, which moves the deliveries.
     async fn start(&mut self, switch: bool) {
+        // An effect that the last stop cut off still records that, beside the
+        // runtime, and holds the ledger until then.
+        if let Ok(lease) = std::fs::File::open(home_state(self.dir())) {
+            for _ in 0..500 {
+                if lease.try_lock().is_ok() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
         let home = open(self.dir()).await;
         if switch {
             connect(self.state(), Some(&home.service)).await;
@@ -535,6 +554,103 @@ async fn what_was_seen_or_removed_meanwhile_is_not_pushed_again() {
     }
 }
 
+/// What a start does with the acknowledgements, with or without its Home.
+async fn start_acknowledgements(rig: &Rig, with_home: bool) {
+    let home = with_home.then(|| home_state(rig.dir()));
+    rig.store().locate_acknowledgements(home).await.unwrap();
+    let service = &rig.home.as_ref().unwrap().0.service;
+    let store = rig.state().store.as_ref();
+    principal::connect_acknowledgements(store, with_home.then_some(service)).await;
+}
+
+/// The move of a later release.
+async fn move_acknowledgements(rig: &Rig, reader: u32) -> anyhow::Result<()> {
+    let floor = rig.dir().join("floor.json");
+    std::fs::write(&floor, floor_text(reader)).unwrap();
+    let service = &rig.home.as_ref().unwrap().0.service;
+    let ledger = service.ledger().await.unwrap();
+    rig.store()
+        .move_acknowledgements_for_test(&home_state(rig.dir()), &ledger, &floor)
+        .await
+}
+
+fn seen_in_ledger(rig: &Rig) -> i64 {
+    let query = "SELECT count(*) FROM core_acknowledgements_seen";
+    rig.ledger().query_row(query, [], |row| row.get(0)).unwrap()
+}
+
+#[tokio::test]
+async fn acknowledgements_answer_alike_in_the_ledger() {
+    let mut rig = Rig::new(false).await;
+    start_acknowledgements(&rig, true).await;
+    move_acknowledgements(&rig, ACKNOWLEDGEMENTS).await.unwrap();
+    super::tests::acknowledgement_contract(rig.store(), OWNER_ID, "s").await;
+    assert_eq!(seen_in_ledger(&rig), 3);
+    rig.stop().await;
+}
+
+/// A failure that was seen before the move, or after it, is not pushed again,
+/// and never reported from the rows a move left behind.
+#[tokio::test]
+async fn what_was_seen_stays_seen_when_acknowledgements_move() {
+    let mut rig = Rig::new(false).await;
+    rig.enroll("phone", false).await;
+    let see = async |rig: &Rig, task: &str| {
+        let store = rig.store();
+        store.acknowledge_task(OWNER_ID, "s", task, "1", 1).await
+    };
+    let seen = async |rig: &Rig, task: &str| {
+        let store = rig.store();
+        store.task_acknowledged(OWNER_ID, "s", task, "1").await
+    };
+    see(&rig, "task:fail-1").await.unwrap();
+
+    // Neither this release nor a host without the floor moves anything.
+    start_acknowledgements(&rig, true).await;
+    let refused = move_acknowledgements(&rig, ACKNOWLEDGEMENTS - 1)
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("rollback_release_unverified"));
+    let tables = "SELECT count(*) FROM sqlite_schema WHERE name LIKE 'core_acknowledgements%'";
+    let tables: i64 = rig
+        .ledger()
+        .query_row(tables, [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(tables, 0);
+    assert!(seen(&rig, "task:fail-1").await.unwrap());
+
+    move_acknowledgements(&rig, ACKNOWLEDGEMENTS).await.unwrap();
+    see(&rig, "task:fail-2").await.unwrap();
+    for id in ["fail-1", "fail-2", "fail-3"] {
+        rig.occur(id, Category::Failure, 0).await;
+    }
+    assert_eq!(rig.pass(&[], 0).await.len(), 1);
+    assert_eq!(rig.deliveries().await, ["fail-3 phone sent 0"]);
+
+    // A later start of this release finds them, one without a Home refuses.
+    start_acknowledgements(&rig, true).await;
+    assert!(seen(&rig, "task:fail-2").await.unwrap());
+    start_acknowledgements(&rig, false).await;
+    assert!(seen(&rig, "task:fail-1").await.is_err());
+    assert!(see(&rig, "task:fail-4").await.is_err());
+
+    // They go away with their session.
+    start_acknowledgements(&rig, true).await;
+    rig.store().delete_session("s").await.unwrap();
+    rig.store()
+        .forget_acknowledgements_of_purged_sessions()
+        .await
+        .unwrap();
+    assert_eq!(seen_in_ledger(&rig), 2);
+    assert_eq!(rig.store().purge_deleted(-1).await.unwrap(), 1);
+    rig.store()
+        .forget_acknowledgements_of_purged_sessions()
+        .await
+        .unwrap();
+    assert_eq!(seen_in_ledger(&rig), 0);
+    rig.stop().await;
+}
+
 #[tokio::test]
 async fn presence_defers_tasks_without_an_attempt_and_never_input() {
     for moved in [false, true] {
@@ -593,6 +709,58 @@ async fn a_push_cut_off_by_a_restart_is_repeated_under_its_topic() {
     );
     assert!(rig.pass(&[], 30 * MINUTE).await.is_empty());
     rig.stop().await;
+}
+
+/// An orderly stop waits for a push on its way.
+#[tokio::test]
+async fn a_push_that_ends_during_a_stop_is_not_repeated() {
+    let mut rig = Rig::new(true).await;
+    rig.enroll("phone", false).await;
+    rig.occur("ask-1", Category::Input, 0).await;
+    rig.push.answers.lock().push_back(Late);
+    rig.tick(0).await;
+    while rig.push.arrived.lock().is_empty() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    rig.stop().await;
+    rig.push.arrived.lock().clear();
+
+    // Its actor takes the report at the next start.
+    rig.start(false).await;
+    rig.settled().await;
+    assert_eq!(rig.deliveries().await, ["ask-1 phone sent 0"]);
+    assert!(rig.pass(&[], 30 * MINUTE).await.is_empty());
+    rig.stop().await;
+}
+
+/// A report that the actor cannot take is parked. It must not use up a place.
+#[tokio::test]
+async fn a_reported_push_needs_no_place() {
+    let mut rig = Rig::new(true).await;
+    rig.enroll("phone", false).await;
+    rig.occur("ask-1", Category::Input, 0).await;
+    rig.push.answers.lock().push_back(Hang);
+    rig.tick(0).await;
+    assert_eq!(home_rows::open_pushes(&rig.ledger()).unwrap(), 1);
+    rig.stop().await;
+
+    let db = rig.ledger();
+    let push: String = db
+        .query_row(
+            "SELECT push FROM core_notifications_deliveries WHERE push IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    db.execute(
+        "INSERT INTO effect_schedule(effect_id,reported) VALUES(?,1)
+         ON CONFLICT(effect_id) DO UPDATE SET reported=1",
+        [&push],
+    )
+    .unwrap();
+    assert_eq!(home_rows::open_pushes(&db).unwrap(), 0);
+    let claimed = home_rows::claimed(&db, &push).unwrap();
+    assert_eq!(claimed.len(), 1, "its delivery stays claimed");
 }
 
 #[tokio::test]

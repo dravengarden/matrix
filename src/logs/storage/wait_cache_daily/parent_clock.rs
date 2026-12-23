@@ -3,7 +3,7 @@
 //! of its immediate successor, including when they belong to different days.
 use super::{
     Connection, Entry, PAGE_BYTES, Policy, Result, SqliteStore, Totals, add_totals, events, files,
-    params, query_deadline, remove_totals, string,
+    params, query_deadline, query_deadline_until, remove_totals, string,
 };
 use rusqlite::{OptionalExtension as _, Transaction};
 use serde_json::Value;
@@ -180,79 +180,106 @@ fn cohort(gap: Option<i64>) -> &'static str {
     }
 }
 
+/// Share of the five-second store budget that gap archival may use. The rest
+/// belongs to the deletes that actually release rollup pages.
+const ARCHIVE_BUDGET: Duration = Duration::from_secs(3);
+
 /// Copy finalized gaps into the segments that still own those records before
 /// dropping the live clock rows. The store lock keeps segment inventory and
 /// corrections stable. A partial copy can be retried from the same clock.
+///
+/// Returns whether every segment was finalized. With `must_progress` (the
+/// rollup is full) a slow or unreadable segment only costs its own gap
+/// fields: failing instead would leave the rollup full, and every later
+/// append would repeat the same scan under the exclusive store lock.
 pub(super) fn finalize(
-    store: &SqliteStore,
     policy: &Policy,
+    store: &SqliteStore,
     rollup: &Connection,
-    day_before: i64,
-    clock_before: i64,
+    bounds: (i64, i64),
+    must_progress: bool,
     started: Instant,
-) -> Result<()> {
-    let pending: bool = rollup.query_row(
-        "SELECT EXISTS(SELECT 1 FROM parent_requests WHERE started_at_ms < ?2 AND gap_ms IS NOT NULL)
-         OR EXISTS(SELECT 1 FROM seen s CROSS JOIN parent_requests p ON p.id=s.id
-                   WHERE s.day < ?1 AND p.gap_ms IS NOT NULL)",
-        params![day_before, clock_before],
-        |row| row.get(0),
-    )?;
-    if !pending {
-        return Ok(());
+) -> Result<bool> {
+    let gaps = retired_gaps(rollup, bounds)?;
+    if gaps.is_empty() {
+        return Ok(true);
     }
-    let path = rollup
-        .path()
-        .ok_or_else(|| anyhow::anyhow!("missing wait/cache rollup path"))?;
+    let until = started + ARCHIVE_BUDGET;
     let max_pages = policy.segment_bytes / PAGE_BYTES;
+    let mut complete = true;
     for segment in store.segments()? {
-        anyhow::ensure!(
-            started.elapsed() < Duration::from_secs(5),
-            "idle gap finalization exceeded its budget"
-        );
-        let mut detail = SqliteStore::connection(&segment.path, true)?;
-        detail.pragma_update(None, "max_page_count", max_pages)?;
-        query_deadline(&mut detail, started)?;
-        detail.execute("ATTACH DATABASE ?1 AS wait_cache", [path])?;
-        finalize_segment(&mut detail, day_before, clock_before)?;
+        let archived = if Instant::now() < until {
+            finalize_segment(&segment.path, max_pages, &gaps, until)
+        } else {
+            Err(anyhow::anyhow!("idle gap finalization exceeded its budget"))
+        };
+        match archived {
+            Ok(()) => {}
+            Err(_) if must_progress => complete = false,
+            Err(error) => return Err(error),
+        }
     }
-    Ok(())
+    Ok(complete)
 }
 
-const RETIRED_GAPS: &str = "
-    SELECT e.id, gaps.gap_ms FROM (
-        SELECT id, gap_ms FROM wait_cache.parent_requests WHERE started_at_ms < ?2
-        UNION ALL
-        SELECT p.id, p.gap_ms FROM wait_cache.seen s
-        CROSS JOIN wait_cache.parent_requests p ON p.id = s.id
-        WHERE s.day < ?1 AND p.started_at_ms >= ?2
-    ) AS gaps
-    CROSS JOIN entries e ON e.id = gaps.id WHERE gaps.gap_ms IS NOT NULL";
+/// Read once per retirement: a clock row spills to an overflow page before
+/// its gap, so rereading them for every segment dominated the store budget.
+fn retired_gaps(
+    rollup: &Connection,
+    (day_before, clock_before): (i64, i64),
+) -> Result<Vec<(String, i64)>> {
+    let mut stmt = rollup.prepare(
+        "SELECT id, gap_ms FROM parent_requests WHERE started_at_ms < ?2 AND gap_ms IS NOT NULL
+         UNION ALL
+         SELECT p.id, p.gap_ms FROM seen s CROSS JOIN parent_requests p ON p.id = s.id
+         WHERE s.day < ?1 AND p.started_at_ms >= ?2 AND p.gap_ms IS NOT NULL",
+    )?;
+    let rows = stmt.query_map(params![day_before, clock_before], |row| {
+        Ok((row.get(0)?, row.get(1)?))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
 
-fn finalize_segment(db: &mut Connection, day_before: i64, clock_before: i64) -> Result<()> {
-    let bounds = params![day_before, clock_before];
-    let has_rows: bool =
-        db.query_row(&format!("SELECT EXISTS({RETIRED_GAPS})"), bounds, |row| {
-            row.get(0)
-        })?;
-    if has_rows {
-        let tx = db.transaction()?;
-        tx.execute_batch(
-            "CREATE TABLE IF NOT EXISTS wait_cache_gaps (
-                id TEXT PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,
-                gap_ms INTEGER NOT NULL
-             ) WITHOUT ROWID",
-        )?;
-        tx.execute(
-            &format!(
-                "INSERT INTO wait_cache_gaps {RETIRED_GAPS}
-                 ON CONFLICT(id) DO UPDATE SET gap_ms=excluded.gap_ms
-                 WHERE gap_ms != excluded.gap_ms"
-            ),
-            bounds,
-        )?;
-        tx.commit()?;
+fn finalize_segment(
+    path: &Path,
+    max_pages: u64,
+    gaps: &[(String, i64)],
+    until: Instant,
+) -> Result<()> {
+    let mut db = SqliteStore::connection(path, true)?;
+    db.pragma_update(None, "max_page_count", max_pages)?;
+    query_deadline_until(&mut db, until)?;
+    let owned = {
+        let mut owns = db.prepare("SELECT EXISTS(SELECT 1 FROM entries WHERE id=?1)")?;
+        let mut owned = Vec::new();
+        for gap in gaps {
+            if owns.query_row([&gap.0], |row| row.get(0))? {
+                owned.push(gap);
+            }
+        }
+        owned
+    };
+    if owned.is_empty() {
+        return Ok(());
     }
+    let tx = db.transaction()?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS wait_cache_gaps (
+            id TEXT PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,
+            gap_ms INTEGER NOT NULL
+         ) WITHOUT ROWID",
+    )?;
+    {
+        let mut insert = tx.prepare(
+            "INSERT INTO wait_cache_gaps VALUES (?1,?2)
+             ON CONFLICT(id) DO UPDATE SET gap_ms=excluded.gap_ms
+             WHERE gap_ms != excluded.gap_ms",
+        )?;
+        for (id, gap) in owned {
+            insert.execute(params![id, gap])?;
+        }
+    }
+    tx.commit()?;
     Ok(())
 }
 
