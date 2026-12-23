@@ -269,8 +269,16 @@ async fn a_ledger_that_cannot_be_read_for_a_moment_is_connected_once_it_can() {
 
     let args = args(dir);
     let ledger = state(dir).join("home.sqlite3");
-    // Without its last handle the ledger has no log beside it.
-    assert!(!ledger.with_extension("sqlite3-wal").exists());
+    // Without its last handle, which can end after the runtime, the ledger has
+    // no log beside it.
+    let log = ledger.with_extension("sqlite3-wal");
+    for _ in 0..1_000 {
+        if !log.exists() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    assert!(!log.exists());
     let kept = std::fs::read(&ledger).unwrap();
     std::fs::write(&ledger, b"damaged".repeat(1_000)).unwrap();
     let store = store(dir).await;
