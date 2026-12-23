@@ -99,6 +99,20 @@ impl Of<'_> {
 }
 
 impl Hub {
+    fn ready_for_actor(&self, s: &Session, cmid: Option<&str>) -> bool {
+        let gate = queue::Gate {
+            fork_staging: self.native_fork_staging(&s.meta.id),
+            ..Self::gate(s)
+        };
+        gate.ready(true) && self.context_allows_dispatch(&s.meta.id, cmid)
+    }
+
+    /// Whether [`Self::begin_actor_prompt`] would take this prompt now.
+    #[must_use]
+    pub fn takes_actor_prompt(&self, session_id: &str, cmid: Option<&str>) -> bool {
+        self.inspect_session(session_id, |s| self.ready_for_actor(s, cmid)) == Some(true)
+    }
+
     /// Take the session's slot for a prompt of its actor. The request is for
     /// the dispatcher's own path.
     ///
@@ -122,11 +136,7 @@ impl Hub {
             crate::prompt_origin::compute_dispatch_origin(origin.as_ref(), Some(&trigger));
         let mut sessions = self.inner.sessions.lock();
         let s = (sessions.get_mut(session_id)).ok_or("the session is not known")?;
-        let gate = queue::Gate {
-            fork_staging: self.native_fork_staging(session_id),
-            ..Self::gate(s)
-        };
-        if !gate.ready(true) || !self.context_allows_dispatch(session_id, Some(&cmid)) {
+        if !self.ready_for_actor(s, Some(&cmid)) {
             return Err("the session takes no prompt now");
         }
         Self::settle_flight(s, flight::Command::Dispatch);

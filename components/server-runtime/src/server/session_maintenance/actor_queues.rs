@@ -1,0 +1,151 @@
+//! The queues that session actors keep, as maintenance sees them (Stage 7 of
+//! `chg-n24pzc-hub-sunset`). The actor decides what leaves; maintenance only
+//! tells it when the way is free.
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+    sync::OnceLock,
+};
+
+use futures::future::BoxFuture;
+
+use super::*;
+use crate::{
+    core::SessionMeta,
+    matrix_session_rules::{Status as RuleStatus, queue::Drain, request},
+};
+
+/// The first prompt in the queue of an actor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActorHead {
+    pub row: String,
+    pub cmid: Option<String>,
+    /// A person asked for it, and it had to wait.
+    pub requested: bool,
+    /// It left once and came back unsent.
+    pub came_back: bool,
+    /// The rules of the session let it leave when what it waits for is there.
+    pub after_wait: bool,
+    /// They let it leave without any wait on record.
+    pub by_itself: bool,
+}
+
+/// The session's actor may send its head now, if it is still this row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActorDrain {
+    pub session: String,
+    pub row: String,
+    pub by: Drain,
+}
+
+/// The sessions that belong to an actor, with their first prompt.
+pub type Heads = HashMap<String, Option<ActorHead>>;
+
+pub trait ActorQueues: Send + Sync {
+    fn heads(&self) -> BoxFuture<'_, anyhow::Result<Heads>>;
+    fn go_on(&self, drain: ActorDrain) -> BoxFuture<'_, anyhow::Result<()>>;
+}
+
+impl ActorHead {
+    pub(super) const fn goes(&self, waits: bool) -> bool {
+        if self.requested || waits {
+            self.after_wait
+        } else {
+            self.by_itself
+        }
+    }
+
+    pub(super) fn drain(&self, session: &str, waits: bool) -> ActorDrain {
+        ActorDrain {
+            session: session.to_owned(),
+            row: self.row.clone(),
+            by: match (self.requested, waits) {
+                (true, _) => Drain::RepeatedRequest,
+                (false, true) => Drain::Retry,
+                (false, false) => Drain::Automatic,
+            },
+        }
+    }
+
+    /// Its row, if the wait of the crashed session names it as undelivered.
+    pub(super) fn returned(&self, hub: &Hub, meta: &SessionMeta) -> Option<String> {
+        let wait = wait_record(hub, &meta.id);
+        let head = request::Head {
+            cmid: self.cmid.as_deref(),
+            requested: self.requested,
+        };
+        request::returned_dispatch(wait.as_ref(), RuleStatus::Crashed, head)
+            .then(|| self.row.clone())
+    }
+}
+
+/// Every prompt that comes back waits on record, as in the Hub. The lane gives
+/// some back that the dispatcher never saw, after a restart above all.
+pub(super) fn restore_waits(hub: &Hub, sessions: &[SessionMeta], heads: &Heads) {
+    for meta in sessions {
+        let Some(Some(head)) = heads.get(&meta.id) else {
+            continue;
+        };
+        let stopped = matches!(meta.status, Status::Crashed | Status::Interrupted);
+        if (head.requested || head.came_back && !stopped) && waiting(hub, &meta.id).is_none() {
+            wait(hub, &meta.id, EXPLICIT_RETRY_WAIT);
+        }
+    }
+}
+
+/// Where the queues of actors come from, once there are any.
+#[derive(Default)]
+pub struct Source {
+    queues: OnceLock<Arc<dyn ActorQueues>>,
+    /// The sessions that belonged to an actor when they were last read.
+    known: parking_lot::Mutex<Option<HashSet<String>>>,
+}
+
+/// What one round decides about.
+pub(super) struct Read<'a> {
+    pub sessions: Cow<'a, [SessionMeta]>,
+    pub heads: Heads,
+}
+
+impl Source {
+    pub fn install(&self, queues: Arc<dyn ActorQueues>) -> bool {
+        self.queues.set(queues).is_ok()
+    }
+
+    /// None when nobody knows which sessions belong to an actor. While the
+    /// queues cannot be read, the sessions of actors are left out: the Hub's
+    /// own empty queue would end their waits.
+    pub(super) async fn heads<'a>(&self, sessions: &'a [SessionMeta]) -> Option<Read<'a>> {
+        let mut sessions = Cow::Borrowed(sessions);
+        let Some(queues) = self.queues.get() else {
+            let heads = Heads::new();
+            return Some(Read { sessions, heads });
+        };
+        let heads = match queues.heads().await {
+            Ok(heads) => {
+                *self.known.lock() = Some(heads.keys().cloned().collect());
+                heads
+            }
+            Err(error) => {
+                tracing::error!(%error, "the queues of session actors cannot be read");
+                let known = self.known.lock();
+                let known = known.as_ref()?;
+                sessions.to_mut().retain(|meta| !known.contains(&meta.id));
+                Heads::new()
+            }
+        };
+        Some(Read { sessions, heads })
+    }
+
+    pub(super) async fn go_on(&self, drains: Vec<ActorDrain>) {
+        let Some(queues) = self.queues.get() else {
+            return;
+        };
+        for drain in drains {
+            let session = drain.session.clone();
+            if let Err(error) = queues.go_on(drain).await {
+                tracing::error!(session, %error, "the queue of a session actor did not go on");
+            }
+        }
+    }
+}

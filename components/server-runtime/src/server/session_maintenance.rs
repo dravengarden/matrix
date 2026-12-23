@@ -7,9 +7,14 @@ use crate::config::schema::{
 use crate::core::settings_keys::{MACHINE_MAINTENANCE_PREFIX, SESSION_RESOURCE_WAIT_PREFIX};
 use crate::machine_protocol::MachineCapacity;
 
+pub mod actor_queues;
+#[cfg(test)]
+mod actor_queues_tests;
 pub mod crashed_workers;
 #[cfg(test)]
 mod reclaim_retry_tests;
+
+use actor_queues::{ActorDrain, ActorHead, Heads};
 
 pub use crate::core::MACHINE_CONNECTION_WAIT;
 pub use matrix_server_auth::server::WAIT_PREFIX;
@@ -25,6 +30,8 @@ pub struct Coordinator {
     reclaiming: parking_lot::Mutex<std::collections::HashSet<String>>,
     /// Crashed sessions whose worker is still attached (detection only).
     pub crashed_workers: crashed_workers::Observed,
+    /// The queues that session actors keep. Nothing sets it outside tests yet.
+    pub actors: actor_queues::Source,
 }
 
 impl Coordinator {
@@ -209,12 +216,15 @@ pub(crate) fn retries_wait(meta: &crate::core::SessionMeta, retry: bool, explici
         && (retry || explicit || matches!(meta.status, Status::Exited | Status::Running))
 }
 
+fn wait_record(hub: &Hub, session: &str) -> Option<serde_json::Value> {
+    hub.setting(&format!("{SESSION_RESOURCE_WAIT_PREFIX}{session}"))
+}
+
 /// Whether the session's wait keeps the execution-Machine retry: its reason
 /// is that Machine, or it was when the prompt was admitted and another
 /// resource blocks it now.
 fn awaits_target(hub: &Hub, session: &str) -> bool {
-    hub.setting(&format!("{SESSION_RESOURCE_WAIT_PREFIX}{session}"))
-        .is_some_and(|wait| crate::core::wait_awaits_target(&wait))
+    wait_record(hub, session).is_some_and(|wait| crate::core::wait_awaits_target(&wait))
 }
 
 fn runtime_connected(state: &AppState, machine: &str) -> bool {
@@ -420,34 +430,68 @@ pub fn reload_lease(state: &Arc<AppState>, session: &str) -> Result<Box<dyn Send
         .map_err(|_| format!("{WAIT_PREFIX}maintenance is finishing"))
 }
 
-fn retry_waiting_sessions(state: &Arc<AppState>, sessions: &[crate::core::SessionMeta]) {
+/// Let the queues go on whose way is free. The Hub's own go at once. What the
+/// queues of `actors` may send is returned; they share the order, the gates, the
+/// paces and the one wake for each Machine with the Hub's.
+fn retry_waiting_sessions(
+    state: &Arc<AppState>,
+    sessions: &[crate::core::SessionMeta],
+    actors: &Heads,
+) -> Vec<ActorDrain> {
     restore_held_waits(&state.hub, sessions);
+    actor_queues::restore_waits(&state.hub, sessions, actors);
+    let mut drains = Vec::new();
     let mut waiting_sessions = sessions
         .iter()
         .filter_map(|meta| {
-            waiting(&state.hub, &meta.id).map(|(since, reason)| (since, meta, reason))
+            if let Some((since, reason)) = waiting(&state.hub, &meta.id) {
+                return Some((since, meta, Some(reason)));
+            }
+            // A timer put it there, which itself sends nothing.
+            let head = actors.get(&meta.id)?.as_ref()?;
+            head.goes(false).then_some((i64::MAX, meta, None))
         })
         .collect::<Vec<_>>();
     waiting_sessions.sort_by_key(|(since, meta, _)| (*since, meta.id.as_str()));
     let mut resumed = std::collections::HashSet::new();
     for (_, meta, reason) in waiting_sessions {
+        let actor = actors.get(&meta.id);
+        let head = actor.and_then(Option::as_ref);
         let returned = (meta.status == Status::Crashed)
-            .then(|| state.hub.returned_dispatch_head(&meta.id))
+            .then(|| match actor {
+                None => state.hub.returned_dispatch_head(&meta.id),
+                Some(_) => head.and_then(|head| head.returned(&state.hub, meta)),
+            })
             .flatten();
         let retry = returned.is_some() || awaits_target(&state.hub, &meta.id);
-        state.hub.set_resource_wait(&meta.id, Some(reason));
+        let waits = reason.is_some();
+        if waits {
+            state.hub.set_resource_wait(&meta.id, reason);
+        }
         let Some(info) = state.hub.session_info(&meta.id) else {
             continue;
         };
-        let explicit = state.hub.explicit_wait(&meta.id);
-        if wait_ended(&state.hub, meta, info.queue_count, retry, explicit) {
+        let (queued, explicit) = match actor {
+            None => (info.queue_count, state.hub.explicit_wait(&meta.id)),
+            Some(_) => (
+                usize::from(head.is_some()),
+                head.is_some_and(|head| head.requested),
+            ),
+        };
+        if wait_ended(&state.hub, meta, queued, retry, explicit) {
             continue;
         }
         if retries_wait(meta, retry, explicit) {
             if cut_off(state, meta) {
                 provider_accounts::controls::cut_off(&state.accounts, meta);
             }
-            if retry_blocked(state, meta, explicit) || start_waits(state, meta, false) {
+            let stays = |head: &ActorHead| {
+                !head.goes(waits) || !state.hub.takes_actor_prompt(&meta.id, head.cmid.as_deref())
+            };
+            if retry_blocked(state, meta, explicit)
+                || head.is_some_and(stays)
+                || start_waits(state, meta, false)
+            {
                 continue;
             }
             if holds_worker_slot(&state.runtime_router, meta) {
@@ -470,7 +514,9 @@ fn retry_waiting_sessions(state: &Arc<AppState>, sessions: &[crate::core::Sessio
             if start_waits(state, meta, true) {
                 continue;
             }
-            if explicit {
+            if let Some(head) = head {
+                drains.push(head.drain(&meta.id, waits));
+            } else if explicit {
                 state.hub.retry_explicit_wait(&meta.id);
             } else {
                 // A returned prompt goes only while its own row still leads.
@@ -479,6 +525,17 @@ fn retry_waiting_sessions(state: &Arc<AppState>, sessions: &[crate::core::Sessio
             }
         }
     }
+    drains
+}
+
+/// One round of retries, for the sessions of the Hub and of the actors.
+async fn retry_sessions(state: &Arc<AppState>, sessions: &[crate::core::SessionMeta]) {
+    let queues = &state.session_maintenance.actors;
+    let Some(read) = queues.heads(sessions).await else {
+        return;
+    };
+    let drains = retry_waiting_sessions(state, &read.sessions, &read.heads);
+    queues.go_on(drains).await;
 }
 
 pub fn start(state: &Arc<AppState>) {
@@ -533,7 +590,7 @@ pub fn start(state: &Arc<AppState>) {
                 state.machine_snapshots.publish().await;
                 last_projection = projection;
             }
-            retry_waiting_sessions(&state, &sessions);
+            retry_sessions(&state, &sessions).await;
             let capacities = state.session_maintenance.capacities.read().clone();
             for (machine, capacity) in capacities {
                 let woken = session_reclaim::recent_wakes(None);
