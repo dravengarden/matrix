@@ -1452,8 +1452,10 @@
   "components/store/src/store/eval_sources/requests.rs": {
     "call:apply_binding": 2
   },
+  "components/store/src/store/experiments/assignment.rs": {
+    "call:arm_for_bucket": 1
+  },
   "components/store/src/store/experiments/queries.rs": {
-    "call:arm_for_bucket": 1,
     "sql:insert_into:session_experiment_assignments": 1,
     "sql:update:session_experiment_assignments": 2
   },
