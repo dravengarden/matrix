@@ -2,7 +2,7 @@
 
 use super::*;
 mod ledger;
-pub use ledger::locate_preferences;
+pub use ledger::locate_domains;
 mod residency;
 
 /// Warm the Hub from durable state before any client connects: settings,

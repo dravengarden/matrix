@@ -27,7 +27,10 @@ export function rows(markdown: string, heading: string): Row[] {
       header = [];
       continue;
     }
-    const cells = line.split("|").slice(1, -1).map((cell) => cell.trim());
+    const cells = line
+      .split("|")
+      .slice(1, -1)
+      .map((cell) => cell.trim());
     if (header.length === 0) header = cells;
     else if (!cells.every((cell) => /^:?-+:?$/.test(cell))) {
       const cell = (name: string) => cells[header.indexOf(name)] ?? "";

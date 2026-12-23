@@ -98,6 +98,9 @@ fn worker_generation_failure_allows_fallback(error: &anyhow::Error) -> bool {
             .is_some_and(|refusal| !refusal.settled())
         && !crate::provider_behavior::is_provider_auth_required_error(&detail)
         && !crate::provider_behavior::is_native_session_restore_timeout(&detail)
+        // Anthropic refused the account, not this worker. Another start would
+        // ask it again.
+        && crate::claude_refusal::classify(&detail).is_none()
         // Older workers do not attach the ACP method to this diagnostic. A
         // missing ACP resource cannot be repaired by selecting an older
         // worker, which may not even understand the exact Provider package.
@@ -4397,6 +4400,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     mod account_recovery;
+    mod account_refusal;
     mod deletion_process;
     mod hibernation_stop;
     mod incarnation_process;

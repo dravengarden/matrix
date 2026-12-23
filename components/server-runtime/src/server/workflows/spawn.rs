@@ -461,10 +461,11 @@ pub(crate) async fn dispatch_agent_turn(
     let worker_epoch = state.supervisor.active_worker_epoch(&agent.session_id);
     let claimed = store
         .record_workflow_agent_dispatch(
-            &agent.agent_id,
+            (&agent.agent_id, &agent.session_id),
             agent.active_turn_seq,
             &command_id,
             worker_epoch.as_deref(),
+            state.hub.last_event_seq(&agent.session_id),
             now_ms(),
         )
         .await

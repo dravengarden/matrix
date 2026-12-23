@@ -415,6 +415,14 @@ test("readCacheTelemetryAudit fallback uses predecessor outside window, honors c
     assertEquals(audit.shadow_ttl_curves.length, 1);
     assertEquals(audit.shadow_ttl_curves[0]?.model, "unknown");
     assertEquals(audit.shadow_ttl_curves[0]?.renewed, false);
+
+    const moved = new Database(dbPath);
+    moved.exec("CREATE TABLE settings (key TEXT, value TEXT)");
+    moved.exec("INSERT INTO settings VALUES ('transcript_ledger:session:s1', '\"moved\"')");
+    moved.close();
+    // Its new turns are not in `events`: the report says that it is incomplete.
+    const partial = readCacheTelemetryAudit(dbPath, 14, now);
+    assertEquals([partial.projection, partial.moved_sessions], ["incomplete", 1]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

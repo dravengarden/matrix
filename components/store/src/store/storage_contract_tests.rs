@@ -6,6 +6,7 @@ mod account_reset_schedules;
 mod clear_agent_session;
 mod prompt_dispatches;
 mod rollover_observation;
+mod session_reservations;
 mod test_support;
 mod trash_cascade;
 mod widget_clears;

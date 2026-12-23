@@ -421,10 +421,23 @@ async fn run_workflow_agent_and_cancel_suite(store: &Store, suffix: &str) {
         .unwrap();
     assert!(
         store
-            .record_workflow_agent_dispatch(&agent_id, 1, "cmd-1", Some("ep-1"), 1_000_230)
+            .record_workflow_agent_dispatch(
+                (&agent_id, &agent.session_id),
+                1,
+                "cmd-1",
+                Some("ep-1"),
+                Some(41),
+                1_000_230,
+            )
             .await
             .unwrap()
     );
+    let floor = store
+        .workflow_agent_by_id(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(floor.active_dispatch_floor_seq, 41);
 
     let valid_sha = "0123456789abcdef0123456789abcdef01234567".to_owned();
     // Wrong token, missing worker_epoch, or short SHA rejected; valid Finish accepted once; second returns AlreadyFinished.

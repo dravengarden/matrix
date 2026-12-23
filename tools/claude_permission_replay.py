@@ -36,6 +36,11 @@ WHERE s.provider='claude-code'
   AND json_extract(e.payload,'$.tool_call._cowboy.elicitation') IS NULL
 ORDER BY e.ts_ms,e.session_id,e.seq
 """
+MOVED = """
+SELECT count(*) FROM sessions s
+JOIN settings m ON m.key='transcript_ledger:session:' || s.id
+WHERE s.provider='claude-code'
+"""
 MOD = r'''
 export function register(on) {
   on("tool.call", async ($, event) => {
@@ -68,6 +73,10 @@ export function register(on) {
 def collect(store):
     # URI mode=ro opens the live WAL consistently without writing it.
     with sqlite3.connect(Path(store).resolve().as_uri() + "?mode=ro", uri=True) as db:
+        # The rows of a session that moved to the home ledger are not in `events`.
+        moved = db.execute(MOVED).fetchone()[0]
+        if moved:
+            raise RuntimeError(f"transcript_unavailable: {moved} sessions have moved to the home ledger")
         rows = []
         for session, seq, binding, title, name, raw in db.execute(QUERY):
             binding = json.loads(binding)

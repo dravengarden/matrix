@@ -26,6 +26,8 @@ use crate::server::{
     send_delivery, session_maintenance, startup_tasks,
 };
 
+const SERVICE: &str = "svc-c1a0de5afe00000000000000000000c1";
+
 pub(super) struct HubController {
     fixture: Fixture,
     machine: Machine,
@@ -37,6 +39,83 @@ pub(super) struct HubController {
 }
 
 impl HubController {
+    pub(super) fn state(&self) -> &Arc<crate::server::AppState> {
+        &self.fixture.state
+    }
+
+    pub(super) fn hub(&self) -> Hub {
+        self.fixture.state.hub.clone()
+    }
+
+    pub(super) fn store(&self) -> crate::store::Store {
+        self.fixture.state.store.clone().unwrap()
+    }
+
+    /// Start with the state directory of a Home, which may have the library.
+    pub(super) async fn start_with(
+        directory: &Path,
+        machine: &Machine,
+        home: Option<std::path::PathBuf>,
+    ) -> Self {
+        let database = directory.join("matrix.sqlite");
+        let restarted = database.exists();
+        let url = format!("sqlite://{}?mode=rwc", database.display());
+        let health = Arc::new(PersistenceHealth::default());
+        let (sink, writes) = StoreSink::channel(1_024, health.clone());
+        let hub = Hub::with_store(Some(sink));
+        let (stop, shutdown) = watch::channel(false);
+        let (stop_writer, writer_shutdown) = watch::channel(false);
+        let fixture = Fixture::build_fixture(
+            Arc::new(peer_notices::tests::UnusedAgentApi),
+            hub.clone(),
+            SERVICE,
+            Some(&url),
+            Some(shutdown.clone()),
+            // Claude runs only on the Machine it is pinned to.
+            &[format!("claude-code={MACHINE}")],
+            // An existing catalog also means the database has its owner already.
+            restarted.then_some(directory),
+        )
+        .await;
+        let state = &fixture.state;
+        let store = state.store.clone().unwrap();
+        let writer = tokio::spawn(background_jobs::run_store_writer_with_acks(
+            store.clone(),
+            writes,
+            health,
+            writer_shutdown,
+            Some(hub.store_ack_sink()),
+        ));
+        if !restarted {
+            login::sign_in(&store, directory).await;
+        }
+        store.locate_library(home, None).await.unwrap();
+        restore_hub_from_store(&store, &hub).await.unwrap();
+        let (dispatch, requests) = mpsc::channel::<DispatchReq>(1_024);
+        hub.set_dispatch_tx(dispatch);
+        let scheduler =
+            startup_tasks::start_scheduler(&hub, Some(&store), &state.runtime_health).await;
+        provider_accounts::controls::start(&state.accounts);
+        session_maintenance::start(state);
+        let dispatcher = tokio::spawn(background_jobs::run_dispatcher(
+            Arc::clone(state),
+            requests,
+            shutdown,
+        ));
+        let controller = Self {
+            fixture,
+            machine: machine.clone(),
+            stop,
+            stop_writer,
+            dispatcher,
+            scheduler,
+            writer,
+        };
+        controller.attach().await;
+        hub.finalize_runtime_reconciliation();
+        controller
+    }
+
     async fn attach(&self) {
         let stream = self.machine.connect();
         let bootstrap = RemoteBootstrap::from_stream("/nonexistent/broker.sock".into(), stream)
@@ -85,62 +164,7 @@ impl HubController {
 
 impl Controller for HubController {
     async fn start(directory: &Path, machine: &Machine) -> Self {
-        let database = directory.join("matrix.sqlite");
-        let restarted = database.exists();
-        let url = format!("sqlite://{}?mode=rwc", database.display());
-        let health = Arc::new(PersistenceHealth::default());
-        let (sink, writes) = StoreSink::channel(1_024, health.clone());
-        let hub = Hub::with_store(Some(sink));
-        let (stop, shutdown) = watch::channel(false);
-        let (stop_writer, writer_shutdown) = watch::channel(false);
-        let fixture = Fixture::build_fixture(
-            Arc::new(peer_notices::tests::UnusedAgentApi),
-            hub.clone(),
-            "claude-safety",
-            Some(&url),
-            Some(shutdown.clone()),
-            // Claude runs only on the Machine it is pinned to.
-            &[format!("claude-code={MACHINE}")],
-            // An existing catalog also means the database has its owner already.
-            restarted.then_some(directory),
-        )
-        .await;
-        let state = &fixture.state;
-        let store = state.store.clone().unwrap();
-        let writer = tokio::spawn(background_jobs::run_store_writer_with_acks(
-            store.clone(),
-            writes,
-            health,
-            writer_shutdown,
-            Some(hub.store_ack_sink()),
-        ));
-        if !restarted {
-            login::sign_in(&store, directory).await;
-        }
-        restore_hub_from_store(&store, &hub).await.unwrap();
-        let (dispatch, requests) = mpsc::channel::<DispatchReq>(1_024);
-        hub.set_dispatch_tx(dispatch);
-        let scheduler =
-            startup_tasks::start_scheduler(&hub, Some(&store), &state.runtime_health).await;
-        provider_accounts::controls::start(&state.accounts);
-        session_maintenance::start(state);
-        let dispatcher = tokio::spawn(background_jobs::run_dispatcher(
-            Arc::clone(state),
-            requests,
-            shutdown,
-        ));
-        let controller = Self {
-            fixture,
-            machine: machine.clone(),
-            stop,
-            stop_writer,
-            dispatcher,
-            scheduler,
-            writer,
-        };
-        controller.attach().await;
-        hub.finalize_runtime_reconciliation();
-        controller
+        Self::start_with(directory, machine, None).await
     }
 
     async fn add_session(&self, session: &str) {
@@ -209,7 +233,12 @@ impl Controller for HubController {
     }
 
     async fn submit(&self, session: &str, id: &str, text: &str) {
-        self.fixture.state.hub.submit(
+        let hub = &self.fixture.state.hub;
+        // A quiet session is loaded first, as the prompt API does.
+        hub.ensure_resident(session, "session_prompt")
+            .await
+            .unwrap();
+        hub.submit(
             session,
             text.into(),
             Vec::new(),
@@ -226,6 +255,36 @@ impl Controller for HubController {
     async fn store_overdue_wakeup(&self, session: &str, text: &str) {
         let store = self.fixture.state.store.as_ref().unwrap();
         store.upsert_wakeup(session, 1, text).await.unwrap();
+    }
+
+    async fn set_timers(&self, session: &str, at_ms: i64) {
+        let state = &self.fixture.state;
+        let store = state.store.as_ref().unwrap();
+        store.upsert_wakeup(session, at_ms, "wakeup").await.unwrap();
+        state.hub.rearm_wakeup(session, at_ms, "wakeup".into());
+        state.hub.schedule_draft(
+            session,
+            None,
+            Some(format!("{session}-draft-{at_ms}")),
+            "scheduled draft".into(),
+            Vec::new(),
+            at_ms,
+            crate::core::Delivery::Back,
+            &RequestCaller::Person,
+        );
+    }
+
+    async fn trash(&self, session: &str, trashed: bool) {
+        let hub = &self.fixture.state.hub;
+        let actor = crate::session_folders::FolderActor::local();
+        let sessions = [session.to_owned()];
+        if trashed {
+            hub.trash_items(&actor, &[], &sessions, 1).unwrap();
+        } else {
+            hub.restore_items(&actor, &[], &sessions).unwrap();
+        }
+        let stored = hub.session_store_barrier(session).unwrap();
+        assert!(stored.await.unwrap().unwrap());
     }
 
     async fn sign_in_again(&self) {

@@ -1,4 +1,5 @@
 //! Projection-only access. Event bodies never enter the Card reader.
+use super::transcripts::{Find, Order};
 use super::{StorageBackend, Store, observed_sql as sql};
 use anyhow::Result;
 macro_rules! both {
@@ -8,10 +9,6 @@ macro_rules! both {
             StorageBackend::Sqlite($db) => $body,
         }
     };
-}
-macro_rules! agent_join {
-    ($columns:literal,$ids:literal)=>{concat!($columns,
-        " FROM agents a JOIN agent_revisions r ON r.owner_user_id=a.owner_user_id AND r.agent_id=a.id AND r.revision=a.current_revision AND r.schema_version=1 WHERE a.owner_user_id=$1 AND a.id IN (",$ids,")")};
 }
 pub(super) fn resource_table(kind: &str) -> Result<&'static str> {
     match kind {
@@ -28,17 +25,7 @@ impl Store {
         kind: &str,
     ) -> Result<Vec<(String, i64, i64)>> {
         let table = resource_table(kind)?;
-        let query = format!("SELECT r.id,r.revision,COUNT(a.id)
-            FROM {table} r LEFT JOIN agent_{table} b ON b.owner_user_id=r.owner_user_id AND b.resource_id=r.id
-            LEFT JOIN agents a ON a.owner_user_id=b.owner_user_id AND a.id=b.agent_id AND a.current_revision=b.agent_revision AND NOT a.archived
-            WHERE r.owner_user_id=$1 AND NOT r.archived AND r.schema_version=1 AND NOT EXISTS(SELECT 1 FROM {table} h WHERE h.owner_user_id=r.owner_user_id AND h.id=r.id AND h.revision>r.revision)
-            GROUP BY r.id,r.revision ORDER BY r.id LIMIT 301");
-        Ok(both!(self, db, {
-            sql::query_as(&query)
-                .bind(owner)
-                .fetch_all(&db.pool)
-                .await?
-        }))
+        self.catalog().keys(table, owner).await
     }
     pub async fn card_usage(&self, owner: &str, kind: &str, id: &str) -> Result<(i64, i64)> {
         let field = match kind {
@@ -65,33 +52,24 @@ impl Store {
         offset: usize,
         take: usize,
     ) -> Result<(String, usize, Vec<(i64, String)>)> {
-        use futures::TryStreamExt;
         use sha2::{Digest, Sha256};
         let table = resource_table(kind)?;
-        let query = format!(
-            "SELECT b.resource_revision,b.agent_id FROM agent_{table} b JOIN agents a ON a.owner_user_id=b.owner_user_id AND a.id=b.agent_id AND a.current_revision=b.agent_revision WHERE b.owner_user_id=$1 AND b.resource_id=$2 AND NOT a.archived ORDER BY b.agent_id,b.resource_revision"
-        );
         // One statement snapshot for both the digest and page. Keep only the
         // admitted window, even for a resource shared across many Agents.
-        Ok(both!(self, db, {
-            let mut stream = sql::query_as::<_, (i64, String)>(&query)
-                .bind(owner)
-                .bind(id)
-                .fetch(&db.pool);
-            let mut digest = Sha256::new();
-            let mut count = 0;
-            let mut page = Vec::new();
-            while let Some((rev, agent)) = stream.try_next().await? {
-                digest.update((agent.len() as u64).to_be_bytes());
-                digest.update(agent.as_bytes());
-                digest.update(rev.to_be_bytes());
-                if count >= offset && page.len() < take {
-                    page.push((rev, agent));
-                }
-                count += 1;
+        let mut digest = Sha256::new();
+        let mut count = 0;
+        let mut page = Vec::new();
+        let each = |rev: i64, agent: String| {
+            digest.update((agent.len() as u64).to_be_bytes());
+            digest.update(agent.as_bytes());
+            digest.update(rev.to_be_bytes());
+            if count >= offset && page.len() < take {
+                page.push((rev, agent));
             }
-            (format!("{:x}", digest.finalize()), count, page)
-        }))
+            count += 1;
+        };
+        self.catalog().uses(table, owner, id, each).await?;
+        Ok((format!("{:x}", digest.finalize()), count, page))
     }
     /// Project keys only. The Controller applies the same picker filter
     /// used for `MachineSummary` before counting or materializing workspaces.
@@ -108,10 +86,7 @@ impl Store {
         owner: &str,
         id: &str,
     ) -> Result<Option<(String, Option<String>)>> {
-        Ok(both!(self, db, {
-            sql::query_as("SELECT agent_ids,pinned_revisions FROM routes WHERE owner_user_id=$1 AND id=$2 AND schema_version=1")
-                .bind(owner).bind(id).fetch_optional(&db.pool).await?
-        }))
+        self.catalog().route_members(owner, id).await
     }
     pub async fn card_account_count(&self, owner: &str) -> Result<i64> {
         Ok(match &self.backend {
@@ -122,9 +97,19 @@ impl Store {
         })
     }
     pub async fn card_event_bounds(&self, id: &str) -> Result<(Option<i64>, Option<i64>)> {
-        Ok(both!(self, db, {
-            sql::query_as("SELECT (SELECT MIN(seq) FROM events WHERE session_id=$1),(SELECT MAX(seq) FROM events WHERE session_id=$1)").bind(id).fetch_one(&db.pool).await?
-        }))
+        let mut rows = self.transcript(id).await?;
+        let mut ends = [None, None];
+        for (end, order) in ends.iter_mut().zip([Order::Oldest, Order::Newest]) {
+            // Not `bounds`: it would count every row.
+            let one = Find {
+                order,
+                limit: 1,
+                ..Find::default()
+            };
+            let row = rows.outline(&one).await?.pop();
+            *end = row.map(|row| i64::try_from(row.seq)).transpose()?;
+        }
+        Ok(ends.into())
     }
     pub async fn card_positions(
         &self,
@@ -134,56 +119,22 @@ impl Store {
         take: i64,
     ) -> Result<Vec<i64>> {
         anyhow::ensure!((1..=32).contains(&take), "invalid take");
-        Ok(both!(self, db, {
-            sql::query_scalar("SELECT seq FROM events WHERE session_id=$1 AND seq>$2 AND seq<=$3 ORDER BY seq LIMIT $4").bind(id).bind(after).bind(high).bind(take).fetch_all(&db.pool).await?
-        }))
+        let next = |seq: i64| u64::try_from(seq.saturating_add(1)).unwrap_or(0);
+        let page = Find {
+            range: next(after)..next(high),
+            limit: usize::try_from(take)?,
+            ..Find::default()
+        };
+        let rows = self.transcript(id).await?.outline(&page).await?;
+        let seqs = rows.into_iter().map(|row| i64::try_from(row.seq));
+        Ok(seqs.collect::<Result<_, _>>()?)
     }
-    // Only index columns cross the Store boundary. One extra row signals
-    // an incomplete index and prevents partial counts.
     pub async fn card_agent_index(&self, owner: &str) -> Result<Vec<(String, String, bool)>> {
-        Ok(both!(self, db, {
-            sql::query_as(
-                "SELECT id,name,archived FROM agents WHERE owner_user_id=$1 ORDER BY id LIMIT 4097",
-            )
-            .bind(owner)
-            .fetch_all(&db.pool)
-            .await?
-        }))
+        self.catalog().index(owner).await
     }
-    // Both engines support the JSON text extraction operator. Restrict
-    // the join to already authorized keys, including for policy counting.
     pub async fn card_agent_policy_count(&self, owner: &str, ids: &[String]) -> Result<usize> {
         let keys = serde_json::to_string(ids)?;
-        let count: i64 = match &self.backend {
-            StorageBackend::Postgres(db) => {
-                sql::query_scalar(concat!(
-                    "SELECT COUNT(*) FROM (SELECT DISTINCT ",
-                    agent_join!(
-                        "r.payload::jsonb->>'backend_id',r.payload::jsonb->>'account_id'",
-                        "SELECT jsonb_array_elements_text($2::jsonb)"
-                    ),
-                    ") AS pairs"
-                ))
-                .bind(owner)
-                .bind(&keys)
-                .fetch_one(&db.pool)
-                .await?
-            }
-            StorageBackend::Sqlite(db) => {
-                sql::query_scalar(concat!(
-                    "SELECT COUNT(*) FROM (SELECT DISTINCT ",
-                    agent_join!(
-                        "r.payload->>'backend_id',r.payload->>'account_id'",
-                        "SELECT value FROM json_each($2)"
-                    ),
-                    ") AS pairs"
-                ))
-                .bind(owner)
-                .bind(&keys)
-                .fetch_one(&db.pool)
-                .await?
-            }
-        };
+        let count = self.catalog().policy_count(owner, &keys).await?;
         Ok(count.try_into()?)
     }
     pub async fn card_agent_decisions(
@@ -192,14 +143,7 @@ impl Store {
         ids: &[String],
     ) -> Result<Vec<super::reader_floor::AgentDecision>> {
         let keys = serde_json::to_string(ids)?;
-        let rows=match &self.backend {
-            StorageBackend::Postgres(db)=>sql::query_as(concat!("SELECT ",agent_join!(
-                "a.id,a.name,a.archived,r.payload::jsonb->>'runtime' AS runtime,r.payload::jsonb->>'backend_id' AS backend,r.payload::jsonb->>'account_id' AS account,r.payload::jsonb->'override_policy'->>'preset' AS preset,r.payload::jsonb->>'model' AS model,r.payload::jsonb->>'effort' AS effort,r.payload::jsonb->>'tools' AS tools,r.payload::jsonb->>'skills' AS skills",
-                "SELECT jsonb_array_elements_text($2::jsonb)"))).bind(owner).bind(&keys).fetch_all(&db.pool).await?,
-            StorageBackend::Sqlite(db)=>sql::query_as(concat!("SELECT ",agent_join!(
-                "a.id,a.name,a.archived,r.payload->>'runtime' AS runtime,r.payload->>'backend_id' AS backend,r.payload->>'account_id' AS account,r.payload->'override_policy'->>'preset' AS preset,r.payload->>'model' AS model,r.payload->>'effort' AS effort,r.payload->>'tools' AS tools,r.payload->>'skills' AS skills",
-                "SELECT value FROM json_each($2)"))).bind(owner).bind(&keys).fetch_all(&db.pool).await?,
-        };
+        let rows = self.catalog().decisions(owner, &keys).await?;
         anyhow::ensure!(rows.len() == ids.len(), "Agent index changed");
         Ok(rows)
     }
@@ -218,12 +162,7 @@ impl Store {
         }))
     }
     pub async fn card_route_index(&self, owner: &str) -> Result<Vec<(String, String)>> {
-        Ok(both!(self, db, {
-            sql::query_as("SELECT id,agent_ids FROM routes WHERE owner_user_id=$1 AND schema_version=1 ORDER BY id LIMIT 4097")
-                .bind(owner)
-                .fetch_all(&db.pool)
-                .await?
-        }))
+        self.catalog().route_index(owner).await
     }
     /// Bounded counts for P10-C Card facet admission pinning.
     pub async fn card_p10_facet_counts(&self, owner: &str) -> Result<(i64, i64)> {

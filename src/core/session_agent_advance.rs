@@ -68,6 +68,14 @@ impl Hub {
             .is_some_and(|held| held.operation.is_some())
     }
 
+    /// Whether a move to another agent, or a recovery or deletion of the
+    /// execution, has the session. A Clear or a move to the Trash waits.
+    pub(super) fn execution_changing(&self, session: &str) -> bool {
+        (self.inner.agent_advance_reservations.lock().0)
+            .get(session)
+            .is_some_and(State::taken)
+    }
+
     /// Called under Supervisor's synchronous lifecycle lock; the reservation,
     /// not that lock, survives the subsequent store and Machine awaits.
     pub fn reserve_agent_advance(&self, session: &str, op: &str) -> Result<(), String> {

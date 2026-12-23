@@ -76,39 +76,16 @@ impl Store {
     ) -> Result<String> {
         let (base, kind, _) = self.agent_identity(owner, d).await?;
         let rows = self.agents(owner).await?;
-        let mut slug = base.clone();
+        let mut access = std::collections::BTreeMap::new();
         for (key, a) in &rows {
-            if Some(key.as_str()) == id {
-                continue;
+            if Some(key.as_str()) != id && a.slug.as_ref() == Some(&base) {
+                let identity = self.agent_identity(owner, &a.definition).await;
+                access.insert(key.as_str(), identity.map(|(_, kind, _)| kind));
             }
-            let other = &a.definition;
-            // An existing legacy head may be chosen as the canonical default.
-            // New heads and replacements can never add a model-only sibling.
-            if !a.archived
-                && (id.is_none() || a.slug.is_some())
-                && configuration(d) == configuration(other)
-            {
-                anyhow::bail!("duplicate_agent");
-            }
-            if a.slug.as_ref() != Some(&base) {
-                continue;
-            }
-            let (_, access, _) = self.agent_identity(owner, other).await?;
-            let qualifier = if kind != access {
-                if kind == "subscription" { "sub" } else { "api" }
-            } else if d.account_id == other.account_id && restricted(d, other) {
-                "review"
-            } else {
-                anyhow::bail!("slug_conflict")
-            };
-            slug = format!("{base}-{qualifier}");
         }
-        ensure!(
-            !rows.iter().any(|(key, a)| Some(key.as_str()) != id
-                && (a.slug.as_ref() == Some(&slug) || a.name == slug)),
-            "slug_conflict"
-        );
-        Ok(slug)
+        rules::free_slug(&rows, id, d, (&base, &kind), |key| {
+            access.remove(key).context("missing Agent")?
+        })
     }
 
     pub async fn create_stable_agent(
@@ -136,11 +113,7 @@ impl Store {
         ensure!(!head.archived && head.alias_of.is_none(), "agent_conflict");
         let (base, _, _) = self.agent_identity(owner, &head.definition).await?;
         ensure!(
-            head.slug.as_deref() == Some(slug)
-                || slug == base
-                || ["api", "sub", "review"]
-                    .iter()
-                    .any(|q| slug == format!("{base}-{q}")),
+            head.slug.as_deref() == Some(slug) || rules::slug_of(&base, slug),
             "slug_conflict"
         );
         both!(self, db, {

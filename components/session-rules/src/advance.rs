@@ -12,6 +12,15 @@ pub struct State {
     pub maintenance: bool,
 }
 
+impl State {
+    /// Whether anything has the session: nothing else may change it for good
+    /// until that ends.
+    #[must_use]
+    pub const fn taken(&self) -> bool {
+        self.maintenance || self.operation.is_some()
+    }
+}
+
 /// What a move has to find at rest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Standing {
@@ -94,7 +103,7 @@ impl Rules for Advance {
                 next.operation = next.operation.filter(|held| *held != operation);
             }
             Command::StartMaintenance => {
-                if state.maintenance || state.operation.is_some() {
+                if state.taken() {
                     return Err(Refusal::Taken);
                 }
                 next.maintenance = true;

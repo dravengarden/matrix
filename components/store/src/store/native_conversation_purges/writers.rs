@@ -12,6 +12,7 @@ use anyhow::{Context as _, Result};
 use sqlx::{Postgres, Sqlite, Transaction};
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::children::{Children, named_children};
 use super::queries::{resolve_fork_scopes_pg, resolve_fork_scopes_sqlite};
 use super::{
     NativeConversationPurgeConflictError, PurgedSessionNativeScope, canonical_uuid,
@@ -19,6 +20,9 @@ use super::{
     supports_native_conversation_purge, uuid_advisory_lock_key,
 };
 use crate::model::settings_keys::SESSION_FORK_PREFIX;
+use crate::store::Store;
+use crate::store::transcript_steps::{SEGMENTS, Segments};
+use crate::store::transcripts::Within;
 use crate::transcript_anchors::{SUBAGENT_PREFIX, SUBAGENT_UPDATE};
 
 async fn lock_uuid_pg(tx: &mut Transaction<'_, Postgres>, uuid: &str) -> Result<()> {
@@ -218,49 +222,46 @@ pub(in crate::store) async fn rearm_deferred_sqlite(
 }
 
 macro_rules! collect_scopes {
-    ($name:ident, $db:ty, $event_id:literal, $event_kind:literal, $valid_id:literal) => {
+    ($name:ident, $db:ty) => {
+        /// `moved`: the children that a moved session names, read before `tx`.
         pub(in crate::store) async fn $name(
             tx: &mut Transaction<'_, $db>,
             session_id: &str,
+            moved: Option<&Children>,
         ) -> Result<Vec<PurgedSessionNativeScope>> {
             let agents: Vec<(i32, String, String, String, Option<String>)> = sql::query_as(
                 "SELECT a.agent_no, s.machine_id, a.provider, a.provider_account_id, a.agent_session_id FROM sessions s JOIN session_agents a ON a.session_id=s.id WHERE s.id=$1"
             ).bind(session_id).fetch_all(&mut **tx).await?;
             let mut scopes = Vec::new();
+            if !agents.iter().any(|(_, _, provider, account, _)| supports_native_conversation_purge(provider, account)) {
+                return Ok(scopes);
+            }
+            let segments = Segments(sql::query_as(SEGMENTS).bind(session_id).fetch_all(&mut **tx).await?);
+            let named = match Store::transcript_in(&mut **tx, session_id).await? {
+                Within::Here(mut rows) => named_children(&mut rows, &segments).await?,
+                Within::Moved => moved.cloned().with_context(|| {
+                    format!("transcript_unavailable: the children of {session_id} are not known")
+                })?,
+            };
             for (agent_no, machine_id, provider_id, account_id, root) in agents {
                 if !supports_native_conversation_purge(&provider_id, &account_id) { continue; }
                 let roots: Vec<String> = sql::query_scalar("SELECT native_conversation_id FROM session_native_conversations WHERE session_id=$1 AND agent_no=$2")
                     .bind(session_id).bind(agent_no).fetch_all(&mut **tx).await?;
                 let children: Vec<String> = sql::query_scalar("SELECT DISTINCT child_id FROM subagent_events WHERE session_id=$1 AND agent_no=$2")
                     .bind(session_id).bind(agent_no).fetch_all(&mut **tx).await?;
-                let anchors: Vec<String> = sql::query_scalar("SELECT DISTINCT anchor_key FROM transcript_anchors WHERE session_id=$1 AND agent_no=$2 AND anchor_key LIKE 'subagent:%'")
-                    .bind(session_id).bind(agent_no).fetch_all(&mut **tx).await?;
-                let legacy: Vec<String> = sql::query_scalar(concat!(
-                    "SELECT DISTINCT ", $event_id, " FROM events e WHERE e.session_id=$1 AND ", $event_kind, "=$3 AND ", $event_id, " IS NOT NULL AND ", $valid_id, " AND COALESCE((SELECT agent_no FROM session_agent_segments seg WHERE seg.session_id=e.session_id AND seg.start_seq <= e.seq ORDER BY seg.start_seq DESC LIMIT 1),1)=$2"
-                )).bind(session_id).bind(agent_no).bind(SUBAGENT_UPDATE).fetch_all(&mut **tx).await?;
+                let named = named.iter().filter(|(agent, _)| *agent == agent_no);
+                let named = named.map(|(_, child)| child.clone()).collect();
                 scopes.push(PurgedSessionNativeScope {
                     agent_no, machine_id, provider_id, account_id, session_id: session_id.to_owned(),
-                    native_ids: collect_candidate_uuids(root, roots, children, anchors, legacy),
+                    native_ids: collect_candidate_uuids(root, roots, children, named),
                 });
             }
             Ok(scopes)
         }
     }
 }
-collect_scopes!(
-    collect_purging_session_scope_pg,
-    Postgres,
-    "payload->'update'->>'sessionId'",
-    "payload->'update'->>'sessionUpdate'",
-    "TRUE"
-);
-collect_scopes!(
-    collect_purging_session_scope_sqlite,
-    Sqlite,
-    "json_extract(payload, '$.update.sessionId')",
-    "json_extract(payload, '$.update.sessionUpdate')",
-    "json_type(payload, '$.update.sessionId')='text'"
-);
+collect_scopes!(collect_purging_session_scope_pg, Postgres);
+collect_scopes!(collect_purging_session_scope_sqlite, Sqlite);
 
 pub(in crate::store) async fn enqueue_purged_session_scope_pg(
     tx: &mut Transaction<'_, Postgres>,
@@ -455,6 +456,7 @@ pub(in crate::store) async fn enqueue_released_on_clear_pg(
     session_id: &str,
     clearing_transcript: bool,
     clearing_root: bool,
+    moved: Option<&Children>,
     now_ms: i64,
 ) -> Result<()> {
     if !clearing_transcript {
@@ -463,7 +465,7 @@ pub(in crate::store) async fn enqueue_released_on_clear_pg(
         }
         return Ok(());
     }
-    let scopes = collect_purging_session_scope_pg(tx, session_id).await?;
+    let scopes = collect_purging_session_scope_pg(tx, session_id, moved).await?;
     // Full Clear releases attributed children and roots. The historical
     // transcript-only store primitive still preserves an explicitly retained root.
     let active: Option<(i32, Option<String>)> = sql::query_as(
@@ -506,6 +508,7 @@ pub(in crate::store) async fn enqueue_released_on_clear_sqlite(
     session_id: &str,
     clearing_transcript: bool,
     clearing_root: bool,
+    moved: Option<&Children>,
     now_ms: i64,
 ) -> Result<()> {
     if !clearing_transcript {
@@ -514,7 +517,7 @@ pub(in crate::store) async fn enqueue_released_on_clear_sqlite(
         }
         return Ok(());
     }
-    let scopes = collect_purging_session_scope_sqlite(tx, session_id).await?;
+    let scopes = collect_purging_session_scope_sqlite(tx, session_id, moved).await?;
     // Full Clear releases attributed children and roots. The historical
     // transcript-only store primitive still preserves an explicitly retained root.
     let active: Option<(i32, Option<String>)> = sql::query_as(

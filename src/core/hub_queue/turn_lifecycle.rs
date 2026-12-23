@@ -220,7 +220,8 @@ impl Hub {
 
     pub(in crate::core) fn record_restart_interruption(&self, session_id: &str) {
         if let Some(revision) = self.status_revision(session_id) {
-            self.record_restart_interruption_at(session_id, revision);
+            let detail = crate::core::runtime_reconciliation::RESTART_DETAIL;
+            self.record_restart_interruption_at(session_id, revision, detail);
         }
     }
 
@@ -228,12 +229,13 @@ impl Hub {
         &self,
         session_id: &str,
         revision: (Status, u64),
+        detail: &str,
     ) -> bool {
         self.set_status_if_revision(
             session_id,
             Some(revision),
             Status::Interrupted,
-            Some(crate::core::runtime_reconciliation::RESTART_DETAIL.to_owned()),
+            Some(detail.to_owned()),
         )
     }
 
