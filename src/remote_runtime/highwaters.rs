@@ -832,7 +832,7 @@ async fn prepare_worker_event(shared: &Shared, session_id: &str) -> Result<()> {
 }
 
 /// Whether an event follows the last one seen. After a Cowboy restart the
-/// worker has already discarded every ACKed prefix, so the first replayed
+/// worker has already discarded every acknowledged prefix, so the first replayed
 /// sequence may be greater than one. Once this controller observes a sequence,
 /// gaps are errors.
 fn continues(
@@ -856,6 +856,21 @@ fn continues(
     anyhow::bail!(
         "runtime event gap for {session_id}/{worker_epoch}: have {previous}, got {runtime_seq}"
     );
+}
+
+async fn finish_settled(
+    shared: &Shared,
+    key: &(String, String),
+    runtime_seq: u64,
+    event: &RuntimeEvent,
+    left: Unfinished,
+) {
+    let _stage = shared
+        .pump_observation
+        .enter_worker(WorkerStage::Projection);
+    super::native_donor::persist_native_auth_expired_before_ack(shared, &key.0, event).await;
+    finish_output(shared, key, runtime_seq, left);
+    clear_unresolved_floor_if_settled(shared, key, runtime_seq);
 }
 
 /// Acknowledge an event once the ledger has it, a repeated one again.
@@ -920,17 +935,7 @@ async fn handle_worker_event_in_gate<W: AsyncWrite + Unpin + Send>(
             {
                 EventAttempt::Disconnected => return Ok(()),
                 EventAttempt::Settled(left) => {
-                    let _stage = shared
-                        .pump_observation
-                        .enter_worker(WorkerStage::Projection);
-                    super::native_donor::persist_native_auth_expired_before_ack(
-                        shared,
-                        &session_id,
-                        &event,
-                    )
-                    .await;
-                    finish_output(shared, &key, runtime_seq, left);
-                    clear_unresolved_floor_if_settled(shared, &key, runtime_seq);
+                    finish_settled(shared, &key, runtime_seq, &event, left).await;
                     break;
                 }
                 EventAttempt::Retryable { transient_store } => {

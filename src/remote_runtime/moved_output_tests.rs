@@ -68,12 +68,18 @@ impl World {
 
     /// The acknowledgements since the last call.
     fn acknowledged(&mut self) -> Vec<u64> {
-        let sent = String::from_utf8(std::mem::take(&mut self.sent)).unwrap();
-        let frames = sent.lines().filter(|line| line.contains("runtime_seq"));
-        frames
-            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-            .map(|frame| frame["runtime_seq"].as_u64().unwrap())
-            .collect()
+        let sent = std::mem::take(&mut self.sent);
+        let (mut rest, mut sequences) = (sent.as_slice(), Vec::new());
+        // Every frame comes after its length.
+        while let Some((length, after)) = rest.split_first_chunk::<4>() {
+            let length = usize::try_from(u32::from_be_bytes(*length)).unwrap();
+            let (frame, next) = after.split_at(length);
+            let frame: serde_json::Value = serde_json::from_slice(frame).unwrap();
+            sequences.extend(frame["runtime_seq"].as_u64());
+            rest = next;
+        }
+        assert!(rest.is_empty());
+        sequences
     }
 
     async fn stored(&mut self, runtime_seq: u64) {
