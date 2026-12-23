@@ -760,6 +760,316 @@ writes them against the old code, and step 3 runs them against both sources:
 `just claude-boundary-check` stays unchanged, because no worker, launch or Plugin
 source is touched.
 
+### Moving calls, notices, watches, tasks and workflows
+
+Design only; no actor is written yet. Lines are those of `0d06be085`, rows are
+from the live database of 2026-12-23. Paths below `store/` mean
+`components/store/src/store/`, paths below `server/` mean
+`components/server-runtime/src/server/`.
+
+| Tables | Rows | Goes to |
+| --- | --- | --- |
+| `managed_agent_calls` | 823, all ended. A document has 16 KB on average and 116 KB at most | `call:<id>`. Request and result are Objects; what is left fits in 8 KiB |
+| `managed_call_approvals`, `managed_call_approval_revisions` | 0 | `call:<id>`, as the state before `queued` |
+| `managed_review_inputs`, `managed_review_sources` | 312, 312 | A Core row, input identity → call |
+| `managed_call_notices`, `peer_notices`, `approval_notices`, `background_command_notices` | 812, 559, 0, 37, all settled | A row in the queue of the `session:<id>` that is told |
+| `peer_watches` | 0 | State of the `session:<id>` that waits |
+| `background_commands` | 38, all ended | `task:<id>` |
+| `standalone_browsers`, `standalone_browser_operations` | 0, 6 | `task:<id>` with a K3 binding |
+| `session_worker_task_observations` | 1944 | `task:<session>:native`. Whether the reports of workers that exited are copied is open |
+| `workflows` and its four tables | 0 | `workflow:<id>`, a Pack |
+
+#### Who owns what
+
+**A notice has two halves.** What happened belongs to the call, task or workflow.
+Whether the parent was told belongs to the parent session, because only that
+session knows its queue, its prompt in flight, the echo and the end of the turn.
+Today both halves are one row beside the queue. So every step needs a
+transaction over two tables, a lock and a set of claims in memory. The inventory
+puts `managed_call_notices` with `call`. This design moves the delivery half to
+`session`, and nearly all the shared transactions below disappear with it.
+
+| Actor | Keeps | Never does |
+| --- | --- | --- |
+| Parent `session` | Work lease, the notice as a queue row, its delivery state, watches | Read the call to decide a delivery |
+| `call` | State, request, result, deadlines, cancel, approval, "parent told" | Propose a prompt, a launch or a configuration change |
+| Child `session` | The one prompt of the call, worker, configuration, turn, account gate | Know why the prompt was sent, apart from its origin |
+| `task` | Command or browser, its Machine receipt, output reference | Prompt |
+| `workflow` | Script, agents, phases | Prompt. Its agents are sessions like the child of a call |
+
+**One call:**
+
+1. The parent's turn takes the command. It checks Trash, the reservation, the
+   limits of this owner turn and the repeated `request_id`. It grants a lease and
+   sends `create` to `call:<id>`. That commit is the admission, and the caller
+   gets its receipt after it.
+2. `call` checks the rest: approval, target, review input. A refusal ends the call
+   and the lease, and the parent gets a normal result.
+3. `call` proposes Class 1 effects on the Machine: prepare the round, deliver a
+   file, close the child. They have fixed IDs and may be repeated, as today.
+4. `call` sends one message to the child, `call/<id>/round`: session settings,
+   expected configuration, prompt, deadline.
+5. The child starts its worker, confirms the configuration and sends the prompt
+   as described in [Sending a prompt](#sending-a-prompt).
+6. The child reports `started`, `refused`, `unconfirmed` or `ended` with a
+   reference to the answer.
+7. `call` stores the result and sends `call/<id>/told` to the parent, which ends
+   the lease and adds the notice to its queue in one turn.
+
+The ledger delivers each message once per operation ID, so none of these steps
+needs a recovery loop.
+
+#### Transactions of today
+
+"Spans" names what one commit ties together. A transaction that stays inside one
+table is replaced by the turn of the actor that owns the row; those are listed
+last.
+
+| Transaction | Spans | Replaced by |
+| --- | --- | --- |
+| `admit_managed_call`, `store/managed_calls.rs:486` | Parent not in Trash + call row | Step 1: the parent decides. The unique keys (`request_id` per parent, one active call per child) become the parent's Core index row and the child's own queue |
+| `advance_managed_call_through`, `store/managed_calls.rs:507` | Call state + `managed_call_notices` + `notification_intents` | Turn of `call` with one message to the parent and one to the notification domain |
+| `reserve_review_input`, `store/managed_calls.rs:300`, no transaction, up to 128 steps | Review input → original call | One Core row, checked and written in the commit of the call's turn |
+| `adopt_legacy_call_notice_atomic`, `store/managed_calls/notice_delivery.rs:701` | Notice + `events` | Goes away: no notice from before the ledger is left |
+| `begin_call_notice_dispatch`, `:798` | Claim of a notice before the send | The step "prompt in flight" of the parent. There is no separate claim |
+| `call_notice_echo_outcome`, `:1114`, read only | Notice + `events` + `prompt_dispatches` | The echo is an input of the same session |
+| `update_pending_with_notice_ops`, `:1220` | Session queue and drafts + notices + wakeup + widget interactions + retired dispatches | One turn of `session`. All five are its own state |
+| `peer_notices::commit`, `store/managed_calls/peer_approval_notices.rs:616` | Peer notice + queue + removed watches | One turn of the waiting `session` |
+| `peer_notices::withdraw_reminder`, `:684` | Reminder + queue | The same |
+| `rebind_notice_delivery_cmid`, `:722`, two statements | Notice + new delivery ID | Goes away: a client cannot use an ID of an actor's message |
+| `approvals::record`, `decide`, `locked_update`, `settle_failed`, `expire`, `prune`, `store/managed_calls/approvals.rs:595`, `707`, `804`, `911`, `988`, `1034` | Session lock + revision counter + approval + `approval_notices`; `locked_update` also looks for the call | Turns of `call`. The revision of the actor replaces the counter. "Allow for this session" is a message to the parent |
+| `peer_watches::admit`, `store/agent_api_operations/peer_watches.rs:83` | Locks sender and target, checks Trash of both | The sender stores the watch and sends the prompt; the target accepts or refuses |
+| `peer_watches::retarget`, `:160` | Watch moves to the session that took over | Part of the handoff, which moves open watches with the queue |
+| Event batch, `store.rs:5886`, `store/sqlite.rs:4772`, calls `project_events_*` (`notice_delivery/projection.rs:393-425`) | Transcript + state of the notices in seven tables | The session's inbox. Stage 6 already splits this one, see below |
+| Clear, `store/session_metadata.rs:292-344`, `store/sqlite/session_metadata.rs:51-109` | Transcript + notices + old calls + background commands + subagents + workflows | One turn of `session` clears its notices and raises its clear generation. A message tells each lease holder. A later `told` with an older generation is recorded as read and not queued |
+| `trash_idle_sessions`, `store/session_trash.rs:130`, with `BLOCKS_TRASH` at `:152` | Sessions + approvals + all rows of the `session_work` view | `library` asks; the session says no while it has a lease |
+| Purge, `store/session_lineage/sqlite.rs:624-700`, `pg.rs:650-698` | The same for deletion | The same leases |
+| `session_work::upsert_wakeup`, `store/session_work.rs:128` | Session not in Trash + wakeup | Own state since Stage 7 |
+| `admit_background_command`, `store/background_commands/queries.rs:144` | Session + clear generation + account registry + three limits | Session limits: the parent's lease. Owner limit and account: Core rows checked in the commit |
+| `settle_background_command`, `:429` | Command + clear generation + notice | Turn of `task` with one message |
+| `standalone_browsers`, `store/standalone_browsers.rs:321`, `436` | Browser + receipt + owner limit | Turn of `task`; the owner limit is a capacity row |
+| `observe_worker_tasks`, `store/worker_tasks.rs:180` | Session exists + report of its worker | Message of the session to its `task` |
+| `admit_workflow`, `store/workflows/queries.rs:351` | Machine capacity + account + parent + limits | The parent's lease and capacity rows |
+| `settle_workflow_terminal`, `:669`; `try_consume_sync_wait_notice`, `:874`; `release_sync_wait_and_enqueue`, `:937`; `promote_orphaned_pending_sync_notices`, `:976` | End of the workflow + stop of its agents + notice, with or without a waiting caller | One turn of the Pack and one message. A caller that waits reads the state; the parent withdraws the queued notice when it hands out the result. `pending_sync` goes away |
+| `mark_workflows_cancelling_for_parent`, `:1078`; `_for_account`, `:1116` | All workflows of a parent or account | A message to each lease holder |
+| `admit_workflow_agent_run`, `store/workflows/agent_queries.rs:253` | Machine capacity over subagents, swarm and workflows + account | Capacity rows |
+| Account revocation, `store/provider_accounts/revocation/completion.rs:16` | Account + running commands (`:56`) + workflows (`:82`) | A Core row per open task, workflow or worker with its account and generation; revocation counts those rows |
+| Reservations of `store/admission_ledger.rs:22-56`, used by `server/managed_calls/p10_gate.rs` | Limits per owner and operation | Stays a Core record. It already has fixed IDs per call |
+
+Inside one owner, and replaced by its turn: the rest of
+`store/workflows/queries.rs` (`500`, `1037`, `1152`, about `1416`) and
+`agent_queries.rs` (`145`, `402`, `630`, `708`, `842`, `985`, `1081`), and the
+single statements that move a notice (`notice_delivery.rs:864-1108`).
+Subagents (`store/subagents/queries.rs`, `cancel.rs`, `store/subagent_events.rs`)
+follow in Stage 10 and use the same rules.
+
+**Capacity rows.** "At most 8 active and 32 children per Machine"
+(`store/child_capacity.rs`) and "at most N commands per owner" are shared by many
+actors. An actor for each Machine would only be a slower lock. One Core table
+holds a row per open item with Machine, owner, account and kind. A turn adds its
+row, and the commit refuses the turn if the limit is reached. This is free of
+races because the ledger has one writer. No limit gets higher.
+
+#### Locks of today
+
+| Lock | Protects | Afterwards |
+| --- | --- | --- |
+| `pending_commit_lock`, one per session (`src/core/hub_managed_calls.rs:96`), taken in about 20 files, among them `server/managed_calls/notice_delivery.rs:76`, `576`, `856`, `907`, `1002`, `runner/outcome.rs:513`, `552`, `server/background_commands.rs:751`, `798`, `server/workflows.rs:977`, `src/remote_runtime/notice_recovery.rs:807`, `1023`, `1229`, `prompt_tracking.rs:584` | Queue and notice row change together | Lane of the session |
+| `notice_claims`, one for the whole Hub (`src/core/hub_managed_calls/types.rs`), taken after `sessions` in about 60 places | Who is dispatching, withdrawing or returning a notice | The prompt in flight of the session |
+| `managed_calls.admission`, `server/managed_calls/coordinator.rs:92`, taken at `coordinator/limits.rs:39` | One admission at a time in the whole Controller; limits per owner turn | Lane of the parent |
+| `child_lifecycle`, `retiring`, `coordinator.rs:102-104`, taken at `:1327` and `coordinator/preflight.rs:156` | A child is not continued while it is closed | Lane of the child, which refuses `round` once it is closing |
+| `runners`, `coordinator.rs:96`; `changed`, `:97` | One task per call; wake waiting readers | Lane of the call; committed revision |
+| `grants`, `coordinator.rs:94`; `observations`, `coordinator/observation.rs:41`, `54`; `cleared_workers`, `cleared_workers.rs:29` | Gateway access of a live worker | Stay in memory; they are rebuilt from the connections |
+| `UPDATES`, `coordinator/turn_budget/creator_grants.rs:33` | Extra calls granted by the owner | State of the parent |
+| `parents`, `launching`, `policy_locks`, `server/managed_calls/approval.rs:255-259` | Copy of the approvals; one launch per approval | State of the call |
+| `WATCHES`, `GENERATION`, `server/peer_notices.rs:76-78`; `entries`, `publishing`, `inline_handoffs`, `peer_notices/registry.rs:70-75` | 256 watches at most; which start of the Controller a watch belongs to | State of the waiting session; the limit is a capacity row. A generation is not needed |
+| `Waves`, `Wave::pending`, `Wave::driver`, `peer_notices/wave.rs:77-84` | Results of parallel work arrive as one notice | A rule on the watches of one session with one wake |
+| `refusals`, `slots.counts`, `quota.owners`, `sol_delegation/gate.rs:37`, `gate/slots.rs:10`, `gate/quota.rs:173` | Old Sol delegation | State of the parent; quota facts come from `quota:<account>` |
+| `inflight_starts`, `sessions_with_bg`, `server/background_commands.rs:46-50` | Start whose answer is missing | Open effect of the task |
+| `order_session_clear`, `store/session_widgets/order.rs:131` | Clear against the end of a command (`background_commands.rs:717`) | Clear generation |
+| Statics in `server/workflows.rs:53-55`, `workflows/reconcile.rs:46-49`, `workflows/rpc.rs:36`, `workflows/spawn.rs:31` | Waiting callers, committed events, free capacity | Committed revision and messages |
+| `LOG`, `server/execution/writes.rs:122` | Cache of the last written files, not durable | Stays a cache |
+
+The order `sessions` → approval revisions → approvals → notices, and Machine →
+account → sessions → members in `child_capacity.rs`, is needed only because one
+transaction locks rows of several owners. No turn does that, so no order is left.
+
+#### Calls to a Claude session
+
+A call can send a prompt to a Claude child, and its notice can start a turn of a
+Claude parent. Both keep the way of a prompt that the user typed.
+
+| Today | Afterwards |
+| --- | --- |
+| Admission: `agents::initiated::selected_call_refusal`, limit per owner turn, reservation (`coordinator.rs:935`, `limits.rs:30`, `p10_gate.rs`) | The same checks, in the turn of the parent and in the prepare step |
+| Launch and prompt pass the account gate at the last moment (`native_admission.rs:741-763`, `account_gate.rs:83`), which also spaces the starts of one account | Unchanged until accounts move. Then the send gate of the account |
+| The dispatch loop checks the account (`provider_accounts::controls::handoff_refusal`), stores `prompt_dispatches` and only then sends (`background_jobs/dispatch.rs`) | Prepare, `MayHaveSent`, frame |
+
+Rules that make a second or extra prompt impossible:
+
+- **One sender.** Only a `session` actor proposes prompts. `call`, `task` and
+  `workflow` have no prompt effect. The scheduler refuses one from them, also
+  when an error in their rules proposes it.
+- **One prompt per call.** `call/<id>/round` is one operation ID. A second message
+  with it gets the old receipt. A call that wants another round is a new call.
+- **An unknown outcome stays unknown.** The child reports `unconfirmed`. The call
+  shows that, keeps running and waits for an echo, the end of the turn, the end of
+  the worker or a cancel. It has no timer that sends.
+- **A held account holds.** The prompt waits in the child, as today. The call does
+  not fall back to another account or provider and does not ask again.
+- **A start sends nothing new.** Import, move and return create no message. A
+  prompt or notice that was certainly not sent may go out after a start, as today,
+  one at a time and through the gate.
+- **No more parallel turns.** The limits per owner turn, child and account are
+  copied as they are.
+
+**What the code does today about a missing prompt.** After 15 s without a trace
+of its prompt a running call submits it again under the same ID
+(`runner.rs:1321-1339`). This does not repeat an uncertain prompt: the dispatch is
+stored before the send, a start loads the last 256 dispatches of each session,
+and `submit_inner` treats a known ID as a duplicate
+(`hub_queue/submit.rs:627-651`). So only a prompt that was never dispatched goes
+out. The other side of it: if the Controller stops between the stored dispatch and
+the send, the second submission is a duplicate, its answer is ignored, and the
+call stays `running` until someone cancels it or its child crashes. The
+`unconfirmed` report makes this visible. Until then it is a known gap that costs a
+stuck call, never a second prompt. This was read in the code, not reproduced.
+
+#### Watches
+
+A watch asks "tell me when the turn of my message to session T ends". Today a
+task per watch looks every 2 s (`peer_notices.rs:641`) and reads the target's
+memory, because nobody tells it.
+
+- The message to T carries the address of the sender. T answers once:
+  `finished`, `stopped`, `withdrawn` or `gone`. A deleted T answers through
+  "undeliverable".
+- T also reports a new question or approval. The "no activity for 30 minutes"
+  reminder needs the time of the last output, which is not committed. A wake of
+  the waiting session reads it from memory. It is a hint, so a lost one is harmless.
+- `settle` (`peer_notices.rs:1122`), `restart_action` (`recovery.rs:660`) and
+  `waits_for_runtime` (`:817`) are already pure. After the move, a start of the
+  Controller is no event for a watch, so the last two and the text "Controller
+  restarted while watching" go away.
+- Several results become one notice: the first one that may wait sets a wake at 15
+  minutes. The last open watch, a result that may not wait, a new message of the
+  owner or the wake sends all of them. The ID stays the digest of its members
+  (`wave.rs`, `batch_cmid`).
+- A watch ends silently after 24 h, as today. That is a wake.
+- An answer in the same call (`inline.rs`) reads the committed state of the
+  sender. If the caller is gone, the row is still there and becomes a notice.
+
+#### Before Stage 9: what Stages 6 to 8 break
+
+Calls stay in the main Store while transcripts and sessions leave it. These must
+work before the first session that uses calls moves:
+
+| Stage | Breaks | Bridge |
+| --- | --- | --- |
+| 6 | `project_events_*` runs in the commit of the event batch. A moved transcript has no such commit | The Hub applies the same decisions when it reads the inbox. They may be read twice, so each must change nothing the second time. One of them also looks for rows between echo and end of the turn (`projection.rs:264-285`) and must read the ledger |
+| 6 | `call_notice_echo_outcome`, `has_peer_notice_echo` and the prompt evidence read `events`. Without rows they say "no echo", and recovery turns a delivered notice into `dispatch_unconfirmed` or `transcript_cleared` | Read through `Store::transcript`. A session that is not readable is an error and never "no echo" |
+| 7 | The fence refuses every write to `sessions.queue`: `notice_delivery.rs:1220`, `peer_approval_notices.rs:616`, `684` | The notice row stays in the main Store as an outbox. It becomes a command to the session with the completion ID as operation ID. The session's answer settles the row |
+| 7 | Admission locks the parent's old row (`managed_calls.rs:486`, `queries.rs:144`, `peer_watches.rs:83`), which no longer knows about Trash | First take the lease from the session, then insert. A lease without a call ends at its deadline |
+| 7 | `submit_managed_prompt`, `managed_turn`, `discard_managed_prompt` reach into the Hub | The same three as commands of the session, with `round` as above |
+
+With this bridge a call no longer cares who owns a session. Stage 9 then changes
+only the call's side.
+
+#### Crash points
+
+| The Controller stops after | State | What a start does |
+| --- | --- | --- |
+| Admission in the parent | Lease and message exist, no call | Delivers `create`. Nothing was sent |
+| `create`, before the Machine answered | Call `starting`, effect open | Repeats the preparation; the Machine returns the same receipt for the call ID |
+| `round` stored in the child, prompt not started | Prompt in the child's queue | Sends it once, when the account allows |
+| `MayHaveSent` of the prompt | Outcome unknown | Nothing. The child reports `unconfirmed`. Later evidence settles it |
+| End of the turn stored in the child | Message to the call waits | Delivers it |
+| Call ended, parent not told | Message to the parent waits | Delivers it. Lease and queue row change in one commit |
+| Notice in the parent's queue | Ordinary queue row | Goes out once with the other rows |
+| `MayHaveSent` of the notice | Unknown | Nothing. The result can still be read |
+| Result read by the parent while the notice waits | One turn: read and withdrawn | Nothing |
+| Cancel stored in the call, not at the child | Message waits | Delivers it. If the prompt still waits in the queue, the child removes it and says "never started" |
+| Start of a background command, no answer | Effect unknown | Asks the Machine by command ID, as `background_commands/reconcile.rs` does. It never starts a second one |
+| Clear of the parent before the result | Older clear generation in the call | The result is stored; the notice is recorded as read |
+
+The unclear case of today, "claimed but not confirmed", exists in only one place
+afterwards: a prompt with `MayHaveSent`.
+
+#### Move and return
+
+A running call has no idle point like a session, and new calls start all the time.
+So its owner is decided **when it is created and never changes**:
+
+1. One release can read and write calls, tasks and watches in the ledger. The
+   floor is set. The ledger gets a new format number, the next free one when this
+   is built.
+2. One ledger commit records "new calls are actors". Before it, a mark in the
+   main Store closes the old tables for inserts. The mark is taken under the
+   admission lock, so no old admission is under way.
+3. Calls, commands and watches from before end in the old code. They can still
+   change, but no new ones appear. A watch ends after 24 h at the latest.
+4. When no old one is open, the tables are fenced. Ended calls are copied as Core
+   index rows with Objects, compared by count and digest, and one commit makes the
+   ledger the source. Lists read both until then.
+5. Only then are `session_work`, the recovery loops and the locks deleted.
+
+Kinds move one after the other: background commands, browsers, watches, calls,
+workflows. Calls whose child runs on Claude are the last kind of call, with their
+own mark.
+
+**Return.** Until step 4, a commit takes back "new calls are actors". Calls that
+are actors end as actors; new ones are old rows again. Their results are written
+back when they have ended. No open call changes its owner in either direction, so
+there are never two possible senders. After step 4 the export of the ended calls
+comes first, and then the same commit. Calls that cannot be read are "lost": they
+give an error, and never old rows.
+
+#### What can be deleted
+
+| Part | Where |
+| --- | --- |
+| Loops | `managed_calls/runner.rs` (`recover`, `drive`, 500 ms), `wait_observation.rs` (30 min), `approval/recovery.rs` (30 s), `peer_notices/recovery.rs`, `notice_delivery.rs::recover` and `s3.rs`, `background_commands/reconcile.rs::recover_unsettled_notices`, `workflows/reconcile.rs` (10 s), `background_tasks.rs::repair_call_anchors`, reaping of old children (becomes a wake) |
+| Hub | `hub_managed_calls.rs`, `types.rs`, `withdrawals.rs` (claims, two-step withdrawals and requeues), `hub_peer_notice.rs`, `src/remote_runtime/notice_recovery.rs` except the return of prompts that were not sent |
+| Store | `notice_delivery.rs`, `tables.rs`, `projection.rs`, `peer_approval_notices.rs`, `approvals.rs`, `peer_watches.rs`, `session_work.rs` and its view, `restore/pins.rs`, `child_capacity.rs` when subagents and swarm have moved |
+| Stays | The Machine reconciliation of background commands (it asks a Machine for facts), gateway access, reservations, targets, presets, reviews and texts of notices |
+
+#### Preparation without a change of behavior
+
+Each slice first records the old behavior in tests, then moves a decision into a
+pure function that the old code calls, and compares both on random input.
+
+| Slice | Decision | From |
+| --- | --- | --- |
+| 1 | What recovery does with an unsettled notice: evidence, state, claim, parent → action | `server/managed_calls/notice_delivery.rs:643-880`, `s3.rs` |
+| 2 | Changes of a notice: state and event → state. The SQL keeps its guards; a test runs random events against both databases and the function | `notice_delivery.rs`, `tables.rs`, `projection.rs` |
+| 3 | Next step of a call: record, turn, time → advance, submit, stop, wait | `runner.rs`: `drive`, `launch_source`, `observe` |
+| 4 | Fields that follow from a state change, cancel, end of a turn | `runner.rs::advance_record`, `coordinator.rs:1198-1250`, `runner/outcome.rs` |
+| 5 | Which claim a returned notice belongs to; today written twice | `src/core/hub_managed_calls.rs` |
+| 6 | Watch: outcome of an observation, wave, reminders | `peer_notices.rs`, `wave.rs`, `reminders.rs` |
+| 7 | End of a workflow and which notice it gives | `store/workflows/queries.rs:669-1000` |
+| 8 | Approvals: decide, expire, launch | `approvals.rs`, `approval/launch.rs` |
+
+#### Open points
+
+1. **Delivery half in `session`.** The inventory says `call`. Track 2 has to
+   accept it, because the queue row gets a delivery state.
+2. **Owner fixed at creation** differs from "a domain moves as a whole".
+3. **Capacity rows and the index of calls** are new Core tables; track 1 owns the
+   ledger schema.
+4. **The bridge** belongs to Stages 6 and 7 and is on no list there.
+5. **Repeated events.** The guards in the SQL are made so that an event read twice
+   changes nothing, but no test shows it. Slice 2 adds one that repeats every
+   event. Stage 6 must not rely on it before.
+6. **Recovery of command notices is weaker than that of call notices.**
+   `reconcile_one_bg_notice` (`background_commands/reconcile.rs:411`) writes
+   without checking the state it has read, and does not look for a claim of this
+   Controller. At worst a delivered notice shows "unconfirmed". It sends nothing.
+7. **A stuck call** after a crash between dispatch and send, see above.
+8. **Reports of native tasks.** Someone has to check whether a reader needs those
+   of exited workers.
+9. **PostgreSQL** needs no actor. Its locks (`FOR SHARE`, advisory locks) go away
+   with it in Stage 11.
+
 ### What the live switch still needs
 
 The writer, its tables and the projection exist and no live path uses them.
