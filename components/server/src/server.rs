@@ -959,6 +959,8 @@ async fn start_home_actors(
     principal::connect_acknowledgements(state.store.as_ref(), service).await;
     connect_incidents(state.store.as_ref(), service).await;
     notifications::connect(state, service).await;
+    // The Home has opened the ledger, or there is none.
+    provider_accounts::controls::files_observed(&state.accounts);
     let home = home?;
     quota_actor::start(&state.accounts, &home.service).await;
     let mut effects = swarms::install(state, &home.service).await;
@@ -999,7 +1001,6 @@ async fn serve_axum(
     let home = open_home_service(home_config.as_deref(), &state).await?;
     lifetime.connect_ledger(home.as_deref(), &state).await;
     let home_domains = start_home_actors(home.as_deref(), &state, home_files).await;
-    provider_accounts::controls::files_observed(&state.accounts);
     agents::policy::install(&state);
     agents::startup(&state).await;
     provider_accounts::browser::install_observer(&state.accounts);
