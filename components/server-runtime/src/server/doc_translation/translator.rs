@@ -74,7 +74,7 @@ async fn submit(
 ) -> Response {
     let translator = match admit(&state, &auth).await {
         Ok(translator) => translator,
-        Err(refusal) => return refusal,
+        Err(refusal) => return refusal.into_response(),
     };
     translator
         .forward(Method::POST, "v1/translations", Some(body))
@@ -89,10 +89,10 @@ async fn events(
 ) -> Response {
     let translator = match admit(&state, &auth).await {
         Ok(translator) => translator,
-        Err(refusal) => return refusal,
+        Err(refusal) => return refusal.into_response(),
     };
     let Some(path) = document_path(&id, "/events", Some(&query.reader)) else {
-        return refuse(StatusCode::NOT_FOUND, "unknown_translation");
+        return UNKNOWN.into_response();
     };
     translator.stream(&path, state.shutdown.clone()).await
 }
@@ -126,10 +126,10 @@ async fn control(
 ) -> Response {
     let translator = match admit(state, auth).await {
         Ok(translator) => translator,
-        Err(refusal) => return refusal,
+        Err(refusal) => return refusal.into_response(),
     };
     let Some(path) = document_path(id, action, None) else {
-        return refuse(StatusCode::NOT_FOUND, "unknown_translation");
+        return UNKNOWN.into_response();
     };
     translator.forward(method, &path, Some(body)).await
 }
@@ -142,10 +142,10 @@ async fn leave(
 ) -> Response {
     // Leaving works after translation was turned off, or work would go on.
     let Some(translator) = selected(&state, &auth) else {
-        return not_connected();
+        return NOT_CONNECTED.into_response();
     };
     let Some(path) = document_path(&id, "", Some(&query.reader)) else {
-        return refuse(StatusCode::NOT_FOUND, "unknown_translation");
+        return UNKNOWN.into_response();
     };
     translator.forward(Method::DELETE, &path, None).await
 }
@@ -169,12 +169,12 @@ fn selected(state: &AppState, auth: &AuthenticatedProductRequest) -> Option<Tran
 async fn admit(
     state: &AppState,
     auth: &AuthenticatedProductRequest,
-) -> Result<Translator, Response> {
-    let translator = selected(state, auth).ok_or_else(|| not_connected())?;
+) -> Result<Translator, Refusal> {
+    let translator = selected(state, auth).ok_or(NOT_CONNECTED)?;
     if load_preferences(state, &translator.owner).await.enabled {
         Ok(translator)
     } else {
-        Err(refuse(StatusCode::FORBIDDEN, "translation_disabled"))
+        Err(Refusal(StatusCode::FORBIDDEN, "translation_disabled"))
     }
 }
 
@@ -199,20 +199,25 @@ pub(super) fn document_path(id: &str, action: &str, reader: Option<&str>) -> Opt
     }
 }
 
-fn refuse(status: StatusCode, code: &str) -> Response {
-    (
-        status,
-        [(header::CACHE_CONTROL, "no-store")],
-        Json(json!({"error": {"code": code}})),
-    )
-        .into_response()
+/// Why the Controller did not pass a request on.
+struct Refusal(StatusCode, &'static str);
+
+impl IntoResponse for Refusal {
+    fn into_response(self) -> Response {
+        (
+            self.0,
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(json!({"error": {"code": self.1}})),
+        )
+            .into_response()
+    }
 }
 
 /// A permanent refusal: the reader stops asking, reads the status again and
 /// falls back to the block route.
-fn not_connected() -> Response {
-    refuse(StatusCode::CONFLICT, "translator_not_connected")
-}
+const NOT_CONNECTED: Refusal = Refusal(StatusCode::CONFLICT, "translator_not_connected");
+const UNKNOWN: Refusal = Refusal(StatusCode::NOT_FOUND, "unknown_translation");
+const UNAVAILABLE: Refusal = Refusal(StatusCode::BAD_GATEWAY, "translator_unavailable");
 
 pub(super) struct Translator {
     pub(super) connection: Connection,
@@ -225,14 +230,13 @@ impl Translator {
         method: Method,
         path: &str,
         body: Option<Bytes>,
-    ) -> Result<reqwest::Response, Response> {
+    ) -> Result<reqwest::Response, Refusal> {
         let mut request = self.connection.request(method, path, &self.owner);
         if let Some(body) = body {
             request = request
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(body);
         }
-        let unavailable = || refuse(StatusCode::BAD_GATEWAY, "translator_unavailable");
         let response = match tokio::time::timeout(ANSWER_TIMEOUT, request.send()).await {
             Ok(Ok(response)) => response,
             // The error can hold the service's address; its kind is enough.
@@ -241,24 +245,24 @@ impl Translator {
                     connect = error.is_connect(),
                     "document translator request failed"
                 );
-                return Err(unavailable());
+                return Err(UNAVAILABLE);
             }
             Err(error) => {
                 tracing::warn!(%error, "document translator did not answer in time");
-                return Err(unavailable());
+                return Err(UNAVAILABLE);
             }
         };
         let status = response.status();
         // The browser would read these as its own session being refused.
         if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
             tracing::error!("the document translator refused the Controller");
-            return Err(unavailable());
+            return Err(UNAVAILABLE);
         }
         if status.is_success() || status.is_client_error() {
             Ok(response)
         } else {
             tracing::warn!(status = status.as_u16(), "document translator failed");
-            Err(unavailable())
+            Err(UNAVAILABLE)
         }
     }
 
@@ -270,7 +274,7 @@ impl Translator {
     ) -> Response {
         match self.send(method, path, body).await {
             Ok(response) => answer(response.status(), "application/json", response),
-            Err(refusal) => refusal,
+            Err(refusal) => refusal.into_response(),
         }
     }
 
@@ -281,7 +285,7 @@ impl Translator {
     ) -> Response {
         let response = match self.send(Method::GET, path, None).await {
             Ok(response) => response,
-            Err(refusal) => return refusal,
+            Err(refusal) => return refusal.into_response(),
         };
         if !response.status().is_success() {
             return answer(response.status(), "application/json", response);
