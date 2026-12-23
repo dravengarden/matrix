@@ -64,6 +64,7 @@ the dependency, and replace the `#[path]` module with
 | Reload and rollback | `reload` | `hub_provider_pins/reload_rollback.rs` | done; waiting for storage answers and waking the command pump stay |
 | Parents and children in the sidebar | `parent` | `session_parent.rs` | done; which rows are ordinary ones, folder placement and broadcasts stay |
 | Trash: moving there, restore, claim for deletion, batches | `trash` | `session_trash.rs` | done; membership of a cascade comes from `parent`; the folder tree has rules of its own (`session_folders.rs`), and store commits and timers stay |
+| A draft between a session and the Trash: answer per transfer, hold until it ends | `transfer` | none yet | rules only; the Hub and the session actor are to use the same |
 | Replace and handoff | - | `session_continuation.rs` and its directory | remaining, piece E; largest, and it moves queue rows |
 | The prompt on its way or running; recent dispatches | `flight` | `hub_in_flight.rs` (`settle_flight`), `hub_queue/turn_lifecycle.rs` | done; the durable handoff and salvage commits stay |
 | How the worker stopped, and revival for the queue | `stop` | `hub_queue/turn_lifecycle.rs` | done |
