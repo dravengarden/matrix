@@ -439,7 +439,7 @@ impl History {
         self.last.clone_from(&operation.intent.operation_id);
         match (marker, self.resolutions.get(&self.last)) {
             (None, None) => {
-                if !operation.phase.terminal() {
+                if operation.holds_slot(false) {
                     self.open.push(operation);
                 }
             }
@@ -615,19 +615,15 @@ macro_rules! implement_journal {
                 let saved = sql::query_as::<_, Record>("SELECT * FROM plugin_install_operations WHERE operation_id = $1")
                     .bind(&intent.operation_id).fetch_one(&mut *tx).await?.decode()?;
                 ensure!(saved.intent == *intent && saved.phase == from, "install evidence changed");
-                let now = chrono::Utc::now().timestamp_millis().max(saved.updated_at_ms);
-                InstallOperation {
-                    phase: to, problem,
-                    attention_from: (to == InstallPhase::NeedsAttention).then_some(from),
-                    updated_at_ms: now, ..saved
-                }.validate()?;
+                let now = chrono::Utc::now().timestamp_millis();
+                let next = saved.advanced(to, problem, now)?;
                 let changed = sql::query(
                     "UPDATE plugin_install_operations SET phase = $3, problem = $4, \
-                     attention_from = CASE WHEN $3 = 'needs_attention' THEN phase ELSE attention_from END, updated_at_ms = $5 \
+                     attention_from = $6, updated_at_ms = $5 \
                      WHERE operation_id = $1 AND phase = $2"
-                ).bind(&intent.operation_id).bind(from.as_str()).bind(to.as_str())
-                    .bind(problem.map(|p| serde_json::to_string(&p)).transpose()?)
-                    .bind(now).execute(&mut *tx).await?;
+                ).bind(&intent.operation_id).bind(from.as_str()).bind(next.phase.as_str())
+                    .bind(next.problem.map(|p| serde_json::to_string(&p)).transpose()?)
+                    .bind(next.updated_at_ms).bind(next.attention_from.map(InstallPhase::as_str)).execute(&mut *tx).await?;
                 ensure!(changed.rows_affected() == 1, "install phase changed");
                 sql::commit(tx).await.context("committing install progress")
             }
@@ -640,18 +636,8 @@ macro_rules! implement_journal {
                     .bind(&intent.operation_id).fetch_one(&mut *tx).await?;
                 let resolved = record.staging_resolved_at_ms.is_some();
                 let saved = record.decode()?;
-                ensure!(
-                    saved.intent == *intent && saved.phase == InstallPhase::NeedsAttention
-                        && saved.attention_from == Some(InstallPhase::Prepared)
-                        && saved.machine_receipt.is_none() && !resolved,
-                    "install was not retired before dispatch"
-                );
-                let aborted = InstallOperation {
-                    phase: InstallPhase::Aborted, problem: Some(InstallProblem::TransportNotSent),
-                    attention_from: None,
-                    updated_at_ms: chrono::Utc::now().timestamp_millis().max(saved.updated_at_ms), ..saved
-                };
-                aborted.validate()?;
+                ensure!(saved.intent == *intent, "install was not retired before dispatch");
+                let aborted = saved.unsent_aborted(resolved, chrono::Utc::now().timestamp_millis())?;
                 let changed = sql::query(
                     "UPDATE plugin_install_operations SET phase = 'aborted', problem = $2, attention_from = NULL, updated_at_ms = $3 \
                      WHERE operation_id = $1 AND phase = 'needs_attention' AND attention_from = 'prepared'"
@@ -668,19 +654,8 @@ macro_rules! implement_journal {
                 sql::query($lock).execute(&mut *tx).await?;
                 let saved = sql::query_as::<_, Record>("SELECT * FROM plugin_install_operations WHERE operation_id = $1")
                     .bind(&intent.operation_id).fetch_one(&mut *tx).await?.decode()?;
-                ensure!(saved.intent == *intent && saved.phase == InstallPhase::Installing && saved.machine_receipt.is_none(), "install receipt compare-and-swap failed");
-                let (phase, problem) = match receipt.outcome {
-                    InstallOutcome::Applied { .. } => (InstallPhase::MachineAcknowledged, None),
-                    InstallOutcome::Rejected { .. } => (InstallPhase::Aborted, Some(InstallProblem::MachineRejected)),
-                    InstallOutcome::Pending { .. } | InstallOutcome::Unknown { .. } => (InstallPhase::NeedsAttention, Some(InstallProblem::UnknownMachineOutcome)),
-                };
-                let next = InstallOperation {
-                    phase, problem,
-                    attention_from: (phase == InstallPhase::NeedsAttention).then_some(InstallPhase::Installing),
-                    updated_at_ms: chrono::Utc::now().timestamp_millis().max(saved.updated_at_ms),
-                    machine_receipt: Some(receipt.clone()), ..saved
-                };
-                next.validate()?;
+                ensure!(saved.intent == *intent, "install receipt compare-and-swap failed");
+                let next = saved.received(receipt.clone(), chrono::Utc::now().timestamp_millis())?;
                 let changed = sql::query(
                     "UPDATE plugin_install_operations SET phase = $2, problem = $3, attention_from = $4, updated_at_ms = $5, \
                      machine_receipt = $6, machine_receipt_sha256 = $7 \
@@ -702,22 +677,7 @@ macro_rules! implement_journal {
                 let saved = sql::query_as::<_, Record>("SELECT * FROM plugin_install_operations WHERE operation_id = $1")
                     .bind(&before.intent.operation_id).fetch_one(&mut *tx).await?.decode()?;
                 ensure!(saved == *before, "install reconciliation evidence changed");
-                let (phase, problem, attention_from) = match receipt.outcome {
-                    InstallOutcome::Applied { .. } => (InstallPhase::MachineAcknowledged, None, None),
-                    InstallOutcome::Rejected { .. } => (InstallPhase::Aborted, Some(InstallProblem::MachineRejected), None),
-                    InstallOutcome::Unknown { .. } if receipt.outcome.retryable_staging_failure() =>
-                        (InstallPhase::NeedsAttention, Some(InstallProblem::UnknownMachineOutcome), Some(InstallPhase::Installing)),
-                    InstallOutcome::Pending { .. } | InstallOutcome::Unknown { .. } => anyhow::bail!("nonterminal receipt cannot resolve installation"),
-                };
-                let next = InstallOperation {
-                    phase,
-                    problem,
-                    attention_from,
-                    updated_at_ms: chrono::Utc::now().timestamp_millis().max(saved.updated_at_ms),
-                    machine_receipt: Some(receipt.clone()),
-                    ..saved
-                };
-                next.validate()?;
+                let next = saved.reconciled(receipt.clone(), chrono::Utc::now().timestamp_millis())?;
                 let changed = sql::query(
                     "UPDATE plugin_install_operations SET phase = $2, problem = $3, attention_from = $8, updated_at_ms = $4, \
                      machine_receipt = $5, machine_receipt_sha256 = $6 \
@@ -758,18 +718,15 @@ macro_rules! implement_journal {
                 let now = chrono::Utc::now().timestamp_millis();
                 ensure!(now > 0, "invalid recovery time");
                 for op in &mut operations {
-                    if op.phase == InstallPhase::NeedsAttention { continue; }
+                    let next = op.clone().interrupted(now)?;
+                    if next == *op { continue; }
                     let changed = sql::query(
                         "UPDATE plugin_install_operations SET attention_from = phase, phase = 'needs_attention', problem = $2, updated_at_ms = $3 \
                          WHERE operation_id = $1 AND phase = $4"
                     ).bind(&op.intent.operation_id).bind(serde_json::to_string(&InstallProblem::Interrupted)?)
-                        .bind(now.max(op.updated_at_ms)).bind(op.phase.as_str()).execute(&mut *tx).await?;
+                        .bind(next.updated_at_ms).bind(op.phase.as_str()).execute(&mut *tx).await?;
                     ensure!(changed.rows_affected() == 1, "install recovery changed");
-                    op.attention_from = Some(op.phase);
-                    op.phase = InstallPhase::NeedsAttention;
-                    op.problem = Some(InstallProblem::Interrupted);
-                    op.updated_at_ms = now.max(op.updated_at_ms);
-                    op.validate()?;
+                    *op = next;
                 }
                 sql::commit(tx).await.context("committing install recovery fences")?;
                 Ok(operations)

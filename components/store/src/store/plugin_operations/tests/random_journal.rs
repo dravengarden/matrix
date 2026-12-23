@@ -1,5 +1,6 @@
 //! Random commands on both journals. The answers in `random_journal.txt` were
-//! recorded while the next state of an operation was still decided in SQL.
+//! recorded while the next state of an operation was still decided in SQL. Every
+//! step is also compared with the rules alone.
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::Path;
@@ -17,7 +18,7 @@ use crate::plugin_operation::installation::{
     InstallIntent, InstallOperation, InstallPhase, InstallProblem, InstallStagingResolutionIntent,
     InstallStagingResolutionPermit, fixture as old_install, machine_fixture as install,
 };
-use crate::plugin_operation::Actor;
+use crate::plugin_operation::{Actor, Change};
 
 const CASES: usize = 60;
 const STEPS: usize = 36;
@@ -185,6 +186,27 @@ impl Journal<'_> {
         .unwrap();
     }
 
+    async fn slot_is_held(&self, plugin: &str) -> bool {
+        self.held_slots().await.contains(plugin)
+    }
+
+    /// The slots that the rules alone call held.
+    async fn held_slots(&self) -> BTreeSet<String> {
+        let mut held = BTreeSet::new();
+        for intent in &self.installs {
+            let (operation, resolved) = self.install_state(intent).await;
+            if operation.holds_slot(resolved) {
+                held.insert(intent.plugin_id.clone());
+            }
+        }
+        for intent in &self.uninstalls {
+            if self.uninstall_state(intent).await.holds_slot() {
+                held.insert(intent.plugin_id.clone());
+            }
+        }
+        held
+    }
+
     async fn begin_install(&mut self) {
         let plugin = self.numbers.pick(&PLUGINS);
         let again = !self.installs.is_empty() && self.numbers.percent(10);
@@ -198,8 +220,10 @@ impl Journal<'_> {
         };
         intent.machine_id.clone_from(&self.machine);
         intent.plugin_id = plugin.into();
+        let free = !again && !self.slot_is_held(plugin).await;
         let result = self.store.begin_plugin_install(&intent).await;
         let begun = result.is_ok();
+        assert_eq!(begun, free);
         writeln!(
             self.out,
             "  install {plugin}{}: {}",
@@ -217,8 +241,10 @@ impl Journal<'_> {
         let mut intent = fixture(&self.id("u"));
         intent.machine_id.clone_from(&self.machine);
         intent.plugin_id = plugin.into();
+        let free = !self.slot_is_held(plugin).await;
         let result = self.store.begin_plugin_uninstall(&intent).await;
         let begun = result.is_ok();
+        assert_eq!(begun, free);
         writeln!(self.out, "  uninstall {plugin}: {}", answer(result)).unwrap();
         if begun {
             self.uninstalls.push(intent);
@@ -226,7 +252,8 @@ impl Journal<'_> {
     }
 
     async fn advance_install(&mut self, intent: &InstallIntent) {
-        let now = self.install_state(intent).await.0.phase;
+        let before = self.install_state(intent).await.0;
+        let now = before.phase;
         let from = if self.numbers.percent(90) {
             now
         } else {
@@ -254,6 +281,11 @@ impl Journal<'_> {
             .store
             .advance_plugin_install(intent, from, to, problem)
             .await;
+        if result.is_ok() {
+            let after = self.install_state(intent).await.0;
+            let next = before.advanced(to, problem, after.updated_at_ms);
+            assert_eq!(next.unwrap(), after);
+        }
         let command = format!("{}>{} {}", from.as_str(), to.as_str(), word(problem));
         self.note_install(intent, &command, &answer(result)).await;
     }
@@ -280,6 +312,12 @@ impl Journal<'_> {
         };
         if let Ok(saved) = &result {
             assert_eq!(*saved, self.install_state(intent).await.0);
+            let next = if reconcile {
+                before.reconciled(receipt.clone(), saved.updated_at_ms)
+            } else {
+                before.received(receipt.clone(), saved.updated_at_ms)
+            };
+            assert_eq!(next.unwrap(), *saved);
         }
         let command = format!(
             "{} {}",
@@ -290,9 +328,16 @@ impl Journal<'_> {
     }
 
     async fn abort_install(&mut self, intent: &InstallIntent) {
+        let (before, resolved) = self.install_state(intent).await;
         let result = self.store.abort_unsent_plugin_install(intent).await;
-        if let Ok(saved) = &result {
-            assert_eq!(*saved, self.install_state(intent).await.0);
+        match (&result, before.unsent_aborted(resolved, 0)) {
+            (Ok(saved), Ok(next)) => {
+                assert_eq!(*saved, self.install_state(intent).await.0);
+                let updated_at_ms = saved.updated_at_ms;
+                assert_eq!(*saved, InstallOperation { updated_at_ms, ..next });
+            }
+            (Err(error), Err(refused)) => assert_eq!(error.to_string(), refused.to_string()),
+            (result, next) => panic!("{result:?} is not {next:?}"),
         }
         self.note_install(intent, "abort unsent", &answer(result))
             .await;
@@ -340,7 +385,8 @@ impl Journal<'_> {
     }
 
     async fn advance_uninstall(&mut self, intent: &UninstallIntent) {
-        let now = self.uninstall_state(intent).await.phase;
+        let before = self.uninstall_state(intent).await;
+        let now = before.phase;
         let from = if self.numbers.percent(90) {
             now
         } else {
@@ -361,6 +407,11 @@ impl Journal<'_> {
             .store
             .advance_plugin_uninstall(&intent.operation_id, from, to, problem)
             .await;
+        if result.is_ok() {
+            let after = self.uninstall_state(intent).await;
+            let change = Change::of(from, to, problem);
+            assert_eq!(before.changed(change, after.updated_at_ms), after);
+        }
         let command = format!("{}>{} {}", from.as_str(), to.as_str(), word(problem));
         self.note_uninstall(intent, &command, &answer(result)).await;
     }
@@ -385,6 +436,7 @@ impl Journal<'_> {
 
     /// What a start does. Every open slot gets a fence.
     async fn restart(&mut self) {
+        let held = self.held_slots().await;
         let mut fences = BTreeSet::new();
         for operation in self.store.recover_plugin_installs("service-test").await.unwrap() {
             if operation.intent.machine_id == self.machine {
@@ -398,6 +450,7 @@ impl Journal<'_> {
                 fences.insert(operation.intent.plugin_id);
             }
         }
+        assert_eq!(fences, held);
         let mut unfinished: Vec<_> = self
             .store
             .unfinished_plugin_uninstalls()

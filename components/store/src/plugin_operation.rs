@@ -230,6 +230,65 @@ pub struct Operation {
     pub updated_at_ms: i64,
 }
 
+/// What one step writes. It depends only on the step, so that the Store can write
+/// it under the phase it expects without reading the row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Change {
+    pub phase: Phase,
+    pub problem: Option<Problem>,
+    /// `None` keeps what is there.
+    pub attention_from: Option<Phase>,
+    /// The problem is also the reason why the uninstall is taken back.
+    pub names_cause: bool,
+}
+
+impl Change {
+    pub fn of(from: Phase, to: Phase, problem: Option<Problem>) -> Self {
+        Self {
+            phase: to,
+            problem,
+            attention_from: (to == Phase::NeedsAttention && from != to).then_some(from),
+            names_cause: to == Phase::RestoringMachine,
+        }
+    }
+}
+
+impl Operation {
+    /// Whether this operation keeps other operations out of its slot, and fences
+    /// the Plugin after a restart.
+    pub const fn holds_slot(&self) -> bool {
+        !self.phase.terminal()
+    }
+
+    pub fn changed(self, change: Change, now_ms: i64) -> Self {
+        Self {
+            phase: change.phase,
+            problem: change.problem,
+            cause: if change.names_cause {
+                change.problem
+            } else {
+                self.cause
+            },
+            attention_from: change.attention_from.or(self.attention_from),
+            updated_at_ms: now_ms,
+            ..self
+        }
+    }
+
+    /// The Service stopped while this operation was open.
+    pub fn interrupted(self, now_ms: i64) -> Self {
+        if !self.holds_slot() || self.phase == Phase::NeedsAttention {
+            return self;
+        }
+        let change = Change::of(
+            self.phase,
+            Phase::NeedsAttention,
+            Some(Problem::Interrupted),
+        );
+        self.changed(change, now_ms)
+    }
+}
+
 #[cfg(any(test, feature = "test-support"))]
 pub fn fixture(id: &str) -> UninstallIntent {
     UninstallIntent {
