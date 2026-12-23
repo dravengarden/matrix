@@ -4,6 +4,7 @@
 use super::super::{StorageBackend, Store};
 use super::StoredWidget;
 use crate::store::observed_sql as sql;
+use crate::store::transcripts::Find;
 use anyhow::Result;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -169,25 +170,13 @@ impl Store {
     /// Whether the session's stored transcript holds the user echo of
     /// `cmid`: the durable proof that the prompt reached the conversation.
     pub async fn prompt_echoed(&self, session_id: &str, cmid: &str) -> Result<bool> {
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => sql::query_scalar::<_, i32>(
-                "SELECT 1 FROM events WHERE session_id = $1 AND payload->>'cmid' = $2 LIMIT 1",
-            )
-            .bind(session_id)
-            .bind(cmid)
-            .fetch_optional(&db.pool)
-            .await?
-            .is_some(),
-            StorageBackend::Sqlite(db) => sql::query_scalar::<_, i32>(
-                "SELECT 1 FROM events WHERE session_id = $1 AND instr(payload, $2) > 0 \
-                 AND json_extract(payload, '$.cmid') = $2 LIMIT 1",
-            )
-            .bind(session_id)
-            .bind(cmid)
-            .fetch_optional(&db.pool)
-            .await?
-            .is_some(),
-        })
+        let echo = Find {
+            cmid: Some(cmid),
+            limit: 1,
+            ..Find::default()
+        };
+        let mut rows = self.transcript(session_id).await?;
+        Ok(!rows.outline(&echo).await?.is_empty())
     }
 
     /// Active decisions since `since_ms` on live widgets whose prompt has no
@@ -200,26 +189,35 @@ impl Store {
     ) -> Result<Vec<(super::order::WidgetAdmission, String, String)>> {
         let select = "SELECT i.session_id, i.cmid, i.message, i.generation FROM session_widget_interactions i \
              JOIN session_widgets w ON w.session_id = i.session_id AND w.widget_id = i.widget_id \
-             WHERE i.retired = FALSE AND i.delivery_settled = FALSE AND w.cleared = FALSE AND i.created_at_ms >= $1 ";
+             WHERE i.retired = FALSE AND i.delivery_settled = FALSE AND w.cleared = FALSE AND i.created_at_ms >= $1 \
+             ORDER BY i.created_at_ms";
+        macro_rules! read {
+            ($db:expr) => {
+                sql::query_as(select)
+                    .bind(since_ms)
+                    .fetch_all(&$db.pool)
+                    .await?
+            };
+        }
         let rows: Vec<(String, String, String, Option<i64>)> = match &self.backend {
-            StorageBackend::Postgres(db) => sql::query_as(&format!(
-                "{select} AND NOT EXISTS (SELECT 1 FROM events e WHERE e.session_id = i.session_id \
-                 AND e.payload->>'cmid' = i.cmid) ORDER BY i.created_at_ms"
-            ))
-            .bind(since_ms)
-            .fetch_all(&db.pool)
-            .await?,
-            StorageBackend::Sqlite(db) => sql::query_as(&format!(
-                "{select} AND NOT EXISTS (SELECT 1 FROM events e WHERE e.session_id = i.session_id \
-                 AND instr(e.payload, i.cmid) > 0 AND json_extract(e.payload, '$.cmid') = i.cmid) \
-                 ORDER BY i.created_at_ms"
-            ))
-            .bind(since_ms)
-            .fetch_all(&db.pool)
-            .await?,
+            StorageBackend::Postgres(db) => read!(db),
+            StorageBackend::Sqlite(db) => read!(db),
         };
         let mut pending = Vec::with_capacity(rows.len());
         for (session_id, cmid, message, generation) in rows {
+            match self.prompt_echoed(&session_id, &cmid).await {
+                Ok(false) => {}
+                Ok(true) => continue,
+                // It may have arrived, so it stays with its widget.
+                Err(error) => {
+                    tracing::warn!(
+                        error = %format_args!("{error:#}"),
+                        session = %session_id,
+                        "cannot tell whether a widget decision arrived"
+                    );
+                    continue;
+                }
+            }
             // A record without a generation predates it: it was admitted in
             // the generation current now unless a Clear tombstoned its widget,
             // which the query already excludes.

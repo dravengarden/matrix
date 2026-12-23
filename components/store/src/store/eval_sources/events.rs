@@ -12,10 +12,16 @@ use crate::{
 use super::super::super::{EvalSessionKey, canonical_json, now_ms, write_ledger};
 use super::super::{EventMapper, EventRow, TurnRow};
 use super::{EvalLedger, Store, millis, sql};
+use crate::store::transcript_steps::{PROMPT, TURN_END};
+use crate::store::transcripts::{Find, Kind};
 
 const TURN_BATCH: u16 = 32;
-const EVENT_PAGE: i64 = 256;
-const TURN_END: &str = "e.payload->>'kind' = 'turn_end'";
+const EVENT_PAGE: usize = 256;
+
+/// The sequence after `seq`, which is -1 before the first row.
+fn next(seq: i64) -> u64 {
+    u64::try_from(seq.saturating_add(1)).unwrap_or(0)
+}
 
 #[derive(Default)]
 pub struct EventProgress {
@@ -167,59 +173,94 @@ impl Store {
     }
 
     async fn eval_turn_page(&self, session: &EvalSessionKey, after: i64) -> Result<Vec<TurnRow>> {
-        Ok(read_source!(self, |pool, postgres| {
-            let created = millis("s.created_at", postgres);
-            let query = format!(
-                "SELECT e.seq, f.provider, f.provider_version, f.provider_account_id, f.model,
+        if self.eval_session_creation(&session.session_id).await?
+            != Some(session.session_created_at_ms)
+        {
+            return Ok(Vec::new());
+        }
+        let ends = Find {
+            range: next(after)..u64::MAX,
+            kinds: &[TURN_END],
+            limit: usize::from(TURN_BATCH),
+            ..Find::default()
+        };
+        let mut rows = self.transcript(&session.session_id).await?;
+        let ends = rows.outline(&ends).await?;
+        drop(rows);
+        let ends = ends.into_iter().map(|row| i64::try_from(row.seq));
+        let ends = ends.collect::<Result<Vec<_>, _>>()?;
+        let (Some(first), Some(last)) = (ends.first(), ends.last()) else {
+            return Ok(Vec::new());
+        };
+        let facts: Vec<TurnRow> = read_source!(self, |pool, _postgres| {
+            sql::query_as(
+                "SELECT f.turn_end_seq AS seq, f.provider, f.provider_version,
+                        f.provider_account_id, f.model,
                         f.prompt_origin, f.idle_gap_ms, f.renewed, f.compacted, f.resume_cause,
                         f.inclusive_input_tokens AS input, f.other_uncached_input_tokens AS uncached_input,
                         f.cached_read_tokens AS cache_read, f.cache_write_tokens AS cache_write,
                         f.output_tokens AS output, f.reasoning_tokens AS reasoning
-                 FROM events e JOIN sessions s ON s.id = e.session_id
-                 LEFT JOIN turn_cache_facts f ON f.session_id = e.session_id
-                    AND f.session_created_at_ms = $2 AND f.turn_end_seq = e.seq
-                 WHERE e.session_id = $1 AND {created} = $2 AND e.seq > $3 AND {TURN_END}
-                 ORDER BY e.seq LIMIT $4",
-            );
-            sql::query_as(&query)
-                .bind(&session.session_id)
-                .bind(session.session_created_at_ms)
-                .bind(after)
-                .bind(i64::from(TURN_BATCH))
-                .fetch_all(pool)
-                .await
-        })?)
+                 FROM turn_cache_facts f
+                 WHERE f.session_id = $1 AND f.session_created_at_ms = $2
+                    AND f.turn_end_seq BETWEEN $3 AND $4",
+            )
+            .bind(&session.session_id)
+            .bind(session.session_created_at_ms)
+            .bind(first)
+            .bind(last)
+            .fetch_all(pool)
+            .await
+        })?;
+        let mut facts: BTreeMap<_, _> = facts.into_iter().map(|fact| (fact.seq, fact)).collect();
+        let turn = |seq| {
+            facts.remove(&seq).unwrap_or(TurnRow {
+                seq,
+                ..TurnRow::default()
+            })
+        };
+        Ok(ends.into_iter().map(turn).collect())
     }
 
+    /// The next rows, with the content of those that the mapper reads.
     async fn eval_events_page(
         &self,
         session: &EvalSessionKey,
         after: i64,
         through: i64,
     ) -> Result<Vec<EventRow>> {
-        Ok(read_source!(self, |pool, postgres| {
-            let created = millis("s.created_at", postgres);
-            let at = millis("e.ts", postgres);
-            let query = format!(
-                "SELECT e.seq, {at} AS at_ms, CASE WHEN {TURN_END} OR
-                     e.payload->'update'->>'sessionUpdate' IN ('tool_call', 'tool_call_update',
-                         'user_message_chunk', $6, $7)
-                     THEN e.payload ELSE NULL END AS payload
-                 FROM events e JOIN sessions s ON s.id=e.session_id
-                 WHERE e.session_id = $1 AND {created} = $2 AND e.seq > $3 AND e.seq <= $4
-                 ORDER BY e.seq LIMIT $5",
-            );
-            sql::query_as(&query)
-                .bind(&session.session_id)
-                .bind(session.session_created_at_ms)
-                .bind(after)
-                .bind(through)
-                .bind(EVENT_PAGE)
-                .bind(CLEAR_UPDATE)
-                .bind(AGENT_SWITCH_UPDATE)
-                .fetch_all(pool)
-                .await
-        })?)
+        let page = Find {
+            range: next(after)..next(through),
+            limit: EVENT_PAGE,
+            ..Find::default()
+        };
+        let mut rows = self.transcript(&session.session_id).await?;
+        let page = rows.outline(&page).await?;
+        let (Some(first), Some(last)) = (page.first(), page.last()) else {
+            return Ok(Vec::new());
+        };
+        let mapped = Find {
+            range: first.seq..last.seq + 1,
+            kinds: &[
+                TURN_END,
+                PROMPT,
+                Kind::Update("tool_call"),
+                Kind::Update("tool_call_update"),
+                Kind::Update(CLEAR_UPDATE),
+                Kind::Update(AGENT_SWITCH_UPDATE),
+            ],
+            ..Find::default()
+        };
+        let mapped = rows.find(&mapped).await?.into_iter();
+        let mut mapped: BTreeMap<_, _> = mapped.map(|row| (row.seq, row.payload)).collect();
+        page.into_iter()
+            .map(|row| {
+                Ok(EventRow {
+                    seq: i64::try_from(row.seq)?,
+                    at_ms: row.at_ms,
+                    payload: mapped.remove(&row.seq),
+                })
+            })
+            .collect()
     }
 
     async fn eval_previous_turn(
@@ -227,26 +268,16 @@ impl Store {
         session: &EvalSessionKey,
         seq: i64,
     ) -> Result<Option<(i64, bool)>> {
-        let row: Option<(i64, Option<String>)> = read_source!(self, |pool, postgres| {
-            let created = millis("s.created_at", postgres);
-            let at = millis("e.ts", postgres);
-            let query = format!(
-                "SELECT {at}, e.payload->>'stop_reason'
-                 FROM events e JOIN sessions s ON s.id=e.session_id
-                 WHERE e.session_id = $1 AND {created} = $2 AND e.seq = $3 AND {TURN_END}",
-            );
-            sql::query_as(&query)
-                .bind(&session.session_id)
-                .bind(session.session_created_at_ms)
-                .bind(seq)
-                .fetch_optional(pool)
-                .await
-        })?;
-        Ok(row.map(|(at, reason)| {
-            let cancelled = reason.as_deref().is_some_and(|raw| {
+        let Ok(seq) = u64::try_from(seq) else {
+            return Ok(None);
+        };
+        let row = self.transcript(&session.session_id).await?.row(seq).await?;
+        let row = row.filter(|row| row.text("/kind") == Some("turn_end"));
+        Ok(row.map(|row| {
+            let cancelled = row.text("/stop_reason").is_some_and(|raw| {
                 crate::store::turn_cache_facts::normalize_stop_reason(raw) == "cancelled"
             });
-            (at, cancelled)
+            (row.at_ms, cancelled)
         }))
     }
 

@@ -149,6 +149,7 @@ pub mod task_notifications;
 mod telemetry_bindings;
 pub mod transcript_anchors;
 pub mod transcript_source;
+mod transcript_steps;
 pub mod transcripts;
 pub mod turn_cache_facts;
 mod usage_execution;
@@ -5944,13 +5945,7 @@ impl PostgresStorage {
                 .context("INSERT notification intent")?;
         }
         managed_calls::project_events_pg(&mut tx, events, created_at_ms).await?;
-        turn_cache_facts::project_events_pg(
-            &mut tx,
-            events,
-            &newly_inserted_turn_ends,
-            created_at_ms,
-        )
-        .await?;
+        turn_cache_facts::project_events_pg(&mut tx, events, &newly_inserted_turn_ends).await?;
         sql::commit(tx).await.context("commit event batch")?;
         Ok(())
     }

@@ -19,7 +19,7 @@ use crate::store::observed_sql as sql;
 use anyhow::{Context as _, Result};
 
 /// The rows `settle_retired_intake_registrations` settles (one retired
-/// Provider bound as `$1`), shared with the read-only startup preflight so
+/// Provider bound as `$1`) when their transcript is empty too, shared with the read-only startup preflight so
 /// both always agree.
 macro_rules! rejected_intake_registration {
     ($deleted:literal, $empty_queue:literal) => {
@@ -34,8 +34,7 @@ macro_rules! rejected_intake_registration {
             "AND provider_auth_generation IS NULL AND provider_behavior IS NULL ",
             "AND next_seq=0 AND ",
             $empty_queue,
-            " AND NOT EXISTS (SELECT 1 FROM events WHERE session_id=sessions.id) ",
-            "AND NOT EXISTS (SELECT 1 FROM prompt_dispatches WHERE session_id=sessions.id) ",
+            " AND NOT EXISTS (SELECT 1 FROM prompt_dispatches WHERE session_id=sessions.id) ",
         )
     };
 }
@@ -192,22 +191,29 @@ impl Store {
     /// the launch gate rejected the retired account. Only use this after the
     /// same dataset and root wipes have already passed retirement admission.
     pub async fn settle_retired_intake_registrations(&self) -> Result<Vec<String>> {
+        let live = self.live_retired_default_sessions_settleable().await?;
+        let empty = live.into_iter().filter(|(_, settleable)| *settleable);
+        let empty: Vec<String> = empty.map(|(id, _)| id).collect();
         macro_rules! settle {
             ($db:expr, $updated:literal, $deleted:literal, $empty_queue:literal) => {{
                 let mut tx = sql::begin(&$db.pool).await?;
                 let mut settled = Vec::new();
                 for provider in super::legacy_cards::retired_providers() {
-                    let ids = sql::query_scalar::<_, String>(concat!(
-                        "UPDATE sessions SET status='crashed', ",
-                        $updated,
-                        " WHERE ",
-                        rejected_intake_registration!($deleted, $empty_queue),
-                        "RETURNING id",
-                    ))
-                    .bind(provider)
-                    .fetch_all(&mut *tx)
-                    .await?;
-                    settled.extend(ids);
+                    for id in &empty {
+                        // A session that has begun since then fails `next_seq`.
+                        let ids = sql::query_scalar::<_, String>(concat!(
+                            "UPDATE sessions SET status='crashed', ",
+                            $updated,
+                            " WHERE id=$2 AND ",
+                            rejected_intake_registration!($deleted, $empty_queue),
+                            "RETURNING id",
+                        ))
+                        .bind(provider)
+                        .bind(id)
+                        .fetch_all(&mut *tx)
+                        .await?;
+                        settled.extend(ids);
+                    }
                 }
                 sql::commit(tx).await?;
                 settled
@@ -227,8 +233,8 @@ impl Store {
     }
 
     /// Read-only: every live retired-default session with whether
-    /// `settle_retired_intake_registrations` would settle it, each row and
-    /// its eligibility read by one statement. The startup admission
+    /// `settle_retired_intake_registrations` would settle it, which it would not
+    /// when it cannot read the transcript. The startup admission
     /// preflight runs it beside the serving Controller.
     pub async fn live_retired_default_sessions_settleable(&self) -> Result<Vec<(String, bool)>> {
         macro_rules! classify {
@@ -253,10 +259,31 @@ impl Store {
                 rows
             }};
         }
-        Ok(match &self.backend {
+        let mut sessions = match &self.backend {
             StorageBackend::Postgres(db) => classify!(db, "deleted_at", "queue='[]'::jsonb"),
             StorageBackend::Sqlite(db) => classify!(db, "deleted_at_ms", "json(queue)='[]'"),
-        })
+        };
+        for (id, settleable) in &mut sessions {
+            if *settleable {
+                *settleable = self.transcript_is_empty(id).await;
+            }
+        }
+        Ok(sessions)
+    }
+
+    async fn transcript_is_empty(&self, session: &str) -> bool {
+        let count = async {
+            let mut rows = self.transcript(session).await?;
+            anyhow::Ok(rows.bounds(0..u64::MAX).await?.count)
+        };
+        match count.await {
+            Ok(count) => count == 0,
+            Err(error) => {
+                tracing::warn!(session, error = %format_args!("{error:#}"),
+                    "a retired registration stays: its transcript cannot be read");
+                false
+            }
+        }
     }
 
     /// Live sessions (starting, running or busy) on a retired card's
