@@ -331,7 +331,7 @@ async fn a_restored_main_store_does_not_repeat_a_spent_claude_reset() {
 
     put_back(now_ms() - 1).await;
     scene.look_for_resets().await;
-    assert_eq!(scene.requests.lock().reset_ids, [key.clone()]);
+    assert_eq!(scene.requests.lock().reset_ids, std::slice::from_ref(key));
     let left = store.account_reset_schedule("owner", &account).await;
     assert!(left.unwrap().is_none(), "claimed before it was sent");
 

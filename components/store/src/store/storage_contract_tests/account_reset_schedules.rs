@@ -198,7 +198,7 @@ async fn a_restore_withdraws_every_scheduled_reset_once() {
 #[tokio::test]
 async fn an_unchecked_store_keeps_its_schedules_and_runs_no_timer() {
     use crate::file_origin::DataFile::Main;
-    let test = test_support::sqlite().await;
+    let test = test_support::sqlite_file().await;
     let store = &test.store;
     schedule_both(store).await;
     assert!(!store.reset_timers_may_run());
