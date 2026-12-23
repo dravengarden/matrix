@@ -2953,7 +2953,7 @@ with the actors and does not offer automations if one is missing.
 | Step | Change | Way back |
 | --- | --- | --- |
 | 1 | The Pack refuses `import`. Its test goes. This gives the Pack a new digest, so the host's configuration names the new one | The old Pack; state and format are the same |
-| 2 | Take the old tables out of the code: the comparison at start with its error `automations_not_moved`, the parts of the view `session_work` that read `automation_runs` and `automation_run_descendants`, and the names in `store-copy` and Portolan | The release before; the tables are still there |
+| 2 | Take the old tables out of the code: the comparison at start with its error `automations_not_moved`, and the names in `store-copy` and Portolan | The release before; the tables are still there |
 | 3 | The tables go with the main Store file. They get no migration of their own | None |
 
 - *Before step 1:* the release with the comparison at start has run, and the count
@@ -2962,12 +2962,13 @@ with the actors and does not offer automations if one is missing.
   a Home other than Hawk's; no such Home is known.
 - *Before step 2:* the rollback floor excludes every release that reads the old
   tables as its automations. Such a release would show none, and would not run
-  those in the ledger. The view must say the same afterwards, so a test compares
-  `session_work` before and after. It must also show that a session of a running
-  automation cannot go to the Trash; since the runs moved, the view no longer
-  says so, and only reading the code says that such a session is not in the list.
+  those in the ledger. The view `session_work` must not read the old tables any
+  more. Migrations `0156` and sqlite `0128` see to that: they fix that the session
+  of a running automation could go to the Trash, because the view still read
+  `automation_runs` after the runs had moved. An older release keeps working with
+  the new view.
 - *Step 3* is no separate deletion. Empty tables cost nothing, and a `DROP` cannot
-  be undone. In SQLite it would also break the view if step 2 were not live. The
+  be undone. In SQLite it would also break the view if those migrations had not run. The
   file is deleted only as "Decisions for the owner" says, after asking him.
 - *Stays until its own domain moves:* `automation_notification_prefs`. It belongs
   to a browser's push subscription and is in use, although it is empty today.
