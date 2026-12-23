@@ -605,6 +605,20 @@ an idle worker passes it by and does not try again and again. A person who asks
 gets the reason. A new login reaches the worker with its next prompt. A reset by a
 person still stops it.
 
+**A restart of the Controller during a pause.** `session_output_pause:<id>` in
+`settings` names the workers with missed events, each with the first one. It is
+written when the pause begins, or misses another worker. The start restores the
+pause from it, so the session sends nothing, and the rules above end it: a worker
+that lives says how far it is and repeats everything, and a loss is told. When
+the worker is gone nobody knows what came after the first missed event, so the
+line is written even if the ledger has that one. It can be wrong in one case: the
+Controller crashes after a pause ended and before the mark is removed, and the
+worker is gone by the next start. The mark goes only after a
+barrier of the session, so the line or the missing rows are stored first; after
+that the queue goes on. After a crash in between the line is not written again.
+The mark is in the main Store. When that fails together with the ledger, or the
+Controller crashes before the mark is committed, a loss is not told.
+
 A burst may hold up the connection for about two seconds before its session is
 paused, so that a ledger that works never causes a pause in practice.
 
@@ -684,6 +698,9 @@ with its history.
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::output_lost_with_its_worker_is_told_once_and_the_queue_waits`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::output_lost_with_its_worker_is_told_without_a_new_connection`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::nothing_stops_the_worker_of_a_paused_session_or_keeps_trying`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::output_lost_during_a_restart_is_told_once`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::a_pause_goes_on_after_a_restart_and_ends_with_the_output`
+- Verified-by: `test:src/remote_runtime/moved_output_tests.rs::a_pause_that_comes_back_is_told_once_and_needs_a_missing_event`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::an_outage_longer_than_the_limits_ends_by_itself`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::an_older_machine_sends_the_missed_output_when_it_connects`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::a_prompt_returned_in_an_outage_is_sent_once_after_it`
@@ -2966,12 +2983,6 @@ queries that still go to `events` directly. A session that uses or used
 - The same Machines answer a request for a worker that they do not have with the
   session's current snapshot (same branch). Without that, a worker whose process
   dies during a pause keeps its session paused until the Machine connects again.
-- Before any session moves: when the Controller restarts during a pause and the
-  worker is gone, nobody knows that events are missing. A running turn is shown as
-  cut off by the restart; the loss itself is not told. The smallest way is a mark
-  in `settings` with the missed worker epochs, written when a pause begins and
-  removed when it ends. The next start restores the pause from it, and the usual
-  rules end it or write the line. With a crash test.
 - Clear, fork and paging over the lineage in the ledger.
 - No session moves with a Controller from before the pause (batch 18 and older):
   there a large replay can overrun the store queue, and the lost row holds the

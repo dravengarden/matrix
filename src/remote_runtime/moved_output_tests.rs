@@ -388,6 +388,45 @@ async fn output_lost_with_its_worker_is_told_and_no_prompt_leaves_by_itself() {
     }
 }
 
+/// A crash can come after the line and before the end of the mark. The start
+/// finds both.
+#[tokio::test(start_paused = true)]
+async fn a_pause_that_comes_back_is_told_once_and_needs_a_missing_event() {
+    let mut world = world();
+    let _left = world.in_an_outage();
+    world.heartbeats(20, None).await;
+    assert_eq!(world.told(), 1);
+    world.hub.restore_pause("moved");
+    assert!(world.hub.output_is_paused("moved"));
+    world.heartbeats(20, None).await;
+    assert!(!world.hub.output_is_paused("moved"));
+    assert_eq!(world.told(), 1, "once");
+
+    // A turn since then, and the ledger has the event of the mark. Only the
+    // worker knows whether that was its last one.
+    world.hub.set_status("moved", Status::Busy, None);
+    world.hub.output_stored("moved", "w", 5);
+    let mut worker = reported("w", WorkerState::Running, None);
+    worker.as_mut().unwrap().last_runtime_seq = 5;
+    world.hub.restore_pause("moved");
+    world.heartbeats(2, worker.clone()).await;
+    assert!(!world.hub.output_is_paused("moved"));
+    assert_eq!(world.told(), 1);
+
+    worker.as_mut().unwrap().last_runtime_seq = 7;
+    world.hub.restore_pause("moved");
+    world.heartbeats(20, worker).await;
+    assert!(world.hub.output_is_paused("moved"), "6 and 7 are missing");
+    world.heartbeats(20, None).await;
+    assert_eq!(world.told(), 2);
+
+    // Nobody can say any more whether something is missing.
+    world.hub.set_status("moved", Status::Busy, None);
+    world.hub.restore_pause("moved");
+    world.heartbeats(20, None).await;
+    assert_eq!(world.told(), 3);
+}
+
 /// Its agent may have ended, but it stays until its events were acknowledged.
 /// After a restart of the Machine it needs a moment to come back.
 #[tokio::test(start_paused = true)]

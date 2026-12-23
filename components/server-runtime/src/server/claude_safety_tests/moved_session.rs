@@ -185,6 +185,17 @@ impl Scene {
         tail.events.iter().filter(|row| told(&row.event)).count()
     }
 
+    /// Whether the main Store has the mark of a pause.
+    async fn is_marked(&self) -> bool {
+        // The setting is on its way there.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let settings = self.controller.store().load_settings().await.unwrap();
+        let key = format!("session_output_pause:{MOVED}");
+        settings
+            .iter()
+            .any(|(name, mark)| *name == key && !mark.is_null())
+    }
+
     /// Why the moved session does nothing.
     fn reason(&self) -> Option<String> {
         let info = self.controller.hub().session_info(MOVED);
@@ -509,6 +520,60 @@ async fn output_lost_with_its_worker_is_told_without_a_new_connection() {
     assert_eq!(machine.settled().await.len(), 3, "nothing by itself");
     assert_eq!(machine.launches(), 2, "no worker starts");
     assert_eq!(scene.queued(MOVED), 1);
+}
+
+/// The Controller restarts during the pause, and the worker is gone too. Only the
+/// mark knows that output is missing.
+#[tokio::test]
+async fn output_lost_during_a_restart_is_told_once() {
+    let mut scene = Scene::new().await;
+    let machine = scene.machine.clone();
+    an_outage(&scene).await;
+    machine.lose_worker(MOVED);
+    scene = scene.crash().await;
+    assert_eq!(scene.reason().as_deref(), Some(NOT_REPEATED));
+    // The ledger fails still, and the Controller stops before it can say more.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    scene = scene.crash().await;
+    scene.mode(WORKS);
+    until("the pause is over", async || scene.reason().is_none()).await;
+    assert_eq!(scene.lost_lines().await, 1);
+    assert!(
+        !scene.is_marked().await,
+        "the line is stored, so the mark goes"
+    );
+    assert_eq!(machine.settled().await.len(), 3, "nothing by itself");
+    assert_eq!(machine.launches(), 2, "no worker starts");
+    assert_eq!(scene.queued(MOVED), 1);
+    let (_, drafts, said) = scene.controller.seen(MOVED, "second");
+    assert!(drafts + said > 0, "the owner sees what was sent");
+
+    scene = scene.crash().await;
+    tokio::time::sleep(Duration::from_secs(25)).await;
+    assert_eq!((scene.reason(), scene.lost_lines().await), (None, 1));
+    assert_eq!(machine.settled().await.len(), 3);
+}
+
+/// The worker outlives the restart, so nothing is lost and nothing is told.
+#[tokio::test]
+async fn a_pause_goes_on_after_a_restart_and_ends_with_the_output() {
+    let mut scene = Scene::new().await;
+    let machine = scene.machine.clone();
+    an_outage(&scene).await;
+    assert!(scene.is_marked().await);
+    scene = scene.crash().await;
+    scene.mode(WORKS);
+    scene.taken(MOVED).await;
+    until("the pause is over", async || scene.reason().is_none()).await;
+    assert_eq!(scene.messages().await, many(0..1_500));
+    assert_eq!(scene.lost_lines().await, 0);
+    assert!(!scene.is_marked().await);
+    let why = scene.controller.explain();
+    assert!(machine.wait_for(4).await, "{}", why.await);
+    let delivered = machine.settled().await;
+    let ids: Vec<_> = delivered.iter().map(|one| one.id.as_str()).collect();
+    assert_eq!(ids, [MOVED, OTHER, "second", "third"], "each one once");
+    assert_eq!(machine.launches(), 2, "no worker starts anew");
 }
 
 /// A pause may last. Whatever stops idle workers by itself passes the session by
