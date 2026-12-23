@@ -29,6 +29,16 @@ fn args(dir: &Path) -> ServeArgs {
     args
 }
 
+/// The database with its log.
+fn move_ledger(from: &Path, to: &Path) {
+    for name in ["home.sqlite3-shm", "home.sqlite3-wal", "home.sqlite3"] {
+        match std::fs::rename(from.join(name), to.join(name)) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            moved => moved.unwrap(),
+        }
+    }
+}
+
 fn set_floor(dir: &Path, reader: u32) {
     let text = json!({"schema": 1, "readerSchema": reader}).to_string();
     std::fs::write(dir.join("floor"), text).unwrap();
@@ -268,18 +278,12 @@ async fn a_ledger_that_cannot_be_read_for_a_moment_is_connected_once_it_can() {
     server.stop().await;
 
     let args = args(dir);
+    // The log can stay behind with committed rows: a connection that only reads
+    // does not fold it into the file when it closes last.
     let ledger = state(dir).join("home.sqlite3");
-    // Without its last handle, which can end after the runtime, the ledger has
-    // no log beside it.
-    let log = ledger.with_extension("sqlite3-wal");
-    for _ in 0..1_000 {
-        if !log.exists() {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-    }
-    assert!(!log.exists());
-    let kept = std::fs::read(&ledger).unwrap();
+    let aside = dir.join("aside");
+    std::fs::create_dir(&aside).unwrap();
+    move_ledger(&state(dir), &aside);
     std::fs::write(&ledger, b"damaged".repeat(1_000)).unwrap();
     let store = store(dir).await;
     super::super::startup_restore::locate_moved(&args, &store)
@@ -295,7 +299,8 @@ async fn a_ledger_that_cannot_be_read_for_a_moment_is_connected_once_it_can() {
             .unwrap_err()
             .is::<crate::store::LedgerUnavailable>()
     );
-    std::fs::write(&ledger, kept).unwrap();
+    std::fs::remove_file(&ledger).unwrap();
+    move_ledger(&aside, &state(dir));
 
     let home = open(dir).await;
     let domains = connect(Some(&store), &placement, files, &home.service)
