@@ -382,17 +382,17 @@ another release writes it.
 | Format | Means | Stage |
 | --- | --- | --- |
 | 2 | Preferences are in the ledger | 10 |
-| 3 | Transcripts | 6 |
-| 4 | Notification deliveries | 10 |
-| 5 | Library: order of sessions | 7 |
-| 6 | Library: folders, places, draft documents, Trash | 7 |
-| 7 | Catalog | 10 |
-| 8 | Task acknowledgements | 9 |
+| 3 | Project placement | 10 |
+| 4 | Receipts of the Agent API | 10 |
+| 5 | Definitions of the experiments. Their assignments stay with the sessions | 10 |
+| 6 | Task acknowledgements | 9 |
+| 7 | Library: order of sessions | 7 |
+| 8 | Notification deliveries | 10 |
 | 9 | Incidents | 10 |
-| 10 | Sessions are actors | 7 |
-| 11 | Project placement | 10 |
-| 12 | Receipts of the Agent API | 10 |
-| 13 | Definitions of the experiments. Their assignments stay with the sessions | 10 |
+| 10 | Catalog | 10 |
+| 11 | Transcripts | 6 |
+| 12 | Library: folders, places, draft documents, Trash | 7 |
+| 13 | Sessions are actors | 7 |
 
 | Situation | Way back |
 | --- | --- |
@@ -648,7 +648,7 @@ with its experiment assignment and the row that other tables refer to. It moves
 before its first prompt. So new and old sessions use the same import. If the
 Controller stops in between, it is an ordinary Hub session.
 
-1. Its transcript is in the ledger already (format 3).
+1. Its transcript is in the ledger already (format 11).
 2. No turn, no open effect, no unconfirmed prompt, no open operation and no
    reservation. No row in `session_work` either, which also lists watches and
    unsettled notices: work that began under the Hub ends under the Hub. Only
@@ -667,7 +667,7 @@ back as a draft with its dispatch row, so the Hub refuses its `cmid` as a
 repeat. The actor stays behind as "returned" and refuses every command; a later
 import replaces its state under a higher generation.
 
-**Rollback of a release:** ledger format 10 means "sessions are actors". A
+**Rollback of a release:** ledger format 13 means "sessions are actors". A
 release reads it before another one writes it, and the floor excludes older ones.
 
 #### Clear, fork, Trash and purge
@@ -989,7 +989,7 @@ and refuses every release that cannot read format 2; without that floor the move
 is refused. From the move on, the way back is a release that reads format 2. A
 release from before that would show the old rows, so the host does not
 activate it. If one must run, a person has to export the rows first. No such
-export is built. The transcripts have a format of their own, 3. Reader 1 and 2 are
+export is built. The transcripts have a format of their own, 11. Reader 1 and 2 are
 claimed by releases that cannot read transcripts.
 
 **Known gap.** The host's floor file must stay. If it is deleted after the move,
@@ -1036,11 +1036,10 @@ come before the first session becomes an actor.
 
 | Switch | Moves | Needs | Format |
 | --- | --- | --- | --- |
-| **A. Orders** | The mixed sidebar order (`workspace_item_order`) and the session order (`sessions.position`) | Nothing else | 5 |
-| **B. Folders and Trash** | Folders, places, draft documents, Trash operations and their receipts | The Hub as a member that can reserve (below) | 6 |
+| **A. Orders** | The mixed sidebar order (`workspace_item_order`) and the session order (`sessions.position`) | Nothing else | 7 |
+| **B. Folders and Trash** | Folders, places, draft documents, Trash operations and their receipts | The Hub as a member that can reserve (below) | 12 |
 
-The formats are the next free numbers when the code lands: 3 is transcripts and
-4 is notifications.
+The table under [Rollback floor](#rollback-floor) has all numbers.
 
 **Why folders cannot go with the orders.** Four transactions of the main Store
 write folders together with something else. Splitting one of them without an
@@ -1383,9 +1382,9 @@ effects. Delivery starts once the Home is open.
 
 **The move** copies the pending deliveries, with their attempts, in one ledger
 commit. That commit decides. The old rows are not read again and end with their
-retention. The move needs format 4, `NOTIFICATIONS`. 3 is for the transcripts, so
-`READER` rises to 4 only after their reader has landed. An older release would not
-send what the ledger holds, therefore the host has to refuse it.
+retention. The move needs format 8, `NOTIFICATIONS`. `READER` rises to 8 only
+after the readers of 3 to 7 have landed. An older release would not send what the
+ledger holds, therefore the host has to refuse it.
 
 - Verified-by: `test:components/server-runtime/src/server/notifications_delivery_tests.rs::a_push_is_repeated_until_it_is_accepted`
 - Verified-by: `test:components/server-runtime/src/server/notifications_delivery_tests.rs::what_was_seen_or_removed_meanwhile_is_not_pushed_again`
@@ -1400,16 +1399,16 @@ send what the ledger holds, therefore the host has to refuse it.
 
 #### Switching notification deliveries
 
-The code is in place and does nothing until a release writes format 4.
+The code is in place and does nothing until a release writes format 8.
 
-1. **Reader.** A release with `READER` of at least 4, and `WRITES` without 4. It
-   may come only after the transcript reader, because a reader of 4 has to read 3
-   as well. It must be accepted, and so must the release the host would fall back
+1. **Reader.** A release with `READER` of at least 8, and `WRITES` without 8. It
+   may come only after the readers of 3 to 7, because a reader of 8 has to read
+   them as well. It must be accepted, and so must the release the host would fall back
    to. Otherwise the host does not raise its floor and step 2 changes nothing.
 2. **Writer.** The next release adds `NOTIFICATIONS` to `WRITES` and sets
-   `writer` to 4 in `ledger_format.json`. If transcripts are not switched on yet,
-   3 stays out of `WRITES`; the number 4 only says what a reader must know. The
-   activation raises the floor to 4 before it starts the release, so the first
+   `writer` to 8 in `ledger_format.json`. A lower format that is not switched on
+   yet stays out of `WRITES`; the number 8 only says what a reader must know. The
+   activation raises the floor to 8 before it starts the release, so the first
    start moves the deliveries, before the first pass.
 
 A move that fails is logged and leaves delivery in the main Store. The next start
@@ -1431,8 +1430,8 @@ ended without a report, so the device may have had it. The repeat has the same
 topic and tag and replaces the banner. Any other double would have to pass the
 primary key of an occurrence and device.
 
-**The way back.** Any release that reads 4 keeps delivering from the ledger, also
-with `WRITES` without 4. `notifications.delivery = false` stops all pushes at
+**The way back.** Any release that reads 8 keeps delivering from the ledger, also
+with `WRITES` without 8. `notifications.delivery = false` stops all pushes at
 once and keeps them pending. There is no move back into the main Store: a
 waiting push is worth an hour at most. The main Store keeps a note,
 `notification_ledger:in_use`. A start that cannot open the ledger then delivers
@@ -2437,11 +2436,11 @@ decision in the commit of its turn.
   session goes through `finish` as well, before its first output: that commit is
   the record that the ledger keeps its transcript.
 
-**Ledger format 3** means "transcripts are in the ledger". `finish` records it in
+**Ledger format 11** means "transcripts are in the ledger". `finish` records it in
 the commit that moves the first session, and `copy` and `finish` refuse until the
-release lists 3 in `WRITES` and the host's floor is 3. `READER` stays 2 until a
-release can serve a moved session completely, because the host allows a rollback
-to every release that claims it. That release, with nothing moved yet:
+release lists 11 in `WRITES` and the host's floor is 11. `READER` stays below 11
+until a release can serve a moved session completely, because the host allows a
+rollback to every release that claims it. That release, with nothing moved yet:
 
 - opens a moved session at start from the ledger and stores its new output there;
 - reads pages, forks, search, exports, widgets and every other query of `events`
@@ -2449,7 +2448,7 @@ to every release that claims it. That release, with nothing moved yet:
   answers from the old rows;
 - connects the image collector.
 
-Both the running and the rollback release must read format 3 before the first
+Both the running and the rollback release must read format 11 before the first
 session moves.
 
 Every read goes through `Store::transcript` (`store/transcripts.rs`), which finds

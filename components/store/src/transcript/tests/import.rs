@@ -378,7 +378,7 @@ async fn no_session_moves_before_older_releases_are_refused() {
     // The host would still activate a release that knows the preferences only.
     let early = gate(home.path(), PREFERENCES);
     // This release does not put the format in use, whatever the host allows.
-    let floor = home.path().join("floor-3.json");
+    let floor = home.path().join("floor-transcripts.json");
     gate(home.path(), TRANSCRIPTS);
     let unswitched = Gate::new(floor);
     assert!(!ledger_format::WRITES.contains(&TRANSCRIPTS));

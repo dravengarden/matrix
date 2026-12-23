@@ -6,6 +6,7 @@ use std::sync::atomic::AtomicBool;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use super::*;
+use crate::ledger_format::NOTIFICATIONS;
 use crate::server::{
     capability_exposure::test_support::{Fixture, OWNER_ID},
     home_admission_http::startup::OpenedHomeAdmission,
@@ -39,6 +40,11 @@ struct PushService {
     arrived: Arc<Mutex<Arrived>>,
     /// Without told answers, each push has its own.
     varied: Arc<AtomicBool>,
+}
+
+/// What the host writes once it refuses every reader older than `reader`.
+fn floor_text(reader: u32) -> String {
+    format!(r#"{{"schema":1,"readerSchema":{reader}}}"#)
 }
 
 /// Some pushes are accepted at once, some later, some never. The answer does
@@ -176,7 +182,7 @@ impl Rig {
 
     async fn move_to(&self, home: &OpenedHomeAdmission) -> anyhow::Result<()> {
         let floor = self.dir().join("floor.json");
-        std::fs::write(&floor, r#"{"schema":1,"readerSchema":4}"#).unwrap();
+        std::fs::write(&floor, floor_text(NOTIFICATIONS)).unwrap();
         let ledger = home.service.ledger().await.unwrap();
         self.store()
             .move_notifications_for_test(&ledger, &floor)
@@ -698,7 +704,7 @@ async fn the_switch_moves_pending_deliveries_with_their_attempts_once() {
 async fn nothing_moves_without_the_floor() {
     let mut rig = Rig::new(false).await;
     let floor = rig.dir().join("floor.json");
-    for text in ["", r#"{"schema":1,"readerSchema":3}"#] {
+    for text in [String::new(), floor_text(NOTIFICATIONS - 1)] {
         std::fs::write(&floor, text).unwrap();
         let (home, _) = rig.home.as_ref().unwrap();
         let ledger = home.service.ledger().await.unwrap();
