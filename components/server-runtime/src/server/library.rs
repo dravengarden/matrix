@@ -1,7 +1,7 @@
 //! The `library` actor, one per Home. For now it keeps the two orders of the
 //! sidebar once they are in the Home ledger; the Hub still decides them.
 use std::{
-    collections::HashMap,
+    collections::BTreeMap,
     future::Future,
     pin::Pin,
     sync::{Arc, Weak},
@@ -51,7 +51,7 @@ pub enum Facts {
     },
     PurgeDrafts {
         tree: SessionFolders,
-        found: HashMap<String, purge::Found>,
+        found: BTreeMap<String, purge::Found>,
         open: Option<Box<Operation>>,
     },
     FolderOnly {
@@ -87,6 +87,81 @@ pub enum Facts {
 /// has read. So the facts still hold.
 fn write(rows: impl FnOnce(&CoreTx<'_, LibraryTables>) -> Result<()> + Send + 'static) -> CoreRows {
     Box::new(move |home, _| home.core::<LibraryTables, _>(rows))
+}
+
+/// What one commit does with the Trash, without a recorded operation. No rows
+/// if there is nothing to do.
+fn single_commit(command: Command, facts: Facts, now: i64) -> Result<(Reply, Option<CoreRows>)> {
+    let only_folder = |done: folder_only::Done, undone| {
+        let reply = Reply::FolderOnly {
+            receipt: Box::new(done.receipt.clone()),
+            drafts: done.moved.clone(),
+        };
+        let rows = write(move |tx| folder_only::write(tx, &done, undone, now));
+        (reply, Some(rows))
+    };
+    let delete = |owner: String, drafts: purge::Drafts| {
+        let reply = Reply::PurgedDrafts(drafts.purged.clone());
+        let rows = (!drafts.is_empty())
+            .then(|| write(move |tx| purge::delete_drafts(tx, &owner, &drafts, now)));
+        (reply, rows)
+    };
+    Ok(match (command, facts) {
+        (
+            Command::TrashFolderOnly(request),
+            Facts::FolderOnly {
+                tree,
+                live,
+                stored,
+                open,
+            },
+        ) => {
+            trash::refuse_while_open(open.as_deref())?;
+            let done = folder_only::trash(tree, live, stored.as_deref(), &request)?;
+            only_folder(done, false)
+        }
+        (
+            Command::UndoFolderOnly(undo),
+            Facts::FolderOnly {
+                tree,
+                live,
+                stored,
+                open,
+            },
+        ) => {
+            trash::refuse_while_open(open.as_deref())?;
+            let stored = stored.map(|stored| *stored);
+            only_folder(folder_only::undo(tree, live, stored, &undo, now)?, true)
+        }
+        (Command::PurgeDrafts { owner, targets }, Facts::PurgeDrafts { tree, found, open }) => {
+            let drafts = purge::drafts(&tree, &owner, &found, &targets)?;
+            if drafts.by_folder {
+                // The operation may bring that folder back.
+                trash::refuse_while_open(open.as_deref())?;
+            }
+            delete(owner, drafts)
+        }
+        (
+            Command::PurgeExpiredDraft {
+                owner,
+                document,
+                trashed_at_ms,
+            },
+            Facts::PurgeDrafts { found, .. },
+        ) => delete(owner, purge::expired(&found, &document, trashed_at_ms)),
+        // As today: they stay, and the sweep tries again.
+        (Command::PurgeFolders(_), Facts::Folders { open: Some(_), .. }) => {
+            (Reply::PurgedFolders(Vec::new()), None)
+        }
+        (Command::PurgeFolders(request), Facts::Folders { tree, .. }) => {
+            let removed = purge::folders(tree, &request);
+            let reply = Reply::PurgedFolders(removed.folders.clone());
+            let rows = (!removed.folders.is_empty())
+                .then(|| write(move |tx| purge::delete_folders(tx, &removed, now)));
+            (reply, rows)
+        }
+        _ => bail!("the library read something else"),
+    })
 }
 
 /// With the texts of the drafts that commands change.
@@ -254,70 +329,19 @@ impl RustActor for LibraryActor {
                 })
             }
             (
-                command @ (Command::TrashFolderOnly(_) | Command::UndoFolderOnly(_)),
-                Facts::FolderOnly {
-                    tree,
-                    live,
-                    stored,
-                    open,
-                },
+                command @ (Command::TrashFolderOnly(_)
+                | Command::UndoFolderOnly(_)
+                | Command::PurgeDrafts { .. }
+                | Command::PurgeExpiredDraft { .. }
+                | Command::PurgeFolders(_)),
+                facts,
             ) => {
-                trash::refuse_while_open(open.as_deref())?;
-                let (done, undone) = match &command {
-                    Command::UndoFolderOnly(undo) => {
-                        let stored = stored.map(|stored| *stored);
-                        (folder_only::undo(tree, live, stored, undo, now)?, true)
-                    }
-                    Command::TrashFolderOnly(request) => {
-                        let stored = stored.as_deref();
-                        (folder_only::trash(tree, live, stored, request)?, false)
-                    }
-                    _ => bail!("not a move of a folder alone"),
+                let (reply, rows) = single_commit(command, facts, now)?;
+                let Some(rows) = rows else {
+                    return Ok(Decision::keep(reply));
                 };
-                decision.reply = Reply::FolderOnly {
-                    receipt: Box::new(done.receipt.clone()),
-                    drafts: done.moved.clone(),
-                };
-                write(move |tx| folder_only::write(tx, &done, undone, now))
-            }
-            (Command::PurgeDrafts { owner, targets }, Facts::PurgeDrafts { tree, found, open }) => {
-                let drafts = purge::drafts(&tree, &owner, &found, &targets)?;
-                if drafts.by_folder {
-                    // The operation may bring that folder back.
-                    trash::refuse_while_open(open.as_deref())?;
-                }
-                decision.reply = Reply::PurgedDrafts(drafts.purged.clone());
-                if drafts.is_empty() {
-                    return Ok(Decision::keep(decision.reply));
-                }
-                write(move |tx| purge::delete_drafts(tx, &owner, &drafts, now))
-            }
-            (
-                Command::PurgeExpiredDraft {
-                    owner,
-                    document,
-                    trashed_at_ms,
-                },
-                Facts::PurgeDrafts { found, .. },
-            ) => {
-                let drafts = purge::expired(&found, &document, trashed_at_ms);
-                decision.reply = Reply::PurgedDrafts(drafts.purged.clone());
-                if drafts.is_empty() {
-                    return Ok(Decision::keep(decision.reply));
-                }
-                write(move |tx| purge::delete_drafts(tx, &owner, &drafts, now))
-            }
-            (Command::PurgeFolders(request), Facts::Folders { tree, open, .. }) => {
-                // As today: they stay, and the sweep tries again.
-                if open.is_some() {
-                    return Ok(Decision::keep(Reply::PurgedFolders(Vec::new())));
-                }
-                let removed = purge::folders(tree, &request);
-                decision.reply = Reply::PurgedFolders(removed.folders.clone());
-                if removed.folders.is_empty() {
-                    return Ok(Decision::keep(decision.reply));
-                }
-                write(move |tx| purge::delete_folders(tx, &removed, now))
+                decision.reply = reply;
+                rows
             }
             (Command::Draft(_), Facts::Draft { draft, facts, open }) => {
                 let (result, changed) = documents::decide(*facts, &draft, now)?;

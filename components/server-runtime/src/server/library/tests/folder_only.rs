@@ -111,7 +111,7 @@ pub(super) async fn route(
     let dataset = sync_dataset::descriptor(&state.service_id, &auth.principal);
     let dataset = json!(dataset)["dataset_id"].as_str().unwrap().to_owned();
     let headers = HeaderMap::from_iter([(
-        HeaderName::from_static("x-cowboy-dataset"),
+        HeaderName::from_static(draft_documents::DATASET_HEADER),
         dataset.parse().unwrap(),
     )]);
     let (state, auth) = (State(Arc::clone(state)), Extension(auth));

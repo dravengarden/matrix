@@ -661,9 +661,11 @@
   "components/server-runtime/src/server/library.rs": {
     "call:begin_archive": 1,
     "call:begin_restore": 1,
+    "call:delete_drafts": 2,
+    "call:delete_folders": 1,
     "call:set_order": 1,
     "call:settle_library": 1,
-    "ordering:folders": 5
+    "ordering:folders": 8
   },
   "components/server-runtime/src/server/library/transfers.rs": {
     "call:commit_durable_draft_transfer": 2,
@@ -1556,7 +1558,14 @@
   "components/store/src/store/library/documents/transfers.rs": {
     "ordering:folders": 1
   },
+  "components/store/src/store/library/folder_only.rs": {
+    "call:move_draft": 1,
+    "ordering:folders": 4
+  },
   "components/store/src/store/library/folders.rs": {
+    "ordering:folders": 2
+  },
+  "components/store/src/store/library/import.rs": {
     "ordering:folders": 2
   },
   "components/store/src/store/library/place.rs": {
@@ -1565,6 +1574,9 @@
     "call:set_main_workspace_order": 4,
     "call:set_order": 2,
     "ordering:sessions": 3
+  },
+  "components/store/src/store/library/purge.rs": {
+    "ordering:folders": 5
   },
   "components/store/src/store/library/rows.rs": {
     "ordering:folders": 1,

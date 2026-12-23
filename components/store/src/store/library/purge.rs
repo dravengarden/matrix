@@ -1,7 +1,7 @@
 //! Deleting drafts and folders of the Trash for ever, each in one commit.
 //! Sessions are deleted by their own lifecycle; the library never does that,
 //! and it never asks for the deletion of a native conversation.
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
@@ -43,7 +43,7 @@ pub fn find<'a>(
     db: &Connection,
     owner: &str,
     ids: impl IntoIterator<Item = &'a str>,
-) -> Result<HashMap<String, Found>> {
+) -> Result<BTreeMap<String, Found>> {
     ids.into_iter()
         .map(|id| {
             let found = Found {
@@ -78,7 +78,7 @@ impl Drafts {
 pub fn drafts(
     tree: &SessionFolders,
     owner: &str,
-    found: &HashMap<String, Found>,
+    found: &BTreeMap<String, Found>,
     targets: &[PurgeDraftTarget],
 ) -> Result<Drafts> {
     let conflict = |reason: &str| PurgeDraftError::Conflict(reason.into());
@@ -137,7 +137,7 @@ pub fn drafts(
 /// A draft whose time in the Trash is over. Empty if it is no longer in the
 /// Trash since exactly then.
 #[must_use]
-pub fn expired(found: &HashMap<String, Found>, id: &str, trashed_at_ms: i64) -> Drafts {
+pub fn expired(found: &BTreeMap<String, Found>, id: &str, trashed_at_ms: i64) -> Drafts {
     let head = found.get(id).and_then(|draft| draft.head.as_ref());
     let head = head.filter(|head| head.deleted && head.trashed_at_ms == Some(trashed_at_ms));
     Drafts {

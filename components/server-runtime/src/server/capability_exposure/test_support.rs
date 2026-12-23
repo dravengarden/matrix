@@ -104,6 +104,7 @@ impl Fixture {
     }
 
     /// The routes over the Store and Hub of another test.
+    #[cfg(test)]
     pub(in crate::server) async fn over(store: Store, hub: Hub) -> Self {
         let root = tempfile::tempdir().unwrap();
         let agent_api = Arc::new(peer_notices::tests::UnusedAgentApi);
