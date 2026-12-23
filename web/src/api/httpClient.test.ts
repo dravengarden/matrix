@@ -140,8 +140,9 @@ test("product_body_and_status_only_consumers_record_one_terminal_outcome", async
   const wire = spyOn(globalThis, "fetch").mockImplementation(async () => wireReplies.shift()!);
   const reported = spyOn(UiTelemetryClient.prototype, "record").mockImplementation(() => {});
   // Repeated successes in one window are only counted, and other test files
-  // share the sampler: give each success a window of its own.
-  let at = performance.now() + SUCCESS_WINDOW_MS;
+  // share the sampler: give each success a window of its own. Whole
+  // milliseconds keep the difference exact; a fraction can round below it.
+  let at = Math.ceil(performance.now()) + SUCCESS_WINDOW_MS;
   const clock = spyOn(performance, "now").mockImplementation(() => at);
   try {
     const malformed = await updateMachineMaintenanceRaw("fixture", { enabled: true });
