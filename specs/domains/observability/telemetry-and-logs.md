@@ -140,24 +140,42 @@ Source: `components/server-telemetry/src/server/telemetry_binding.rs`,
 
 ### req-v10008: UI anomaly evidence and scoped reads
 
-High-detail UI diagnostics are separate bounded records; backpressure must
-not induce interaction-time retries, and loss is spooled within a bound or
-reported (`req-fs5spn`), never silent. Ingestion validates codes against the
-signal registry, retains unknown codes as `signals.unknown_code` with
-`submitted_code`, and deduplicates uploads by `batch_id`. Normalize and
-sanitize records. Analytical overview/anomaly reads return no-store
-responses, with Product scope limited to the authenticated owner (all only
-for auth-off or authorized admin reads). Anomaly cursors survive rotation;
-incomplete scans must not issue a continuation cursor.
+High-detail UI diagnostics are separate bounded records in the Vela collector
+of the Controller's host, which owns their retention. Matrix keeps no copy and
+no queue: it acknowledges a batch only after Vela has accepted it, and
+otherwise the browser keeps the batch. Backpressure must not induce
+interaction-time retries, and loss is spooled within a bound or reported
+(`req-fs5spn`), never silent. Without a collector the records are discarded,
+and reads say that the source is unavailable. No part of a turn waits for
+Vela.
 
-Source: `src/ui_logs.rs`,
+Ingestion validates codes against the signal registry, retains unknown codes
+as `signals.unknown_code` with `submitted_code`, and keeps only declared
+fields. A retry of a batch does not add a record, and a batch with other
+content under the same `batch_id` hides none. The server writes the owner
+from the authenticated principal. Analytical overview/anomaly reads return
+no-store responses, with Product scope limited to the authenticated owner
+(all only for auth-off or authorized admin reads). A record of another owner
+in an answer of Vela fails the read. Values enter SQL only through one quoting
+function. Anomaly cursors skip and repeat no record; incomplete scans must not
+issue a continuation cursor.
+
+The daily digest counts records by the time at which Vela received them.
+
+Source: `src/ui_logs.rs`, `src/vela.rs`,
 `components/server-runtime/src/server/observability_api.rs`.
 
-- Verified-by: `test:src/ui_logs/tests.rs::writes_clio_record_v1_and_sanitizes_fields`
-- Verified-by: `test:src/ui_logs/tests.rs::ui_anomalies_require_exact_owner_and_report_degraded_retention`
-- Verified-by: `test:src/ui_logs/tests.rs::analytical_ui_anomalies_content_keyset_survives_rotation_and_byte_trimming`
-- Verified-by: `test:src/ui_logs/tests.rs::analytical_ui_anomalies_fixed_validation_and_no_cursor_on_incomplete_scan`
-- Verified-by: test:src/ui_logs/tests.rs::unknown_codes_are_retained_with_submitted_code_and_batches_dedupe
+- Verified-by: `test:src/ui_logs/tests.rs::records_have_only_declared_fields_and_registry_levels`
+- Verified-by: `test:src/ui_logs/tests.rs::vela_keeps_every_declared_field_unchanged`
+- Verified-by: `test:src/ui_logs/tests.rs::a_batch_that_vela_does_not_take_goes_back_to_the_browser`
+- Verified-by: `test:src/ui_logs/tests.rs::without_a_store_records_are_discarded_and_reads_say_so`
+- Verified-by: `test:src/ui_logs/tests.rs::a_retry_is_one_record_and_a_different_batch_hides_none`
+- Verified-by: `test:src/ui_logs/tests.rs::an_owner_sees_only_own_anomalies`
+- Verified-by: `test:src/ui_logs/tests.rs::an_answer_with_a_foreign_record_is_refused`
+- Verified-by: `test:src/ui_logs/tests.rs::pages_neither_skip_nor_repeat_equal_times`
+- Verified-by: `test:src/ui_logs/tests.rs::queries_are_validated_and_an_incomplete_scan_has_no_cursor`
+- Verified-by: `test:src/ui_logs/tests.rs::daily_signals_count_by_arrival_and_keep_owner_and_loss`
+- Verified-by: `test:src/vela/sql/tests.rs::vela_reads_a_quoted_value_unchanged`
 
 ### req-v10009: Analytical budgets and completeness
 
@@ -186,7 +204,7 @@ bound, not a merged percentile; gaps are not zero-filled. Storage shows
 reported counters and caps, not editable policy or fabricated zeroes.
 
 Source: `web/src/observability/dashboardModel.ts`,
-`web/src/observability/ClioStorageHealthPanel.tsx`.
+`web/src/observability/StorageHealthPanel.tsx`.
 
 - Verified-by: `test:web/src/observability/dashboardModel.test.ts::a truncated, incomplete, retention-limited or disabled overview never yields a green pass`
 - Verified-by: `test:web/src/observability/dashboardModel.test.ts::a missing p95 bound cannot be a passing SLO`

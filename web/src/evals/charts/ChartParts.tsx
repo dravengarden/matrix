@@ -152,12 +152,7 @@ export function TimeAxis({
 }
 
 export function markerLabel(marker: EvalsReleaseMarker): string {
-  const when =
-    marker.resolution === "day"
-      ? `day of ${formatTimestamp(marker.at_ms).slice(0, 10)}`
-      : formatTimestamp(marker.at_ms);
-  const count = marker.count && marker.count > 1 ? ` (${marker.count} releases)` : "";
-  return `Release: ${marker.component} ${marker.change}, ${when}${count}`;
+  return `Release: ${marker.component} ${marker.change}, ${formatTimestamp(marker.at_ms)}`;
 }
 
 /** Dashed release ticks; only markers inside the time domain are drawn. */
@@ -200,7 +195,7 @@ export function ReleaseMarks({
                 y1={box.top}
                 y2={box.height - box.bottom}
                 stroke={tokens.chart.axis}
-                strokeDasharray={marker.resolution === "day" ? "1 3" : "4 3"}
+                strokeDasharray="4 3"
                 vectorEffect="non-scaling-stroke"
               />
               <path

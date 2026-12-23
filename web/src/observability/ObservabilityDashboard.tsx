@@ -6,7 +6,7 @@ import { UsageLogs } from "../UsageLogs";
 import { Action, Keycap, Notice, Stack, StatusGlyph, Text, useUiTokens } from "../ui/primitives";
 import { UI_RADIUS, UI_TYPE, UI_WEIGHT, uiSize } from "../ui/tokens/designTokens";
 import { BugsAnomaliesPanel } from "./BugsAnomaliesPanel";
-import { ClioStorageHealthPanel } from "./ClioStorageHealthPanel";
+import { StorageHealthPanel } from "./StorageHealthPanel";
 import { FilterPills } from "./DashboardPrimitives";
 import {
   formatTime,
@@ -210,7 +210,7 @@ function DashboardBody({
         </Stack>
       );
     case "storage":
-      return <ClioStorageHealthPanel report={c.report} />;
+      return <StorageHealthPanel report={c.report} />;
   }
 }
 

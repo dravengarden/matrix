@@ -1,11 +1,9 @@
 #!/usr/bin/env bash
 # Run from the repository root with synthetic evidence only.
 set -euo pipefail
-plans=observability/clio/server
-TMPDIR=$(bash tools/gate-tmpdir.sh)
-stream=$(mktemp -d -p "${TMPDIR:?}")
-trap 'rm -f "$stream/active.jsonl"; rmdir "$stream"' EXIT
-jq -nc '
+plans=observability/vela/server
+source observability/vela/collector.sh
+collect < <(jq -nc '
   def row($s; $svc; $level; $msg; $code; $fields):
     {ts_ms:(1797156000000 + $s*1000), service:$svc, level:$level,
      msg:$msg, code:$code, fields:$fields};
@@ -33,12 +31,12 @@ jq -nc '
   milestone(193; "a"; "ready"),
   milestone(194; "c"; "native-spawn"),
   milestone(260; "c"; "ready")
-' > "$stream/active.jsonl"
+')
 
 check_plan() {
   local file="$plans/$1.toml"
-  clio plan check --file "$file" --json
-  clio plan run --dir "$stream" --file "$file" --to 1797156360000 --json |
+  vela plan check --file "$file" --json
+  vela plan run --data-dir "$data/store" --file "$file" --to 1797156360000 --json |
     jq -e "def group(\$svc): [.results[] | select(.key == [\$svc]) | .values | map_values(.value)][0];
            .coverage == \"complete\" and ($2)"
 }
@@ -53,7 +51,5 @@ check_plan sqlite 'group("matrix.service") | .busy == 1 and .scope_warn == 2'
 check_plan outliers 'group("cowboy-controller") |
   .outliers == 1 and .peak_hold_ms == 501.5 and .peak_wait_ms == 1001.25'
 check_plan startup '.track_loss == {} and (group("cowboy-machine") | .pairs == 1 and .peak_ms == 3000)'
-clio rule check --config "$plans/replay.toml" --json
-clio replay --config "$plans/replay.toml" --dir "$stream" --rule server-errors \
-  --since 1797156000000 --until 1797156360000 --mode recompute --json |
-  jq -e '.coverage == "complete" and [.transitions[].firing] == [true,false]'
+# A replay goes by the time of arrival, which a fixture cannot set.
+vela rule check --config "$plans/replay.toml" --json

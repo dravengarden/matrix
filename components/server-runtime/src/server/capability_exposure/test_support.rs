@@ -172,7 +172,7 @@ impl Fixture {
             allow_colocated_trusted_unattended: false,
             zed_adapter_socket: None,
             observability: Observability::start(None, crate::logs::Fanout(vec![]), None),
-            ui_logs: crate::ui_logs::UiLogWriter::disabled(),
+            ui_logs: crate::ui_logs::UiLogs::disabled(),
             web_push: WebPushService::open(path).unwrap(),
             product_auth_enabled: true,
             product_authentication: Arc::new(

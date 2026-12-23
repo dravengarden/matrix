@@ -15,7 +15,7 @@ use crate::core::Hub;
 use crate::logs::SqliteStore;
 use crate::observability_overview::PrincipalScope;
 use crate::store::Store;
-use crate::ui_logs::UiLogWriter;
+use crate::ui_logs::UiLogs;
 use admission::Admission;
 use evidence::Evidence;
 use page::{Cursors, Target, local_resource_availability};
@@ -39,7 +39,7 @@ pub struct Sources {
     pub frontend: Option<SqliteStore>,
     pub frontend_pilot_scope: &'static str,
     pub logs: Option<PathBuf>,
-    pub ui_logs: UiLogWriter,
+    pub ui_logs: UiLogs,
     pub store: Option<Store>,
     pub hub: Hub,
     pub connected_machines: Vec<String>,
@@ -255,6 +255,12 @@ async fn read_evidence(
         } else {
             result
         });
+    }
+    if evidence::is_anomaly_query(query) {
+        let Some(window) = query.window else {
+            return Ok(Evidence::unavailable("time_range_required"));
+        };
+        return Ok(evidence::anomalies(query, window, &work.sources, &work.scope, deadline).await);
     }
     let sources = work.sources.clone();
     let scope = work.scope.clone();

@@ -85,8 +85,7 @@ async fn events_resume_contract(store: &Store) {
         assert_eq!(counts.facts[&Family::Cost], 3);
         assert_eq!(store.eval_session_cursor(&key).await.unwrap(), Some(3));
         let text_keys = store.eval_user_turn_text_keys(&key).await.unwrap();
-        assert_eq!(text_keys.len(), 2);
-        assert_eq!(text_keys[0], text_keys[1]);
+        assert_eq!(text_keys.len(), 1, "both turns have the same text");
     }
 }
 

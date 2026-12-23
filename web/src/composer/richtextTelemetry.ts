@@ -1,5 +1,5 @@
 // Fine-grained, zero-reflow RichText composer diagnostics routed into the
-// async Clio LogFs pipeline (`uiTelemetry.ts`).
+// async UI log pipeline (`uiTelemetry.ts`).
 //
 // Invariants:
 // - Never reads `getBoundingClientRect()` or `getComputedStyle()` inside input

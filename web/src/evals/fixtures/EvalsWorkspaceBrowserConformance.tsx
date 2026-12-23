@@ -154,12 +154,9 @@ class EvalsFixture {
       () => q('[data-evals-frame="scorecard-cache"] [aria-label^="Open "]'),
       "scorecard rows",
     );
-    check(
-      hasText("No CI: session tier does not cover the window"),
-      "null-CI reason in the scorecard",
-    );
+    check(hasText("No CI: read budget exhausted"), "null-CI reason in the scorecard");
     check(hasText("No CI: too few sessions"), "insufficient units reason");
-    check(hasText("No comparison: session tier does not cover the window"), "Δ unavailable reason");
+    check(hasText("No comparison: read budget exhausted"), "Δ unavailable reason");
     check(document.querySelectorAll("[data-evals-sparkline]").length >= 5, "sparklines");
     check(hasText("observational"), "observational label");
     check(hasText("Window expanded to whole UTC buckets"), "aligned window bounds");
@@ -191,7 +188,7 @@ class EvalsFixture {
     check(
       json.read === "evals.overview" &&
         typeof json.as_of_ms === "number" &&
-        json.resolved_query.tier,
+        json.resolved_query.window,
       "resolved query JSON",
     );
     button("Copy MCP read for Cache").click();

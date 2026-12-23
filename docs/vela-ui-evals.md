@@ -1,30 +1,29 @@
 ---
-description: Run bounded Clio performance plans and deterministic Layer-1 checks against Matrix UI evidence.
+description: Run bounded Vela performance plans and deterministic Layer-1 checks against Matrix UI evidence.
 ---
 
-# Clio UI performance and Layer-1 checks
+# Vela UI performance and Layer-1 checks
 
-Use these [templates](../observability/clio/) as a host operator on Workshop.
+Use these [templates](../observability/vela/) as a host operator on Workshop.
 They read the shared UI stream across owners. Keep the stream, raw records
-and IDs local. Use [scoped diagnostics](client-opentelemetry.md#operator-clio-diagnostics)
+and IDs local. Use [scoped diagnostics](client-opentelemetry.md#operator-diagnostics)
 for product requests. These checks produce aggregate observations without
 writing scores to the Evals ledger.
 
 ## Reproduce the checks
 
-From the repository root, use Clio with the `cel-v1` profile, Track and
-standalone replay support. The [fixture check](../observability/clio/check.sh)
-uses Bash and jq. It validates every PlanV1 and the action-free RuleV1,
-then asserts exact counts, ID matching, deadline behavior and a fire/clear
-pair on synthetic data. It requires complete coverage.
+From the repository root, the
+[fixture check](../observability/vela/check.sh) sends synthetic records to a
+private collector on a free loopback port. It needs `vela`, curl and jq. It
+validates every PlanV1 and the action-free RuleV1, then asserts exact counts,
+ID matching and deadline behavior. It requires complete coverage.
 
 ```bash
-clio capabilities --json
-bash observability/clio/check.sh
+bash observability/vela/check.sh
 ```
 
 For a read-only live scan, pin both bounds and replace the offline Track
-clock in a scratch copy. The checked-in clock is for the fixture. Clio
+clock in a scratch copy. The checked-in clock is for the fixture. Vela
 returns exit 3 for partial evidence. Preserve the reasons and inspect
 selection, field validity, overflow, Track loss and reducer populations
 before interpreting a count. Keep the constrained profile. Narrow the
@@ -32,8 +31,8 @@ window if replay exceeds its sort or output budget.
 
 ```bash
 set -eu
-plans=observability/clio
-logs=/var/lib/matrix/ui-logs
+plans=observability/vela
+logs=/var/lib/vela/logs/matrix-web-ui
 until_ms=$(date +%s000)
 from_ms=$((until_ms - 7200000))
 scratch=$(bash tools/gate-tmpdir.sh)
@@ -41,16 +40,19 @@ work=$(mktemp -d -p "$scratch")
 trap 'unlink "$work/delivery.toml"; rmdir "$work"' EXIT
 sed "s/^evaluation_ms = .*/evaluation_ms = $until_ms/" \
   "$plans/delivery.toml" > "$work/delivery.toml"
-clio schema --dir "$logs" --json || test "$?" = 3
+vela schema --dir "$logs" --json || test "$?" = 3
 for file in "$plans"/{events,http,failures,admission}.toml "$work/delivery.toml"; do
-  clio plan check --file "$file" --json
-  clio plan run --file "$file" --dir "$logs" --from "$from_ms" --to "$until_ms" --json ||
+  vela plan check --file "$file" --json
+  vela plan run --file "$file" --dir "$logs" --from "$from_ms" --to "$until_ms" --json ||
     test "$?" = 3
 done
-clio rule check --config "$plans/replay.toml" --json
-clio replay --config "$plans/replay.toml" --dir "$logs" --rule foreground-http \
+vela rule check --config "$plans/replay.toml" --json
+vela replay --config "$plans/replay.toml" --dir "$logs" --rule foreground-http \
   --since "$from_ms" --until "$until_ms" --mode recompute --json || test "$?" = 3
 ```
+
+Plans go by the time of the event. A replay goes by the time at which the
+record arrived, so records that a browser held back count when they came in.
 
 ## Interpret the evidence
 
@@ -81,9 +83,8 @@ clio replay --config "$plans/replay.toml" --dir "$logs" --rule foreground-http \
 ## Workshop pilot observations
 
 Through 2026-12-13 10:06 UTC, the retained scan reported **partial**
-coverage with one unreadable or damaged file. The directory also contained
-a legacy `active.prev.jsonl`. Leave maintenance to the writer. The counts
-below are observations, unsuitable for percentiles or release decisions.
+coverage of the file store that Matrix had then, with one unreadable or
+damaged file. The counts below are observations, unsuitable for percentiles or release decisions.
 
 - Of 3,567 primary HTTP rows, 1,919 lacked usable visibility grouping.
   No grouped request recorded a hide transition. Desktop had 109 hidden

@@ -26,8 +26,8 @@ pub use cowboy::{
     runtime_trace, runtime_wire, scheduler, send_delivery, serve_args, service_identity,
     session_context, session_folders, session_rows, store, subagent_transcripts, superagent,
     supervisor, supply, task_notifications, telemetry_binding, telemetry_file, telemetry_plugin,
-    transcript, transcript_anchors, ui_logs, usage, web_push, workspace, workspace_extensions,
-    wrap_up,
+    transcript, transcript_anchors, ui_logs, usage, vela, web_push, workspace,
+    workspace_extensions, wrap_up,
 };
 
 pub mod actor_runtime;

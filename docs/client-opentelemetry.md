@@ -145,7 +145,7 @@ principal hashes and OTLP payloads on Workshop. Loopback
 `/metrics` carries only three allow-listed unlabeled health counters for
 the pilot (accepted, refused, error).
 
-### Operator Clio diagnostics
+### Operator diagnostics
 
 `GET /api/observability/overview` and
 `GET /api/observability/ui-anomalies` (both no-store, authenticated
@@ -179,8 +179,8 @@ The `cowboy.observability.overview/v1` projection has these bounded fields:
   `coverage_status`, `issues`, `truncated`, and omission counts.
   Without trends the complete JSON projection is capped at 10 KiB.
   The separate `cowboy.observability.ui-anomalies/v1` projection
-  returns `items`, `oldest_record_ms`, `degraded_layout`,
-  `retention_limited`, `issues`, `truncated` and `omitted_items`
+  returns `items`, `oldest_record_ms`, `retention_limited`,
+  `issues`, `truncated` and `omitted_items`
   in at most 12 KiB.
 
 Performance and store health are service-wide closed-label aggregates,
@@ -190,12 +190,10 @@ admin-cookie operators can read across owners. Incident summaries in the
 overview are limited to owned sessions for product principals. The UI
 reader accepts the six diagnostic domains and warning/error/critical,
 with optional code, trace ID and limit (default 30, max 50). It never
-returns arbitrary fields, page hashes or owner hashes. Missing/rotating
-segments, unavailable decompression and exhausted read budgets are explicit
-in coverage. UI eviction counts measure removed retained segment identities (not
-compression/rotation) since Controller startup; inventory observation
-failures are reported separately. Historical removals before startup are
-unknown, not zero.
+returns arbitrary fields, page hashes or owner hashes. Records that Vela
+could not read and exhausted read budgets are explicit in coverage. Vela
+maintains the UI log store, so the overview has its size, policy and
+segments but no eviction or maintenance counts.
 
 `contracts/frontend-performance-budgets.json` is the shared production/Lab
 threshold contract. Production `duration_slos` match operation, milestone
@@ -211,7 +209,7 @@ escalate, but a visible-session-hours denominator is still unavailable.
 Prompt long-input counts and viewport restore remain separate advisory
 signals, not invented duration SLOs.
 
-### Local Clio report
+### Local report
 
 `cowboy-frontend-performance-report --directory /var/lib/cowboy/frontend-performance --all`
 emits one closed UTC day. The report is also available from the source
@@ -235,17 +233,8 @@ semantics and sample coverage separate in the analysis.
 
 The Workshop daily timer writes closed days to
 `/var/lib/cowboy-frontend-performance/YYYY-MM-DD.jsonl`. The archive limits
-are 90 days and 32 MiB. The host's
-`/etc/cowboy/frontend-performance-clio.json` is the live command source.
-An example query is:
-
-```sh
-clio query --file /var/lib/cowboy-frontend-performance/2026-12-03.jsonl \
-  --service cowboy-frontend-performance --from 7d --limit 512 --json
-```
-
-Clio may mark a command/file source coverage as unverified. Use the
-instrument's `local_query_complete`, `issues` and `client_coverage` fields.
+are 90 days and 32 MiB. Every line is one JSON object. Use the instrument's
+`local_query_complete`, `issues` and `client_coverage` fields.
 The observation timer stores fixed-offset checkpoint receipts alongside the
 daily reports. AI triage is launched manually.
 

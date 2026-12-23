@@ -7,7 +7,7 @@ data_dir = "."
 version = 1
 id = "foreground-http"
 input = "log"
-service = "cowboy-web-ui"
+service = "matrix-web-ui"
 select = """(event == 'network.http_completed' || event == 'network.http_failed')
 && !crumb && !context && start == 'visible' && !hidden"""
 group_by = "surface"

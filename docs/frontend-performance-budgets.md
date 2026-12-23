@@ -22,7 +22,7 @@ The [frontend measurement and acceptance budgets](../specs/ui/web/performance-bu
 
 [req-9f6aka](../specs/ui/web/performance-budgets.md#req-9f6aka-only-eligible-aggregate-cohorts-produce-field-verdicts), [req-qqtn73](../specs/ui/web/performance-budgets.md#req-qqtn73-zero-hot-path-cost-and-bounded-local-aggregate-evidence), [req-30a54c](../specs/ui/web/shell-continuity-and-perf.md#req-30a54c-telemetry-callbacks-are-explicitly-bounded).
 
-### 1.4 Zero-overhead Clio collection & auto-rotation contract
+### 1.4 Zero-overhead collection & auto-rotation contract
 
 [req-qqtn73](../specs/ui/web/performance-budgets.md#req-qqtn73-zero-hot-path-cost-and-bounded-local-aggregate-evidence).
 

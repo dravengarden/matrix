@@ -1,34 +1,33 @@
 ---
-description: Check Matrix server and runtime evidence with bounded Clio plans and offline replay.
+description: Check Matrix server and runtime evidence with bounded Vela plans and offline replay.
 ---
 
-# Clio server and runtime checks
+# Vela server and runtime checks
 
-Run the [server suite](../observability/clio/server/) from the repository
-root with Bash, jq, a writable TMPDIR and Clio supporting source plans,
-CEL, Track and RuleV1 recompute (4f73a9e interface). Keep host-wide logs,
+Run the [server suite](../observability/vela/server/) from the repository
+root with Bash, jq, a writable TMPDIR, curl and `vela`. Keep host-wide logs,
 message text and identifiers local. The plans group only by service.
 
 ```bash
-bash observability/clio/check.sh
-bash observability/clio/server/check.sh
+bash observability/vela/check.sh
+bash observability/vela/server/check.sh
 ```
 
 The second check requires complete synthetic coverage, validates a
-cross-session mismatch and an expired Track pair, and replays an
-action-free rule. Two error rows in one UTC minute fire it. A populated
-minute without errors clears it. A row with both an error level and an
-embedded error marker counts once. Keep replay.toml offline.
+cross-session mismatch and an expired Track pair, and validates an
+action-free rule. In a replay, two error rows in one UTC minute fire the
+rule, and a populated minute without errors clears it. A row with both an
+error level and an embedded error marker counts once. Keep replay.toml offline.
 
 ## Read-only Workshop scan
 
 ```bash
 set -eu
-source_args=(--sources /etc/clio/sources.json --service matrix.service --mode fallback --from 6h --json)
-clio schema "${source_args[@]}" || test "$?" = 3
-for file in observability/clio/server/{volume,runtime,sqlite,outliers,startup}.toml; do
-  clio plan check --file "$file" --json
-  clio plan run --file "$file" "${source_args[@]}" || test "$?" = 3
+source_args=(--sources /etc/vela/sources.json --service matrix.service --mode fallback --from 6h --json)
+vela schema "${source_args[@]}" || test "$?" = 3
+for file in observability/vela/server/{volume,runtime,sqlite,outliers,startup}.toml; do
+  vela plan check --file "$file" --json
+  vela plan run --file "$file" "${source_args[@]}" || test "$?" = 3
 done
 ```
 
@@ -82,15 +81,15 @@ reducer’s `population.unknown` even when selection reports every row valid.
 
 ## Schema follow-ups
 
-Clio's directory scan reported zero rows for the last hour under
-`/var/lib/matrix/logs`, which contains Matrix SQLite OTLP segments.
+Vela does not read `/var/lib/matrix/logs`, which contains Matrix SQLite
+OTLP segments.
 Use Matrix log queries for that store. The synthetic stream exercises
-Clio's projection of code and flat dotted fields. It does not demonstrate
+Vela's projection of code and flat dotted fields. It does not demonstrate
 a live SQLite reader. Adding tracing fields alone would leave the journal
 projection unchanged, so this suite changes no emitter or delivery policy.
 
 Validate severity extraction from the tracing prefix at journal ingestion.
-Separately test a local, allowlisted Matrix query projection into Clio
+Separately test a local, allowlisted Matrix query projection into Vela
 with event name, service, level, numeric durations and a local correlation
 key. Verify field types, loss markers and population parity against Matrix
 queries before using structured results. Keep SQLite evidence local and
