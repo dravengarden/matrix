@@ -188,6 +188,7 @@ impl Turn<'_> {
     }
 
     fn send(&mut self, item: Item, by: Origin, requested: bool) {
+        self.s.came_back = None;
         self.fly(flight::Command::Dispatch);
         let epoch = self.s.flight.epoch;
         self.effects.push(Effect::Send {
@@ -360,6 +361,7 @@ impl Turn<'_> {
             request,
             ..sent.item
         };
+        self.s.came_back = Some(item.id.clone());
         self.s.queue.insert(at, item);
         Ok(())
     }

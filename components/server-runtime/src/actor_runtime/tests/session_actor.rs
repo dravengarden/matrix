@@ -421,6 +421,7 @@ async fn a_due_draft_joins_the_queue_and_leaves_with_the_next_drain() -> Result<
     );
     assert_eq!(stages(&host), []);
     let drain = Rule::Drain {
+        row: None,
         by: Drain::Automatic,
         revive: false,
     };
@@ -462,6 +463,7 @@ async fn a_full_session_still_hears_what_became_of_its_prompt() -> Result<()> {
             turn: "t".repeat(64),
         },
         Rule::Drain {
+            row: None,
             by: Drain::Retry,
             revive: false,
         },

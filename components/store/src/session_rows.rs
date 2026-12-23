@@ -105,6 +105,16 @@ pub fn generation(db: &Connection, session: &str) -> Result<Option<u64>> {
         .optional()?)
 }
 
+/// All sessions that the actor owns.
+///
+/// # Errors
+/// When the ledger cannot be read.
+pub fn owned(db: &Connection) -> Result<Vec<String>> {
+    let mut query = db.prepare("SELECT session_id FROM core_session_owners WHERE owner='actor'")?;
+    let ids = query.query_map([], |row| row.get(0))?;
+    Ok(ids.collect::<rusqlite::Result<_>>()?)
+}
+
 /// The actor owns the session from this commit on.
 ///
 /// # Errors

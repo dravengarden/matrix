@@ -11,7 +11,7 @@ use tokio::task::JoinHandle;
 
 use super::login::{self, MACHINE};
 use super::machine::Machine;
-use super::{Controller, End};
+use super::{Controller, End, cases};
 use crate::account_controls::AccountState;
 use crate::agent_model::Status;
 use crate::core::{
@@ -20,6 +20,7 @@ use crate::core::{
 };
 use crate::machine_protocol::{MACHINE_PROTOCOL_VERSION, MachineCapacity};
 use crate::prompt_origin::RequestCaller;
+use crate::remote_runtime::account_gate::{Admission, Failure};
 use crate::remote_runtime::{RemoteBootstrap, RemoteRuntime};
 use crate::server::capability_exposure::test_support::{Fixture, OWNER_ID};
 use crate::server::{
@@ -62,6 +63,32 @@ fn registration(provider: &str, session: &str) -> SessionRegistration {
     }
 }
 
+/// The account of `session` is refused, as in the cases of the Hub: through the
+/// recorder that the Machine's connection calls when a worker reports it. Here
+/// no turn has to fail first. Returns once the production gate holds.
+pub(super) async fn hold_account(state: &Arc<crate::server::AppState>, session: &str) {
+    let [_, error, _] = cases::refusals();
+    let failure = Failure {
+        session_id: session.into(),
+        ending: format!("error: {error}"),
+        auth_generation: None,
+    };
+    let recorder = provider_accounts::controls::refusal_recorder(&state.accounts);
+    let stored = recorder(failure).expect("the account was refused");
+    stored.await.unwrap();
+
+    let store = state.store.as_ref().unwrap();
+    let account = login::profile(store).await.account_id;
+    let control = store.account_control(account.as_str()).await.unwrap();
+    let held = control.expect("the hold is stored").state;
+    assert_eq!(held, AccountState::VerificationRequired);
+    let meta = state.hub.session_info(session).unwrap().meta;
+    let gate = provider_accounts::controls::send_gate(&state.accounts);
+    assert!(gate(&meta, false) == Admission::Held, "the gate is open");
+    let parked = provider_accounts::controls::parked_reason(&state.accounts, &meta);
+    assert!(parked.is_some(), "the queue goes on");
+}
+
 impl HubController {
     pub(super) fn state(&self) -> &Arc<crate::server::AppState> {
         &self.fixture.state
@@ -72,20 +99,6 @@ impl HubController {
         let accounts = &self.fixture.state.accounts;
         provider_accounts::controls::set_start_gap(accounts, gap);
         provider_accounts::controls::machine_connects(accounts, MACHINE);
-    }
-
-    /// The account needs a person, as after a refused sign-in.
-    pub(super) async fn hold_account(&self) {
-        let state = &self.fixture.state;
-        let store = self.store();
-        let account = login::profile(&store).await.account_id;
-        let control = store.account_control(account.as_str()).await.unwrap();
-        let next = AccountState::NeedsAttention;
-        provider_accounts::controls::of(&state.accounts)
-            .unwrap()
-            .enter(&control.unwrap(), next, "test", None, None, false)
-            .await
-            .unwrap();
     }
 
     /// The signal of a release. What it stops is waited for by `end`.

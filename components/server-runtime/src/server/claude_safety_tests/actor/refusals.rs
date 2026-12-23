@@ -2,24 +2,25 @@
 //! frame to the Machine. The rows are those of "What holds a prompt" in the
 //! design (`chg-n24pzc-hub-sunset`). A row that names the test below and has
 //! a function without a case here fails it.
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, panic::AssertUnwindSafe};
 
+use futures::FutureExt as _;
 use serde_json::json;
 use tokio::runtime::Handle;
 
 use super::*;
 use crate::{
-    account_controls::AccountState,
     core::{Hub, SessionMeta, SessionOrigin},
     execution_environment::ExecutionBinding,
     machine_protocol::{MachineCapacity, MachineEvent},
+    project_placement::{Mode, Policy},
     server::{
         AgentCommand, PluginFenceState,
         claude_safety_tests::{
             launch,
             login::{self, MACHINE},
         },
-        provider_accounts, session_reclaim,
+        session_reclaim,
     },
     store::admission_ledger::{
         NewP10Reservation, P10FreezeRequest, P10HardKind, P10ReservationKey,
@@ -53,6 +54,7 @@ const CASES: &[(&str, &str, &str, bool)] = &[
     ("H31", "handoff_refusal", "other sessions of this account start first", true),
     ("H31", "revival_gate", "account", true),
     ("H32", "preflight", "Machine policy does not permit execution dispatch", false),
+    ("H32", "preflight: not connected", "the execution Machine is not ready", true),
     ("H32", "try_queue", "Machine", true),
     ("H33", "claim_carrier_in", "Linked context could not be recorded", false),
     ("H37", "dispatch_with_p10_guard", "admission_frozen", false),
@@ -111,6 +113,20 @@ fn colocated(schema: u32) -> ExecutionBinding {
     }))
 }
 
+/// The session's Provider release supports the environment it is bound to.
+fn runs_elsewhere(meta: &mut SessionMeta) {
+    let bound = meta.execution_binding.as_ref().unwrap().decode().unwrap();
+    let mut behavior = crate::provider::legacy_behavior("codex");
+    let execution = json!({
+        "interface": "jsonrpc_v1", "executor_digests": [bound.environment.executor_digest],
+    });
+    behavior.execution = Some(serde_json::from_value(execution).unwrap());
+    meta.provider_behavior = Some(behavior);
+    meta.provider_version = "1.0.0".into();
+    meta.provider_generation_digest = format!("sha256:{}", "a".repeat(64));
+    meta.require_runtime_launch().unwrap();
+}
+
 fn on_its_source(meta: &mut SessionMeta) {
     meta.origin = SessionOrigin::Web;
     meta.workspace_id = Some("project".into());
@@ -127,25 +143,13 @@ fn when_woken(hub: &HubController, act: impl Fn() + Send + Sync + 'static) {
     }));
 }
 
-/// The owner's hold, written while a prompt passes its last checks.
+/// The account is refused while a prompt passes its last checks.
 fn hold_when_woken(hub: &HubController) {
     let state = Arc::downgrade(hub.state());
     when_woken(hub, move || {
         let state = state.upgrade().unwrap();
         tokio::task::block_in_place(|| {
-            Handle::current().block_on(async {
-                let store = state.store.as_ref().unwrap();
-                let account = login::profile(store).await.account_id;
-                let control = store
-                    .account_control(account.as_str())
-                    .await
-                    .unwrap()
-                    .unwrap();
-                let next = AccountState::NeedsAttention;
-                let controls = provider_accounts::controls::of(&state.accounts).unwrap();
-                let held = controls.enter(&control, next, "test", None, None, false);
-                held.await.unwrap();
-            });
+            Handle::current().block_on(hold_account(&state, S));
         });
     });
 }
@@ -197,7 +201,9 @@ async fn arrange(
                 ("H26", _) => on_its_source(meta),
                 ("H29", "dispatch_one") => meta.execution_binding = Some(colocated(2)),
                 ("H29", _) => meta.execution_binding = Some(colocated(1)),
-                ("H32", "preflight") => meta.execution_binding = Some(binding(false)),
+                ("H32", "preflight" | "preflight: not connected") => {
+                    meta.execution_binding = Some(binding(false))
+                }
                 ("H38", _) => meta.continued_from = Some("before".into()),
                 ("H41", _) => meta.execution_binding = Some(binding(true)),
                 _ => {}
@@ -243,14 +249,27 @@ async fn arrange(
             );
             store.execute_for_test(&intent).await.unwrap();
         }
-        ("H31", "before_dispatch") => hub.hold_account().await,
+        ("H31", "before_dispatch") => hold_account(state, S).await,
         ("H31", "handoff_refusal") => {
-            hub.pace_starts(Duration::from_secs(600));
+            // The start of the process counts as one of the account.
+            hub.pace_starts(Duration::ZERO);
             hub.add_session("first").await;
             hub.submit("first", "first", "first").await;
             assert!(machine.wait_for(1).await, "{}", hub.explain().await);
+            hub.pace_starts(Duration::from_secs(600));
         }
         ("H31", _) => hold_when_woken(hub),
+        ("H32", "preflight") => {
+            let placement = &state.project_placement;
+            let own_projects_only = Policy {
+                agent_mode: Mode::Local,
+                hosts_projects: true,
+                remote_targets: None,
+            };
+            let revision = placement.snapshot().revision;
+            let machine = MACHINE.to_owned();
+            (placement.update(&revision, machine, own_projects_only, false)).unwrap();
+        }
         ("H32", "try_queue") => {
             hub.submit(S, "before", "before").await;
             assert!(machine.wait_for(1).await, "{}", hub.explain().await);
@@ -333,6 +352,9 @@ async fn refused_directly(function: &str, reason: &str) {
     let lost = function == "start_session";
     let change = |meta: &mut SessionMeta| {
         meta.execution_binding = Some(if lost { binding(false) } else { colocated(2) });
+        if lost {
+            runs_elsewhere(meta);
+        }
     };
     hub.add_changed_session(PROVIDER, S, change).await;
     if lost {
@@ -352,7 +374,12 @@ async fn refused_directly(function: &str, reason: &str) {
 fn rows() -> BTreeSet<(String, String)> {
     let spec = std::fs::read_to_string(SPEC).unwrap();
     let mut found = BTreeSet::new();
-    for line in spec.lines().filter(|line| line.starts_with("| H")) {
+    // "H" and a number; other tables have words there.
+    let numbered = |line: &&str| {
+        let rest = line.strip_prefix("| H");
+        rest.is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+    };
+    for line in spec.lines().filter(numbered) {
         let cells: Vec<_> = line.split('|').map(str::trim).collect();
         if !cells[6].contains(&format!("`{NAME}`")) {
             continue;
@@ -386,14 +413,23 @@ fn every_refusal_of_the_design_has_a_case() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_refusal_before_the_frame_brings_the_prompt_back() {
+    // Every case runs, so that one that fails does not hide the others.
+    let mut failed = Vec::new();
     for (row, function, reason, keeps_request) in CASES {
         println!("{row} {function}");
-        refused_by(row, function, reason, *keeps_request).await;
+        let case = refused_by(row, function, reason, *keeps_request);
+        if AssertUnwindSafe(case).catch_unwind().await.is_err() {
+            failed.push((row, function));
+        }
     }
     for (row, function, reason) in DIRECT {
         println!("{row} {function}, directly");
-        refused_directly(function, reason).await;
+        let case = refused_directly(function, reason);
+        if AssertUnwindSafe(case).catch_unwind().await.is_err() {
+            failed.push((row, function));
+        }
     }
+    assert!(failed.is_empty(), "failed: {failed:?}");
 }
 
 /// Through the lane: the prompt is the head of the actor's queue again, and it

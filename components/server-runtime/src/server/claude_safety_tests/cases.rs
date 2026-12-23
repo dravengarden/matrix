@@ -234,7 +234,7 @@ const SENT: usize = HELD.len() + 1;
 const RELEASES_OVER: Duration = Duration::from_secs(17);
 
 /// The three refusals, as the worker reports them.
-fn refusals() -> [String; 3] {
+pub(super) fn refusals() -> [String; 3] {
     let login = crate::provider::provider_auth_required_detail("claude-code", true);
     let code = |code: &str| {
         format!(

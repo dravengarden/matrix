@@ -19,6 +19,7 @@ use crate::matrix_session_rules::{
 use crate::session_rows::{self as rows, Body, ClientId, PromptKey, SessionTables, Use};
 
 pub mod dispatch;
+pub mod queue;
 
 const PREFIX: &str = "session:";
 /// Kept free for the reports on a prompt, which may not be refused because

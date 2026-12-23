@@ -82,6 +82,9 @@ pub struct State {
     pub editing: Option<Editor>,
     pub editing_epoch: u64,
     pub sent: Option<Sent>,
+    /// The last prompt that left and came back unsent.
+    #[serde(default)]
+    pub came_back: Option<String>,
     /// The session that supervises this one. Always empty for now.
     pub supervisor: Option<String>,
 }
@@ -109,6 +112,7 @@ impl State {
             editing: None,
             editing_epoch: 0,
             sent: None,
+            came_back: None,
             supervisor: None,
         }
     }
@@ -272,9 +276,12 @@ pub enum Command {
         operation: String,
         delivered: bool,
     },
-    /// Something the head may have waited for has changed.
+    /// Something the head may have waited for has changed. Only for this row,
+    /// if one is named.
     Drain {
         by: queue::Drain,
+        #[serde(default)]
+        row: Option<String>,
         revive: bool,
     },
     /// The worker has the prompt.
@@ -491,8 +498,8 @@ impl Turn<'_> {
                 operation,
                 delivered,
             } => self.steer_ended(&operation, delivered),
-            Command::Drain { by, revive } => {
-                self.drain(by, revive, None, None, None);
+            Command::Drain { by, row, revive } => {
+                self.drain(by, revive, row.as_deref(), None, None);
                 Ok(())
             }
             Command::Delivered { epoch } => self.delivered(epoch),

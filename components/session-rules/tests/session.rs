@@ -64,6 +64,7 @@ fn an_unconfirmed_prompt_holds_the_queue_until_there_is_evidence() {
     let quiet = [
         Command::Drain {
             by: Drain::Retry,
+            row: None,
             revive: true,
         },
         Command::SendNow {
@@ -130,6 +131,7 @@ fn a_prompt_that_may_have_left_needs_a_new_message_id() {
 
 const RETRY: Command = Command::Drain {
     by: Drain::Retry,
+    row: None,
     revive: true,
 };
 
@@ -294,6 +296,7 @@ fn a_prompt_that_waits_for_its_machine_leaves_by_a_retry_only() {
     state.requests.awaits_target = true;
     let automatic = Command::Drain {
         by: Drain::Automatic,
+        row: None,
         revive: true,
     };
     let quiet = [
@@ -337,6 +340,7 @@ fn nothing_leaves_while_the_controller_sees_no_way() {
     assert_eq!((sends(&held), held.state.queue.len()), (0, 1));
     let drain = Command::Drain {
         by: Drain::Retry,
+        row: None,
         revive: false,
     };
     assert_eq!(sends(&decide(&held.state, drain).unwrap()), 1);
@@ -367,6 +371,7 @@ fn nothing_leaves_while_the_history_cannot_be_read() {
     assert_eq!((sends(&asked), asked.state.queue.len()), (0, 1));
     let drain = Command::Drain {
         by: Drain::Automatic,
+        row: None,
         revive: false,
     };
     assert_eq!(sends(&decide(&asked.state, drain).unwrap()), 1);
@@ -421,6 +426,7 @@ fn every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner() {
             send,
             Command::Drain {
                 by,
+                row: None,
                 revive,
             },
         ] {
@@ -505,6 +511,7 @@ fn command(state: &State, n: usize, what: u8, pick: usize) -> Command {
         },
         _ => Command::Drain {
             by: Drain::Requested,
+            row: None,
             revive: true,
         },
     }
