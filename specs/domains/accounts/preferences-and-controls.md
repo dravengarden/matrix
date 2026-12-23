@@ -314,8 +314,9 @@ Source: `src/local_operator.rs`,
   the exact release and target with a 5-minute installation budget (capped
   by a Cardea grant's own expiry).
 - Convergence uses a deterministic `<machine>-<plugin>-<version>-converge`
-  operation ID, never downgrades, and reports rather than recycles a Plugin
-  held by an active session lease.
+  operation ID and never downgrades. It would skip a Plugin whose Machine
+  reports an active session lease, but Machines report zero, so running
+  sessions do not hold an upgrade back.
 
 Source: `src/local_operator.rs`, `src/local_operator/converge.rs`,
 `docs/agent-driven-plugin-release.md`.
