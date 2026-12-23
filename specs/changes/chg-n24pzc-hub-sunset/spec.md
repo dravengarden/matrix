@@ -851,6 +851,38 @@ SQL transaction. While sessions are in the Hub, **that transaction decides** in
 both directions: at start, the draft row or its fixed `cmid` in the session
 tells if the transfer happened. `library` then shows or removes the document.
 The two copies are never visible together.
+From the SQL transaction until `library` has ended the transfer, the Hub must
+keep a restored row from being edited or sent, also after a start. Otherwise the
+row could be gone when a start looks for it, and the document would come back as
+a second copy.
+
+Each attempt has a transfer ID of its own, which is never used again. A client
+may repeat its operation after an attempt was given up, so the operation ID does
+not name one attempt. A repeat while an attempt is open gets the ID of that one,
+and a late end of an earlier attempt changes nothing. A session that is an actor
+keeps its answer under this ID. If a start asks for an answer that the session
+does not have, the session first stores a refusal under the ID. A request that
+arrives later then cannot move the draft. A session in the Trash, or one that is
+reserved for an operation, refuses a transfer, as today.
+
+**Condition for switching on.** `library` moves no draft into or out of a session
+until both sides can hold the row: the Session actor, and the Hub for sessions
+that have not moved. Both hold a restored row until `library` ends the transfer,
+also after a restart. Meanwhile it cannot be edited, sent, deleted or archived
+again, and a timer that comes due waits. Both keep their answer under the
+transfer ID. They share one type for the hold, in `session-rules`. Until then
+today's SQL transactions move these drafts.
+
+**Texts stay out of the log.** The history of the ledger keeps each command. A
+command therefore only names a draft change, with owner, document, operation and
+digest. The change itself waits in memory beside it, for as long as its caller
+does. A draft that is deleted for ever is then not readable in the log. The
+receipts of `library` recognize a repeated request, with today's rules.
+
+**Limits.** Those of today: 2 MiB of text, 100 attachments and 8 MiB for them.
+The JSON reader accepts 128 levels. Reading, comparing and writing an attachment
+recurse once per level, so this limit also bounds the stack. A stored draft is
+never nested deeper than the request that brought it.
 
 **The promises** req-6d2x7a to req-6d2x7f and req-6d2x7r do not change, and
 neither do their tests. In req-6d2x7b the words "one SQL transaction" become
@@ -900,6 +932,9 @@ Claude session sends the same single stop to its idle worker as today.
 - Verified-by: `test:components/server-runtime/src/server/library/tests/trash.rs::trash_and_restore_store_the_same_as_today_wherever_the_process_ends`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/trash.rs::a_decision_is_final_and_its_id_is_not_used_twice`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/trash.rs::a_kill_between_the_steps_moves_folders_and_sessions_together_or_not_at_all`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/drafts.rs::drafts_change_like_today_over_random_changes_and_restarts`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/drafts.rs::drafts_are_imported_once_and_repaired_before`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/drafts.rs::the_largest_and_deepest_draft_fits_a_default_stack`
 - Verified-by: `test:components/store/src/store/storage_contract_tests/session_reservations.rs::sqlite_a_hold_writes_todays_marks_and_an_abort_removes_them`
 - Verified-by: `test:components/store/src/store/storage_contract_tests/session_reservations.rs::sqlite_two_operations_never_hold_one_session`
 - Verified-by: `test:components/store/src/store/storage_contract_tests/session_reservations.rs::sqlite_work_refuses_a_hold`

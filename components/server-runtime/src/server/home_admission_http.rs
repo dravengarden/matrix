@@ -99,6 +99,8 @@ struct Home {
 
 pub struct HomeAdmissionHttpService {
     home: Arc<tokio::sync::Mutex<Home>>,
+    /// The texts of draft changes on their way to the library of this Home.
+    pub(in crate::server) drafts: crate::store::library::documents::Beside,
 }
 
 impl HomeAdmissionHttpService {
@@ -184,6 +186,7 @@ impl HomeAdmissionHttpService {
                 clock: Box::new(|| chrono::Utc::now().timestamp_millis()),
                 host,
             })),
+            drafts: Default::default(),
         }
     }
 }
