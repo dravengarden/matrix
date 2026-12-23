@@ -414,7 +414,9 @@ if the domain is there. The way back does not lower the mark of the ledger: rele
 that cannot read the format stay refused.
 
 If the process ends during a move, the next start settles it: the ledger commit
-decides, and the domain is served from the place that commit left it in.
+decides, and the domain is served from the place that commit left it in. A regular
+stop refuses new requests of the operator and waits for a move that runs, up to the
+seven seconds that `StopDeadline` has for serving. After that it is cut like a crash.
 
 The acknowledgements and the incidents, formats 6 and 9, use the same common code.
 They are not among the three: their own `locate` and `connect` find them in the main
@@ -423,6 +425,7 @@ Store.
 - Verified-by: `test:components/server-runtime/src/server/home_domains/tests.rs::every_mix_of_places_is_served_over_restarts`
 - Verified-by: `test:components/server-runtime/src/server/home_domains/tests.rs::only_what_this_release_writes_can_move`
 - Verified-by: `test:components/server-runtime/src/server/home_domains/tests.rs::a_caller_who_goes_away_does_not_cut_a_move`
+- Verified-by: `test:components/server-runtime/src/server/home_domains/tests.rs::a_stop_during_a_move_is_settled_by_the_next_start`
 - Verified-by: `test:components/server-runtime/src/server/local_operator/tests.rs::a_domain_is_shown_and_moved_only_with_a_grant`
 
 **Common** (`store/ledger_place.rs`, for the placement
