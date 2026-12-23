@@ -1,5 +1,6 @@
 import { spyOn, test } from "bun:test";
 import assert from "node:assert/strict";
+import { SUCCESS_WINDOW_MS } from "./httpSuccessSampling";
 import { apiFetchJson, apiParseJson, createHttpClient } from "./httpClient";
 import { UiTelemetryClient, type UiTelemetryFields } from "../uiTelemetry";
 import { latestBundleRecoveryUrl } from "../moduleRecovery";
@@ -150,7 +151,12 @@ test("product_body_and_status_only_consumers_record_one_terminal_outcome", async
     const maintenance = await updateMachineMaintenanceRaw("fixture", { enabled: true });
     const afterMaintenanceHeaders = reported.mock.calls.length;
     assert.deepEqual(await apiFetchJson(maintenance), { enabled: true });
-    const enrollment = await readMachineEnrollmentResponse(await issueMachineEnrollmentRaw({}));
+    // Outside the window in which repeated successes are only counted.
+    const later = performance.now() + SUCCESS_WINDOW_MS;
+    const clock = spyOn(performance, "now").mockReturnValue(later);
+    const enrollment = await issueMachineEnrollmentRaw({})
+      .then(readMachineEnrollmentResponse)
+      .finally(() => clock.mockRestore());
     assert.equal(enrollment?.token, "fixture");
     assert.deepEqual({
       outcomes: reported.mock.calls.map(([, , code, , fields]) => [code, fields?.kind]),
