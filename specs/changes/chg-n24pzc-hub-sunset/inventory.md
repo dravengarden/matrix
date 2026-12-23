@@ -29,7 +29,8 @@ follow in Stage 8.
 | `capacity_waiters` | Messages to `quota` | 10 |
 | `swarms`, `swarm_members`, `swarm_messages`, `swarm_notices`, `swarm_operations`, `swarm_read_cursors`, `swarm_tasks` | `swarm` | 10 |
 | `workflows`, `workflow_agents`, `workflow_events`, `workflow_notices`, `workflow_rpc_receipts` | `workflow`; the delivery state of a notice is `session` state | 9 |
-| `automations`, `automation_revisions`, `automation_revision_bindings`, `automation_runs`, `automation_run_descendants`, `automation_operation_receipts`, `automation_approval_challenges`, `automation_capacity_locks`, `automation_machine_fences`, `automation_notification_intents`, `automation_notification_deliveries`, `automation_notification_prefs` | `automation`; schedule as wakes, notifications as effects | 10 |
+| `automations`, `automation_revisions`, `automation_revision_bindings`, `automation_runs`, `automation_run_descendants`, `automation_operation_receipts`, `automation_approval_challenges`, `automation_capacity_locks`, `automation_machine_fences`, `automation_notification_intents`, `automation_notification_deliveries` | Replaced by the Pack `automation`. No code writes them; the import at a start still reads them. No rows on Hawk. Owner: the accounts track | 10 |
+| `automation_notification_prefs` | With the push subscriptions, see "Push subscriptions" in [spec.md](spec.md). Written today, no rows on Hawk | 10 |
 | `background_commands`, `background_command_notices` | `task`; the delivery state of a notice is `session` state | 9 |
 | `subagent_sessions`, `subagent_turns`, `subagent_notices` | `task`, with calls; the delivery state of a notice is `session` state | 9 |
 | `subagent_events` | Second timeline in the transcript of the parent; nearly all rows are from Claude | 6, 8 |
@@ -255,7 +256,7 @@ Paths are short: `rt/` is `components/server-runtime/src/server/`, `acc/` is
 | Peer notices `rt/peer_notices.rs` and its recovery | Messages | 9 |
 | Swarms `rt/swarms.rs`, `rt/swarms/` (`board`, `reconcile`, `spawn`) | `swarm` | 10 |
 | Workflows `rt/workflows.rs`, `rt/workflows/` (`reconcile`, `rpc`) | `workflow` | 9 |
-| Automations `rt/automations/engine.rs`, `rt/automations/engine/observe.rs` | `automation` | 10 |
+| Automations `rt/automations/engine.rs`, `rt/automations/engine/observe.rs` (owner: the accounts track) | `automation` | 10 |
 | Background commands `rt/background_commands.rs`, `rt/background_commands/reconcile.rs` | `task` | 9 |
 | Subagents `rt/subagents.rs`, `rt/subagents/reconcile.rs` | `task` | 9 |
 | Execution `rt/execution/recovery.rs`, `rt/execution/sessions.rs`, execution reconciler | Effects with K3 bindings | 9 |
