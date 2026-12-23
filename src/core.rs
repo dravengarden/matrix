@@ -407,6 +407,9 @@ pub struct SessionRegistration {
     pub owner_username: Option<String>,
 }
 
+/// How many prompts are on their way to their runtime at once.
+pub const MAX_DISPATCHES: usize = 32;
+
 /// A request from the Hub to the background dispatcher task (in `crate::server`)
 /// to actually send a queued prompt to its agent. The Hub owns the queue +
 /// serialization state but cannot call the `Supervisor` (which holds the Hub),
@@ -1802,6 +1805,8 @@ struct HubInner {
     /// in tests), in which case a drain decision is computed but no prompt is
     /// actually sent. See [`DispatchReq`].
     dispatch_tx: Mutex<Option<mpsc::Sender<DispatchReq>>>,
+    /// See [`Hub::dispatch_places`].
+    dispatch_places: Arc<tokio::sync::Semaphore>,
     /// Hand-off to the background scheduler task that fires agent-armed
     /// `ScheduleWakeup`s. Set once at startup via [`Hub::set_scheduler_tx`];
     /// `None` until then (and in tests) ⇒ wakeups are simply not honored.
@@ -1935,6 +1940,7 @@ impl Hub {
                 full_session_list_snapshots: AtomicU64::new(0),
                 store_tx,
                 dispatch_tx: Mutex::new(None),
+                dispatch_places: Arc::new(tokio::sync::Semaphore::new(MAX_DISPATCHES)),
                 scheduler_tx: Mutex::new(None),
                 sync: Mutex::new(HashMap::new()),
                 sync_apply_gate: Mutex::new(()),
@@ -1952,6 +1958,13 @@ impl Hub {
     /// client connects. Until set, drains compute but dispatch nothing.
     pub fn set_dispatch_tx(&self, tx: mpsc::Sender<DispatchReq>) {
         *self.inner.dispatch_tx.lock() = Some(tx);
+    }
+
+    /// A place for each prompt that is being sent. The dispatcher and the
+    /// prompts of session actors take theirs from the same ones.
+    #[must_use]
+    pub fn dispatch_places(&self) -> Arc<tokio::sync::Semaphore> {
+        Arc::clone(&self.inner.dispatch_places)
     }
 
     /// Wire the background scheduler's hand-off channel (mirrors
