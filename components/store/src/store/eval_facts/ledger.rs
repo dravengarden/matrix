@@ -54,6 +54,8 @@ fn text(value: Option<&str>) -> Option<std::borrow::Cow<'_, str>> {
 
 macro_rules! insert_facts {
     ($tx:ident, $prepared:expr) => {{
+        // Copies read the ledger in this order, so it is the time of the write.
+        let ingested_at_ms = now_ms();
         let mut inserted = 0i64;
         let mut dirty = std::collections::BTreeSet::new();
         for PreparedFact {
@@ -68,7 +70,7 @@ macro_rules! insert_facts {
                 .bind(fact.family.as_str())
                 .bind(fact.schema_version)
                 .bind(fact.observed_at_ms)
-                .bind(fact.ingested_at_ms)
+                .bind(ingested_at_ms)
                 .bind(fact.lane.as_str())
                 .bind(text(env.owner_user_id.as_deref()))
                 .bind(text(env.session_id.as_deref()))
@@ -115,6 +117,7 @@ pub enum EvalProjectorError {
     SourceDecode,
     LedgerWrite,
     Timeout,
+    Delivery,
     Other,
 }
 
@@ -126,6 +129,7 @@ impl EvalProjectorError {
             Self::SourceDecode => "source_decode",
             Self::LedgerWrite => "ledger_write",
             Self::Timeout => "timeout",
+            Self::Delivery => "delivery",
             Self::Other => "other",
         }
     }
@@ -136,6 +140,7 @@ impl EvalProjectorError {
             "source_decode" => Self::SourceDecode,
             "ledger_write" => Self::LedgerWrite,
             "timeout" => Self::Timeout,
+            "delivery" => Self::Delivery,
             _ => Self::Other,
         }
     }
