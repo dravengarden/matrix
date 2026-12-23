@@ -391,8 +391,9 @@ impl Turn<'_> {
         self.refuse_trashed()?;
         let draft = self.draft_facts(id);
         let due = draft.due(at_ms, self.now);
-        self.s.deferred.retain(|deferred| deferred != id);
-        if due == schedule::DraftDue::Defer {
+        if due != schedule::DraftDue::Defer {
+            self.s.deferred.retain(|deferred| deferred != id);
+        } else if !self.s.deferred.iter().any(|deferred| deferred == id) {
             self.s.deferred.push(id.to_owned());
         }
         let at = position(&self.s.drafts, id);

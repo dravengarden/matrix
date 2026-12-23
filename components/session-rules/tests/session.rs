@@ -99,6 +99,48 @@ fn an_unconfirmed_prompt_holds_the_queue_until_there_is_evidence() {
 }
 
 #[test]
+fn a_repeated_timer_keeps_the_place_of_a_waiting_draft() {
+    let draft = |id: &str| Command::ScheduleDraft {
+        id: None,
+        new: new(id),
+        at_ms: 0,
+        delivery: Delivery::Queue,
+        by: Origin::Owner,
+    };
+    let steer = |id: &str| Command::Steer {
+        id: id.into(),
+        operation: format!("steer-{id}"),
+    };
+    let due = |id: &str| Command::DraftDue {
+        id: id.into(),
+        at_ms: Some(0),
+    };
+    let state = after([
+        draft("a"),
+        draft("b"),
+        steer("a"),
+        steer("b"),
+        due("a"),
+        due("b"),
+        due("a"),
+    ]);
+    assert_eq!(state.deferred, ["a", "b"]);
+    // Each leaves once, when it is no longer in use.
+    let ended = |id: &str| Command::Steered {
+        operation: format!("steer-{id}"),
+        delivered: false,
+    };
+    let one = decide(&state, ended("a")).unwrap();
+    assert_eq!(
+        (sends(&one), one.state.deferred.as_slice()),
+        (1, &["b".to_owned()][..])
+    );
+    let both = decide(&one.state, ended("b")).unwrap();
+    assert_eq!((sends(&both), both.state.queue.len()), (0, 1));
+    assert!(both.state.deferred.is_empty() && both.state.drafts.is_empty());
+}
+
+#[test]
 fn a_prompt_that_may_have_left_needs_a_new_message_id() {
     let state = after([
         submit("a"),
