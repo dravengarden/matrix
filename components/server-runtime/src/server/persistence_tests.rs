@@ -67,6 +67,7 @@ pub(in crate::server) async fn move_incidents(
         revoked: &[],
     };
     let home = root.join("home");
+    std::fs::create_dir_all(&home).unwrap();
     let ledger =
         Ledger::start(HomeWriter::open(&home, 10, 1 << 20, Startup::Live, evidence).unwrap());
     let floor = root.join("floor.json");

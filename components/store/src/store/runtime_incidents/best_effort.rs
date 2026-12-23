@@ -46,32 +46,31 @@ impl Incidents {
         what: &str,
         write: impl Fn() -> W,
     ) -> Option<T> {
-        let error = match self.place.home() {
-            // Only another start brings the Home back.
-            Err(error) => error,
-            Ok(_) => {
-                let (limit, retries) = if self.cautious() {
-                    (CAUTIOUS_LIMIT, 0)
-                } else {
-                    (LIMIT, RETRIES)
-                };
-                let tries = async {
-                    let mut attempt = 0;
-                    loop {
-                        match write().await {
-                            Err(_) if attempt < retries => {
-                                tokio::time::sleep(Duration::from_millis(50 << attempt)).await;
-                                attempt += 1;
-                            }
-                            result => return result,
+        // Without the Home there is no retry: only another start brings it back.
+        let error = if let Err(error) = self.place.home() {
+            error
+        } else {
+            let (limit, retries) = if self.cautious() {
+                (CAUTIOUS_LIMIT, 0)
+            } else {
+                (LIMIT, RETRIES)
+            };
+            let tries = async {
+                let mut attempt = 0;
+                loop {
+                    match write().await {
+                        Err(_) if attempt < retries => {
+                            tokio::time::sleep(Duration::from_millis(50 << attempt)).await;
+                            attempt += 1;
                         }
+                        result => return result,
                     }
-                };
-                match tokio::time::timeout(limit, tries).await {
-                    Ok(Ok(written)) => return Some(written),
-                    Ok(Err(error)) => error,
-                    Err(_) => anyhow!("the ledger did not answer in time"),
                 }
+            };
+            match tokio::time::timeout(limit, tries).await {
+                Ok(Ok(written)) => return Some(written),
+                Ok(Err(error)) => error,
+                Err(_) => anyhow!("the ledger did not answer in time"),
             }
         };
         *self

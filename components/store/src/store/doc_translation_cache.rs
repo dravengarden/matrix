@@ -4,7 +4,7 @@ use crate::store::observed_sql as sql;
 use anyhow::{Context as _, Result, ensure};
 use sqlx::QueryBuilder;
 
-use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
+use super::{PostgresStorage, SqliteStorage, Store};
 
 mod ledger;
 

@@ -2,6 +2,7 @@
 use serde_json::json;
 
 use crate::store::Store;
+use crate::store::eval_facts::EvalsMode;
 use crate::store::fixtures::session;
 
 /// SQL here may name only the tables of Evals itself. A table of another domain
@@ -17,7 +18,11 @@ fn evals_reads_no_table_of_another_domain() {
     ];
     for (file, source) in sources {
         let words: Vec<&str> = source.split_whitespace().collect();
-        for pair in words.windows(2) {
+        for part in words.windows(3) {
+            let (before, pair) = (part[0], &part[1..]);
+            if before.ends_with("extract(epoch") {
+                continue;
+            }
             let table = pair[1].trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_');
             if ["FROM", "JOIN"].contains(&pair[0].trim_start_matches(['(', '"'])) {
                 assert!(table.starts_with("eval_"), "{file} reads {table}");
@@ -38,6 +43,7 @@ async fn every_way_to_start_a_session_has_its_origin() {
         .await
         .unwrap();
     store.migrate().await.unwrap();
+    store.set_evals_mode(EvalsMode::Monitor);
     for id in ["alone", "called", "worker", "phase", "created"] {
         store.insert_session(&session(id)).await.unwrap();
     }

@@ -293,6 +293,7 @@ mod tests {
             deleted: &[],
             revoked: &[],
         };
+        std::fs::create_dir_all(home).unwrap();
         Ledger::start(HomeWriter::open(home, 10, 1 << 20, Startup::Live, evidence).unwrap())
     }
 
