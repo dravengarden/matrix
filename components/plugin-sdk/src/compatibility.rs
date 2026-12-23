@@ -129,6 +129,11 @@ impl PluginCompatibilityRequirements {
                 == (self.release_schema == DOCUMENT_TRANSLATOR_RELEASE_SCHEMA_VERSION),
             "release schema 10 is reserved for document translators"
         );
+        self.validate_release_schema(expected_review_schema)
+    }
+
+    /// What each release schema allows and requires of its Plugin.
+    fn validate_release_schema(&self, expected_review_schema: Option<u16>) -> Result<()> {
         match self.release_schema {
             RELEASE_SCHEMA_MIN_VERSION => ensure!(
                 self.host_bundle_schema.is_none(),
