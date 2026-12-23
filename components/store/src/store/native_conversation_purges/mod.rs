@@ -22,6 +22,7 @@ use std::collections::BTreeSet;
 use super::{StorageBackend, Store};
 use crate::model::settings_keys::SESSION_FORK_PREFIX;
 
+pub(in crate::store) mod children;
 pub(in crate::store) mod queries;
 pub(in crate::store) mod writers;
 
@@ -245,8 +246,7 @@ pub(super) fn collect_candidate_uuids(
     agent_session_id: Option<String>,
     tracked_roots: Vec<String>,
     subagent_children: Vec<String>,
-    anchor_keys: Vec<String>,
-    event_children: Vec<String>,
+    transcript_children: Vec<String>,
 ) -> BTreeSet<String> {
     let mut ids = BTreeSet::new();
     if let Some(root) = agent_session_id.and_then(|value| canonical_uuid(&value)) {
@@ -262,14 +262,7 @@ pub(super) fn collect_candidate_uuids(
             ids.insert(uuid);
         }
     }
-    for key in anchor_keys {
-        if let Some(raw) = key.strip_prefix(crate::transcript_anchors::SUBAGENT_PREFIX)
-            && let Some(uuid) = canonical_uuid(raw)
-        {
-            ids.insert(uuid);
-        }
-    }
-    for child in event_children {
+    for child in transcript_children {
         if let Some(uuid) = canonical_uuid(&child) {
             ids.insert(uuid);
         }
@@ -426,16 +419,16 @@ impl Store {
                 .await
             }
             StorageBackend::Sqlite(db) => {
+                let target = children::Target {
+                    machine: machine_id.to_owned(),
+                    provider: provider_id.to_owned(),
+                    account: account_id.to_owned(),
+                    conversation: native_conversation_id.to_owned(),
+                };
+                let moved = self.moved_references(&target).await?;
                 let mut tx = sql::begin(&db.pool).await?;
-                queries::check_references_sqlite_tx(
-                    &mut tx,
-                    machine_id,
-                    provider_id,
-                    account_id,
-                    source_session_id,
-                    native_conversation_id,
-                )
-                .await
+                queries::check_references_sqlite_tx(&mut tx, &target, source_session_id, &moved)
+                    .await
             }
         }
     }
@@ -454,15 +447,7 @@ impl Store {
                 queries::claim_pg(pg, operation_id, now_ms, lease_ms).await
             }
             StorageBackend::Sqlite(db) => {
-                let claim = queries::claim_sqlite(db, operation_id, now_ms, lease_ms).await;
-                #[cfg(any(test, feature = "test-support"))]
-                if matches!(&claim, Ok(NativeConversationPurgeClaim::Claimed { .. })) {
-                    super::fixtures::SqliteWriteLatch::pause(
-                        "native_conversation_purges::committed",
-                    )
-                    .await;
-                }
-                claim
+                queries::claim_with_ledger(self, db, operation_id, now_ms, lease_ms).await
             }
         }
     }

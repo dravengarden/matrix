@@ -1,0 +1,115 @@
+//! The child conversations that a transcript names.
+
+use std::collections::{BTreeSet, HashSet};
+use std::ops::ControlFlow;
+
+use anyhow::{Context as _, Result};
+
+use crate::store::observed_sql as sql;
+use crate::store::transcript_steps::Segments;
+use crate::store::transcripts::{Find, Kind, Transcript};
+use crate::store::{StorageBackend, Store};
+use crate::transcript_anchors::{SUBAGENT_PREFIX, SUBAGENT_UPDATE};
+
+const ROWS: Find<'static> = Find {
+    range: 0..u64::MAX,
+    kinds: &[Kind::Update(SUBAGENT_UPDATE)],
+    cmid: None,
+    order: crate::store::transcripts::Order::Oldest,
+    limit: usize::MAX,
+    bytes: usize::MAX,
+};
+const ANCHORS: usize = 256;
+
+/// The number of an agent and the ID of its child, as the transcript has it.
+pub(in crate::store) type Children = BTreeSet<(i32, String)>;
+
+pub(in crate::store) async fn named_children(
+    rows: &mut Transcript<'_>,
+    segments: &Segments,
+) -> Result<Children> {
+    let mut children = Children::new();
+    let mut from = 0;
+    loop {
+        let anchored = rows.anchored(SUBAGENT_PREFIX, from, ANCHORS).await?;
+        for (key, row) in &anchored {
+            let child = key.strip_prefix(SUBAGENT_PREFIX).unwrap_or(key);
+            children.insert((segments.agent(row.seq), child.to_owned()));
+        }
+        let Some((_, last)) = anchored.last().filter(|_| anchored.len() == ANCHORS) else {
+            break;
+        };
+        from = last.seq.saturating_add(1);
+    }
+    rows.each(ROWS, |row| {
+        if let Some(child) = row.text("/update/sessionId") {
+            children.insert((segments.agent(row.seq), child.to_owned()));
+        }
+        ControlFlow::Continue(())
+    })
+    .await?;
+    Ok(children)
+}
+
+pub(super) async fn names_child(rows: &mut Transcript<'_>, child: &str) -> Result<bool> {
+    let key = format!("{SUBAGENT_PREFIX}{child}");
+    if rows.anchor(&key).await?.is_some() {
+        return Ok(true);
+    }
+    let mut named = false;
+    rows.each(ROWS, |row| {
+        named = row.text("/update/sessionId") == Some(child);
+        if named {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    })
+    .await?;
+    Ok(named)
+}
+
+/// A conversation with the machine, provider and account it belongs to.
+#[derive(sqlx::FromRow)]
+pub(super) struct Target {
+    pub(super) machine: String,
+    pub(super) provider: String,
+    pub(super) account: String,
+    pub(super) conversation: String,
+}
+
+/// What the sessions of a target's scope say that a transaction of the main
+/// Store cannot read.
+#[derive(Default)]
+pub(super) struct Moved {
+    pub(super) sessions: HashSet<String>,
+    /// One of them names the conversation.
+    pub(super) named: bool,
+}
+
+impl Store {
+    pub(super) async fn moved_references(&self, target: &Target) -> Result<Moved> {
+        let StorageBackend::Sqlite(db) = &self.backend else {
+            return Ok(Moved::default());
+        };
+        let sessions = sql::query_scalar(
+            "SELECT DISTINCT s.id FROM sessions s JOIN session_agents a ON a.session_id = s.id \
+             WHERE s.machine_id = $1 AND a.provider = $2 AND a.provider_account_id = $3",
+        )
+        .bind(&target.machine)
+        .bind(&target.provider)
+        .bind(&target.account)
+        .fetch_all(&db.pool)
+        .await
+        .context("list the sessions of a native conversation's scope")?;
+        let mut moved = Moved::default();
+        for session in self.moved_among(sessions).await? {
+            if !moved.named {
+                let mut rows = self.transcript(&session).await?;
+                moved.named = names_child(&mut rows, &target.conversation).await?;
+            }
+            moved.sessions.insert(session);
+        }
+        Ok(moved)
+    }
+}

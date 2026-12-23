@@ -14,7 +14,7 @@ follow in Stage 8.
 | `events` | Transcript: ledger rows, then sealed Objects | 6 |
 | `archived_lineage_events`, `archived_lineage_segments`, `session_lineage_edges` | References to sealed Objects; the edge is `session` state | 6, 7 |
 | `session_turn_completions`, `prompt_dispatches`, `pi_dispatch_reservations` | Turn state and effect outcomes of `session` | 7 |
-| `session_mutation_receipts`, `session_duplicate_receipts`, `agent_api_operations`, `route_receipts` | `session` state (seen commands) and ledger receipts; API receipts keep digest and result | 7, 10 |
+| `session_mutation_receipts`, `session_duplicate_receipts`, `agent_api_operations` | `session` state (seen commands) and ledger receipts; API receipts keep digest and result | 7, 10 |
 | `scheduled_wakeups` | Wakes of `session` | 7 |
 | `session_agents`, `session_agent_segments`, `session_agent_advances` | `session` state; an advance is an effect | 7 |
 | `provider_session_transitions`, `provider_session_transition_commits`, `provider_session_transition_stops` | Effects of `session` | 7 |
@@ -39,7 +39,7 @@ follow in Stage 8.
 | `registry_bundles`, `registry_candidates`, `registry_changes`, `registry_releases`, `registry_revisions` | Retired with CI: this was its change registry, not the catalog. No code reads them | 11 |
 | `agents`, `agent_revisions`, `agent_replacements`, `agent_mcp_servers`, `agent_skills`, `agent_policy_profiles`, `agent_offering_shortlists`, `binding_snapshots` | `agent`; snapshots as Objects | 10 |
 | `plugin_install_operations`, `plugin_install_staging_resolutions`, `plugin_uninstall_operations`, `plugin_uninstall_resolutions` | `plugin` effects | 10 |
-| `draft_documents`, `draft_document_history`, `draft_document_operations`, `draft_document_owners`, `draft_document_purged_ops`, `draft_document_tombstones`, `draft_document_trash_meta` | `doc`; list, place and Trash mark in `library` | 7 |
+| `draft_documents`, `draft_document_history`, `draft_document_operations`, `draft_document_owners`, `draft_document_purged_ops`, `draft_document_tombstones`, `draft_document_trash_meta` | `library` | 7 |
 | `doc_translation_cache` | Cache as Objects; may be deleted | 10 |
 | `user_preferences`, `user_preference_owners`, `user_preference_operations` | `principal`; needs Rust slots | 10 |
 | `notification_intents`, `notification_deliveries` | Effects of `principal` | 10 |
@@ -57,10 +57,12 @@ follow in Stage 8.
 | `machines`, `machine_enrollment_tokens` | Core Machine registry | 10 |
 | `ci_hosts`, `ci_workers`, `ci_jobs` | Retired: Fleet runs CI. No code reads them; dropped with their rows | 11 |
 | `portolan_approvals`, `portolan_audit`, `portolan_outbox`, `portolan_watermark` | `catalog` effects; audit in the Log | 10 |
+| `route_receipts` | With `call`: why a route was advised, written once and never changed | 9 |
 | `runtime_incidents` | `signal` | 10 |
 | `telemetry_binding_journal` | Core | 10 |
 | `settings` | Split by key, see below | 7, 9, 10 |
 | `_sqlx_migrations` | Ends with the main Store | 11 |
+| `session_reservations` | `session`, as its reservation; new for the library | 8 |
 
 View `session_work`: ends in Stage 9. Until then a table of work leases is one
 more source of it. Afterwards the leases in `session` state replace it.
@@ -77,7 +79,7 @@ Names only. Files with keys are never read or copied by a migration step.
 | PostgreSQL tables `eval_*` | End with PostgreSQL support | 11 |
 | `artifacts` | CAS; reading old paths stays until all are copied | 10 |
 | `usage-snapshot.json`, `usage-named.json`, `usage-rate-limits.json`, `usage-renewals.json` | `quota` state; renewal records stay in Core. Claude last | 10 |
-| `web-push-subscriptions.json` | Core record | 10 |
+| `web-push-subscriptions.json` | Retired; no code reads or writes it. Deleted with the old files | 11 |
 | `project-placement.json` | `project` state | 10 |
 | `plugins/live/<id>/state/db.sqlite` | Stays: private store of one Plugin. Its `core_passkeys` rows become Core auth records | 10 |
 | `machine-plugins.json`, `plugin-hosts.json`, `telemetry-plugin.json`, `retired-providers` | Core records, written by effects of `plugin`. The desired set for OVH must not change | 10 |
@@ -99,7 +101,8 @@ The in-memory request ledger of `external_intake` becomes `seen_ops` (Stage 10).
 | `session_context`, `session_context_carrier`, `session_context_paid_consent`, `session_cleared_native`, `session_cleared_worker`, `session_fork`, `session_continued_from`, `session_spawned_from`, `session_created_by`, `session_handoff_resumed`, `session_subagent_parent`, `session_swarm_identity`, `session_workflow_agent_identity`, `session_trigger` | `session` lineage | 7 |
 | `session_hibernated`, `session_dormant_since`, `session_startup_history`, `session_startup_cleanup` | `session` state while the worker is stopped or its start failed | 7 |
 | `session_provider_auto_update`, `session_provider_update_when_idle`, `session_provider_reload_rollback`, `provider_update_failure`, `session_provider_auth_recovery` | `session` effects | 7 |
-| `session_trashed_with`, `session_sidebar_detached` | `library` | 7 |
+| `session_trashed_with` | `library` | 7 |
+| `session_sidebar_detached` | `session` lineage | 7 |
 | `delegation_task`, `session_sol_delegation`, `session_sol_delegation_delivery`, `session_sol_delegation_refusals` | `call` | 9 |
 | `transcript_anchors.calls_since_admission` | Ends when the anchors move | 6 |
 | `agent_tools`, `agent_review_effort`, `agent_turn_budget` | `agent` | 10 |
@@ -107,8 +110,13 @@ The in-memory request ledger of `external_intake` becomes `seen_ops` (Stage 10).
 | `machine_maintenance` | Core Machine record | 10 |
 | `provider_account_logout` | Core account record and its effect | 10 |
 
-The live table also has rows with `session.autoResume.default` (retired) and
-`session-create` (an operation ID, not a key). They are not imported.
+Not constants, but keys of the same table:
+
+| Keys | What they are | Target | Stage |
+| --- | --- | --- | --- |
+| `session-create:<digest>` | Receipts of created sessions (`store/creation_receipts.rs`). A repeated request gets the first answer instead of a second session, and pending ones are finished after a restart | `session`, seen commands | 7 |
+| `transcript_ledger:in_use`, `transcript_ledger:session:<id>`, `notification_ledger:in_use` | Notes that the ledger has the data, for a start without it | End with the main Store | 11 |
+| `session.autoResume.default` | Retired | Not imported | — |
 
 ## Hub memory per session (`struct Session`)
 
@@ -134,12 +142,12 @@ All retire with Stages 7 and 8. The code is deleted in Stage 11.
 
 | Fields | Target | Stage |
 | --- | --- | --- |
-| `sessions`, `reserved_session_ids`, `clear_epochs`, `context_edits`, `config_in_flight`, `restart_interrupted`, `lost_execution` | `session` | 7 |
+| `sessions`, `reserved_session_ids`, `clear_epochs`, `context_edits`, `config_in_flight`, `restart_interrupted`, `lost_execution`, `lost_drafts` | `session` | 7 |
 | `residency_store`, `residency_metrics`, `memory_ceilings` | Committed state in memory; the residency loader ends | 7 |
 | `agent_advance_reservations`, `agent_advance_gates` | Effect of `session` | 7 |
 | `order`, `folders`, `workspace_orders`, `folder_tx_in_flight`, `folder_tx_lock`, `purging_draft_folders`, `purged_sidebar_continuations` | `library` | 7 |
 | `draft_transfer_locks`, `draft_announcements` | Draft move operation; change message | 7 |
-| `subagent_start_leases`, `swarm_start_leases` | Work leases of `session` | 10 |
+| `subagent_start_leases` | Work leases of `session` | 10 |
 | `provider_update_offers`, `provider_reload_rollbacks`, `automatic_update_failed_sessions` | `plugin` and `session` | 7 |
 | `session_experiment_overrides`, `experiment_debug_pins` | `experiment` | 7, 8 |
 | `settings`, `rollover_policy_epoch`, `preference_announcements`, `review_default_receipts` | `principal`, `catalog` | 10 |
@@ -161,10 +169,11 @@ Fields of `AppState` in `rt/state.rs`:
 | --- | --- | --- |
 | `hub`, `store`, `persistence_health` | End | 11 |
 | `session_create_replays`, `lost_turns`, `session_maintenance` | `session` | 7 |
+| `session_supervisor` | Pack `session-supervisor`; observations and backoff are rebuilt at start | 10 |
 | `peer_watches`, `sol_delegation_gate`, `managed_calls` | `session`, `call` | 9 |
 | `background_commands`, `execution_preparations`, `execution_readiness`, `execution_closures` | `task`; process bindings in K3 | 9 |
 | `workspace_preparations`, `project_placement` | `project` | 10 |
-| `automations` | `automation` | 10 |
+| `automations`, `swarms` | Ways to the Packs `automation` and `swarm`, which have moved | 10 |
 | `extensions` (`memory`, `bindings`, `launches`, `mcp`) | K3 bindings and launch cache in Core; the Zion relay stays there | 10 |
 | `accounts`, `provider_auth`, `provider_auth_executors`, `usage` | Core account records and send gate; `quota` | 10 |
 | `plugins`, `plugin_storage`, `plugin_catalog`, `provider_catalog`, `plugin_lifecycle_fences`, `telemetry_resolution_plans`, `telemetry_recovery_plans`, `telemetry_binding_plans`, `telemetry_binding_fence`, `telemetry_writer_admission` | `plugin`, `catalog`; fences become the actor's own state | 10 |
@@ -228,12 +237,13 @@ Paths are short: `rt/` is `components/server-runtime/src/server/`, `acc/` is
 
 | Loop or task | Target | Stage |
 | --- | --- | --- |
-| Store writer `rt/background_jobs.rs`, `rt/persistence_lifetime.rs`, `rt/persistence_lifetime/` (`claim`, `domain`, `writer`) | End; `HomeWriter` | 7, 11 |
+| Store writer `rt/background_jobs.rs`, `rt/persistence_lifetime.rs`, `rt/persistence_lifetime/` (`claim`, `domain`, `writer`), `src/core/hub_in_flight.rs` | End; `HomeWriter` | 7, 11 |
 | Dispatch `rt/background_jobs/dispatch.rs`, `rt/send_delivery.rs`, `src/remote_runtime/prompt_tracking.rs` | Effect scheduler | 7 |
 | Timers `src/scheduler.rs`, `src/core/hub_wakeup.rs`, edit grace in `rt/client_commands.rs` | Wakes | 7 |
 | Startup `rt/startup_restore.rs`, `rt/startup_tasks.rs`, `rt/session_create_replay.rs`, runtime reconciliation, `src/subagent_transcripts.rs` | Recovery of pending messages and effects | 7 |
-| `src/core/hub_events.rs`, `src/remote_runtime.rs`, `src/remote_runtime/` (`pump_observation`, `inventory`, `native_admission`, `notice_recovery`, `reset_admission`) | Core ingest lane | 6 |
+| `src/core/hub_events.rs`, `src/remote_runtime.rs`, `src/remote_runtime/` (`pump_observation`, `inventory`, `native_admission`, `account_gate`, `notice_recovery`, `reset_admission`) | Core ingest lane | 6 |
 | `src/core/hub_provider_pins/reload_rollback.rs`, `rt/config_revert.rs`, `rt/session_provider_updates.rs` | Effects of `session` | 7 |
+| Session supervisor `rt/session_supervisor/mod.rs` | Its Pack; what it reads comes from `session` and `quota` | 10 |
 | Context `rt/session_context.rs`, `rt/session_context/` (`cancel`, `fork`, `fork/btw`, `rollover`, `settlement`) | `session` | 7 |
 | Memory and residency `rt/memory_reclaim.rs`, `rt/session_reclaim.rs`, `rt/session_maintenance.rs`, `rt/session_maintenance/crashed_workers.rs` | End for Hub memory; worker stop is an effect of `session` | 7 |
 | `rt/session_tasks`, session agent advance recovery | `session` | 7 |
@@ -250,7 +260,7 @@ Paths are short: `rt/` is `components/server-runtime/src/server/`, `acc/` is
 | Execution `rt/execution/recovery.rs`, `rt/execution/sessions.rs`, execution reconciler | Effects with K3 bindings | 9 |
 | Workspace `rt/workspace_preparation.rs`, `rt/colocated_preparation.rs`, code holdings | `project` effects | 10 |
 | Browsers `acc/standalone_browsers/lifecycle.rs`, `acc/provider_accounts/browser/` (`placement`, `shares`, `viewer`), browser observer | `task` and Core K3 | 9, 10 |
-| Account controls `acc/provider_accounts/controls/` (`logout`, `reconcile`), `acc/provider_accounts/revocation.rs` | Core generation and effects | 10 |
+| Account controls `acc/provider_accounts/controls/` (`claude`, `logout`, `reconcile`), `acc/provider_accounts/revocation.rs` | Core generation and effects | 10 |
 | Usage `acc/provider_accounts/usage.rs`, `acc/provider_accounts/usage/` (`portable`, `portable/renewal`, `reset`, `reset/schedule`, `eval_snapshots`), `rt/provider_reset_timer.rs`, `rt/quota_actor.rs`, usage broadcast | `quota` wakes and effects | 10 |
 | Usage views `rt/usage_api.rs`, `src/usage.rs`, `src/usage/eval_snapshots.rs`, `rt/cache_metrics_api/heartbeat.rs` | Projection built in memory; the heartbeat is an effect of `session` with the same rules as today | 10 |
 | Login `rt/provider_auth_flow/reconciler.rs`, shared authentication adoption | Core effects | 10 |
@@ -261,11 +271,11 @@ Paths are short: `rt/` is `components/server-runtime/src/server/`, `acc/` is
 | Agents `rt/agents/defaults.rs`, `rt/agents/replace.rs`, agents policy | `agent` | 10 |
 | Portolan `src/portolan/mirror.rs`, `src/portolan/mirror/io.rs` | `catalog` effects | 10 |
 | Superagent, `rt/local_operator.rs`, `rt/external_intake.rs`, notifications and web push | `session` and `principal` effects | 10 |
-| Drafts `rt/draft_documents/trash_routes.rs`, `rt/draft_documents/folder_trash_routes.rs`, `rt/doc_translation/service.rs` | `doc` and `library` | 7 |
+| Drafts `rt/draft_documents/trash_routes.rs`, `rt/draft_documents/folder_trash_routes.rs`, `rt/doc_translation/service.rs` | `library` | 7 |
 | Experiments guardrail watcher | `experiment` wake | 7, 8 |
 | Evals `rt/evals/mod.rs`, `rt/evals/projectors.rs`, evals capture, `components/store/src/store/cache_events/collector.rs` | Projection with a cursor | 6, 10 |
 | Agent API jobs `api/agent_api/` (`code_reads`, `code_reads/codex_push`, `code_reads/post_edit_inspect`, `control/apply`, `query/checker`, `sandbox`), `src/agent_mcp.rs`, `src/agent_mcp/binding.rs`, `rt/capability_exposure.rs` | Stays at the edge; a durable result is an effect | 10 |
-| Client sockets `rt/client_ws.rs`, `rt/client_commands/open.rs` | Stays at the edge; reads committed state | 7 |
+| Client sockets `rt/client_ws.rs`, `rt/client_ws/fanout.rs`, `rt/client_commands/open.rs` | Stays at the edge; reads committed state | 7 |
 | Code tools `components/server-code/`, `components/server-code-buffers/`, `src/code_adapter.rs`, `src/code_review/git.rs`, `rt/spec_review/vasco.rs`, `src/workspace_extensions/runtime.rs` | Stays in Core; no durable state | — |
 | Telemetry and logs `components/server-telemetry/`, `components/sqlite-observe/`, `src/logs/` (`capture`, `source`), `src/observability.rs`, `src/observability_overview.rs`, `src/performance_query.rs`, `src/ui_logs.rs`, `src/ui_logs/writer.rs`, `rt/signal_digest` | Stays in Core; not session state | — |
 | Configuration `src/config/file_buffers.rs`, `src/config/handle.rs` | Stays in Core | — |
@@ -276,20 +286,103 @@ Processes on the Machine (`components/machine`, `src/worker.rs`,
 `src/supervisor`) are not part of the Controller. They keep their role. The
 worker's event buffer becomes the only copy of output between send and commit.
 
+## What nobody works on
+
+Checked on 2026-12-23 at `0d06be085` against the live main Store, the code and
+the open branches. The list above names all 205 tables, all settings keys, all
+fields of `Session` and all `StoreWrite` messages. Having a target is not the
+same as having somebody who moves it. **The old server cannot be switched off
+while a row of this section is open.**
+
+Covered elsewhere and not repeated here: sessions, transcripts, `library`, draft
+documents, `catalog` with `agents`, calls with notices, watches, tasks and
+workflows (design only), accounts, auth, Machines, quota and usage ingest (design
+only), preferences (moved), notifications (built, not in use).
+
+### Domains
+
+| Domain | Tables or files | Rows | What is missing |
+| --- | --- | --- | --- |
+| Plugins | `plugin_install_operations`, `plugin_uninstall_operations` and their resolutions; `machine-plugins.json`, `plugin-hosts.json` | 1616, 20 | A design. The operations lock `machines`, so they follow the Machine registry. Needs a check that the desired set for OVH does not change |
+| Projects | `project-placement.json`, `workspace_preparations`, placement and defaults | 1 file | A design of `project`. Session creation and folders read it |
+| Agent API receipts | `agent_api_operations` | 4930 | Who splits them: a receipt belongs to the actor that executed the command, and there are many |
+| Subagents | `subagent_sessions`, `subagent_turns`, `subagent_notices`, `subagent_events` | 77k events | A design. The events are a transcript, so the transcript reader has to know this second kind |
+| Experiments | `experiments` and four tables | 3 | Moves with session creation, also the native Claude path. No design |
+| Widgets and pinned documents | `session_widgets` and six tables, `session_doc_snapshots`, `session_pinned_docs` | 12, 60, 46 | A design of the `doc` side. Clear and purge delete them in the session's transaction |
+| Incidents | `runtime_incidents` | 7729 | A design of `signal`. The event batch and `RecordOccurrence` write it; Evals, digest and overview read it |
+| Task acknowledgements | `task_acknowledgements` | 9 | Goes to `principal`, but with a foreign key to `sessions`; the notification handler reads it before each push |
+| Notification outbox | `notification_intents` | 900 a week | Its writers are the event batch and calls. It ends with them and is nobody's step yet |
+| Push subscriptions | `web_push_subscriptions`, capabilities | 0 | A Core table. The sign-in session owns a subscription, so with auth |
+| Cache facts | `session_cache_events`, `turn_cache_facts`, `turn_cache_backfill_state` | 73k, 17k, 1 | Projection from the transcript exists for `turn_cache_facts` (transcript reader). The other two have no step |
+| Experiment facts | `experiment_mcp_call_facts` | 201 | With Evals |
+| Route receipts | `route_receipts` | 1365 | With calls; not in that design |
+| Evals | `evals.sqlite` and its sources | — | See the next table |
+| Translation cache | `doc_translation_cache` | 365 | Nothing depends on it. Move or drop |
+| Telemetry binding | `telemetry_binding_journal`, `telemetry-plugin.json` | 0 | With plugins |
+| Portolan audit and approvals | `portolan_approvals`, `portolan_audit`, `portolan_outbox`, `portolan_watermark` | 0 | Written in the transactions of agents, routes and accounts, so with `catalog`; that design leaves the outbox open |
+| Artifacts | `artifacts` | directory | Copy into the CAS, and a reader for the old paths |
+
+**Proposed slices**, smallest first. None touches sessions, accounts, auth,
+secrets, `plugins/` files or the launch of Claude. 1 to 3 change no behavior.
+
+1. Incidents: every statement on `runtime_incidents` alone in
+   `store/runtime_incidents.rs`, with the same recorded answers on both backends.
+   Left outside are the joins of the diagnostic log and of Evals. Done.
+2. Evals sources: one interface per domain instead of SQL on foreign tables, so
+   that a move has to provide the source.
+3. The check of this list, described at the end. Done.
+4. Translation cache: a Core table, or dropped. It can be computed again, but
+   that costs model calls, so the owner decides.
+5. Task acknowledgements into `principal`, with a ledger format of its own.
+6. Incidents into `signal`, after the event batch has moved.
+
+### Readers that are not in the Controller
+
+They open the main Store by its path or name its tables. They fail, or worse
+read an old state, when the data has moved.
+
+| Reader | Reads | Needed |
+| --- | --- | --- |
+| Backup on the host and off-site, in Columbus | The whole main Store, required; the Home ledger with its Objects, where a failure is only a warning | A missing Home has to fail as well once it holds what no other file has; preferences are there already. At the end both without the main Store |
+| Daily model audit `.agents/skills/model-intel/scripts/field.ts`, `periodic-audit.ts` | `managed_agent_calls`, `provider_usage_events` | A read API or a projection, before calls and usage move |
+| `tools/context-rollover-report.ts` | `events` | Refuses a moved session already on the branch of the transcript reader; then the read API |
+| CLI `machine-enroll`, `machine-revoke`, `store-copy` in `components/cli/src/cli.rs` | Open and migrate the main Store | The first two with the Machine registry; the last one ends |
+
+### Reads inside the Controller that go stale without an error
+
+A moved domain leaves its table behind. A query that still joins it gets an
+answer, only the wrong one. These exist today:
+
+| Query | Reads | Effect |
+| --- | --- | --- |
+| `store/eval_sources/` | 12 or more tables of all domains with SQL | Each move silently empties a source of Evals. Only the `events` part is being moved |
+| The model audit, `cache-telemetry.ts` | `events`, to see that no turn lacks its cache facts | New turns of a moved session are not there. The audit says "unknown" as soon as one session has moved. Next: the Store's own answer, once the transcript reader is integrated |
+
+Two tables look like such readers and are not. `automation_runs` in
+`eval_sources/context.rs` only names the origin of a session when its execution
+binding does not, and the binding of a run says it.
+
+`swarm_members` is read there, in `child_capacity.rs`,
+`provider_accounts/revocation/completion.rs` and `session_metadata.rs`. No code
+writes it any more, and nothing is missing: a Swarm worker starts as a subagent
+and is in `subagent_sessions`, which each of these queries reads as well. They
+must not ask the ledger, or a worker counts twice. The dead branches go with the
+table.
+
 ## How this list stays complete
 
-Stage 2 adds a check to `just structure-check`, next to the present write
-inventory (`tools/check-session-mutation-inventory.ts`). It reads the names from
-the code and fails if one has no row here, or if a row names nothing:
+`just legacy-inventory-check`, part of `just structure-check`, reads the names
+from the code. It fails if one has no row here, if a row has no target or no
+stage, or if a row names nothing:
 
 | Kind | Source |
 | --- | --- |
-| Tables | A Store migrated from the SQLite and PostgreSQL trees, so that dropped tables do not count |
+| Tables | The SQLite migrations, run in memory, and the statements of the PostgreSQL ones, so that dropped tables do not count |
 | Settings keys | All constants in `components/store/src/model/settings_keys.rs` |
 | Hub fields and messages | `HubInner`, `Session` and `StoreWrite` in `src/core.rs` |
-| Shared memory | Fields of `AppState`; every `static` with a lock, map, channel or notifier in Controller code. A constant that needs such a type is marked in the code |
-| Files | One new registry of data directory names. A path joined to the data directory outside it fails the check |
-| Loops | Task and thread starts in Controller code outside tests |
+| Fields of `AppState` | `components/server-runtime/src/server/state.rs` |
 
-The statics and files above come from a text search, because no registry exists
-for them yet. The first run of the check is what proves these two lists.
+Four lists have no such source and are compared by hand, the last time on
+2026-12-23: statics, files in the data directory, loops, and settings keys that
+SQL writes without a constant. A row also does not say that somebody works on it;
+that is the section above.

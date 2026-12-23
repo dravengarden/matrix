@@ -150,6 +150,7 @@ session_mutation_receipts
 session_native_conversations
 session_pinned_docs
 session_policy_intents
+session_reservations
 session_turn_completions
 session_widget_clears
 session_widget_html_stage_begins

@@ -48,6 +48,8 @@ const FIRST_RETRY_MS: i64 = 5_000;
 const LEASE_MS: i64 = 30_000;
 const RETENTION_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
 const PRUNE_EVERY_TICKS: u64 = 3_600;
+const MEASURE_EVERY_TICKS: u64 = 60;
+const OVERDUE_WARNING_SECONDS: i64 = 300;
 const MARKER_MAX_BYTES: usize = 64;
 
 fn now_ms() -> i64 {
@@ -63,6 +65,14 @@ pub struct Counters {
     failed: AtomicU64,
     deferred: AtomicU64,
     expired: AtomicU64,
+    /// Pushes of the Home started again without a report of the first try. The
+    /// device may have had the first one.
+    repeated: AtomicU64,
+    /// Seconds since the oldest waiting work was due.
+    overdue_seconds: AtomicU64,
+    /// Where deliveries are kept: 0 nowhere, so none go out; 1 the main Store;
+    /// 2 the Home.
+    place: AtomicU64,
 }
 
 pub static COUNTERS: Counters = Counters {
@@ -71,21 +81,27 @@ pub static COUNTERS: Counters = Counters {
     failed: AtomicU64::new(0),
     deferred: AtomicU64::new(0),
     expired: AtomicU64::new(0),
+    repeated: AtomicU64::new(0),
+    overdue_seconds: AtomicU64::new(0),
+    place: AtomicU64::new(0),
 };
 
 impl Counters {
     pub fn prometheus(&self) -> String {
         [
-            ("sent", &self.sent),
-            ("retried", &self.retried),
-            ("failed", &self.failed),
-            ("deferred", &self.deferred),
-            ("expired", &self.expired),
+            ("sent_total", "counter", &self.sent),
+            ("retried_total", "counter", &self.retried),
+            ("failed_total", "counter", &self.failed),
+            ("deferred_total", "counter", &self.deferred),
+            ("expired_total", "counter", &self.expired),
+            ("repeated_total", "counter", &self.repeated),
+            ("overdue_seconds", "gauge", &self.overdue_seconds),
+            ("place", "gauge", &self.place),
         ]
         .iter()
-        .map(|(name, value)| {
+        .map(|(name, kind, value)| {
             format!(
-                "# TYPE cowboy_notification_{name}_total counter\ncowboy_notification_{name}_total {}\n",
+                "# TYPE cowboy_notification_{name} {kind}\ncowboy_notification_{name} {}\n",
                 value.load(Ordering::Relaxed)
             )
         })
@@ -546,8 +562,10 @@ async fn send_group(
     let mut outcomes = Vec::new();
     for delivery in group {
         let intent = &delivery.intent;
-        if intent.expires_at_ms > now
-            && subscription.owner_user_id == intent.owner_user_id
+        if intent.expires_at_ms <= now {
+            COUNTERS.expired.fetch_add(1, Ordering::Relaxed);
+            outcomes.push((delivery, Outcome::Dropped));
+        } else if subscription.owner_user_id == intent.owner_user_id
             && prefs.wants(intent.category, &intent.session_id)
             && deliverable(state, store, intent).await?
         {
@@ -694,6 +712,23 @@ async fn tick(state: &AppState, store: &Store, place: &Place, now: i64) -> anyho
     Ok(())
 }
 
+/// Measure how late delivery is. A lost push has no other sign.
+async fn measure(store: &Store, place: &Place, on: bool, now: i64) -> anyhow::Result<()> {
+    let due = if on {
+        place.oldest_due(store).await?
+    } else {
+        None
+    };
+    let late = due.map_or(0, |due| now.saturating_sub(due).max(0) / 1_000);
+    COUNTERS
+        .overdue_seconds
+        .store(late.unsigned_abs(), Ordering::Relaxed);
+    if late > OVERDUE_WARNING_SECONDS {
+        tracing::warn!(late, "a task notification waits too long");
+    }
+    Ok(())
+}
+
 pub async fn run(state: Arc<AppState>, mut shutdown: watch::Receiver<bool>) {
     let Some(store) = state.store.clone() else {
         return;
@@ -717,10 +752,14 @@ pub async fn run(state: Arc<AppState>, mut shutdown: watch::Receiver<bool>) {
         }
         ticks = ticks.wrapping_add(1);
         let now = now_ms();
-        if state.service_config.get(&NOTIFICATIONS_DELIVERY)
-            && let Err(error) = tick(&state, &store, &place, now).await
-        {
+        let on = state.service_config.get(&NOTIFICATIONS_DELIVERY);
+        if on && let Err(error) = tick(&state, &store, &place, now).await {
             tracing::warn!(%error, "task notification tick failed");
+        }
+        if ticks.is_multiple_of(MEASURE_EVERY_TICKS)
+            && let Err(error) = measure(&store, &place, on, now).await
+        {
+            tracing::warn!(%error, "measuring task notifications failed");
         }
         if ticks.is_multiple_of(PRUNE_EVERY_TICKS)
             && let Err(error) = store.prune_notifications(now - RETENTION_MS).await

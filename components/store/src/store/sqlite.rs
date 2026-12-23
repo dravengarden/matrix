@@ -76,32 +76,6 @@ async fn revoke_active_client_session_sqlite(
     Ok(())
 }
 
-fn merge_jsonb_values(
-    existing: Option<serde_json::Value>,
-    update: serde_json::Value,
-) -> serde_json::Value {
-    match (existing, update) {
-        (None, update) => update,
-        (Some(serde_json::Value::Object(mut existing)), serde_json::Value::Object(update)) => {
-            existing.extend(update);
-            serde_json::Value::Object(existing)
-        }
-        (Some(serde_json::Value::Array(mut existing)), serde_json::Value::Array(update)) => {
-            existing.extend(update);
-            serde_json::Value::Array(existing)
-        }
-        (Some(serde_json::Value::Array(mut existing)), update) => {
-            existing.push(update);
-            serde_json::Value::Array(existing)
-        }
-        (Some(existing), serde_json::Value::Array(mut update)) => {
-            update.insert(0, existing);
-            serde_json::Value::Array(update)
-        }
-        (Some(existing), update) => serde_json::Value::Array(vec![existing, update]),
-    }
-}
-
 #[derive(sqlx::FromRow)]
 struct SqliteMachineRow {
     id: String,
@@ -4831,7 +4805,6 @@ impl SqliteStorage {
             &mut transaction,
             events,
             &newly_inserted_turn_ends,
-            timestamp,
         )
         .await?;
         sql::commit(transaction)
@@ -5134,99 +5107,6 @@ impl SqliteStorage {
         Ok(u64::try_from(reclaimed_pages.saturating_mul(page_size)).unwrap_or(0))
     }
 
-    pub(super) async fn upsert_runtime_incident(
-        &self,
-        incident: &RuntimeIncidentWrite,
-    ) -> Result<()> {
-        let mut detail = incident.detail.clone();
-        strip_nul(&mut detail);
-        let id = strip_nul_str(&incident.id);
-        let mut connection = sql::acquire(&self.pool)
-            .await
-            .context("acquire SQLite incident connection")?;
-        let mut transaction = sql::immediate_conn(&mut connection, "runtime_incidents::upsert")
-            .await
-            .context("begin SQLite incident transaction")?;
-        let existing = sql::query_scalar::<_, serde_json::Value>(
-            "SELECT detail FROM runtime_incidents WHERE id = ?1",
-        )
-        .bind(id.as_ref())
-        .fetch_optional(&mut *transaction)
-        .await
-        .context("load existing SQLite incident detail")?;
-        let detail = merge_jsonb_values(existing, detail);
-        let timestamp = now_ms();
-        sql::query(
-            "INSERT INTO runtime_incidents (id, occurred_at_ms, source, classification, severity, \
-             state, summary, fingerprint, session_id, client_id, machine_id, trace_id, build, \
-             evidence_start_ms, evidence_end_ms, detail) VALUES ( \
-             ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, \
-             COALESCE(?11, (SELECT machine_id FROM sessions WHERE id = ?9)), \
-             ?12, ?13, ?14, ?15, ?16) \
-             ON CONFLICT (id) DO UPDATE SET updated_at_ms = ?17, \
-             evidence_end_ms = max(runtime_incidents.evidence_end_ms, excluded.evidence_end_ms), \
-             detail = excluded.detail",
-        )
-        .bind(id.as_ref())
-        .bind(incident.occurred_at_ms)
-        .bind(strip_nul_str(&incident.source).as_ref())
-        .bind(strip_nul_str(&incident.classification).as_ref())
-        .bind(strip_nul_str(&incident.severity).as_ref())
-        .bind(strip_nul_str(&incident.state).as_ref())
-        .bind(strip_nul_str(&incident.summary).as_ref())
-        .bind(strip_nul_str(&incident.fingerprint).as_ref())
-        .bind(incident.session_id.as_deref())
-        .bind(incident.client_id.as_deref())
-        .bind(incident.machine_id.as_deref())
-        .bind(incident.trace_id.as_deref())
-        .bind(incident.build.as_deref())
-        .bind(incident.evidence_start_ms)
-        .bind(incident.evidence_end_ms)
-        .bind(detail)
-        .bind(timestamp)
-        .execute(&mut *transaction)
-        .await
-        .context("UPSERT SQLite runtime incident")?;
-        sql::commit(transaction)
-            .await
-            .context("commit SQLite runtime incident")?;
-        Ok(())
-    }
-
-    pub(super) async fn recover_runtime_incident(
-        &self,
-        session_id: &str,
-        recovered_at_ms: i64,
-        outcome: &str,
-    ) -> Result<u64> {
-        let result = sql::query(
-            "UPDATE runtime_incidents SET state = 'recovered', recovered_at_ms = ?2, \
-             recovery_outcome = ?3, updated_at_ms = ?4 WHERE session_id = ?1 \
-             AND source = 'controller' AND state = 'active'",
-        )
-        .bind(session_id)
-        .bind(recovered_at_ms)
-        .bind(outcome)
-        .bind(now_ms())
-        .execute(&self.pool)
-        .await
-        .with_context(|| format!("recover SQLite runtime incident for {session_id}"))?;
-        Ok(result.rows_affected())
-    }
-
-    pub(super) async fn runtime_incidents(&self, limit: i64) -> Result<Vec<RuntimeIncident>> {
-        sql::query_as(
-            "SELECT id, occurred_at_ms, updated_at_ms, source, classification, severity, state, \
-             summary, fingerprint, session_id, client_id, machine_id, trace_id, build, \
-             evidence_start_ms, evidence_end_ms, detail, recovered_at_ms, recovery_outcome \
-             FROM runtime_incidents ORDER BY occurred_at_ms DESC LIMIT ?1",
-        )
-        .bind(limit.clamp(1, 500))
-        .fetch_all(&self.pool)
-        .await
-        .context("SELECT SQLite runtime incidents")
-    }
-
     pub(super) async fn storage_metrics(&self) -> Result<(i64, i64, i64)> {
         let page_count: i64 = sql::query_scalar("PRAGMA page_count")
             .fetch_one(&self.pool)
@@ -5461,16 +5341,7 @@ impl SqliteStorage {
         id: &str,
     ) -> Result<Option<DiagnosticLogDetail>> {
         if let Some(incident_id) = id.strip_prefix("runtime:") {
-            let incident: Option<RuntimeIncident> = sql::query_as(
-                "SELECT id, occurred_at_ms, updated_at_ms, source, classification, severity, \
-                 state, summary, fingerprint, session_id, client_id, machine_id, trace_id, build, \
-                 evidence_start_ms, evidence_end_ms, detail, recovered_at_ms, recovery_outcome \
-                 FROM runtime_incidents WHERE id = ?1",
-            )
-            .bind(incident_id)
-            .fetch_optional(&self.pool)
-            .await
-            .context("load SQLite runtime diagnostic detail")?;
+            let incident = self.runtime_incident(incident_id).await?;
             return Ok(incident.map(|incident| runtime_diagnostic_detail(id, incident)));
         }
         if let Some(action_id) = id.strip_prefix("automation:") {

@@ -325,7 +325,7 @@ async fn run(
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::server) mod tests {
     use super::*;
     use crate::server::automations::ledger::tests::decide;
     use crate::server::capability_exposure::test_support::OWNER_ID;
@@ -707,6 +707,35 @@ mod tests {
         })
     }
 
+    /// Adopt `set` with the approval that a person gives for exactly this.
+    pub(in crate::server) async fn adopt_approved(
+        db: &Store,
+        account: &str,
+        id: &str,
+        revision: i64,
+        set: &[crate::store::policy_profiles::registry::Selection],
+    ) -> Result<i64> {
+        use crate::store::{
+            policy_profiles::registry::adoption_digest, portolan::authorization::authorized,
+        };
+        let mut proof = capture_fixture(db).await?;
+        let registry = db.provider_accounts(OWNER_ID).await?;
+        let member = registry
+            .accounts
+            .iter()
+            .find(|a| a.id.as_str() == account)
+            .unwrap();
+        let digest = adoption_digest(OWNER_ID, id, revision, set);
+        proof.digest = digest.clone();
+        PatchApproval {
+            digest,
+            registry: registry.revision,
+            admission: member.admission_revision.unwrap_or(registry.revision),
+        }
+        .bind(&mut proof);
+        authorized(proof, db.adopt_resources(OWNER_ID, id, revision, set)).await
+    }
+
     #[tokio::test]
     async fn policy_profiles_authorized_standalone_additions_pin_both_heads() -> Result<()> {
         standalone_additions(true).await
@@ -718,10 +747,7 @@ mod tests {
     }
 
     async fn standalone_additions(server: bool) -> Result<()> {
-        use crate::store::{
-            policy_profiles::registry::{Resource, Selection as Pin, adoption_digest},
-            portolan::authorization::authorized,
-        };
+        use crate::store::policy_profiles::registry::{Resource, Selection as Pin};
         let fixture = peer_notices::tests::fixture().await;
         let state = &fixture.state;
         let (id, account) = tests_support::seed(state, "codex").await?;
@@ -747,25 +773,8 @@ mod tests {
                 constraints: None,
             });
         }
-        let mut proof = capture_fixture(db).await?;
-        let registry = db.provider_accounts(OWNER_ID).await?;
-        let member = registry
-            .accounts
-            .iter()
-            .find(|a| a.id.as_str() == account)
-            .unwrap();
-        let digest = adoption_digest(OWNER_ID, &id, 1, &set);
-        proof.digest = digest.clone();
-        PatchApproval {
-            digest,
-            registry: registry.revision,
-            admission: member.admission_revision.unwrap_or(registry.revision),
-        }
-        .bind(&mut proof);
-        assert_eq!(
-            authorized(proof, db.adopt_resources(OWNER_ID, &id, 1, &set)).await?,
-            2
-        );
+        let account = account.as_str();
+        assert_eq!(adopt_approved(db, account, &id, 1, &set).await?, 2);
         let next = db.agent_revision(OWNER_ID, &id, 2).await?.unwrap();
         assert_eq!(next.skills, ["review"]);
         assert_eq!(

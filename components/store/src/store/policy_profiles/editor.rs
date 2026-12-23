@@ -3,27 +3,20 @@
 use super::{
     EffectivePolicy,
     registry::{Resource, Selection},
+    rules,
 };
-use crate::store::{StorageBackend, Store, observed_sql as sql};
+use crate::store::{Store, agents::source::ProfileHead};
 use anyhow::{Context as _, Result, ensure};
 
 impl Store {
     pub async fn profile_head(&self, owner: &str, id: &str) -> Result<(i64, EffectivePolicy)> {
-        const QUERY: &str = "SELECT revision,payload,digest,archived FROM policy_profiles WHERE owner_user_id=$1 AND id=$2 ORDER BY revision DESC LIMIT 1";
-        macro_rules! read {
-            ($db:expr) => {
-                sql::query_as(QUERY)
-                    .bind(owner)
-                    .bind(id)
-                    .fetch_optional(&$db.pool)
-                    .await?
-            };
-        }
-        let (n, data, digest, archived): (i64, String, String, bool) = match &self.backend {
-            StorageBackend::Postgres(db) => read!(db),
-            StorageBackend::Sqlite(db) => read!(db),
-        }
-        .context("profile_missing")?;
+        let head = self.catalog().profile_head(owner, id).await?;
+        let ProfileHead {
+            revision: n,
+            payload: data,
+            digest,
+            archived,
+        } = head.context("profile_missing")?;
         ensure!(
             !archived && crate::digest::hex_sha256(data.as_bytes()) == digest,
             "profile_unavailable"
@@ -107,22 +100,7 @@ impl Store {
             .into_iter()
             .map(|b| b.selection)
             .collect::<Vec<_>>();
-        let sole = set.iter().filter(|p| p.id.starts_with("pol-")).count() == 1;
-        let selected = set
-            .iter_mut()
-            .find(|p| p.id == profile.id || sole && p.id.starts_with("pol-"))
-            .context("profile_missing")?;
-        ensure!(
-            profile.id.starts_with("pol-")
-                && (profile.id != selected.id || profile.revision > selected.revision)
-                && profile
-                    .constraints
-                    .as_ref()
-                    .is_none_or(|c| Some(c) == selected.constraints.as_ref()),
-            "resource_conflict"
-        );
-        selected.id = profile.id;
-        selected.revision = profile.revision;
+        rules::with_profile(&mut set, profile)?;
         self.adopt_resources(owner, agent, expected, &set).await
     }
 }

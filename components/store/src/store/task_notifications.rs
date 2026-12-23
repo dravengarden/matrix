@@ -127,6 +127,12 @@ impl Store {
         )
     }
 
+    /// When the oldest occurrence that still waits was due, and with
+    /// `deliveries` also the oldest delivery that is kept here.
+    pub async fn oldest_due_notification(&self, deliveries: bool) -> Result<Option<i64>> {
+        dispatch!(self, oldest_due_notification(deliveries))
+    }
+
     pub async fn prune_notifications(&self, created_before_ms: i64) -> Result<()> {
         dispatch!(self, prune_notifications(created_before_ms))
     }
@@ -382,6 +388,19 @@ macro_rules! implementation {
                 .await
                 .context("UPDATE notification delivery retry")?;
                 Ok(())
+            }
+
+            async fn oldest_due_notification(&self, deliveries: bool) -> Result<Option<i64>> {
+                sql::query_scalar(
+                    "SELECT MIN(at) FROM (SELECT due_at_ms AS at FROM notification_intents \
+                     WHERE state = 'pending' AND expanded_at_ms IS NULL \
+                     UNION ALL SELECT next_attempt_at_ms FROM notification_deliveries \
+                     WHERE state = 'pending' AND $1) AS waiting",
+                )
+                .bind(deliveries)
+                .fetch_one(&self.pool)
+                .await
+                .context("SELECT oldest waiting notification")
             }
 
             async fn prune_notifications(&self, created_before_ms: i64) -> Result<()> {

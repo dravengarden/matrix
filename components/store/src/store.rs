@@ -83,9 +83,10 @@ mod passkey_step_up;
 pub mod prompt_dispatches;
 mod provider_reload;
 pub mod route_receipts;
+mod runtime_incidents;
 pub mod serialized_requirements;
 mod session_trash;
-pub use session_trash::{StartupFailureTrashCheck, TrashIdleResult};
+pub use session_trash::{StartupFailureTrashCheck, TrashIdleResult, reservations};
 pub mod subagents;
 pub mod worker_tasks;
 pub mod workflows;
@@ -149,6 +150,7 @@ pub mod task_notifications;
 mod telemetry_bindings;
 pub mod transcript_anchors;
 pub mod transcript_source;
+mod transcript_steps;
 pub mod transcripts;
 pub mod turn_cache_facts;
 mod usage_execution;
@@ -520,6 +522,7 @@ pub struct Store {
     cardea_v4_subject: Option<std::sync::Arc<str>>,
     advance_policy: std::sync::Arc<std::sync::OnceLock<session_agents::advance::Resolver>>,
     portolan: std::sync::Arc<portolan::Barrier>,
+    library: std::sync::Arc<library::Place>,
     agent_use: std::sync::Arc<std::sync::OnceLock<agents::AgentUseCheck>>,
     backend: StorageBackend,
     passkey_storage: std::sync::Arc<crate::core_passkeys::PasskeyBinding>,
@@ -1346,6 +1349,7 @@ macro_rules! dispatch_storage {
     };
 }
 pub mod cardea_v4;
+pub mod library;
 
 impl Store {
     /// Connect to the durable store selected by the URL scheme.
@@ -1859,10 +1863,6 @@ impl Store {
         dispatch_storage!(self, load_wakeups())
     }
 
-    pub async fn update_session_order(&self, order: &[String]) -> Result<()> {
-        dispatch_storage!(self, update_session_order(order))
-    }
-
     pub async fn delete_session(&self, session_id: &str) -> Result<()> {
         dispatch_storage!(self, delete_session(session_id))?;
         self.forget_deleted_session(session_id).await;
@@ -1896,26 +1896,6 @@ impl Store {
 
     pub async fn native_login_generation_digests(&self) -> Result<Vec<String>> {
         dispatch_storage!(self, native_login_generation_digests())
-    }
-
-    pub async fn upsert_runtime_incident(&self, incident: &RuntimeIncidentWrite) -> Result<()> {
-        dispatch_storage!(self, upsert_runtime_incident(incident))
-    }
-
-    pub async fn recover_runtime_incident(
-        &self,
-        session_id: &str,
-        recovered_at_ms: i64,
-        outcome: &str,
-    ) -> Result<u64> {
-        dispatch_storage!(
-            self,
-            recover_runtime_incident(session_id, recovered_at_ms, outcome)
-        )
-    }
-
-    pub async fn runtime_incidents(&self, limit: i64) -> Result<Vec<RuntimeIncident>> {
-        dispatch_storage!(self, runtime_incidents(limit))
     }
 
     /// Fetch one page plus a lookahead row so callers can determine whether to emit a cursor.
@@ -5944,13 +5924,7 @@ impl PostgresStorage {
                 .context("INSERT notification intent")?;
         }
         managed_calls::project_events_pg(&mut tx, events, created_at_ms).await?;
-        turn_cache_facts::project_events_pg(
-            &mut tx,
-            events,
-            &newly_inserted_turn_ends,
-            created_at_ms,
-        )
-        .await?;
+        turn_cache_facts::project_events_pg(&mut tx, events, &newly_inserted_turn_ends).await?;
         sql::commit(tx).await.context("commit event batch")?;
         Ok(())
     }
@@ -6239,86 +6213,6 @@ impl PostgresStorage {
     #[allow(clippy::unused_self)]
     pub fn reclaim_free_pages(&self) -> impl std::future::Future<Output = Result<u64>> {
         std::future::ready(Ok(0))
-    }
-
-    /// Insert an incident idempotently. Raw evidence is retained in local logs;
-    /// this row is the durable index and recovery record.
-    pub async fn upsert_runtime_incident(&self, incident: &RuntimeIncidentWrite) -> Result<()> {
-        let mut detail = incident.detail.clone();
-        strip_nul(&mut detail);
-        sql::query(
-            "INSERT INTO runtime_incidents (id, occurred_at, source, classification, severity, \
-             state, summary, fingerprint, session_id, client_id, machine_id, trace_id, build, \
-             evidence_start, evidence_end, detail) VALUES ( \
-             $1, to_timestamp($2::double precision / 1000), $3, $4, $5, $6, $7, $8, $9, $10, \
-             COALESCE($11, (SELECT machine_id FROM sessions WHERE id = $9)), \
-             $12, $13, to_timestamp($14::double precision / 1000), \
-             to_timestamp($15::double precision / 1000), $16) \
-             ON CONFLICT (id) DO UPDATE SET updated_at = now(), \
-             evidence_end = GREATEST(runtime_incidents.evidence_end, EXCLUDED.evidence_end), \
-             detail = runtime_incidents.detail || EXCLUDED.detail",
-        )
-        .bind(strip_nul_str(&incident.id).as_ref())
-        .bind(incident.occurred_at_ms)
-        .bind(strip_nul_str(&incident.source).as_ref())
-        .bind(strip_nul_str(&incident.classification).as_ref())
-        .bind(strip_nul_str(&incident.severity).as_ref())
-        .bind(strip_nul_str(&incident.state).as_ref())
-        .bind(strip_nul_str(&incident.summary).as_ref())
-        .bind(strip_nul_str(&incident.fingerprint).as_ref())
-        .bind(incident.session_id.as_deref())
-        .bind(incident.client_id.as_deref())
-        .bind(incident.machine_id.as_deref())
-        .bind(incident.trace_id.as_deref())
-        .bind(incident.build.as_deref())
-        .bind(incident.evidence_start_ms)
-        .bind(incident.evidence_end_ms)
-        .bind(detail)
-        .execute(&self.pool)
-        .await
-        .context("UPSERT runtime incident")?;
-        Ok(())
-    }
-
-    /// Mark every active controller runtime incident for a session as recovered.
-    /// Terminal failed-turn and command-error records remain immutable evidence.
-    pub async fn recover_runtime_incident(
-        &self,
-        session_id: &str,
-        recovered_at_ms: i64,
-        outcome: &str,
-    ) -> Result<u64> {
-        let done = sql::query(
-            "UPDATE runtime_incidents SET state = 'recovered', \
-             recovered_at = to_timestamp($2::double precision / 1000), \
-             recovery_outcome = $3, updated_at = now() WHERE session_id = $1 \
-               AND source = 'controller' AND state = 'active'",
-        )
-        .bind(session_id)
-        .bind(recovered_at_ms)
-        .bind(outcome)
-        .execute(&self.pool)
-        .await
-        .with_context(|| format!("recover runtime incident for {session_id}"))?;
-        Ok(done.rows_affected())
-    }
-
-    /// Query recent incident summaries, newest first.
-    pub async fn runtime_incidents(&self, limit: i64) -> Result<Vec<RuntimeIncident>> {
-        sql::query_as(
-            "SELECT id, (extract(epoch FROM occurred_at) * 1000)::bigint AS occurred_at_ms, \
-             (extract(epoch FROM updated_at) * 1000)::bigint AS updated_at_ms, source, \
-             classification, severity, state, summary, fingerprint, session_id, client_id, \
-             machine_id, trace_id, build, \
-             (extract(epoch FROM evidence_start) * 1000)::bigint AS evidence_start_ms, \
-             (extract(epoch FROM evidence_end) * 1000)::bigint AS evidence_end_ms, detail, \
-             (extract(epoch FROM recovered_at) * 1000)::bigint AS recovered_at_ms, \
-             recovery_outcome FROM runtime_incidents ORDER BY occurred_at DESC LIMIT $1",
-        )
-        .bind(limit.clamp(1, 500))
-        .fetch_all(&self.pool)
-        .await
-        .context("SELECT runtime incidents")
     }
 
     /// Query the unified diagnostic-log index without loading heavy incident
@@ -6621,20 +6515,7 @@ impl PostgresStorage {
     #[allow(clippy::too_many_lines)] // type-specific lazy detail stays at this storage boundary
     pub async fn diagnostic_log_detail(&self, id: &str) -> Result<Option<DiagnosticLogDetail>> {
         if let Some(incident_id) = id.strip_prefix("runtime:") {
-            let incident = sql::query_as::<_, RuntimeIncident>(
-                "SELECT id, (extract(epoch FROM occurred_at) * 1000)::bigint AS occurred_at_ms, \
-                 (extract(epoch FROM updated_at) * 1000)::bigint AS updated_at_ms, source, \
-                 classification, severity, state, summary, fingerprint, session_id, client_id, \
-                 machine_id, trace_id, build, \
-                 (extract(epoch FROM evidence_start) * 1000)::bigint AS evidence_start_ms, \
-                 (extract(epoch FROM evidence_end) * 1000)::bigint AS evidence_end_ms, detail, \
-                 (extract(epoch FROM recovered_at) * 1000)::bigint AS recovered_at_ms, \
-                 recovery_outcome FROM runtime_incidents WHERE id = $1",
-            )
-            .bind(incident_id)
-            .fetch_optional(&self.pool)
-            .await
-            .context("load runtime diagnostic detail")?;
+            let incident = self.runtime_incident(incident_id).await?;
             let Some(incident) = incident else {
                 return Ok(None);
             };

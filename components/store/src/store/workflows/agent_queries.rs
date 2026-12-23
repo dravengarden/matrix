@@ -126,7 +126,6 @@ macro_rules! workflow_agent_queries_impl {
         $begin_tx:literal,
         $for_update:literal,
         $max_fn:literal,
-        $payload_text_col:literal,
         $lock_runtime_fn:path,
         $check_account_fn:path,
         $check_caps_fn:path,
@@ -554,16 +553,17 @@ macro_rules! workflow_agent_queries_impl {
                 expected_turn_seq: i32,
                 command_id: &str,
                 worker_epoch: Option<&str>,
+                floor: i64,
                 now_ms: i64,
             ) -> Result<bool> {
                 let sql = format!(
                     "UPDATE workflow_agents \
                      SET active_dispatch_command_id = $3, \
                          active_dispatch_worker_epoch = COALESCE($4, active_dispatch_worker_epoch), \
-                         active_dispatch_floor_seq = COALESCE( \
-                             (SELECT MAX(seq) FROM events WHERE session_id = workflow_agents.session_id), \
+                         active_dispatch_floor_seq = {}($6, COALESCE( \
+                             (SELECT next_seq - 1 FROM sessions WHERE id = workflow_agents.session_id), \
                              0 \
-                         ), \
+                         )), \
                          updated_at_ms = {}(updated_at_ms + 1, $5) \
                      WHERE agent_id = $1 AND active_turn_seq = $2 \
                        AND state IN ('starting', 'running') \
@@ -581,7 +581,7 @@ macro_rules! workflow_agent_queries_impl {
                              AND r.rpc_id = workflow_agents.active_rpc_id \
                              AND r.state = 'pending' \
                        )",
-                    $max_fn
+                    $max_fn, $max_fn
                 );
                 let res = sql::query(&sql)
                     .bind(agent_id)
@@ -589,6 +589,7 @@ macro_rules! workflow_agent_queries_impl {
                     .bind(command_id)
                     .bind(worker_epoch)
                     .bind(now_ms)
+                    .bind(floor)
                     .execute(&self.pool)
                     .await?;
                 Ok(res.rows_affected() == 1)
@@ -1363,30 +1364,6 @@ macro_rules! workflow_agent_queries_impl {
                     .await?;
                 Ok(res.rows_affected() == 1)
             }
-
-            pub(super) async fn durable_session_events_after(
-                &self,
-                session_id: &str,
-                after_seq: i64,
-                limit: i64,
-            ) -> Result<Vec<(i64, Option<serde_json::Value>)>> {
-                let sql = format!(
-                    "SELECT seq, {} FROM events \
-                     WHERE session_id = $1 AND seq > $2 \
-                     ORDER BY seq ASC LIMIT $3",
-                    $payload_text_col
-                );
-                let rows: Vec<(i64, String)> = sql::query_as(&sql)
-                    .bind(session_id)
-                    .bind(after_seq)
-                    .bind(limit)
-                    .fetch_all(&self.pool)
-                    .await?;
-                Ok(rows
-                    .into_iter()
-                    .map(|(seq, raw)| (seq, serde_json::from_str::<serde_json::Value>(&raw).ok()))
-                    .collect())
-            }
         }
     };
 }
@@ -1397,7 +1374,6 @@ workflow_agent_queries_impl!(
     "BEGIN",
     " FOR UPDATE",
     "GREATEST",
-    "payload::text",
     lock_runtime_machine_cap_pg,
     check_account_active_pg,
     check_machine_child_caps_pg,
@@ -1410,7 +1386,6 @@ workflow_agent_queries_impl!(
     "BEGIN IMMEDIATE",
     "",
     "MAX",
-    "payload",
     lock_runtime_machine_cap_sqlite,
     check_account_active_sqlite,
     check_machine_child_caps_sqlite,
