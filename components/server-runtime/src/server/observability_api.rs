@@ -86,6 +86,7 @@ pub async fn api_metrics(
                 .persistence_health
                 .as_ref()
                 .and_then(|h| h.last_error()),
+            incident_writes_lost: incident_writes_lost(&state),
             runtime_connected: state.runtime_router.has_connected_runtime(),
             runtime_workers: runtime.workers,
             runtime_busy_workers: runtime.busy_workers,
@@ -331,13 +332,17 @@ pub async fn api_observability_overview(
             .overview(sources, scope, query)
             .await
         {
-            Ok(value) => Json(project_signal_domains(
-                value,
-                extended_signal_domains(&headers),
-                "anomaly_rollups",
-                "omitted_anomaly_rollups",
-            ))
-            .into_response(),
+            Ok(value) => {
+                let mut value = project_signal_domains(
+                    value,
+                    extended_signal_domains(&headers),
+                    "anomaly_rollups",
+                    "omitted_anomaly_rollups",
+                );
+                value["native_purge"] =
+                    super::native_conversation_gc::overview(state.store.as_ref()).await;
+                Json(value).into_response()
+            }
             Err(error) => analytical_read_error(error),
         },
     )
@@ -802,6 +807,11 @@ pub async fn api_diagnostic_log_detail(
     }
 }
 
+fn incident_writes_lost(state: &AppState) -> u64 {
+    let store = state.store.as_ref();
+    store.map_or(0, |store| store.incident_writes_lost())
+}
+
 pub async fn prometheus_metrics(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -852,6 +862,10 @@ pub async fn prometheus_metrics(
         + &state.observability.health().prometheus()
         + &crate::transcript_anchors::METRICS.prometheus()
         + &notifications::COUNTERS.prometheus()
+        + &format!(
+            "# TYPE matrix_incident_writes_lost_total counter\nmatrix_incident_writes_lost_total {}\n",
+            incident_writes_lost(&state)
+        )
         + &state.hub.residency_prometheus()
         + &health.map_or_else(String::new, |health| health.writer_backlog_prometheus());
     (

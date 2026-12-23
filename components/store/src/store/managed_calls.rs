@@ -1,6 +1,7 @@
 //! Parent-scoped immutable admission and compare-and-set lifecycle persistence.
 
 mod approvals;
+mod history;
 mod notice_delivery;
 mod peer_approval_notices;
 mod wait_observation;
@@ -18,7 +19,7 @@ pub(in crate::store) use approvals::{
     expire_approvals_for_locked_pg, expire_approvals_for_locked_sqlite,
 };
 pub use notice_delivery::{
-    CallNoticeDelivery, DispatchClaim, LegacyAdoptionOutcome, NoticeClaimRelease,
+    CallNoticeDelivery, DispatchClaim, ECHO_UNREADABLE, LegacyAdoptionOutcome, NoticeClaimRelease,
     NoticeDeliveryState, NoticeEchoEvidence, completion_id_for_call, is_completed_turn_stop_reason,
 };
 pub(in crate::store) use notice_delivery::{
@@ -218,14 +219,8 @@ impl Store {
         request: &Request,
         owner_turn: Option<i64>,
     ) -> Result<Record> {
-        ensure!(
-            record.validate()
-                && record.state == State::Queued
-                && record.revision == 1
-                && matches_request(record, request),
-            "invalid managed call admission"
-        );
-        dispatch!(self, admit_managed_call(record, request, owner_turn))
+        Self::check_call_admission(record, request)?;
+        dispatch!(self, admit_managed_call(record, request, owner_turn, false))
     }
 
     /// Whether a person dismissed this call from the session's list.
@@ -472,7 +467,7 @@ macro_rules! implementation {
                 Ok(row.and_then(|(owner,)| owner))
             }
 
-            async fn admit_managed_call(&self, record: &Record, request: &Request, owner_turn: Option<i64>) -> Result<Record> {
+            async fn admit_managed_call(&self, record: &Record, request: &Request, owner_turn: Option<i64>, leased: bool) -> Result<Record> {
                 let document = serde_json::to_string(record)?;
                 let request_document = serde_json::to_string(request)?;
                 Request::parse(request_document.as_bytes())?;
@@ -487,7 +482,7 @@ macro_rules! implementation {
                 let state: Option<Option<i64>> = sql::query_scalar(concat!(
                     "SELECT trashed_at_ms FROM sessions WHERE id = $1", $for_share,
                 )).bind(&record.placement.parent_session_id).fetch_optional(&mut *tx).await?;
-                ensure!(state.flatten().is_none(), "parent session is in Trash");
+                ensure!(leased || state.flatten().is_none(), "parent session is in Trash");
                 sql::query("INSERT INTO managed_agent_calls (call_id, parent_session_id, request_id, revision, document, document_sha256, request_document, child_session_id, state, owner_turn, request_notify_parent) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) ON CONFLICT DO NOTHING")
                     .bind(&record.call_id).bind(&record.placement.parent_session_id).bind(&record.request_id)
                     .bind(i64::try_from(record.revision)?).bind(&document).bind(checksum(&document))

@@ -33,7 +33,12 @@ function SnapshotScroller({
   const parsed = useSegmentedDocument(bilingual ? (text ?? "") : "", true);
   const blocks = parsed?.document?.blocks ?? NO_BLOCKS;
   const viewport = useDocViewport(blocks);
-  const translation = useDocTranslation(blocks, bilingual ? "bilingual" : "en", viewport);
+  const translation = useDocTranslation(blocks, bilingual ? "bilingual" : "en", viewport, {
+    library: `doc:${id}`,
+    path: id,
+    text: text ?? "",
+    frontmatter: true,
+  });
   return (
     <Box
       ref={viewport.scrollRef}
@@ -52,7 +57,7 @@ function SnapshotScroller({
       {children}
       {translation.degradedReason && bilingual && (
         <Notice tone="neutral">
-          English only —{" "}
+          {translation.englishOnly ? "English only" : "Some text stays in English"} —{" "}
           {translationDegradedMessage(translation.degradedReason, translation.degradedMessage)}
         </Notice>
       )}

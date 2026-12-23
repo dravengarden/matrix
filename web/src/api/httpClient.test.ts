@@ -1,5 +1,6 @@
 import { spyOn, test } from "bun:test";
 import assert from "node:assert/strict";
+import { SUCCESS_WINDOW_MS } from "./httpSuccessSampling";
 import { apiFetchJson, apiParseJson, createHttpClient } from "./httpClient";
 import { UiTelemetryClient, type UiTelemetryFields } from "../uiTelemetry";
 import { latestBundleRecoveryUrl } from "../moduleRecovery";
@@ -138,6 +139,11 @@ test("product_body_and_status_only_consumers_record_one_terminal_outcome", async
   ];
   const wire = spyOn(globalThis, "fetch").mockImplementation(async () => wireReplies.shift()!);
   const reported = spyOn(UiTelemetryClient.prototype, "record").mockImplementation(() => {});
+  // Repeated successes in one window are only counted, and other test files
+  // share the sampler: give each success a window of its own. Whole
+  // milliseconds keep the difference exact; a fraction can round below it.
+  let at = Math.ceil(performance.now()) + SUCCESS_WINDOW_MS;
+  const clock = spyOn(performance, "now").mockImplementation(() => at);
   try {
     const malformed = await updateMachineMaintenanceRaw("fixture", { enabled: true });
     await assert.rejects(apiFetchJson(malformed));
@@ -150,7 +156,8 @@ test("product_body_and_status_only_consumers_record_one_terminal_outcome", async
     const maintenance = await updateMachineMaintenanceRaw("fixture", { enabled: true });
     const afterMaintenanceHeaders = reported.mock.calls.length;
     assert.deepEqual(await apiFetchJson(maintenance), { enabled: true });
-    const enrollment = await readMachineEnrollmentResponse(await issueMachineEnrollmentRaw({}));
+    at += SUCCESS_WINDOW_MS;
+    const enrollment = await issueMachineEnrollmentRaw({}).then(readMachineEnrollmentResponse);
     assert.equal(enrollment?.token, "fixture");
     assert.deepEqual({
       outcomes: reported.mock.calls.map(([, , code, , fields]) => [code, fields?.kind]),
@@ -169,6 +176,7 @@ test("product_body_and_status_only_consumers_record_one_terminal_outcome", async
       afterMaintenanceHeaders: 2,
     });
   } finally {
+    clock.mockRestore();
     reported.mockRestore();
     wire.mockRestore();
   }

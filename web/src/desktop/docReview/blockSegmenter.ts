@@ -15,6 +15,8 @@ export type BlockKind =
   | "definition";
 
 export interface TableCellSource {
+  /** UTF-16 offset of `enMarkdown` in the document. */
+  from: number;
   enMarkdown: string;
   align?: "left" | "center" | "right";
   translatable: boolean;
@@ -29,6 +31,8 @@ interface BlockSource {
   index: number;
   section: string;
   kind: BlockKind;
+  /** UTF-16 offset of `enMarkdown` in the document. */
+  from: number;
   enMarkdown: string;
   lineStart: number;
   lineEnd: number;
@@ -163,6 +167,18 @@ function opaque(node: SyntaxNode): boolean {
   );
 }
 
+/** Whether anything outside code, addresses and verification anchors is
+ * written in words. A unit without any has nothing to translate. */
+export function hasProse(markdown: string): boolean {
+  return /\p{L}/u.test(
+    markdown
+      .replace(/(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/g, " ")
+      .replace(/\]\([^)\s]*\)/g, "]")
+      .replace(/<?https?:\/\/[^\s>)]+>?/g, " ")
+      .replace(/^\s*[-*+]?\s*Verified-by:/gm, " "),
+  );
+}
+
 function tableRows(text: string, node: SyntaxNode): TableSource[] {
   const rows = children(node).filter((n) => n.name === "TableHeader" || n.name === "TableRow");
   const width = rows[0]?.getChildren("TableCell").length ?? 0;
@@ -194,8 +210,9 @@ function tableRows(text: string, node: SyntaxNode): TableSource[] {
         const enMarkdown = cell ? text.slice(cell.from, cell.to) : "";
         const align = alignments[i];
         return {
+          from: cell?.from ?? row.to,
           enMarkdown,
-          translatable: Boolean(enMarkdown.trim()),
+          translatable: hasProse(enMarkdown),
           ...(align ? { align } : {}),
         };
       }),
@@ -321,10 +338,9 @@ export function parseDocument(text: string, frontmatter = true): ParsedDocument 
       sections.push(title);
     }
     // Mixed list/quote containers holding opaque descendants stay intact.
-    const translatable = !descendants(
-      node,
-      (child) => opaque(child) || (child !== node && child.name === "Table"),
-    );
+    const translatable =
+      !descendants(node, (child) => opaque(child) || (child !== node && child.name === "Table")) &&
+      hasProse(markdown);
     const ranges =
       translatable && kind !== "table"
         ? proseRanges(text, node, from)
@@ -336,6 +352,7 @@ export function parseDocument(text: string, frontmatter = true): ParsedDocument 
         index,
         section: sections.filter(Boolean).join(" / ") || "Document",
         kind,
+        from: a,
         enMarkdown,
         lineStart: locate(a).line,
         lineEnd: locate(Math.max(a, b - 1)).line,

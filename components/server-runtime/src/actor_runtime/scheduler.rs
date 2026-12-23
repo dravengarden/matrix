@@ -14,7 +14,7 @@ use futures::future::BoxFuture;
 use serde_json::{Value, json};
 use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore, watch},
-    task::{Id, JoinSet, spawn_blocking},
+    task::{AbortHandle, Id, JoinSet, spawn_blocking},
     time::Instant,
 };
 
@@ -23,7 +23,7 @@ use super::{
     driver::{IDLE, backoff_ms},
     effects::Sent,
     now_ms,
-    session_lane::Line,
+    session_lane::{Line, STOP_WAIT},
 };
 use crate::actor_ledger::{
     Authority, EffectClass, EffectOutcome, ExecutionState, LedgerReads, ScheduledEffect, WriteClass,
@@ -41,6 +41,15 @@ pub(super) const PROMPT_SPACING: Duration = if cfg!(test) {
     Duration::from_millis(300)
 } else {
     Duration::from_secs(30)
+};
+
+/// How long an orderly stop waits for handlers that `finish`. The host kills
+/// the process 30 seconds after the signal, and the last transcripts are stored
+/// later than this. That gets 12 of them, and returning prompts comes before.
+const DRAIN: Duration = if cfg!(test) {
+    Duration::from_secs(1)
+} else {
+    STOP_WAIT
 };
 
 /// Finds retries that were scheduled before this process started.
@@ -111,6 +120,12 @@ pub trait EffectHandler: Send + Sync + 'static {
     /// Whose session it is. The session lane sends nothing without it.
     fn line(&self, _: &EffectRequest) -> Option<Line> {
         None
+    }
+
+    /// Whether an orderly stop waits a few seconds for a running dispatch
+    /// instead of cutting it off. Never asked of a handler that can prompt.
+    fn finishes(&self) -> bool {
+        false
     }
 
     /// Class 2 only: what became of an earlier dispatch.
@@ -419,9 +434,10 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
         Ok(None)
     }
 
-    /// Run until `shutdown`. Dropping a running handler records its effect as
-    /// an uncertain send, as a crash would. Prompts of sessions that began get
-    /// a bounded time to end first.
+    /// Run until `shutdown`, and then until handlers that `finish` are done.
+    /// Dropping any other running handler records its effect as an uncertain
+    /// send, as a crash would. Prompts of sessions that began get the same
+    /// bounded time to end first.
     pub(crate) async fn run_effects(
         self: Arc<Self>,
         handlers: EffectHandlers,
@@ -442,6 +458,8 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
         let mut running = JoinSet::new();
         // Effect IDs by the task that runs them.
         let mut active = BTreeMap::new();
+        // Tasks that a stop cuts off at once.
+        let mut unfinished: BTreeMap<Id, AbortHandle> = BTreeMap::new();
         let mut prompting: Option<Id> = None;
         let mut prompt_at = Instant::now() + PROMPT_SPACING;
         let mut retry_at = Instant::now() + POLL;
@@ -468,7 +486,12 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
                             continue;
                         };
                         let prompt = handler.sends_prompt();
-                        let task = running.spawn(self.clone().try_effect(effect, handler)).id();
+                        let finishes = handler.finishes() && !prompt;
+                        let abort = running.spawn(self.clone().try_effect(effect, handler));
+                        let task = abort.id();
+                        if !finishes {
+                            unfinished.insert(task, abort);
+                        }
                         active.insert(task, id);
                         if prompt {
                             prompting = Some(task);
@@ -486,7 +509,18 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
             let mut failed = None;
             tokio::select! {
                 biased;
-                _ = shutdown.wait_for(|stop| *stop) => return,
+                // Without the guard that `wait_for` returns.
+                () = async { drop(shutdown.wait_for(|stop| *stop).await) } => {
+                    unfinished.values().for_each(AbortHandle::abort);
+                    // Nothing new starts. What is late is cut off after all.
+                    let drained = async { while running.join_next().await.is_some() {} };
+                    if tokio::time::timeout(DRAIN, drained).await.is_err() {
+                        tracing::warn!("a stop cut off effects that did not finish in time");
+                    }
+                    // They hold the ledger until they are gone.
+                    running.shutdown().await;
+                    return;
+                }
                 Some(done) = running.join_next_with_id() => {
                     // A panic releases its own task only: a prompt can still
                     // be running beside it.
@@ -494,6 +528,7 @@ impl<B: Send + Sync + 'static, E: Send + Sync + 'static> ActorRuntimeHost<B, E> 
                         Ok((task, _)) => *task,
                         Err(error) => error.id(),
                     };
+                    unfinished.remove(&task);
                     let effect = active.remove(&task);
                     if prompting.take_if(|prompt| *prompt == task).is_some() {
                         prompt_at = Instant::now() + PROMPT_SPACING;

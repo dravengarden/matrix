@@ -193,7 +193,7 @@ impl Actors {
     async fn end(self, how: End) {
         match how {
             End::Crash => self.tasks.iter().for_each(JoinHandle::abort),
-            End::Release => {
+            End::Release | End::Cut => {
                 self.stop.send_replace(true);
                 self.hub.begin_stop();
             }
@@ -201,7 +201,7 @@ impl Actors {
         for task in self.tasks {
             let _ = task.await;
         }
-        if matches!(how, End::Release) {
+        if !matches!(how, End::Crash) {
             self.host.shutdown().await.unwrap();
         }
         drop(self.host);

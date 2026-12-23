@@ -573,7 +573,8 @@ implement_journal!(
     PostgresStorage,
     "SET LOCAL synchronous_commit = on",
     "LOCK TABLE plugin_uninstall_operations, plugin_install_operations, plugin_install_staging_resolutions IN SHARE ROW EXCLUSIVE MODE",
-    "UPDATE sessions SET deleted_at = to_timestamp($2::bigint::double precision / 1000), purge_after_at = to_timestamp($3::bigint::double precision / 1000) \
+    "UPDATE sessions SET deleted_at = to_timestamp($2::bigint::double precision / 1000), purge_after_at = to_timestamp($3::bigint::double precision / 1000), \
+     status = CASE WHEN status IN ('starting','running','busy') THEN 'exited' ELSE status END \
      WHERE id = $1 AND machine_id = $4 AND provider = $5 AND deleted_at IS NULL",
     "deleted_at IS NULL",
     "UPDATE machines SET id = id WHERE id = $1 AND connection_epoch = $2 AND revoked_at IS NULL",
@@ -592,7 +593,8 @@ implement_journal!(
     // SQLITE_BUSY/BUSY_SNAPSHOT instead of honoring busy_timeout when startup
     // sweepers write concurrently. This statement changes no rows.
     "UPDATE plugin_uninstall_operations SET phase = phase WHERE 0",
-    "UPDATE sessions SET deleted_at_ms = $2, purge_after_at_ms = $3 \
+    "UPDATE sessions SET deleted_at_ms = $2, purge_after_at_ms = $3, \
+     status = CASE WHEN status IN ('starting','running','busy') THEN 'exited' ELSE status END \
      WHERE id = $1 AND machine_id = $4 AND provider = $5 AND deleted_at_ms IS NULL",
     "deleted_at_ms IS NULL",
     "UPDATE machines SET id = id WHERE id = $1 AND connection_epoch = $2 AND revoked_at_ms IS NULL",

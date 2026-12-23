@@ -268,98 +268,67 @@ pub fn inspect_quota_hold(
     meta: &SessionMeta,
     now_ms: i64,
 ) -> QuotaHoldCheck {
-    if !governed(meta) {
-        return QuotaHoldCheck::Unknown;
-    }
-    let Some(controls) = of(state) else {
-        return QuotaHoldCheck::Unknown;
-    };
-    if !controls.cache.loaded.load(Ordering::Acquire)
-        || controls.signal_pending(&meta.provider_account_id)
-    {
-        return QuotaHoldCheck::Unknown;
-    }
-    let account = meta.provider_account_id.as_str();
-    let control = controls.cache.control(account);
-    let revision = control.as_ref().map_or(0, |c| c.revision);
-    if control.as_ref().is_some_and(|c| c.state.stops_units()) {
-        return QuotaHoldCheck::None {
-            control_revision: revision,
-        };
-    }
-    let group = controls.dispatch_group(meta);
-    if let Some(holds) = controls.enforced_holds(account, control.as_ref()) {
-        if let Some((scope, until)) = holds.held_by(group, now_ms) {
-            return QuotaHoldCheck::Confirmed(ConfirmedQuotaHold {
-                account_id: account.to_owned(),
-                provider_id: meta.provider.clone(),
-                quota_group: scope.map(str::to_owned),
-                cause_id: policy::canonical_outage_cause_id(&meta.provider, account, scope),
-                cause_epoch: policy::canonical_outage_epoch(Some(until)),
-                reason: policy::rate_limit_wait(scope, until),
-                reset_at_ms: Some(until),
-                control_revision: revision,
-            });
-        }
-        return QuotaHoldCheck::None {
-            control_revision: revision,
-        };
-    }
-    if let Some(control) = control.filter(|c| c.state == AccountState::RateLimited)
-        && let Some(until) = control.until_ms.filter(|until| *until > now_ms)
-    {
-        let scope = policy::rate_limit_scope(&control.reason);
-        if policy::rate_limit_applies(scope, group) {
-            return QuotaHoldCheck::Confirmed(ConfirmedQuotaHold {
-                account_id: account.to_owned(),
-                provider_id: meta.provider.clone(),
-                quota_group: scope.map(str::to_owned),
-                cause_id: policy::canonical_outage_cause_id(&meta.provider, account, scope),
-                cause_epoch: policy::canonical_outage_epoch(Some(until)),
-                reason: policy::rate_limit_wait(scope, until),
-                reset_at_ms: Some(until),
-                control_revision: revision,
-            });
-        }
-    }
-    QuotaHoldCheck::None {
-        control_revision: revision,
-    }
+    of(state).map_or(QuotaHoldCheck::Unknown, |controls| {
+        controls.inspect_quota_hold(meta, now_ms)
+    })
 }
 
 /// Whether `account_id` is in a higher-severity non-quota control state
 /// (anything other than `Ok` or `RateLimited`).
 pub fn account_is_stopped(state: &Arc<AppState>, account_id: &str) -> bool {
-    let Some(controls) = of(state) else {
-        return false;
-    };
-    if !controls.cache.loaded.load(Ordering::Acquire) {
-        return false;
-    }
-    controls
-        .cache
-        .control(account_id)
-        .is_some_and(|c| !matches!(c.state, AccountState::Ok | AccountState::RateLimited))
+    of(state).is_some_and(|controls| controls.account_is_stopped(account_id))
 }
 
 /// Whether `account_id` currently has a unit-stopping control state or active
 /// quota hold in the cached account controls.
 pub fn account_has_active_issue(state: &Arc<AppState>, account_id: &str, now_ms: i64) -> bool {
-    let Some(controls) = of(state) else {
-        return false;
-    };
-    if !controls.cache.loaded.load(Ordering::Acquire) {
-        return false;
+    of(state).is_some_and(|controls| controls.account_has_active_issue(account_id, now_ms))
+}
+
+impl Controls {
+    pub(super) fn inspect_quota_hold(&self, meta: &SessionMeta, now_ms: i64) -> QuotaHoldCheck {
+        if !governed(meta) {
+            return QuotaHoldCheck::Unknown;
+        }
+        if !self.cache.loaded.load(Ordering::Acquire)
+            || self.signal_pending(&meta.provider_account_id)
+        {
+            return QuotaHoldCheck::Unknown;
+        }
+        let account = meta.provider_account_id.as_str();
+        let control = self.cache.control(account);
+        let revision = control.as_ref().map_or(0, |c| c.revision);
+        let holds = self.enforced_holds(account, control.as_ref());
+        let group = self.dispatch_group(meta);
+        let Some((scope, until)) =
+            policy::outage::held(control.as_ref(), holds.as_ref(), group, now_ms)
+        else {
+            return QuotaHoldCheck::None {
+                control_revision: revision,
+            };
+        };
+        QuotaHoldCheck::Confirmed(ConfirmedQuotaHold {
+            account_id: account.to_owned(),
+            provider_id: meta.provider.clone(),
+            quota_group: scope.map(str::to_owned),
+            cause_id: policy::canonical_outage_cause_id(&meta.provider, account, scope),
+            cause_epoch: policy::canonical_outage_epoch(Some(until)),
+            reason: policy::rate_limit_wait(scope, until),
+            reset_at_ms: Some(until),
+            control_revision: revision,
+        })
     }
-    let Some(control) = controls.cache.control(account_id) else {
-        return false;
-    };
-    if control.state.stops_units() {
-        return true;
+
+    pub(super) fn account_is_stopped(&self, account_id: &str) -> bool {
+        self.cache.loaded.load(Ordering::Acquire)
+            && policy::outage::is_stopped(self.cache.control(account_id).as_ref())
     }
-    if controls.quota_held(account_id, &control) {
-        return true;
+
+    pub(super) fn account_has_active_issue(&self, account_id: &str, now_ms: i64) -> bool {
+        self.cache.loaded.load(Ordering::Acquire)
+            && self.cache.control(account_id).is_some_and(|control| {
+                let held = self.quota_held(account_id, &control);
+                policy::outage::has_active_issue(&control, held, now_ms)
+            })
     }
-    control.state == AccountState::RateLimited
-        && control.until_ms.is_some_and(|until| until > now_ms)
 }

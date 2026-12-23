@@ -1,4 +1,5 @@
 import { apiFetch, apiFetchJson } from "./httpClient";
+import { expectRecoveryHttpOk } from "../networkRecovery";
 
 export interface TranslationBlock {
   id: string;
@@ -9,7 +10,10 @@ export interface TranslationBlock {
 export interface TranslationResult {
   id: string;
   block_hash: string;
-  status: "verified" | "unverified" | "failed";
+  /** The Controller sends the first three. From a streaming translator, `draft`
+   * is unchecked text that still grows, to be shown as plain text, and
+   * `updating` is the checked translation of the document's last version. */
+  status: "verified" | "unverified" | "failed" | "draft" | "updating";
   translated_md?: string;
   unverified_reason?: string;
   /** A failed block's closed reason: a degraded code or `upstream`. */
@@ -38,6 +42,39 @@ export async function translateDocBlocks(
   });
   if (!response.ok) throw new Error(`Translation unavailable (HTTP ${response.status})`);
   return apiFetchJson(response) as Promise<TranslationResponse>;
+}
+
+/** The verified cache hits among the blocks. The Controller calls no provider
+ * for it, so a reader may ask for a whole document. */
+export async function lookupDocTranslations(
+  blocks: readonly TranslationBlock[],
+  target_lang = "zh-CN",
+): Promise<TranslationResponse> {
+  const response = await apiFetch("/api/doc-translation/cached", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ target_lang, blocks }),
+  });
+  await expectRecoveryHttpOk(response, "Read cached translations");
+  return apiFetchJson(response) as Promise<TranslationResponse>;
+}
+
+export interface TranslatorStatus {
+  /** The selected `document_translator` Plugin. */
+  plugin: { id: string; version: string } | null;
+  /** The Controller can reach its service. */
+  connected: boolean;
+}
+
+export async function readTranslatorStatus(signal?: AbortSignal): Promise<TranslatorStatus> {
+  const response = await apiFetch("/api/doc-translation/translator", {
+    cache: "no-store",
+    // A Controller without this route refuses it, which is no fault.
+    expectedStatuses: [401, 403, 404],
+    ...(signal ? { signal } : {}),
+  });
+  await expectRecoveryHttpOk(response, "Read the document translator");
+  return apiFetchJson(response) as Promise<TranslatorStatus>;
 }
 
 export interface TranslationCacheClearResult {

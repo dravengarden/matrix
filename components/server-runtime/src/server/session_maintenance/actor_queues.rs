@@ -74,8 +74,9 @@ impl ActorHead {
             cmid: self.cmid.as_deref(),
             requested: self.requested,
         };
-        request::returned_dispatch(wait.as_ref(), RuleStatus::Crashed, head)
-            .then(|| self.row.clone())
+        (meta.status == Status::Crashed
+            && request::returned_dispatch(wait.as_ref(), RuleStatus::Crashed, false, head))
+        .then(|| self.row.clone())
     }
 }
 

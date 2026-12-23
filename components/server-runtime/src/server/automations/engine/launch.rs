@@ -1087,6 +1087,7 @@ impl Launch {
     /// the turn, so that this ends once the prompt is accepted.
     async fn send(self, state: &Arc<AppState>, policy: ServicePolicy) -> Result<(), &'static str> {
         const REFUSED: &str = "the run's session could not be created";
+        const STOPPED: &str = "the run was stopped before its prompt was sent";
         let Self {
             store,
             automation,
@@ -1147,11 +1148,19 @@ impl Launch {
             },
         );
 
-        if let Err(err) = state.supervisor.send(
-            &ids.session_id,
-            AgentCommand::Prompt(blocks, Some(ids.command_id.clone()), None),
-        ) {
+        // A stop from now on takes the token away. One before it is seen here.
+        let prompt = AgentCommand::Prompt(blocks, Some(ids.command_id.clone()), None);
+        let sent = if still_running(store, &run.id).await {
+            state.supervisor.send(&ids.session_id, prompt)
+        } else {
+            Err(STOPPED.to_owned())
+        };
+        if let Err(err) = sent {
             state.hub.clear_automation_dispatch_token(&ids.session_id);
+            if !still_running(store, &run.id).await {
+                state.automations.wake();
+                return Err(STOPPED);
+            }
             self.fail(state, policy, "prompt_dispatch_failed", &err)
                 .await;
             return Err("the prompt was refused");
@@ -1177,6 +1186,13 @@ impl Launch {
         });
         Ok(())
     }
+}
+
+/// Whether the run is bound and nobody stopped it. The scheduler settles a run
+/// that is not; an unreadable one is not known to run, so it sends nothing.
+async fn still_running(store: &Ledger, run: &str) -> bool {
+    let run = store.get_automation_run(run).await;
+    matches!(run, Ok(Some(run)) if run.state == RunState::Running)
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -11,6 +11,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
+mod decided;
+pub use decided::{Decided, Output, Refusal};
+
 use anyhow::{Context as _, Result, ensure};
 
 use super::position::{Admitted, Arrival, Held, Observation, Position, Positions, SkipReason};
@@ -205,6 +208,10 @@ struct SessionWriter {
     snapshots: BTreeMap<String, SnapshotMark>,
     positions: Positions,
     next_seq: u64,
+    /// `next_seq` at the last cut.
+    cut_seq: u64,
+    /// Digests of the last decided events, to recognize a repeated one.
+    decided: VecDeque<(u64, decided::Digest)>,
     ops: VecDeque<AppliedOp>,
     /// Unsaved rows that are complete.
     settled: BTreeMap<u64, Envelope>,
@@ -282,6 +289,7 @@ impl SessionWriter {
             snapshots,
             positions: Positions::hydrate(stored.positions),
             next_seq: stored.next_seq,
+            cut_seq: stored.next_seq,
             starts_at: stored.cleared_before,
             ops: stored.ops.into(),
             open_bytes,
@@ -489,6 +497,7 @@ impl SessionWriter {
         let commit = SessionCommit {
             session_id: session_id.to_owned(),
             cleared_before: std::mem::take(&mut self.cleared).then_some(self.starts_at),
+            continues: Some(std::mem::replace(&mut self.cut_seq, self.next_seq)),
             next_seq: self.next_seq,
             freeze_floor: self.blocks.freeze_floor(),
             projection: self.projection.clone(),

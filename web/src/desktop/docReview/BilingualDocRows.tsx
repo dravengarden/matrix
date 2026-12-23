@@ -10,7 +10,10 @@ import type { DocumentBlock } from "./blockSegmenter";
 import type { ReadingMode } from "./annotations";
 
 type ReviewController = ReturnType<typeof useDocReviewController>;
-type Controller = Pick<ReviewController, "viewport" | "translation" | "parsed" | "blocks" | "reviewed" | "current" | "move"> & {
+type Controller = Pick<
+  ReviewController,
+  "viewport" | "translation" | "parsed" | "blocks" | "reviewed" | "current" | "move"
+> & {
   reading: Pick<ReviewController["reading"], "mode">;
 };
 /** Space above a block, in the reader's own em: sections separate, a heading
@@ -108,9 +111,11 @@ export function BilingualDocRows({
 }) {
   const tokens = useUiTokens();
   const definitions = c.parsed?.document?.definitions;
+  const paused = c.translation.degradedReason !== null;
   const context = useMemo<BlockRenderContext>(
     () => ({
       definitions: definitions ?? [],
+      paused,
       onLinkClick: (href) => {
         const footnote = /^#doc-footnote-(\d+)$/.exec(href);
         if (footnote) {
@@ -121,9 +126,9 @@ export function BilingualDocRows({
       },
       ...(openPath ? { openPath } : {}),
     }),
-    [definitions, openPath, c.viewport.rowRefs],
+    [definitions, openPath, paused, c.viewport.rowRefs],
   );
-  const mode = c.translation.degradedReason ? "en" : c.reading.mode;
+  const mode = c.translation.englishOnly ? "en" : c.reading.mode;
   if (!c.parsed?.document)
     return (
       <>

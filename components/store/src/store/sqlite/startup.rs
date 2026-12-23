@@ -4,6 +4,8 @@
 
 use super::*;
 
+mod index_reads;
+
 #[derive(sqlx::FromRow)]
 struct SqliteSessionRow {
     active_agent_no: i32,
@@ -38,10 +40,6 @@ struct SqliteSessionRow {
     last_usage: Option<serde_json::Value>,
     owner_user_id: Option<String>,
     owner_username: Option<String>,
-    last_event_at_ms: Option<i64>,
-    context_marker: Option<String>,
-    turn_control_evidence: bool,
-    awaiting_provider_recovery: bool,
 }
 
 impl SqliteSessionRow {
@@ -117,6 +115,7 @@ impl SqliteSessionRow {
             provider_update: None,
             provider_update_available: None,
             resource_wait: None,
+            resource_wait_kind: None,
             next_schedule_ms: None,
             owner_user_id: self.owner_user_id,
             owner_username: self.owner_username,
@@ -142,81 +141,15 @@ fn activity_predicate() -> String {
 const RESTORE_EVENT_COUNTS: &str = "SELECT session_id, count(*), min(seq), max(seq) FROM events INDEXED BY events_seq_idx GROUP BY session_id";
 
 impl SqliteStorage {
-    pub(in crate::store) async fn load_restore_index(&self) -> Result<Vec<RestoreIndexRow>> {
-        let session_rows: Vec<SqliteSessionRow> = sql::query_as(&format!(
-            "SELECT id, CAST(COALESCE((SELECT agent_no FROM session_agents WHERE session_id=sessions.id AND state='active'),1) AS INTEGER) AS active_agent_no, (SELECT COUNT(*) FROM session_agents WHERE session_id=sessions.id) AS agent_count, created_at_ms, provider, provider_version, provider_generation_digest, \
-             provider_account_id, provider_auth_generation, provider_behavior, machine_id, workspace_id, workspace_name, workspace_source_path, \
-             execution_binding, cwd, title, origin, status, agent_session_id, \
-             system, next_seq, queue, drafts, \
-             config_options, config_preferences, mobile_review_state, folder_id, trashed_at_ms, last_usage, \
-             COALESCE(owner_user_id, CASE WHEN required_policy_schema=1 THEN 'local' END) AS owner_user_id, \
-             (SELECT username FROM users WHERE users.id = sessions.owner_user_id) AS owner_username, \
-             (SELECT ts_ms FROM events INDEXED BY events_session_activity_idx \
-              WHERE session_id = sessions.id AND {activity_predicate} \
-              ORDER BY seq DESC LIMIT 1) AS last_event_at_ms, \
-             (SELECT CASE WHEN json_extract(payload, '$.update.sessionUpdate') = '{switch_marker}' AND json_extract(payload, '$.update.resumesNative') = 1 THEN 'user_message_chunk' ELSE json_extract(payload, '$.update.sessionUpdate') END FROM events INDEXED BY events_session_context_marker_v2_idx \
-              WHERE session_id = sessions.id AND json_extract(payload, '$.kind') = 'update' \
-                 AND json_extract(payload, '$.update.sessionUpdate') IN ('user_message_chunk','cowboy_fork_origin',{boundaries}) \
-              ORDER BY seq DESC LIMIT 1) AS context_marker, \
-             EXISTS(SELECT 1 FROM events INDEXED BY events_session_turn_control_idx WHERE session_id = sessions.id AND ( \
-               json_extract(payload, '$.kind') IS NULL \
-               OR (json_extract(payload, '$.kind') = 'lifecycle' AND NOT COALESCE(json_extract(payload, '$.status') IN ('starting','running','exited','crashed'), FALSE)) \
-               OR (json_extract(payload, '$.kind') = 'update' AND json_extract(payload, '$.update.sessionUpdate') IS NULL))) AS turn_control_evidence, \
-             COALESCE((SELECT COALESCE(instr(json_extract(payload, '$.detail'), 'Provider authentication required - ') > 0, FALSE) \
-              FROM events INDEXED BY events_session_auth_recovery_idx WHERE session_id = sessions.id AND (json_extract(payload, '$.kind') = 'turn_end' \
-                OR (json_extract(payload, '$.kind') = 'lifecycle' AND json_extract(payload, '$.status') = 'crashed' AND json_extract(payload, '$.detail') IS NOT NULL)) \
-              ORDER BY seq DESC LIMIT 1), FALSE) AS awaiting_provider_recovery \
-             FROM sessions WHERE deleted_at_ms IS NULL \
-             ORDER BY position IS NULL, position ASC, created_at_ms ASC",
-            activity_predicate = activity_predicate(),
-            boundaries = crate::context_rollover::boundary_updates_sql(),
-            switch_marker = crate::context_rollover::AGENT_SWITCH_UPDATE,
-        ))
-        .fetch_all(&self.pool)
-        .await
-        .context("SELECT SQLite sessions")?;
-
-        // Startup is quiescent: collect exact counts once, then fetch the
-        // independent bounded tails with limited concurrency. Ordered buffering
-        // preserves the sidebar ordering and duplicate-queue-ID repair order.
-        let counts: Vec<(String, i64, i64, i64)> = sql::query_as(RESTORE_EVENT_COUNTS)
-            .fetch_all(&self.pool)
-            .await
-            .context("SELECT SQLite restore event counts")?;
-        let counts: HashMap<_, _> = counts
-            .into_iter()
-            .map(|(id, count, first, last)| (id, (count, first, last)))
-            .collect();
-        Ok(session_rows
-            .into_iter()
-            .filter_map(|row| {
-                let (count, first, last) =
-                    counts
-                        .get(&row.id)
-                        .map_or((0, None, None), |(count, first, last)| {
-                            (
-                                u64::try_from(*count).unwrap_or(0),
-                                u64::try_from(*first).ok(),
-                                u64::try_from(*last).ok(),
-                            )
-                        });
-                Self::restore_index_row(row, count, first, last)
-            })
-            .collect())
-    }
-
-    fn restore_index_row(
+    fn index_row(
         row: SqliteSessionRow,
-        event_count: u64,
-        first_event_seq: Option<u64>,
-        last_event_seq: Option<u64>,
+        facts: index_reads::SessionFacts,
     ) -> Option<RestoreIndexRow> {
         let id = row.id.clone();
         let Ok(account_id) = row.provider_account_id.clone().try_into() else {
             tracing::warn!(session_id = %id, "Skipping session with invalid Provider account identity");
             return None;
         };
-        let last_event_at_ms = row.last_event_at_ms;
         let next_seq = u64::try_from(row.next_seq).unwrap_or(0);
         let queue = serde_json::from_value(row.queue.clone()).unwrap_or_default();
         let drafts = serde_json::from_value(row.drafts.clone()).unwrap_or_default();
@@ -229,13 +162,13 @@ impl SqliteStorage {
         let mobile_review_state = row.mobile_review_state.clone();
         let folder_id = row.folder_id.clone();
         Some(RestoreIndexRow {
-            context_marker: row.context_marker.clone(),
-            turn_control_evidence: row.turn_control_evidence,
-            awaiting_provider_recovery: row.awaiting_provider_recovery,
-            first_event_seq,
-            last_event_seq,
+            context_marker: facts.context_marker,
+            turn_control_evidence: facts.turn_control_evidence,
+            awaiting_provider_recovery: facts.awaiting_provider_recovery,
+            first_event_seq: facts.first_event_seq,
+            last_event_seq: facts.last_event_seq,
             meta: row.into_meta(account_id),
-            event_count,
+            event_count: facts.event_count,
             next_seq,
             queue,
             drafts,
@@ -243,7 +176,7 @@ impl SqliteStorage {
             config_preferences,
             mobile_review_state,
             folder_id,
-            last_event_at_ms,
+            last_event_at_ms: facts.last_event_at_ms,
             unavailable: None,
         })
     }

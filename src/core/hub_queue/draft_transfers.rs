@@ -11,6 +11,28 @@ use std::sync::Weak;
 
 use super::*;
 
+/// Drafts that nobody may edit, send or remove now.
+#[derive(Default)]
+pub(in crate::core) struct LockedDrafts {
+    ids: HashSet<String>,
+    /// It is not known which one is locked. So all are, new ones too.
+    all: bool,
+}
+
+impl LockedDrafts {
+    pub fn contains(&self, id: &str) -> bool {
+        self.all || self.ids.contains(id)
+    }
+
+    pub fn insert(&mut self, id: String) {
+        self.ids.insert(id);
+    }
+
+    pub fn remove(&mut self, id: &str) {
+        self.ids.remove(id);
+    }
+}
+
 /// RAII reservation holding `draft_id` in `activating_recovery_drafts` across
 /// an atomic Trash archive transfer. If a scheduled draft's fire timer elapsed
 /// while reserved and the transfer aborted (leaving the draft in place), Drop
@@ -60,6 +82,15 @@ pub struct PendingDraftTransferCommit {
     active: bool,
     session_id: String,
     kind: DraftTransferKind,
+    /// See [`Hub::hold_restored_draft`].
+    hold: bool,
+}
+
+impl PendingDraftTransferCommit {
+    /// Hold the new row from the moment it appears.
+    pub const fn hold(&mut self) {
+        self.hold = true;
+    }
 }
 
 impl Drop for PendingDraftTransferCommit {
@@ -83,6 +114,53 @@ impl Drop for PendingDraftTransferCommit {
 }
 
 impl Hub {
+    /// Keep a draft that came back from the Trash as it is until the library
+    /// has ended the transfer. Everything that would change, send or remove a
+    /// draft looks at the same set. `draft` is the `cmid` of the row, or its ID
+    /// if it has none. Returns whether the session has it.
+    pub fn hold_restored_draft(&self, session_id: &str, draft: &str) -> bool {
+        self.with_restored_draft(session_id, draft, |s, id| {
+            s.activating_recovery_drafts.insert(id);
+        })
+    }
+
+    /// Hold every draft of a session until the next start, because it cannot be
+    /// read which one the library still has. Returns whether the session is
+    /// loaded.
+    pub fn hold_all_drafts(&self, session_id: &str) -> bool {
+        let mut sessions = self.inner.sessions.lock();
+        let found = sessions.get_mut(session_id);
+        found.is_some_and(|s| {
+            s.activating_recovery_drafts.all = true;
+            true
+        })
+    }
+
+    /// The library has ended the transfer.
+    pub fn release_restored_draft(&self, session_id: &str, draft: &str) {
+        self.with_restored_draft(session_id, draft, |s, id| {
+            s.activating_recovery_drafts.remove(&id);
+        });
+    }
+
+    fn with_restored_draft(
+        &self,
+        session_id: &str,
+        draft: &str,
+        change: impl FnOnce(&mut Session, String),
+    ) -> bool {
+        let mut sessions = self.inner.sessions.lock();
+        let Some(s) = sessions.get_mut(session_id) else {
+            return false;
+        };
+        let is_it = |row: &&QueuedMessage| row.cmid.as_ref().unwrap_or(&row.id) == draft;
+        let Some(id) = s.drafts.iter().find(is_it).map(|row| row.id.clone()) else {
+            return false;
+        };
+        change(s, id);
+        true
+    }
+
     /// Reserve one authoritative session draft in `activating_recovery_drafts`
     /// after verifying full ordinary session mutability (live, non-trashed,
     /// non-closing, non-system, non-managed-child) so no concurrent edit,
@@ -182,6 +260,7 @@ impl Hub {
                     draft_id: draft_id.to_owned(),
                     had_schedule,
                 },
+                hold: false,
             },
         ))
     }
@@ -261,6 +340,7 @@ impl Hub {
                 active: true,
                 session_id: session_id.to_owned(),
                 kind: DraftTransferKind::Insert(Box::new(row)),
+                hold: false,
             },
         ))
     }
@@ -325,6 +405,9 @@ impl Hub {
                     DraftTransferKind::Insert(row) => {
                         if !s.drafts.iter().any(|m| m.id == row.id) {
                             s.drafts.push((**row).clone());
+                        }
+                        if commit.hold {
+                            s.activating_recovery_drafts.insert(row.id.clone());
                         }
                     }
                 }

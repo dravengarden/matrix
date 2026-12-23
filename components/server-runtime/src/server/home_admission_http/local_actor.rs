@@ -5,6 +5,12 @@ use crate::{
     actor_runtime::{CoreRows, EffectHandlers, STOP_WAIT, TurnOutcome},
 };
 
+/// The task that runs the effects, and the signal that ends it.
+pub(super) type Effects = (
+    tokio::task::JoinHandle<()>,
+    tokio::sync::watch::Receiver<bool>,
+);
+
 impl HomeAdmissionHttpService {
     /// The first component whose Packs this Home deploys, if it runs any.
     pub async fn pack_component(&self) -> Option<String> {
@@ -121,24 +127,28 @@ impl HomeAdmissionHttpService {
     ) {
         let (service, _) = self.local().await;
         tokio::spawn(service.run_driver(shutdown.clone()));
-        let effects = tokio::spawn(service.run_effects(handlers, shutdown));
-        *self.effects.lock() = Some(effects);
+        let effects = tokio::spawn(service.run_effects(handlers, shutdown.clone()));
+        *self.effects.lock() = Some((effects, shutdown));
     }
 
-    /// Wait until the prompts that began to leave ended, so that the ledger
-    /// still takes their outcome. They have a bound of their own; the second
-    /// more is for the task itself.
-    pub(super) async fn finish_effects(&self) {
-        let Some(mut effects) = self.effects.lock().take() else {
-            return;
-        };
-        let bound = STOP_WAIT + std::time::Duration::from_secs(1);
-        match tokio::time::timeout(bound, &mut effects).await {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => tracing::error!(%error, "Actor effects failed at the stop"),
-            Err(_) => {
-                tracing::warn!("Actor effects did not end before the stop");
-                effects.abort();
+    /// Wait for effects that an orderly stop lets finish, so that the ledger
+    /// still takes their outcome: those of Packs and the prompts of sessions.
+    /// The scheduler limits both together to [`STOP_WAIT`]; the second more is
+    /// for a ledger that does not answer. Without the signal they do not end,
+    /// so nothing waits.
+    pub(super) async fn effects_ended(&self) {
+        let effects = self.effects.lock().take();
+        if let Some((mut task, stop)) = effects
+            && *stop.borrow()
+        {
+            let bound = STOP_WAIT + std::time::Duration::from_secs(1);
+            match tokio::time::timeout(bound, &mut task).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => tracing::error!(%error, "the effect scheduler failed"),
+                Err(error) => {
+                    tracing::warn!(%error, "the effect scheduler did not end in time");
+                    task.abort();
+                }
             }
         }
     }

@@ -76,16 +76,31 @@ pub struct Head<'a> {
     pub requested: bool,
 }
 
-/// Whether the wait names this head as a prompt that came back undelivered
-/// from a crashed worker. Only that one may retry after a crash.
-#[must_use]
-pub fn returned_dispatch(wait: Option<&Value>, status: Status, head: Head<'_>) -> bool {
+/// Whether the wait names this head as a prompt that came back undelivered.
+/// One that may have reached a worker is never named.
+fn names(wait: Option<&Value>, head: Head<'_>) -> bool {
     let returned = wait.and_then(|wait| wait.get("retry_dispatch")?.as_str());
-    status == Status::Crashed && returned.is_some() && head.cmid == returned
+    returned.is_some() && head.cmid == returned
+}
+
+/// Whether the head may start a stopped session again without a person: it
+/// came back undelivered, and the session crashed or a restart `cut_off` its
+/// turn ([`super::super::restart::cut_off`]). A session that was stopped in
+/// any other way waits for a person.
+#[must_use]
+pub fn returned_dispatch(
+    wait: Option<&Value>,
+    status: Status,
+    cut_off: bool,
+    head: Head<'_>,
+) -> bool {
+    let may = status == Status::Crashed || (status == Status::Interrupted && cut_off);
+    may && names(wait, head)
 }
 
 /// Whether nothing is left to wait for: the queue is empty, or a stopped
-/// session abandoned an ordinary head.
+/// session abandoned an ordinary head. A prompt that came back keeps its wait
+/// even where it may not go by itself, so that a person sees it.
 #[must_use]
 pub fn retires(
     wait: Option<&Value>,
@@ -99,6 +114,6 @@ pub fn retires(
             matches!(status, Status::Crashed | Status::Interrupted)
                 && !awaits_target
                 && !head.requested
-                && !returned_dispatch(wait, status, head)
+                && !names(wait, head)
         })
 }

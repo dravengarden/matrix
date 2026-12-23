@@ -17,30 +17,34 @@ fn per_unit(supported: bool) -> Capability {
     }
 }
 
+pub(crate) fn claude_source() -> serde_json::Value {
+    serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../plugins/claude-code/provider.json"
+    )))
+    .unwrap()
+}
+
+pub(crate) fn package(source: serde_json::Value) -> cowboy_provider_sdk::ProviderPackage {
+    let source: cowboy_provider_sdk::StandardProviderSource =
+        serde_json::from_value(source).unwrap();
+    cowboy_provider_sdk::build_package(source.compile().unwrap()).unwrap()
+}
+
 pub(crate) async fn enroll(
     state: &AppState,
     store: &Store,
 ) -> Vec<crate::machine_protocol::PluginInventory> {
-    let source: cowboy_provider_sdk::StandardProviderSource =
-        serde_json::from_str(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../plugins/claude-code/provider.json"
-        )))
-        .unwrap();
-    let package = cowboy_provider_sdk::build_package(source.compile().unwrap()).unwrap();
+    let package = package(claude_source());
     let fingerprint = package.contract_fingerprint.clone();
     let (version, digest) = state.provider_catalog.install_fixture_package(package);
-    let source: cowboy_provider_sdk::StandardProviderSource =
-        serde_json::from_str(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../plugins/grok/provider.json"
-        )))
-        .unwrap();
-    let manifest = source.compile().unwrap();
-    assert!(manifest.runtime.network.is_none());
-    let (other_version, other_digest) = state
-        .provider_catalog
-        .install_fixture_package(cowboy_provider_sdk::build_package(manifest).unwrap());
+    let other = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../plugins/grok/provider.json"
+    ));
+    let other = self::package(serde_json::from_str(other).unwrap());
+    assert!(other.manifest.runtime.network.is_none());
+    let (other_version, other_digest) = state.provider_catalog.install_fixture_package(other);
     let enrollment = store
         .create_machine_enrollment("ovh", "OVH", 60)
         .await

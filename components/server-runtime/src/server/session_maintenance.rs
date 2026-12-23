@@ -5,6 +5,7 @@ use crate::config::schema::{
     PLUGIN_AUTO_UPDATE_IDLE_SESSIONS, SESSIONS_MEMORY_RECLAIM, SESSIONS_RECLAIM_ON_CAPACITY,
 };
 use crate::core::settings_keys::{MACHINE_MAINTENANCE_PREFIX, SESSION_RESOURCE_WAIT_PREFIX};
+use crate::core::wait_reason;
 use crate::machine_protocol::MachineCapacity;
 
 pub mod actor_queues;
@@ -19,7 +20,7 @@ use actor_queues::{ActorDrain, ActorHead, Heads};
 pub use crate::core::MACHINE_CONNECTION_WAIT;
 pub use matrix_server_auth::server::WAIT_PREFIX;
 /// The runtime Machine is connected but must prove its egress again first.
-pub const EVIDENCE_WAIT: &str = "waiting for the Machine network check";
+pub const EVIDENCE_WAIT: &str = wait_reason::MACHINE_EVIDENCE;
 /// The wait of an admitted prompt whose execution Machine is offline or booting.
 pub const TARGET_WAIT_REASON: &str = crate::core::TARGET_WAIT_REASON;
 const WAKE_HEADROOM: u64 = 1 << 30;
@@ -91,14 +92,14 @@ pub fn queue_initial_prompt(
         Some(origin.clone()),
         Some(origin),
     );
-    wait(hub, session, "preparing the workspace");
+    wait(hub, session, wait_reason::WORKSPACE);
     Some(cmid)
 }
 
 /// The reason shown while a held explicit send has lost its wait record (a
 /// Controller crash between two writes, a fence that returned it): the
 /// maintenance retry that sends it is recreated under this reason.
-pub const EXPLICIT_RETRY_WAIT: &str = "waiting to send";
+pub const EXPLICIT_RETRY_WAIT: &str = wait_reason::EXPLICIT_RETRY;
 
 pub fn wait(hub: &Hub, session: &str, reason: &str) {
     wait_for_dispatch(hub, session, reason, None);
@@ -220,6 +221,23 @@ fn wait_record(hub: &Hub, session: &str) -> Option<serde_json::Value> {
     hub.setting(&format!("{SESSION_RESOURCE_WAIT_PREFIX}{session}"))
 }
 
+/// Whether somebody stopped the session before its automatic prompt came back:
+/// the return of the execution Machine does not start it again either.
+fn stop_holds(hub: &Hub, meta: &crate::core::SessionMeta) -> bool {
+    meta.status == Status::Interrupted
+        && hub.is_stop_asked(&meta.id)
+        && hub.returned_row_at_head(&meta.id).is_some()
+}
+
+/// Whether an automatic prompt that came back stays until a person sends it:
+/// something else than a restart interrupted its session.
+fn stopped(hub: &Hub, meta: &crate::core::SessionMeta, retry: bool, explicit: bool) -> bool {
+    meta.status == Status::Interrupted
+        && !retry
+        && !explicit
+        && hub.returned_row_at_head(&meta.id).is_some()
+}
+
 /// Whether the session's wait keeps the execution-Machine retry: its reason
 /// is that Machine, or it was when the prompt was admitted and another
 /// resource blocks it now.
@@ -244,13 +262,13 @@ fn resource_block(state: &AppState, machine: &str) -> Option<&'static str> {
     }
     let capacities = state.session_maintenance.capacities.read();
     let Some(capacity) = capacities.get(machine) else {
-        return Some("checking Machine capacity");
+        return Some(wait_reason::MACHINE_CAPACITY_UNKNOWN);
     };
     if capacity.draining {
-        return Some("Machine is draining");
+        return Some(wait_reason::MACHINE_DRAINING);
     }
     if session_reclaim::occupied(state, machine) >= capacity.max_sessions as usize {
-        return Some("all worker slots are occupied");
+        return Some(wait_reason::WORKER_SLOTS);
     }
     memory_wait(state, machine)
 }
@@ -370,7 +388,7 @@ pub fn has_waiters(state: &AppState, machine: &str) -> bool {
 pub fn memory_wait(state: &AppState, machine: &str) -> Option<&'static str> {
     let observed = state.machine_control.host_resources(machine)?;
     if now_ms().saturating_sub(observed.observed_at_ms) > 60_000 {
-        return Some("waiting for a fresh memory observation");
+        return Some(wait_reason::MEMORY_UNKNOWN);
     }
     let resources = &observed.resources;
     let headroom = resources
@@ -389,7 +407,7 @@ pub fn memory_wait(state: &AppState, machine: &str) -> Option<&'static str> {
         })
         .count() as u64;
     (headroom < WAKE_HEADROOM.saturating_add(starting.saturating_mul(512 << 20)))
-        .then_some("waiting for memory; idle sessions can release resources")
+        .then_some(wait_reason::MEMORY)
 }
 
 fn admit(state: &Arc<AppState>, session: &str) -> Result<Box<dyn Send>, String> {
@@ -405,7 +423,7 @@ fn admit(state: &Arc<AppState>, session: &str) -> Result<Box<dyn Send>, String> 
     let blocked = |reason: &str| format!("{WAIT_PREFIX}{reason}");
     let guard = session_reclaim::decisions(machine)
         .try_lock_owned()
-        .map_err(|_| blocked("maintenance is finishing"))?;
+        .map_err(|_| blocked(wait_reason::MAINTENANCE))?;
     if let Some(reason) = resource_block(state, machine) {
         return Err(blocked(reason));
     }
@@ -427,7 +445,7 @@ pub fn reload_lease(state: &Arc<AppState>, session: &str) -> Result<Box<dyn Send
     session_reclaim::decisions(&info.meta.machine_id)
         .try_lock_owned()
         .map(|guard| Box::new(guard) as Box<dyn Send>)
-        .map_err(|_| format!("{WAIT_PREFIX}maintenance is finishing"))
+        .map_err(|_| format!("{WAIT_PREFIX}{}", wait_reason::MAINTENANCE))
 }
 
 /// Let the queues go on whose way is free. The Hub's own go at once. What the
@@ -457,13 +475,14 @@ fn retry_waiting_sessions(
     for (_, meta, reason) in waiting_sessions {
         let actor = actors.get(&meta.id);
         let head = actor.and_then(Option::as_ref);
-        let returned = (meta.status == Status::Crashed)
+        let returned = matches!(meta.status, Status::Crashed | Status::Interrupted)
             .then(|| match actor {
                 None => state.hub.returned_dispatch_head(&meta.id),
                 Some(_) => head.and_then(|head| head.returned(&state.hub, meta)),
             })
             .flatten();
-        let retry = returned.is_some() || awaits_target(&state.hub, &meta.id);
+        let retry = returned.is_some()
+            || (awaits_target(&state.hub, &meta.id) && !stop_holds(&state.hub, meta));
         let waits = reason.is_some();
         if waits {
             state.hub.set_resource_wait(&meta.id, reason);
@@ -479,6 +498,10 @@ fn retry_waiting_sessions(
             ),
         };
         if wait_ended(&state.hub, meta, queued, retry, explicit) {
+            continue;
+        }
+        if stopped(&state.hub, meta, retry, explicit) {
+            wait(&state.hub, &meta.id, wait_reason::STOPPED);
             continue;
         }
         if retries_wait(meta, retry, explicit) {

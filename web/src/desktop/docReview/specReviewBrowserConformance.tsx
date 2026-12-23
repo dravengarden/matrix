@@ -30,6 +30,8 @@ const META = DIR + "/spec.ts";
 const DIGEST = "sha256:" + "a".repeat(64);
 const NEW_DIGEST = "sha256:" + "b".repeat(64);
 const OID = "c".repeat(40);
+/** The last block, below the first screen; the fixture has it cached. */
+const CACHED = "The final English requirement.";
 const TEXT = [
   "# Spec review",
   "",
@@ -49,7 +51,7 @@ const TEXT = [
   "",
   "Longer content. ".repeat(35),
   "",
-  "The final English requirement.",
+  CACHED,
 ].join("\n");
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -182,6 +184,20 @@ function fixtureTransport() {
         truncated: false,
         total_count: 2,
       });
+    if (url.pathname.endsWith("/doc-translation/cached")) {
+      const { blocks } = JSON.parse(String(init?.body)) as { blocks: TranslationBlock[] };
+      return Response.json({
+        provider_model: "fixture/translator",
+        results: blocks
+          .filter((block) => block.en_markdown === CACHED)
+          .map(({ id, block_hash }) => ({
+            id,
+            block_hash,
+            status: "verified",
+            translated_md: "缓存译文",
+          })),
+      });
+    }
     if (url.pathname.endsWith("/doc-translation/blocks")) {
       const { blocks } = JSON.parse(String(init?.body)) as { blocks: TranslationBlock[] };
       batches.push(blocks);
@@ -307,6 +323,10 @@ async function checkReader(transport: ReturnType<typeof fixtureTransport>, host:
     "[data-ui-doc-review] [data-cockpit-reader-scroll]",
   )!;
   await until(
+    () => document.body.textContent?.includes("缓存译文") ?? false,
+    "Cached text waited for the provider",
+  );
+  await until(
     () =>
       getComputedStyle(
         row(0).querySelector<HTMLElement>("[data-doc-pair]")!,
@@ -321,7 +341,7 @@ async function checkReader(transport: ReturnType<typeof fixtureTransport>, host:
   const top = anchor.getBoundingClientRect().top;
   transport.release();
   await until(
-    () => document.body.textContent?.includes("fixture/translator") ?? false,
+    () => row(0).textContent?.includes("中文翻译") ?? false,
     "Translation did not hydrate",
   );
   await sleep(80);
@@ -332,6 +352,10 @@ async function checkReader(transport: ReturnType<typeof fixtureTransport>, host:
   check(
     transport.batches.flat().every((b) => !b.en_markdown.includes("const opaque")),
     "Opaque code was translated",
+  );
+  check(
+    transport.batches.flat().every((b) => b.en_markdown !== CACHED),
+    "Cached text was sent to the provider",
   );
 
   host.style.width = "680px";
@@ -357,15 +381,26 @@ async function checkReader(transport: ReturnType<typeof fixtureTransport>, host:
   press("g");
   press("g");
   press("j");
-  check(
-    row(1).textContent?.includes("Translation failed · the Machine did not answer in time") ??
+  await until(
+    () =>
+      row(1).textContent?.includes("Translation failed · the Machine did not answer in time") ??
       false,
     "A failed block does not name its reason",
   );
+  const selection = document.getSelection()!;
+  selection.selectAllChildren(row(1));
+  const dispatched = transport.batches.length;
   press("R");
+  await until(() => transport.batches.length > dispatched, "R did not retry the failed block");
+  await sleep(400);
+  check(
+    row(1).textContent?.includes("Translation failed") && !selection.isCollapsed,
+    "New text replaced a row under the selection",
+  );
+  selection.removeAllRanges();
   await until(
     () => !row(1).textContent?.includes("Translation failed"),
-    "R did not retry the failed block",
+    "The retried block did not show after the selection was released",
   );
   press("j");
   await until(
@@ -373,11 +408,15 @@ async function checkReader(transport: ReturnType<typeof fixtureTransport>, host:
     "Unverified status not shown",
   );
   const inspect = [...row(2).querySelectorAll<HTMLButtonElement>("button")].find(
-    (el) => el.textContent?.trim() === "EN",
+    (el) => el.textContent?.trim() === "ZH",
   );
-  check(inspect, "Unverified translation has no English inspect toggle");
+  check(inspect, "Unverified translation has no toggle");
+  check(!row(2).textContent?.includes("中文翻译"), "Unverified text shows before its source");
   inspect.click();
-  check(row(2).textContent?.includes("Implementation"), "Canonical English inspect missing");
+  await until(
+    () => row(2).textContent?.includes("中文翻译") ?? false,
+    "Unverified translation cannot be inspected",
+  );
   focusDoc();
   press("R");
   await until(() => !row(2).textContent?.includes("Unverified"), "Unverified retry failed");
@@ -642,6 +681,93 @@ async function checkDegradedNotice(render: (child: ReactNode) => void) {
   }
 }
 
+/** A connected translator streams into the reader through the same rows, and the
+ * Controller's own route stays unused. */
+async function checkStreamingTranslator(render: (child: ReactNode) => void) {
+  const prior = globalThis.fetch;
+  const text = "# Session reply\n\nThe first paragraph.\n\nThe second paragraph.";
+  const unit = (index: number, kind: string, source: string) => {
+    const from = text.indexOf(source);
+    return { index, kind, from, to: from + source.length, linePrefix: "", key: source };
+  };
+  const units = [
+    unit(0, "heading", "Session reply"),
+    unit(1, "prose", "The first paragraph."),
+    unit(2, "prose", "The second paragraph."),
+  ];
+  let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
+  let blockRoute = 0;
+  let left = 0;
+  globalThis.fetch = async (input, init) => {
+    const { pathname } = new URL(String(input), location.origin);
+    if (/\/doc-translation\/(blocks|cached)$/.test(pathname)) blockRoute++;
+    if (pathname.endsWith("/doc-translation/translator"))
+      return Response.json({ plugin: { id: "targum", version: "1.0.0" }, connected: true });
+    if (!pathname.includes("/doc-translation/documents")) return prior(input, init);
+    if (pathname.endsWith("/documents"))
+      return Response.json({ id: "fixture", units, states: [], degraded: null });
+    if (init?.method === "DELETE") left++;
+    if (!pathname.endsWith("/events")) return new Response(null, { status: 204 });
+    return new Response(new ReadableStream<Uint8Array>({ start: (own) => void (stream = own) }), {
+      headers: { "Content-Type": "text/event-stream" },
+    });
+  };
+  const send = (value: object) =>
+    stream!.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(value)}\n\n`));
+  const state = (index: number, status: string, translation?: string) =>
+    send({ type: "unit", revision: 1, unit: { index, generation: 0, status, translation } });
+  const reader = () => document.querySelector("[data-ui-doc-review]")?.textContent ?? "";
+  const show = (mode: "bilingual" | "zh") =>
+    render(
+      <DesktopDocReview
+        key={mode}
+        kind="message_ref"
+        docPath={`reply:fixture-streaming-${mode}`}
+        title="Session reply"
+        revision="sha256:streaming"
+        text={text}
+        sessionId={SESSION}
+        initialReadingMode={mode}
+        focused
+      />,
+    );
+  const draft = () => {
+    send({ revision: 1, degraded: null });
+    state(0, "verified", "会话回复");
+    state(1, "translating");
+    send({ type: "delta", revision: 1, index: 1, generation: 0, text: "第一" });
+  };
+  try {
+    show("bilingual");
+    await until(() => stream !== undefined, "The reader did not open the translator");
+    draft();
+    await until(
+      () => document.querySelector("[data-doc-translation-draft]")?.textContent === "第一",
+      "Arriving text is not shown beside its source",
+    );
+    check(reader().includes("会话回复"), "A finished unit waited for the others");
+    check(reader().includes("The second paragraph."), "Waiting text lost its source");
+    state(1, "verified", "第一段。");
+    await until(() => reader().includes("第一段。"), "Verified text did not replace the draft");
+    check(!document.querySelector("[data-doc-translation-draft]"), "The draft stayed");
+
+    stream = undefined;
+    show("zh");
+    await until(() => stream !== undefined, "The Chinese reader did not open the translator");
+    check(left === 1, "The closed reader did not leave the translator");
+    draft();
+    await until(() => reader().includes("会话回复"), "Chinese mode shows no translation");
+    check(
+      reader().includes("The first paragraph.") && !reader().includes("第一"),
+      "Chinese mode shows unchecked text",
+    );
+    check(blockRoute === 0, "A connected translator also used the block route");
+    return "Connected translator streams drafts beside the source, keeps English in Chinese mode until verified, and leaves on close";
+  } finally {
+    globalThis.fetch = prior;
+  }
+}
+
 export async function runSpecReviewBrowserConformance(
   onlyPinnedDocs = false,
   capture?: () => Promise<void>,
@@ -699,11 +825,14 @@ export async function runSpecReviewBrowserConformance(
   }
   try {
     if (onlyPinnedDocs) return await runPinnedDocsBrowserConformance(render, capture);
-    // Independent of the artifact browser's state: runs first.
+    // First, while the page has not yet learned that no translator is connected.
+    const streaming = await checkStreamingTranslator(render);
+    // Independent of the artifact browser's state: runs before it.
     const degraded = await checkDegradedNotice(render);
     render(<DesktopArtifactBrowser sessionId={SESSION} root="" focused />);
     const results = [
       degraded,
+      streaming,
       ...(await checkReader(transport, host)),
       ...(await checkSnapshot(transport)),
     ];

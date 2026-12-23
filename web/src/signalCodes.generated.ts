@@ -2040,7 +2040,8 @@ export const SIGNAL_FIELDS = {
     "duration_ms": "number",
     "attempt": "integer",
     "visibility_start": "string",
-    "hidden_during_request": "boolean"
+    "hidden_during_request": "boolean",
+    "coalesced": "integer"
   },
   "network.http_failed": {
     "route_class": "string",
@@ -3236,7 +3237,9 @@ export const SIGNAL_FIELDS = {
   },
   "signals.spool_unavailable": {
     "phase": "string",
-    "kind": "string"
+    "kind": "string",
+    "error_code": "string",
+    "native_error_name": "string"
   },
   "signals.unknown_code": {
     "submitted_code": "string"

@@ -11,6 +11,7 @@ use std::{
 use crate::{
     actor_ledger::{DEFAULT_WAL_CAP_FRAMES, HomeWriter},
     actor_runtime::{ActorPackExecutor, ActorRuntimeHost, ProposalExecutor, TurnAdmission},
+    file_origin::{self, Origins},
 };
 use crate::{
     deploy_activator::{CardeaV4DeployConsumeClient, DeployConsumeClient, DeployReceiptProfile},
@@ -198,6 +199,9 @@ struct HomeAdmissionStartupConfig {
     netmap_verifier_keys: Vec<String>,
     #[serde(default)]
     pack_runtime: Option<PackRuntimeStartupConfig>,
+    /// Records whether the ledger was restored; not a setting.
+    #[serde(skip)]
+    origins: Option<Arc<Origins>>,
 }
 
 #[derive(Deserialize)]
@@ -417,8 +421,8 @@ impl FileNetmapFloorStore {
         Ok(store)
     }
 
-    // Only the lease and interrupted atomic writes can predate the very
-    // first snapshot. Check the entire directory before removing anything.
+    // Only the lease, interrupted atomic writes and the witness of the main
+    // Store can predate the very first snapshot. Check the entire directory before removing anything.
     fn prepare_fresh_directory(dir: &Path) -> Result<()> {
         let mut stale = Vec::new();
         for entry in dir.read_dir()? {
@@ -427,11 +431,16 @@ impl FileNetmapFloorStore {
             if name == LOCK {
                 continue;
             }
+            let regular = entry.file_type()?.is_file();
+            if regular && name == file_origin::WITNESS && file_origin::precedes_home(dir)? {
+                continue;
+            }
             ensure!(
-                entry.file_type()?.is_file()
-                    && name
-                        .to_str()
-                        .is_some_and(|name| name.starts_with(".netmap-") && name.ends_with(".tmp")),
+                regular
+                    && name.to_str().is_some_and(|name| {
+                        name.starts_with(".netmap-") && name.ends_with(".tmp")
+                            || file_origin::is_partial_witness(name)
+                    }),
                 "missing Home floors in initialized directory"
             );
             stale.push(entry.path());
@@ -701,7 +710,7 @@ fn open_parts(
         wal_cap_frames: DEFAULT_WAL_CAP_FRAMES,
     };
     let startup = epoch_record::startup(&config.state_dir, &settings.home_id)?;
-    let writer = HomeWriter::open(
+    let writer = HomeWriter::open_observed(
         &config.state_dir,
         settings.daily_budget_cap_minor,
         settings.wal_cap_frames,
@@ -710,6 +719,7 @@ fn open_parts(
             deleted: &[],
             revoked: &revoked,
         },
+        config.origins.as_deref(),
     )?;
     epoch_record::record(&config.state_dir, &settings.home_id, writer.epoch()?)?;
     let host = Arc::new(PinnedHomeAdmissionHost {
@@ -749,12 +759,15 @@ fn open_fixed<B: PoolBackend, E: ActorPackExecutor + 'static>(
     } = open_parts(config, pins, on_disconnect)?;
     #[cfg(all(test, target_os = "linux"))]
     let checkpoints = writer.checkpoints().clone();
+    let library = LibraryActor::default();
+    let drafts = library.0.clone();
     let runtime = Arc::new(
         ActorRuntimeHost::new(writer, admission, backend, max_memory_mb, executor)
             .with_rust_actor(PrincipalActor)
-            .with_rust_actor(LibraryActor),
+            .with_rust_actor(library),
     );
-    let service = HomeAdmissionHttpService::from_actor_host(runtime.clone(), settings, host)?;
+    let mut service = HomeAdmissionHttpService::from_actor_host(runtime.clone(), settings, host)?;
+    service.drafts = drafts;
     Ok(OpenedHomeAdmission {
         runtime: Some(Arc::downgrade(&runtime)),
         #[cfg(all(test, target_os = "linux"))]
@@ -795,13 +808,14 @@ pub async fn open_from_config_file(
     path: &Path,
     on_disconnect: Disconnect,
 ) -> Result<OpenedHomeAdmission> {
-    open_from_config_file_with_cardea(path, on_disconnect, None).await
+    open_from_config_file_with_cardea(path, on_disconnect, None, None).await
 }
 
 pub async fn open_from_config_file_with_cardea(
     path: &Path,
     on_disconnect: Disconnect,
     cardea: Option<(Arc<OidcProvider>, Store)>,
+    origins: Option<Arc<Origins>>,
 ) -> Result<OpenedHomeAdmission> {
     let path = path.to_owned();
     let bytes = tokio::task::spawn_blocking(move || read_trusted_config(&path, Some(0))).await??;
@@ -812,6 +826,7 @@ pub async fn open_from_config_file_with_cardea(
         Some(0),
         provider.as_deref().and_then(OidcProvider::v4),
         cardea_auth(cardea),
+        origins,
     )
     .await
 }
@@ -834,7 +849,7 @@ pub async fn open_from_config_json(
     bytes: &[u8],
     on_disconnect: Disconnect,
 ) -> Result<OpenedHomeAdmission> {
-    open_config(bytes, on_disconnect, None, None, cardea_auth(None)).await
+    open_config(bytes, on_disconnect, None, None, cardea_auth(None), None).await
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -843,7 +858,7 @@ pub async fn open_from_config_json_with_deploy<C: DeployConsumeClient + 'static>
     on_disconnect: Disconnect,
     auth: impl FnOnce(&str) -> Result<(ReceiptProfile, C)>,
 ) -> Result<OpenedHomeAdmission> {
-    open_config(bytes, on_disconnect, None, None, auth).await
+    open_config(bytes, on_disconnect, None, None, auth, None).await
 }
 
 async fn open_config<C: DeployConsumeClient + 'static>(
@@ -852,8 +867,10 @@ async fn open_config<C: DeployConsumeClient + 'static>(
     expected_owner_uid: Option<u32>,
     profile: Option<&Profile>,
     auth: impl FnOnce(&str) -> Result<(ReceiptProfile, C)>,
+    origins: Option<Arc<Origins>>,
 ) -> Result<OpenedHomeAdmission> {
     let mut config: HomeAdmissionStartupConfig = serde_json::from_slice(bytes)?;
+    config.origins = origins;
     let pins = config.pins()?;
     if let Some(profile) = profile {
         check_cardea_pins(&pins.keys, profile)?;
@@ -1074,6 +1091,8 @@ impl PackRuntimeStartupConfig {
             pool: pools[0].1.clone(),
             spawner: spawner.clone(),
         });
+        let library = LibraryActor::default();
+        let drafts = library.0.clone();
         let runtime = Arc::new(
             ActorRuntimeHost::with_deploy_pools(
                 writer,
@@ -1082,9 +1101,10 @@ impl PackRuntimeStartupConfig {
                 WorkerdActorPackExecutor::new(spawner),
             )
             .with_rust_actor(PrincipalActor)
-            .with_rust_actor(LibraryActor),
+            .with_rust_actor(library),
         );
-        let service = HomeAdmissionHttpService::from_actor_host(runtime, settings, host)?;
+        let mut service = HomeAdmissionHttpService::from_actor_host(runtime, settings, host)?;
+        service.drafts = drafts;
         let deployers = pools
             .into_iter()
             .map(|(name, pool)| LiveDeployer {

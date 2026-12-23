@@ -12,7 +12,14 @@ mod cleared_workers;
 mod coordinator;
 mod history;
 mod implicit;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "Stage 7 of chg-n24pzc connects it")
+)]
+mod moved_session;
 mod notice_delivery;
+#[cfg(test)]
+pub(in crate::server) use notice_delivery::complete_and_notify;
 mod p10_gate;
 mod runner;
 mod selection;

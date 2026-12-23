@@ -70,8 +70,13 @@ impl<'a> ReadView<'a> {
             agent_use: store.agent_use.clone(),
             cardea_v4_subject: store.cardea_v4_subject.clone(),
             project_environment_floor: store.project_environment_floor.clone(),
+            origins: store.origins.clone(),
             ledger_images: store.ledger_images.clone(),
             transcripts: store.transcripts.clone(),
+            translations: store.translations.clone(),
+            acknowledgements: store.acknowledgements.clone(),
+            incidents: store.incidents.clone(),
+            moved: store.moved.clone(),
             advance_policy: store.advance_policy.clone(),
             observed_storage_metrics: Arc::clone(&store.observed_storage_metrics),
         };

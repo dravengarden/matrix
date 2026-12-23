@@ -102,6 +102,7 @@ export function ChildLeadingGlyph({ row }: { row: SessionChildRow }): React.JSX.
         passiveBackgroundTasks={s.passive_background_tasks}
         providerUpdate={s.provider_update}
         resourceWait={s.resource_wait}
+        resourceWaitKind={s.resource_wait_kind}
       />
     );
   }

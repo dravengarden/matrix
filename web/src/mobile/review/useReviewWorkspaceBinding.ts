@@ -4,6 +4,7 @@ import { registeredReviewWorkspace, sessionReviewLocation } from "../../review/r
 import {
   inheritedReviewDirectory,
   resolveReviewDirectory,
+  reviewCodeContext,
   reviewStateKey,
 } from "../../reviewDirectoryDefault";
 import { sessionExecution } from "../../sessionExecution";
@@ -89,12 +90,13 @@ export function useReviewWorkspaceBinding(
     selectedProjectContext?.ownerSessionId === (boundWorkspace?.sessionId ?? null)
       ? selectedProjectContext
       : undefined;
-  const projectCodeContext =
-    explicitProjectContext ??
-    (resolvedDirectory.context
-      ? { ...resolvedDirectory.context, ownerSessionId: boundWorkspace?.sessionId ?? null }
-      : undefined);
-  const workspace = projectCodeContext ?? (resolvedDirectory.error ? null : boundCodeWorkspace);
+  const { project: projectCodeContext, workspace } = reviewCodeContext({
+    explicit: explicitProjectContext,
+    resolved: resolvedDirectory,
+    ownerSessionId: boundWorkspace?.sessionId ?? null,
+    bound: boundCodeWorkspace,
+    executionUsable,
+  });
   const workspaceIdentity = workspace
     ? JSON.stringify([
         workspace.sessionId,

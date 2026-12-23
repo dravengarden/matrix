@@ -234,7 +234,9 @@ including Catalog refresh semantics and why disconnect does not undo emission.
 `observability_failed_log_batches`, `observability_failed_metric_batches`,
 `observability_failed_trace_batches` and `observability_rejected_export_items`.
 The loopback-authorized Prometheus endpoint exposes the corresponding
-`cowboy_observability_*` gauges and `_total` counters. Monitor file and ledger
+`cowboy_observability_*` gauges and `_total` counters. `incident_writes_lost`, on
+Prometheus `matrix_incident_writes_lost_total`, counts the incidents of sessions
+that the Home ledger did not take. Monitor file and ledger
 failures separately from remote lane failures and backpressure. Missing
 installed generation/policy/connection appears as failed remote delivery;
 there is no fallback to an arbitrary Catalog version or localhost destination.

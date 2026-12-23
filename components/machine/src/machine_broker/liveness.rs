@@ -4,7 +4,9 @@
 //! host ran at load above 400, and the mechanism is not established. Shared
 //! `MemoryHigh` throttling, CPU, I/O, one large frame and a broker stall each
 //! call for a different remedy. This module records what the broker saw and
-//! the cgroup pressure around each gap, without changing any decision.
+//! the cgroup pressure around each gap. One reading feeds a decision: the sweep
+//! waits for a worker whose own cgroup is stalled on memory
+//! (`heartbeat_sweep.rs`).
 //!
 //! The connection reader, the heartbeat arm and the heartbeat sweep only update
 //! atomics on their own connection and `try_send` a small notice; no await or
@@ -43,6 +45,12 @@ const SAMPLE_PERIOD: Duration = Duration::from_secs(10);
 /// Samples kept per scope: 120 s covers the 45-60 s isolation window plus the
 /// baseline before it.
 const SAMPLE_HISTORY: usize = 12;
+/// A worker counts as stalled on memory while its own cgroup had every task
+/// waiting for memory for at least one part in this many of a sample period.
+/// The stalls that stopped healthy workers on Hawk measured 37-53 %.
+const MEMORY_STALL_SHARE: u128 = 10;
+/// How long one such sample speaks for the worker: two missed samples.
+const MEMORY_STALL_TTL: Duration = Duration::from_secs(30);
 const MAX_WORKER_SCOPES: usize = 256;
 const MAX_SHARED_SCOPES: usize = 64;
 const MAX_PENDING_GAPS: usize = 64;
@@ -163,8 +171,10 @@ pub(super) struct Connection {
     frames: AtomicU64,
     /// Heartbeat stamp (plus one) whose silence was already reported.
     threshold_reported: AtomicU64,
-    /// Frame-clock stamp already covered by a backlog-extension record.
+    /// Frame-clock stamp already covered by a deferral record.
     deferred_reported: AtomicU64,
+    /// When the sampler last saw this worker's cgroup stalled on memory.
+    last_memory_stall: AtomicU64,
     notices: mpsc::Sender<Box<GapNotice>>,
     dropped: Arc<AtomicU64>,
 }
@@ -261,6 +271,13 @@ impl Connection {
         }
     }
 
+    /// Whether a recent sample showed this worker held in memory reclaim. False
+    /// when the sampler is off or cannot read the worker's cgroup.
+    pub(super) fn memory_stalled(&self) -> bool {
+        Self::age(&self.last_memory_stall, self.now_ms())
+            .is_some_and(|age| u128::from(age) <= MEMORY_STALL_TTL.as_millis())
+    }
+
     fn evidence(&self, now: u64) -> Evidence {
         let phase = self.phase.load(Ordering::Relaxed);
         let first_byte = Self::age(&self.frame_first_byte, now);
@@ -327,7 +344,8 @@ impl Connection {
         }
     }
 
-    /// The sweep kept this silent worker because its output is still queued.
+    /// The sweep kept this silent worker because its output is still queued or
+    /// it is stalled on memory (no unread bytes).
     /// Recorded once per frame-silence episode.
     pub(super) fn deferred(self: &Arc<Self>, unread_bytes: u64, silent: Duration) {
         let frame = self.last_frame.load(Ordering::Relaxed);
@@ -434,7 +452,8 @@ enum GapKind {
     Heartbeat,
     /// The silence crossed the threshold; no heartbeat has closed it yet.
     Threshold,
-    /// The sweep extended isolation because worker output was still queued.
+    /// The sweep extended isolation: worker output was still queued, or the
+    /// worker was stalled on memory.
     Deferred,
     /// The sweep isolated the worker.
     Isolated,
@@ -560,6 +579,7 @@ impl Hub {
             frames: AtomicU64::new(0),
             threshold_reported: AtomicU64::new(0),
             deferred_reported: AtomicU64::new(0),
+            last_memory_stall: AtomicU64::new(0),
             notices: self.tx.clone(),
             dropped: Arc::clone(&self.dropped),
         });
@@ -1101,6 +1121,10 @@ impl Sampler {
             let samples = read_plan(plan).await;
             self.history.retain(|key, _| keys.contains(key));
             for (key, at, sample) in samples {
+                let worker = match &key {
+                    Key::Worker(id) => Some(*id),
+                    _ => None,
+                };
                 let ring = self.history.entry(key).or_default();
                 // A recreated cgroup at the same path starts a new history.
                 // Compare with the last known identity, so an unreadable
@@ -1117,6 +1141,15 @@ impl Sampler {
                 ring.push_back((at, sample));
                 while ring.len() > SAMPLE_HISTORY {
                     ring.pop_front();
+                }
+                if let Some(id) = worker
+                    && memory_stalled(ring)
+                    && let Some(connection) = self
+                        .bound
+                        .get(&id)
+                        .and_then(|bound| bound.connection.upgrade())
+                {
+                    Connection::stamp(&connection.last_memory_stall, connection.now_ms());
                 }
             }
         }
@@ -1335,6 +1368,28 @@ fn endpoints(ring: &History, since: Instant) -> Option<(&Point, &Point)> {
     let (start_at, _) = *counters::baseline(&readable, since)?;
     let start = ring.iter().find(|(at, _)| *at == start_at)?;
     Some((start, end))
+}
+
+impl Connection {
+    /// A connection whose last sample showed a memory stall.
+    #[cfg(test)]
+    pub(super) fn stall_on_memory(&self) {
+        Self::stamp(&self.last_memory_stall, self.now_ms());
+    }
+}
+
+/// Whether the newest two samples show a memory stall between them.
+fn memory_stalled(ring: &History) -> bool {
+    let mut newest = ring.iter().rev();
+    let (Some((end_at, end)), Some((start_at, start))) = (newest.next(), newest.next()) else {
+        return false;
+    };
+    let full = |sample: &Sample| sample.memory.and_then(|psi| psi.full_us);
+    let (Some(before), Some(after)) = (full(start), full(end)) else {
+        return false;
+    };
+    let elapsed = end_at.saturating_duration_since(*start_at).as_micros();
+    elapsed > 0 && u128::from(after.saturating_sub(before)) * MEMORY_STALL_SHARE >= elapsed
 }
 
 fn log_scope(scope: &Scope<'_>, session: &str, ring: &History, gap: &GapNotice) {

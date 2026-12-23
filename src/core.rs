@@ -34,6 +34,7 @@ mod experiments;
 mod mcp_launch;
 mod review_defaults;
 mod rule_inputs;
+pub mod wait_reason;
 pub use review_defaults::LanguageServerTrust;
 use rule_inputs::{rule_now, rule_status};
 mod btw;
@@ -85,7 +86,7 @@ pub(crate) use hub_provider_pins::{
     ReloadCommitOutcome, StopAttemptOutcome, UncertainRollbackReconcile,
 };
 mod hub_queue;
-pub use context_rollover::KeepaliveInactiveProof;
+pub use context_rollover::{KeepaliveInactiveProof, status_allows_sleep};
 pub use hub_queue::{
     HELD_SEND_CLOCK_SKEW_MS, HELD_SEND_REPLAY_HORIZON_MS, HoldOutcome, MAX_HELD_COMMAND_BYTES,
     PROMPT_CANCEL_UNCERTAIN, PROMPT_CANCELLED, SteerSource, SteerSourceKind, TARGET_RETRY_FIELD,
@@ -672,7 +673,7 @@ struct Session {
     committed_parked_cmids: VecDeque<String>,
     reserved_recovery_cmids: HashSet<String>,
     in_flight_dispatch_cmids: HashSet<String>,
-    activating_recovery_drafts: HashSet<String>,
+    activating_recovery_drafts: hub_queue::LockedDrafts,
     /// A worker reports the same completed turn through both `TurnEnded` and a
     /// trailing `Busy` -> `Running` lifecycle edge. The first edge may drain the
     /// next prompt before the second arrives. Latch that completion until the
@@ -2459,7 +2460,7 @@ impl Hub {
                         committed_parked_cmids: VecDeque::new(),
                         reserved_recovery_cmids: HashSet::new(),
                         in_flight_dispatch_cmids: HashSet::new(),
-                        activating_recovery_drafts: HashSet::new(),
+                        activating_recovery_drafts: hub_queue::LockedDrafts::default(),
                         turn_completion_latched: false,
                         provider_generation_missing: false,
                         lifecycle_epoch: 0,
@@ -3036,6 +3037,7 @@ impl Hub {
             provider_update: None,
             provider_update_available: None,
             resource_wait: None,
+            resource_wait_kind: None,
             next_schedule_ms: None,
             owner_user_id,
             owner_username,
@@ -3130,7 +3132,7 @@ impl Hub {
                     pending_retired_dispatches: Vec::new(),
                     committed_parked_cmids: VecDeque::new(),
                     reserved_recovery_cmids: HashSet::new(),
-                    activating_recovery_drafts: HashSet::new(),
+                    activating_recovery_drafts: hub_queue::LockedDrafts::default(),
                     in_flight_dispatch_cmids: HashSet::new(),
                     turn_completion_latched: false,
                     provider_generation_missing: false,
@@ -3406,6 +3408,7 @@ impl Hub {
             if let Some(s) = sessions.get_mut(session_id)
                 && s.meta.resource_wait != reason
             {
+                s.meta.resource_wait_kind = reason.as_deref().and_then(wait_reason::kind);
                 s.meta.resource_wait = reason;
                 true
             } else {
@@ -4167,6 +4170,7 @@ mod compaction_usage_tests;
 #[cfg(all(test, feature = "full"))]
 mod session_meta_wire_tests;
 
+pub use runtime_reconciliation::RESTART_DETAIL;
 pub(crate) use runtime_reconciliation::normal_turn_completion;
 
 #[cfg(test)]

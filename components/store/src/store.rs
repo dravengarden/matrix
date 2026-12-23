@@ -39,6 +39,8 @@ use sqlx::postgres::{PgPool, PgPoolOptions};
 
 mod observed_sql;
 use observed_sql as sql;
+#[cfg(any(test, feature = "test-support"))]
+pub use observed_sql::STATEMENTS;
 pub use observed_sql::SqliteExecutionScope;
 pub mod account_controls;
 pub mod account_reset_schedules;
@@ -70,11 +72,13 @@ pub use eval_facts::events_map::sources as eval_sources;
 pub mod experiments;
 pub mod in_flight_prompts;
 mod ledger_images;
+mod ledger_place;
 pub use in_flight_prompts::{
     InFlightPromptMutation, InFlightPromptOp, PersistedInFlightRow, PersistedInFlightState,
     apply_mutation_to_state, apply_op_to_state, encode_persisted_in_flight_state,
     parse_persisted_in_flight_state, persisted_in_flight_key,
 };
+pub use ledger_place::LedgerUnavailable;
 pub mod colocated_binding;
 pub mod colocated_recovery;
 mod managed_calls;
@@ -83,7 +87,7 @@ mod passkey_step_up;
 pub mod prompt_dispatches;
 mod provider_reload;
 pub mod route_receipts;
-mod runtime_incidents;
+pub mod runtime_incidents;
 pub mod serialized_requirements;
 mod session_trash;
 pub use session_trash::{StartupFailureTrashCheck, TrashIdleResult, reservations};
@@ -94,12 +98,12 @@ pub use managed_calls::{
     ApprovalDecision, ApprovalDecisionInput, ApprovalLookup, ApprovalNoticeInput,
     ApprovalNoticeOutcome, ApprovalNoticeRecord, ApprovalScopeKind, ApprovalState,
     CallNoticeDelivery, DecideApprovalOutcome, DeferredDispatchState, DeferredSettlement,
-    DispatchClaim, IrrecoverableReason, LegacyAdoptionOutcome, ManagedCallApproval, NewApproval,
-    NewPeerNotice, NoticeClaimRelease, NoticeDeliveryState, NoticeDispatchProvenance,
-    NoticeEchoEvidence, NoticeLedgerFields, NoticeReconciliation, PeerNoticeCommit, PeerNoticeKind,
-    PeerNoticeRecord, PeerWatchKey, PendingSnapshot, PolicyApplyState, RecordApprovalOutcome,
-    UnconfirmedNotice, approval_notice_completion_id, completion_id_for_call,
-    is_completed_turn_stop_reason, rebind_prefix,
+    DispatchClaim, ECHO_UNREADABLE, IrrecoverableReason, LegacyAdoptionOutcome,
+    ManagedCallApproval, NewApproval, NewPeerNotice, NoticeClaimRelease, NoticeDeliveryState,
+    NoticeDispatchProvenance, NoticeEchoEvidence, NoticeLedgerFields, NoticeReconciliation,
+    PeerNoticeCommit, PeerNoticeKind, PeerNoticeRecord, PeerWatchKey, PendingSnapshot,
+    PolicyApplyState, RecordApprovalOutcome, UnconfirmedNotice, approval_notice_completion_id,
+    completion_id_for_call, is_completed_turn_stop_reason, rebind_prefix,
 };
 mod card_reads;
 mod creation_receipts;
@@ -110,6 +114,7 @@ pub mod provider_accounts;
 pub mod reader_floor;
 pub mod session_active_spec;
 pub mod session_agents;
+pub mod session_dimensions;
 pub mod session_lineage;
 mod session_metadata;
 pub mod session_mutation;
@@ -158,6 +163,7 @@ mod transcript_steps;
 pub mod transcripts;
 pub mod turn_cache_facts;
 mod usage_execution;
+pub mod usage_history;
 mod usage_ingest;
 
 pub use copy::postgres_to_sqlite;
@@ -529,8 +535,13 @@ pub struct Store {
     passkey_storage: std::sync::Arc<crate::core_passkeys::PasskeyBinding>,
     observed_storage_metrics: std::sync::Arc<eval_facts::StoreObservation>,
     project_environment_floor: std::sync::Arc<std::sync::OnceLock<std::path::PathBuf>>,
+    origins: std::sync::Arc<crate::file_origin::Origins>,
     ledger_images: std::sync::Arc<ledger_images::LedgerImages>,
     transcripts: std::sync::Arc<transcripts::Place>,
+    translations: std::sync::Arc<doc_translation_cache::Place>,
+    acknowledgements: std::sync::Arc<task_notifications::acknowledgements::Acknowledgements>,
+    incidents: std::sync::Arc<runtime_incidents::Incidents>,
+    moved: std::sync::Arc<ledger_place::Places>,
 }
 
 /// How long a storage gauge observation is reused. Counting every event row
@@ -1392,6 +1403,27 @@ impl Store {
         }
     }
 
+    /// Which of the database files were restored, as far as this start knows.
+    #[must_use]
+    pub fn origins(&self) -> &std::sync::Arc<crate::file_origin::Origins> {
+        &self.origins
+    }
+
+    /// Record whether this Store was restored. Only the Controller that serves
+    /// it asks, before anything writes. `home` is the state directory of the
+    /// Home; PostgreSQL and a Store in memory stay unobserved.
+    pub async fn observe_origin(&self, home: std::path::PathBuf) -> Result<()> {
+        self.origins.locate(home);
+        let StorageBackend::Sqlite(storage) = &self.backend else {
+            return Ok(());
+        };
+        let Some(path) = storage.database_path.clone() else {
+            return Ok(());
+        };
+        let origins = std::sync::Arc::clone(&self.origins);
+        Ok(tokio::task::spawn_blocking(move || origins.observe_main(&path)).await?)
+    }
+
     pub async fn migrate(&self) -> Result<()> {
         dispatch_storage!(self, migrate())?;
         self.keep_retired_ci_tables().await?;
@@ -1903,10 +1935,15 @@ impl Store {
         &self,
         filter: &DiagnosticLogFilter,
     ) -> Result<Vec<DiagnosticLogSummary>> {
-        dispatch_storage!(self, diagnostic_logs(filter))
+        self.diagnostic_logs_of(filter).await
     }
 
     pub async fn diagnostic_log_detail(&self, id: &str) -> Result<Option<DiagnosticLogDetail>> {
+        if let Some(incident) = id.strip_prefix("runtime:")
+            && let Some(found) = self.moved_incident(incident).await?
+        {
+            return Ok(found.map(|incident| sqlite::runtime_diagnostic_detail(id, incident)));
+        }
         dispatch_storage!(self, diagnostic_log_detail(id))
     }
 
@@ -2022,11 +2059,7 @@ impl Store {
         dispatch_storage!(self, set_user_disabled_at(id, disabled_at_ms))
     }
 
-    /// Delete a product user. Login sessions and API tokens cascade.
-    ///
-    /// # Errors
-    /// Returns when the delete fails.
-    pub async fn delete_user(&self, id: &str) -> Result<()> {
+    async fn delete_main_user(&self, id: &str) -> Result<()> {
         dispatch_storage!(self, delete_user(id))
     }
 
@@ -5832,11 +5865,17 @@ impl PostgresStorage {
         let mut tx = sql::begin(&self.pool).await?;
         session_lineage::seal_lineage_on_delete_pg(&mut tx, session_id).await?;
         preferences::session_supervisor::remove_session_opt_in_pg(&mut tx, session_id).await?;
-        sql::query("UPDATE sessions SET deleted_at = now() WHERE id = $1 AND deleted_at IS NULL")
-            .bind(session_id)
-            .execute(&mut *tx)
-            .await
-            .with_context(|| format!("soft-delete session {session_id}"))?;
+        // The Hub forgets the session, so a later exit of its worker is not
+        // written any more: the deletion records the end itself.
+        sql::query(
+            "UPDATE sessions SET deleted_at = now(), \
+             status = CASE WHEN status IN ('starting','running','busy') THEN 'exited' ELSE status END \
+             WHERE id = $1 AND deleted_at IS NULL",
+        )
+        .bind(session_id)
+        .execute(&mut *tx)
+        .await
+        .with_context(|| format!("soft-delete session {session_id}"))?;
         sql::commit(tx).await?;
         Ok(())
     }

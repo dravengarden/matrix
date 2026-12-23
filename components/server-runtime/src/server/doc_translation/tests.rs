@@ -8,6 +8,7 @@ use super::service::{
 use super::validator::{ValidationOutcome, verify_translation};
 use crate::store::Store;
 use crate::store::preferences::DocTranslationPreferences;
+use crate::usage::portable::TranslationFailure;
 use serde_json::json;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -91,6 +92,70 @@ fn validator_catches_inverted_rfc2119_and_mismatched_ids() {
         verify_translation(en, bad_code),
         ValidationOutcome::Unverified(msg) if msg.contains("inline code")
     ));
+}
+
+#[test]
+fn validator_accepts_a_rewrapped_code_span_and_keyword() {
+    let en = "Run `nix develop -c\n  just verify` first. It MUST\n  NOT be skipped.";
+    let zh = "先运行 `nix develop -c just verify`。它 MUST NOT 被跳过。";
+    assert_eq!(verify_translation(en, zh), ValidationOutcome::Verified);
+    // Only a line wrap is equivalent; other text still has to match exactly.
+    let changed = "先运行 `nix develop -c  just verify`。它 MUST NOT 被跳过。";
+    assert!(matches!(
+        verify_translation(en, changed),
+        ValidationOutcome::Unverified(msg) if msg.contains("inline code")
+    ));
+    let inverted = "先运行 `nix develop -c just verify`。它 MUST 被跳过。";
+    assert!(matches!(
+        verify_translation(en, inverted),
+        ValidationOutcome::Unverified(msg) if msg.contains("RFC 2119")
+    ));
+}
+
+#[tokio::test]
+async fn a_cache_only_lookup_returns_hits_and_calls_no_provider() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::connect("sqlite::memory:", dir.path().join("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    let stub = Arc::new(StubTranslator {
+        calls: AtomicUsize::new(0),
+        delay: None,
+        outputs: HashMap::from([("b0".to_owned(), "已缓存。".to_owned())]),
+        tokens: 1,
+    });
+    let coordinator = Arc::new(TranslationCoordinator::with_upstream(stub.clone()));
+    let route = RouteIdentity::from_preferences(&DocTranslationPreferences::default());
+    coordinator
+        .translate_blocks(
+            Some(store.clone()),
+            route.clone(),
+            api_scope("owner"),
+            "zh-CN".to_owned(),
+            vec![block("b0", "Cached.")],
+            2,
+            10_000,
+        )
+        .await;
+    let hits = super::service::cached_results(
+        Some(&store),
+        &route,
+        "zh-CN",
+        &[block("miss", "Not cached."), block("moved", "Cached.")],
+    )
+    .await;
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].id, "moved");
+    assert_eq!(hits[0].block_hash, "h-moved");
+    assert_eq!(hits[0].status, BlockStatus::Verified);
+    assert!(hits[0].cached);
+    assert_eq!(stub.calls.load(Ordering::SeqCst), 1);
+    assert!(
+        super::service::cached_results(None, &route, "zh-CN", &[block("b0", "Cached.")])
+            .await
+            .is_empty()
+    );
 }
 
 #[test]
@@ -408,7 +473,7 @@ async fn a_pinned_machine_never_fails_over_and_automatic_moves_once() {
     let machines = vec!["ovh".to_owned(), "hawk".to_owned(), "falcon".to_owned()];
     let busy = |machine: String| {
         attempts.lock().unwrap().push(machine);
-        async { Err::<(), _>("account_busy") }
+        async { Err::<(), _>(TranslationFailure::unsent("account_busy")) }
     };
     // Automatic: one failover on a local retryable refusal, then stop.
     assert_eq!(
@@ -427,7 +492,11 @@ async fn a_pinned_machine_never_fails_over_and_automatic_moves_once() {
     // Authentication never fails over.
     let auth = |machine: String| {
         attempts.lock().unwrap().push(machine);
-        async { Err::<(), _>("portable_usage_authentication_required") }
+        async {
+            Err::<(), _>(TranslationFailure::unsent(
+                "portable_usage_authentication_required",
+            ))
+        }
     };
     assert_eq!(
         with_failover(&machines, false, auth).await,
@@ -440,7 +509,7 @@ async fn a_pinned_machine_never_fails_over_and_automatic_moves_once() {
         attempts.lock().unwrap().push(machine.clone());
         async move {
             if machine == "ovh" {
-                Err("portable_usage_replica_pending")
+                Err(TranslationFailure::unsent("portable_usage_replica_pending"))
             } else {
                 Ok(machine)
             }
@@ -450,6 +519,29 @@ async fn a_pinned_machine_never_fails_over_and_automatic_moves_once() {
         with_failover(&machines, false, pending_then_ok).await,
         Ok(("hawk".to_owned(), "hawk".to_owned()))
     );
+}
+
+#[tokio::test]
+async fn a_turn_that_may_have_run_never_moves_to_another_machine() {
+    let machines = vec!["ovh".to_owned(), "hawk".to_owned()];
+    // Every code that fails over when the turn certainly did not start.
+    for code in [
+        "portable_usage_machine_unavailable",
+        "machine_connection_changed",
+        "account_busy",
+        "portable_usage_busy",
+        "portable_usage_replica_pending",
+        "portable_usage_temporarily_unavailable",
+    ] {
+        let attempts = std::sync::Mutex::new(Vec::new());
+        let consumed = |machine: String| {
+            attempts.lock().unwrap().push(machine);
+            let started = true;
+            async move { Err::<(), _>(TranslationFailure { started, code }) }
+        };
+        assert_eq!(with_failover(&machines, false, consumed).await, Err(code));
+        assert_eq!(*attempts.lock().unwrap(), vec!["ovh"], "{code}");
+    }
 }
 
 #[tokio::test]
@@ -608,4 +700,22 @@ fn disabled_preference_is_default_and_route_label_remains_stable() {
     assert!(!prefs.enabled);
     let route = RouteIdentity::from_preferences(&prefs);
     assert_eq!(route.provider_model_label(), "codex/gpt-6-luna:low");
+}
+
+#[tokio::test]
+async fn a_trim_stops_on_shutdown_and_does_not_start_after_it() {
+    let (stop, shutdown) = tokio::sync::watch::channel(false);
+    let done = super::service::until_shutdown(shutdown.clone(), async { 7 }).await;
+    assert_eq!(done, Some(7));
+
+    let running = tokio::spawn(super::service::until_shutdown(
+        shutdown.clone(),
+        std::future::pending::<()>(),
+    ));
+    stop.send(true).unwrap();
+    assert_eq!(running.await.unwrap(), None);
+    let late = super::service::until_shutdown(shutdown, async {
+        panic!("a trim must not start during shutdown");
+    });
+    assert_eq!(late.await, None::<()>);
 }

@@ -1,6 +1,11 @@
-//! Durable Controller-authoritative purge outbox for hard-deleted or
-//! context-renewed native conversation artifacts (starting with Antigravity
-//! shared-home conversations and their observed native subagents).
+//! Durable Controller-authoritative purge outbox for native conversation
+//! artifacts (starting with Antigravity shared-home conversations and their
+//! observed native subagents).
+//!
+//! A conversation is deleted only when its session is gone for good or its
+//! owner cleared the session. One that was merely replaced (context renewal, a
+//! resume that started anew) is registered as `deferred` and kept until then.
+//! The claim decides this for every row, whatever queued it.
 //!
 //! Soft deletion (`delete_session`) NEVER enqueues purge work: recoverable
 //! sessions remain owners until hard deletion (`purge_deleted`) removes the
@@ -149,6 +154,9 @@ pub enum NativeConversationReferenceState {
     /// A surviving session (including soft-deleted rows in retention), subagent,
     /// unbackfilled legacy subagent event, or staging/pending fork references it.
     RetainedByLiveSession,
+    /// A session that still exists had it and was not cleared by its owner, or
+    /// is in the Trash, from where it can be restored.
+    KeptForSession,
     /// The source session still participates in an unfinished managed call.
     ActiveManagedCall,
     /// An unfinished plugin uninstall operation still protects sessions on
@@ -168,7 +176,8 @@ pub enum NativeConversationPurgeClaim {
         /// freshly from `'pending'` or `'deferred'`.
         recovered: bool,
     },
-    /// Reference check found an owner; entry moved to non-terminal `'deferred'`.
+    /// Reference check found an owner; entry moved to non-terminal `'deferred'`,
+    /// or stays `'purging'` when an earlier attempt may have reached the Machine.
     Deferred {
         state: NativeConversationReferenceState,
         detail: String,
@@ -310,6 +319,18 @@ pub(super) fn fork_source_session_id(value: &serde_json::Value) -> Option<&str> 
         .filter(|id| !id.is_empty())
 }
 
+/// Outbox rows of one kind, as a read-only view of the rule shows them.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, sqlx::FromRow)]
+pub struct NativeConversationPurgeCount {
+    pub machine_id: String,
+    pub provider_id: String,
+    pub state: String,
+    /// `kept` for a session that still exists, or `releasable`: the session is
+    /// gone for good or was cleared. The claim still checks other references.
+    pub class: String,
+    pub conversations: i64,
+}
+
 pub(super) type PurgeTuple = (
     String,
     String,
@@ -343,7 +364,20 @@ pub(super) fn tuple_to_record(row: PurgeTuple) -> NativeConversationPurgeRecord 
 }
 
 impl Store {
-    /// List pending, due deferred, or lease-expired `'purging'` outbox rows.
+    /// Count the outbox by Machine, Provider, state and what the rule says now.
+    pub async fn count_native_conversation_purges(
+        &self,
+    ) -> Result<Vec<NativeConversationPurgeCount>> {
+        match &self.backend {
+            StorageBackend::Postgres(pg) => queries::count_by_class_pg(&pg.pool).await,
+            StorageBackend::Sqlite(db) => queries::count_by_class_sqlite(&db.pool).await,
+        }
+    }
+
+    /// List pending, due deferred, or lease-expired `'purging'` outbox rows:
+    /// first the longest due row of every account on every Machine, then the
+    /// second of each. No state goes first. A claim that times out each time
+    /// would otherwise fill every batch and keep all other rows from a turn.
     pub async fn list_due_native_conversation_purges(
         &self,
         now_ms: i64,
@@ -354,11 +388,13 @@ impl Store {
                 "SELECT operation_id, machine_id, provider_id, account_id, source_session_id, \
                         native_conversation_id, state, attempts, last_detail, \
                         next_attempt_at_ms, created_at_ms, updated_at_ms \
-                 FROM native_conversation_purges \
-                 WHERE state IN ('pending', 'deferred', 'purging') \
-                   AND next_attempt_at_ms <= $1 \
-                 ORDER BY CASE WHEN state = 'purging' THEN 0 ELSE 1 END, \
-                          next_attempt_at_ms ASC, created_at_ms ASC \
+                 FROM (SELECT *, ROW_NUMBER() OVER (\
+                           PARTITION BY machine_id, provider_id, account_id \
+                           ORDER BY next_attempt_at_ms, created_at_ms, operation_id) AS turn \
+                       FROM native_conversation_purges \
+                       WHERE state IN ('pending', 'deferred', 'purging') \
+                         AND next_attempt_at_ms <= $1) AS due \
+                 ORDER BY turn, next_attempt_at_ms, created_at_ms, operation_id \
                  LIMIT $2",
             )
             .bind(now_ms)
@@ -370,11 +406,13 @@ impl Store {
                 "SELECT operation_id, machine_id, provider_id, account_id, source_session_id, \
                         native_conversation_id, state, attempts, last_detail, \
                         next_attempt_at_ms, created_at_ms, updated_at_ms \
-                 FROM native_conversation_purges \
-                 WHERE state IN ('pending', 'deferred', 'purging') \
-                   AND next_attempt_at_ms <= ?1 \
-                 ORDER BY CASE WHEN state = 'purging' THEN 0 ELSE 1 END, \
-                          next_attempt_at_ms ASC, created_at_ms ASC \
+                 FROM (SELECT *, ROW_NUMBER() OVER (\
+                           PARTITION BY machine_id, provider_id, account_id \
+                           ORDER BY next_attempt_at_ms, created_at_ms, operation_id) AS turn \
+                       FROM native_conversation_purges \
+                       WHERE state IN ('pending', 'deferred', 'purging') \
+                         AND next_attempt_at_ms <= ?1) AS due \
+                 ORDER BY turn, next_attempt_at_ms, created_at_ms, operation_id \
                  LIMIT ?2",
             )
             .bind(now_ms)

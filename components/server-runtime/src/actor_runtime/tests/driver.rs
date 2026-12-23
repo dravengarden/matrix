@@ -308,6 +308,86 @@ async fn an_unverifiable_send_is_never_repeated_after_a_restart() -> Result<()> 
     Ok(())
 }
 
+/// Asks a stop to wait, whether or not it can prompt.
+struct Lasting {
+    prompts: bool,
+    started: Arc<AtomicUsize>,
+}
+
+impl EffectHandler for Lasting {
+    fn sends_prompt(&self) -> bool {
+        self.prompts
+    }
+
+    fn finishes(&self) -> bool {
+        true
+    }
+
+    fn dispatch(&self, _: EffectRequest) -> BoxFuture<'_, Result<EffectReply>> {
+        Box::pin(async {
+            self.started.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            Ok(EffectReply {
+                outcome: EffectOutcome::Applied,
+                actual_minor: 0,
+                result: Value::Null,
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_stop_waits_for_what_finishes_and_never_for_a_prompt() -> Result<()> {
+    for (prompts, class) in [(false, "idempotent"), (true, "unverifiable")] {
+        let dir = tempdir()?;
+        let host = actors(dir.path(), mailbox).await?;
+        let send = json!({"send": {"effects": [
+            {"effectId":"one","class":class,"payload":{"kind":"start"}}
+        ]}});
+        host.turn(&input(&host, "op", send)).await?;
+        let started = Arc::default();
+        let handler = Lasting {
+            prompts,
+            started: Arc::clone(&started),
+        };
+        let handlers = EffectHandlers::default().with("default", "start", handler);
+        let (stop, stopped) = watch::channel(false);
+        let running = tokio::spawn(host.clone().run_effects(handlers, stopped));
+        let begun = async {
+            while started.load(Ordering::SeqCst) == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), begun).await?;
+        stop.send_replace(true);
+        running.await?;
+        let finished = host.effect(AUTH, "one")?.outcome == EffectOutcome::Applied;
+        assert_eq!(finished, !prompts);
+        host.shutdown().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_stop_with_nothing_to_finish_ends_at_once() -> Result<()> {
+    let dir = tempdir()?;
+    let host = actors(dir.path(), mailbox).await?;
+    let (stop, stopped) = watch::channel(false);
+    let handler = Lasting {
+        prompts: false,
+        started: Arc::default(),
+    };
+    let handlers = EffectHandlers::default().with("default", "start", handler);
+    let running = tokio::spawn(host.clone().run_effects(handlers, stopped));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let since = tokio::time::Instant::now();
+    stop.send_replace(true);
+    running.await?;
+    assert!(since.elapsed() < Duration::from_millis(500));
+    host.shutdown().await?;
+    Ok(())
+}
+
 /// Records when each prompt went out, and fails after the send if told to.
 struct Prompts(Arc<Mutex<Vec<(String, tokio::time::Instant)>>>, bool);
 

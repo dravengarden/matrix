@@ -19,16 +19,21 @@ fn retry_before(state: &Arc<AppState>, sessions: &[crate::core::SessionMeta]) {
     waiting_sessions.sort_by_key(|(since, meta, _)| (*since, meta.id.as_str()));
     let mut resumed = std::collections::HashSet::new();
     for (_, meta, reason) in waiting_sessions {
-        let returned = (meta.status == Status::Crashed)
+        let returned = matches!(meta.status, Status::Crashed | Status::Interrupted)
             .then(|| state.hub.returned_dispatch_head(&meta.id))
             .flatten();
-        let retry = returned.is_some() || awaits_target(&state.hub, &meta.id);
+        let retry = returned.is_some()
+            || (awaits_target(&state.hub, &meta.id) && !stop_holds(&state.hub, meta));
         state.hub.set_resource_wait(&meta.id, Some(reason));
         let Some(info) = state.hub.session_info(&meta.id) else {
             continue;
         };
         let explicit = state.hub.explicit_wait(&meta.id);
         if wait_ended(&state.hub, meta, info.queue_count, retry, explicit) {
+            continue;
+        }
+        if stopped(&state.hub, meta, retry, explicit) {
+            wait(&state.hub, &meta.id, wait_reason::STOPPED);
             continue;
         }
         if retries_wait(meta, retry, explicit) {
@@ -194,7 +199,7 @@ impl World {
     fn change(&self, dice: &mut Dice, n: usize) {
         let hub = &self.state().hub;
         let id = dice.one(&SESSIONS);
-        match dice.roll(9) {
+        match dice.roll(12) {
             0..=2 => {
                 let cmid = Some(format!("c{n}"));
                 hub.submit(
@@ -206,6 +211,20 @@ impl World {
                 );
             }
             3 => hub.set_paused(id, dice.roll(2) == 0),
+            9 => {
+                let cmid = Some(format!("c{n}"));
+                let program = RequestCaller::Automation;
+                hub.submit(id, format!("wake {n}"), vec![], cmid, &program);
+            }
+            // A restart cuts the turn off, or somebody stops it before that.
+            10 | 11 => {
+                hub.set_status(id, Status::Busy, None);
+                if dice.roll(2) == 0 {
+                    hub.note_stop_asked(id);
+                }
+                let restart = Some(crate::core::RESTART_DETAIL.to_owned());
+                hub.set_status(id, Status::Interrupted, restart);
+            }
             4 | 5 => hub.set_status(id, dice.one(&STATUSES), None),
             6 => {
                 let (queue, _) = hub.queue_and_drafts(id, |_| true).unwrap();
@@ -248,7 +267,7 @@ impl World {
 
 #[tokio::test]
 async fn sessions_of_the_hub_go_on_as_before_there_were_actors() {
-    let (mut went, mut waited) = (0, 0);
+    let (mut went, mut waited, mut stopped) = (0, 0, 0);
     for seed in 1..=60_u64 {
         let (mut before, mut now) = (World::new().await, World::new().await);
         let seed = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
@@ -281,11 +300,15 @@ async fn sessions_of_the_hub_go_on_as_before_there_were_actors() {
             went += left.0.len();
             let (old, new) = (before.seen(left.0), now.seen(left.1));
             waited += old.waits.iter().filter(|wait| wait.0.is_some()).count();
+            let for_a_person = Some(wait_reason::STOPPED);
+            let shown = |wait: &&(_, Option<String>, _)| wait.1.as_deref() == for_a_person;
+            stopped += old.waits.iter().filter(shown).count();
             assert_eq!(old, new, "seed {seed}, step {n}");
         }
     }
     // The comparison is worth something only if both things happen often.
     assert!(went > 200 && waited > 2_000, "{went} left, {waited} waited");
+    assert!(stopped > 100, "{stopped} waited for a person");
 }
 
 fn head(row: &str) -> ActorHead {

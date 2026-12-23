@@ -6,6 +6,7 @@
 // `distinct_sessions` and never emitted in reports.
 
 import { Database } from "bun:sqlite";
+import { spawnSync } from "node:child_process";
 import { normalizeTurnCacheUsage } from "../../../../tools/context-rollover-report.ts";
 
 export const SHADOW_IDLE_GAP_BUCKETS: ReadonlyArray<readonly [string, number]> = [
@@ -83,12 +84,15 @@ export type ShadowIdleGapBucket = {
 
 export type CacheTelemetryAudit = {
   source: "turn_cache_facts" | "events_fallback";
-  /** Whether every turn of the window has its facts. Unknown while a transcript
-   * is in the Home ledger, because this reader does not see its new turns. */
+  /** Whether every turn of the window has its facts. This reader does not see
+   * the new turns of a transcript in the Home ledger, so once a session has
+   * moved it is unknown unless the Store answers for them. */
   projection: "complete" | "incomplete" | "unknown";
   projection_complete: boolean;
   /** Sessions whose new turns are not in `events`. */
   moved_sessions: number;
+  /** Their turns without facts, as the Store says. Null: it did not say. */
+  moved_turns_without_facts: number | null;
   granularity: "turn_total";
   shadow_diagnostic_note: string;
   providers: ProviderCacheAuditStat[];
@@ -251,6 +255,47 @@ function normalizeCacheWriteForProvider(provider: string, written: number | null
   return written;
 }
 
+/** How many turns of moved sessions since `sinceMs` lack their facts; null when
+ * that is unknown. */
+export type AskStore = (sinceMs: number) => number | null;
+
+/** Ask the Controller binary, which reads both databases and writes nothing. No
+ * binary, an older one, a failure and an answer to another question are all
+ * "unknown". */
+export function askController(
+  binary: string | undefined,
+  home: string | undefined,
+  database: string,
+): AskStore {
+  return (sinceMs) => {
+    if (!binary || !home) return null;
+    const asked = spawnSync(
+      binary,
+      [
+        "model-audit",
+        "cache-facts",
+        "--database-url",
+        `sqlite://${database}`,
+        "--home",
+        home,
+        "--since-ms",
+        String(sinceMs),
+      ],
+      { encoding: "utf8", timeout: 120_000, stdio: ["ignore", "pipe", "inherit"] },
+    );
+    if (asked.error || asked.status !== 0) return null;
+    try {
+      const answer = JSON.parse(asked.stdout);
+      const count = answer?.moved_turns_without_facts;
+      return answer?.since_ms === sinceMs && Number.isSafeInteger(count) && count >= 0
+        ? count
+        : null;
+    } catch {
+      return null;
+    }
+  };
+}
+
 export function summarizeCacheTelemetryRows(
   rows: readonly CacheFactInputRow[],
   nowMs: number,
@@ -261,6 +306,7 @@ export function summarizeCacheTelemetryRows(
     dropThreshold?: number;
     projectionComplete?: boolean;
     movedSessions?: number;
+    movedTurnsWithoutFacts?: number | null;
     /** Full-history `MIN(occurred_at_ms)` keyed by `${provider}\u0000${version}`. */
     versionFirstSeenMs?: ReadonlyMap<string, number>;
   } = {},
@@ -269,7 +315,13 @@ export function summarizeCacheTelemetryRows(
   const dropThreshold = options.dropThreshold ?? 0.15;
   const movedSessions = options.movedSessions ?? 0;
   const seenComplete = options.projectionComplete ?? source === "turn_cache_facts";
-  const projection = !seenComplete ? "incomplete" : movedSessions > 0 ? "unknown" : "complete";
+  const movedMissing = options.movedTurnsWithoutFacts ?? null;
+  const projection =
+    !seenComplete || (movedMissing ?? 0) > 0
+      ? "incomplete"
+      : movedSessions > 0 && movedMissing === null
+        ? "unknown"
+        : "complete";
   const halfBoundaryMs = nowMs - (windowDays * 86_400_000) / 2;
 
   type ProvAcc = {
@@ -570,6 +622,7 @@ export function summarizeCacheTelemetryRows(
     projection,
     projection_complete: projection === "complete",
     moved_sessions: movedSessions,
+    moved_turns_without_facts: movedMissing,
     granularity: "turn_total",
     shadow_diagnostic_note: SHADOW_NOTE,
     providers: providerStats,
@@ -610,8 +663,10 @@ export function readCacheTelemetryAudit(
   database: string,
   days: number,
   nowMs: number,
+  askStore: AskStore = () => null,
 ): CacheTelemetryAudit {
   const since = nowMs - days * 86_400_000;
+  const movedTurnsWithoutFacts = askStore(since);
   const db = new Database(database, { readonly: true });
   let inTx = false;
   try {
@@ -743,6 +798,7 @@ export function readCacheTelemetryAudit(
       return summarizeCacheTelemetryRows(rows, nowMs, days, "turn_cache_facts", {
         projectionComplete: true,
         movedSessions,
+        movedTurnsWithoutFacts,
         versionFirstSeenMs,
       });
     }
@@ -751,6 +807,7 @@ export function readCacheTelemetryAudit(
       return summarizeCacheTelemetryRows([], nowMs, days, "events_fallback", {
         projectionComplete: false,
         movedSessions,
+        movedTurnsWithoutFacts,
       });
     }
 
@@ -857,6 +914,7 @@ export function readCacheTelemetryAudit(
     return summarizeCacheTelemetryRows(rows, nowMs, days, "events_fallback", {
       projectionComplete: false,
       movedSessions,
+      movedTurnsWithoutFacts,
     });
   } finally {
     if (inTx) {

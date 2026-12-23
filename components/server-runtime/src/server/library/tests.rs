@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     process::{Command as Process, Stdio},
     time::Instant,
@@ -23,7 +24,9 @@ use crate::{
     store::preferences::faults::{KILL_AT, failing_at},
 };
 
+mod drafts;
 mod folders;
+mod transfers;
 mod trash;
 
 /// The directory a child process works in.
@@ -301,7 +304,9 @@ async fn nothing_moves_before_older_releases_are_refused() {
     let before = seed(dir).await;
     let server = Server::start(dir).await;
     let ledger = server.home.service.ledger().await.unwrap();
-    for text in ["", r#"{"schema":1,"readerSchema":4}"#] {
+    let older = ledger_format::LIBRARY_ORDERS - 1;
+    let older = json!({"schema": 1, "readerSchema": older}).to_string();
+    for text in ["", older.as_str()] {
         let path = dir.join("other-floor.json");
         std::fs::write(&path, text).unwrap();
         let commands = commands(&server.home.service);

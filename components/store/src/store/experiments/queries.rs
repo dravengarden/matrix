@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use sqlx::Row as _;
 
 use super::assignment::{NewSession, Question};
+use super::ledger::Definition;
 use super::queries_metrics::{
     CallAggState, RawFactRow, RawMetricsInputs, SessionTurnAgg, assemble_experiment_metrics_report,
     fold_call_fact_row,
@@ -200,7 +201,7 @@ macro_rules! impl_experiments_backend {
             })
         }
 
-        fn $dec_rev(row: &$row_ty) -> Result<ExperimentRevisionRecord> {
+        pub(super) fn $dec_rev(row: &$row_ty) -> Result<ExperimentRevisionRecord> {
             Ok(ExperimentRevisionRecord {
                 experiment_id: row.try_get("experiment_id")?,
                 revision: row.try_get("revision")?,
@@ -256,7 +257,7 @@ macro_rules! impl_experiments_backend {
             })
         }
 
-        fn $dec_snap(row: &$row_ty) -> Result<ExperimentDecisionSnapshotRecord> {
+        pub(super) fn $dec_snap(row: &$row_ty) -> Result<ExperimentDecisionSnapshotRecord> {
             Ok(ExperimentDecisionSnapshotRecord {
                 snapshot_id: row.try_get("snapshot_id")?,
                 experiment_id: row.try_get("experiment_id")?,
@@ -274,7 +275,7 @@ macro_rules! impl_experiments_backend {
             })
         }
 
-        fn $dec_audit(row: &$row_ty) -> Result<ExperimentAuditRecord> {
+        pub(super) fn $dec_audit(row: &$row_ty) -> Result<ExperimentAuditRecord> {
             Ok(ExperimentAuditRecord {
                 id: row.try_get("id")?,
                 experiment_id: row.try_get("experiment_id")?,
@@ -1170,18 +1171,15 @@ macro_rules! impl_experiments_backend {
 
             pub(super) async fn compute_experiment_metrics_report(
                 &self,
-                owner_user_id: &str,
-                experiment_id: &str,
+                definition: Definition,
                 mode: &str,
                 provider_filter: Option<&str>,
                 floors: ExperimentPolicyFloors,
                 facts_loss_detected: bool,
                 cutoff_ms: i64,
             ) -> Result<ExperimentMetricsReport> {
-                let exp = self
-                    .get_experiment(owner_user_id, experiment_id)
-                    .await?
-                    .ok_or_else(|| anyhow::anyhow!("not_found"))?;
+                let exp = definition.record.clone();
+                let experiment_id = exp.id.as_str();
                 let spec = exp.parsed_spec()?;
 
                 let assign_rows: Vec<$row_ty> = sql::query(
@@ -1201,7 +1199,8 @@ macro_rules! impl_experiments_backend {
                 let mut assignments = Vec::with_capacity(assign_rows.len());
                 let mut session_provider_map: BTreeMap<(String, i64, i32), String> = BTreeMap::new();
                 for r in &assign_rows {
-                    let rec = $dec_assign(r)?;
+                    let mut rec = $dec_assign(r)?;
+                    definition.fence(&mut rec);
                     let prov: String = r.try_get("session_provider")?;
                     session_provider_map.insert(
                         (rec.session_id.clone(), rec.session_created_at_ms, rec.agent_no),
