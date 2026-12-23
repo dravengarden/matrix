@@ -119,7 +119,7 @@ fn answer<T>(result: Result<T>) -> String {
         Ok(_) => "ok".into(),
         Err(error) => {
             let text = error.to_string();
-            let database = error.chain().any(|cause| cause.is::<sqlx::Error>())
+            let database = error.is::<sqlx::Error>()
                 || text.contains("UNIQUE constraint")
                 || text.contains("duplicate key");
             if database { "the database refused".into() } else { text }
