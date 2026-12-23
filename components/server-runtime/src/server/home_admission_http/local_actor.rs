@@ -132,14 +132,18 @@ impl HomeAdmissionHttpService {
     }
 
     /// Wait for effects that an orderly stop lets finish. The scheduler limits
-    /// the time. Without the signal they do not end, so nothing waits.
+    /// that to 5 seconds; the limit here is for a ledger that does not answer.
+    /// Without the signal they do not end, so nothing waits.
     pub(super) async fn effects_ended(&self) {
         let effects = self.effects.lock().take();
         if let Some((task, stop)) = effects
             && *stop.borrow()
-            && let Err(error) = task.await
         {
-            tracing::error!(%error, "the effect scheduler failed");
+            match tokio::time::timeout(std::time::Duration::from_secs(6), task).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => tracing::error!(%error, "the effect scheduler failed"),
+                Err(_) => tracing::warn!("the effect scheduler did not end in time"),
+            }
         }
     }
 

@@ -368,6 +368,25 @@ async fn a_stop_waits_for_what_finishes_and_never_for_a_prompt() -> Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn a_stop_with_nothing_to_finish_ends_at_once() -> Result<()> {
+    let dir = tempdir()?;
+    let host = actors(dir.path(), mailbox).await?;
+    let (stop, stopped) = watch::channel(false);
+    let handler = Lasting {
+        prompts: false,
+        started: Arc::default(),
+    };
+    let handlers = EffectHandlers::default().with("default", "start", handler);
+    let running = tokio::spawn(host.clone().run_effects(handlers, stopped));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let since = tokio::time::Instant::now();
+    stop.send_replace(true);
+    running.await?;
+    assert!(since.elapsed() < Duration::from_millis(500));
+    host.shutdown().await
+}
+
 /// Records when each prompt went out, and fails after the send if told to.
 struct Prompts(Arc<Mutex<Vec<(String, tokio::time::Instant)>>>, bool);
 

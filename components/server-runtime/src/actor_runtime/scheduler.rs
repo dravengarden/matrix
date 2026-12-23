@@ -41,12 +41,13 @@ pub(super) const PROMPT_SPACING: Duration = if cfg!(test) {
     Duration::from_secs(30)
 };
 
-/// How long an orderly stop waits for handlers that `finish`. Longer than a
-/// push may take, and well below the 30 seconds the host gives a stop.
+/// How long an orderly stop waits for handlers that `finish`. The host kills
+/// the process 30 seconds after the signal, and the last transcripts are stored
+/// later than this. That gets 12 of them, and returning prompts comes before.
 const DRAIN: Duration = if cfg!(test) {
     Duration::from_secs(1)
 } else {
-    Duration::from_secs(12)
+    Duration::from_secs(5)
 };
 
 /// Finds retries that were scheduled before this process started.
