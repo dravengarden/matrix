@@ -219,6 +219,24 @@ impl Hub {
         }
     }
 
+    /// A paused session leaves an event with the Machine while its history is
+    /// not here. The request to send it again follows the history.
+    pub(crate) fn leave_output(
+        &self,
+        session_id: &str,
+        worker_epoch: &str,
+        runtime_seq: u64,
+    ) -> bool {
+        let first = self.with_moved(session_id, |one| {
+            let pause = one.pause.as_mut()?;
+            Some(pause.miss(worker_epoch, runtime_seq))
+        });
+        if first == Some(Some(true)) {
+            self.mark_pause(session_id);
+        }
+        first.flatten().is_some()
+    }
+
     /// An event was projected, and its rows are on their way to the ledger.
     pub(crate) fn output_taken(
         &self,

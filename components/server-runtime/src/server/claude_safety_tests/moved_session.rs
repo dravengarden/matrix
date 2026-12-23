@@ -558,7 +558,8 @@ async fn output_lost_during_a_restart_is_told_once() {
     assert_eq!(machine.settled().await.len(), 3, "nothing by itself");
     assert_eq!(machine.launches(), 2, "no worker starts");
     assert_eq!(scene.queued(MOVED), 1);
-    let (_, drafts, said) = scene.controller.seen(MOVED, "second");
+    let (_, drafts, _) = scene.controller.seen(MOVED, "second");
+    let said = scene.said("second").await;
     assert!(drafts + said > 0, "the owner sees what was sent");
 
     scene = scene.crash().await;
@@ -629,12 +630,14 @@ async fn a_pause_without_history(worker_lives: bool) {
         assert_eq!(machine.unread(MOVED), 1_502, "nothing is acknowledged");
     }
 
+    let connections = machine.connections();
     std::fs::remove_file(&ledger).unwrap();
     std::os::unix::fs::symlink(scene.home.path().join("home.sqlite3"), &ledger).unwrap();
     until("the pause is over", async || scene.reason().is_none()).await;
     assert!(!hub.session_is_cold(MOVED));
     assert!(!scene.is_marked().await);
     assert_eq!(machine.launches(), 2, "no worker starts");
+    assert_eq!(machine.connections(), connections, "no session reconnects");
     if worker_lives {
         scene.taken(MOVED).await;
         assert_eq!(scene.messages().await, many(0..1_500));

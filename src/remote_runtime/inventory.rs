@@ -57,6 +57,8 @@ pub(super) fn defer_or_skip_snapshot(
         && matches!(worker.state, WorkerState::Exited | WorkerState::Crashed)
         && !worker.owns_in_flight_turn()
         && worker.uncertain_effect.is_none()
+        // Its pause ends or tells a loss by what the Machine says of the worker.
+        && !shared.hub.output_is_paused(&worker.session_id)
         && shared
             .hub
             .cold_terminal_matches(worker, worker_status(worker.state))
@@ -175,6 +177,14 @@ pub(super) fn defer_worker_event(
         .is_some_and(|seen| *runtime_seq <= seen)
     {
         return Ok(Some(frame));
+    }
+    // It is requested again later, without a new connection for all sessions.
+    if shared.hub.session_is_cold(session_id)
+        && shared
+            .hub
+            .leave_output(session_id, worker_epoch, *runtime_seq)
+    {
+        return Ok(None);
     }
     let id = session_id.clone();
     if !shared.hub.session_is_cold(&id)
