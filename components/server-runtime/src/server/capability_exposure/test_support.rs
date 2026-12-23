@@ -90,6 +90,40 @@ impl Fixture {
             .await
             .unwrap();
         }
+        Self::assemble(
+            root,
+            store,
+            agent_api,
+            hub,
+            service,
+            shutdown,
+            pins,
+            catalog_copy,
+        )
+        .await
+    }
+
+    /// The routes over the Store and Hub of another test.
+    pub(in crate::server) async fn over(store: Store, hub: Hub) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let agent_api = Arc::new(peer_notices::tests::UnusedAgentApi);
+        let service = "service-test";
+        Self::assemble(root, store, agent_api, hub, service, None, &[], None).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn assemble(
+        root: tempfile::TempDir,
+        store: Store,
+        agent_api: Arc<dyn agent_api_bridge::AgentApiBridge>,
+        hub: Hub,
+        service: &str,
+        shutdown: Option<watch::Receiver<bool>>,
+        pins: &[String],
+        catalog_copy: Option<&std::path::Path>,
+    ) -> Self {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let path = root.path();
         let service_config = Handle::new(Config::defaults(Scope::Service));
         let runtime_router = RuntimeRouter::new();
         // A Machine prepares MCP servers only for a real Service ID.

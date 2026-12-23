@@ -1,16 +1,27 @@
-//! Moving only a folder into the Trash, and back: today's Hub and Store in one
-//! server, and one commit of the library in another Home.
+//! Moving only a folder into the Trash, and back: today's routes in one server,
+//! and one commit of the library in another Home.
 use super::{
     drafts::import_drafts,
     folders::{command, import, ledger_folders, timeless},
     *,
 };
+use axum::{
+    Extension, Json,
+    extract::{Path as UrlPath, State},
+    http::{HeaderMap, HeaderName, StatusCode},
+};
+
 use crate::{
-    session_folders::MovedSessionDelta,
+    admin::AdminRole,
+    product_auth::ProductPrincipal,
+    server::{
+        AuthenticatedProductRequest, capability_exposure::test_support::Fixture, draft_documents,
+        sync_dataset,
+    },
     store::{
         draft_documents::{
             DraftArchiveOptions, DraftChange, DraftDocument, DraftKind, DraftMutation, DraftResult,
-            FolderTrashOnlyReceiptPayload, MovedSessionReceipt,
+            FolderTrashOnlyReceiptPayload,
         },
         library::{
             documents::Drafts,
@@ -44,6 +55,8 @@ pub(super) fn actor(user: Option<&str>, sees_all: bool) -> FolderActor {
 
 pub(super) struct Pair {
     pub(super) today: Server,
+    /// Today's routes over that server.
+    routes: Fixture,
     old: PathBuf,
     new: PathBuf,
     pub(super) store: Store,
@@ -54,23 +67,20 @@ pub(super) struct Pair {
 type Moved = Vec<(String, DraftDocument)>;
 type Outcome = std::result::Result<(FolderTrashOnlyReceiptPayload, Moved), String>;
 
-/// Without the times of the writes, in the order of the names.
-fn plain(outcome: Outcome) -> Outcome {
-    outcome.map(|(mut receipt, mut moved)| {
-        receipt
-            .moved_sessions
-            .sort_by(|a, b| a.session_id.cmp(&b.session_id));
-        receipt
-            .moved_drafts
-            .sort_by(|a, b| (&a.owner, &a.id).cmp(&(&b.owner, &b.id)));
-        moved.sort_by(|a, b| (&a.0, &a.1.id).cmp(&(&b.0, &b.1.id)));
-        for (_, draft) in &mut moved {
-            draft.updated_at_ms = 0;
-            draft.body.clear();
-            draft.attachments.clear();
-        }
-        (receipt, moved)
-    })
+/// The answer of today with its lists of sessions and drafts in one order.
+fn sorted(mut body: Value) -> Value {
+    for list in ["moved_sessions", "moved_drafts"] {
+        let list = body[list].as_array_mut().unwrap();
+        list.sort_by_key(ToString::to_string);
+    }
+    body
+}
+
+async fn with_routes(dir: &Path) -> (Server, Fixture) {
+    let server = Server::start(dir).await;
+    let routes = Fixture::over(server.store.clone(), server.hub.clone());
+    let routes = Box::pin(routes).await;
+    (server, routes)
 }
 
 impl Pair {
@@ -121,8 +131,10 @@ impl Pair {
         let (store, home) = (store(new).await, open(new).await);
         import(&store, &home).await;
         import_drafts(&store, &home).await;
+        let (today, routes) = with_routes(old).await;
         Self {
-            today: Server::start(old).await,
+            today,
+            routes,
             old: old.into(),
             new: new.into(),
             store,
@@ -134,20 +146,24 @@ impl Pair {
     pub(super) async fn restart(self) -> Self {
         let Self {
             today,
+            routes,
             old,
             new,
             store,
             home,
             turn,
         } = self;
+        drop(routes);
         today.stop().await;
         let runtime = Arc::downgrade(&home.runtime().unwrap());
         home.shutdown().await.unwrap();
         drop((home, store));
         gone(&runtime).await;
         let (store, home) = (super::store(&new).await, open(&new).await);
+        let (today, routes) = with_routes(&old).await;
         Self {
-            today: Server::start(&old).await,
+            today,
+            routes,
             old,
             new,
             store,
@@ -157,6 +173,7 @@ impl Pair {
     }
 
     pub(super) async fn close(self) {
+        drop(self.routes);
         self.home.shutdown().await.unwrap();
         self.today.stop().await;
     }
@@ -271,87 +288,58 @@ impl Pair {
         applied(&result)
     }
 
-    /// The steps of today's route.
-    async fn trash_today(&self, actor: &FolderActor, id: &str, folder: &str, now: i64) -> Outcome {
-        let Server { hub, store, .. } = &self.today;
-        let _guard = hub.begin_folder_tx()?;
-        self.today.flushed().await;
-        let (tree, delta, folders) = hub.preview_trash_folder_only(actor, folder, now)?;
-        let sessions: Vec<_> = delta
-            .moved_sessions
-            .iter()
-            .map(|moved| MovedSessionReceipt {
-                session_id: moved.session_id.clone(),
-                was_implicit: moved.was_implicit,
-            })
-            .collect();
-        let done = store
-            .atomic_folder_trash_only(
-                id,
-                folder,
-                delta.owner.as_deref(),
-                delta.trashed_at_ms,
-                delta.destination.as_deref(),
-                delta.previous_project.as_deref(),
-                &delta.moved_folders,
-                &sessions,
-                &folders,
-                &delta.pins,
-            )
-            .await
-            .unwrap();
-        hub.commit_folder_tx(tree);
-        Ok((done.receipt, done.moved_draft_docs))
-    }
-
-    /// The steps of today's route, with its checks in the same order.
-    async fn undo_today(
+    /// Call a route of today as this user. Err is the reason it gives.
+    async fn route(
         &self,
         actor: &FolderActor,
-        caller: &str,
-        id: &str,
         folder: &str,
-    ) -> Outcome {
-        let Server { hub, store, .. } = &self.today;
-        let _guard = hub.begin_folder_tx()?;
-        self.today.flushed().await;
-        let Some((receipt, undone)) = store.load_folder_trash_only_receipt(id).await.unwrap()
-        else {
-            return Err("This folder Trash undo receipt is no longer available".into());
+        undo: Option<&str>,
+    ) -> std::result::Result<Value, String> {
+        let state = &self.routes.state;
+        let user = actor.user_id.clone().unwrap();
+        let role = if actor.sees_all {
+            AdminRole::Owner
+        } else {
+            AdminRole::Operator
         };
-        if receipt.folder_id != folder {
-            return Err("Undo receipt does not match this folder".into());
+        let auth = AuthenticatedProductRequest {
+            principal: ProductPrincipal {
+                username: user.clone(),
+                user_id: user,
+                role,
+            },
+            caller: crate::prompt_origin::RequestCaller::Person,
+            cookie_session: None,
+            device_identity: None,
+            permissions: None,
+        };
+        let dataset = sync_dataset::descriptor(&state.service_id, &auth.principal);
+        let dataset = json!(dataset)["dataset_id"].as_str().unwrap().to_owned();
+        let headers = HeaderMap::from_iter([(
+            HeaderName::from_static("x-cowboy-dataset"),
+            dataset.parse().unwrap(),
+        )]);
+        let (state, auth) = (State(Arc::clone(state)), Extension(auth));
+        let folder = UrlPath(folder.to_owned());
+        let response = match undo {
+            None => draft_documents::trash_folder_only(state, auth, headers, folder).await,
+            Some(receipt) => {
+                let body = serde_json::from_value(json!({"receipt_id": receipt})).unwrap();
+                draft_documents::undo_trash_folder_only(state, auth, headers, folder, Json(body))
+                    .await
+            }
+        };
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), 1 << 20).await;
+        let body: Value = serde_json::from_slice(&body.unwrap()).unwrap();
+        if status.is_success() {
+            return Ok(body);
         }
-        if undone.is_some() {
-            return Err("This folder Trash action was already undone".into());
-        }
-        let mut drafts = receipt.moved_drafts.iter();
-        if !actor.sees_all && drafts.any(|draft| draft.owner != caller) {
-            return Err("Not allowed to restore another user's drafts".into());
-        }
-        let sessions: Vec<_> = receipt
-            .moved_sessions
-            .iter()
-            .map(|moved| MovedSessionDelta {
-                session_id: moved.session_id.clone(),
-                was_implicit: moved.was_implicit,
-            })
-            .collect();
-        let (tree, folders, pins) = hub.preview_undo_trash_folder_only(
-            actor,
-            &receipt.folder_id,
-            receipt.trashed_at_ms,
-            receipt.destination.as_deref(),
-            receipt.previous_project.as_deref(),
-            &receipt.moved_folders,
-            &sessions,
-        )?;
-        let drafts = store
-            .atomic_undo_folder_trash_only(&receipt, &folders, &pins)
-            .await
-            .unwrap()?;
-        hub.commit_folder_tx(tree);
-        Ok((receipt, drafts))
+        assert!(
+            [StatusCode::CONFLICT, StatusCode::FORBIDDEN].contains(&status),
+            "{status}: {body}"
+        );
+        Err(body["error"].as_str().unwrap().to_owned())
     }
 
     /// What the Hub will tell the library about its sessions.
@@ -375,22 +363,38 @@ impl Pair {
         }
     }
 
-    /// Returns whether it was done.
-    async fn trash(&mut self, actor: &FolderActor, id: &str, folder: &str, now: i64) -> bool {
-        let request = self.request(actor, id, folder, now).await;
-        let theirs = plain(self.trash_today(actor, id, folder, now).await);
-        let ours = plain(self.moved(Command::TrashFolderOnly(request)).await);
-        assert_eq!(ours, theirs, "{folder}");
-        ours.is_ok()
+    /// The receipt, if the folder went into the Trash.
+    async fn trash(&mut self, actor: &FolderActor, folder: &str) -> Option<String> {
+        let theirs = self.route(actor, folder, None).await;
+        let (id, now) = match &theirs {
+            Ok(body) => (
+                body["receipt_id"].as_str().unwrap().to_owned(),
+                body["trashed_at_ms"].as_i64().unwrap(),
+            ),
+            Err(_) => (format!("refused-{}", self.turn), 1),
+        };
+        let request = self.request(actor, &id, folder, now).await;
+        let ours = self.moved(Command::TrashFolderOnly(request)).await;
+        let ours = ours.map(|(receipt, moved)| {
+            let named = moved.iter().map(|(owner, draft)| (owner, &draft.id));
+            let receipts = receipt.moved_drafts.iter();
+            assert!(named.eq(receipts.map(|draft| (&draft.owner, &draft.id))));
+            let mut body = serde_json::to_value(receipt).unwrap();
+            // The route does not show it.
+            body.as_object_mut().unwrap().remove("owner").unwrap();
+            body
+        });
+        assert_eq!(ours.map(sorted), theirs.clone().map(sorted), "{folder}");
+        theirs.is_ok().then_some(id)
     }
 
+    /// The drafts that came back.
     async fn undo(
         &mut self,
         actor: &FolderActor,
-        caller: &str,
         id: &str,
         folder: &str,
-    ) -> std::result::Result<Moved, String> {
+    ) -> std::result::Result<Vec<String>, String> {
         let sessions = SESSIONS.iter().filter(|(_, owner, _, trashed)| {
             !trashed && (actor.sees_all || *owner == actor.user_id.as_deref())
         });
@@ -398,14 +402,25 @@ impl Pair {
             receipt: id.into(),
             user: actor.user_id.clone(),
             sees_all: actor.sees_all,
-            caller: caller.into(),
+            caller: actor.user_id.clone().unwrap(),
             folder: folder.into(),
             sessions: sessions.map(|(id, ..)| (*id).to_owned()).collect(),
         };
-        let theirs = plain(self.undo_today(actor, caller, id, folder).await);
-        let ours = plain(self.moved(Command::UndoFolderOnly(undo)).await);
+        let theirs = self.route(actor, folder, Some(id)).await.map(|body| {
+            assert_eq!(body["restored_folder_id"], json!(folder));
+            let mut drafts: Vec<String> =
+                serde_json::from_value(body["restored_drafts"].clone()).unwrap();
+            drafts.sort();
+            drafts
+        });
+        let ours = self.moved(Command::UndoFolderOnly(undo)).await;
+        let ours = ours.map(|(_, moved)| {
+            let mut drafts: Vec<_> = moved.into_iter().map(|(_, draft)| draft.id).collect();
+            drafts.sort();
+            drafts
+        });
         assert_eq!(ours, theirs, "{folder}");
-        ours.map(|(_, moved)| moved)
+        ours
     }
 
     async fn drafts_of(&self, owner: &str) -> Vec<DraftDocument> {
@@ -484,8 +499,7 @@ async fn a_folder_goes_alone_and_comes_back_like_today_over_random_changes() {
                     }
                 }
                 7..=9 => {
-                    let id = format!("fto-{n}");
-                    if pair.trash(&actor, &id, &folder, 1_000 + n).await {
+                    if let Some(id) = pair.trash(&actor, &folder).await {
                         trashed += 1;
                         receipts.push((id, folder));
                     }
@@ -498,7 +512,7 @@ async fn a_folder_goes_alone_and_comes_back_like_today_over_random_changes() {
                     };
                     let wrong = random.gen_bool(0.05);
                     let of = if wrong { &other } else { &own };
-                    match pair.undo(&actor, caller, &id, of).await {
+                    match pair.undo(&actor, &id, of).await {
                         Ok(moved) => {
                             undone += 1;
                             drafts += moved.len();
@@ -543,7 +557,7 @@ async fn an_undo_brings_back_only_what_has_not_moved_since_and_only_once() {
     }
     let all = actor(Some("alice"), true);
     let bob = actor(Some("bob"), false);
-    assert!(pair.trash(&all, "one", "shared", 1_000).await);
+    let one = pair.trash(&all, "shared").await.unwrap();
     pair.agree("trashed").await;
 
     let find = |drafts: Vec<DraftDocument>, id: &str| {
@@ -567,25 +581,24 @@ async fn an_undo_brings_back_only_what_has_not_moved_since_and_only_once() {
     );
     pair = pair.restart().await;
 
-    let refused = pair.undo(&bob, "bob", "one", "shared").await;
+    let refused = pair.undo(&bob, &one, "shared").await;
     assert_eq!(
         refused.unwrap_err(),
         "Not allowed to restore another user's drafts"
     );
-    let refused = pair.undo(&all, "alice", "one", "a0").await;
+    let refused = pair.undo(&all, &one, "a0").await;
     assert_eq!(
         refused.unwrap_err(),
         "Undo receipt does not match this folder"
     );
-    let moved = pair.undo(&all, "alice", "one", "shared").await.unwrap();
-    let moved: Vec<_> = moved.iter().map(|(_, draft)| draft.id.as_str()).collect();
-    assert_eq!(moved, ["da", "written", "db"]);
+    let moved = pair.undo(&all, &one, "shared").await.unwrap();
+    assert_eq!(moved, ["da", "db", "written"]);
     pair.agree("undone").await;
     let written = find(pair.drafts_of("alice").await, "written");
     assert_eq!(written.body, format!("{TEXT} new"));
 
     pair = pair.restart().await;
-    let again = pair.undo(&all, "alice", "one", "shared").await;
+    let again = pair.undo(&all, &one, "shared").await;
     assert_eq!(
         again.unwrap_err(),
         "This folder Trash action was already undone"
