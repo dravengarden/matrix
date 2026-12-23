@@ -338,6 +338,24 @@ pub fn rebind_prefix(kind: NoticeKind) -> Option<String> {
     }
 }
 
+fn check_peer_notice(notice: &NewPeerNotice, watches: &[PeerWatchKey]) -> Result<()> {
+    ensure!(
+        NoticeKind::from_cmid(&notice.completion_id) == Some(NoticeKind::Peer),
+        "invalid peer notice completion_id"
+    );
+    ensure!(
+        notice.notice_kind != PeerNoticeKind::Reminder || watches.is_empty(),
+        "a reminder never retires its watch"
+    );
+    ensure!(
+        watches
+            .iter()
+            .all(|watch| watch.sender == notice.parent_session_id),
+        "a peer notice only retires watches its recipient sent"
+    );
+    Ok(())
+}
+
 fn pending_json(snapshot: PendingSnapshot<'_>) -> Result<(serde_json::Value, serde_json::Value)> {
     let mut queue = serde_json::to_value(snapshot.queue).context("serialize queue")?;
     let mut drafts = serde_json::to_value(snapshot.drafts).context("serialize drafts")?;
@@ -380,23 +398,10 @@ impl Store {
         watches: &[PeerWatchKey],
         pending: Option<PendingSnapshot<'_>>,
     ) -> Result<PeerNoticeCommit> {
-        ensure!(
-            NoticeKind::from_cmid(&notice.completion_id) == Some(NoticeKind::Peer),
-            "invalid peer notice completion_id"
-        );
-        ensure!(
-            notice.notice_kind != PeerNoticeKind::Reminder || watches.is_empty(),
-            "a reminder never retires its watch"
-        );
+        check_peer_notice(notice, watches)?;
         ensure!(
             watches.is_empty() || pending.is_some(),
             "retiring peer watches requires the recipient queue snapshot carrying the notice"
-        );
-        ensure!(
-            watches
-                .iter()
-                .all(|watch| watch.sender == notice.parent_session_id),
-            "a peer notice only retires watches its recipient sent"
         );
         if let Some(snapshot) = pending {
             // Rollback safety: the queue copy must exist (and be trusted)
@@ -414,7 +419,22 @@ impl Store {
             );
         }
         let pending = pending.map(pending_json).transpose()?;
-        dispatch!(self, commit_peer_notice(notice, watches, pending.as_ref()))
+        dispatch!(
+            self,
+            commit_peer_notice(notice, watches, pending.as_ref(), false)
+        )
+    }
+
+    /// Record a notice for a recipient that has moved, and retire the watches
+    /// that it settles. The row waits here until the recipient has queued it;
+    /// its old row is not asked and its old queue not written.
+    pub async fn record_told_peer_notice(
+        &self,
+        notice: &NewPeerNotice,
+        watches: &[PeerWatchKey],
+    ) -> Result<PeerNoticeCommit> {
+        check_peer_notice(notice, watches)?;
+        dispatch!(self, commit_peer_notice(notice, watches, None, true))
     }
 
     /// Insert an advisory reminder (`session-notice:<target>:<prompt>:r<n>`)
@@ -612,6 +632,7 @@ macro_rules! notices_impl {
                 notice: &NewPeerNotice,
                 watches: &[PeerWatchKey],
                 pending: Option<&(serde_json::Value, serde_json::Value)>,
+                moved: bool,
             ) -> Result<PeerNoticeCommit> {
                 let mut tx = sql::labeled_begin(&self.pool, $begin, "peer_notices::commit").await?;
                 let live: Option<String> = sql::query_scalar(concat!(
@@ -620,7 +641,7 @@ macro_rules! notices_impl {
                 .bind(&notice.parent_session_id)
                 .fetch_optional(&mut *tx)
                 .await?;
-                if live.is_none() {
+                if !moved && live.is_none() {
                     sql::rollback(tx).await?;
                     return Ok(PeerNoticeCommit::RecipientUnavailable);
                 }

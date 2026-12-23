@@ -121,3 +121,29 @@ test("definitions inside list containers remain document-scoped", () => {
   assert.equal(parsed.definitions[0]?.markdown, "[dest]: https://example.test");
   assert.equal(parsed.definitions[0]?.index, 0);
 });
+
+test("units without words outside code, addresses and anchors are not translated", () => {
+  const { blocks } = parseDocument(
+    [
+      "- Verified-by: `test:a.test.ts::a name`",
+      "- <https://example.com/a>",
+      "- `just verify` first",
+      "- [guide](https://example.com/b)",
+      "",
+      "| Key | 12.5% |",
+      "| --- | --- |",
+      "| `id` | 3 |",
+    ].join("\n"),
+  );
+  assert.deepEqual(
+    blocks.slice(0, 4).map((b) => b.translatable),
+    [false, false, true, true],
+  );
+  assert.deepEqual(
+    blocks[4]?.table?.map((row) => row.cells.map((cell) => cell.translatable)),
+    [
+      [true, false],
+      [false, false],
+    ],
+  );
+});

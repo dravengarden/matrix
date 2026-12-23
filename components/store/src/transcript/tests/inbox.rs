@@ -32,6 +32,7 @@ fn commit(rows: Vec<RowWrite>, floor: u64, decisions: Vec<NewDecision>) -> Commi
         sessions: vec![SessionCommit {
             session_id: "s".to_owned(),
             cleared_before: None,
+            continues: None,
             next_seq: 10,
             freeze_floor: floor,
             projection: ProjectionState::default(),

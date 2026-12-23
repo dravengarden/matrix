@@ -73,7 +73,10 @@ impl Configuration {
 
     /// The placement that `found` holds. Only a new installation allows
     /// everything; a lost placement allows nothing.
-    fn read(found: Found, default_runtime_machine_id: Option<String>) -> anyhow::Result<Self> {
+    pub(super) fn read(
+        found: Found,
+        default_runtime_machine_id: Option<String>,
+    ) -> anyhow::Result<Self> {
         let value = match found {
             Found::New => Self::bootstrap(default_runtime_machine_id),
             Found::Text(text) => serde_json::from_slice(&text)?,
@@ -125,11 +128,16 @@ pub enum Found {
 /// Where the placement is kept.
 pub trait Source: Send + Sync {
     fn read(&self) -> anyhow::Result<Found>;
-    fn write(&self, value: &Configuration) -> anyhow::Result<()>;
+    /// Replace the revision `previous` by `value`.
+    fn write(&self, previous: &str, value: &Configuration) -> anyhow::Result<()>;
+    /// What is stored, if the outcome of the last write is not known.
+    fn after_doubt(&self) -> anyhow::Result<Option<Found>> {
+        Ok(None)
+    }
 }
 
 /// `project-placement.json`. A missing file is a new installation.
-pub struct File(PathBuf);
+pub struct File(pub(super) PathBuf);
 
 impl File {
     pub fn in_directory(directory: &Path) -> Self {
@@ -146,14 +154,16 @@ impl Source for File {
         }
     }
 
-    fn write(&self, value: &Configuration) -> anyhow::Result<()> {
+    fn write(&self, _: &str, value: &Configuration) -> anyhow::Result<()> {
         crate::owned_json::write(&self.0, value)
     }
 }
 
 pub struct Store {
-    source: Box<dyn Source>,
+    /// Held during a whole edit. Readers never wait for it.
+    pub(super) source: parking_lot::Mutex<Box<dyn Source>>,
     value: parking_lot::Mutex<Configuration>,
+    default_runtime_machine_id: Option<String>,
 }
 
 impl Store {
@@ -171,10 +181,11 @@ impl Store {
         source: Box<dyn Source>,
         default_runtime_machine_id: Option<String>,
     ) -> anyhow::Result<Self> {
-        let value = Configuration::read(source.read()?, default_runtime_machine_id)?;
+        let value = Configuration::read(source.read()?, default_runtime_machine_id.clone())?;
         Ok(Self {
-            source,
+            source: parking_lot::Mutex::new(source),
             value: parking_lot::Mutex::new(value),
+            default_runtime_machine_id,
         })
     }
 
@@ -189,14 +200,19 @@ impl Store {
         policy: Policy,
         preferred: bool,
     ) -> anyhow::Result<Configuration> {
-        let mut current = self.value.lock();
+        let source = self.source.lock();
+        if let Some(found) = source.after_doubt()? {
+            let stored = Configuration::read(found, self.default_runtime_machine_id.clone())?;
+            *self.value.lock() = stored;
+        }
+        let current = self.snapshot();
         // An edit would replace every other rule with the default, which allows all.
         ensure!(!current.lost, "the project placement is lost");
         ensure!(
             current.revision == expected_revision,
             "Machine policies changed; reload before saving"
         );
-        let mut next = current.clone();
+        let mut next = current;
         next.machines.insert(machine.clone(), policy);
         if preferred {
             next.default_runtime_machine_id = Some(machine);
@@ -204,8 +220,8 @@ impl Store {
             next.default_runtime_machine_id = None;
         }
         next.revision = format!("placement-{:032x}", rand::random::<u128>());
-        self.source.write(&next)?;
-        *current = next.clone();
+        source.write(expected_revision, &next)?;
+        *self.value.lock() = next.clone();
         Ok(next)
     }
 }
@@ -225,7 +241,7 @@ mod tests {
             Ok(Found::Lost)
         }
 
-        fn write(&self, _: &Configuration) -> anyhow::Result<()> {
+        fn write(&self, _: &str, _: &Configuration) -> anyhow::Result<()> {
             self.0.fetch_add(1, Ordering::Relaxed);
             Ok(())
         }

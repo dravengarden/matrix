@@ -35,5 +35,6 @@ pub mod stop;
 pub mod transcript;
 pub mod transfer;
 pub mod trash;
+pub mod work;
 
 pub use kernel::{Never, Now, Outcome, Rules, Status, settled};

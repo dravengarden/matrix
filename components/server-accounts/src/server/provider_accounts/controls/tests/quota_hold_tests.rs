@@ -5,12 +5,12 @@ use super::*;
 use policy::quota_hold::QuotaHolds;
 use policy::{CLAUDE_GPT_GROUP, GEMINI_GROUP};
 
-const HOUR: i64 = 3_600_000;
+pub(super) const HOUR: i64 = 3_600_000;
 /// 2026-12-20T00:00:00Z.
-const START: i64 = 1_797_724_800_000;
+pub(super) const START: i64 = 1_797_724_800_000;
 const GROUPS: [&str; 2] = [GEMINI_GROUP, CLAUDE_GPT_GROUP];
 /// A session of each quota group and one whose model names none.
-const SESSIONS: [(&str, &str, Option<&str>); 3] = [
+pub(super) const SESSIONS: [(&str, &str, Option<&str>); 3] = [
     ("s1", "gemini-4-neon", Some(GEMINI_GROUP)),
     ("s2", "claude-opus-5-5", Some(CLAUDE_GPT_GROUP)),
     ("s3", "default", None),
@@ -24,7 +24,7 @@ fn refusal() -> String {
 }
 
 /// A usage observation: when each of [`GROUPS`] resets, or quota left.
-fn usage(resets: [Option<i64>; 2]) -> Value {
+pub(super) fn usage(resets: [Option<i64>; 2]) -> Value {
     let bucket = |name: &str, reset: Option<i64>| {
         json!({"limitName": name, "primary": {
             "usedPercent": if reset.is_some() { 100 } else { 10 },
@@ -37,16 +37,20 @@ fn usage(resets: [Option<i64>; 2]) -> Value {
     }})
 }
 
-struct World {
-    fake: Arc<Fake>,
-    controls: Controls,
+pub(super) struct World {
+    pub(super) fake: Arc<Fake>,
+    pub(super) controls: Controls,
     changes: tokio::sync::mpsc::Receiver<policy::quota_hold::Change>,
     _root: tempfile::TempDir,
 }
 
 impl World {
     async fn new() -> Self {
-        let (fake, controls, root) = fixture().await;
+        Self::on("sqlite::memory:").await
+    }
+
+    pub(super) async fn on(url: &str) -> Self {
+        let (fake, controls, root) = fixture_on(url).await;
         fake.add("s3", Status::Running);
         for (session, model, _) in SESSIONS {
             fake.models.lock().insert(session.into(), model.into());
@@ -63,31 +67,31 @@ impl World {
         world
     }
 
-    fn at(&self, now: i64) {
+    pub(super) fn at(&self, now: i64) {
         *self.fake.clock.lock() = Some(now);
     }
 
-    fn now(&self) -> i64 {
+    pub(super) fn now(&self) -> i64 {
         self.fake.now_ms()
     }
 
-    fn enforce(&self, on: bool) {
+    pub(super) fn enforce(&self, on: bool) {
         self.fake.limit_only.store(!on, Ordering::Relaxed);
     }
 
-    fn usage(&self, limits: Option<Value>) {
+    pub(super) fn usage(&self, limits: Option<Value>) {
         *self.fake.rate_limits.lock() = limits;
     }
 
-    async fn refuse(&self, session: &str) {
+    pub(super) async fn refuse(&self, session: &str) {
         end(&self.controls, &self.fake, session, &refusal()).await;
     }
 
-    async fn dispatch(&self, session: &str) -> Result<(), String> {
+    pub(super) async fn dispatch(&self, session: &str) -> Result<(), String> {
         self.controls.before_dispatch(session).await
     }
 
-    async fn control(&self) -> Control {
+    pub(super) async fn control(&self) -> Control {
         control(&self.controls).await
     }
 
@@ -100,7 +104,7 @@ impl World {
     }
 
     /// A new Controller over the same store, with what the actor kept.
-    async fn restart(&mut self, actor: Option<(QuotaHolds, i64)>) -> bool {
+    pub(super) async fn restart(&mut self, actor: Option<(QuotaHolds, i64)>) -> bool {
         let store = self.controls.store.clone();
         self.controls = Controls::new(self.fake.clone(), store, Arc::default());
         let (sender, changes) = tokio::sync::mpsc::channel(4096);
@@ -115,7 +119,7 @@ impl World {
     }
 
     /// The last change the actor was sent since the previous call.
-    fn sent(&mut self) -> Option<(QuotaHolds, i64)> {
+    pub(super) fn sent(&mut self) -> Option<(QuotaHolds, i64)> {
         std::iter::from_fn(|| self.changes.try_recv().ok())
             .last()
             .map(|change| (change.after, change.revision))
@@ -455,10 +459,10 @@ async fn the_real_refusals_replay_like_the_limit_until_a_second_group_is_refused
 }
 
 /// SplitMix64: the sequences are the same on every run.
-struct Rng(u64);
+pub(super) struct Rng(pub(super) u64);
 
 impl Rng {
-    fn below(&mut self, bound: u64) -> u64 {
+    pub(super) fn below(&mut self, bound: u64) -> u64 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -466,7 +470,7 @@ impl Rng {
         (z ^ (z >> 31)) % bound
     }
 
-    fn hours(&mut self) -> i64 {
+    pub(super) fn hours(&mut self) -> i64 {
         // Whole seconds: usage reports resets in seconds.
         i64::try_from(1 + self.below(6 * 3600)).unwrap() * 1000
     }
