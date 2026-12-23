@@ -10,7 +10,7 @@ use anyhow::{Context as _, Result, ensure};
 
 impl Store {
     pub async fn profile_head(&self, owner: &str, id: &str) -> Result<(i64, EffectivePolicy)> {
-        let head = self.catalog().profile_head(owner, id).await?;
+        let head = self.catalog().await?.profile_head(owner, id).await?;
         let ProfileHead {
             revision: n,
             payload: data,

@@ -21,8 +21,9 @@ use crate::{
         ProductUserSession, Store,
         agents::{
             home::{
+                Command, Owed,
                 change::{AgentWrite, Change, Replaced},
-                command,
+                command, lend_for_test,
                 observed::observed,
                 rows::Domain,
             },
@@ -34,6 +35,8 @@ use crate::{
         preferences::faults::{KILL_AT, failing_at},
     },
 };
+
+pub(in crate::server) mod served;
 
 /// The directory a child process works in.
 const DIR: &str = "MATRIX_TEST_CATALOG_DIR";
@@ -64,10 +67,15 @@ async fn home(dir: &Path) -> Host {
     host.with_rust_actor(CatalogActor)
 }
 
-/// The import of a later release.
-async fn import(store: &Store, host: &Host, dir: &Path) -> Result<()> {
+/// The ledger gets the rows, and the main Store goes on with its own.
+async fn lend(store: &Store, host: &Host) {
+    lend_for_test(store, host.ledger()).await.unwrap();
+}
+
+/// The move of a later release.
+async fn move_there(store: &Store, host: &Host, dir: &Path) -> Result<()> {
     store
-        .import_catalog_for_test(&state(dir), host.ledger(), &floor(dir, FORMAT))
+        .move_catalog_for_test(&state(dir), host.ledger(), &floor(dir, FORMAT))
         .await
 }
 
@@ -96,7 +104,11 @@ async fn ask(host: &Host, owner: &str, op: &str, command: &Command) -> Result<Re
     let actor = format!("{PREFIX}{owner}");
     let turn = crate::actor_runtime::Turn {
         component: Some(CatalogActor::COMPONENT),
-        input: serde_json::to_value(command)?,
+        input: serde_json::to_value(Order::Write(Box::new(Write {
+            id: op.into(),
+            command: command.clone(),
+            owed: Owed::default(),
+        })))?,
         ..request(host.ledger().epoch(), &actor, op, 0)
     };
     let TurnOutcome { reply, .. } = host.turn_reply(&turn, None).await?;
@@ -106,7 +118,7 @@ async fn ask(host: &Host, owner: &str, op: &str, command: &Command) -> Result<Re
 fn refused(reply: Reply) -> String {
     match reply {
         Reply::Refused(text) => text,
-        Reply::Stored(done) => panic!("stored {done:?}"),
+        other => panic!("{other:?}"),
     }
 }
 
@@ -169,7 +181,7 @@ async fn compare(seed: u64, capture: bool) -> Seed {
     let mut sequence = Sequence::new(seed);
     sequence.run(&store, 60).await.unwrap();
     let host = home(dir).await;
-    import(&store, &host, dir).await.unwrap();
+    lend(&store, &host).await;
     assert_eq!(store.main_catalog().await.unwrap(), ledger_rows(dir));
 
     let mut count = Seed {
@@ -219,6 +231,7 @@ async fn compare(seed: u64, capture: bool) -> Seed {
                         "seed {seed}: refused with {text}: {said}\n{line}"
                     );
                 }
+                Reply::Settled => panic!("{said}"),
             }
         }
         assert!(
@@ -266,7 +279,7 @@ async fn the_actor_seeds_the_catalog_like_a_start() {
     let store = store(dir).await;
     sequence::seed(&store).await.unwrap();
     let host = home(dir).await;
-    import(&store, &host, dir).await.unwrap();
+    lend(&store, &host).await;
     let before = ledger_rows(dir);
 
     short_id::seeded(9, store.migrate()).await.unwrap();
@@ -298,7 +311,7 @@ async fn the_actor_seeds_the_catalog_like_a_start() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_import_waits_for_the_format_and_the_floor() {
+async fn the_move_waits_for_the_format_and_the_floor() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
     let store = store(dir).await;
@@ -308,7 +321,7 @@ async fn the_import_waits_for_the_format_and_the_floor() {
     // This release does not write the format, whatever the host records.
     assert!(!ledger_format::WRITES.contains(&FORMAT));
     let refused = store
-        .import_catalog(&state(dir), ledger, &floor(dir, u32::MAX))
+        .move_catalog(&state(dir), ledger, &floor(dir, u32::MAX))
         .await
         .unwrap_err();
     assert_eq!(refused.to_string(), "rollback_release_unverified");
@@ -316,7 +329,7 @@ async fn the_import_waits_for_the_format_and_the_floor() {
     let missing = dir.join("missing.json");
     for path in [missing, floor(dir, FORMAT - 1)] {
         let refused = store
-            .import_catalog_for_test(&state(dir), ledger, &path)
+            .move_catalog_for_test(&state(dir), ledger, &path)
             .await
             .unwrap_err();
         assert_eq!(refused.to_string(), "rollback_release_unverified");
@@ -326,7 +339,7 @@ async fn the_import_waits_for_the_format_and_the_floor() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_interrupted_import_leaves_all_rows_or_none() {
+async fn an_interrupted_move_leaves_all_rows_or_none() {
     for (point, stored) in [
         ("before the ledger commit", false),
         ("after the ledger commit", true),
@@ -337,20 +350,19 @@ async fn an_interrupted_import_leaves_all_rows_or_none() {
         sequence::seed(&store).await.unwrap();
         let before = store.main_catalog().await.unwrap();
         let host = home(dir).await;
-        let result = failing_at(point, import(&store, &host, dir)).await;
+        let result = failing_at(point, move_there(&store, &host, dir)).await;
         assert_eq!(result.is_ok(), stored, "{point}: {result:?}");
         assert_eq!(moved(dir).len(), usize::from(stored), "{point}");
         if !stored {
             assert_eq!(ledger_rows(dir), Domain::default(), "{point}");
         }
-        import(&store, &host, dir).await.unwrap();
+        move_there(&store, &host, dir).await.unwrap();
         assert_eq!(ledger_rows(dir), before, "{point}");
         let record = moved(dir);
         assert_eq!(record[0].1, before.digest().unwrap());
-        // Repeated, also after the tables that stay behind have changed.
-        Sequence::new(1).run(&store, 40).await.unwrap();
-        assert_ne!(store.main_catalog().await.unwrap(), before);
-        import(&store, &host, dir).await.unwrap();
+        // Repeated, it does nothing, and the old rows stay.
+        move_there(&store, &host, dir).await.unwrap();
+        assert_eq!(store.main_catalog().await.unwrap(), before);
         assert_eq!(ledger_rows(dir), before, "{point}");
         assert_eq!(moved(dir), record, "{point}");
         assert_eq!(
@@ -363,22 +375,22 @@ async fn an_interrupted_import_leaves_all_rows_or_none() {
     }
 }
 
-/// Start a Store and a Home in `dir`, and import.
+/// Start a Store and a Home in `dir`, and move.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "the child process of the test below"]
 async fn child() {
     let dir = PathBuf::from(std::env::var_os(DIR).expect(DIR));
     let store = store(&dir).await;
     let host = home(&dir).await;
-    import(&store, &host, &dir).await.unwrap();
+    move_there(&store, &host, &dir).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_killed_import_leaves_all_rows_or_none() {
+async fn a_killed_move_leaves_all_rows_or_none() {
     let (_, module) = module_path!().split_once("::").unwrap();
     for (point, stored) in [
         ("before the ledger commit", false),
-        ("inside the ledger commit", false),
+        ("after the mark", false),
         ("after the ledger commit", true),
     ] {
         let dir = tempfile::tempdir().unwrap();
@@ -472,7 +484,7 @@ async fn a_wider_adoption_needs_its_approval_in_both_places() {
         constraints: None,
     });
     let host = home(dir).await;
-    import(&store, &host, dir).await.unwrap();
+    lend(&store, &host).await;
     let before = ledger_rows(dir);
     let mut definition = agent.definition;
     definition.skills.push("upgrade".into());
@@ -561,7 +573,7 @@ async fn the_actor_stores_nothing_without_an_import_or_with_other_ids() {
     );
     assert!(Rows::read(&db(dir), owner).is_err());
 
-    import(&store, &host, dir).await.unwrap();
+    lend(&store, &host).await;
     let before = ledger_rows(dir);
     let reply = ask(&host, owner, "bare", &bare).await.unwrap();
     assert_eq!(refused(reply), "missing ID");
@@ -591,7 +603,7 @@ async fn a_replacement_is_refused_after_the_agent_changed() {
     let owner = OWNERS[0];
     let agent = store.agent(owner, "agt-old").await.unwrap().unwrap();
     let host = home(dir).await;
-    import(&store, &host, dir).await.unwrap();
+    lend(&store, &host).await;
     let route = store.route_revision(owner, "old").await.unwrap();
     let right = Replaced {
         adopt: false,

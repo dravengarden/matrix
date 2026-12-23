@@ -25,7 +25,7 @@ impl Store {
         kind: &str,
     ) -> Result<Vec<(String, i64, i64)>> {
         let table = resource_table(kind)?;
-        self.catalog().keys(table, owner).await
+        self.catalog().await?.keys(table, owner).await
     }
     pub async fn card_usage(&self, owner: &str, kind: &str, id: &str) -> Result<(i64, i64)> {
         let field = match kind {
@@ -68,7 +68,7 @@ impl Store {
             }
             count += 1;
         };
-        self.catalog().uses(table, owner, id, each).await?;
+        self.catalog().await?.uses(table, owner, id, each).await?;
         Ok((format!("{:x}", digest.finalize()), count, page))
     }
     /// Project keys only. The Controller applies the same picker filter
@@ -86,7 +86,7 @@ impl Store {
         owner: &str,
         id: &str,
     ) -> Result<Option<(String, Option<String>)>> {
-        self.catalog().route_members(owner, id).await
+        self.catalog().await?.route_members(owner, id).await
     }
     pub async fn card_account_count(&self, owner: &str) -> Result<i64> {
         Ok(match &self.backend {
@@ -130,11 +130,11 @@ impl Store {
         Ok(seqs.collect::<Result<_, _>>()?)
     }
     pub async fn card_agent_index(&self, owner: &str) -> Result<Vec<(String, String, bool)>> {
-        self.catalog().index(owner).await
+        self.catalog().await?.index(owner).await
     }
     pub async fn card_agent_policy_count(&self, owner: &str, ids: &[String]) -> Result<usize> {
         let keys = serde_json::to_string(ids)?;
-        let count = self.catalog().policy_count(owner, &keys).await?;
+        let count = self.catalog().await?.policy_count(owner, &keys).await?;
         Ok(count.try_into()?)
     }
     pub async fn card_agent_decisions(
@@ -143,7 +143,7 @@ impl Store {
         ids: &[String],
     ) -> Result<Vec<super::reader_floor::AgentDecision>> {
         let keys = serde_json::to_string(ids)?;
-        let rows = self.catalog().decisions(owner, &keys).await?;
+        let rows = self.catalog().await?.decisions(owner, &keys).await?;
         anyhow::ensure!(rows.len() == ids.len(), "Agent index changed");
         Ok(rows)
     }
@@ -162,7 +162,7 @@ impl Store {
         }))
     }
     pub async fn card_route_index(&self, owner: &str) -> Result<Vec<(String, String)>> {
-        self.catalog().route_index(owner).await
+        self.catalog().await?.route_index(owner).await
     }
     /// Bounded counts for P10-C Card facet admission pinning.
     pub async fn card_p10_facet_counts(&self, owner: &str) -> Result<(i64, i64)> {

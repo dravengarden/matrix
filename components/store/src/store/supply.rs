@@ -417,6 +417,7 @@ impl Store {
             choices.contains(default) && choices.len() <= 100,
             "invalid shortlist"
         );
+        let _copy = self.catalog_copy().await?;
         write!(self, tx, {
             let raw:String=sql::query_scalar("SELECT r.payload FROM agent_revisions r JOIN agents a ON a.owner_user_id=r.owner_user_id AND a.id=r.agent_id AND a.current_revision=r.revision WHERE r.owner_user_id=$1 AND r.agent_id=$2 AND r.revision=$3 AND NOT a.archived AND a.alias_of IS NULL").bind(owner).bind(&agent.id).bind(agent.revision).fetch_one(&mut *tx).await?;
             let definition: super::reader_floor::AgentRevision = serde_json::from_str(&raw)?;
@@ -463,6 +464,7 @@ impl Store {
         agent: &Pin,
         selector: Selector<'_>,
     ) -> Result<Choice> {
+        let _copy = self.catalog_copy().await?;
         let rows:Vec<(String,i64,bool,String)>=read!(self,db,sql::query_as("SELECT s.offering_id,s.offering_revision,s.is_default,m.payload FROM agent_offering_shortlists s JOIN agents a ON a.owner_user_id=s.owner_user_id AND a.id=s.agent_id AND a.current_revision=s.agent_revision JOIN offerings o ON o.owner_user_id=s.owner_user_id AND o.id=s.offering_id AND o.revision=s.offering_revision JOIN models m ON m.owner_user_id=o.owner_user_id AND m.id=o.model_id AND m.revision=o.model_revision WHERE s.owner_user_id=$1 AND s.agent_id=$2 AND s.agent_revision=$3 AND NOT a.archived").bind(owner).bind(&agent.id).bind(agent.revision).fetch_all(&db.pool).await?);
         resolve(rows, selector)
     }
@@ -499,6 +501,7 @@ impl Store {
     /// Bound each source independently. The Card broker rejects an overfull
     /// index before it computes any totals or pages from it.
     pub async fn supply_links(&self, owner: &str, facet: Facet) -> Result<Vec<(String, String)>> {
+        let _copy = self.catalog_copy().await?;
         let query = match facet {
             Facet::Provider => {
                 "SELECT DISTINCT p.id,'account:'||m.account_id FROM providers p JOIN account_metadata m ON m.owner_user_id=p.owner_user_id AND m.vendor=p.provider_key WHERE p.owner_user_id=$1
@@ -1019,6 +1022,7 @@ impl Store {
             "invalid specialized tool grant"
         );
         let grant_id = short_id::mint_m("stg");
+        let _copy = self.catalog_copy().await?;
         write!(self, tx, {
             let active: i64 = sql::query_scalar(
                 "SELECT COUNT(*) FROM agent_revisions r JOIN agents a ON a.owner_user_id=r.owner_user_id AND a.id=r.agent_id AND a.current_revision=r.revision WHERE r.owner_user_id=$1 AND r.agent_id=$2 AND r.revision=$3 AND NOT a.archived AND a.alias_of IS NULL",

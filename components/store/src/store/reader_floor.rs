@@ -239,7 +239,8 @@ impl Store {
         id: &str,
         revision: i64,
     ) -> Result<Option<AgentRevision>> {
-        let Some((version, payload)) = self.catalog().revision(owner, id, revision).await? else {
+        let Some((version, payload)) = self.catalog().await?.revision(owner, id, revision).await?
+        else {
             return Ok(None);
         };
         AgentRevision::stored(version, revision, &payload).map(Some)
@@ -257,7 +258,7 @@ impl Store {
         id: &str,
         pin: Option<i64>,
     ) -> Result<Option<Agent>> {
-        let Some(head) = self.catalog().head(owner, id).await? else {
+        let Some(head) = self.catalog().await?.head(owner, id).await? else {
             return Ok(None);
         };
         ensure!(!head.name.trim().is_empty(), "missing agent name");
@@ -277,7 +278,7 @@ impl Store {
     }
 
     pub async fn agent_route(&self, owner: &str, id: &str) -> Result<Option<Route>> {
-        let Some(row) = self.catalog().route(owner, id).await? else {
+        let Some(row) = self.catalog().await?.route(owner, id).await? else {
             return Ok(None);
         };
         let RouteRow {

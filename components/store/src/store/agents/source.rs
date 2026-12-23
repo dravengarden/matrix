@@ -1,18 +1,30 @@
 //! Where agents, their revisions, resources and routes are read outside a
-//! change, so that another place for these rows needs one more answer here. A
+//! change: the tables of the main Store, or the ledger once it has them. A
 //! change reads what it decides on inside its own transaction. The few reads
-//! that join other tables stay there; `sequence.rs` names their files.
+//! that join other tables use the copy there; `sequence.rs` names their files.
 use crate::store::{
-    StorageBackend, Store, observed_sql as sql, policy_profiles::pins, reader_floor::AgentDecision,
+    StorageBackend, Store, ledger_place::Stay, observed_sql as sql, policy_profiles::pins,
+    reader_floor::AgentDecision,
 };
 use anyhow::Result;
 
-/// The tables of the main Store, the only place there is.
-pub(in crate::store) struct Source<'a>(&'a StorageBackend);
+mod ledger;
+
+/// The catalog, wherever it is. It does not move while this value lives.
+pub(in crate::store) struct Source<'a> {
+    main: &'a StorageBackend,
+    place: Stay<'a>,
+}
 
 impl Store {
-    pub(in crate::store) fn catalog(&self) -> Source<'_> {
-        Source(&self.backend)
+    /// # Errors
+    /// When the catalog is lost, or its ledger cannot be read. Nobody falls
+    /// back to the copy in the main Store.
+    pub(in crate::store) async fn catalog(&self) -> Result<Source<'_>> {
+        Ok(Source {
+            main: &self.backend,
+            place: self.catalog_place().await?,
+        })
     }
 }
 
@@ -56,12 +68,23 @@ pub(in crate::store) struct ProfileHead {
     pub archived: bool,
 }
 
-/// Run one query on either backend.
+/// Run one query where the catalog is. The ledger answers the text for SQLite.
 macro_rules! fetch {
-    ($source:expr, $how:ident, $query:expr $(, $value:expr)*) => {
-        match $source.0 {
-            StorageBackend::Postgres(db) => $query$(.bind($value))*.$how(&db.pool).await?,
-            StorageBackend::Sqlite(db) => $query$(.bind($value))*.$how(&db.pool).await?,
+    ($source:expr, $how:ident, $as:ident($query:expr) $(, $value:expr)*) => {
+        fetch!($source, $how, $as($query, $query) $(, $value)*)
+    };
+    ($source:expr, $how:ident, $as:ident($postgres:expr, $sqlite:expr) $(, $value:expr)*) => {
+        match ($source.place.home(), $source.main) {
+            (Some(home), _) => {
+                ledger::$how(home, $sqlite, vec![$(ledger::Value::from($value.to_owned())),*])
+                    .await?
+            }
+            (None, StorageBackend::Postgres(db)) => {
+                sql::$as($postgres)$(.bind($value))*.$how(&db.pool).await?
+            }
+            (None, StorageBackend::Sqlite(db)) => {
+                sql::$as($sqlite)$(.bind($value))*.$how(&db.pool).await?
+            }
         }
     };
 }
@@ -83,7 +106,7 @@ impl Source<'_> {
         Ok(fetch!(
             self,
             fetch_optional,
-            sql::query_as(
+            query_as(
                 "SELECT name,archived,current_revision,slug,alias_of FROM agents WHERE owner_user_id=$1 AND id=$2"
             ),
             owner,
@@ -101,7 +124,7 @@ impl Source<'_> {
         Ok(fetch!(
             self,
             fetch_optional,
-            sql::query_as(
+            query_as(
                 "SELECT schema_version,payload FROM agent_revisions WHERE owner_user_id=$1 AND agent_id=$2 AND revision=$3"
             ),
             owner,
@@ -114,7 +137,7 @@ impl Source<'_> {
         Ok(fetch!(
             self,
             fetch_all,
-            sql::query_scalar("SELECT id FROM agents WHERE owner_user_id=$1 ORDER BY name,id"),
+            query_scalar("SELECT id FROM agents WHERE owner_user_id=$1 ORDER BY name,id"),
             owner
         ))
     }
@@ -123,7 +146,7 @@ impl Source<'_> {
         Ok(fetch!(
             self,
             fetch_all,
-            sql::query_scalar(
+            query_scalar(
                 "SELECT id FROM agents WHERE owner_user_id=$1 AND generation_key IS NOT NULL AND alias_of IS NULL"
             ),
             owner
@@ -134,7 +157,7 @@ impl Source<'_> {
         Ok(fetch!(
             self,
             fetch_optional,
-            sql::query_scalar("SELECT id FROM agents WHERE owner_user_id=$1 AND generation_key=$2"),
+            query_scalar("SELECT id FROM agents WHERE owner_user_id=$1 AND generation_key=$2"),
             owner,
             key
         ))
@@ -145,7 +168,7 @@ impl Source<'_> {
         Ok(fetch!(
             self,
             fetch_one,
-            sql::query_scalar(
+            query_scalar(
                 "SELECT MIN(revision) FROM agent_revisions WHERE owner_user_id=$1 AND agent_id=$2 AND revision>=$3"
             ),
             owner,
@@ -163,7 +186,7 @@ impl Source<'_> {
         Ok(fetch!(
             self,
             fetch_optional,
-            sql::query_as(
+            query_as(
                 "SELECT digest,receipt FROM agent_replacements WHERE owner_user_id=$1 AND operation_id=$2"
             ),
             owner,
@@ -177,7 +200,7 @@ impl Source<'_> {
         Ok(fetch!(
             self,
             fetch_all,
-            sql::query_as(
+            query_as(
                 "SELECT id,name,archived FROM agents WHERE owner_user_id=$1 ORDER BY id LIMIT 4097"
             ),
             owner
@@ -187,47 +210,55 @@ impl Source<'_> {
     /// Both engines support the JSON text extraction operator. Restrict the
     /// join to already authorized keys, including for policy counting.
     pub async fn policy_count(&self, owner: &str, keys: &str) -> Result<i64> {
-        Ok(match self.0 {
-            StorageBackend::Postgres(db) => {
-                sql::query_scalar(concat!(
+        Ok(fetch!(
+            self,
+            fetch_one,
+            query_scalar(
+                concat!(
                     "SELECT COUNT(*) FROM (SELECT DISTINCT ",
                     agent_join!(
                         "r.payload::jsonb->>'backend_id',r.payload::jsonb->>'account_id'",
                         "SELECT jsonb_array_elements_text($2::jsonb)"
                     ),
                     ") AS pairs"
-                ))
-                .bind(owner)
-                .bind(keys)
-                .fetch_one(&db.pool)
-                .await?
-            }
-            StorageBackend::Sqlite(db) => {
-                sql::query_scalar(concat!(
+                ),
+                concat!(
                     "SELECT COUNT(*) FROM (SELECT DISTINCT ",
                     agent_join!(
                         "r.payload->>'backend_id',r.payload->>'account_id'",
                         "SELECT value FROM json_each($2)"
                     ),
                     ") AS pairs"
-                ))
-                .bind(owner)
-                .bind(keys)
-                .fetch_one(&db.pool)
-                .await?
-            }
-        })
+                )
+            ),
+            owner,
+            keys
+        ))
     }
 
     pub async fn decisions(&self, owner: &str, keys: &str) -> Result<Vec<AgentDecision>> {
-        Ok(match self.0 {
-            StorageBackend::Postgres(db) => sql::query_as(concat!("SELECT ", agent_join!(
-                "a.id,a.name,a.archived,r.payload::jsonb->>'runtime' AS runtime,r.payload::jsonb->>'backend_id' AS backend,r.payload::jsonb->>'account_id' AS account,r.payload::jsonb->'override_policy'->>'preset' AS preset,r.payload::jsonb->>'model' AS model,r.payload::jsonb->>'effort' AS effort,r.payload::jsonb->>'tools' AS tools,r.payload::jsonb->>'skills' AS skills",
-                "SELECT jsonb_array_elements_text($2::jsonb)"))).bind(owner).bind(keys).fetch_all(&db.pool).await?,
-            StorageBackend::Sqlite(db) => sql::query_as(concat!("SELECT ", agent_join!(
-                "a.id,a.name,a.archived,r.payload->>'runtime' AS runtime,r.payload->>'backend_id' AS backend,r.payload->>'account_id' AS account,r.payload->'override_policy'->>'preset' AS preset,r.payload->>'model' AS model,r.payload->>'effort' AS effort,r.payload->>'tools' AS tools,r.payload->>'skills' AS skills",
-                "SELECT value FROM json_each($2)"))).bind(owner).bind(keys).fetch_all(&db.pool).await?,
-        })
+        Ok(fetch!(
+            self,
+            fetch_all,
+            query_as(
+                concat!(
+                    "SELECT ",
+                    agent_join!(
+                        "a.id,a.name,a.archived,r.payload::jsonb->>'runtime' AS runtime,r.payload::jsonb->>'backend_id' AS backend,r.payload::jsonb->>'account_id' AS account,r.payload::jsonb->'override_policy'->>'preset' AS preset,r.payload::jsonb->>'model' AS model,r.payload::jsonb->>'effort' AS effort,r.payload::jsonb->>'tools' AS tools,r.payload::jsonb->>'skills' AS skills",
+                        "SELECT jsonb_array_elements_text($2::jsonb)"
+                    )
+                ),
+                concat!(
+                    "SELECT ",
+                    agent_join!(
+                        "a.id,a.name,a.archived,r.payload->>'runtime' AS runtime,r.payload->>'backend_id' AS backend,r.payload->>'account_id' AS account,r.payload->'override_policy'->>'preset' AS preset,r.payload->>'model' AS model,r.payload->>'effort' AS effort,r.payload->>'tools' AS tools,r.payload->>'skills' AS skills",
+                        "SELECT value FROM json_each($2)"
+                    )
+                )
+            ),
+            owner,
+            keys
+        ))
     }
 }
 
@@ -237,7 +268,7 @@ impl Source<'_> {
         Ok(fetch!(
             self,
             fetch_optional,
-            sql::query_as(
+            query_as(
                 "SELECT role,class,schema_version,agent_ids,pinned_revisions,revision,overlay FROM routes WHERE owner_user_id=$1 AND id=$2"
             ),
             owner,
@@ -249,7 +280,7 @@ impl Source<'_> {
         Ok(fetch!(
             self,
             fetch_one,
-            sql::query_scalar("SELECT revision FROM routes WHERE owner_user_id=$1 AND id=$2"),
+            query_scalar("SELECT revision FROM routes WHERE owner_user_id=$1 AND id=$2"),
             owner,
             id
         ))
@@ -263,7 +294,7 @@ impl Source<'_> {
         Ok(fetch!(
             self,
             fetch_optional,
-            sql::query_as(
+            query_as(
                 "SELECT agent_ids,pinned_revisions FROM routes WHERE owner_user_id=$1 AND id=$2 AND schema_version=1"
             ),
             owner,
@@ -275,7 +306,7 @@ impl Source<'_> {
         Ok(fetch!(
             self,
             fetch_all,
-            sql::query_as(
+            query_as(
                 "SELECT id,agent_ids FROM routes WHERE owner_user_id=$1 AND schema_version=1 ORDER BY id LIMIT 4097"
             ),
             owner
@@ -289,7 +320,7 @@ impl Source<'_> {
         Ok(fetch!(
             self,
             fetch_all,
-            sql::query_as(
+            query_as(
                 "SELECT p.id,p.revision,p.payload,p.digest,b.agent_id,EXISTS(SELECT 1 FROM agent_policy_profiles x WHERE x.owner_user_id=b.owner_user_id AND x.resource_id=b.resource_id AND x.agent_id<>b.agent_id) AS shared FROM policy_profiles p JOIN agent_policy_profiles b ON b.owner_user_id=p.owner_user_id AND b.resource_id=p.id AND b.resource_revision=p.revision JOIN agents a ON a.owner_user_id=b.owner_user_id AND a.id=b.agent_id AND a.current_revision=b.agent_revision WHERE p.owner_user_id=$1 AND a.archived=FALSE ORDER BY p.id,p.revision,b.agent_id"
             ),
             owner
@@ -306,9 +337,33 @@ impl Source<'_> {
         Ok(fetch!(
             self,
             fetch_all,
-            sql::query_as(
+            query_as(
                 "SELECT p.id,p.revision,b.constraints,p.payload,p.digest FROM policy_profiles p JOIN agent_policy_profiles b ON b.owner_user_id=p.owner_user_id AND b.resource_id=p.id AND b.resource_revision=p.revision WHERE b.owner_user_id=$1 AND b.agent_id=$2 AND b.agent_revision=$3 ORDER BY p.id"
             ),
+            owner,
+            agent,
+            revision
+        ))
+    }
+
+    /// Every resource a revision is bound to, by registry and ID.
+    pub async fn bound(&self, owner: &str, agent: &str, revision: i64) -> Result<Vec<pins::Row>> {
+        let of = |(place, table): (usize, &str)| {
+            format!(
+                "SELECT {place} AS place,b.resource_id AS id,b.resource_revision AS revision,b.constraints AS constraints,r.payload AS payload,r.digest AS digest FROM agent_{table} b JOIN {table} r ON r.owner_user_id=b.owner_user_id AND r.id=b.resource_id AND r.revision=b.resource_revision WHERE b.owner_user_id=$1 AND b.agent_id=$2 AND b.agent_revision=$3 AND r.schema_version=1"
+            )
+        };
+        let tables = ["policy_profiles", "skills", "mcp_servers"];
+        let parts: Vec<_> = tables.into_iter().enumerate().map(of).collect();
+        // One statement, so that all of them are from one commit.
+        let query = format!(
+            "SELECT id,revision,constraints,payload,digest FROM ({}) x ORDER BY place,id",
+            parts.join(" UNION ALL ")
+        );
+        Ok(fetch!(
+            self,
+            fetch_all,
+            query_as(&query),
             owner,
             agent,
             revision
@@ -319,7 +374,7 @@ impl Source<'_> {
         Ok(fetch!(
             self,
             fetch_optional,
-            sql::query_as(
+            query_as(
                 "SELECT revision,payload,digest,archived FROM policy_profiles WHERE owner_user_id=$1 AND id=$2 ORDER BY revision DESC LIMIT 1"
             ),
             owner,
@@ -341,7 +396,7 @@ impl Source<'_> {
         Ok(fetch!(
             self,
             fetch_one,
-            sql::query_as(&query),
+            query_as(&query),
             owner,
             id,
             revision
@@ -355,7 +410,7 @@ impl Source<'_> {
         let query = format!(
             "SELECT id,revision,CAST(NULL AS TEXT),payload,digest FROM {table} r WHERE owner_user_id=$1 AND NOT archived AND schema_version=1 AND NOT EXISTS(SELECT 1 FROM {table} h WHERE h.owner_user_id=r.owner_user_id AND h.id=r.id AND h.revision>r.revision) ORDER BY id {limit}"
         );
-        Ok(fetch!(self, fetch_all, sql::query_as(&query), owner))
+        Ok(fetch!(self, fetch_all, query_as(&query), owner))
     }
 
     /// The same heads, with how many agents use each.
@@ -365,7 +420,7 @@ impl Source<'_> {
             LEFT JOIN agents a ON a.owner_user_id=b.owner_user_id AND a.id=b.agent_id AND a.current_revision=b.agent_revision AND NOT a.archived
             WHERE r.owner_user_id=$1 AND NOT r.archived AND r.schema_version=1 AND NOT EXISTS(SELECT 1 FROM {table} h WHERE h.owner_user_id=r.owner_user_id AND h.id=r.id AND h.revision>r.revision)
             GROUP BY r.id,r.revision ORDER BY r.id LIMIT 301");
-        Ok(fetch!(self, fetch_all, sql::query_as(&query), owner))
+        Ok(fetch!(self, fetch_all, query_as(&query), owner))
     }
 
     /// Give every use of a resource to `each`, from one statement snapshot.
@@ -391,9 +446,16 @@ impl Source<'_> {
                 }
             }};
         }
-        match self.0 {
-            StorageBackend::Postgres(db) => each!(db),
-            StorageBackend::Sqlite(db) => each!(db),
+        match (self.place.home(), self.main) {
+            (Some(home), _) => {
+                let bound = vec![owner.to_owned().into(), id.to_owned().into()];
+                let rows: Vec<(i64, String)> = ledger::fetch_all(home, &query, bound).await?;
+                for (revision, agent) in rows {
+                    each(revision, agent);
+                }
+            }
+            (None, StorageBackend::Postgres(db)) => each!(db),
+            (None, StorageBackend::Sqlite(db)) => each!(db),
         }
         Ok(())
     }

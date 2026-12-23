@@ -2,7 +2,9 @@
 //! truth for routing, including ordering, null resets and effort defaults.
 use super::{EffectivePolicy, Floor, Input, registry::Resource, snapshot::canonical};
 use crate::store::{
-    PostgresStorage, SqliteStorage, Store, agents::source::ProfileHead, observed_sql as sql,
+    PostgresStorage, SqliteStorage, StorageBackend, Store,
+    agents::{home::change::Change, source::ProfileHead},
+    observed_sql as sql,
     portolan::defaults,
 };
 use anyhow::{Context as _, Result, ensure};
@@ -62,12 +64,13 @@ const HEAD: &str = "SELECT revision,payload,digest FROM policy_profiles WHERE ow
 macro_rules! shadow {
     ($storage:ty,$backend:ty) => {
         impl $storage {
+            /// Returns the change of the catalog, if there is one.
             pub(in crate::store) async fn shadow_defaults(
                 &self,
                 tx: &mut sqlx::Transaction<'_, $backend>,
                 owner: &str,
                 provider: &str,
-            ) -> Result<()> {
+            ) -> Result<Option<Change>> {
                 let id = identity(owner, provider)?;
                 let mut values = [Value::Null, Value::Null, Value::Null];
                 let mut revisions = [0i64; 3];
@@ -114,10 +117,10 @@ macro_rules! shadow {
                             resource.payload()? == (digest, payload),
                             "defaults parity mismatch"
                         );
-                        return Ok(());
+                        return Ok(None);
                     }
                     if previous.iter().zip(revisions).any(|(old, new)| *old > new) {
-                        return Ok(());
+                        return Ok(None);
                     }
                     n
                 } else {
@@ -125,7 +128,11 @@ macro_rules! shadow {
                 };
                 self.append_resource(tx, owner, &resource, Some((&id, expected)), false)
                     .await?;
-                Ok(())
+                Ok(Some(Change::Defaults {
+                    id,
+                    resource: Box::new(resource),
+                    expected,
+                }))
             }
         }
     };
@@ -134,6 +141,32 @@ shadow!(PostgresStorage, sqlx::Postgres);
 shadow!(SqliteStorage, sqlx::Sqlite);
 
 impl Store {
+    /// Let the profile in the ledger follow the defaults of a provider, which
+    /// are in the main Store. Until it does, both differ and `global_floor`
+    /// refuses.
+    pub(in crate::store) async fn follow_defaults(
+        &self,
+        owner: &str,
+        provider: &str,
+    ) -> Result<()> {
+        let turn = self.change_catalog().await?;
+        macro_rules! follow {
+            ($db:expr) => {{
+                let mut tx = $db
+                    .policy_write_tx("policy_profiles::follow_defaults")
+                    .await?;
+                if let Some(change) = $db.shadow_defaults(&mut tx, owner, provider).await? {
+                    $db.commit_catalog(tx, &turn, owner, change, &[]).await?;
+                }
+            }};
+        }
+        match &self.backend {
+            StorageBackend::Postgres(db) => follow!(db),
+            StorageBackend::Sqlite(db) => follow!(db),
+        }
+        Ok(())
+    }
+
     pub async fn global_floor(
         &self,
         owner: &str,
@@ -141,7 +174,7 @@ impl Store {
         legacy: EffectivePolicy,
     ) -> Result<Floor> {
         let id = identity(owner, provider)?;
-        let row = self.catalog().profile_head(owner, &id).await?;
+        let row = self.catalog().await?.profile_head(owner, &id).await?;
         if let Some(ProfileHead {
             revision: n,
             payload,

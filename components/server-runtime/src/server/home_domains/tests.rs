@@ -8,7 +8,7 @@ use crate::{
         home_admission_http::startup::OpenedHomeAdmission,
         principal::tests::{open, state, store},
     },
-    store::{agent_api_operations::Admission, fixtures::session},
+    store::{agent_api_operations::Admission, fixtures::session, reader_floor::AgentRevision},
 };
 
 const REFUSED: &str = "rollback_release_unverified";
@@ -106,11 +106,15 @@ impl Server {
                 .move_experiments_for_test(&home, ledger, &floor)
                 .await
                 .unwrap(),
+            Domain::Catalog => store
+                .move_catalog_for_test(&home, ledger, &floor)
+                .await
+                .unwrap(),
         }
     }
 
-    async fn places(&self) -> [DomainPlace; 3] {
-        let mut places = [DomainPlace::Lost; 3];
+    async fn places(&self) -> [DomainPlace; 4] {
+        let mut places = [DomainPlace::Lost; 4];
         for (at, domain) in Domain::ALL.into_iter().enumerate() {
             places[at] = self.domains.parts.place(domain).await.unwrap();
         }
@@ -130,6 +134,11 @@ impl Server {
             .finish_agent_operation("owner", "one", &operation, &json!({"answer": number}))
             .await
             .unwrap();
+        let name = format!("agent {number}");
+        self.store
+            .create_agent("owner", &name, &definition(), None)
+            .await
+            .unwrap();
         let placement = self.placement.clone();
         spawn_blocking(move || {
             let revision = placement.snapshot().revision;
@@ -141,9 +150,19 @@ impl Server {
     }
 }
 
+fn definition() -> AgentRevision {
+    serde_json::from_value(json!({
+        "runtime": "codex", "backend_id": "codex.openai", "account_id": "a",
+        "model": "m", "effort": "low", "override_policy": {}, "placement": {},
+        "tools": [], "mcp_bindings": [], "skills": ["commit"], "budgets": {},
+        "concurrency": 1, "roles": [], "unattended_eligible": false
+    }))
+    .unwrap()
+}
+
 async fn answers(store: &Store, placement: &project_placement::Store) -> Value {
     let mut receipts = Vec::new();
-    for number in 0..8 {
+    for number in 0..10 {
         let operation = format!("operation-{number}");
         let receipt = store
             .agent_operation_receipt("owner", "one", &operation)
@@ -152,7 +171,14 @@ async fn answers(store: &Store, placement: &project_placement::Store) -> Value {
         receipts.push(json!([receipt.is_some(), receipt.flatten()]));
     }
     let experiments = store.list_experiments("owner", None, None, 10, 0).await;
+    let mut agents = Vec::new();
+    for (id, agent) in store.agents("owner").await.unwrap() {
+        let pins = store.agent_resources("owner", &id, 1).await.unwrap();
+        agents.push(json!([id, agent.name, agent.definition, pins]));
+    }
     json!({
+        "agents": agents,
+        "heads": store.resource_heads("owner").await.unwrap(),
         "receipts": receipts,
         "experiments": experiments.unwrap(),
         "placement": placement.snapshot(),
@@ -160,7 +186,7 @@ async fn answers(store: &Store, placement: &project_placement::Store) -> Value {
 }
 
 async fn seeded(dir: &Path) -> Server {
-    set_floor(dir, ledger_format::EXPERIMENTS);
+    set_floor(dir, ledger_format::CATALOG);
     let first = store(dir).await;
     first.insert_session(&session("one")).await.unwrap();
     drop(first);
@@ -175,7 +201,7 @@ async fn every_mix_of_places_is_served_over_restarts() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
     let mut server = seeded(dir).await;
-    let mut places = [Main; 3];
+    let mut places = [Main; 4];
     for (at, domain) in Domain::ALL.into_iter().enumerate() {
         server.move_there(domain).await;
         places[at] = Home;
@@ -186,7 +212,7 @@ async fn every_mix_of_places_is_served_over_restarts() {
         assert_eq!(server.places().await, places);
         assert_eq!(server.answers().await, answers);
     }
-    server.change(4).await;
+    server.change(5).await;
     for (at, domain) in Domain::ALL.into_iter().enumerate() {
         let answers = server.answers().await;
         // The way back needs neither a format in `WRITES` nor a floor.
@@ -201,7 +227,7 @@ async fn every_mix_of_places_is_served_over_restarts() {
         server = Server::start(dir).await;
         assert_eq!(server.places().await, places);
         assert_eq!(server.answers().await, answers);
-        server.change(at + 5).await;
+        server.change(at + 6).await;
     }
     server.stop().await;
 }
@@ -212,10 +238,11 @@ async fn only_what_this_release_writes_can_move() {
     let server = seeded(dir.path()).await;
     let answers = server.answers().await;
     let status = server.domains.status().await.unwrap();
-    assert_eq!(status["floor"], ledger_format::EXPERIMENTS);
-    for (domain, name) in Domain::ALL
-        .into_iter()
-        .zip(["placement", "receipts", "experiments"])
+    assert_eq!(status["floor"], ledger_format::CATALOG);
+    for (domain, name) in
+        Domain::ALL
+            .into_iter()
+            .zip(["placement", "receipts", "experiments", "catalog"])
     {
         let may_move = ledger_format::WRITES.contains(&domain.format());
         assert_eq!(

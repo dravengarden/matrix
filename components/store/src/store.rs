@@ -1429,8 +1429,9 @@ impl Store {
         self.keep_retired_ci_tables().await?;
         self.migrate_eval_ledger().await?;
         self.reconcile_session_agents().await?;
-        self.index_agent_resources().await?;
-        self.index_catalog().await?;
+        if !self.catalog_is_marked().await? {
+            self.index_catalog_rows().await?;
+        }
         memory_settings_migration::run(self).await
     }
 

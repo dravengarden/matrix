@@ -138,6 +138,7 @@ impl HubController {
         if !restarted {
             login::sign_in(&store, directory).await;
         }
+        store.locate_catalog(home.clone()).await.unwrap();
         store.locate_library(home, None).await.unwrap();
         restore_hub_from_store(&store, &hub).await.unwrap();
         let (dispatch, mut left) = mpsc::channel::<DispatchReq>(1_024);

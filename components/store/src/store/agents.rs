@@ -7,6 +7,7 @@ use super::{
     reader_floor::{Agent, AgentRevision},
 };
 use anyhow::{Context as _, Result, ensure};
+use home::copy::noting;
 
 macro_rules! both {
     ($store:expr, $db:ident, $body:block) => {
@@ -126,7 +127,6 @@ struct Prepared<'a> {
     blueprint: Option<AgentChange<'a>>,
     selections: Option<&'a [super::policy_profiles::registry::Selection]>,
 }
-#[cfg(any(test, feature = "test-support"))]
 impl Prepared<'_> {
     fn change(&self, id: &str, name: &str, definition: &AgentRevision) -> home::change::Change {
         home::change::Change::Agent(Box::new(home::change::AgentWrite {
@@ -254,7 +254,11 @@ impl Store {
 
     /// The number for the next private revision of an Agent.
     pub async fn next_private_revision(&self, owner: &str, id: &str) -> Result<i64> {
-        let lowest = self.catalog().lowest(owner, id, PRIVATE_REVISIONS).await?;
+        let lowest = self
+            .catalog()
+            .await?
+            .lowest(owner, id, PRIVATE_REVISIONS)
+            .await?;
         Ok(lowest.map_or(9_007_199_254_740_991, |number| number - 1))
     }
 
@@ -264,18 +268,23 @@ impl Store {
         id: &str,
         row: &PrivateRevision,
     ) -> Result<()> {
-        #[cfg(any(test, feature = "test-support"))]
-        crate::store::agents::home::observed::saw(owner, || home::change::Change::Private {
+        let change = home::change::Change::Private {
             agent: id.into(),
             rows: vec![row.clone()],
-        });
-        both!(self, db, {
-            let mut tx = sql::begin(&db.pool).await?;
-            db.insert_private_tx(&mut tx, owner, id, std::slice::from_ref(row))
-                .await?;
-            sql::commit(tx).await?;
-        });
-        Ok(())
+        };
+        #[cfg(any(test, feature = "test-support"))]
+        home::observed::saw(owner, || change.clone());
+        noting(async {
+            let turn = self.change_catalog().await?;
+            both!(self, db, {
+                let mut tx = db.policy_write_tx("agents::add_private_revision").await?;
+                db.insert_private_tx(&mut tx, owner, id, std::slice::from_ref(row))
+                    .await?;
+                db.commit_catalog(tx, &turn, owner, change, &[]).await?;
+            });
+            Ok(())
+        })
+        .await
     }
 
     pub async fn agent_owners(&self) -> Result<Vec<String>> {
@@ -347,7 +356,7 @@ impl Store {
     }
 
     pub async fn agents(&self, owner: &str) -> Result<Vec<(String, Agent)>> {
-        let ids = self.catalog().ids(owner).await?;
+        let ids = self.catalog().await?.ids(owner).await?;
         let mut agents = Vec::with_capacity(ids.len());
         for id in ids {
             let agent = self.agent(owner, &id).await?.context("missing Agent")?;
@@ -357,11 +366,11 @@ impl Store {
     }
 
     pub async fn generated_agent_ids(&self, owner: &str) -> Result<Vec<String>> {
-        self.catalog().generated(owner).await
+        self.catalog().await?.generated(owner).await
     }
 
     pub async fn generated_agent_id(&self, owner: &str, key: &str) -> Result<Option<String>> {
-        self.catalog().generated_by(owner, key).await
+        self.catalog().await?.generated_by(owner, key).await
     }
 
     pub async fn create_agent(
@@ -470,9 +479,22 @@ impl Store {
         definition: &AgentRevision,
         write: Write<'_>,
     ) -> Result<i64> {
+        let write = self.write_agent_noted(owner, id, name, definition, write);
+        Box::pin(noting(write)).await
+    }
+
+    async fn write_agent_noted(
+        &self,
+        owner: &str,
+        id: &str,
+        name: &str,
+        definition: &AgentRevision,
+        write: Write<'_>,
+    ) -> Result<i64> {
         let prepared = write.prepare();
+        let change = prepared.change(id, name, definition);
         #[cfg(any(test, feature = "test-support"))]
-        home::observed::saw(owner, || prepared.change(id, name, definition));
+        home::observed::saw(owner, || change.clone());
         let Prepared {
             edit,
             source,
@@ -496,6 +518,7 @@ impl Store {
         }
         let archive = edit.is_some_and(|(_, archive)| archive);
         let _hold = self.hold_automations(owner, id, archive, unbound).await?;
+        let turn = self.change_catalog().await?;
         both!(self, db, {
             let mut tx = sql::begin(&db.pool).await?;
             if let Some(request) = &approval {
@@ -563,7 +586,9 @@ impl Store {
                 )
                 .await?;
             }
-            sql::commit(tx).await?;
+            let operation = blueprint.as_ref().map_or(&*operation, |b| b.operation);
+            db.commit_catalog(tx, &turn, owner, change, &[operation])
+                .await?;
             if barrier.enabled {
                 self.portolan.notify.notify_one();
             }
@@ -719,6 +744,7 @@ impl Store {
             );
             return Ok(());
         }
+        let _copy = self.catalog_copy().await?;
         let changed = both!(self, db, {
             sql::query(
                 "UPDATE session_agents SET agent_id=$3,agent_revision=$4,backend_id=$5
