@@ -37,6 +37,10 @@ trait Controller: Sized {
     async fn cancel(&self, session: &str, id: &str);
     /// The agent asked to be woken, and that time has already passed.
     async fn store_overdue_wakeup(&self, session: &str, text: &str);
+    /// A wakeup and a scheduled draft of the session, both due at `at_ms`.
+    async fn set_timers(&self, session: &str, at_ms: i64);
+    /// Move the session to the Trash, or restore it, and store that.
+    async fn trash(&self, session: &str, trashed: bool);
     /// The owner completes a new sign-in to the account.
     async fn sign_in_again(&self);
     /// Start that sign-in; its result comes with [`Self::finish_sign_in`].
@@ -96,6 +100,11 @@ macro_rules! suite {
             #[tokio::test]
             async fn an_overdue_wakeup_fires_once() {
                 cases::an_overdue_wakeup_fires_once::<Subject>().await;
+            }
+            #[tokio::test]
+            async fn timers_missed_in_the_trash_send_nothing_after_restore_and_restart() {
+                cases::timers_missed_in_the_trash_send_nothing_after_restore_and_restart::<Subject>()
+                    .await;
             }
             #[tokio::test]
             async fn a_rejected_sign_in_holds_the_account_until_the_next_one() {

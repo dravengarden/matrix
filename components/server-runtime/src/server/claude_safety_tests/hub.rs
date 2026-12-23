@@ -227,7 +227,12 @@ impl Controller for HubController {
     }
 
     async fn submit(&self, session: &str, id: &str, text: &str) {
-        self.fixture.state.hub.submit(
+        let hub = &self.fixture.state.hub;
+        // A quiet session is loaded first, as the prompt API does.
+        hub.ensure_resident(session, "session_prompt")
+            .await
+            .unwrap();
+        hub.submit(
             session,
             text.into(),
             Vec::new(),
@@ -244,6 +249,36 @@ impl Controller for HubController {
     async fn store_overdue_wakeup(&self, session: &str, text: &str) {
         let store = self.fixture.state.store.as_ref().unwrap();
         store.upsert_wakeup(session, 1, text).await.unwrap();
+    }
+
+    async fn set_timers(&self, session: &str, at_ms: i64) {
+        let state = &self.fixture.state;
+        let store = state.store.as_ref().unwrap();
+        store.upsert_wakeup(session, at_ms, "wakeup").await.unwrap();
+        state.hub.rearm_wakeup(session, at_ms, "wakeup".into());
+        state.hub.schedule_draft(
+            session,
+            None,
+            Some(format!("{session}-draft-{at_ms}")),
+            "scheduled draft".into(),
+            Vec::new(),
+            at_ms,
+            crate::core::Delivery::Back,
+            &RequestCaller::Person,
+        );
+    }
+
+    async fn trash(&self, session: &str, trashed: bool) {
+        let hub = &self.fixture.state.hub;
+        let actor = crate::session_folders::FolderActor::local();
+        let sessions = [session.to_owned()];
+        if trashed {
+            hub.trash_items(&actor, &[], &sessions, 1).unwrap();
+        } else {
+            hub.restore_items(&actor, &[], &sessions).unwrap();
+        }
+        let stored = hub.session_store_barrier(session).unwrap();
+        assert!(stored.await.unwrap().unwrap());
     }
 
     async fn sign_in_again(&self) {
