@@ -250,7 +250,8 @@ async fn the_move_keeps_every_incident_and_happens_once() {
     // Neither this release nor a host without the floor moves anything.
     let home = dir.path().join("home");
     start(&store, Some((&home, &ledger))).await;
-    let this = store.move_incidents(&home, &ledger, &floor(dir.path(), 9));
+    let allowed = floor(dir.path(), 9);
+    let this = store.move_incidents(&home, &ledger, &allowed);
     let host = move_out(&store, &ledger, dir.path(), 8);
     for refused in [this.await, host.await] {
         let refused = refused.unwrap_err().to_string();
