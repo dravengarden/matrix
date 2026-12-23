@@ -773,20 +773,33 @@ impl Hub {
     /// Acknowledged once every store write admitted before it was applied.
     /// `None` without a store writer (nothing is durable to wait for).
     pub fn store_barrier(&self) -> Option<StoreAckRx> {
-        self.evidence_barrier(None)
+        self.evidence_barrier(None, false)
+    }
+
+    /// [`Self::store_barrier`] for work that concerns only these sessions, and
+    /// whatever belongs to no session. It does not wait for the ledger, so that
+    /// a failing one refuses nothing else, unless one of them has moved there.
+    pub fn store_barrier_for(&self, sessions: &[String]) -> Option<StoreAckRx> {
+        let moved = sessions.iter().any(|id| self.output_is_in_ledger(id));
+        self.evidence_barrier(None, !moved)
     }
 
     /// Read-only fence for a cold Session evidence lookup. Independent
     /// failed Session lanes do not invalidate the target's committed writes.
     pub fn session_store_barrier(&self, session_id: &str) -> Option<StoreAckRx> {
-        self.evidence_barrier(Some(session_id.to_owned()))
+        self.evidence_barrier(Some(session_id.to_owned()), false)
     }
 
-    fn evidence_barrier(&self, session_id: Option<String>) -> Option<StoreAckRx> {
+    fn evidence_barrier(
+        &self,
+        session_id: Option<String>,
+        beside_ledger: bool,
+    ) -> Option<StoreAckRx> {
         let tx = self.inner.store_tx.as_ref()?;
         let (ack_id, rx) = self.inner.store_acks.allocate();
         if !tx.send(StoreWrite::Barrier {
             session_id,
+            beside_ledger,
             ack_id: Some(ack_id),
         }) {
             self.inner.store_acks.cancel(ack_id);

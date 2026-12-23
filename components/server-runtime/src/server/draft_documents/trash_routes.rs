@@ -37,7 +37,7 @@ pub(super) fn verify_operator_dataset(
 }
 
 pub(super) async fn await_store_barrier(state: &Arc<AppState>) -> Result<(), (StatusCode, String)> {
-    let Some(rx) = state.hub.store_barrier() else {
+    let Some(rx) = state.hub.store_barrier_for(&[]) else {
         if state.store.is_some() {
             return Err((
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -775,7 +775,7 @@ mod id_tests {
             tokio::select! {
                 result = &mut archive => panic!("archive bypassed barrier: {result:?}"),
                 write = writes.recv() => {
-                    if let Some(crate::core::StoreWrite::Barrier { session_id: None, ack_id: Some(ack) }) = write { break ack; }
+                    if let Some(crate::core::StoreWrite::Barrier { session_id: None, ack_id: Some(ack), .. }) = write { break ack; }
                 }
             }
         };
@@ -833,7 +833,7 @@ mod id_tests {
             tokio::select! {
                 result = &mut refused => panic!("restore bypassed barrier: {result:?}"),
                 write = writes.recv() => {
-                    if let Some(crate::core::StoreWrite::Barrier { session_id: None, ack_id: Some(ack) }) = write {break ack;}
+                    if let Some(crate::core::StoreWrite::Barrier { session_id: None, ack_id: Some(ack), .. }) = write {break ack;}
                 }
             }
         };
@@ -863,7 +863,7 @@ mod id_tests {
             tokio::select! {
                 result = &mut restore => panic!("restore bypassed barrier: {result:?}"),
                 write = writes.recv() => {
-                    if let Some(crate::core::StoreWrite::Barrier { session_id: None, ack_id: Some(ack) }) = write { break ack; }
+                    if let Some(crate::core::StoreWrite::Barrier { session_id: None, ack_id: Some(ack), .. }) = write { break ack; }
                 }
             }
         };

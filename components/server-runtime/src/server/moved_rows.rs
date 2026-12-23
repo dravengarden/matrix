@@ -7,6 +7,7 @@
 //! the next call begins at the same position. Each effect recognizes a repeat.
 
 use crate::agent_model::Event;
+use crate::core::Hub;
 use crate::model::Envelope;
 use crate::store::Store;
 use crate::store::transcripts::{NewRow, NewRows};
@@ -122,6 +123,41 @@ fn occurrence(row: &Envelope) -> Option<Occurrence> {
         event.seq = update["terminalSeq"].as_u64()?;
     }
     occurrence_of(&event)
+}
+
+const BEHIND: &str = "The latest output of this session is not stored yet; try again later";
+
+/// Wait until every row of a moved session has its effects in the main Store,
+/// before the session is trashed or copied. A held session is refused, and so is
+/// one whose rows are not applied in time.
+pub(super) async fn settled(hub: &Hub, store: &Store, session_id: &str) -> Result<(), String> {
+    if !hub.output_is_in_ledger(session_id) {
+        return Ok(());
+    }
+    may_delete(hub, session_id)?;
+    let barrier = hub.session_store_barrier(session_id).ok_or(BEHIND)?;
+    let limit = std::time::Duration::from_secs(10);
+    let passed = tokio::time::timeout(limit, barrier).await;
+    if !matches!(passed, Ok(Ok(Ok(true)))) {
+        return Err(BEHIND.into());
+    }
+    match store.new_rows(session_id).await {
+        Ok(None) => Ok(()),
+        Ok(Some(_)) => Err(BEHIND.into()),
+        Err(error) => {
+            tracing::warn!(session = session_id, error = %format!("{error:#}"), "the rows of a moved session cannot be compared");
+            Err(BEHIND.into())
+        }
+    }
+}
+
+/// A deletion waits in the store queue behind the rows of the session. Those of
+/// a held session never come, so its deletion is refused at once.
+pub(super) fn may_delete(hub: &Hub, session_id: &str) -> Result<(), String> {
+    match hub.history_unavailable(session_id) {
+        Some(reason) if hub.output_is_in_ledger(session_id) => Err(reason.into()),
+        _ => Ok(()),
+    }
 }
 
 // No release may serve moved sessions before the test in which a notice's echo

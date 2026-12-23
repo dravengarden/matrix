@@ -205,7 +205,7 @@ pub async fn settle(store: Option<&Store>, hub: &Hub) {
     if !store.library_is_home().await {
         return;
     }
-    if let Some(barrier) = hub.store_barrier() {
+    if let Some(barrier) = hub.store_barrier_for(&[]) {
         let _ = tokio::time::timeout(Duration::from_secs(5), barrier).await;
     }
     if !store.settle_library().await {

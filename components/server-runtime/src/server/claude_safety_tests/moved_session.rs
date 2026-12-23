@@ -10,7 +10,10 @@ use super::machine::Machine;
 use super::{Controller as _, End};
 use crate::actor_ledger::Ledger;
 use crate::core::Event;
+use crate::product_auth::ProductPrincipal;
 use crate::server::background_jobs::moved_lane::{Answer, Record};
+use crate::server::capability_exposure::test_support::OWNER_ID;
+use crate::server::session_trash;
 use crate::store::fixtures::TranscriptHome;
 use crate::transcript::record::{Commit, StoredSession};
 
@@ -54,7 +57,7 @@ struct Scene {
     machine: Machine,
     gate: Gate,
     mode: Arc<AtomicU8>,
-    _home: TranscriptHome,
+    home: TranscriptHome,
     controller: HubController,
 }
 
@@ -105,7 +108,7 @@ impl Scene {
             machine,
             gate,
             mode,
-            _home: home,
+            home,
             controller,
         }
     }
@@ -283,4 +286,83 @@ async fn a_held_session_sends_nothing_and_starts_nothing() {
     assert_eq!(scene.machine.settled().await.len(), 4);
     assert_eq!(scene.machine.launches(), 2);
     assert_eq!(scene.stored(MOVED, "later").await, 0);
+}
+
+fn owner() -> ProductPrincipal {
+    ProductPrincipal {
+        user_id: OWNER_ID.into(),
+        username: "owner".into(),
+        role: crate::admin::AdminRole::Owner,
+    }
+}
+
+/// What ends or copies a session waits for its rows, and is refused when they
+/// do not come. The other session is not affected.
+#[tokio::test]
+async fn nothing_ends_or_copies_a_session_before_its_rows_are_applied() {
+    let scene = Scene::new().await;
+    let (machine, controller) = (&scene.machine, &scene.controller);
+    let (state, hub, store) = (controller.state(), controller.hub(), controller.store());
+    let principal = owner();
+    let trash =
+        async |id: &str| session_trash::trash(state, &principal, &[], &[id.to_owned()]).await;
+    for session in [MOVED, OTHER] {
+        assert!(hub.ensure_resident(session, "test").await.unwrap());
+    }
+    scene.mode(FAILS);
+    machine.say(MOVED, "a", "the last words");
+    until("the Hub has it", async || {
+        let (log, _) = hub.snapshot(MOVED).unwrap();
+        log.iter().any(|row| {
+            matches!(&row.event, Event::Update { update }
+                if update["content"]["text"] == "the last words")
+        })
+    })
+    .await;
+
+    let (copied, cleared) = {
+        let (_, copied, _guard) = hub.pin_and_freeze_source(MOVED, None).unwrap();
+        let copied = copied.unwrap().await.unwrap();
+        drop(_guard);
+        let (cleared, _) = hub.begin_clear_conversation(MOVED).unwrap().unwrap();
+        let cleared = cleared.await.unwrap();
+        hub.end_clear_conversation(MOVED);
+        (copied, cleared)
+    };
+    assert!(copied.is_err(), "no fork: {copied:?}");
+    assert!(cleared.is_err(), "no Clear: {cleared:?}");
+    assert!(trash(MOVED).await.is_err());
+    assert!(!hub.session_is_trashed(MOVED));
+    trash(OTHER).await.unwrap();
+    assert!(hub.session_is_trashed(OTHER));
+    let passed = hub.store_barrier_for(&[OTHER.to_owned()]).unwrap();
+    assert!(passed.await.unwrap().unwrap(), "no wait for the ledger");
+
+    // A deletion waits in the queue until the ledger works again.
+    session_trash::delete_now(state, MOVED).unwrap();
+    let deleted = "SELECT CAST(next_seq AS TEXT) FROM sessions \
+                   WHERE id = 'codex' AND deleted_at_ms IS NOT NULL";
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(store.texts(deleted).await.is_empty());
+    scene.mode(WORKS);
+    until("it is deleted", async || {
+        !store.texts(deleted).await.is_empty()
+    })
+    .await;
+    let ledger = scene.home.ledger.load(MOVED.to_owned()).await.unwrap();
+    let end = ledger.unwrap().next_seq.to_string();
+    assert_eq!(store.texts(deleted).await, [end], "after its last rows");
+}
+
+#[tokio::test]
+async fn a_held_session_can_be_neither_trashed_nor_deleted() {
+    let scene = Scene::new().await;
+    let (state, hub) = (scene.controller.state(), scene.controller.hub());
+    assert!(hub.ensure_resident(MOVED, "test").await.unwrap());
+    hub.hold_output(MOVED, "a test");
+    let principal = owner();
+    let trashed = session_trash::trash(state, &principal, &[], &[MOVED.to_owned()]).await;
+    assert!(trashed.is_err());
+    assert!(session_trash::delete_now(state, MOVED).is_err());
+    assert!(hub.session_info(MOVED).is_some());
 }

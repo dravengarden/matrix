@@ -197,7 +197,7 @@ async fn apply_pinned_agent_settings(
 /// Wait for the final native preferences, not merely their optimistic Hub
 /// projection, before the first worker can advertise its config options.
 async fn persist_spawn_preferences(state: &AppState, session_id: &str) -> Result<(), String> {
-    if let Some(ack) = state.hub.store_barrier() {
+    if let Some(ack) = state.hub.store_barrier_for(&[session_id.to_owned()]) {
         return match tokio::time::timeout(std::time::Duration::from_secs(10), ack).await {
             Ok(Ok(Ok(true))) => Ok(()),
             Ok(Ok(Err(reason))) => Err(reason),

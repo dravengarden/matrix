@@ -157,6 +157,7 @@ impl World {
         let (ack_id, answer) = self.acks.allocate();
         self.send(StoreWrite::Barrier {
             session_id: id.map(str::to_owned),
+            beside_ledger: false,
             ack_id: Some(ack_id),
         });
         let limit = Duration::from_secs(20);

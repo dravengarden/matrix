@@ -112,6 +112,9 @@ pub(super) async fn pin_and_freeze_source(
             }
         }
     }
+    if let Some(store) = &state.store {
+        super::super::moved_rows::settled(&state.hub, store, source_id).await?;
+    }
     Ok((before_seq, guard))
 }
 

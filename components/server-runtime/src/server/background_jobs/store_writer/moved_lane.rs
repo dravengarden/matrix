@@ -247,6 +247,7 @@ impl MovedLane {
     pub fn take(&mut self, write: StoreWrite) -> Option<StoreWrite> {
         if let StoreWrite::Barrier {
             session_id: None,
+            beside_ledger: false,
             ack_id: Some(_),
         } = write
         {
@@ -294,6 +295,11 @@ impl MovedLane {
             }
             StoreWrite::AppendEvent(_) | StoreWrite::Moved { .. } => {
                 tracing::debug!(session = id, "a row of a held session is dropped");
+                None
+            }
+            // It would come back with rows whose effects nobody has seen.
+            StoreWrite::DeleteSession(_) => {
+                tracing::error!(session = id, "a held session is not deleted");
                 None
             }
             _ if needs_rows(&write) => {

@@ -1346,6 +1346,9 @@ pub enum StoreWrite {
     Barrier {
         #[serde(skip_serializing_if = "Option::is_none")]
         session_id: Option<String>,
+        /// A fence of all writes leaves out those that wait for the ledger.
+        #[serde(skip)]
+        beside_ledger: bool,
         #[serde(skip)]
         ack_id: Option<u64>,
     },

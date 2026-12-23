@@ -1396,7 +1396,9 @@ async fn apply_store_batch_with_acks(
                     }
                 }
             }
-            StoreWrite::Barrier { session_id, ack_id } => {
+            StoreWrite::Barrier {
+                session_id, ack_id, ..
+            } => {
                 let (settled, failure) = if let Some(session_id) = session_id {
                     (
                         queue
