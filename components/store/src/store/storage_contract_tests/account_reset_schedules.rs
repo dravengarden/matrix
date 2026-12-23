@@ -1,5 +1,5 @@
 use super::{Store, test_support};
-use crate::store::StorageBackend;
+use crate::store::{StorageBackend, observed_sql as sql};
 
 /// A schedule is owner-scoped, replaced in place, deferred and claimed only
 /// under its own key, and claimed exactly once.
@@ -228,7 +228,7 @@ async fn an_unchecked_store_keeps_its_schedules_and_runs_no_timer() {
         panic!("a Store in a file")
     };
     let note = async |value: &str| {
-        let noted = sqlx::query(
+        let noted = sql::query(
             "INSERT INTO settings(key, value, updated_at_ms) \
              VALUES ('reset_schedules:restore', $1, 0) \
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
