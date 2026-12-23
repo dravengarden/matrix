@@ -2856,6 +2856,7 @@ Three domains wait, although their tables are empty or small:
 2. Live: the first prompt of a run takes a turn. It starts at least one gap (15 s)
    after the run before it and after the last spaced start of a session, and
    waits while a session waits for its turn. A session never waits for a run.
+   By design, a session may therefore start right after a run.
 3. The coordinator of this change has looked at the declaration.
 
 Until then a run for Claude fails before it gets a session.
