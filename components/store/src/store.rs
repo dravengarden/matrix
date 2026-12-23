@@ -136,7 +136,7 @@ pub use core_security::HandoffPoint;
 pub mod cache_events;
 mod plugin_installations;
 mod plugin_operations;
-pub use plugin_installations::InstallJournalFull;
+pub use plugin_installations::{InstallJournalFull, InstallNotWritten};
 pub use plugin_operations::PluginOperationPage;
 pub use plugin_operations::UninstallPreEffectRefusal;
 mod provider_action_reads;

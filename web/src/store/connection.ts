@@ -1,5 +1,5 @@
 import { recordActionFailure, recordActionCompleted, clientCause, type ClientAction } from "../clientFailure";
-import { apiFetch, apiReadBody } from "../api/httpClient";
+import { apiFetch, apiReadBody, onServerReached } from "../api/httpClient";
 import { sealUiTelemetry } from "../uiTelemetry";
 import { noteStallMessage } from "../stallContext";
 import { resetCallApprovals } from "../callApproval";
@@ -17,6 +17,7 @@ import {
   shouldStartImmediateReconnect,
 } from "../connectionRecovery.ts";
 import { clearDeliveryOptionsCache } from "../deliveryPolicy";
+import { createEarlyReconnect, earlyReconnectDelay } from "../earlyReconnect";
 import { retryDraftRestore } from "../draftStore";
 import { legacyRecordsAnnouncement } from "../legacyRecordsNotice";
 import { classifyReadFailure, isTransientFailure } from "../networkRecovery";
@@ -44,6 +45,7 @@ import { handle } from "./inbound";
 // until it settles. Automatic recovery hints cannot start a competing socket.
 let reconnectAdmission: object | undefined;
 let consecutiveGoingAwayCloses = 0;
+const early = createEarlyReconnect();
 
 function clearReconnectWork(): void {
   reconnect.cancel();
@@ -147,7 +149,8 @@ function reconnectNow(reason: string): void {
   const stale = rt.socket;
   const silenceMs = liveness.lastMessageAt > 0 ? Math.max(0, Date.now() - liveness.lastMessageAt) : 0;
   const forced = reason === "user_retry" || reason === "auth_cookie_changed";
-  if (!forced && (reconnect.pending || reconnectAdmission)) return;
+  if (!forced && reconnect.pending) return early.takeResumed() ? retryEarly(reason) : undefined;
+  if (!forced && reconnectAdmission) return;
   if (reason === "user_retry" || reason === "auth_cookie_changed" || reason === "network_online") {
     clearBrowserDeviceChallengeCooldown();
   }
@@ -200,6 +203,7 @@ function reconnectNow(reason: string): void {
 
 export function recoverSocket(reason: string): void {
   if (!productSyncPrincipal() || rt.productSessionAbandoned || rt.productSessionPausedForAuth) return;
+  early.hint(reason);
   const current = rt.socket;
   if (current?.readyState !== WebSocket.OPEN || !rt.socketReady) {
     reconnectNow(reason);
@@ -306,16 +310,29 @@ function logoutProductSession(): void {
   globalThis.dispatchEvent(new Event(PRODUCT_AUTH_LOST_EVENT));
 }
 
-function scheduleReconnect(delay: number): void {
+/** Replace the pending wait. The backoff keeps its pressure for the next one. */
+function retryEarly(reason: string): void {
+  reconnect.cancel();
+  scheduleReconnect(earlyReconnectDelay(), reason);
+}
+
+onServerReached((requestStartedAt) => {
+  if (!reconnect.pending || globalThis.document?.visibilityState === "hidden") return;
+  if (early.takeReached(requestStartedAt)) retryEarly("server_reached");
+});
+
+function scheduleReconnect(delay: number, reason = "backoff"): void {
   if (rt.productSessionAbandoned || rt.productSessionPausedForAuth) return;
   if (reconnect.pending) return;
+  early.waiting(reason === "capacity");
+  if (reason === "backoff" && early.takeResumed()) delay = Math.min(delay, earlyReconnectDelay());
   networkDiagnostic(rt.openedSessionId, "ws.lifecycle", { action: "reconnect_scheduled" }, "breadcrumb");
   reportClientLog("info", "websocket_reconnect_scheduled", "Matrix WebSocket reconnect scheduled", {
     delay_ms: delay,
     attempt: outage.attempts + 1,
   });
   reconnect.schedule(delay, () => {
-    rt.nextConnectReason = "backoff";
+    rt.nextConnectReason = reason;
     connect();
   });
   publishSyncStatus();
@@ -452,7 +469,6 @@ interface BoundSocketContext {
 }
 
 function handleBoundSocketReady(ctx: BoundSocketContext): void {
-
     if (ctx.isReady() || rt.socket !== ctx.ws || ctx.ws.readyState !== WebSocket.OPEN) return;
     ctx.setReady();
     rt.socketReady = true;
@@ -493,11 +509,9 @@ function handleBoundSocketReady(ctx: BoundSocketContext): void {
     for (const store of qClients.values()) store.resend();
     reconcileStallWatchdogsForEverySession();
     ctx.guards.admitted(rt.state.sessionsLoaded);
-  
 }
 
 function handleBoundSocketClose(ctx: BoundSocketContext, event?: Pick<CloseEvent, "code" | "wasClean">): void {
-
     ctx.guards.closed();
     ctx.connectionSpan?.end(event ? "error" : "timeout");
     // A superseded socket may close after its replacement has opened. It no
@@ -506,6 +520,7 @@ function handleBoundSocketClose(ctx: BoundSocketContext, event?: Pick<CloseEvent
     if (rt.socket !== ctx.ws) return;
     const admissionTicket = {};
     reconnectAdmission = admissionTicket;
+    early.lost();
     // An admitted socket proved this epoch already. A transport disconnect
     // does not invalidate it; refreshing here inserts an HTTP request before
     // every reconnect, outside the WebSocket upgrade watchdog. Failed
@@ -550,7 +565,7 @@ function handleBoundSocketClose(ctx: BoundSocketContext, event?: Pick<CloseEvent
     if (reconnectAdmission !== admissionTicket) return;
     if (closeAction.kind === "wait_for_capacity") {
       reconnectAdmission = undefined;
-      return scheduleReconnect(closeAction.delayMs);
+      return scheduleReconnect(closeAction.delayMs, "capacity");
     }
     void (async () => {
       // Do not put an HTTP auth probe in front of an admitted socket's retry.
@@ -584,7 +599,6 @@ function handleBoundSocketClose(ctx: BoundSocketContext, event?: Pick<CloseEvent
         consecutiveGoingAway: goingAwayStreak,
       }));
     })();
-  
 }
 
 function reportDeviceProofFailure(error: unknown, startedAt: number, reason: string): void {
