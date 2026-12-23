@@ -1,0 +1,442 @@
+# Moving plugins, projects, subagents, Agent API receipts and experiments
+
+Design only; no actor is written yet. Part of
+[the plan](spec.md). Lines are those of `d824c4b9f`, rows are from the live main
+Store of 2026-12-23. `store/` means `components/store/src/store/`, `rt/` means
+`components/server-runtime/src/server/`, `sp/` means
+`components/server-plugins/src/server/`. Other short paths are unique file names.
+
+| Domain | Goes to | When | Ledger format |
+| --- | --- | --- | --- |
+| Plugins | Rust slot `plugin:<machine>/<plugin>` with rows; desired set stays Core | Stage 10, after Stage 8, with the Machine registry | Own number |
+| Projects | One Core record beside the Machine registry. No `project` actor | Stage 10, with the Machine registry | That of the Machine registry |
+| Observed subagents (`subagent_events`) | A second timeline in the transcript of the parent | With the parent's transcript: Stage 6, Claude in Stage 8 | Own number, unless the reader of format 3 knows it before anyone writes it |
+| Managed subagents (four empty tables) | `task`, parent `session` | Stage 9, with calls | That of calls |
+| Agent API receipts | Rows of the parent `session` | With each session: Stage 7, Claude in Stage 8 | That of sessions |
+| Experiments | Assignment in `session`; definition in Rust slot `experiment:<id>` | Assignment with each session; definitions after the last Claude session | That of sessions; definitions their own |
+
+Common to all, and as for preferences: a mark in the main Store closes the old
+tables, all rows are read, one ledger commit stores and compares them, and that
+commit decides. It can be repeated until then. If the ledger is missing after the
+move, the source is **lost**: every reader gets an error, never the old rows, an
+empty list or a default. A person starts a move; no release or restart does. The
+reader ships one release before the writer. Numbers are given when readers ship.
+
+## Plugins
+
+| Table or file | Rows | Goes to |
+| --- | --- | --- |
+| `plugin_install_operations` | 1616 | Rows of the slot, byte for byte. The slot's state holds only the open operation, the fence and the newest confirmed one |
+| `plugin_install_staging_resolutions` | 26 | Rows, joined to their operation as now |
+| `plugin_uninstall_operations`, `plugin_uninstall_resolutions` | 20, 1 | Same. The session list of an uninstall (at most 256 KiB, 679 bytes live) is an Object above 8 KiB |
+| `telemetry_binding_journal`, `telemetry-plugin.json` | 0, disabled | With this domain, as rows; nothing to copy |
+| `machine-plugins.json`, `plugin-hosts.json` | files | Stay Core files, unchanged. They are the desired set, not its history |
+
+| Memory | Goes to |
+| --- | --- |
+| `plugin_lifecycle_fences`, `ProviderReloadFence` | Computed from the committed rows, as at each start today |
+| `plugin_uninstall_plans` | Dropped at a restart as now; the plan is asked for again |
+| `plugin_catalog`, `desired_machine_plugins`, `desired_machine_components`, `component_convergence`, `convergence_freeze` | Stay in Core |
+
+**Writers.** Install: `sp/plugin_install.rs:510,574,613,626,900,1037`,
+`plugin_install/journal.rs:24,44,78`, `plugin_install/interrupted.rs:271`.
+Uninstall: `sp/plugin_uninstall.rs:65,71,132,357-557`,
+`plugin_uninstall/resolution.rs:189,192`. They are entered from the host socket
+(`rt/local_operator.rs:194-353`), where the hourly converge timer of the host
+installs, from the Agent API (`agent_api/control.rs:1000,1023`) and from HTTP. A
+Machine that connects lets `rt/machine_connection.rs:1080` look at interrupted
+operations, and only where the fence says so.
+
+**Readers.** Upgrade view and history (`rt/upgrade_api.rs:242-300`,
+`plugin_history.rs:178-184`); Cardea (`cardea_authorization.rs:102`,
+`cardea_authorization/v4.rs:84`); retention of Catalog releases and of installed
+generations (`rt/background_jobs.rs:1080,1241`, `store/sqlite.rs:5010,5048`,
+`store.rs:6180,6196`); admission of an Agent's next session
+(`store/session_agents/advance.rs:55,209`); the purge guard
+(`store/session_work.rs:20`, `store/native_conversation_purges/queries.rs:210,304`);
+`store/copy.rs:65-68`. The fences are read by dispatch
+(`rt/background_jobs/dispatch.rs:833`), session start, workspace preparation and
+maintenance.
+
+### The 23 operations on OVH
+
+They are not open. None holds a slot or a fence, and none waits for anything.
+
+- **17 are `needs_attention` with a staging resolution.** The Machine reported
+  that the outcome was unknown while the package was still in staging (10 expired, 3
+  authorization ended, 3 effect failures, 1 interrupted; 2026-09-30 to
+  2026-12-14). The operator resolved each. The phase stays as evidence, and the
+  open-slot index excludes them.
+- **6 are `authentication_pending`**, which is final. The package is installed and
+  only the later copy of the sign-in failed. For Codex this is the newest
+  operation on OVH (2026-12-22).
+
+By plugin: Codex 6, Claude Code 6, Grok 3, machine-browser 2, Antigravity 2,
+deepseek-harness 2, Zed 1, matrix-pi-anthropic 1. They still have three effects:
+
+1. They keep their release in the Catalog. Of 31 releases kept by the journal, 26
+   are kept only by such rows of all Machines.
+2. The upgrade view counts the 17 as unresolved, because its query does not look
+   at the resolution (`store/plugin_installations.rs:20-30`). Fixed on
+   `matrix/plugin-journal-limit`.
+3. The ID of a converge is made from Machine, Plugin and version
+   (`src/machine_convergence/plugin_plan.rs:203`). A repeated ID is only looked
+   up, so that version is not installed again under that ID.
+
+**The import copies them as they are**: phase, receipts, digests, marker,
+resolution and times. It resolves nothing, and it does not mark anything as
+interrupted. The three effects stay.
+
+**One operation is really open**: the uninstall of deepseek-harness on
+macbook-air, `needs_attention` since 2026-11-23. It fences that slot and blocks a
+new install there and the purge of one deleted session. It is copied as open.
+
+### Why the move changes no Claude package
+
+Which package runs is decided by two things the move does not write: the
+installation pointer on the Machine, and the generation digest pinned in each
+session. The journal is evidence. A command goes to a Machine only from
+`run_admitted` and the uninstall coordinator, after a live approval and over a
+live connection. The import has neither. Four ways could still change something:
+
+| Way | Closed by |
+| --- | --- |
+| A lost journal forgets a converge ID, and the next timer run installs again | Lost is an error. `begin` refuses, before the fence is touched |
+| An empty journal releases Claude's old packages from the Catalog | Retention skips its run on an error, as today. Lost never reads as empty |
+| The desired set changes | The files are not moved, and the import does not read them |
+| The timer runs during the move | The move takes the lifecycle lock of all slots. A request meanwhile is refused as not dispatched, without an "uncertain" fence |
+
+These tests do not exist yet. They are written against the old code first:
+
+- `plugin_journal/move.rs::moving_the_journal_sends_nothing_to_any_machine`: fake
+  Machines for Claude and three others record every frame over reader start,
+  move, restart, lost ledger and return. No install, uninstall, activate, probe
+  or start frame, and no Provider reload.
+- `...::the_same_packages_are_kept_and_selected`: the Catalog's keep set, the
+  desired set, the converge plan and the pinned generation of each session are
+  equal before and after, on a copy in the shape of the live rows.
+- `...::a_known_operation_never_runs_again`: every operation ID is sent again
+  after the move and is only looked up.
+- `...::fences_are_equal_in_both_places`: over random journals, with errors.
+
+### Transactions that span domains
+
+| Today | After |
+| --- | --- |
+| Begin install checks the open uninstall, begin uninstall checks the open install; both lock both tables (`plugin_installations.rs:457`, `plugin_operations.rs:438`) | One slot has one state, so this is a rule |
+| Begin uninstall reads `sessions` and `session_agent_advances` | The slot first commits "uninstalling". Session creation and Agent advance read it in their own commit and refuse. Then the slot reads the sessions once |
+| Commit uninstall completes the row, deletes the sessions, seals lineage, removes the supervisor opt-in, marks `session_agents` | [Work across sessions](spec.md#work-across-sessions): the slot's commit decides; each session gets `delete` under `plugin/<operation>/<session>`; the operation is completed when all have answered |
+| Resolve uninstall compares `machines.connection_epoch` | The epoch is a fact from the Machine registry, checked again in the commit. Therefore both move together |
+| The purge guard reads the open uninstall | The purge of a session asks the slot row in the same commit. Until sessions are actors it is a join, so plugins do not move before Stage 8 |
+
+**Crash points.** Before the deciding commit: the old tables are opened again
+at the next start and nothing is changed. After it: the rows of the ledger count.
+An install cut between "sent" and "receipt" stays uncertain and fenced, and is
+observed, not repeated. An uninstall cut between two sessions goes on with the
+same operation IDs. The fences are restored before the Home opens
+(`rt/startup_restore.rs:498`). They then come from a read-only connection, and a
+fence that cannot be read counts as closed; marking an operation as interrupted
+waits until the Home is open.
+
+**Order.** (1) All statements on the four tables behind functions of the two
+journal modules. (2) Record answers, fences and frames. (3) Pure transition rules.
+(4) Slot, rows and import, not connected. (5) Reader release. (6) Move, on
+request, with no operation in flight.
+
+**Return.** While nothing was written after the move, the mark is lifted. Later,
+the rows are copied back under the same lock and compared, then the mark is
+lifted. Neither sends a command.
+
+**The journal filled up.** Every install ever made counted against a limit of
+4,096, which would have been reached at about the end of March 2027. The refusal
+left a fence that held back all prompts of that Provider on that Machine, also for
+Claude on OVH. This is fixed apart from the move, on `matrix/plugin-journal-limit`:
+only open operations count, and a refusal leaves no fence. No row is deleted. The
+slot keeps both rules.
+
+## Projects
+
+There is no table of projects. A project is a directory on a Machine and a rule
+about where its work may run.
+
+| Part | Goes to |
+| --- | --- |
+| `project-placement.json` (which Machines host projects, which run Providers) | One Core record next to the Machine registry, same text, same revision |
+| `workspace_preparations` (set in memory, `rt/workspace_preparation.rs:20-150`) | Class 1 effect of the `session` that needs the workspace. It may be repeated already today: a scan every 15 s starts it again |
+| Folder defaults (`session_folders.defaults_json`, 10 rows) | `library`, already designed |
+| Pinned documents, snapshots | The `doc` side; not here |
+| Project roots | Stay on the Machine |
+
+So the `project` actor of the inventory is not needed. An actor with one writer,
+one record and no effects would only add a wait to reads that are synchronous.
+
+**Writer**: `rt/projects.rs:22-73` through `src/project_placement.rs:435-498`. It
+compares the expected revision, reads the enrolled Machines and informs the egress
+tracker. **Readers**, all without waiting: `rt/agents/policy.rs:172` (admission, launch,
+recovery), `rt/machine_connection/frames.rs:21`, `rt/execution/sessions.rs:173,519,779`,
+`rt/execution/recovery.rs:996,1019`, `rt/external_intake.rs:500`,
+`rt/managed_calls/coordinator/readiness.rs:204`, `rt/session_api.rs:1174`,
+`rt/session_api/creation_defaults.rs:55`, `rt/session_api/placement.rs:223`,
+`rt/folder_defaults.rs:138`, `rt/projects.rs:10,114`,
+`agent_api/query/adapters.rs:185`, `agent_api/control/delegate.rs:627`. They keep
+reading a snapshot in memory that is replaced after the commit.
+
+**Two dangers.**
+
+- **A missing file means "allow everything"** today, because it is the state of a
+  new installation. After the move, missing must be lost and closed. Otherwise
+  a lost ledger would allow a Provider on a Machine that the rule excludes.
+- **The revision is evidence.** It seeds the egress evidence of each Machine
+  connection. A new text with the same content would invalidate that evidence
+  for all Machines, OVH included. The record is copied as bytes.
+
+The pin of Claude to OVH (`--provider-runtime-machine`, runtime restrictions, the
+floor on the host) is separate. It does not move and stays in force if this fails.
+
+**Spanning**: only the check against enrolled Machines, which is one commit once
+both are Core records. **Crash points**: before the commit the file counts, after
+it the record. A crash between commit and snapshot is healed at start.
+**Order**: one source with the answers file, record and lost; record the decisions
+of all readers over random placements; move together with the Machine registry.
+**Return**: write the file from the record, byte for byte, then lift the mark.
+
+Tests to write: `project_placement/move.rs::a_lost_placement_allows_nothing` and
+`...::the_revision_and_the_egress_evidence_survive_the_move`.
+
+## Subagents
+
+Two things share the name. The inventory had joined them.
+
+### Observed subagents
+
+`subagent_events` holds what a native subagent of a Provider did, mostly Claude's
+Task tool. Matrix only watches. 80,509 rows, 168 MB, 38 sessions, 174 children.
+80,238 rows are from Claude and 271 from Codex. All are from the last 20 days, and
+one day brought 32,687. A child has 463 rows on average and 4,476 at most. 93 rows
+are larger than 64 KiB. 45,260 rows (120 MB) are `tool_call_update`.
+
+**Writer**: only `src/subagent_transcripts.rs`. It takes the events out of the
+parent's stream (`src/remote_runtime/notice_recovery.rs:542`), queues at most
+8,192, writes 256 at a time or after 50 ms, and records a gap when it has to drop.
+It limits a row to 128 KiB and a child to 20,000 rows. Clear deletes
+(`client_commands/clear.rs:191`). Memory: `SINK`, `FENCES`, `FENCE_GEN`,
+`FENCE_WAKE`, `ORDER`.
+
+**Readers**: the Web page of one child, at most 200 rows and 2 MiB
+(`rt/background_tasks.rs:413`). And the **purge of native conversations**
+(`store/native_conversation_purges/queries.rs:152,243`, `writers.rs:234,840-885`):
+it asks whether a session still names a child. It asks this only for Antigravity
+(`supports_native_conversation_purge`), and no stored row belongs to Antigravity.
+
+**Relation to the transcript.** The rows are not rows of the parent's transcript,
+but they are numbered in the same worker stream (`runtime_seq`). Stage 6
+acknowledges a stream only when it is durable. So the transcript writer must take
+these events or discard them on purpose; it cannot ignore them. **Relation to
+calls**: none. A managed call has its own child session with its own transcript.
+
+**Target.** The child is a second timeline in the parent's transcript, with the
+key session, agent number, child. The same writer stores both in one commit, the
+same cursor covers both, and the queue, the gaps and the fences in memory go.
+Reads stay as fast as today:
+
+- One index row per child holds the number of rows, the first and last sequence and
+  the status. The Web needs no `COUNT`, and the purge asks this row.
+- Old ranges are sealed into Objects like the transcript's. A page reads at most
+  one or two of them.
+- Children are never loaded with the session. `session` holds nothing about them.
+
+**Are all rows needed?** For the work, no: nothing decides on them except the
+purge, and it needs only the index row. All rows are kept and none are merged, as
+decided on 2026-12-23. 45,260 of them are updates of a tool call that the next one
+replaces, so merging later could save up to about two thirds of the bytes. 36,542
+rows belong to Claude sessions in Trash. They are not copied early and go with
+their session's purge.
+
+**Spanning**: the deletion of a session deletes the rows and arms the purge of
+native conversations in one transaction (`writers.rs:234,840-885`). After the
+move, the purge command of the session returns the child IDs from the index rows
+in the same commit. **Crash points**: the same as for a transcript. A difference
+to today: output is no longer lost between queue and Store. **Order**: first the
+index by child with the present table; then the timeline with the transcript
+writer; Codex in Stage 6; Claude in Stage 8. **Return**: with the parent's
+transcript, or not at all; a parent and its children are never in two places.
+
+### Managed subagents
+
+`subagent_sessions`, `subagent_turns`, `subagent_notices` and
+`subagent_definitions` are empty. A managed subagent is a call with several turns.
+It takes the design of calls: child `session`, a lease of the parent, the notice as
+a queue row of the parent, capacity as Core rows. The definitions become state of
+the parent `session` (name, prompt, limit per session as today).
+
+| Transaction in `store/subagents/` | Locks | After |
+| --- | --- | --- |
+| `admit_subagent_start` (`queries.rs:331`) | Machine capacity, account, parent session, then the counts | Parent's turn grants the lease; the capacity row decides |
+| `admit_subagent_turn` (`:559`) | The same, and one active turn | Turn of the `task` |
+| `mark_subagent_running` (`:682`), `settle_subagent_turn` (`:726`) | Session, turn, notice | `task` settles, then one message to the parent |
+| `mark_all_subagents_stopping_for_parent` (`:829`), `confirm_subagent_killed` (`:851`), `mark_subagent_failed_confirmed` (`:903`), `request_subagent_cancel` (`cancel.rs:123`) | Subagent, turn | Turns of the `task`; repeated under the same ID |
+
+Loops in memory: `rt/subagents/reconcile.rs:39-190`, and the start leases in
+`src/core/hub_subagents.rs:44-70`. Both end. Other users:
+`rt/swarms.rs:324`, `rt/swarms/effects.rs:141`, `rt/session_tasks.rs:294`,
+`rt/session_tasks/projection.rs:348`, `rt/session_context/fork/admission.rs:42`,
+`rt/workflows.rs:596`. Nothing has to be copied. The move refuses if a row exists.
+
+## Agent API receipts
+
+`agent_api_operations` remembers each write of an agent: who asked, the digest of
+the request and the answer. It is written **before** the effect. A repeated
+request gets the old answer, and one without an answer is "unknown" and is never
+done again. 4,935 rows, 2.6 MB, 913 in the last week. 5 have no answer, all from widgets.
+
+A session has up to 197 rows and 136 KB, so they cannot be actor state. They
+become **rows of the parent `session`** with the key owner, session, operation,
+and move with it. No receipt is split among the actors that did the work.
+
+**Statements**: all in `store/agent_api_operations.rs`: admit, look up, finish,
+receipt, reopen a supervision that was never sent, and the list of supervisions
+across all sessions. A test names the file. **Callers**:
+`agent_api/control/apply.rs:64,151,268`, `agent_api/control.rs:1483`,
+`agent_api/actions.rs:1350`, `agent_api/widgets.rs:392-441`,
+`rt/send_delivery.rs:748,782,806,851`, `rt/superagent/actions.rs:46-260`,
+`rt/superagent/dispatch.rs:72,126`, `rt/superagent/wake.rs:131`,
+`rt/pinned_docs/card.rs:81,101,117`. **Memory**: only the lock `ADMISSIONS` of
+the widgets, which ends with the turn of the session.
+
+"Session" in the key is not always the caller. For `send:` it is the session that
+receives, for `sa-` the one that is supervised. The key stays as it is.
+
+**Spanning**: none. No foreign key, and each statement stands alone. That is also
+the weakness: a crash between effect and answer leaves "unknown". Once a
+domain is an actor, its command takes an ID made from session and operation, and a
+second look can ask that domain. Until then nothing changes. In particular a
+`send:` without an answer stays unknown and is not sent again.
+
+**Crash points**: after admission and before the effect, or after the effect and
+before the answer. Both read as unknown before and after the move. **While some
+sessions have moved**, the ownership record of the session says which place
+counts; the list of supervisions merges both. **Return**: with the session, rows
+copied back and compared.
+
+2,674 rows belong to 171 sessions that no longer exist. Nobody can ask for them,
+because the caller is gone. The import counts and reports them, and they stay in the
+old Store until it closes. Nothing is deleted.
+
+## Experiments
+
+| Table | Rows | Goes to |
+| --- | --- | --- |
+| `experiments` | 3 (2 paused, 1 draft) | State of `experiment:<id>` and one Core row with state, revision, layer, fence |
+| `experiment_revisions`, `experiment_proposals`, `experiment_audit_log`, `experiment_decision_snapshots` | 5, 2, 9, 0 | Rows of that slot |
+| `session_experiment_assignments` | 20, 4 of them on Claude sessions | State of the `session`. Without the "fenced" mark, which follows from the experiment |
+| `experiment_mcp_call_facts` | 201 | Evals, not here |
+
+`experiment:<id>` is a Rust slot and not a Pack, because session creation and each tool
+call read its row inside the Controller.
+
+| Memory | Goes to |
+| --- | --- |
+| `session_experiment_overrides` (`src/core/experiments.rs`) | Computed from the session's state; no loading at start (`rt/startup_restore.rs:263`) |
+| `experiment_debug_pins` | A field of the create command |
+| Consecutive breaches of the guardrail watcher (`rt/experiments_api.rs:1220`) | Stay in memory; lost at a restart, as now |
+
+**Writers**: `store/experiments/queries.rs` (`:443` enroll, `:852` pause, `:932`
+safety stop), `queries_proposals.rs:249`, the exposure mark
+(`store/eval_facts/capture.rs:322`). **Readers**: `queries.rs:1088` and
+`queries_store.rs:370` (fence), `agent_api/actions.rs:675-700`,
+`agent_api/experiments_runtime.rs:59-217`, `agent_tools.rs:1263`,
+`rt/memory_relay.rs:333,373`, `rt/mcp_bindings/defaults.rs:205`,
+`rt/execution/recovery.rs:275-283`, `provider_accounts/transitions.rs:17-23`,
+the watcher, Evals.
+
+**The assignment** is made in the transaction that creates the session. Four
+places call it: `store/session_metadata.rs:857`, `store/sqlite/session_metadata.rs:268`,
+`provider_accounts/portable.rs:398`, and for native Claude sign-ins
+`provider_accounts/logins/native_admission.rs:298`. The decision has no
+SQL (`store/experiments/assignment.rs`): it needs the session, what its Machine can do, the
+running experiments and the parent's assignment. After the move:
+
+1. The create command carries what the Machine can do and a debug pin.
+2. The turn that creates the session reads the running experiments as facts and decides.
+   Session and assignment are one commit, as today. A debug pin that does not fit
+   refuses the creation, as today.
+3. No lock on the experiment is needed. If it is paused at the same moment, the
+   result equals a session created just before. If it is **fenced**, each use asks
+   the experiment's row again and is refused, also for a session that was just assigned.
+
+| Other transaction | After |
+| --- | --- |
+| Safety stop: experiment, all its assignments and audit (`queries.rs:932`) | One commit of the experiment. No message to sessions, so it counts at once |
+| Commit of a proposal: limits per owner and one running per layer | One Core row per owner and layer, checked in the same commit |
+| Exposure mark | Idempotent command to the session; a late one changes nothing |
+| Metrics join assignments, sessions and facts | Read of rows; Evals gets assignments as facts |
+
+**Definitions move last**, after the last Claude session. Until then the creation
+of a Claude session reads them in its SQL transaction, and that is not changed.
+Moved sessions read them from the main Store as facts; point 3 above is what
+makes that safe without a shared transaction.
+
+**Crash points**: before the create commit neither session nor assignment exists,
+after it both. A stop is one commit. **Return**: with the session; the
+definitions are copied back while the mark is set.
+
+**Proof for Claude**: the same input gives the same assignment. The planner is
+compared with the present transaction over random experiments, forks, pins, fences
+and Machines, with the overrides sent at launch. All 3 experiments
+are inactive, so at present no new session gets an assignment. The move may run
+only while none is running.
+
+**Noted, not changed**: if the Store fails while the fence is read, the tool call
+goes on (`agent_api/actions.rs:675`, `experiments_runtime.rs:56`). It stays so
+until the owner decides. The move keeps this one read as it is: an error does not
+refuse the call.
+
+## Slices
+
+Smallest first. None changes behavior, and none touches a Provider, a worker or a
+launch. Each records the answers of the old code first.
+
+1. **Receipts**: every statement on `agent_api_operations` in one module, with the
+   same recorded answers on both backends. Done.
+2. **Experiments**: the decision of an assignment without SQL, compared with the
+   transaction on both backends over 400 random sessions. Done.
+3. **Projects**: one source for the placement that can say "lost"; no caller sees
+   the difference yet (`src/project_placement/source.rs`). A lost placement
+   allows nothing and refuses edits. The answers after random edits are as
+   recorded. Done.
+4. **Plugins**: every statement on the four journal tables in the two journal
+   modules, except the purge guards and the Agent admission of other tracks. Done
+   on `matrix/plugin-journal-modules`, which builds on the journal limit.
+5. **Plugins**: transitions and fences as pure rules, compared over random
+   journals. Done on the same branch. The guards that need two rows, such as a
+   free slot, are still asked in SQL under the lock.
+6. **Observed subagents**: a test on both backends shows that one entry per child
+   answers what the purge asks (`store/subagent_events/purge_tests.rs`). The index
+   itself comes with the new timeline. Today the primary key already answers the
+   question, and a migration would write an entry for 80,000 rows at a start. The
+   statements stay in the files of the purge until its owner changes them.
+
+## Requests to other tracks
+
+| Track | Request |
+| --- | --- |
+| Transcript | `subagent_events` share the worker's stream. The writer must take or discard them on purpose before it acknowledges. Needed: a second timeline per child with an index row |
+| Library, Trash | The purge guards name `plugin_uninstall_operations` and `subagent_events` directly. They should ask one function of the owner |
+| Catalog, Agents | `session_agents/advance.rs:55,209` reads the open uninstalls and locks the journal tables. It should ask a function of `plugin_operations.rs` |
+| Session rules | Create command with fields for the debug pin and the Machine's experiment readiness; ownership record readable by the receipts |
+| Accounts, Machines | The placement and the plugin slots move with the Machine registry. The connection epoch must be readable as a fact. The native sign-in keeps the assignment in its create commit |
+| Calls | Managed subagents take the lease, capacity and notice of calls |
+| Catalog | Retention asks the plugin journal for the releases to keep, and must keep skipping its run on an error |
+
+## Decided on 2026-12-23
+
+- The limit of the install journal is fixed on its own branch, before any move.
+- The upgrade view no longer counts resolved operations as unresolved.
+- All rows of observed subagents are kept, and none are merged for now.
+- No receipt is deleted. The import reports those without a session.
+
+## Open points for the owner
+
+1. The open uninstall on macbook-air needs the owner to resolve it.
+2. Should a tool call be refused when the safety fence of an experiment cannot be
+   read? Today it goes on.
