@@ -390,6 +390,52 @@ async fn display_edge_in_tx(
     Ok(Ok(edge))
 }
 
+/// A page of rows that were copied to the archive.
+async fn read_sealed_page_in_tx(
+    tx: &mut Transaction<'_, Sqlite>,
+    edge: &LineageEdge,
+    segment_id: &str,
+    before_i64: i64,
+    limit: i64,
+) -> Result<LineageHistoryPage> {
+    let raw: Vec<(i64, String)> = sql::query_as(
+        "SELECT seq, payload FROM archived_lineage_events \
+         WHERE segment_id = ?1 AND seq < ?2 ORDER BY seq DESC LIMIT ?3",
+    )
+    .bind(segment_id)
+    .bind(before_i64)
+    .bind(limit)
+    .fetch_all(&mut **tx)
+    .await
+    .with_context(|| format!("SELECT SQLite archived lineage page for {segment_id}"))?;
+    let events = decode_lineage_events(&edge.parent_session_id, decode_json_rows(raw));
+    let oldest = events.first().map(|event| event.seq);
+    let reached_start = match oldest {
+        Some(seq) => {
+            let exists: i64 = sql::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM archived_lineage_events \
+                 WHERE segment_id = ?1 AND seq < ?2)",
+            )
+            .bind(segment_id)
+            .bind(to_i64_seq(seq)?)
+            .fetch_one(&mut **tx)
+            .await
+            .context("SELECT SQLite archived lineage start")?;
+            exists == 0
+        }
+        None => true,
+    };
+    let next_before_seq = (!reached_start).then_some(oldest.unwrap_or(0));
+    Ok(LineageHistoryPage {
+        events,
+        next_before_seq,
+        reached_start,
+        is_sealed: true,
+        segment_id: Some(segment_id.to_owned()),
+        edge_version: edge.edge_version,
+    })
+}
+
 async fn read_history_page_in_tx(
     tx: &mut Transaction<'_, Sqlite>,
     edge: &LineageEdge,
@@ -406,42 +452,7 @@ async fn read_history_page_in_tx(
     let before_i64 = to_i64_seq(effective_before)?;
     let limit = i64::try_from(page_size).context("lineage page size overflow")?;
     if let Some(segment_id) = edge.segment_id.as_deref() {
-        let raw: Vec<(i64, String)> = sql::query_as(
-            "SELECT seq, payload FROM archived_lineage_events \
-             WHERE segment_id = ?1 AND seq < ?2 ORDER BY seq DESC LIMIT ?3",
-        )
-        .bind(segment_id)
-        .bind(before_i64)
-        .bind(limit)
-        .fetch_all(&mut **tx)
-        .await
-        .with_context(|| format!("SELECT SQLite archived lineage page for {segment_id}"))?;
-        let events = decode_lineage_events(&edge.parent_session_id, decode_json_rows(raw));
-        let oldest = events.first().map(|event| event.seq);
-        let reached_start = match oldest {
-            Some(seq) => {
-                let exists: i64 = sql::query_scalar(
-                    "SELECT EXISTS(SELECT 1 FROM archived_lineage_events \
-                     WHERE segment_id = ?1 AND seq < ?2)",
-                )
-                .bind(segment_id)
-                .bind(to_i64_seq(seq)?)
-                .fetch_one(&mut **tx)
-                .await
-                .context("SELECT SQLite archived lineage start")?;
-                exists == 0
-            }
-            None => true,
-        };
-        let next_before_seq = (!reached_start).then_some(oldest.unwrap_or(0));
-        return Ok(LineageHistoryPage {
-            events,
-            next_before_seq,
-            reached_start,
-            is_sealed: true,
-            segment_id: Some(segment_id.to_owned()),
-            edge_version: edge.edge_version,
-        });
+        return read_sealed_page_in_tx(tx, edge, segment_id, before_i64, limit).await;
     }
     // Its old rows would be wrong. The caller asks the ledger first, so this is a
     // change in between.

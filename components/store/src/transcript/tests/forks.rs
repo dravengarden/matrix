@@ -61,8 +61,8 @@ impl World {
     /// from.
     async fn shown(&self, fork: &str) -> Vec<u64> {
         let above = self.store().child_display_lineage(fork).await.unwrap();
-        let hop = above.hops.into_iter();
-        let hop = hop.filter(|hop| hop.parent_session_id == PARENT).next();
+        let mut hops = above.hops.into_iter();
+        let hop = hops.find(|hop| hop.parent_session_id == PARENT);
         let page = self
             .store()
             .lineage_history_page(&hop.unwrap(), u64::MAX, 100)
