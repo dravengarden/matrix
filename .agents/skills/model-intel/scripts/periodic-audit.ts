@@ -26,6 +26,7 @@ import {
   type QuotaBurn,
   type QuotaWindow,
   readCacheTelemetryAudit,
+  askCompletedCalls,
   readCompletedCallCounts,
   readDeepSeekGatewayStats,
   readLedgerCalls,
@@ -254,10 +255,16 @@ export async function runPeriodicAudit(
   let fieldTelemetry: PeriodicAuditReport["field_telemetry"];
   const database = options.database;
   const dbExists = Boolean(database && existsSync(database));
+  const ask = askCompletedCalls(options.controller, options.home, database ?? "");
   if (database && dbExists) {
     try {
       const since = nowMs - windowDays * 86_400_000;
-      const calls = readLedgerCalls(database, since, ["review", "design_review", "analysis"]);
+      const calls = readLedgerCalls(
+        database,
+        since,
+        ["review", "design_review", "analysis"],
+        ask,
+      );
       const summary = summarizeTelemetry(calls, routing, {
         minSamples: options.driftMinSamples ?? 5,
         threshold: options.driftThreshold ?? 0.3,
@@ -305,7 +312,7 @@ export async function runPeriodicAudit(
         const key = `${sinceMs}:${untilMs}`;
         let counts = callCountCache.get(key);
         if (!counts) {
-          counts = readCompletedCallCounts(database, sinceMs, untilMs);
+          counts = readCompletedCallCounts(database, sinceMs, untilMs, ask);
           callCountCache.set(key, counts);
         }
         return counts[provider] ?? 0;
