@@ -1461,7 +1461,9 @@
     "call:project_missing_turns": 1,
     "call:purge_deleted_pg": 1,
     "call:purge_deleted_sqlite": 1,
-    "call:purge_orphaned_prompt_dispatches": 1
+    "call:purge_orphaned_prompt_dispatches": 1,
+    "call:settle_deleted_status": 1,
+    "sql:update:sessions": 1
   },
   "components/store/src/store/eval_sources/requests.rs": {
     "call:apply_binding": 2

@@ -104,8 +104,19 @@ async fn contract(store: &Store) {
         store.commit_plugin_uninstall(&expanded).await.is_err(),
         "intent digest prevents changing the deletion set"
     );
+    store
+        .update_status("sess-701", crate::agent_model::Status::Running)
+        .await
+        .unwrap();
     store.commit_plugin_uninstall(&intent).await.unwrap();
     assert!(store.load_all().await.unwrap().is_empty());
+    let working = "SELECT COUNT(*) FROM sessions WHERE id = 'sess-701' AND status <> 'exited'";
+    let working: i64 = match &store.backend {
+        StorageBackend::Postgres(db) => sql::query_scalar(working).fetch_one(&db.pool).await,
+        StorageBackend::Sqlite(db) => sql::query_scalar(working).fetch_one(&db.pool).await,
+    }
+    .unwrap();
+    assert_eq!(working, 0, "a deleted session has ended");
     assert_eq!(
         store
             .plugin_uninstall_operation(&intent.operation_id)
