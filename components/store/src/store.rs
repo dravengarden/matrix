@@ -1882,19 +1882,6 @@ impl Store {
         dispatch_storage!(self, deleted_session_generations())
     }
 
-    /// `(machine_id, plugin_id)` whose uninstall saga has not finished; its
-    /// compensation may still reactivate the removed generation.
-    pub async fn unfinished_plugin_uninstalls(&self) -> Result<Vec<(String, String)>> {
-        dispatch_storage!(self, unfinished_plugin_uninstalls())
-    }
-
-    /// Generation digests Devices still target: every open install operation
-    /// and the newest operation of each (Machine, Plugin), whatever its phase,
-    /// so Catalog retention keeps what an installed Device resolves.
-    pub async fn plugin_install_generation_digests(&self) -> Result<Vec<String>> {
-        dispatch_storage!(self, plugin_install_generation_digests())
-    }
-
     pub async fn native_login_generation_digests(&self) -> Result<Vec<String>> {
         dispatch_storage!(self, native_login_generation_digests())
     }
@@ -6195,31 +6182,6 @@ impl PostgresStorage {
         .fetch_all(&self.pool)
         .await
         .context("list PostgreSQL native login generations")
-    }
-
-    pub async fn plugin_install_generation_digests(&self) -> Result<Vec<String>> {
-        sql::query_scalar(
-            "SELECT DISTINCT intent::jsonb ->> 'generation_digest' \
-             FROM plugin_install_operations \
-             WHERE intent::jsonb ->> 'generation_digest' IS NOT NULL \
-             AND (phase NOT IN ('completed', 'aborted') \
-                  OR (machine_id, plugin_id, created_at_ms) IN ( \
-                      SELECT machine_id, plugin_id, max(created_at_ms) \
-                      FROM plugin_install_operations GROUP BY machine_id, plugin_id))",
-        )
-        .fetch_all(&self.pool)
-        .await
-        .context("list targeted Plugin generations")
-    }
-
-    pub async fn unfinished_plugin_uninstalls(&self) -> Result<Vec<(String, String)>> {
-        sql::query_as(
-            "SELECT DISTINCT machine_id, plugin_id FROM plugin_uninstall_operations \
-             WHERE phase NOT IN ('completed', 'compensated', 'aborted')",
-        )
-        .fetch_all(&self.pool)
-        .await
-        .context("list unfinished Plugin uninstalls")
     }
 
     pub async fn deleted_session_generations(&self) -> Result<Vec<(String, String, String)>> {

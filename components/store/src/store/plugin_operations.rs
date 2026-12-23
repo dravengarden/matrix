@@ -204,6 +204,12 @@ fn pre_intent_refusal(error: anyhow::Error) -> anyhow::Error {
 }
 
 impl Store {
+    /// `(machine_id, plugin_id)` whose uninstall saga has not finished; its
+    /// compensation may still reactivate the removed generation.
+    pub async fn unfinished_plugin_uninstalls(&self) -> Result<Vec<(String, String)>> {
+        dispatch!(self, unfinished_plugin_uninstalls())
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub async fn begin_plugin_uninstall(&self, intent: &UninstallIntent) -> Result<()> {
         self.begin_plugin_uninstall_inner(intent, false).await
@@ -601,6 +607,30 @@ implement_journal!(
     "instr",
     "BINARY"
 );
+
+impl PostgresStorage {
+    async fn unfinished_plugin_uninstalls(&self) -> Result<Vec<(String, String)>> {
+        sql::query_as(
+            "SELECT DISTINCT machine_id, plugin_id FROM plugin_uninstall_operations \
+             WHERE phase NOT IN ('completed', 'compensated', 'aborted')",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .context("list unfinished Plugin uninstalls")
+    }
+}
+
+impl SqliteStorage {
+    async fn unfinished_plugin_uninstalls(&self) -> Result<Vec<(String, String)>> {
+        sql::query_as(
+            "SELECT DISTINCT machine_id, plugin_id FROM plugin_uninstall_operations \
+             WHERE phase NOT IN ('completed', 'compensated', 'aborted')",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .context("list unfinished SQLite Plugin uninstalls")
+    }
+}
 
 #[cfg(test)]
 mod tests;

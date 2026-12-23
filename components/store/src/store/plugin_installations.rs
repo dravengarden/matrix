@@ -176,6 +176,13 @@ macro_rules! dispatch {
 }
 
 impl Store {
+    /// Generation digests Devices still target: every open install operation
+    /// and the newest operation of each (Machine, Plugin), whatever its phase,
+    /// so Catalog retention keeps what an installed Device resolves.
+    pub async fn plugin_install_generation_digests(&self) -> Result<Vec<String>> {
+        dispatch!(self, plugin_install_generation_digests())
+    }
+
     pub async fn plugin_install_staging_resolution(
         &self,
         operation: &str,
@@ -785,6 +792,40 @@ implement_journal!(
     "instr",
     "BINARY"
 );
+
+impl PostgresStorage {
+    async fn plugin_install_generation_digests(&self) -> Result<Vec<String>> {
+        sql::query_scalar(
+            "SELECT DISTINCT intent::jsonb ->> 'generation_digest' \
+             FROM plugin_install_operations \
+             WHERE intent::jsonb ->> 'generation_digest' IS NOT NULL \
+             AND (phase NOT IN ('completed', 'aborted') \
+                  OR (machine_id, plugin_id, created_at_ms) IN ( \
+                      SELECT machine_id, plugin_id, max(created_at_ms) \
+                      FROM plugin_install_operations GROUP BY machine_id, plugin_id))",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .context("list targeted Plugin generations")
+    }
+}
+
+impl SqliteStorage {
+    async fn plugin_install_generation_digests(&self) -> Result<Vec<String>> {
+        sql::query_scalar(
+            "SELECT DISTINCT json_extract(intent, '$.generation_digest') \
+             FROM plugin_install_operations \
+             WHERE json_extract(intent, '$.generation_digest') IS NOT NULL \
+             AND (phase NOT IN ('completed', 'aborted') \
+                  OR (machine_id, plugin_id, created_at_ms) IN ( \
+                      SELECT machine_id, plugin_id, max(created_at_ms) \
+                      FROM plugin_install_operations GROUP BY machine_id, plugin_id))",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .context("list targeted SQLite Plugin generations")
+    }
+}
 
 #[cfg(any(test, feature = "test-support"))]
 mod fill;

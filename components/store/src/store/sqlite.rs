@@ -5033,16 +5033,6 @@ impl SqliteStorage {
         Ok(())
     }
 
-    pub(super) async fn unfinished_plugin_uninstalls(&self) -> Result<Vec<(String, String)>> {
-        sql::query_as(
-            "SELECT DISTINCT machine_id, plugin_id FROM plugin_uninstall_operations \
-             WHERE phase NOT IN ('completed', 'compensated', 'aborted')",
-        )
-        .fetch_all(&self.pool)
-        .await
-        .context("list unfinished SQLite Plugin uninstalls")
-    }
-
     pub(super) async fn deleted_session_generations(
         &self,
     ) -> Result<Vec<(String, String, String)>> {
@@ -5069,21 +5059,6 @@ impl SqliteStorage {
         .fetch_all(&self.pool)
         .await
         .context("list SQLite native login generations")
-    }
-
-    pub(super) async fn plugin_install_generation_digests(&self) -> Result<Vec<String>> {
-        sql::query_scalar(
-            "SELECT DISTINCT json_extract(intent, '$.generation_digest') \
-             FROM plugin_install_operations \
-             WHERE json_extract(intent, '$.generation_digest') IS NOT NULL \
-             AND (phase NOT IN ('completed', 'aborted') \
-                  OR (machine_id, plugin_id, created_at_ms) IN ( \
-                      SELECT machine_id, plugin_id, max(created_at_ms) \
-                      FROM plugin_install_operations GROUP BY machine_id, plugin_id))",
-        )
-        .fetch_all(&self.pool)
-        .await
-        .context("list targeted SQLite Plugin generations")
     }
 
     /// Return free pages to the filesystem in bounded steps. Each step is its
