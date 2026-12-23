@@ -31,6 +31,10 @@ pub struct ActorHead {
     pub after_wait: bool,
     /// They let it leave without any wait on record.
     pub by_itself: bool,
+    /// Only a restart ended the session's turn.
+    pub cut_off: bool,
+    /// Somebody asked to stop that turn.
+    pub stop_asked: bool,
 }
 
 /// The session's actor may send its head now, if it is still this row.
@@ -74,8 +78,17 @@ impl ActorHead {
         }
     }
 
-    /// Its row, if the wait of the crashed session names it as undelivered.
+    /// An automatic prompt that came back to an interrupted session.
+    pub(super) fn interrupted(&self, meta: &SessionMeta) -> bool {
+        meta.status == Status::Interrupted && self.came_back && !self.requested
+    }
+
+    /// Its row, if it may start the stopped session again: a restart cut the
+    /// turn off, or the wait of the crashed session names it as undelivered.
     pub(super) fn returned(&self, hub: &Hub, meta: &SessionMeta) -> Option<String> {
+        if self.interrupted(meta) {
+            return self.cut_off.then(|| self.row.clone());
+        }
         let wait = wait_record(hub, &meta.id);
         let head = request::Head {
             cmid: self.cmid.as_deref(),
@@ -95,7 +108,8 @@ pub(super) fn restore_waits(hub: &Hub, sessions: &[SessionMeta], heads: &Heads) 
             continue;
         };
         let stopped = matches!(meta.status, Status::Crashed | Status::Interrupted);
-        if (head.requested || head.came_back && !stopped) && waiting(hub, &meta.id).is_none() {
+        let shown = head.requested || head.interrupted(meta) || head.came_back && !stopped;
+        if shown && waiting(hub, &meta.id).is_none() {
             wait(hub, &meta.id, EXPLICIT_RETRY_WAIT);
         }
     }

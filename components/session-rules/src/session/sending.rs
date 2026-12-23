@@ -1,6 +1,6 @@
 //! How prompts leave and what becomes of them.
 
-use super::super::{Rules, Status, flight, queue, request, settled, stop};
+use super::super::{Rules, Status, flight, queue, request, restart, settled, stop};
 use super::items::{CameBack, has_cmid, position};
 use super::{Effect, Event, Item, Kind, New, Origin, Refusal, Sent, Stage, State, Turn};
 
@@ -34,6 +34,26 @@ impl State {
     pub fn returned_head(&self) -> Option<&CameBack> {
         let head = self.queue.first()?;
         self.came_back.as_ref().filter(|back| back.id == head.id)
+    }
+
+    /// Whether only a restart ended the turn ([`restart::cut_off`]).
+    #[must_use]
+    pub fn cut_off(&self) -> bool {
+        let by = self.interrupted.unwrap_or(restart::Interruption::Other);
+        restart::cut_off(self.status, by, self.stop_asked)
+    }
+
+    /// Whether the head is an automatic prompt that came back, and more than a
+    /// restart interrupted the session: only a person sends it. The return of
+    /// its execution Machine outweighs that, but not a stop.
+    #[must_use]
+    pub fn waits_for_a_person(&self) -> bool {
+        let head = self.queue.first();
+        self.status == Status::Interrupted
+            && !self.cut_off()
+            && (self.stop_asked || !self.requests.awaits_target)
+            && self.returned_head().is_some()
+            && head.is_some_and(|head| head.request.is_none())
     }
 
     #[must_use]
@@ -116,8 +136,20 @@ impl Turn<'_> {
 
     /// An owner acted: automatic prompts may start a worker again.
     pub(super) fn owner_turn(&mut self) {
-        self.s.restart = None;
+        self.person_acted();
         self.events.push(Event::OwnerTurn);
+    }
+
+    /// The count of starts begins again, and an earlier stop is over.
+    fn person_acted(&mut self) {
+        self.s.restart = None;
+        self.s.stop_asked = false;
+    }
+
+    /// Only a stop of something that runs, or was cut off, means anything.
+    pub(super) fn ask_stop(&mut self) {
+        let works = [Status::Busy, Status::Starting, Status::Interrupted];
+        self.s.stop_asked |= works.contains(&self.s.status);
     }
 
     pub(super) fn passes_notices(&self, owner: bool) -> bool {
@@ -255,6 +287,9 @@ impl Turn<'_> {
         }
         let (kind, cmid) = (head.kind, head.cmid.clone());
         let person = asked.is_some_and(Origin::is_owner);
+        if !by.requested() && !person && self.s.waits_for_a_person() {
+            return;
+        }
         if !by.requested() && !person && !self.starts_unasked(kind, cmid.as_deref(), true) {
             return;
         }
@@ -274,7 +309,7 @@ impl Turn<'_> {
         if owner {
             self.owner_turn();
         } else if person {
-            self.s.restart = None;
+            self.person_acted();
         }
     }
 
@@ -441,7 +476,9 @@ impl Turn<'_> {
 
     pub(super) fn turn_ended(&mut self, turn: Option<String>) -> Done {
         let ended = flight::Command::TurnEnded { turn };
-        if self.fly(ended).ok_or(Refusal::NotCurrent)? {
+        let freed = self.fly(ended).ok_or(Refusal::NotCurrent)?;
+        self.s.stop_asked = false;
+        if freed {
             self.forget_sent();
             self.drain_automatic();
         }
@@ -457,7 +494,7 @@ impl Turn<'_> {
         Ok(())
     }
 
-    pub(super) fn status_changed(&mut self, to: Status, reason: stop::Reason) {
+    pub(super) fn status_changed(&mut self, to: Status, reason: stop::Reason, by_restart: bool) {
         let from = self.s.status;
         let changed = stop::StatusChanged { from, to, reason };
         let Ok(stopped) = stop::Stop::decide(&self.s.stop, changed, self.now) else {
@@ -475,6 +512,14 @@ impl Turn<'_> {
         {
             restart.started = true;
         }
+        if to == Status::Starting && from != Status::Starting {
+            self.s.stop_asked = false;
+        }
+        self.s.interrupted = (to == Status::Interrupted).then_some(if by_restart {
+            restart::Interruption::Restart
+        } else {
+            restart::Interruption::Other
+        });
         self.s.status = to;
         self.drain(queue::Drain::Automatic, false, None, None, None);
     }

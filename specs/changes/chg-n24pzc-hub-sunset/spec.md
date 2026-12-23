@@ -873,7 +873,7 @@ Where the actor checks it:
 | H42 | The configuration of the worker is not applied yet | `reserve_for_write` | Handler | The same function | Slice 2 `a_hold_that_comes_during_the_preflight_stops_the_prompt` |
 | H43 | The account closes, or its turn is not there, when the frame is written | `account_gate::admits` | Handler | The same function. The command waits in the transport as today | Slice 2 `the_claude_safety_suite_passes_on_the_actor` |
 | H44 | The prompt cannot be stored before it is sent | `admit_and_track_prompt` | Handler | The effect is stored in the turn, before the handler runs | `a_prompt_its_text_and_its_effect_are_one_commit` |
-| H45 | The session was interrupted by more than a restart, and an automatic prompt came back | `retry_waiting_sessions`, `returned_dispatch_head`, `cut_off_by_restart` | Rules | Not there yet: see "After an interruption" | `a_session_that_was_stopped_waits_for_a_person`, Slice 2 `an_interrupted_session_retries_as_in_the_hub` |
+| H45 | The session was interrupted by more than a restart, and an automatic prompt came back | `retry_waiting_sessions`, `returned_dispatch_head`, `cut_off_by_restart` | Rules | `State::waits_for_a_person`; maintenance shows the reason. See "After an interruption" | `a_session_that_was_stopped_waits_for_a_person`, `a_stop_is_over_when_its_turn_ends_or_the_session_starts_anew`, `an_interrupted_actor_goes_on_only_after_a_restart`, `an_interrupted_session_retries_as_in_the_hub`, `random_commands_decide_the_same_as_in_the_hub` |
 
 **After an interruption** (H45). An automatic prompt that certainly did not
 leave starts an interrupted session again only when nothing but a restart ended
@@ -902,6 +902,12 @@ The actor copies these parts:
 4. The reason `wait_reason::STOPPED`, of the kind `stopped`.
 5. A stop also ends the right to the retry of the execution Machine
    (`awaits_target`) for an automatic prompt.
+
+The rules and the retry are there. The actor hears of an interruption, a stop
+and a resume by the commands `StatusChanged`, `AskStop` and `StopOver`. Until
+Slice 3 gives them, only tests do, and the first move waits for that. Test:
+Slice 3 `a_stop_that_the_restart_overtook_still_holds`, on an actor. The right
+to the retry of the execution Machine comes with H11.
 
 The retry has no path of its own: it takes one turn of H25 and H28 and passes
 H23 to H44. A refusal before the worker starts is tried again at each tick of
@@ -941,6 +947,9 @@ Conditions for the tests and for the lane, decided on 2026-12-23:
 What the drains of an actor do not cover yet, each to be closed before the first
 move:
 
+- A normal end of a turn, and a person's stop or retry, lift the hold on
+  automatic starts in the Hub (`lift_automatic_hold`). The actor has the rule
+  for a person's prompt only.
 - `has_waiters` and the Machine page count the Hub's queue, so a waiting actor
   does not make a sleeping session give up its worker slot.
 - A prompt that gets a new message ID on its way keeps the old one in the actor.

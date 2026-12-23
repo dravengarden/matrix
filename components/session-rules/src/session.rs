@@ -11,7 +11,7 @@ mod sending;
 
 use serde::{Deserialize, Serialize};
 
-use super::{Now, Outcome, Rules, Status, flight, queue, request, stop};
+use super::{Now, Outcome, Rules, Status, flight, queue, request, restart, stop};
 pub use items::{CameBack, Delivery, Editor, Item, Kind, Origin, Schedule, Steered, Text};
 
 /// What does not change while the session exists.
@@ -84,6 +84,12 @@ pub struct State {
     pub sent: Option<Sent>,
     #[serde(default)]
     pub came_back: Option<CameBack>,
+    /// How the session came to be interrupted, while it is.
+    #[serde(default)]
+    pub interrupted: Option<restart::Interruption>,
+    /// Somebody asked to stop the turn, and its end is not reported yet.
+    #[serde(default)]
+    pub stop_asked: bool,
     /// The session that supervises this one. Always empty for now.
     pub supervisor: Option<String>,
 }
@@ -112,6 +118,8 @@ impl State {
             editing_epoch: 0,
             sent: None,
             came_back: None,
+            interrupted: None,
+            stop_asked: false,
             supervisor: None,
         }
     }
@@ -319,7 +327,14 @@ pub enum Command {
     StatusChanged {
         to: Status,
         reason: stop::Reason,
+        /// The Controller or the Machine restarted under an open turn.
+        #[serde(default)]
+        by_restart: bool,
     },
+    /// Somebody asks to stop the work. Given before the worker is told.
+    AskStop,
+    /// A person resumes the queue or retries, so an earlier stop is over.
+    StopOver,
     WorkerIdle {
         epoch: u64,
     },
@@ -515,8 +530,20 @@ impl Turn<'_> {
             Command::NoTrace { epoch } => self.no_trace(epoch),
             Command::TurnStarted { turn } => self.turn_started(turn),
             Command::TurnEnded { turn } => self.turn_ended(turn),
-            Command::StatusChanged { to, reason } => {
-                self.status_changed(to, reason);
+            Command::StatusChanged {
+                to,
+                reason,
+                by_restart,
+            } => {
+                self.status_changed(to, reason, by_restart);
+                Ok(())
+            }
+            Command::AskStop => {
+                self.ask_stop();
+                Ok(())
+            }
+            Command::StopOver => {
+                self.s.stop_asked = false;
                 Ok(())
             }
             Command::WorkerIdle { epoch } => self.worker_idle(epoch),

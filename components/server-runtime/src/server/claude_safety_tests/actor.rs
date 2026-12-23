@@ -31,7 +31,7 @@ use crate::{
             Command as Rule, Context, Identity, Kind, New, Origin, Session, Stage, State,
             Text as Given,
         },
-        snapshot,
+        snapshot, stop,
     },
     server::session_actor::{
         Command, SessionActor, Text,
@@ -245,7 +245,7 @@ fn maintain(actors: &Actors) {
 fn draining(actors: &Actors, draining: bool) {
     let capacity = MachineCapacity {
         draining,
-        ..MachineCapacity::default()
+        max_sessions: 100,
     };
     (actors.hub.state().session_maintenance).observe_capacity(MACHINE, capacity);
 }
@@ -365,6 +365,79 @@ async fn a_lasting_refusal_is_not_offered_again_by_itself() {
     let kept = state(&actors.host, "s");
     assert_eq!((kept.queue.len(), kept.flight.epoch), (1, 2), "{kept:?}");
     assert!(machine.settled().await.is_empty());
+    actors.end(End::Release).await;
+}
+
+/// H45: a wakeup comes back, and then the session is interrupted.
+#[tokio::test]
+async fn an_interrupted_session_retries_as_in_the_hub() {
+    use crate::core::{RESTART_DETAIL, wait_reason};
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let actors = Actors::start(directory.path(), &machine).await;
+    draining(&actors, true);
+    // By a restart alone, by one after a stop, and for another reason.
+    let cases = [
+        ("cut", true, false),
+        ("stopped", true, true),
+        ("other", false, false),
+    ];
+    for (session, by_restart, stopped) in cases {
+        actors.add_session(session).await;
+        let mut wakeup = submit(session);
+        if let Command::Decide {
+            rule: Rule::Submit { origin, by, .. },
+            ..
+        } = &mut wakeup
+        {
+            *origin = Some(Origin::Automation);
+            *by = Origin::controller("wakeup");
+        }
+        give(&actors.host, session, "wakeup", &wakeup).await;
+        give(&actors.host, session, "drain", &drain()).await;
+        actors.stage(session, None).await;
+        let back = state(&actors.host, session);
+        assert!(back.came_back.is_some() && back.queue[0].request.is_none());
+        let detail = by_restart.then(|| RESTART_DETAIL.to_owned());
+        let hub = actors.hub.hub();
+        hub.set_status(session, crate::core::Status::Interrupted, detail);
+        let interrupted = Rule::StatusChanged {
+            to: Status::Interrupted,
+            reason: stop::Reason::Other,
+            by_restart,
+        };
+        give(
+            &actors.host,
+            session,
+            "interrupted",
+            &decide(interrupted, None),
+        )
+        .await;
+        if stopped {
+            give(&actors.host, session, "stop", &decide(Rule::AskStop, None)).await;
+        }
+    }
+    draining(&actors, false);
+    maintain(&actors);
+    actors.stage("cut", Some(Stage::Delivered)).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let sent = machine.settled().await;
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].session, "cut");
+    for session in ["stopped", "other"] {
+        let info = actors.hub.hub().session_info(session).unwrap();
+        let shown = info.meta.resource_wait.as_deref();
+        assert_eq!(shown, Some(wait_reason::STOPPED), "{session}");
+        // A person sends it.
+        let send = Rule::SendNow {
+            id: session.into(),
+            by: Origin::Owner,
+            command: None,
+        };
+        give(&actors.host, session, "send", &decide(send, None)).await;
+        actors.stage(session, Some(Stage::Delivered)).await;
+    }
+    assert_eq!(machine.settled().await.len(), 3);
     actors.end(End::Release).await;
 }
 

@@ -75,6 +75,7 @@ fn an_unconfirmed_prompt_holds_the_queue_until_there_is_evidence() {
         Command::StatusChanged {
             to: Status::Crashed,
             reason: stop::Reason::Other,
+            by_restart: false,
         },
         Command::WorkerIdle { epoch: 1 },
         Command::TurnEnded { turn: None },
@@ -348,6 +349,7 @@ fn a_prompt_that_waits_for_its_machine_leaves_by_a_retry_only() {
         Command::StatusChanged {
             to: Status::Running,
             reason: stop::Reason::Other,
+            by_restart: false,
         },
         Command::HoldDelivery { operation: None },
     ];
@@ -498,7 +500,7 @@ fn command(state: &State, n: usize, what: u8, pick: usize) -> Command {
     let epoch = state.flight.epoch;
     let by = Origin::Owner;
     let id = format!("n{n}");
-    match what % 24 {
+    match what % 26 {
         0..=4 => submit(&id),
         5 => Command::EditQueued {
             id: any(&queue),
@@ -550,9 +552,17 @@ fn command(state: &State, n: usize, what: u8, pick: usize) -> Command {
         21 if pick == 7 => Command::Dropped { epoch },
         21 => Command::TurnEnded { turn: None },
         22 => Command::StatusChanged {
-            to: [Status::Busy, Status::Running, Status::Crashed][pick % 3],
+            to: [
+                Status::Busy,
+                Status::Running,
+                Status::Crashed,
+                Status::Interrupted,
+            ][pick % 4],
             reason: stop::Reason::Other,
+            by_restart: pick >= 4,
         },
+        24 => Command::AskStop,
+        25 => Command::StopOver,
         _ => Command::Drain {
             by: Drain::Requested,
             row: None,
@@ -634,4 +644,81 @@ fn a_lasting_refusal_is_not_retried_but_a_person_can_send() {
     let unknown = r#"{"type": "returned", "epoch": 1, "keeps_request": true}"#;
     let refused = after([submit("a"), serde_json::from_str(unknown).unwrap()]);
     assert_eq!(sends(&decide(&refused, RETRY).unwrap()), 0);
+}
+
+/// An automatic prompt that came back to an interrupted session.
+fn came_back(by_restart: bool, more: impl IntoIterator<Item = Command>) -> State {
+    let wakeup = Command::Submit {
+        new: new("w"),
+        origin: Some(Origin::Automation),
+        by: Origin::controller("wakeup"),
+        front: false,
+        managed: false,
+    };
+    let status = |to| Command::StatusChanged {
+        to,
+        reason: stop::Reason::Other,
+        by_restart,
+    };
+    let returned = Command::Returned {
+        epoch: 1,
+        keeps_request: false,
+        passes: true,
+    };
+    let mut commands = vec![wakeup, status(Status::Busy)];
+    commands.extend(more);
+    commands.extend([status(Status::Interrupted), returned]);
+    after(commands)
+}
+
+#[test]
+fn a_session_that_was_stopped_waits_for_a_person() {
+    let retries = |state: &State| sends(&decide(state, RETRY).unwrap());
+    let with = |state: &State, command| decide(state, command).unwrap().state;
+    // Nothing but a restart ended the turn.
+    let restarted = came_back(true, []);
+    assert!(restarted.cut_off());
+    assert_eq!(retries(&restarted), 1);
+    // It was stopped, or nobody knows why it ended.
+    let stopped = came_back(true, [Command::AskStop]);
+    for state in [&stopped, &came_back(false, [])] {
+        assert!(state.waits_for_a_person());
+        assert_eq!(retries(state), 0);
+        let send = Command::SendNow {
+            id: "w".into(),
+            by: Origin::Owner,
+            command: None,
+        };
+        let sent = decide(state, send).unwrap();
+        assert_eq!(sends(&sent), 1);
+        assert!(!sent.state.stop_asked);
+    }
+    // A stop after the restart counts as well, until a person lets it go on.
+    let later = with(&restarted, Command::AskStop);
+    assert_eq!(retries(&later), 0);
+    assert_eq!(retries(&with(&later, Command::StopOver)), 1);
+    assert_eq!(retries(&with(&stopped, Command::StopOver)), 1);
+}
+
+#[test]
+fn a_stop_is_over_when_its_turn_ends_or_the_session_starts_anew() {
+    let status = |to| Command::StatusChanged {
+        to,
+        reason: stop::Reason::Other,
+        by_restart: false,
+    };
+    let busy = [submit("a"), status(Status::Busy), Command::AskStop];
+    let asked = after(busy.clone());
+    assert!(asked.stop_asked);
+    for over in [
+        Command::TurnEnded { turn: None },
+        status(Status::Starting),
+        submit("b"),
+    ] {
+        assert!(!decide(&asked, over).unwrap().state.stop_asked);
+    }
+    let paused = decide(&asked, Command::Pause { on: true }).unwrap();
+    assert!(paused.state.stop_asked);
+    // Nothing runs, so there is nothing to remember.
+    assert!(!after([Command::AskStop]).stop_asked);
 }

@@ -23,7 +23,7 @@ fn retry_before(state: &Arc<AppState>, sessions: &[crate::core::SessionMeta]) {
             .then(|| state.hub.returned_dispatch_head(&meta.id))
             .flatten();
         let retry = returned.is_some()
-            || (awaits_target(&state.hub, &meta.id) && !stop_holds(&state.hub, meta));
+            || (awaits_target(&state.hub, &meta.id) && !stop_holds(&state.hub, meta, None));
         state.hub.set_resource_wait(&meta.id, Some(reason));
         let Some(info) = state.hub.session_info(&meta.id) else {
             continue;
@@ -32,7 +32,7 @@ fn retry_before(state: &Arc<AppState>, sessions: &[crate::core::SessionMeta]) {
         if wait_ended(&state.hub, meta, info.queue_count, retry, explicit) {
             continue;
         }
-        if stopped(&state.hub, meta, retry, explicit) {
+        if stopped(&state.hub, meta, None, retry, explicit) {
             wait(&state.hub, &meta.id, wait_reason::STOPPED);
             continue;
         }
@@ -320,6 +320,8 @@ fn head(row: &str) -> ActorHead {
         refused: false,
         after_wait: true,
         by_itself: true,
+        cut_off: false,
+        stop_asked: false,
     }
 }
 
@@ -431,6 +433,38 @@ async fn an_actor_is_asked_only_when_its_way_is_free() {
     };
     heads.insert("actor".into(), Some(requested));
     assert_eq!(round(&heads), drain(Drain::RepeatedRequest));
+}
+
+/// H45, with the facts that the actor reports.
+#[tokio::test]
+async fn an_interrupted_actor_goes_on_only_after_a_restart() {
+    let (world, mut heads) = pair("interrupted").await;
+    let state = world.state();
+    let hub = &state.hub;
+    hub.set_status("actor", Status::Interrupted, None);
+    let mut round = |cut_off, stop_asked| {
+        let back = ActorHead {
+            came_back: true,
+            by_itself: false,
+            cut_off,
+            stop_asked,
+            ..head("a")
+        };
+        heads.insert("actor".into(), Some(back));
+        let drains = retry_waiting_sessions(state, &hub.session_list(), &heads);
+        (drains.len(), waiting(hub, "actor").unwrap().1)
+    };
+    // Again and again, so the reason stays on show.
+    for _ in 0..3 {
+        assert_eq!(round(false, true), (0, wait_reason::STOPPED.to_owned()));
+    }
+    assert_eq!(round(false, false), (0, wait_reason::STOPPED.to_owned()));
+    assert_eq!(round(true, false).0, 1);
+    // The execution Machine is back: a stop outweighs that, nothing else does.
+    wait(hub, "actor", TARGET_WAIT_REASON);
+    assert_eq!(round(false, true).0, 0);
+    wait(hub, "actor", TARGET_WAIT_REASON);
+    assert_eq!(round(false, false).0, 1);
 }
 
 /// H23, H26 and H27: conditions that only maintenance looks at before a drain.

@@ -93,6 +93,8 @@ struct Seen {
     editing: Option<String>,
     editing_epoch: u64,
     restart: Option<stop::Restart>,
+    /// Only a restart ended the turn, and somebody asked to stop it.
+    interrupted: (bool, bool),
 }
 
 struct Pair {
@@ -254,6 +256,7 @@ impl Pair {
                 editing_epoch: s.editing_epoch,
                 restart: (restart.and_then(|value| serde_json::from_value(value).ok()))
                     .map(same_timer),
+                interrupted: (self.hub.cut_off_by_restart(s), self.hub.is_stop_asked(S)),
             }
         };
         let hub = Seen {
@@ -294,6 +297,7 @@ impl Pair {
                 .map(|open| self.texts[&open.id].clone()),
             editing_epoch: s.editing_epoch,
             restart: s.restart.clone().map(same_timer),
+            interrupted: (s.cut_off(), s.stop_asked),
         };
         assert_eq!(hub, actor, "{step}: left is the Hub, right the actor");
     }
@@ -319,7 +323,7 @@ impl Pair {
 
     /// One random step on both sides.
     fn step(&mut self, dice: &mut Dice) -> String {
-        let choice = dice.roll(29);
+        let choice = dice.roll(31);
         let (caller, by) = Self::caller(dice);
         let queued = dice.pick(&Self::ids(&self.state.queue));
         let draft = dice.pick(&Self::ids(&self.state.drafts));
@@ -413,7 +417,16 @@ impl Pair {
             22 => self.status(dice),
             23 | 24 => self.steer(dice, queued, draft),
             25 => self.cancel(dice),
-            26 | 27 => self.maintain(),
+            26 => {
+                self.hub.note_stop_asked(S);
+                self.actor(Command::AskStop, None)
+            }
+            // A person resumes a queue that may not even be paused.
+            27 => {
+                self.hub.forget_stop_asked(S);
+                self.actor(Command::StopOver, None)
+            }
+            28 | 29 => self.maintain(),
             _ => self.hold_or_clear(dice, &caller, by),
         };
         self.check(sent, &name);
@@ -594,11 +607,19 @@ impl Pair {
     fn maintain(&mut self) -> Option<String> {
         let back = self.state.returned_head()?.id.clone();
         let requested = self.state.queue[0].request.is_some();
-        let ready = matches!(self.state.status, RuleStatus::Running | RuleStatus::Exited);
+        let ready = matches!(
+            self.state.status,
+            RuleStatus::Running | RuleStatus::Exited | RuleStatus::Interrupted
+        );
         if requested || !ready {
             return None;
         }
-        let row = self.hub.returned_row_at_head(S);
+        // An interrupted session goes on only after a restart.
+        let row = if self.state.status == RuleStatus::Interrupted {
+            self.hub.returned_dispatch_head(S)
+        } else {
+            self.hub.returned_row_at_head(S)
+        };
         if row.is_some() {
             self.hub.retry_connected_head(S, row.as_deref());
         }
@@ -621,7 +642,8 @@ impl Pair {
     }
 
     fn status(&mut self, dice: &mut Dice) -> Option<String> {
-        const STOPS: [(Status, Option<&str>, stop::Reason); 7] = [
+        const RESTARTED: Option<&str> = Some(crate::core::RESTART_DETAIL);
+        const STOPS: [(Status, Option<&str>, stop::Reason); 10] = [
             (Status::Running, None, stop::Reason::Other),
             (Status::Busy, None, stop::Reason::Other),
             (Status::Busy, None, stop::Reason::Other),
@@ -633,11 +655,19 @@ impl Pair {
                 stop::Reason::CleanRecycle,
             ),
             (Status::Crashed, Some("boom"), stop::Reason::Other),
+            (Status::Interrupted, None, stop::Reason::Other),
+            (Status::Interrupted, RESTARTED, stop::Reason::Other),
+            (Status::Interrupted, RESTARTED, stop::Reason::Other),
         ];
         let (status, detail, reason) = STOPS[dice.roll(STOPS.len())];
         self.hub.set_status(S, status, detail.map(str::to_owned));
         let to = rule_status(status);
-        self.actor(Command::StatusChanged { to, reason }, None)
+        let changed = Command::StatusChanged {
+            to,
+            reason,
+            by_restart: detail == RESTARTED,
+        };
+        self.actor(changed, None)
     }
 
     fn steer(
