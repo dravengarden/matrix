@@ -19,12 +19,16 @@ const COPY: &str = "MATRIX_TEST_CATALOG_COPY";
 pub(in crate::server) async fn started(dir: &Path, store: &Store) -> OpenedHomeAdmission {
     store.locate_catalog(Some(state(dir))).await.unwrap();
     let home = open_home(dir).await;
+    connect(store, &home).await;
+    home
+}
+
+async fn connect(store: &Store, home: &OpenedHomeAdmission) {
     let ledger = home.service.ledger().await.unwrap();
     store
         .connect_catalog(&ledger, commands(&home.service))
         .await
         .unwrap();
-    home
 }
 
 pub(in crate::server) async fn move_to_home(dir: &Path, store: &Store, home: &OpenedHomeAdmission) {
@@ -122,6 +126,8 @@ async fn both_places_give_the_same_answers_over_restarts() {
     move_to_home(dir, &first, &home).await;
     assert!(answers(&first).await == before);
     run.run(&first, 120).await.unwrap();
+    // The rows that each start adds for owners and Agents of the last run.
+    connect(&first, &home).await;
     let before = answers(&first).await;
     drop((first, home));
 
@@ -136,8 +142,9 @@ async fn both_places_give_the_same_answers_over_restarts() {
     assert!(answers(&next).await == before);
     assert_eq!(ledger_rows(dir), Domain::default());
     run.run(&next, 40).await.unwrap();
+    next.migrate().await.unwrap();
     let before = answers(&next).await;
-    drop((next, home));
+    drop((next, home, ledger));
 
     let last = store(dir).await;
     let _home = started(dir, &last).await;

@@ -76,6 +76,16 @@ impl Store {
         }
         Ok(())
     }
+    /// After a failure the next change of the defaults does it, or the next
+    /// start.
+    async fn try_follow_defaults(&self, owner: &str, agent: &str) {
+        if let Err(error) = self.follow_defaults(owner, agent).await {
+            tracing::error!(
+                error = format!("{error:#}"),
+                "the policy profile in the ledger does not follow the defaults"
+            );
+        }
+    }
     pub async fn revise_defaults(
         &self,
         edit: Defaults<'_>,
@@ -174,12 +184,8 @@ impl Store {
  ON CONFLICT(key) DO UPDATE SET revision=settings.revision+1,value=excluded.value,updated_at_ms=excluded.updated_at_ms WHERE settings.revision=$4",chrono::Utc::now().timestamp_millis()),
  }
         drop(catalog);
-        if !shadow && let Err(error) = self.follow_defaults(edit.owner, edit.agent).await {
-            // The next change of them does it, or the next start.
-            tracing::error!(
-                error = format!("{error:#}"),
-                "the policy profile in the ledger does not follow the defaults"
-            );
+        if !shadow {
+            self.try_follow_defaults(edit.owner, edit.agent).await;
         }
         let [tools_key, effort_key, budget_key] = keys;
         let [tools, effort, budget] = edit.values;

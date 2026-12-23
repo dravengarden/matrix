@@ -192,7 +192,9 @@ async fn seeded(dir: &Path) -> Server {
     drop(first);
     let server = Server::start(dir).await;
     server.change(0).await;
-    server
+    // A start gives the new owner the built-in Skills.
+    server.stop().await;
+    Server::start(dir).await
 }
 
 #[tokio::test(flavor = "multi_thread")]

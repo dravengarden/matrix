@@ -381,6 +381,8 @@ async fn an_interrupted_move_leaves_all_rows_or_none() {
 async fn child() {
     let dir = PathBuf::from(std::env::var_os(DIR).expect(DIR));
     let store = store(&dir).await;
+    // Like a start: it settles a move that was killed.
+    store.locate_catalog(Some(state(&dir))).await.unwrap();
     let host = home(&dir).await;
     move_there(&store, &host, &dir).await.unwrap();
 }

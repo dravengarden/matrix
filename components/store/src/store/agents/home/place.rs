@@ -85,7 +85,7 @@ pub(in crate::store) struct Turn<'a> {
     catalog: &'a Catalog,
     /// Before a change: the newest number of the journal.
     journal: i64,
-    _turn: Option<MutexGuard<'a, ()>>,
+    _held: Option<MutexGuard<'a, ()>>,
     stay: Stay<'a>,
 }
 
@@ -139,8 +139,8 @@ impl Store {
     }
 
     /// Before a statement of the main Store that joins the catalog. Hold it
-    /// like `catalog_place`. While the ledger has the catalog, no change is
-    /// half done meanwhile, and the copy has all of them.
+    /// like `catalog_place`. The copy then has every change that was made
+    /// before, also when only the ledger had it.
     ///
     /// # Errors
     /// When the catalog is unavailable, or its copy cannot be repaired.
@@ -171,7 +171,7 @@ impl Store {
         Ok(Turn {
             catalog,
             journal: 0,
-            _turn: held.filter(|_| change),
+            _held: held.filter(|_| change),
             stay,
         })
     }

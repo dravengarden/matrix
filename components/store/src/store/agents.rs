@@ -562,6 +562,9 @@ impl Store {
                 };
 
                 let digest = crate::digest::hex_sha256(projection.as_bytes());
+                let planned = blueprint
+                    .as_ref()
+                    .map_or(digest.as_str(), |b| b.commit.digest);
                 db.append_agent_projections(
                     &mut tx,
                     resources,
@@ -570,14 +573,7 @@ impl Store {
                         operation: blueprint
                             .as_ref()
                             .map_or(operation.as_str(), |b| b.operation),
-                        digest: approval.as_ref().map_or_else(
-                            || {
-                                blueprint
-                                    .as_ref()
-                                    .map_or(digest.as_str(), |b| b.commit.digest)
-                            },
-                            |r| r.digest.as_str(),
-                        ),
+                        digest: approval.as_ref().map_or(planned, |r| r.digest.as_str()),
                         agent_session: blueprint.as_ref().and_then(|b| b.session),
                         base: blueprint.as_ref().map(|b| b.commit.base),
                         projection,
