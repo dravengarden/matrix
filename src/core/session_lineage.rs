@@ -32,6 +32,10 @@ pub enum AuthParentStatus {
 
 /// RAII guard pinning `source_session_id` against concurrent `Clear` while its
 /// cutoff is frozen and its durable lineage edge is committed.
+///
+/// The Trash and a permanent deletion do not wait for it: a handoff retires
+/// its source while it still holds this guard, and the purge archives every
+/// prefix that a child still refers to, whenever that edge was stored.
 pub struct LineageCaptureGuard {
     inner: Arc<HubInner>,
     session_id: String,

@@ -937,10 +937,65 @@ send what the ledger holds, therefore the host has to refuse it.
 - Verified-by: `test:components/server-runtime/src/server/notifications_delivery_tests.rs::an_occurrence_taken_twice_is_pushed_once`
 - Verified-by: `test:components/server-runtime/src/server/notifications_delivery_tests.rs::the_switch_moves_pending_deliveries_with_their_attempts_once`
 - Verified-by: `test:components/server-runtime/src/server/notifications_delivery_tests.rs::nothing_moves_without_the_floor`
+- Verified-by: `test:components/server-runtime/src/server/notifications_delivery_tests.rs::without_its_ledger_a_moved_store_delivers_nothing`
+- Verified-by: `test:components/server-runtime/src/server/notifications_delivery_tests.rs::a_refused_move_does_not_stop_delivery`
+- Verified-by: `test:components/server-runtime/src/server/notifications_delivery_tests.rs::late_expired_and_repeated_pushes_are_counted`
+- Verified-by: `test:components/server-runtime/src/server/notifications_delivery_tests.rs::a_replay_is_delivered_alike_in_both_places`
+
+#### Switching notification deliveries
+
+The code is in place and does nothing until a release writes format 4.
+
+1. **Reader.** A release with `READER` of at least 4, and `WRITES` without 4. It
+   may come only after the transcript reader, because a reader of 4 has to read 3
+   as well. It must be accepted, and so must the release the host would fall back
+   to. Otherwise the host does not raise its floor and step 2 changes nothing.
+2. **Writer.** The next release adds `NOTIFICATIONS` to `WRITES` and sets
+   `writer` to 4 in `ledger_format.json`. If transcripts are not switched on yet,
+   3 stays out of `WRITES`; the number 4 only says what a reader must know. The
+   activation raises the floor to 4 before it starts the release, so the first
+   start moves the deliveries, before the first pass.
+
+A move that fails is logged and leaves delivery in the main Store. The next start
+tries again. The move compares what the ledger holds with what it read, in the
+same commit.
+
+**Before and after:**
+
+| Check | Expected |
+| --- | --- |
+| `…_notification_place` | 1 before, 2 after. 0 means that nothing is delivered; the log says why |
+| `core_notifications_moved.deliveries` | The pending rows of `notification_deliveries` just before the restart. Usually 0 or a few |
+| `…_notification_overdue_seconds` | Near 0. Above 300 there is also a warning in the log |
+
+**A lost push** shows as `overdue_seconds` while it waits, for example when a push
+never reports, and as `expired_total` when its time ended first. `failed_total` is
+a refusal, as before. **A double push** shows as `repeated_total`: the first try
+ended without a report, so the device may have had it. The repeat has the same
+topic and tag and replaces the banner. Any other double would have to pass the
+primary key of an occurrence and device.
+
+**The way back.** Any release that reads 4 keeps delivering from the ledger, also
+with `WRITES` without 4. `notifications.delivery = false` stops all pushes at
+once and keeps them pending. There is no move back into the main Store: a
+waiting push is worth an hour at most. The main Store keeps a note,
+`notification_ledger:in_use`. A start that cannot open the ledger then delivers
+nothing instead of sending the old rows again.
+
+**Comparison.** `a_replay_is_delivered_alike_in_both_places` sends the same
+occurrences through both places, and once more with the switch in the middle, to
+a push service that accepts, refuses or drops them. Pushes and final rows must be
+equal. `MATRIX_NOTIFICATION_REPLAY` names a file with recorded occurrences: key,
+session, category, destination, marker and time, never subscriptions.
+
+**Known and kept.** A regular stop also cuts off pushes on their way, so each
+restart can repeat up to 6 of them. An effect whose report is parked keeps its
+deliveries claimed and one of the 6 places until someone resolves it.
 
 ### Moving the catalog
 
-Design only; no actor is written yet. The tables named "catalog" are four things.
+No actor is written yet. The old answers are recorded, and the rules and most
+reads outside a change are in one place each. The tables named "catalog" are four things.
 Rows are from the live database of 2026-12-22.
 
 | Tables | What they are | Rows | Goes to |
@@ -1030,15 +1085,25 @@ read it. A person starts it; no release or restart does.
 
 **Order.**
 
-1. Record the old behavior: answers of every function that touches these tables,
-   over random changes, with errors; a test that names the files with such SQL.
-2. Take out the pure rules and the single source. Behavior the same, no move.
-3. Build actor, rows and import, not connected. Needs `agents` in the same track.
+1. Done: `store/agents/sequence.rs` runs random changes, with errors and damaged
+   rows, and compares all answers, rows and policy snapshots by digest. A test
+   names the files with such SQL.
+2. Done: `agents/rules.rs`, `policy_profiles/rules.rs` and `agents/source.rs`.
+   Behavior the same, no move. Not in the source yet: reads that join other
+   tables (supply, admission shadow, session agents, the target of a binding,
+   Portolan baseline, Store copy).
+3. Build actor, rows and import, not connected. `agents` belongs to this track.
 4. Add the barrier. Run both sources side by side in tests.
 5. Move, on request, after Claude sessions (Stage 8). Supply follows accounts.
 
-**What proves that Claude sees the same.** These tests do not exist yet. Step 1
-writes them against the old code, and step 3 runs them against both sources:
+**What proves that Claude sees the same.** `claude_safety_tests/launch.rs::a_claude_launch_from_the_catalog_is_unchanged`
+records one launch from an Agent of the catalog: definition, resources, policy
+snapshot with its digest, and the `StartSession` that a fake Machine gets.
+`a_claude_launch_with_a_skill_and_a_server_is_unchanged` does the same with a
+Skill and an MCP server, and records the tools that the Machine is asked for.
+`store/agents/sequence/adoption.rs` shows when the approval for a wider pin is
+asked, and that a refused adoption or replacement writes nothing. Step 3 adds the
+comparison of both sources:
 
 - `agents/policy/parity.rs::a_claude_launch_is_byte_identical_from_both_catalogs`:
   random Agents, profiles, Skills, bindings and routes. Compares the bytes of the
@@ -1195,6 +1260,14 @@ Three domains wait, although their tables are empty or small:
   the experiment row, and the safety stop is read together with the assignment.
   Moving experiments earlier would change session creation for Claude before
   Claude sessions move.
+- **Stage 7 gives worker frames a context identity.** Today a Clear fences the
+  worker epochs that the Controller has seen, and the native IDs it discarded.
+  After a restart, a worker from before the Clear can still write frames without
+  an ID into the new context until it reports its old native ID. The session
+  actor closes this: a frame names the context it belongs to, and the actor
+  refuses one from another context. This changes the worker protocol, so it is
+  released with its own Claude boundary review. Until then the limit is
+  documented in `src/core/runtime_epoch_fence.rs`.
 
 **Automation and agents.** An automation revision copies the agent revision and
 binding it was approved with, so the approval never depends on agent tables

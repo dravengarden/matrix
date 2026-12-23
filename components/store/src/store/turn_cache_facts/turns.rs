@@ -1,0 +1,250 @@
+//! The turns of a transcript, for the cache facts.
+
+use std::collections::HashSet;
+
+use anyhow::{Context as _, Result};
+use serde_json::Value;
+
+use super::{BackfillState, ProjectionMode, Turn, Window, retained_since};
+use crate::store::observed_sql as sql;
+use crate::store::transcript_steps::{Segments, TURN_END};
+use crate::store::transcripts::{Find, Row, Transcript};
+use crate::store::{StorageBackend, Store};
+
+/// What one step of the backfill found.
+pub(super) struct Scan {
+    pub(super) rows: usize,
+    pub(super) turns: Vec<(String, Turn)>,
+    /// The session and the sequence it got to.
+    pub(super) cursor: (String, i64),
+    pub(super) completed: bool,
+}
+
+macro_rules! known {
+    ($created:literal) => {
+        concat!(
+            "SELECT f.turn_end_seq FROM turn_cache_facts f \
+             JOIN sessions s ON s.id = f.session_id \
+             WHERE s.id = $1 AND f.session_created_at_ms = ",
+            $created
+        )
+    };
+}
+pub(super) const KNOWN_PG: &str = known!("round(extract(epoch FROM s.created_at) * 1000)::bigint");
+pub(super) const KNOWN_SQLITE: &str = known!("s.created_at_ms");
+
+macro_rules! all {
+    ($store:expr, $query:expr $(, $value:expr)*) => {
+        match &$store.backend {
+            StorageBackend::Postgres(db) => {
+                sql::query_as($query)$(.bind($value))*.fetch_all(&db.pool).await
+            }
+            StorageBackend::Sqlite(db) => {
+                sql::query_as($query)$(.bind($value))*.fetch_all(&db.pool).await
+            }
+        }
+    };
+}
+
+async fn turn(rows: &mut Transcript<'_>, segments: &Segments, end: Row) -> Result<Turn> {
+    let usage = end.payload.get("usage").filter(|value| !value.is_null());
+    Ok(Turn {
+        seq: i64::try_from(end.seq)?,
+        at_ms: end.at_ms,
+        stop_reason: end.text("/stop_reason").unwrap_or("unknown").to_owned(),
+        usage: usage.and_then(|value: &Value| serde_json::from_value(value.clone()).ok()),
+        window: Window::read(rows, segments, end.seq).await?,
+    })
+}
+
+/// The turn that ends at `end`, `None` when no turn ends there.
+pub(super) async fn ended(
+    rows: &mut Transcript<'_>,
+    segments: &Segments,
+    end: u64,
+) -> Result<Option<Turn>> {
+    let end = rows.row(end).await?;
+    match end.filter(|row| row.text("/kind") == Some("turn_end")) {
+        Some(end) => Ok(Some(turn(rows, segments, end).await?)),
+        None => Ok(None),
+    }
+}
+
+/// The turns among the rows of `page` that are not in `known` and not older
+/// than `cutoff_ms`, how many rows that were, and the last of a full page.
+pub(super) async fn missing(
+    rows: &mut Transcript<'_>,
+    segments: &Segments,
+    known: &[(i64,)],
+    cutoff_ms: i64,
+    page: &Find<'_>,
+) -> Result<(Vec<Turn>, usize, Option<i64>)> {
+    let known: HashSet<i64> = known.iter().map(|(seq,)| *seq).collect();
+    let found = rows.outline(page).await?;
+    let mut turns = Vec::new();
+    for row in &found {
+        if row.event.as_deref() != Some("turn_end")
+            || row.at_ms < cutoff_ms
+            || known.contains(&i64::try_from(row.seq)?)
+        {
+            continue;
+        }
+        let turn = ended(rows, segments, row.seq).await?;
+        turns.push(turn.context("a turn end is gone")?);
+    }
+    let full = found.len() == page.limit;
+    let last = found.last().filter(|_| full);
+    let last = last.map(|row| i64::try_from(row.seq)).transpose()?;
+    Ok((turns, found.len(), last))
+}
+
+impl Store {
+    /// Record the cache facts of the turn that ends at `turn_end`, from the
+    /// session's transcript. For a session in the ledger, which cannot do it in
+    /// the commit of the row; repeating it is safe.
+    ///
+    /// `live`: the turn has just ended, so what the session runs now is what ran
+    /// the turn. Say so only for a row that was not there before.
+    ///
+    /// # Errors
+    /// When the transcript cannot be read, or the fact not written.
+    pub async fn project_turn_end(
+        &self,
+        session_id: &str,
+        turn_end: u64,
+        live: bool,
+    ) -> Result<bool> {
+        let segments = self.agent_segments(session_id).await?;
+        let turn = {
+            let mut rows = self.transcript(session_id).await?;
+            ended(&mut rows, &segments, turn_end).await?
+        };
+        let Some(turn) = turn else {
+            return Ok(false);
+        };
+        let mode = if live {
+            ProjectionMode::Live
+        } else {
+            ProjectionMode::Replay
+        };
+        match &self.backend {
+            StorageBackend::Postgres(db) => db.write_turn_cache_fact(session_id, &turn, mode).await,
+            StorageBackend::Sqlite(db) => db.write_turn_cache_fact(session_id, &turn, mode).await,
+        }
+    }
+
+    /// Record the turns without a fact, before a clear or purge takes their rows
+    /// out of the ledger.
+    pub(in crate::store) async fn project_missing_turns(&self, session_id: &str) -> Result<()> {
+        let segments = self.agent_segments(session_id).await?;
+        let known = self.known_turns(session_id).await?;
+        let ends = Find {
+            kinds: &[TURN_END],
+            ..Find::default()
+        };
+        let (turns, _, _) = {
+            let mut rows = self.transcript(session_id).await?;
+            missing(&mut rows, &segments, &known, retained_since(), &ends).await?
+        };
+        for turn in &turns {
+            let mode = ProjectionMode::BackfillMissing;
+            match &self.backend {
+                StorageBackend::Postgres(db) => {
+                    db.write_turn_cache_fact(session_id, turn, mode).await?
+                }
+                StorageBackend::Sqlite(db) => {
+                    db.write_turn_cache_fact(session_id, turn, mode).await?
+                }
+            };
+        }
+        Ok(())
+    }
+
+    async fn known_turns(&self, session_id: &str) -> Result<Vec<(i64,)>> {
+        let known = match &self.backend {
+            StorageBackend::Postgres(_) => KNOWN_PG,
+            StorageBackend::Sqlite(_) => KNOWN_SQLITE,
+        };
+        Ok(all!(self, known, session_id)?)
+    }
+
+    /// The turns without a fact in the next `limit` rows after the cursor. A
+    /// session that cannot be read is passed over: the next start looks again.
+    pub(super) async fn unprojected_turns(
+        &self,
+        state: &BackfillState,
+        limit: usize,
+        cutoff_ms: i64,
+    ) -> Result<Scan> {
+        let mut scan = Scan {
+            rows: 0,
+            turns: Vec::new(),
+            cursor: (state.cursor_session_id.clone(), state.cursor_seq),
+            completed: false,
+        };
+        // Sessions without rows count as one, so this is enough of them.
+        let query = "SELECT id FROM sessions WHERE id >= $1 ORDER BY id LIMIT $2";
+        let sessions: Vec<(String,)> = all!(self, query, &scan.cursor.0, i64::try_from(limit)? + 1)
+            .context("list sessions")?;
+        let all_listed = sessions.len() <= limit;
+        let mut open = false;
+        for (session,) in sessions {
+            let from = if session == scan.cursor.0 {
+                scan.cursor.1.saturating_add(1)
+            } else {
+                0
+            };
+            if from == i64::MAX {
+                continue;
+            }
+            if scan.rows >= limit {
+                return Ok(scan);
+            }
+            let page = Find {
+                range: u64::try_from(from).unwrap_or(0)..u64::MAX,
+                limit: limit - scan.rows,
+                ..Find::default()
+            };
+            let last = match self
+                .unprojected_in(&session, &page, cutoff_ms, &mut scan)
+                .await
+            {
+                Ok(last) => last,
+                Err(error) => {
+                    tracing::warn!(
+                        error = %format_args!("{error:#}"),
+                        session = %session,
+                        "cannot read the turns of a session for turn_cache_facts"
+                    );
+                    None
+                }
+            };
+            open = last.is_some();
+            // The end of a session is beyond any sequence.
+            scan.cursor = (session, last.unwrap_or(i64::MAX));
+            if !open {
+                scan.rows += 1;
+            }
+        }
+        scan.completed = all_listed && !open;
+        Ok(scan)
+    }
+
+    /// The last sequence of a full page, `None` when the session has no more.
+    async fn unprojected_in(
+        &self,
+        session: &str,
+        page: &Find<'_>,
+        cutoff_ms: i64,
+        scan: &mut Scan,
+    ) -> Result<Option<i64>> {
+        let known = self.known_turns(session).await?;
+        let segments = self.agent_segments(session).await?;
+        let mut rows = self.transcript(session).await?;
+        let (turns, seen, last) = missing(&mut rows, &segments, &known, cutoff_ms, page).await?;
+        scan.rows += seen;
+        scan.turns
+            .extend(turns.into_iter().map(|turn| (session.to_owned(), turn)));
+        Ok(last)
+    }
+}

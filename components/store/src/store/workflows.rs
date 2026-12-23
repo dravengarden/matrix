@@ -11,6 +11,7 @@ pub mod types;
 use crate::store::observed_sql as sql;
 use anyhow::Result;
 
+use super::transcripts::Find;
 use super::{StorageBackend, Store};
 pub use types::{
     AdmitWorkflow, AdmitWorkflowAgentOutcome, AdmitWorkflowAgentRun, AdmitWorkflowAgentTurn,
@@ -390,14 +391,25 @@ impl Store {
         )
     }
 
+    /// Record that the prompt of a turn is about to be sent to `session_id`.
+    /// Only rows after its present end belong to the turn. That end is the
+    /// highest of what the session counts, what its transcript has and
+    /// `last_seq`, which the Hub may be ahead with.
     pub async fn record_workflow_agent_dispatch(
         &self,
-        agent_id: &str,
+        agent: (&str, &str),
         expected_turn_seq: i32,
         command_id: &str,
         worker_epoch: Option<&str>,
+        last_seq: Option<u64>,
         now_ms: i64,
     ) -> Result<bool> {
+        let (agent_id, session_id) = agent;
+        let stored = {
+            let mut rows = self.transcript(session_id).await?;
+            rows.bounds(0..u64::MAX).await?.last
+        };
+        let floor = i64::try_from(stored.max(last_seq).unwrap_or(0))?;
         dispatch!(
             self,
             record_workflow_agent_dispatch(
@@ -405,6 +417,7 @@ impl Store {
                 expected_turn_seq,
                 command_id,
                 worker_epoch,
+                floor,
                 now_ms
             )
         )
@@ -584,10 +597,15 @@ impl Store {
         session_id: &str,
         after_seq: i64,
         limit: i64,
-    ) -> Result<Vec<(i64, Option<serde_json::Value>)>> {
-        dispatch!(
-            self,
-            durable_session_events_after(session_id, after_seq, limit)
-        )
+    ) -> Result<Vec<(i64, serde_json::Value)>> {
+        let page = Find {
+            range: u64::try_from(after_seq.saturating_add(1)).unwrap_or(0)..u64::MAX,
+            limit: usize::try_from(limit)?,
+            ..Find::default()
+        };
+        let rows = self.transcript(session_id).await?.find(&page).await?;
+        rows.into_iter()
+            .map(|row| Ok((i64::try_from(row.seq)?, row.payload)))
+            .collect()
     }
 }

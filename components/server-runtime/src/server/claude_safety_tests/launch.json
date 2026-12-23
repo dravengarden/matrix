@@ -1,0 +1,584 @@
+{
+  "agent": {
+    "runtime": "claude-code",
+    "backend_id": "claude-code.anthropic",
+    "account_id": "ACCOUNT",
+    "model": "opus",
+    "effort": "default",
+    "override_policy": {
+      "preset": "claude-code/opus-default",
+      "allow_session_override": true
+    },
+    "placement": {},
+    "tools": [],
+    "mcp_bindings": [],
+    "skills": [],
+    "budgets": {},
+    "concurrency": 1,
+    "roles": [],
+    "unattended_eligible": true
+  },
+  "resources": [
+    {
+      "selection": {
+        "id": "PROFILE",
+        "revision": 1,
+        "constraints": null
+      },
+      "definition": {
+        "profile": {
+          "actions": null,
+          "tools": null,
+          "methods": null,
+          "sources": null,
+          "targets": null,
+          "placements": null,
+          "denials": [],
+          "approvals": [],
+          "spend_micros": null,
+          "concurrency": 1,
+          "delegation": null,
+          "sandboxes": null
+        }
+      }
+    }
+  ],
+  "snapshot": {
+    "inputs": [
+      {
+        "id": "claude-code",
+        "kind": "global",
+        "policy": {
+          "actions": null,
+          "approvals": [],
+          "call_eligibility": [
+            "configured:claude-code",
+            "configured:codex",
+            "context:antigravity",
+            "context:claude-code",
+            "context:codex",
+            "image:codex",
+            "standard:antigravity",
+            "standard:claude-code",
+            "standard:codex"
+          ],
+          "concurrency": 3,
+          "delegation": 32,
+          "denials": [
+            "self_images"
+          ],
+          "methods": null,
+          "placements": null,
+          "sandboxes": null,
+          "sources": null,
+          "spend_micros": null,
+          "targets": [
+            "antigravity",
+            "claude-code",
+            "codex"
+          ],
+          "tools": null
+        },
+        "revision": 1
+      },
+      {
+        "id": "anthropic",
+        "kind": "vendor",
+        "policy": {
+          "actions": null,
+          "approvals": [],
+          "concurrency": null,
+          "delegation": null,
+          "denials": [],
+          "methods": null,
+          "placements": null,
+          "sandboxes": null,
+          "sources": null,
+          "spend_micros": null,
+          "targets": null,
+          "tools": null
+        },
+        "revision": 2
+      },
+      {
+        "id": "IDENTITY",
+        "kind": "identity",
+        "policy": {
+          "actions": null,
+          "approvals": [],
+          "concurrency": null,
+          "delegation": null,
+          "denials": [],
+          "methods": null,
+          "placements": null,
+          "sandboxes": null,
+          "sources": null,
+          "spend_micros": null,
+          "targets": null,
+          "tools": null
+        },
+        "revision": 1
+      },
+      {
+        "id": "claude-code-auth-v1",
+        "kind": "credential",
+        "policy": {
+          "actions": null,
+          "approvals": [],
+          "concurrency": null,
+          "delegation": null,
+          "denials": [
+            "portable_credentials"
+          ],
+          "methods": null,
+          "placements": null,
+          "sandboxes": null,
+          "sources": null,
+          "spend_micros": null,
+          "targets": null,
+          "tools": null
+        },
+        "revision": 1
+      },
+      {
+        "id": "ENTITLEMENT",
+        "kind": "grant",
+        "policy": {
+          "actions": null,
+          "approvals": [],
+          "concurrency": null,
+          "delegation": null,
+          "denials": [
+            "browser"
+          ],
+          "methods": null,
+          "placements": null,
+          "sandboxes": null,
+          "sources": null,
+          "spend_micros": null,
+          "targets": null,
+          "tools": null
+        },
+        "revision": 2
+      },
+      {
+        "id": "hawk",
+        "kind": "runtime_machine",
+        "policy": {
+          "actions": null,
+          "approvals": [],
+          "concurrency": null,
+          "delegation": null,
+          "denials": [],
+          "methods": null,
+          "placements": [
+            "hawk"
+          ],
+          "sandboxes": null,
+          "sources": null,
+          "spend_micros": null,
+          "targets": null,
+          "tools": null
+        },
+        "revision": "MACHINE KEY"
+      },
+      {
+        "id": "hawk",
+        "kind": "workspace_machine",
+        "policy": {
+          "actions": null,
+          "approvals": [],
+          "concurrency": null,
+          "delegation": null,
+          "denials": [],
+          "methods": null,
+          "placements": [
+            "hawk"
+          ],
+          "sandboxes": null,
+          "sources": null,
+          "spend_micros": null,
+          "targets": null,
+          "tools": null
+        },
+        "revision": "MACHINE KEY"
+      },
+      {
+        "id": "hawk",
+        "kind": "runtime_capabilities",
+        "policy": {
+          "actions": null,
+          "approvals": [],
+          "concurrency": null,
+          "delegation": null,
+          "denials": [
+            "managed_resume"
+          ],
+          "methods": null,
+          "placements": [
+            "hawk"
+          ],
+          "sandboxes": null,
+          "sources": null,
+          "spend_micros": null,
+          "targets": null,
+          "tools": null
+        },
+        "revision": 70
+      },
+      {
+        "id": "hawk",
+        "kind": "workspace_capabilities",
+        "policy": {
+          "actions": null,
+          "approvals": [],
+          "concurrency": null,
+          "delegation": null,
+          "denials": [
+            "managed_resume"
+          ],
+          "methods": null,
+          "placements": [
+            "hawk"
+          ],
+          "sandboxes": null,
+          "sources": null,
+          "spend_micros": null,
+          "targets": null,
+          "tools": null
+        },
+        "revision": 70
+      },
+      {
+        "id": "claude-code",
+        "kind": "runtime",
+        "policy": {
+          "actions": null,
+          "approvals": [],
+          "concurrency": null,
+          "delegation": null,
+          "denials": [
+            "ipv6"
+          ],
+          "methods": null,
+          "placements": [
+            "hawk"
+          ],
+          "sandboxes": null,
+          "sources": null,
+          "spend_micros": null,
+          "targets": null,
+          "tools": null
+        },
+        "revision": 1
+      },
+      {
+        "id": "0123456789abcdef0123456789abcdef",
+        "kind": "user",
+        "policy": {
+          "actions": null,
+          "approvals": [],
+          "concurrency": null,
+          "delegation": null,
+          "denials": [],
+          "methods": null,
+          "placements": null,
+          "sandboxes": null,
+          "sources": null,
+          "spend_micros": null,
+          "targets": null,
+          "tools": null
+        },
+        "revision": 1
+      },
+      {
+        "id": "PROFILE",
+        "kind": "profile",
+        "policy": {
+          "actions": null,
+          "approvals": [],
+          "concurrency": 1,
+          "delegation": null,
+          "denials": [],
+          "methods": null,
+          "placements": null,
+          "sandboxes": null,
+          "sources": null,
+          "spend_micros": null,
+          "targets": null,
+          "tools": null
+        },
+        "revision": 1
+      },
+      {
+        "id": "AGENT",
+        "kind": "agent",
+        "policy": {
+          "actions": null,
+          "approvals": [],
+          "concurrency": 1,
+          "delegation": null,
+          "denials": [],
+          "methods": null,
+          "placements": null,
+          "sandboxes": null,
+          "sources": null,
+          "spend_micros": null,
+          "targets": null,
+          "tools": null
+        },
+        "revision": 1
+      },
+      {
+        "id": "hawk",
+        "kind": "workspace",
+        "policy": {
+          "actions": null,
+          "approvals": [],
+          "concurrency": null,
+          "delegation": null,
+          "denials": [],
+          "methods": null,
+          "placements": [
+            "hawk"
+          ],
+          "sandboxes": null,
+          "sources": null,
+          "spend_micros": null,
+          "targets": null,
+          "tools": null
+        },
+        "revision": 1
+      },
+      {
+        "id": "person",
+        "kind": "trigger",
+        "policy": {
+          "actions": null,
+          "approvals": [],
+          "concurrency": null,
+          "delegation": null,
+          "denials": [],
+          "methods": null,
+          "placements": null,
+          "sandboxes": null,
+          "sources": null,
+          "spend_micros": null,
+          "targets": null,
+          "tools": null
+        },
+        "revision": 2
+      },
+      {
+        "id": "ACCOUNT",
+        "kind": "caller",
+        "policy": {
+          "actions": null,
+          "approvals": [],
+          "concurrency": null,
+          "delegation": null,
+          "denials": [],
+          "methods": null,
+          "placements": null,
+          "sandboxes": null,
+          "sources": null,
+          "spend_micros": null,
+          "targets": null,
+          "tools": null
+        },
+        "revision": 2
+      },
+      {
+        "id": "managed",
+        "kind": "call",
+        "policy": {
+          "actions": null,
+          "approvals": [],
+          "concurrency": null,
+          "delegation": null,
+          "denials": [],
+          "methods": null,
+          "placements": null,
+          "sandboxes": [
+            "read_only"
+          ],
+          "sources": null,
+          "spend_micros": null,
+          "targets": null,
+          "tools": null
+        },
+        "revision": 1
+      },
+      {
+        "id": "EPOCH",
+        "kind": "signed",
+        "policy": {
+          "actions": null,
+          "approvals": [],
+          "concurrency": null,
+          "delegation": null,
+          "denials": [],
+          "mcp": [],
+          "methods": null,
+          "placements": null,
+          "sandboxes": null,
+          "sources": null,
+          "spend_micros": null,
+          "targets": null,
+          "tools": null
+        },
+        "revision": 1
+      }
+    ],
+    "maximum": {
+      "actions": null,
+      "approvals": [],
+      "call_eligibility": [
+        "configured:claude-code",
+        "configured:codex",
+        "context:antigravity",
+        "context:claude-code",
+        "context:codex",
+        "image:codex",
+        "standard:antigravity",
+        "standard:claude-code",
+        "standard:codex"
+      ],
+      "concurrency": 1,
+      "delegation": 32,
+      "denials": [
+        "browser",
+        "ipv6",
+        "managed_resume",
+        "portable_credentials",
+        "self_images"
+      ],
+      "mcp": [],
+      "methods": null,
+      "placements": [
+        "hawk"
+      ],
+      "sandboxes": [
+        "read_only"
+      ],
+      "sources": null,
+      "spend_micros": null,
+      "targets": [
+        "antigravity",
+        "claude-code",
+        "codex"
+      ],
+      "tools": null
+    },
+    "pins": [
+      {
+        "epoch": null,
+        "id": "PROFILE",
+        "revision": 1
+      }
+    ],
+    "schema": 1,
+    "scope": {
+      "agent": "AGENT",
+      "agent_no": 1,
+      "incarnation": 1,
+      "owner": "0123456789abcdef0123456789abcdef",
+      "placement": "hawk",
+      "revision": 1,
+      "session": "pinned"
+    }
+  },
+  "launch": {
+    "session_id": "pinned",
+    "provider": "claude-code",
+    "provider_account_id": "ACCOUNT",
+    "provider_version": "1.0.0",
+    "provider_generation_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "provider_auth_generation": 1,
+    "provider_behavior": null,
+    "cwd": "/tasks/matrix",
+    "agent_session_id": null,
+    "system": false,
+    "generation": "test-generation",
+    "fallback_for": null,
+    "adopt_only": false,
+    "extensions": {
+      "schema": 1,
+      "memory_tools": false,
+      "memory_recall": false
+    },
+    "initial_config_preferences": {
+      "effort": "default",
+      "mode": "bypassPermissions",
+      "model": "opus"
+    }
+  },
+  "policy": {
+    "mcp": [],
+    "actions": null,
+    "tools": null,
+    "methods": null,
+    "sources": null,
+    "targets": [
+      "antigravity",
+      "claude-code",
+      "codex"
+    ],
+    "call_eligibility": [
+      "configured:claude-code",
+      "configured:codex",
+      "context:antigravity",
+      "context:claude-code",
+      "context:codex",
+      "image:codex",
+      "standard:antigravity",
+      "standard:claude-code",
+      "standard:codex"
+    ],
+    "placements": [
+      "hawk"
+    ],
+    "denials": [
+      "browser",
+      "ipv6",
+      "managed_resume",
+      "portable_credentials",
+      "self_images"
+    ],
+    "approvals": [],
+    "spend_micros": null,
+    "concurrency": 1,
+    "delegation": 32,
+    "sandboxes": [
+      "read_only"
+    ]
+  },
+  "calls": {
+    "review": {
+      "claude": [
+        "opus",
+        "fable"
+      ],
+      "gpt": [
+        "astra"
+      ],
+      "claude_effort": "max",
+      "gpt_effort": "max"
+    },
+    "enabled": true,
+    "targets": [
+      {
+        "agent": "codex"
+      },
+      {
+        "agent": "claude-code"
+      }
+    ],
+    "default": "auto",
+    "max_concurrent": 3,
+    "max_per_turn": 32,
+    "images": true,
+    "self_images": false
+  },
+  "skills": {}
+}

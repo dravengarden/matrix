@@ -33,5 +33,6 @@ pub mod snapshot;
 pub mod startup;
 pub mod stop;
 pub mod transcript;
+pub mod trash;
 
 pub use kernel::{Never, Now, Outcome, Rules, Status, settled};

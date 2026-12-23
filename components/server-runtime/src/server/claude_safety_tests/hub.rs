@@ -26,6 +26,8 @@ use crate::server::{
     send_delivery, session_maintenance, startup_tasks,
 };
 
+const SERVICE: &str = "svc-c1a0de5afe00000000000000000000c1";
+
 pub(super) struct HubController {
     fixture: Fixture,
     machine: Machine,
@@ -37,6 +39,10 @@ pub(super) struct HubController {
 }
 
 impl HubController {
+    pub(super) fn state(&self) -> &Arc<crate::server::AppState> {
+        &self.fixture.state
+    }
+
     pub(super) fn hub(&self) -> Hub {
         self.fixture.state.hub.clone()
     }
@@ -62,7 +68,7 @@ impl HubController {
         let fixture = Fixture::build_fixture(
             Arc::new(peer_notices::tests::UnusedAgentApi),
             hub.clone(),
-            "claude-safety",
+            SERVICE,
             Some(&url),
             Some(shutdown.clone()),
             // Claude runs only on the Machine it is pinned to.

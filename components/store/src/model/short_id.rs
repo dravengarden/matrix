@@ -7,9 +7,28 @@ pub const TIER_S: usize = 6;
 pub const TIER_M: usize = 8;
 pub const TIER_L: usize = 10;
 
+#[cfg(any(test, feature = "test-support"))]
+tokio::task_local! {
+    static SEEDED: std::cell::RefCell<rand::rngs::StdRng>;
+}
+
+/// Work whose new IDs come from `seed`, so that a test can write them down.
+#[cfg(any(test, feature = "test-support"))]
+pub async fn seeded<T>(seed: u64, work: impl Future<Output = T>) -> T {
+    let random = rand::SeedableRng::seed_from_u64(seed);
+    SEEDED.scope(std::cell::RefCell::new(random), work).await
+}
+
 #[must_use]
 pub fn mint(prefix: &str, len: usize) -> String {
     let mut bytes = vec![0; len.checked_mul(5).expect("short ID length").div_ceil(8)];
+    #[cfg(any(test, feature = "test-support"))]
+    if SEEDED
+        .try_with(|random| random.borrow_mut().fill_bytes(&mut bytes))
+        .is_ok()
+    {
+        return mint_deterministic(prefix, &bytes, len);
+    }
     rand::rngs::OsRng.fill_bytes(&mut bytes);
     mint_deterministic(prefix, &bytes, len)
 }

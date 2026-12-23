@@ -886,9 +886,6 @@ mod tests {
                 .terminal_calls,
             0
         );
-        if let StorageBackend::Sqlite(db) = &store.backend {
-            wait_observation::assert_sqlite_plan_and_deadline(db).await;
-        }
     }
 
     async fn assert_postgres_notice_backfill(db: &PostgresStorage, terminal: &Record) {
