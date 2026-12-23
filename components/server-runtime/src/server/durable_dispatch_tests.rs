@@ -341,22 +341,56 @@ async fn a_crash_between_a_cancel_and_the_return_drops_the_prompt() {
     assert!(last.hub.setting(&key).is_none_or(|value| value.is_null()));
 }
 
-/// The prompt was handed to the Machine: it may have run, so the restart
-/// neither sends it nor calls it cancelled. A worker that proves it never ran
-/// settles the cancel later.
+/// The prompt was handed to the Machine: it may have run, so a restart neither
+/// sends it nor answers its cancel. The answer comes once, when the prompt's
+/// fate is known, and no later restart repeats it.
 #[tokio::test]
-async fn a_crash_after_the_handoff_reports_a_cancel_as_uncertain() {
-    let mut first = Controller::start_with("claude-code").await;
-    first.submit("cancelled");
-    let req = first.dispatched().await;
-    first.hand_off(&req).await;
-    first.cancel("cancelled");
-    let next = first.crash().await;
-    assert!(next.rows().is_empty());
-    assert_eq!(next.told(), [UNCERTAIN]);
-    assert!(next.hub.settle_cancelled_return(SESSION, "cancelled"));
-    assert!(next.rows().is_empty());
-    assert_eq!(next.told().last().unwrap(), CANCELLED);
+async fn a_cancel_after_the_handoff_is_answered_once_its_fate_is_known() {
+    for (fate, answer) in [
+        ("returned", vec![CANCELLED]),
+        ("draft", vec![UNCERTAIN]),
+        ("echo", vec![]),
+    ] {
+        let mut first = Controller::start_with("claude-code").await;
+        first.submit("cancelled");
+        let req = first.dispatched().await;
+        first.hand_off(&req).await;
+        first.cancel("cancelled");
+        let mut next = first.crash().await;
+        for restart in 0..2 {
+            assert!(
+                next.rows().is_empty() && next.told().is_empty(),
+                "{restart}"
+            );
+            next = next.crash().await;
+        }
+        let cmid = Some("cancelled".to_owned());
+        match fate {
+            "returned" => assert!(next.hub.settle_cancelled_return(SESSION, "cancelled")),
+            "draft" => next
+                .hub
+                .park_recovery_draft(SESSION, req.text.clone(), vec![], cmid),
+            _ => {
+                let update = serde_json::json!({
+                    "sessionUpdate": "user_message_chunk",
+                    "content": {"type": "text", "text": "cancelled"},
+                });
+                next.hub
+                    .push_tagged(SESSION, Event::Update { update }, cmid);
+            }
+        }
+        for restart in 0..2 {
+            assert_eq!(next.told(), answer, "{fate} {restart}");
+            let (queue, drafts) = next.hub.queue_and_drafts(SESSION, |_| true).unwrap();
+            assert_eq!(
+                (queue.len(), drafts.len()),
+                (0, usize::from(fate == "draft"))
+            );
+            assert!(!next.hub.settle_cancelled_return(SESSION, "cancelled"));
+            next = next.crash().await;
+        }
+        assert!(next.dispatches.try_recv().is_err(), "nothing is sent again");
+    }
 }
 
 /// A crash can leave both the queue copy and the handoff record of one prompt.

@@ -1312,10 +1312,11 @@ check-gate: toolchain-check
     mkfifo "$js_fifo"
     exec 9<>"$js_fifo"
     # Coordinate the 6 concurrent Cargo lanes through one POSIX FIFO jobserver
-    # so they share the host's cores instead of spawning 6 * nproc rustc jobs.
-    cores="$(nproc 2>/dev/null || echo 8)"
+    # so they share the CPU quota instead of spawning 6 * nproc rustc jobs.
+    cores="$(bash tools/gate-cores.sh)"
     tokens=$((cores > 4 ? cores - 4 : 2))
     printf "%${tokens}s" "" | tr ' ' '+' >&9
+    echo "gate: $cores CPUs, $tokens shared compile jobs"
     cargo_js="MAKEFLAGS=--jobserver-auth=fifo:$js_fifo"
     export MATRIX_CHECK_DEDUPE=1
     rm -f target/test-graph/artifacts.json
@@ -1511,7 +1512,7 @@ warm-lanes:
     js_fifo="$js_dir/jobserver.fifo"
     mkfifo "$js_fifo"
     exec 9<>"$js_fifo"
-    cores="$(nproc 2>/dev/null || echo 8)"
+    cores="$(bash tools/gate-cores.sh)"
     tokens=$((cores > 4 ? cores - 4 : 2))
     printf "%${tokens}s" "" | tr ' ' '+' >&9
     export MAKEFLAGS="--jobserver-auth=fifo:$js_fifo"
