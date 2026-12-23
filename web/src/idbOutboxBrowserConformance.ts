@@ -605,10 +605,16 @@ export async function runIdbOutboxBrowserConformance(): Promise<string[]> {
       await rejects(() => legacy.save(snapshot("blind")), "open_failed");
       checkpoint = "legacy export";
       const exported = JSON.parse(await current.exportLegacy(legacyKey));
+      const openConnections = (): number => current.lifecycle.connections;
       check(
-        current.lifecycle.connections === 0 &&
+        openConnections() === 1 &&
           current.lifecycle.transactions === 0,
-        "idle product connections release only after terminal transactions",
+        "terminal transactions leave one idle product connection for reuse",
+      );
+      globalThis.dispatchEvent(new Event("pagehide"));
+      check(
+        openConnections() === 0,
+        "leaving the page releases the idle product connection",
       );
       check(
         exported.replay_authorized === false &&

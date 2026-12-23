@@ -11,7 +11,7 @@ use super::{
 use crate::model::QueuedMessage;
 use crate::session_folders::{FolderOwner, SessionFolder};
 use crate::store::observed_sql as sql;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 
@@ -125,6 +125,9 @@ macro_rules! update_session_pending_tx {
         anyhow::ensure!(changed == 1, "session unavailable for atomic draft transfer");
     }};
 }
+
+mod answers;
+pub use answers::{Answered, Known, OpenTransfer};
 
 macro_rules! upsert_folders_by_owner_tx {
     ($tx:expr, $folders_by_owner:expr, $now:expr, postgres) => {{
@@ -641,64 +644,6 @@ impl Store {
                 sqlite
             ),
         })
-    }
-
-    /// Store the drafts of a session after one has left for the Trash or come
-    /// back, while the library holds that move. This write decides it.
-    ///
-    /// # Errors
-    /// When the session is in the Trash or deleted, or the Store fails.
-    pub async fn move_session_draft(
-        &self,
-        session_id: &str,
-        next_queue: &[QueuedMessage],
-        next_drafts: &[QueuedMessage],
-    ) -> Result<()> {
-        let now = chrono::Utc::now().timestamp_millis();
-        macro_rules! run_tx {
-            ($db:expr, $dialect:ident) => {{
-                let mut tx = sql::begin(&$db.pool).await?;
-                update_session_pending_tx!(tx, session_id, next_queue, next_drafts, now, $dialect);
-                sql::commit(tx).await?;
-            }};
-        }
-        match &self.backend {
-            StorageBackend::Postgres(db) => run_tx!(db, postgres),
-            StorageBackend::Sqlite(db) => run_tx!(db, sqlite),
-        }
-        Ok(())
-    }
-
-    /// Whether the session has a waiting message with this `cmid`, or with this
-    /// ID if it has none.
-    ///
-    /// # Errors
-    /// When the Store fails.
-    pub async fn session_has_draft(&self, session_id: &str, row_key: &str) -> Result<bool> {
-        const ROWS: &str = "SELECT queue, drafts FROM sessions WHERE id = $1";
-        type Rows = Option<(serde_json::Value, serde_json::Value)>;
-        let rows: Rows = match &self.backend {
-            StorageBackend::Postgres(db) => {
-                let rows = sql::query_as(ROWS).bind(session_id);
-                rows.fetch_optional(&db.pool).await?
-            }
-            StorageBackend::Sqlite(db) => {
-                let rows = sql::query_as(ROWS).bind(session_id);
-                rows.fetch_optional(&db.pool).await?
-            }
-        };
-        let Some((queue, drafts)) = rows else {
-            return Ok(false);
-        };
-        for list in [queue, drafts] {
-            let list: Vec<QueuedMessage> =
-                serde_json::from_value(list).context("unreadable drafts of a session")?;
-            let is_it = |row: &QueuedMessage| row.cmid.as_ref().unwrap_or(&row.id) == row_key;
-            if list.iter().any(is_it) {
-                return Ok(true);
-            }
-        }
-        Ok(false)
     }
 
     /// Atomically insert a restored draft into `sessions.drafts`, purge its

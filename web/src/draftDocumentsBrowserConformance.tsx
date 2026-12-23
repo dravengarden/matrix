@@ -1354,7 +1354,7 @@ export async function runDraftDocumentsBrowserConformance(
       press(row, "u", "KeyU");
       const usageDialog = () =>
         [...document.querySelectorAll("[role=dialog]")].some((dialog) =>
-          dialog.textContent?.includes("Provider usage, quota windows and cache")
+          dialog.textContent?.includes("Provider usage, quota windows, Status Bar and cache")
         );
       await until(
         usageDialog,

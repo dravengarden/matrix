@@ -26,7 +26,7 @@ use tokio::sync::Mutex;
 use crate::machine_protocol::portable_usage::{
     UsageFailureKind, classify_usage_failure, provider_throttled,
 };
-use crate::machine_protocol::{PluginHostOperation, PluginInstallationState, PluginInventory};
+use crate::machine_protocol::{PluginHostOperation, PluginInventory};
 use crate::model::SessionMeta;
 use crate::plugin_host::PluginUsageSpec;
 use crate::plugin_process::run_plugin_command;
@@ -330,86 +330,32 @@ impl UsageService {
                 "Plugin host is temporarily unavailable: runtime is not active".to_owned(),
             );
         };
-        let released_hosts = runtime.exact_usage_hosts(account);
-        let preferred_machine = self.execution_machines.read().get(account).cloned();
-        if released_hosts.is_empty() {
+        let preferred = self.execution_machines.read().get(account).cloned();
+        execution::route(
+            &runtime.exact_usage_hosts(account),
+            preferred.as_deref(),
+            operation,
             // Controller-local bootstrap needs a positive match: a current
             // default host still declaring this account whose Provider host
             // policy admits vendor requests from `local` (Claude only when
             // `local` is pinned). A binding whose declaration a catalog
             // reload removed never runs.
-            let declaring = runtime.default_hosts().into_iter().filter(|host| {
-                host.usage
-                    .as_ref()
-                    .is_some_and(|usage| usage.account == account)
-            });
-            let admitted = preferred_machine.is_none()
-                && bootstrap_admitted(
+            || {
+                let declaring = runtime.default_hosts().into_iter().filter(|host| {
+                    host.usage
+                        .as_ref()
+                        .is_some_and(|usage| usage.account == account)
+                });
+                bootstrap_admitted(
                     declaring.map(|host| host.id.as_str()),
                     &self.runtime_restrictions,
-                );
-            return if admitted {
-                PluginCommandRoute::Bootstrap
-            } else {
-                PluginCommandRoute::Unavailable(
-                    "Usage Machine policy requires a released Plugin host".to_owned(),
-                )
-            };
-        }
-        let hosts = released_hosts
-            .iter()
-            .filter(|host| {
-                host.usage.as_ref().is_some_and(|usage| match operation {
-                    PluginHostOperation::ExportTelemetry
-                    | PluginHostOperation::ExportOtlp
-                    | PluginHostOperation::RenewCredential
-                    | PluginHostOperation::TranslateBlocks => false,
-                    PluginHostOperation::CollectUsage => !usage.collector_argv.is_empty(),
-                    PluginHostOperation::ResetUsage => !usage.reset_argv.is_empty(),
-                    PluginHostOperation::DecorateActivity => {
-                        usage.activity && !usage.collector_argv.is_empty()
-                    }
-                })
-            })
-            .collect::<Vec<_>>();
-        if hosts.is_empty() {
-            return PluginCommandRoute::Unavailable(
-                "Released Plugin host does not support this usage operation".to_owned(),
-            );
-        }
-        let installed = self.machine_control.connected_plugin_inventory();
-        let candidates = hosts
-            .into_iter()
-            .flat_map(|host| {
-                installed
-                    .iter()
-                    .filter(move |installed| {
-                        installed.plugin.state == PluginInstallationState::Active
-                            && host.id == installed.plugin.plugin_id
-                            && host.plugin_version.as_deref()
-                                == Some(installed.plugin.plugin_version.as_str())
-                            && host.artifact_digest.as_deref()
-                                == Some(installed.plugin.generation_digest.as_str())
-                    })
-                    .map(move |installed| {
-                        (
-                            host.plugin_version.as_deref().unwrap_or_default(),
-                            installed.machine_id.clone(),
-                            installed.plugin.clone(),
-                        )
-                    })
-            })
-            .collect::<Vec<_>>();
-        execution::select_candidate(preferred_machine.as_deref(), candidates, &self.runtime_restrictions).map_or_else(
-            || {
-                PluginCommandRoute::Unavailable(
-                    preferred_machine.map_or_else(
-                        || "Plugin host is temporarily unavailable: no connected Machine has a matching exact generation".to_owned(),
-                        |machine| format!("Configured usage Machine {machine} is temporarily unavailable or has no matching active Plugin generation"),
-                    ),
                 )
             },
-            |(_, machine_id, plugin)| PluginCommandRoute::Machine { machine_id, plugin },
+            || self.machine_control.connected_plugin_inventory(),
+            |plugin, machine| {
+                self.runtime_restrictions
+                    .allows_vendor_request(plugin, machine)
+            },
         )
     }
 

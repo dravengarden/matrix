@@ -1048,8 +1048,7 @@ come before the first session becomes an actor.
 | **A. Orders** | The mixed sidebar order (`workspace_item_order`) and the session order (`sessions.position`) | Nothing else | 7 |
 | **B. Folders and Trash** | Folders, places, draft documents, Trash operations and their receipts | The Hub as a member that can reserve (below) | 12 |
 
-The numbers are from the table of formats: 11 is transcripts and 8 is
-notifications.
+The table under [Rollback floor](#rollback-floor) has all numbers.
 
 **Why folders cannot go with the orders.** Four transactions of the main Store
 write folders together with something else. Splitting one of them without an
@@ -1271,8 +1270,8 @@ stays with the session.
 **Drafts between a session and Trash.** `library` first records the transfer,
 which hides the document. The Hub then changes the drafts of the session in one
 SQL transaction. While sessions are in the Hub, **that transaction decides** in
-both directions: at start, the draft row or its fixed `cmid` in the session
-tells if the transfer happened. `library` then shows or removes the document.
+both directions, and stores the answer under the ID of the transfer. A start
+asks for that answer. `library` then shows or removes the document.
 The two copies are never visible together.
 From the SQL transaction until `library` has ended the transfer, the Hub must
 keep a restored row from being edited or sent, also after a start. Otherwise the
@@ -1295,6 +1294,26 @@ also after a restart. Meanwhile it cannot be edited, sent, deleted or archived
 again, and a timer that comes due waits. Both keep their answer under the
 transfer ID. They share one type for the hold, in `session-rules`. Until then
 today's SQL transactions move these drafts.
+
+The Hub writes its answers to `session_draft_transfers` in the main Store, in the
+transaction that changes the drafts of the session. An answer without an end is
+the hold. A start loads the holds before it arms timers and before clients can
+write. Without the table, or with an empty one, there is nothing to hold. If an
+answer is unreadable, its session holds all of its drafts, new ones too, and
+takes part in no transfer: it is not known which draft the library still has. An
+error in the log names the session and the transfer, and the other sessions work
+as usual. If the table itself cannot be read, the start ends with an error. A
+restored draft has no schedule, so no timer comes due while it is
+held. The purge of a session waits until each of its transfers has ended.
+
+Two hard conditions:
+
+- The hold ships no later than the first release that reads the ledger format of
+  folders, places, drafts and Trash (12). An older release ignores the hold, and
+  only that format keeps it from starting.
+- Once transfers are switched on, a start asks the sessions about every open
+  transfer of `library` and ends it as they answer (`settle`). This is connected
+  before the first purge after the switch.
 
 **Texts stay out of the log.** The history of the ledger keeps each command. A
 command therefore only names a draft change, with owner, document, operation and
@@ -1358,6 +1377,12 @@ Claude session sends the same single stop to its idle worker as today.
 - Verified-by: `test:components/server-runtime/src/server/library/tests/drafts.rs::drafts_change_like_today_over_random_changes_and_restarts`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/drafts.rs::drafts_are_imported_once_and_repaired_before`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/drafts.rs::the_largest_and_deepest_draft_fits_a_default_stack`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/transfers.rs::a_restored_draft_waits_for_the_library_also_across_restarts`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/transfers.rs::a_session_keeps_its_first_answer`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/transfers.rs::a_kill_leaves_a_draft_in_exactly_one_place`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/transfers.rs::a_purge_waits_until_the_library_has_every_answer`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/transfers.rs::a_start_needs_no_transfers_but_ends_if_the_table_is_unreadable`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/transfers.rs::an_unreadable_answer_holds_all_drafts_of_its_session_and_no_other`
 - Verified-by: `test:components/store/src/store/storage_contract_tests/session_reservations.rs::sqlite_a_hold_writes_todays_marks_and_an_abort_removes_them`
 - Verified-by: `test:components/store/src/store/storage_contract_tests/session_reservations.rs::sqlite_two_operations_never_hold_one_session`
 - Verified-by: `test:components/store/src/store/storage_contract_tests/session_reservations.rs::sqlite_work_refuses_a_hold`
@@ -2429,6 +2454,12 @@ after a release, and recovery after a start or connection. It depends on the sta
 of the process and on the control's release time. Rule 2 keeps that time, so the
 move adds no round and skips none. The move runs at a start that happens anyway;
 its spacing is that of every start.
+
+**Known behaviour: a refused Machine can be chosen for a usage read.** For a
+native login the choice puts Machines that the host policy refuses last but does
+not leave them out. If no other Machine can serve, a refused one is chosen, and
+the refresh refuses it afterwards, before anything is sent. The account then has no
+new reading. The extracted rule keeps this as it is.
 
 **The usage collector** has its own loop (`SA/usage.rs::run`, one pass every
 60 s, accounts one after another, oldest first). Whether an account is asked is

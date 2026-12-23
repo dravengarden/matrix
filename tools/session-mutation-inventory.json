@@ -648,6 +648,13 @@
     "call:settle_library": 1,
     "ordering:folders": 5
   },
+  "components/server-runtime/src/server/library/transfers.rs": {
+    "call:commit_durable_draft_transfer": 2,
+    "call:release_restored_draft": 1,
+    "call:reserve_draft_for_transfer": 1,
+    "call:stage_atomic_draft_removal": 1,
+    "call:stage_atomic_draft_restore": 1
+  },
   "components/server-runtime/src/server/local_operator.rs": {
     "call:set_provider_update_when_idle": 2,
     "ordering:sessions": 1
@@ -1418,6 +1425,9 @@
     "sql:update:draft_documents": 2,
     "sql:update:folder_trash_only_receipts": 1,
     "sql:update:sessions": 4
+  },
+  "components/store/src/store/draft_documents/atomic_transfers/answers.rs": {
+    "sql:insert_into:session_draft_transfers": 1
   },
   "components/store/src/store/draft_documents/trash.rs": {
     "call:purge_trashed_drafts_with_restore_receipt": 1,
@@ -2333,7 +2343,7 @@
     "call:cancel_draft_timer": 1,
     "call:finish_in_flight_pending_commit": 3,
     "call:fire_scheduled_draft": 1,
-    "ordering:sessions": 8
+    "ordering:sessions": 10
   },
   "src/core/hub_queue/drafts.rs": {
     "call:activate_draft_with_front": 1,

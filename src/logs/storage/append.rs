@@ -514,6 +514,40 @@ mod tests {
     }
 
     #[test]
+    fn full_rollup_is_reclaimed_past_a_segment_that_cannot_archive_its_gaps() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteStore::open(dir.path().join("logs"), true).unwrap();
+        let day = 10 * DAY_MS;
+        let batch: Vec<_> = (0..8_u32)
+            .map(|i| parent_request(i + 1, day + i64::from(i) * 1_000, "s1", 16))
+            .collect();
+        store.append(&batch, day + 60_000).unwrap();
+        let state = store.state().unwrap();
+        // The rollup can fill long after the segments that hold its oldest
+        // cohort became slow or unreadable. Reclaim must still release pages.
+        let segment = store.segments().unwrap().remove(0);
+        std::fs::write(&segment.path, b"unreadable").unwrap();
+        let outcome = wait_cache_daily::reclaim_for_append(
+            &store,
+            &state.policy,
+            day + 2 * DAY_MS,
+            Instant::now(),
+            false,
+        )
+        .unwrap();
+        assert!(outcome == wait_cache_daily::ReclaimOutcome::RetiredOlder);
+        let rollup = Connection::open(store.directory.join("wait-cache-daily-v1.sqlite")).unwrap();
+        let left: (i64, i64) = rollup
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM parent_requests), (SELECT first_day FROM capacity_floor)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(left, (0, day + DAY_MS));
+    }
+
+    #[test]
     fn gap_archival_stays_within_segment_bytes_and_store_budget_on_near_cap_segment() {
         let dir = tempfile::tempdir().unwrap();
         let store = SqliteStore::open(dir.path().join("logs"), true).unwrap();
