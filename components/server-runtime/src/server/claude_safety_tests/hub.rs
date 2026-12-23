@@ -150,6 +150,12 @@ impl HubController {
     /// Create the session of an automation's run and send its prompt, as
     /// `Launch::send` does once the run is bound.
     pub(super) async fn start_run(&self, session: &str) -> Result<(), String> {
+        let prompt = self.prepare_run(session).await;
+        self.fixture.state.supervisor.send(session, prompt)
+    }
+
+    /// The session of a run and its prompt, which may be sent once.
+    pub(super) async fn prepare_run(&self, session: &str) -> AgentCommand {
         let state = &self.fixture.state;
         let mut registration = self.registration(session).await;
         let digest = registration.provider_generation_digest.clone();
@@ -186,8 +192,7 @@ impl HubController {
                 content_digest: crate::automations::sha256_prefixed(&content),
             },
         );
-        let prompt = AgentCommand::Prompt(blocks, Some(command_id), None);
-        state.supervisor.send(session, prompt)
+        AgentCommand::Prompt(blocks, Some(command_id), None)
     }
 
     async fn attach(&self) {

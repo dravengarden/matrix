@@ -45,14 +45,10 @@ async fn a_held_account_refuses_the_run_and_keeps_nothing() {
 }
 
 /// Held after the launch check: launch and prompt wait at the transport and go
-/// out once, in the same session, after the release.
-///
-/// Known gap: that is so even if the run was stopped meanwhile. Stopping
-/// removes nothing, because the session has no worker yet. The real Machine
-/// refuses the late launch by the launch marker that `StopAutomationRun`
-/// removed; this one has no markers.
+/// out once, in the same session, after the release. If the run was stopped
+/// meanwhile, neither goes out.
 #[tokio::test]
-async fn a_run_held_at_the_transport_goes_out_once_even_if_it_was_stopped() {
+async fn a_run_held_at_the_transport_goes_out_once_unless_it_was_stopped() {
     let [_, error, _] = refusals();
     for stopped in [false, true] {
         let directory = tempfile::tempdir().unwrap();
@@ -71,7 +67,10 @@ async fn a_run_held_at_the_transport_goes_out_once_even_if_it_was_stopped() {
             assert_eq!(supervisor.stop_automation_worker(RUN), Ok(false));
         }
         controller.release_account().await;
-        assert_eq!(sent(&machine).await, [BEFORE, RUN], "stopped: {stopped}");
+        let expected = [BEFORE, RUN];
+        let expected = &expected[..if stopped { 1 } else { 2 }];
+        assert_eq!(sent(&machine).await, expected, "stopped: {stopped}");
+        assert_eq!(machine.launched(RUN).is_none(), stopped);
     }
 }
 
@@ -100,21 +99,53 @@ async fn runs_after_a_release_are_not_spaced() {
     assert!(apart < Duration::from_secs(5), "{apart:?}");
 }
 
+/// A stop that comes after the run is bound and before its prompt is handed
+/// over: the prompt is refused, now and after a restart.
+#[tokio::test]
+async fn a_run_stopped_before_its_prompt_is_handed_over_sends_nothing() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let controller = account_in_use(directory.path(), &machine).await;
+    let prompt = controller.prepare_run(RUN).await;
+    let supervisor = &controller.state().supervisor;
+    assert_eq!(supervisor.stop_automation_worker(RUN), Ok(false));
+    assert!(supervisor.send(RUN, prompt).is_err());
+    assert_eq!(sent(&machine).await, [BEFORE]);
+    controller.end(End::Release).await;
+    let _controller = HubController::start(directory.path(), &machine).await;
+    assert_eq!(sent(&machine).await, [BEFORE], "after a restart");
+    assert!(machine.launched(RUN).is_none());
+}
+
 /// What waits at the transport is only in memory: the next process does not
-/// send it, and the scheduler settles the run.
+/// send it, and the scheduler settles the run. Neither the stored session nor
+/// the record of the handover brings it back, whether it was stopped or not.
 #[tokio::test]
 async fn a_waiting_run_is_not_sent_after_a_restart() {
-    for how in [End::Crash, End::Release] {
+    let [_, error, _] = refusals();
+    let ends = [End::Crash, End::Release];
+    for (how, stopped) in ends.into_iter().flat_map(|how| [(how, false), (how, true)]) {
         let directory = tempfile::tempdir().unwrap();
         let machine = Machine::default();
         let controller = account_in_use(directory.path(), &machine).await;
         let login = controller.begin_sign_in().await;
         controller.start_run(RUN).await.unwrap();
         assert_eq!(machine.settled().await.len(), 1, "not waiting");
+        machine.fail(BEFORE, &error);
+        machine.settled().await;
+        if stopped {
+            let supervisor = &controller.state().supervisor;
+            assert_eq!(supervisor.stop_automation_worker(RUN), Ok(false));
+        }
         controller.end(how).await;
         let controller = HubController::start(directory.path(), &machine).await;
         controller.finish_sign_in(login).await;
-        assert_eq!(sent(&machine).await, [BEFORE], "{how:?}");
+        controller.release_account().await;
+        assert_eq!(
+            sent(&machine).await,
+            [BEFORE],
+            "{how:?}, stopped: {stopped}"
+        );
         assert!(machine.launched(RUN).is_none());
     }
 }
