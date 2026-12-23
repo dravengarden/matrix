@@ -3,7 +3,12 @@ import assert from "node:assert/strict";
 import { createElement as h } from "react";
 import { renderToStaticMarkup as render } from "react-dom/server";
 import type { SessionMeta } from "./protocol";
-import { START_TURN_LABEL, resourceWaitLabel, resourceWaitReason } from "./resourceWait";
+import {
+  START_TURN_LABEL,
+  STOPPED_LABEL,
+  resourceWaitLabel,
+  resourceWaitReason,
+} from "./resourceWait";
 import { StatusDot } from "./SessionStatusDot";
 import { SessionUpdateBadge } from "./SessionUpdateBadge";
 
@@ -21,6 +26,12 @@ test("a turn to start is said in plain words, whatever text the server sent", ()
   assert.equal(resourceWaitReason(old), old.resource_wait);
   assert.equal(resourceWaitReason({}), undefined);
   assert.equal(resourceWaitLabel({ resource_wait_kind: "start_turn" }), undefined);
+});
+
+test("an interrupted session asks for a person and promises nothing by itself", () => {
+  const stopped = { resource_wait: "any words", resource_wait_kind: "stopped" } as const;
+  assert.equal(resourceWaitReason(stopped), STOPPED_LABEL);
+  assert.equal(resourceWaitLabel(stopped), STOPPED_LABEL);
 });
 
 test("the session list names the wait without calling it a resource problem", () => {

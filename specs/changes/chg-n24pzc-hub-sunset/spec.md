@@ -850,6 +850,40 @@ Where the actor checks it:
 | H42 | The configuration of the worker is not applied yet | `reserve_for_write` | Handler | The same function | Slice 2 `a_hold_that_comes_during_the_preflight_stops_the_prompt` |
 | H43 | The account closes, or its turn is not there, when the frame is written | `account_gate::admits` | Handler | The same function. The command waits in the transport as today | Slice 2 `the_claude_safety_suite_passes_on_the_actor` |
 | H44 | The prompt cannot be stored before it is sent | `admit_and_track_prompt` | Handler | The effect is stored in the turn, before the handler runs | `a_prompt_its_text_and_its_effect_are_one_commit` |
+| H45 | The session was interrupted by more than a restart, and an automatic prompt came back | `retry_waiting_sessions`, `returned_dispatch_head`, `cut_off_by_restart` | Rules | Not there yet: see "After an interruption" | `a_session_that_was_stopped_waits_for_a_person`, Slice 2 `an_interrupted_session_retries_as_in_the_hub` |
+
+**After an interruption** (H45). An automatic prompt that certainly did not
+leave starts an interrupted session again only when nothing but a restart ended
+the turn.
+
+This rule is for a prompt that came back. A new wakeup, completion notice or
+other automatic prompt still starts an interrupted session, also one that a
+person stopped, when its queue is empty and no hold applies
+(`an_automatic_prompt_revives_a_stopped_session_with_an_empty_queue`). That is
+today's deliberate behaviour, and the actor keeps it until the owner decides
+otherwise.
+
+The actor copies these parts:
+
+1. `request::returned_dispatch` with its argument `cut_off`, and
+   `request::retires`, which keeps the wait of a prompt that may not go.
+2. `restart::cut_off`. The actor knows the origin when it interrupts the turn,
+   so it stores `restart::Interruption` in its state instead of reading it from
+   the text of the newest lifecycle event.
+3. The stop that somebody asked for (`session_stop_asked:` in the Hub). It is
+   noted before the worker is told, and the stop never waits for the Store. It
+   ends when that turn ends, a prompt of a person leaves, a person retries or
+   resumes, or the session starts again. A stop command of the actor sets it in
+   its own turn; if that commit fails, the stop still goes to the worker. Import
+   carries it.
+4. The reason `wait_reason::STOPPED`, of the kind `stopped`.
+5. A stop also ends the right to the retry of the execution Machine
+   (`awaits_target`) for an automatic prompt.
+
+The retry has no path of its own: it takes one turn of H25 and H28 and passes
+H23 to H44. A refusal before the worker starts is tried again at each tick of
+2 seconds at most, without a start. A start that fails makes the session
+crashed, and there H16 allows one more start.
 
 Conditions for the tests and for the lane, decided on 2026-12-23:
 

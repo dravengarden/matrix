@@ -210,6 +210,23 @@ pub(crate) fn retries_wait(meta: &crate::core::SessionMeta, retry: bool, explici
         && (retry || explicit || matches!(meta.status, Status::Exited | Status::Running))
 }
 
+/// Whether somebody stopped the session before its automatic prompt came back:
+/// the return of the execution Machine does not start it again either.
+fn stop_holds(hub: &Hub, meta: &crate::core::SessionMeta) -> bool {
+    meta.status == Status::Interrupted
+        && hub.is_stop_asked(&meta.id)
+        && hub.returned_row_at_head(&meta.id).is_some()
+}
+
+/// Whether an automatic prompt that came back stays until a person sends it:
+/// something else than a restart interrupted its session.
+fn stopped(hub: &Hub, meta: &crate::core::SessionMeta, retry: bool, explicit: bool) -> bool {
+    meta.status == Status::Interrupted
+        && !retry
+        && !explicit
+        && hub.returned_row_at_head(&meta.id).is_some()
+}
+
 /// Whether the session's wait keeps the execution-Machine retry: its reason
 /// is that Machine, or it was when the prompt was admitted and another
 /// resource blocks it now.
@@ -432,16 +449,21 @@ fn retry_waiting_sessions(state: &Arc<AppState>, sessions: &[crate::core::Sessio
     waiting_sessions.sort_by_key(|(since, meta, _)| (*since, meta.id.as_str()));
     let mut resumed = std::collections::HashSet::new();
     for (_, meta, reason) in waiting_sessions {
-        let returned = (meta.status == Status::Crashed)
+        let returned = matches!(meta.status, Status::Crashed | Status::Interrupted)
             .then(|| state.hub.returned_dispatch_head(&meta.id))
             .flatten();
-        let retry = returned.is_some() || awaits_target(&state.hub, &meta.id);
+        let retry = returned.is_some()
+            || (awaits_target(&state.hub, &meta.id) && !stop_holds(&state.hub, meta));
         state.hub.set_resource_wait(&meta.id, Some(reason));
         let Some(info) = state.hub.session_info(&meta.id) else {
             continue;
         };
         let explicit = state.hub.explicit_wait(&meta.id);
         if wait_ended(&state.hub, meta, info.queue_count, retry, explicit) {
+            continue;
+        }
+        if stopped(&state.hub, meta, retry, explicit) {
+            wait(&state.hub, &meta.id, wait_reason::STOPPED);
             continue;
         }
         if retries_wait(meta, retry, explicit) {

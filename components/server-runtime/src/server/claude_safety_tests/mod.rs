@@ -9,6 +9,7 @@
 mod automation;
 mod cases;
 mod hub;
+mod interrupted;
 mod launch;
 mod library;
 mod login;

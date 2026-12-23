@@ -4164,6 +4164,7 @@ mod compaction_usage_tests;
 #[cfg(all(test, feature = "full"))]
 mod session_meta_wire_tests;
 
+pub use runtime_reconciliation::RESTART_DETAIL;
 pub(crate) use runtime_reconciliation::normal_turn_completion;
 
 #[cfg(test)]

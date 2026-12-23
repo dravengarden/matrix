@@ -6,15 +6,21 @@ type WaitingSession = Pick<SessionMeta, "resource_wait" | "resource_wait_kind">;
 /** Another session of the account started just now. Normal, and over by itself. */
 export const START_TURN_LABEL = "Waiting for another session to start";
 
+/** The session was interrupted; only a person sends the message. */
+export const STOPPED_LABEL = "Interrupted. Send this message to go on";
+
 /** Why the queue waits, as the outgoing message says it. */
 export function resourceWaitReason(session: WaitingSession): string | undefined {
   if (!session.resource_wait) return undefined;
-  return session.resource_wait_kind === "start_turn" ? START_TURN_LABEL : session.resource_wait;
+  if (session.resource_wait_kind === "start_turn") return START_TURN_LABEL;
+  if (session.resource_wait_kind === "stopped") return STOPPED_LABEL;
+  return session.resource_wait;
 }
 
 /** The same as a sentence of its own: a tooltip or an accessible name. */
 export function resourceWaitLabel(session: WaitingSession): string | undefined {
   const reason = resourceWaitReason(session);
-  if (!reason || session.resource_wait_kind === "start_turn") return reason;
+  if (!reason || (session.resource_wait_kind && session.resource_wait_kind !== "transient"))
+    return reason;
   return `Waiting for resources: ${reason}`;
 }
