@@ -57,6 +57,8 @@ async fn cache_facts_are_a_number_unknown_or_refused() {
     assert!(files(&home).is_empty(), "no ledger is created");
 
     // The main Store knows of a moved session, and there is no ledger.
+    let moved = crate::store::fixtures::session("s");
+    serving.insert_session(&moved).await.unwrap();
     let mark = sqlx::query("INSERT INTO settings(key, value, updated_at_ms) VALUES (?, ?, 1)")
         .bind("transcript_ledger:session:s")
         .bind("\"moved\"");

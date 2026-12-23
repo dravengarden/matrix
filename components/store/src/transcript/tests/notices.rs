@@ -570,7 +570,7 @@ async fn after_the_turn_the_rows_decide() {
         if !named {
             // An echo of a kind that this release does not know, without a name.
             let sql = r#"UPDATE core_transcript_rows SET event_kind='turn_over',
-                             payload='{"kind":"turn_over"}' WHERE seq=0"#;
+                             payload='{"kind":"turn_over"}', cmid=NULL WHERE seq=0"#;
             assert_eq!(ledger.execute(sql, []).unwrap(), 1);
         }
         let shown = || notices(&old.db, "s")[0].0.clone();
