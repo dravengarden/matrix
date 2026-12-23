@@ -11,6 +11,28 @@ use std::sync::Weak;
 
 use super::*;
 
+/// Drafts that nobody may edit, send or remove now.
+#[derive(Default)]
+pub(in crate::core) struct LockedDrafts {
+    ids: HashSet<String>,
+    /// It is not known which one is locked. So all are, new ones too.
+    all: bool,
+}
+
+impl LockedDrafts {
+    pub fn contains(&self, id: &str) -> bool {
+        self.all || self.ids.contains(id)
+    }
+
+    pub fn insert(&mut self, id: String) {
+        self.ids.insert(id);
+    }
+
+    pub fn remove(&mut self, id: &str) {
+        self.ids.remove(id);
+    }
+}
+
 /// RAII reservation holding `draft_id` in `activating_recovery_drafts` across
 /// an atomic Trash archive transfer. If a scheduled draft's fire timer elapsed
 /// while reserved and the transfer aborted (leaving the draft in place), Drop
@@ -99,6 +121,18 @@ impl Hub {
     pub fn hold_restored_draft(&self, session_id: &str, draft: &str) -> bool {
         self.with_restored_draft(session_id, draft, |s, id| {
             s.activating_recovery_drafts.insert(id);
+        })
+    }
+
+    /// Hold every draft of a session until the next start, because it cannot be
+    /// read which one the library still has. Returns whether the session is
+    /// loaded.
+    pub fn hold_all_drafts(&self, session_id: &str) -> bool {
+        let mut sessions = self.inner.sessions.lock();
+        let found = sessions.get_mut(session_id);
+        found.is_some_and(|s| {
+            s.activating_recovery_drafts.all = true;
+            true
         })
     }
 

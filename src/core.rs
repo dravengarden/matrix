@@ -667,7 +667,7 @@ struct Session {
     committed_parked_cmids: VecDeque<String>,
     reserved_recovery_cmids: HashSet<String>,
     in_flight_dispatch_cmids: HashSet<String>,
-    activating_recovery_drafts: HashSet<String>,
+    activating_recovery_drafts: hub_queue::LockedDrafts,
     /// A worker reports the same completed turn through both `TurnEnded` and a
     /// trailing `Busy` -> `Running` lifecycle edge. The first edge may drain the
     /// next prompt before the second arrives. Latch that completion until the
@@ -2440,7 +2440,7 @@ impl Hub {
                         committed_parked_cmids: VecDeque::new(),
                         reserved_recovery_cmids: HashSet::new(),
                         in_flight_dispatch_cmids: HashSet::new(),
-                        activating_recovery_drafts: HashSet::new(),
+                        activating_recovery_drafts: hub_queue::LockedDrafts::default(),
                         turn_completion_latched: false,
                         provider_generation_missing: false,
                         lifecycle_epoch: 0,
@@ -3111,7 +3111,7 @@ impl Hub {
                     pending_retired_dispatches: Vec::new(),
                     committed_parked_cmids: VecDeque::new(),
                     reserved_recovery_cmids: HashSet::new(),
-                    activating_recovery_drafts: HashSet::new(),
+                    activating_recovery_drafts: hub_queue::LockedDrafts::default(),
                     in_flight_dispatch_cmids: HashSet::new(),
                     turn_completion_latched: false,
                     provider_generation_missing: false,

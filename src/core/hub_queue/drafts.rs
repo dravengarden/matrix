@@ -737,9 +737,7 @@ impl Hub {
                 .map(|m| m.id.clone())
                 .collect();
             let keep_draft =
-                |id: &str,
-                 activating: &HashSet<String>,
-                 res: &HashMap<String, SteerReservation>| {
+                |id: &str, activating: &LockedDrafts, res: &HashMap<String, SteerReservation>| {
                     activating.contains(id) || is_reserved(id, res)
                 };
             let editing_cleared = s.editing.as_deref().is_some_and(|id| {

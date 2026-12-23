@@ -1132,14 +1132,22 @@ today's SQL transactions move these drafts.
 The Hub writes its answers to `session_draft_transfers` in the main Store, in the
 transaction that changes the drafts of the session. An answer without an end is
 the hold. A start loads the holds before it arms timers and before clients can
-write. Without the table, or with an empty one, there is nothing to hold. If the
-table is there and cannot be read, or has an answer this release does not know,
-the Controller does not start: it could otherwise send a draft that the library
-still shows. A restored draft has no schedule, so no timer comes due while it is
+write. Without the table, or with an empty one, there is nothing to hold. If an
+answer is unreadable, its session holds all of its drafts, new ones too, and
+takes part in no transfer: it is not known which draft the library still has. An
+error in the log names the session and the transfer, and the other sessions work
+as usual. If the table itself cannot be read, the start ends with an error. A
+restored draft has no schedule, so no timer comes due while it is
 held. The purge of a session waits until each of its transfers has ended.
 
-When transfers are switched on, a start asks the sessions about every open
-transfer of `library` before the first purge, and ends it as they answer.
+Two hard conditions:
+
+- The hold ships no later than the first release that reads the ledger format of
+  folders, places, drafts and Trash (12). An older release ignores the hold, and
+  only that format keeps it from starting.
+- Once transfers are switched on, a start asks the sessions about every open
+  transfer of `library` and ends it as they answer (`settle`). This is connected
+  before the first purge after the switch.
 
 **Texts stay out of the log.** The history of the ledger keeps each command. A
 command therefore only names a draft change, with owner, document, operation and
@@ -1207,7 +1215,8 @@ Claude session sends the same single stop to its idle worker as today.
 - Verified-by: `test:components/server-runtime/src/server/library/tests/transfers.rs::a_session_keeps_its_first_answer`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/transfers.rs::a_kill_leaves_a_draft_in_exactly_one_place`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/transfers.rs::a_purge_waits_until_the_library_has_every_answer`
-- Verified-by: `test:components/server-runtime/src/server/library/tests/transfers.rs::a_start_needs_no_transfers_but_refuses_what_it_cannot_read`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/transfers.rs::a_start_needs_no_transfers_but_ends_if_the_table_is_unreadable`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/transfers.rs::an_unreadable_answer_holds_all_drafts_of_its_session_and_no_other`
 - Verified-by: `test:components/store/src/store/storage_contract_tests/session_reservations.rs::sqlite_a_hold_writes_todays_marks_and_an_abort_removes_them`
 - Verified-by: `test:components/store/src/store/storage_contract_tests/session_reservations.rs::sqlite_two_operations_never_hold_one_session`
 - Verified-by: `test:components/store/src/store/storage_contract_tests/session_reservations.rs::sqlite_work_refuses_a_hold`

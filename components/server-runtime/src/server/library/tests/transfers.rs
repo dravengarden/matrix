@@ -6,7 +6,7 @@ use super::{
     *,
 };
 use crate::{
-    core::Delivery,
+    core::{Delivery, SteerSource, SteerSourceKind},
     matrix_session_rules::transfer::{
         Answer, Command as Rule, Direction, Held, Move, Reason, Record, Row, Touch, touch_held,
     },
@@ -490,10 +490,10 @@ async fn a_kill_leaves_a_draft_in_exactly_one_place() {
     }
 }
 
-/// What a start does with each state of the table. A start without the hold
-/// would let a draft be sent while the library still has it.
+/// The table is empty on the first start after the migration, and the start
+/// needs none at all. Without a readable table it ends with an error.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_start_needs_no_transfers_but_refuses_what_it_cannot_read() {
+async fn a_start_needs_no_transfers_but_ends_if_the_table_is_unreadable() {
     let dir = tempfile::tempdir().unwrap();
     let start = async || {
         let store = store(dir.path()).await;
@@ -501,23 +501,12 @@ async fn a_start_needs_no_transfers_but_refuses_what_it_cannot_read() {
         let restored = restore_hub_from_store(&store, &hub).await;
         (store, hub, restored)
     };
-    // Empty, as on the first start after the migration.
     let server = Server::start(dir.path()).await;
     server.create("s");
     server.take("t", "back").await;
     server.stop().await;
 
-    // An answer of a later release.
-    let (store, _, restored) = start().await;
-    restored.unwrap();
-    let broken = "UPDATE session_draft_transfers SET record='{}'";
-    store.execute_for_test(broken).await.unwrap();
-    drop(store);
-    let (store, _, restored) = start().await;
-    let error = format!("{:#}", restored.unwrap_err());
-    assert!(error.contains("unreadable draft transfer"), "{error}");
-
-    // Another table under the name, so the read itself fails.
+    let store = store(dir.path()).await;
     let other = "ALTER TABLE session_draft_transfers RENAME COLUMN record TO other";
     store.execute_for_test(other).await.unwrap();
     drop(store);
@@ -525,7 +514,6 @@ async fn a_start_needs_no_transfers_but_refuses_what_it_cannot_read() {
     let error = format!("{:#}", restored.unwrap_err());
     assert!(error.contains("no such column"), "{error}");
 
-    // No table at all.
     let gone = "DROP TABLE session_draft_transfers";
     store.execute_for_test(gone).await.unwrap();
     drop(store);
@@ -533,4 +521,125 @@ async fn a_start_needs_no_transfers_but_refuses_what_it_cannot_read() {
     restored.unwrap();
     let (_, drafts) = hub.queue_and_drafts("s", |_| true).unwrap();
     assert!(hub.remove_draft("s", &drafts[0].id));
+}
+
+/// Nobody knows which draft of `s` the library still has. So `s` sends and
+/// changes none, and `t` works as usual.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unreadable_answer_holds_all_drafts_of_its_session_and_no_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::start(dir.path()).await;
+    server.create("s");
+    server.create("t");
+    let (hub, soon) = (&server.hub, chrono::Utc::now().timestamp_millis() + 1_500);
+    server.draft("s", "plain");
+    hub.add_draft("s", "no cmid".into(), Vec::new(), None, &ME);
+    let timed = Some("timed".to_owned());
+    let text = String::from("timed");
+    hub.schedule_draft(
+        "s",
+        None,
+        timed,
+        text,
+        Vec::new(),
+        soon,
+        Delivery::Back,
+        &ME,
+    );
+    server.take("lost", "back").await;
+    server.take("read", "back-2").await;
+    let row = server.draft("t", "d");
+    server.flushed().await;
+    server.stop().await;
+    let store = store(dir.path()).await;
+    let broken = "UPDATE session_draft_transfers SET record='{}' WHERE transfer_id='lost'";
+    store.execute_for_test(broken).await.unwrap();
+    drop(store);
+    tokio::time::sleep(Duration::from_millis(1_600)).await;
+
+    let server = Server::start(dir.path()).await;
+    let hub = &server.hub;
+    let health = Arc::new(crate::server::RuntimeHealth::default());
+    // Arms the timers. That of the draft is due by now.
+    let timers = crate::server::start_scheduler(hub, Some(&server.store), &health).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // One that comes later is held too.
+    server.draft("s", "new");
+    let before = drafts(&server, "s");
+    assert_eq!(before.len(), 6);
+    assert!(before[2].schedule.is_some());
+    let unchanged = |what: &str| {
+        let (queue, now) = lists(&server, "s");
+        assert!(queue.is_empty(), "{what}");
+        assert_eq!(texts(&now), texts(&before), "{what}");
+    };
+    unchanged("its timer came due");
+    for row in &before {
+        let id = row.id.as_str();
+        assert!(!hub.edit_draft("s", id, "x".into(), Vec::new(), &ME));
+        assert!(!hub.remove_draft("s", id));
+        assert!(!hub.remove_draft_if_unchanged("s", id, &row.text, &row.content));
+        hub.activate_draft("s", id, None, &ME);
+        hub.activate_draft_with_front("s", id, Some(format!("send-{id}")), true, &ME);
+        hub.unschedule_draft("s", id);
+        hub.fire_scheduled_draft("s", id);
+        let (again, text) = (Some(id.to_owned()), row.text.clone());
+        hub.schedule_draft(
+            "s",
+            again,
+            None,
+            text,
+            Vec::new(),
+            soon,
+            Delivery::Front,
+            &ME,
+        );
+        hub.move_draft("s", id, "t", &ME);
+        let source = SteerSource {
+            kind: SteerSourceKind::Draft,
+            id: id.into(),
+        };
+        let steered = hub.reserve_steer_source("s", "steer", &source, &row.text, &row.content);
+        assert!(steered.is_err());
+        assert!(hub.reserve_draft_for_transfer("s", id).is_err());
+        unchanged(id);
+    }
+    hub.activate_all_drafts("s", &ME);
+    hub.clear_drafts("s");
+    unchanged("all at once");
+
+    // It starts and ends no transfer either.
+    let (store, home) = (&server.store, &server.home.service);
+    assert!(take(hub, store, "s", "next", restored("x")).await.is_err());
+    assert!(
+        give(hub, store, "s", "next", before[0].clone())
+            .await
+            .is_err()
+    );
+    for transfer in ["lost", "read"] {
+        assert!(end(hub, store, "s", transfer).await.is_err());
+    }
+    assert!(ask(store, "s", "lost").await.is_err());
+    unchanged("transfers");
+
+    // The other session gives its draft away and takes one.
+    let draft = drafts(&server, "t").remove(0);
+    assert_eq!(texts([&draft]), texts([&row]));
+    let given = give(hub, store, "t", "given", draft).await.unwrap();
+    assert_eq!(given.answer, Answer::Moved);
+    end(hub, store, "t", "given").await.unwrap();
+    let taken = take(hub, store, "t", "taken", restored("y")).await.unwrap();
+    assert_eq!(taken.answer, Answer::Moved);
+    let held = drafts(&server, "t").remove(0);
+    assert!(!hub.remove_draft("t", &held.id));
+    // A start would end this one, and leaves those of `s` open.
+    settle(hub, store, home).await.unwrap();
+    assert!(hub.remove_draft("t", &held.id));
+    let left = store.open_draft_transfers().await.unwrap();
+    let left: Vec<_> = left.iter().map(|it| it.transfer.as_str()).collect();
+    assert_eq!(left, ["lost", "read"]);
+    unchanged("the other session");
+    timers.abort();
+    server.flushed().await;
+    server.stop().await;
 }

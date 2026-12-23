@@ -39,6 +39,33 @@ pub struct Restored {
     pub is_recovery: bool,
 }
 
+/// The answer is not one of this version. Then it is not known which draft the
+/// library still has, so the session moves none, and no draft of it is sent.
+#[derive(Debug)]
+struct Unreadable;
+
+impl std::fmt::Display for Unreadable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("unreadable draft transfer")
+    }
+}
+
+/// None if an answer of this session is unreadable. The transfer stays open.
+fn readable<T>(session: &str, result: Result<T>) -> Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if error.is::<Unreadable>() => {
+            tracing::error!(
+                session,
+                error = format!("{error:#}"),
+                "a draft transfer stays open"
+            );
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 /// How a transfer names a row.
 fn key(row: &QueuedMessage) -> &str {
     row.cmid.as_ref().unwrap_or(&row.id)
@@ -54,7 +81,7 @@ pub(super) async fn answer(
 ) -> Result<Option<Record>> {
     let decide = |known: Known| {
         let state = known.record.as_deref().map(serde_json::from_str);
-        let state: Option<Record> = state.transpose().context("unreadable draft transfer")?;
+        let state: Option<Record> = state.transpose().context(Unreadable)?;
         let command = match command {
             Command::Move { it, row, .. } => Command::Move {
                 it,
@@ -101,7 +128,7 @@ async fn stored(store: &Store, session: &str, transfer: &str) -> Result<Option<R
     let read = |known: Known| {
         let record = known.record.as_deref().map(serde_json::from_str);
         Ok(Answered {
-            reply: record.transpose().context("unreadable draft transfer")?,
+            reply: record.transpose().context(Unreadable)?,
             record: known.record,
             ended: false,
             lists: None,
@@ -176,6 +203,8 @@ pub async fn take(
         if let Some(record) = stored(&store, &session, &transfer).await? {
             return Ok(record);
         }
+        // Refuses if it cannot be read what the session holds.
+        held(&store, &session).await?;
         let it = Move {
             direction: Direction::Take,
             draft: draft.cmid.clone(),
@@ -244,7 +273,11 @@ pub async fn give(
         };
         // Alive until the end: nobody edits or sends the draft meanwhile.
         let reserved;
-        let row = if held(&store, &session).await?.contains(&it.draft) {
+        let row = if held(&store, &session)
+            .await?
+            .iter()
+            .any(|(_, draft)| *draft == it.draft)
+        {
             Row::Held
         } else {
             reserved = hub.reserve_draft_for_transfer(&session, &it.draft);
@@ -286,49 +319,75 @@ pub async fn give(
 /// error.
 ///
 /// # Errors
-/// When the Store fails. The draft stays held then.
+/// When the Store fails, or an answer of this session is unreadable. The draft
+/// stays held then.
 pub async fn end(hub: &Hub, store: &Store, session: &str, transfer: &str) -> Result<()> {
+    let held = held(store, session).await?;
     let record = answer(store, session, transfer, Command::End, None).await?;
     let moves = record.and_then(|record| record.moves);
     if let Some(it) = moves.filter(|it| it.direction == Direction::Take)
-        && !held(store, session).await?.contains(&it.draft)
+        && !held
+            .iter()
+            .any(|(by, draft)| by != transfer && *draft == it.draft)
     {
         hub.release_restored_draft(session, &it.draft);
     }
     Ok(())
 }
 
-/// Every transfer that has not ended, by session and ID, with its answer.
-async fn open(store: &Store) -> Result<Vec<(String, String, Record)>> {
-    let open = store.open_draft_transfers().await?;
-    open.into_iter()
-        .map(|it| {
-            let record = serde_json::from_str(&it.record).context("unreadable draft transfer")?;
-            Ok((it.session, it.transfer, record))
-        })
-        .collect()
-}
+/// A transfer that has not ended, by session and ID, with its answer.
+type Open = (String, String, Result<Record>);
 
-/// The drafts that a session holds.
-async fn held(store: &Store, session: &str) -> Result<Vec<String>> {
-    let open = open(store).await?.into_iter();
-    let ours = open.filter(|(of, ..)| of == session);
-    Ok(ours
-        .filter_map(|(.., record)| record.holds().map(ToOwned::to_owned))
+async fn open(store: &Store) -> Result<Vec<Open>> {
+    let open = store.open_draft_transfers().await?.into_iter();
+    Ok(open
+        .map(|it| {
+            let record = serde_json::from_str(&it.record).context(Unreadable);
+            (it.session, it.transfer, record)
+        })
         .collect())
 }
 
+/// The drafts that a session holds, and the transfer of each. It fails if an
+/// answer of this session is unreadable.
+async fn held(store: &Store, session: &str) -> Result<Vec<(String, String)>> {
+    let mut held = Vec::new();
+    for (of, transfer, record) in open(store).await? {
+        if of == session
+            && let Some(draft) = record?.holds()
+        {
+            held.push((transfer, draft.to_owned()));
+        }
+    }
+    Ok(held)
+}
+
 /// At a start, before timers are armed and before anybody can change a draft:
-/// hold again what an earlier process held.
+/// hold again what an earlier process held. If an answer is unreadable, its
+/// session holds all of its drafts, so that it sends none that the library
+/// still has. The other sessions work as usual.
 ///
 /// # Errors
-/// When the Store fails, or an answer is not one of this version. A draft that
-/// should be held could be sent otherwise.
+/// When the Store fails.
 pub async fn hold_open(store: &Store, hub: &Hub) -> Result<()> {
     for (session, transfer, record) in open(store).await? {
-        if let Some(draft) = record.holds()
-            && !hub.hold_restored_draft(&session, draft)
-        {
+        let found = match record {
+            Ok(record) => match record.holds() {
+                Some(draft) => hub.hold_restored_draft(&session, draft),
+                None => true,
+            },
+            Err(error) => {
+                let error = format!("{error:#}");
+                tracing::error!(
+                    session,
+                    transfer,
+                    error,
+                    "all drafts of the session are held"
+                );
+                hub.hold_all_drafts(&session)
+            }
+        };
+        if !found {
             tracing::error!(session, transfer, "a held draft is not in its session");
         }
     }
@@ -336,7 +395,8 @@ pub async fn hold_open(store: &Store, hub: &Hub) -> Result<()> {
 }
 
 /// End what an earlier process left open: the library follows the answer of the
-/// session, and only then the session lets the draft go.
+/// session, and only then the session lets the draft go. A session with an
+/// unreadable answer is left as it is.
 ///
 /// # Errors
 /// When the Store or the ledger fails. What is left stays hidden and held, and
@@ -345,7 +405,13 @@ pub async fn settle(hub: &Hub, store: &Store, home: &Arc<HomeAdmissionHttpServic
     let ledger = home.ledger().await.context("the Home has no ledger")?;
     let library = commands(home);
     for left in ledger.read(documents::transfers)? {
-        let record = ask(store, &left.session, &left.id).await?;
+        let answered = async {
+            held(store, &left.session).await?;
+            ask(store, &left.session, &left.id).await
+        };
+        let Some(record) = readable(&left.session, answered.await)? else {
+            continue;
+        };
         let end = rows::Command::EndTransfer {
             transfer: left.id,
             owner: left.owner,
@@ -355,7 +421,7 @@ pub async fn settle(hub: &Hub, store: &Store, home: &Arc<HomeAdmissionHttpServic
         library.command(end).await?;
     }
     for (session, transfer, _) in open(store).await? {
-        end(hub, store, &session, &transfer).await?;
+        readable(&session, end(hub, store, &session, &transfer).await)?;
     }
     Ok(())
 }
