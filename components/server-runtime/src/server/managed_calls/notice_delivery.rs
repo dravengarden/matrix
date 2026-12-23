@@ -18,6 +18,8 @@ mod handoff;
 mod s3;
 pub use handoff::{HandedOff, handed_off_notice, settle_handed_off_notice};
 #[cfg(test)]
+mod recovery_tests;
+#[cfg(test)]
 mod tests;
 
 const RECOVERY_PAGE_SIZE: i64 = 200;
