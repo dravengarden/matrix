@@ -1658,6 +1658,14 @@
     "sql:insert_into:settings": 4,
     "sql:update:session_agents": 2
   },
+  "components/store/src/store/notices/ledger.rs": {
+    "call:move_domain": 1,
+    "call:move_notices_as": 2
+  },
+  "components/store/src/store/notices/watches.rs": {
+    "call:move_domain": 1,
+    "call:move_watches_as": 2
+  },
   "components/store/src/store/observed_sql.rs": {
     "call:begin_with": 2
   },

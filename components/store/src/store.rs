@@ -83,6 +83,7 @@ pub mod colocated_binding;
 pub mod colocated_recovery;
 mod managed_calls;
 mod memory_settings_migration;
+pub mod notices;
 mod passkey_step_up;
 pub mod prompt_dispatches;
 mod provider_reload;
@@ -101,7 +102,7 @@ pub use managed_calls::{
     DispatchClaim, ECHO_UNREADABLE, IrrecoverableReason, LegacyAdoptionOutcome,
     ManagedCallApproval, NewApproval, NewPeerNotice, NoticeClaimRelease, NoticeDeliveryState,
     NoticeDispatchProvenance, NoticeEchoEvidence, NoticeLedgerFields, NoticeReconciliation,
-    PeerNoticeCommit, PeerNoticeKind, PeerNoticeRecord, PeerWatchKey, PendingSnapshot,
+    NoticeSteps, PeerNoticeCommit, PeerNoticeKind, PeerNoticeRecord, PeerWatchKey, PendingSnapshot,
     PolicyApplyState, RecordApprovalOutcome, UnconfirmedNotice, approval_notice_completion_id,
     completion_id_for_call, is_completed_turn_stop_reason, rebind_prefix,
 };

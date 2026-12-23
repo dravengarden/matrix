@@ -1,5 +1,6 @@
 use super::*;
 mod driver;
+pub(crate) mod notices;
 mod regressions;
 mod rust_actor;
 mod session_actor;
