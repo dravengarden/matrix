@@ -646,7 +646,7 @@
   "components/server-runtime/src/server/library.rs": {
     "call:set_order": 1,
     "call:settle_library": 1,
-    "ordering:folders": 4
+    "ordering:folders": 5
   },
   "components/server-runtime/src/server/local_operator.rs": {
     "call:set_provider_update_when_idle": 2,
@@ -1448,7 +1448,7 @@
     "sql:insert_into:settings": 1
   },
   "components/store/src/store/library/folders.rs": {
-    "ordering:folders": 1
+    "ordering:folders": 2
   },
   "components/store/src/store/library/place.rs": {
     "call:clear_orders_mark": 2,
@@ -1460,6 +1460,10 @@
   "components/store/src/store/library/rows.rs": {
     "ordering:folders": 1,
     "ordering:sessions": 1
+  },
+  "components/store/src/store/library/trash.rs": {
+    "call:release_sessions": 1,
+    "ordering:folders": 2
   },
   "components/store/src/store/managed_calls.rs": {
     "call:admit_managed_call_in_turn": 1

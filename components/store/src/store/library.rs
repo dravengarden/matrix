@@ -7,6 +7,7 @@ use super::{StorageBackend, Store, observed_sql as sql};
 pub mod folders;
 mod place;
 pub mod rows;
+pub mod trash;
 
 pub use place::LibraryCommands;
 pub(in crate::store) use place::Place;

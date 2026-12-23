@@ -58,6 +58,18 @@ impl CoreTables for LibraryTables {
             at_ms INTEGER NOT NULL
         ) STRICT;
     ",
+        "
+        CREATE TABLE core_library_operations(
+            id TEXT PRIMARY KEY,
+            phase TEXT NOT NULL CHECK(phase IN ('open','final','aborted')),
+            -- JSON: the folders and every session that moves.
+            request TEXT NOT NULL,
+            recorded_at_ms INTEGER NOT NULL,
+            ended_at_ms INTEGER
+        ) STRICT;
+        CREATE UNIQUE INDEX core_library_operations_open
+            ON core_library_operations(phase) WHERE phase='open';
+    ",
     ];
 }
 
@@ -112,6 +124,13 @@ pub enum Command {
     Folders(super::folders::Change),
     /// These sessions no longer exist.
     Forget { sessions: Vec<String> },
+    /// Hold the folders for a move into the Trash or out of it.
+    Record {
+        operation: String,
+        request: super::trash::Request,
+    },
+    /// End the move: carry it out, or give it up.
+    Decide { operation: String, commit: bool },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,6 +138,9 @@ pub enum Command {
 pub enum Reply {
     Stored,
     Unchanged,
+    /// The operation was carried out, now or earlier.
+    Final,
+    Aborted,
 }
 
 /// The stored list.

@@ -608,7 +608,8 @@ the files that may contain such SQL.
 ### Moving the library
 
 Status: switch A is built and does not run yet. Of B, the reservation of
-sessions and the folders with their places are built, and nothing uses them.
+sessions, the folders with their places, and moving both into the Trash and back
+are built, and nothing uses them.
 
 `library` is one Rust actor for the Home. It moves in two switches, and both
 come before the first session becomes an actor.
@@ -651,11 +652,13 @@ alone, and nothing decides on them.
 | Native purges, worktree deletions | 453 (451 open, all Antigravity), 574 | 143 KB |
 
 **Shape.** The mixed order alone is above the 64 KiB limit of a state, and 512
-folders with defaults can be too. So the state holds only a write counter and
-the open operation. Everything else is Core rows, written by the actor's own
-turn: `core_library_orders` (one row per list), `_folders`, `_places` (one per
-session, with its Trash time), `_documents` with history and Trash data, `_operations`, `_members`
-and `_receipts`. The folder rules are already one type without I/O
+folders with defaults can be too. So the state holds only a write counter.
+Everything else is Core rows, written by the actor's own turn:
+`core_library_orders` (one row per list), `_folders`, `_places` (one per session
+that a user has put somewhere), `_operations` with the sessions of each, and
+later the documents with their history, Trash data and receipts. One index allows
+only one open operation. A move into the Trash raises the revision of the moved
+folders only, a restore that of all folders of the owner, both as today. The folder rules are already one type without I/O
 (`SessionFolders` in `components/store/src/session_folders.rs`). The Hub and
 the actor call the same functions, so there is no second set of rules.
 
@@ -689,7 +692,8 @@ answers for it, for all members of one operation at once:
 
 1. *Record.* The Hub works out the member list with today's rules (owner,
    cascade, project binding, exclusions) and passes it in. `library` checks the
-   folder part and stores the operation with its deadline.
+   folder part and stores the operation. It needs a deadline only once members
+   are actors: until then one task runs all steps, and a start ends the rest.
 2. *Reserve.* Under its lock the Hub sets `trash_pending`. Then the write queue
    is flushed, and one SQL transaction runs exactly the checks of
    `trash_idle_sessions`. It writes the Trash marks and cascade at once,
@@ -887,6 +891,8 @@ Claude session sends the same single stop to its idle worker as today.
 - Verified-by: `test:components/server-runtime/src/server/library/tests/folders.rs::folders_and_places_change_like_today_over_random_changes`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/folders.rs::folders_are_imported_once_or_not_at_all`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/folders.rs::removing_a_folder_stores_the_folders_of_another_owner_in_it`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/trash.rs::trash_and_restore_store_the_same_as_today_wherever_the_process_ends`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/trash.rs::a_decision_is_final_and_its_id_is_not_used_twice`
 - Verified-by: `test:components/store/src/store/storage_contract_tests/session_reservations.rs::sqlite_a_hold_writes_todays_marks_and_an_abort_removes_them`
 - Verified-by: `test:components/store/src/store/storage_contract_tests/session_reservations.rs::sqlite_two_operations_never_hold_one_session`
 - Verified-by: `test:components/store/src/store/storage_contract_tests/session_reservations.rs::sqlite_work_refuses_a_hold`

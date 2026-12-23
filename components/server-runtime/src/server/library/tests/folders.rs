@@ -6,14 +6,14 @@ use crate::{
 };
 
 /// The rows without the times of the writes.
-fn timeless(mut contents: Contents) -> Contents {
+pub(super) fn timeless(mut contents: Contents) -> Contents {
     for folder in &mut contents.folders {
         (folder.created_at_ms, folder.updated_at_ms) = (0, 0);
     }
     contents
 }
 
-async fn ledger_folders(home: &OpenedHomeAdmission) -> Contents {
+pub(super) async fn ledger_folders(home: &OpenedHomeAdmission) -> Contents {
     let ledger = home.service.ledger().await.unwrap();
     ledger.read(rows_of).unwrap()
 }
@@ -23,7 +23,7 @@ fn rows_of(db: &Connection) -> Result<Contents> {
 }
 
 /// Copy what the main Store has, like the later move.
-async fn import(store: &Store, home: &OpenedHomeAdmission) -> (Contents, Vec<String>) {
+pub(super) async fn import(store: &Store, home: &OpenedHomeAdmission) -> (Contents, Vec<String>) {
     let contents = store.main_folders().await.unwrap();
     let ledger = home.service.ledger().await.unwrap();
     let install = ledger.clone();
@@ -40,7 +40,11 @@ async fn import(store: &Store, home: &OpenedHomeAdmission) -> (Contents, Vec<Str
 }
 
 /// None if this operation is already stored.
-async fn command(home: &OpenedHomeAdmission, id: &str, command: Command) -> Result<Option<Value>> {
+pub(super) async fn command(
+    home: &OpenedHomeAdmission,
+    id: &str,
+    command: Command,
+) -> Result<Option<Value>> {
     let command = serde_json::to_value(command).unwrap();
     let turn = home.service.command(LIBRARY, LIBRARY, id, command).await?;
     Ok(turn.reply)

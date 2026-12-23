@@ -24,6 +24,7 @@ use crate::{
 };
 
 mod folders;
+mod trash;
 
 /// The directory a child process works in.
 const DIR: &str = "MATRIX_TEST_LIBRARY_DIR";

@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Result, ensure};
-use rusqlite::params;
+use rusqlite::{OptionalExtension as _, params};
 use serde::{Deserialize, Serialize};
 
 use super::{StorageBackend, Store, rows::LibraryTables, sql};
@@ -198,6 +198,8 @@ impl Contents {
 pub struct Written {
     /// All folders of each owner who has a changed one.
     owners: Vec<(Option<String>, Vec<SessionFolder>)>,
+    /// Single folders. The others of their owners keep their revision.
+    folders: Vec<SessionFolder>,
     places: Vec<(String, Option<String>)>,
 }
 
@@ -218,22 +220,59 @@ pub fn decide(mut tree: SessionFolders, change: &Change) -> Result<Written> {
     } = tree
         .apply(&actor, &change.mutation, &change.args)
         .map_err(Refused)?;
-    let mut after = by_owner(&tree);
-    after.retain(|owner, folders| {
-        replaced_owner.as_ref() == Some(owner) || before.get(owner) != Some(folders)
-    });
-    // The owner who removed the last folder.
-    if let Some(owner) = replaced_owner {
-        after.entry(owner).or_default();
-    }
-    Ok(Written {
-        owners: after.into_iter().collect(),
-        places: placements,
-    })
+    Ok(Written::changed(
+        &before,
+        &tree,
+        replaced_owner.as_slice(),
+        placements,
+    ))
 }
 
-fn by_owner(tree: &SessionFolders) -> BTreeMap<Option<String>, Vec<SessionFolder>> {
-    let mut owners: BTreeMap<_, Vec<_>> = BTreeMap::new();
+impl Written {
+    /// All folders of each owner who has another one than `before`, and of
+    /// `replaced` in any case.
+    pub(super) fn changed(
+        before: &Owned,
+        tree: &SessionFolders,
+        replaced: &[Option<String>],
+        places: Vec<(String, Option<String>)>,
+    ) -> Self {
+        let mut after = by_owner(tree);
+        after.retain(|id, folders| replaced.contains(id) || before.get(id) != Some(folders));
+        // An owner can have removed the last folder.
+        for owner in replaced {
+            after.entry(owner.clone()).or_default();
+        }
+        Self {
+            owners: after.into_iter().collect(),
+            folders: Vec::new(),
+            places,
+        }
+    }
+
+    /// Only the folders that differ from `before`. None is removed.
+    pub(super) fn only_changed(
+        before: &Owned,
+        tree: &SessionFolders,
+        places: Vec<(String, Option<String>)>,
+    ) -> Self {
+        let same = |folder: &&SessionFolder| {
+            let owned = before.get(&folder.owner_user_id);
+            owned.is_some_and(|owned| owned.contains(folder))
+        };
+        let changed = tree.folders().iter().filter(|folder| !same(folder));
+        Self {
+            owners: Vec::new(),
+            folders: changed.cloned().collect(),
+            places,
+        }
+    }
+}
+
+pub(super) type Owned = BTreeMap<Option<String>, Vec<SessionFolder>>;
+
+pub(super) fn by_owner(tree: &SessionFolders) -> Owned {
+    let mut owners = Owned::new();
     for folder in tree.folders() {
         let owner = owners.entry(folder.owner_user_id.clone()).or_default();
         owner.push(folder.clone());
@@ -249,6 +288,9 @@ fn by_owner(tree: &SessionFolders) -> BTreeMap<Option<String>, Vec<SessionFolder
 pub fn write(tx: &CoreTx<'_, LibraryTables>, written: &Written, now_ms: i64) -> Result<()> {
     for (owner, folders) in &written.owners {
         replace(tx, owner.as_deref(), folders, now_ms)?;
+    }
+    for folder in &written.folders {
+        upsert(tx, folder, now_ms)?;
     }
     for (session, folder) in &written.places {
         match folder {
@@ -280,37 +322,48 @@ fn replace(
     folders: &[SessionFolder],
     now_ms: i64,
 ) -> Result<()> {
-    let stored: BTreeMap<String, String> = tx
-        .prepare("SELECT id,defaults FROM core_library_folders WHERE owner IS ?")?
-        .query_map([owner], |row| Ok((row.get(0)?, row.get(1)?)))?
+    let stored: Vec<String> = tx
+        .prepare("SELECT id FROM core_library_folders WHERE owner IS ?")?
+        .query_map([owner], |row| row.get(0))?
         .collect::<Result<_, _>>()?;
-    for id in stored.keys() {
+    for id in &stored {
         if !folders.iter().any(|folder| folder.id == *id) {
             tx.execute("DELETE FROM core_library_folders WHERE id=?", [id])?;
         }
     }
     for folder in folders {
-        let previous = stored.get(&folder.id).map(String::as_str);
-        tx.execute(
-            "INSERT INTO core_library_folders VALUES(?1,?2,?3,?4,?5,?6,?7,?8,1,?9,?9)
-             ON CONFLICT(id) DO UPDATE SET owner=excluded.owner, name=excluded.name,
-                 parent=excluded.parent, project=excluded.project,
-                 position=excluded.position, defaults=excluded.defaults,
-                 trashed_at_ms=excluded.trashed_at_ms, revision=revision+1,
-                 updated_at_ms=excluded.updated_at_ms",
-            params![
-                folder.id,
-                folder.owner_user_id,
-                folder.name,
-                folder.parent,
-                folder.project,
-                folder.position,
-                defaults::stored_json(&folder.defaults, previous)?,
-                folder.trashed_at_ms,
-                now_ms
-            ],
-        )?;
+        upsert(tx, folder, now_ms)?;
     }
+    Ok(())
+}
+
+fn upsert(tx: &CoreTx<'_, LibraryTables>, folder: &SessionFolder, now_ms: i64) -> Result<()> {
+    let previous: Option<String> = tx
+        .query_row(
+            "SELECT defaults FROM core_library_folders WHERE id=? AND owner IS ?",
+            params![folder.id, folder.owner_user_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    tx.execute(
+        "INSERT INTO core_library_folders VALUES(?1,?2,?3,?4,?5,?6,?7,?8,1,?9,?9)
+         ON CONFLICT(id) DO UPDATE SET owner=excluded.owner, name=excluded.name,
+             parent=excluded.parent, project=excluded.project,
+             position=excluded.position, defaults=excluded.defaults,
+             trashed_at_ms=excluded.trashed_at_ms, revision=revision+1,
+             updated_at_ms=excluded.updated_at_ms",
+        params![
+            folder.id,
+            folder.owner_user_id,
+            folder.name,
+            folder.parent,
+            folder.project,
+            folder.position,
+            defaults::stored_json(&folder.defaults, previous.as_deref())?,
+            folder.trashed_at_ms,
+            now_ms
+        ],
+    )?;
     Ok(())
 }
 

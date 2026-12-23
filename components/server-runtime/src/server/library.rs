@@ -19,6 +19,7 @@ use crate::store::Store;
 use crate::store::library::{
     LibraryCommands, folders,
     rows::{self, Command, LibraryTables, Reply},
+    trash::{self, Operation, Phase},
 };
 
 const LIBRARY: &str = "library";
@@ -35,7 +36,13 @@ pub enum Facts {
     None,
     /// The list that the command replaces.
     Order(Option<String>),
-    Folders(SessionFolders),
+    Folders {
+        tree: SessionFolders,
+        /// The operation that the command names.
+        named: Option<Box<Operation>>,
+        /// The one that holds the folders.
+        open: Option<Box<Operation>>,
+    },
 }
 
 /// Only this actor writes the rows, and a turn commits only on the state it
@@ -64,8 +71,18 @@ impl RustActor for LibraryActor {
             ActorInput::Command(Command::SetOrder { key, .. }) => {
                 Facts::Order(rows::order(db, key)?)
             }
-            ActorInput::Command(Command::Folders(_)) => Facts::Folders(folders::read(db)?.tree()?),
-            _ => Facts::None,
+            ActorInput::Command(command) => Facts::Folders {
+                tree: folders::read(db)?.tree()?,
+                named: match command {
+                    Command::Record { operation, .. } | Command::Decide { operation, .. } => {
+                        trash::operation(db, operation)?
+                    }
+                    _ => None,
+                }
+                .map(Box::new),
+                open: trash::open_operation(db)?.map(Box::new),
+            },
+            ActorInput::Delivered(_) => Facts::None,
         })
     }
 
@@ -84,6 +101,7 @@ impl RustActor for LibraryActor {
             writes: state.unwrap_or_default().writes + 1,
         };
         let mut decision = Decision::change(library, Reply::Stored);
+        let now = chrono::Utc::now().timestamp_millis();
         decision.rows = Some(match (command, facts) {
             (Command::SetOrder { key, keys }, Facts::Order(stored)) => {
                 let value = serde_json::to_string(&keys)?;
@@ -92,16 +110,44 @@ impl RustActor for LibraryActor {
                 }
                 write(move |tx| rows::set_order(tx, &key, &value))
             }
-            (Command::Folders(change), Facts::Folders(tree)) => {
+            (Command::Folders(change), Facts::Folders { tree, open, .. }) => {
+                trash::refuse_while_open(open.as_deref())?;
                 let written = folders::decide(tree, &change)?;
-                let now = chrono::Utc::now().timestamp_millis();
                 write(move |tx| folders::write(tx, &written, now))
             }
-            (Command::Forget { sessions }, _) => write(move |tx| {
-                sessions
-                    .iter()
-                    .try_for_each(|session| folders::forget(tx, session).map(drop))
-            }),
+            (Command::Forget { sessions }, Facts::Folders { open, .. }) => {
+                trash::refuse_held(open.as_deref(), &sessions)?;
+                write(move |tx| {
+                    sessions
+                        .iter()
+                        .try_for_each(|session| folders::forget(tx, session).map(drop))
+                })
+            }
+            (Command::Record { operation, request }, Facts::Folders { tree, named, open }) => {
+                if !trash::record(tree, named.as_deref(), open.as_deref(), &request)? {
+                    return Ok(Decision::keep(Reply::Unchanged));
+                }
+                write(move |tx| trash::insert(tx, &operation, &request, now))
+            }
+            (Command::Decide { operation, commit }, Facts::Folders { tree, named, .. }) => {
+                let named = named.context("unknown library operation")?;
+                match named.phase {
+                    Phase::Open => {}
+                    Phase::Final => return Ok(Decision::keep(Reply::Final)),
+                    Phase::Aborted => return Ok(Decision::keep(Reply::Aborted)),
+                }
+                let written = commit
+                    .then(|| trash::finish(tree, &named.request))
+                    .transpose()?;
+                let phase = if commit { Phase::Final } else { Phase::Aborted };
+                decision.reply = if commit { Reply::Final } else { Reply::Aborted };
+                write(move |tx| {
+                    if let Some(written) = &written {
+                        folders::write(tx, written, now)?;
+                    }
+                    trash::end(tx, &operation, phase, now)
+                })
+            }
             _ => bail!("the library read something else"),
         });
         Ok(decision)
