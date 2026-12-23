@@ -646,7 +646,10 @@ async fn missed_slots_run_at_most_once() {
     );
     state.service_config.reload(&enabled).unwrap();
     let hour = 3_600_000;
-    let now = super::super::now_ms();
+    // The slots follow the approval at `NOW + 1`. Half an hour after one, none
+    // is recent enough to count as on time.
+    let real = super::super::now_ms();
+    let now = real - (real - NOW - 1).rem_euclid(hour) + hour / 2;
     let missed = now - 48 * hour;
     for (slug, misfire) in [
         ("skip", json!({"policy": "skip"})),
@@ -660,7 +663,7 @@ async fn missed_slots_run_at_most_once() {
             .unwrap();
     }
     for _ in 0..3 {
-        super::super::engine::tick(state, ledger, now, super::super::now_ms()).await;
+        super::super::engine::tick(state, ledger, now, now).await;
     }
     for (slug, expected) in [("skip", 0), ("once", 1)] {
         let automation = ledger.get_automation(OWNER_ID, slug).await;
