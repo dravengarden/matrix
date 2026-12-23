@@ -1,7 +1,7 @@
 {
   "authoring_schema": 2,
   "id": "grok",
-  "version": "3.2.138",
+  "version": "3.2.139",
   "publisher": "cowboy-first-party",
   "sdk_version": "3.11.0",
   "display": {

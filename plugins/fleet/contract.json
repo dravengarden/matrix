@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "id": "fleet",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "display_name": "Fleet CI/CD Ops",
   "description": "Inspect Fleet resources, execute authorized actions and look up receipts.",
   "supported_platforms": [

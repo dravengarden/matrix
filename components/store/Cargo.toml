@@ -78,7 +78,7 @@ rand = "0.8"
 cowboy-provider-sdk = { version = "=3.11.0", path = "../provider-sdk" }
 matrix-wire = { version = "0.1.0", path = "../wire", optional = true }
 tempfile = "3"
-cowboy-plugin-sdk = { version = "=1.30.0", path = "../plugin-sdk" }
+cowboy-plugin-sdk = { version = "=1.31.0", path = "../plugin-sdk" }
 chacha20poly1305 = { version = "0.10", optional = true }
 x25519-dalek = { version = "2", features = ["static_secrets"], optional = true }
 ed25519-dalek = { version = "2", optional = true }

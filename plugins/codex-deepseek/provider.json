@@ -1,7 +1,7 @@
 {
   "authoring_schema": 2,
   "id": "codex-deepseek",
-  "version": "3.1.196",
+  "version": "3.1.197",
   "publisher": "cowboy-first-party",
   "sdk_version": "3.11.0",
   "display": {

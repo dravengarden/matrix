@@ -733,7 +733,7 @@
         pname = "cowboy";
         version = "0.1.0";
         src = cowboy-src;
-        hash = "sha256-63XZbN0sg3h0eMWRFf0v/FsD3pX/BZc+eSfC9l+ecGE=";
+        hash = "sha256-6YQKpyWEALxr2UmWVgvJq/dINxVJBM7PdsM6EW3byzE=";
         preBuild = staticCratesVendorPatch + ''
           export PATH="${cardeaVendorGit}/bin:$PATH"
         '';
