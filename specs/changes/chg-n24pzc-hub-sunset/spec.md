@@ -1769,20 +1769,9 @@ By the owner on 2026-12-23. Nothing of it is built or switched on yet.
 
 What follows for the design, still to be worked out and reviewed before a merge:
 
-- *Restore.* The Home already recognises one: a backup marks its copy of the
-  ledger as a snapshot, and `home-epoch.json` beside it, outside the backup, has
-  the highest epoch issued. A marked or older ledger opens as
-  `Startup::Restore` (`RT/home_admission_http/epoch_record.rs`). Accounts and
-  notifications should both use this one fact instead of one each. Two gaps: it
-  does not see a main Store or an `auth.sqlite3` that was put back alone, and it
-  tells only the start that recovers. The hold must therefore be stored before
-  anything is sent, and stay until the owner's release.
-  Proposal: the commit that opens a restored ledger stores "restored in epoch N",
-  and each domain compares N with the epoch it has dealt with. For a main Store
-  that is older than the ledger, the transcript track proposes a comparison per
-  session with `next_seq`. That does not help accounts or `auth.sqlite3`; for them
-  each file needs the snapshot mark and a counter outside the backup. Who writes
-  the row and the marks is open.
+- *Restore.* See "Recognising a restore" under "Backup and restore". The hold
+  must be stored before anything is sent and stay until the owner's release. The
+  rows of the hold keep the restore epoch they have dealt with, for each file.
 - *Enrolment tokens* are hashes of secrets and so auth data, but consuming one
   writes the Machine in the same transaction today. With two files this needs an
   order that is safe to repeat. It has to be settled before group C.
@@ -1977,6 +1966,44 @@ After a restore, deleted sessions must not come back:
   told which of them it has deleted. This needs a new question in the Machine
   protocol, so OVH cannot answer it. There a session stays closed until the user
   opens it, and the Machine refuses an ID that is in its journal.
+
+#### Recognising a restore
+
+One component, `components/store/src/file_origin.rs`, for the main Store, the
+ledger and later `auth.sqlite3`. Decided on 2026-12-23.
+
+1. **The copy says that it is one.** The backup marks each finished copy with
+   SQLite's `application_id` and one row with the snapshot ID and its time; the
+   live file never (Columbus, `home-backup.py`). The start that opens a marked file
+   records the restore and removes the mark in one transaction of that file,
+   before anything else writes to it. This also finds a file that was put back alone
+   and a backup of the start that is still running.
+2. **A witness for other copies.** Each start counts up in the file, with a random
+   ID, and writes the same to `file-witness.json` beside the ledger. No backup
+   contains it. Another value, or no witness, means restored. The witness is
+   written before the file and settled after it, so a crash between the two is no
+   difference.
+3. **The first start with this mechanism** is a case of its own. A file without a
+   counter is accepted only if the witness has nothing about it, and if there is no
+   witness at all only in a Home that has its `home-epoch.json` or is being set up.
+   Every other file without a counter was restored.
+
+`restored_since(file, epoch)` compares the last restore of the file with the epoch
+the domain has dealt with, which the domain keeps in its own rows. It compares for
+equality, because a restore can also bring an older epoch back. What could not be
+observed counts as restored.
+
+Until the domains use it, it only records and is shown as `files` in the
+diagnostics of the Home. How the ledger recovers does not change: that is still
+decided by `home-epoch.json`.
+
+The witness is a file of its own because the record in `home-epoch.json` refuses
+unknown fields. With a new field in it, a rollback to an earlier release would not
+start.
+
+Not recognised: a copy without a mark that is put back before the next start, and a
+copy from before this mechanism put back after the witness was lost as well. A main
+Store in PostgreSQL and a Controller without a Home are not observed.
 
 ### Stages and tracks
 
