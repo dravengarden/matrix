@@ -2541,7 +2541,7 @@
     "store_write:Moved": 2
   },
   "src/core/output_pause.rs": {
-    "call:mark_pause": 3,
+    "call:mark_pause": 4,
     "call:set_setting": 2,
     "call:set_status": 1,
     "ordering:sessions": 2,
@@ -2559,6 +2559,7 @@
     "setting:SESSION_CONTINUED_FROM_PREFIX": 1,
     "setting:SESSION_CREATED_BY_PREFIX": 1,
     "setting:SESSION_FORK_PREFIX": 1,
+    "setting:SESSION_OUTPUT_PAUSE_PREFIX": 1,
     "setting:SESSION_SIDEBAR_DETACHED_PREFIX": 1,
     "setting:SESSION_SPAWNED_FROM_PREFIX": 1,
     "setting:SESSION_SUBAGENT_PARENT_PREFIX": 1,
