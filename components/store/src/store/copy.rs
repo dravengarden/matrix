@@ -78,6 +78,7 @@ const TABLES: &[&str] = &[
     "session_folders",
     "sessions",
     "session_agents",
+    "session_reservations",
     "session_agent_segments",
     "session_agent_advances",
     "session_active_spec",
@@ -659,6 +660,7 @@ async fn check_source(snapshot: &mut PgConnection) -> Result<SourceEras> {
         (P10B_TABLES, 148_i64),
         (P9B_TABLES, 147_i64),
         (&["pi_dispatch_reservations"][..], 146_i64),
+        (&["session_reservations"][..], 152_i64),
     ] {
         let missing = tables.iter().all(|name| !available.contains(*name));
         if missing
@@ -730,6 +732,15 @@ async fn copy_snapshot(
     anyhow::ensure!(
         core_owned == 0,
         "store-copy cannot relocate core-owned security; it requires a separate namespace/authority migration"
+    );
+    let moved: i64 = sql::query_scalar(
+        "SELECT COUNT(*) FROM settings WHERE key LIKE 'transcript\\_ledger:session:%' ESCAPE '\\'",
+    )
+    .fetch_one(&mut *snapshot)
+    .await?;
+    anyhow::ensure!(
+        moved == 0,
+        "store-copy cannot copy transcripts that have moved to the home ledger: {moved} sessions"
     );
 
     let mut main_tx = sql::begin_conn(main)

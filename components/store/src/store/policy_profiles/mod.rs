@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(in crate::store) mod fence;
 pub use fence::Reservation;
 pub mod registry;
+mod rules;
 pub mod snapshot;
 #[cfg(test)]
 mod tests;
@@ -41,7 +42,7 @@ pub enum Input {
     Frozen,
     Signed,
 }
-const REQUIRED: &[Input] = &[
+pub(in crate::store) const REQUIRED: &[Input] = &[
     Input::Global,
     Input::Vendor,
     Input::Identity,

@@ -63,7 +63,7 @@ the dependency, and replace the `#[path]` module with
 | Provider pins, repins, auth recovery | `release` | `hub_provider_pins.rs` | done; matching a worker's own snapshot compares wire types and stays |
 | Reload and rollback | `reload` | `hub_provider_pins/reload_rollback.rs` | done; waiting for storage answers and waking the command pump stay |
 | Parents and children in the sidebar | `parent` | `session_parent.rs` | done; which rows are ordinary ones, folder placement and broadcasts stay |
-| Trash and restore | - | `session_trash.rs` | remaining, piece D; membership comes from `parent` |
+| Trash: moving there, restore, claim for deletion, batches | `trash` | `session_trash.rs` | done; membership of a cascade comes from `parent`; the folder tree has rules of its own (`session_folders.rs`), and store commits and timers stay |
 | Replace and handoff | - | `session_continuation.rs` and its directory | remaining, piece E; largest, and it moves queue rows |
 | The prompt on its way or running; recent dispatches | `flight` | `hub_in_flight.rs` (`settle_flight`), `hub_queue/turn_lifecycle.rs` | done; the durable handoff and salvage commits stay |
 | How the worker stopped, and revival for the queue | `stop` | `hub_queue/turn_lifecycle.rs` | done |
@@ -87,8 +87,8 @@ residency of the hot tail (`session_residency.rs`), and per-process observations
 
 ## Splitting the remaining work
 
-Each piece owns its Hub files, one module and one test file here. D, E, G
-and H touch disjoint Hub files and can run at the same time. Status transitions
+Each piece owns its Hub files, one module and one test file here. E, G and
+H touch disjoint Hub files and can run at the same time. Status transitions
 come last.
 
 Files that every piece edits, in one or two lines each: `src/lib.rs` here (one

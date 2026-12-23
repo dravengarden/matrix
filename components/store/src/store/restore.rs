@@ -113,44 +113,28 @@ impl Store {
         session: &str,
         cmid: Option<&str>,
     ) -> Result<AutomationTurnEvidence> {
-        let query = |kind: &str, update: &str, delivery: &str, correlation: &str, reason: &str| {
-            format!(
-                "WITH echo AS (SELECT MAX(seq) AS seq FROM events WHERE session_id = $1 AND {correlation} = CAST($2 AS TEXT) AND {update} = 'user_message_chunk'), boundary AS (SELECT {kind} AS kind, {reason} AS reason FROM events WHERE session_id = $1 AND ((CAST($2 AS TEXT) IS NULL AND {kind} = 'turn_end') OR (CAST($2 AS TEXT) IS NOT NULL AND seq > (SELECT seq FROM echo) AND ({kind} = 'turn_end' OR ({update} = 'user_message_chunk' AND {correlation} <> CAST($2 AS TEXT) AND COALESCE({delivery}, '') <> 'current_turn')))) ORDER BY CASE WHEN CAST($2 AS TEXT) IS NULL THEN -seq ELSE seq END ASC LIMIT 1) SELECT echo.seq, boundary.kind, boundary.reason FROM echo LEFT JOIN boundary ON TRUE"
-            )
-        };
-        let (seq, kind, reason): (Option<i64>, Option<String>, Option<String>) = match &self.backend
-        {
-            StorageBackend::Postgres(db) => {
-                sql::query_as(&query(
-                    "payload->>'kind'",
-                    "payload->'update'->>'sessionUpdate'",
-                    "payload->'update'->'_meta'->>'cowboyDelivery'",
-                    "payload->>'cmid'",
-                    "payload->>'stop_reason'",
-                ))
-                .bind(session)
-                .bind(cmid)
-                .fetch_one(&db.pool)
-                .await?
+        let mut rows = self.transcript(session).await?;
+        let (echo_seq, boundary) = if let Some(cmid) = cmid {
+            match rows.latest_echo(cmid).await? {
+                Some(echo) => (Some(echo), rows.turn_boundary(echo, cmid).await?),
+                None => (None, None),
             }
-            StorageBackend::Sqlite(db) => {
-                sql::query_as(&query(
-                    "json_extract(payload, '$.kind')",
-                    "json_extract(payload, '$.update.sessionUpdate')",
-                    "json_extract(payload, '$.update._meta.cowboyDelivery')",
-                    "json_extract(payload, '$.cmid')",
-                    "json_extract(payload, '$.stop_reason')",
-                ))
-                .bind(session)
-                .bind(cmid)
-                .fetch_one(&db.pool)
-                .await?
-            }
+        } else {
+            let latest = transcripts::Find {
+                kinds: &[transcript_steps::TURN_END],
+                order: transcripts::Order::Newest,
+                limit: 1,
+                ..transcripts::Find::default()
+            };
+            (None, rows.find(&latest).await?.pop())
         };
+        let ended = boundary
+            .as_ref()
+            .map(|row| row.text("/kind") == Some("turn_end"));
         Ok(AutomationTurnEvidence {
-            echo_seq: seq.map(u64::try_from).transpose()?,
-            interrupted: kind.as_deref().is_some_and(|kind| kind != "turn_end"),
-            stop_reason: reason,
+            echo_seq,
+            interrupted: ended == Some(false),
+            stop_reason: boundary.and_then(|row| row.text("/stop_reason").map(str::to_owned)),
         })
     }
 }
@@ -165,6 +149,7 @@ impl Store {
             StorageBackend::Sqlite(backend) => backend.load_restore_index().await?,
         };
         self.index_moved_transcripts(&mut index).await?;
+        self.arrange_sessions(&mut index).await;
         Ok(index)
     }
 

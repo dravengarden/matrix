@@ -12,6 +12,10 @@ use sha2::Digest as _;
 
 const PUBLISHED_POSTGRES_MIGRATIONS: &[(&str, &str)] = &[
     (
+        "0152_session_reservations.sql",
+        "ff6ece83cbf22439e1fd36ed6c765c1abe54777ab7462d0d370e42df12dabb77",
+    ),
+    (
         "0151_cardea_v4_receipt_expiry.sql",
         "5d0d0df0f1f5311d8fe3868ca49b28fb5cc6b8bfaa4ea0eda27d762b994ab609",
     ),
@@ -485,6 +489,10 @@ const PUBLISHED_POSTGRES_MIGRATIONS: &[(&str, &str)] = &[
     ),
 ];
 const PUBLISHED_SQLITE_MIGRATIONS: &[(&str, &str)] = &[
+    (
+        "0125_session_reservations.sql",
+        "090264ce0500abad98046f889ffa0637356dae2b645f8efe2626e001fb2e6db1",
+    ),
     (
         "0124_cardea_v4_receipt_expiry.sql",
         "caad65d9af39994976fcc57a0314169c281ee475870481e908654cf2f6c3bf82",

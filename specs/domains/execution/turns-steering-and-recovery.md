@@ -227,6 +227,12 @@ Timers that come due while the Controller runs are not spaced. The limit of
 100 consecutive wakeups without an owner turn survives a restart: the count
 is read from the session's recorded dispatches.
 
+A wakeup or scheduled draft that comes due while its session is in the Trash
+is not sent, then or later. It is kept as an ordinary draft without a time,
+and the timeline says why; only a person sends or schedules it again. A
+restore, a restart and a restore followed by a restart change nothing about
+that. One still ahead when the session is restored keeps its time.
+
 A failed session may be started again by a wakeup, a scheduled draft or a
 completion notice. For `claude-code` this happens once: if that worker fails
 too, all three wait, and the timeline says so once. Wakeups and drafts keep
@@ -251,7 +257,7 @@ or resumed.
 Source: `src/core/hub_in_flight.rs`, `src/core/dispatch_wait.rs`,
 `src/core/lost_handoffs.rs`, `components/server-runtime/src/server/startup_tasks.rs`,
 `src/remote_runtime/notice_recovery/teardown.rs`, `src/core/hub_queue/submit.rs`,
-`src/core/hub_wakeup.rs`, `src/scheduler.rs`,
+`src/core/hub_wakeup.rs`, `src/core/hub_queue/missed_timers.rs`, `src/scheduler.rs`,
 `components/server-runtime/src/server/session_api/prompt_admission.rs`.
 
 - Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests.rs::an_idle_submit_survives_a_crash_before_handoff`
@@ -259,6 +265,14 @@ Source: `src/core/hub_in_flight.rs`, `src/core/dispatch_wait.rs`,
 - Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests.rs::a_fired_scheduled_draft_survives_a_crash_before_handoff`
 - Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests.rs::a_fired_wakeup_survives_a_crash_before_handoff_and_replays_once`
 - Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests.rs::a_stale_wakeup_generation_neither_fires_nor_deletes`
+- Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests/trash_timers.rs::timers_due_in_the_trash_stay_unsent_through_restore_and_restart`
+- Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests/trash_timers.rs::timers_due_while_down_in_the_trash_stay_unsent`
+- Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests/trash_timers.rs::a_restore_settles_what_no_timer_did`
+- Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests/trash_timers.rs::timers_still_ahead_at_restore_keep_their_time`
+- Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests/trash_timers.rs::a_wakeup_confirmed_in_the_trash_is_settled_at_restore`
+- Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests/trash_timers.rs::a_wakeup_due_during_a_move_that_fails_still_runs_once`
+- Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests/trash_timers.rs::timers_due_during_a_move_stay_unsent_after_the_restore`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::timers_missed_in_the_trash_send_nothing_after_restore_and_restart`
 - Verified-by: `test:src/core/hub_wakeup_tests.rs::overdue_timers_leave_one_at_a_time_per_account`
 - Verified-by: `test:src/core/hub_wakeup_tests.rs::timers_due_while_running_do_not_wait_for_each_other`
 - Verified-by: `test:src/core/hub_wakeup_tests.rs::an_overdue_wakeup_waits_for_its_machine`

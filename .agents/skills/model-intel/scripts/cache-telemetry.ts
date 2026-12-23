@@ -83,7 +83,12 @@ export type ShadowIdleGapBucket = {
 
 export type CacheTelemetryAudit = {
   source: "turn_cache_facts" | "events_fallback";
+  /** Whether every turn of the window has its facts. Unknown while a transcript
+   * is in the Home ledger, because this reader does not see its new turns. */
+  projection: "complete" | "incomplete" | "unknown";
   projection_complete: boolean;
+  /** Sessions whose new turns are not in `events`. */
+  moved_sessions: number;
   granularity: "turn_total";
   shadow_diagnostic_note: string;
   providers: ProviderCacheAuditStat[];
@@ -255,13 +260,16 @@ export function summarizeCacheTelemetryRows(
     minRegressionTurns?: number;
     dropThreshold?: number;
     projectionComplete?: boolean;
+    movedSessions?: number;
     /** Full-history `MIN(occurred_at_ms)` keyed by `${provider}\u0000${version}`. */
     versionFirstSeenMs?: ReadonlyMap<string, number>;
   } = {},
 ): CacheTelemetryAudit {
   const minTurns = options.minRegressionTurns ?? 10;
   const dropThreshold = options.dropThreshold ?? 0.15;
-  const projectionComplete = options.projectionComplete ?? source === "turn_cache_facts";
+  const movedSessions = options.movedSessions ?? 0;
+  const seenComplete = options.projectionComplete ?? source === "turn_cache_facts";
+  const projection = !seenComplete ? "incomplete" : movedSessions > 0 ? "unknown" : "complete";
   const halfBoundaryMs = nowMs - (windowDays * 86_400_000) / 2;
 
   type ProvAcc = {
@@ -559,7 +567,9 @@ export function summarizeCacheTelemetryRows(
 
   return {
     source,
-    projection_complete: projectionComplete,
+    projection,
+    projection_complete: projection === "complete",
+    moved_sessions: movedSessions,
     granularity: "turn_total",
     shadow_diagnostic_note: SHADOW_NOTE,
     providers: providerStats,
@@ -617,6 +627,17 @@ export function readCacheTelemetryAudit(
     const hasSessions = db
       .query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sessions'")
       .get();
+    const hasSettings = db
+      .query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'settings'")
+      .get();
+    // The Store marks a session before it moves the transcript.
+    const movedSessions = hasSettings
+      ? (
+          db
+            .query("SELECT count(*) AS n FROM settings WHERE key GLOB 'transcript_ledger:session:*'")
+            .get() as { n: number }
+        ).n
+      : 0;
     let projectionComplete = false;
     if (hasFacts) {
       const hasState = db
@@ -721,6 +742,7 @@ export function readCacheTelemetryAudit(
       }));
       return summarizeCacheTelemetryRows(rows, nowMs, days, "turn_cache_facts", {
         projectionComplete: true,
+        movedSessions,
         versionFirstSeenMs,
       });
     }
@@ -728,7 +750,21 @@ export function readCacheTelemetryAudit(
     if (!hasEvents || !hasSessions) {
       return summarizeCacheTelemetryRows([], nowMs, days, "events_fallback", {
         projectionComplete: false,
+        movedSessions,
       });
+    }
+
+    // The turns of a session that moved to the home ledger are not in `events`.
+    const hasSettings = db
+      .query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'settings'")
+      .get();
+    const moved = hasSettings
+      ? db
+          .query("SELECT 1 FROM settings WHERE key GLOB 'transcript_ledger:session:*' LIMIT 1")
+          .get()
+      : null;
+    if (moved !== null) {
+      throw new Error("transcript_unavailable: sessions have moved to the home ledger");
     }
 
     // Fallback reader matches queries.rs exactly:
@@ -833,6 +869,7 @@ export function readCacheTelemetryAudit(
     }));
     return summarizeCacheTelemetryRows(rows, nowMs, days, "events_fallback", {
       projectionComplete: false,
+      movedSessions,
     });
   } finally {
     if (inTx) {

@@ -402,6 +402,7 @@
           ./src/metrics_egress
           ./src/provider/deepseek_cache.rs
           ./src/provider/deepseek_context.rs
+          ./components/store/src/account_controls/claude_refusal.rs
           ./components/store/src/provider_behavior.rs
           ./src/provider_catalog.rs
           ./src/runtime_trace.rs

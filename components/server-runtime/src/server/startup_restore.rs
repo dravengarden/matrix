@@ -4,7 +4,7 @@ use super::*;
 mod history_recovery;
 mod ledger;
 pub(super) use history_recovery::spawn_history_recovery;
-pub use ledger::locate_preferences;
+pub use ledger::locate_domains;
 mod residency;
 
 /// Warm the Hub from durable state before any client connects: settings,

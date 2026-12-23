@@ -510,6 +510,51 @@ fn persisted_completion_only_settles_its_own_restored_turn() {
     }
 }
 
+/// The restart is not blamed for a turn that had already stopped, but the
+/// session waits for its owner as before.
+#[test]
+fn a_turn_stopped_before_the_restart_is_not_reported_as_cut_off() {
+    let events = |stop: Option<&str>| {
+        let prompt = Event::Update {
+            update: serde_json::json!({"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"go"}}),
+        };
+        let end = stop.map(|reason| Event::TurnEnd {
+            stop_reason: reason.into(),
+            usage: None,
+        });
+        std::iter::once(prompt).chain(end)
+    };
+    for (stop, blamed) in [
+        (None, true),
+        (Some("cancelled"), false),
+        (Some("refusal"), false),
+        (Some("max_tokens"), false),
+    ] {
+        let hub = Hub::new();
+        let mut restored = restored_busy("stopped");
+        restored.log = events(stop)
+            .zip(1..)
+            .map(|(event, seq)| Envelope {
+                session_id: "stopped".into(),
+                seq,
+                event,
+                cmid: None,
+            })
+            .collect();
+        restored.next_seq = restored.log.len() as u64 + 1;
+        restored.event_count = restored.log.len() as u64;
+        hub.restore_reconciling_runtime(vec![restored]);
+        hub.finalize_runtime_reconciliation();
+        assert_eq!(hub.status("stopped"), Some(Status::Interrupted), "{stop:?}");
+        let (log, _) = hub.snapshot("stopped").unwrap();
+        let detail = log.iter().rev().find_map(|entry| match &entry.event {
+            Event::Lifecycle { detail, .. } => detail.clone(),
+            _ => None,
+        });
+        assert_eq!(detail.unwrap().contains("cut off"), blamed, "{stop:?}");
+    }
+}
+
 #[test]
 fn failure_stop_reasons_are_not_positive_completion_evidence() {
     for reason in [

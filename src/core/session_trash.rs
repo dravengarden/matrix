@@ -8,8 +8,13 @@
 //! reversible batch. Automatic retirement (including Replace) is single-row.
 use std::collections::{HashMap, HashSet};
 
+use super::rule_inputs::{rule_now, rule_status};
 use super::session_parent::{sidebar_roots, sidebar_trash_members};
-use super::{Hub, Session, SessionMeta, Status, StoreWrite, settings_keys};
+use super::{Hub, Session, SessionMeta, StoreWrite, settings_keys};
+use crate::matrix_session_rules::{
+    Rules,
+    trash::{self, Command, Event, Refusal},
+};
 use crate::session_folders::{FolderActor, FolderOwner};
 
 /// The one refusal every wake or work path returns for a trashed session.
@@ -43,18 +48,22 @@ impl Drop for PendingTrash {
     fn drop(&mut self) {
         if let Some(inner) = self.fence.hub.upgrade() {
             let mut due = Vec::new();
+            let mut wakeups = Vec::new();
             {
                 let mut sessions = inner.sessions.lock();
                 for id in &self.result.sessions {
                     if let Some(session) = sessions.get_mut(id) {
-                        session.trash_pending = false;
-                        if session.meta.trashed_at_ms.is_none() {
+                        let given_up = session.settle_trash(Command::GiveUp);
+                        if given_up.is_ok_and(|events| events.contains(&Event::WorkResumed)) {
                             let now = chrono::Utc::now().timestamp_millis();
                             due.extend(session.drafts.iter().filter_map(|draft| {
                                 let schedule = draft.schedule.as_ref()?;
                                 (schedule.fire_at_ms <= now)
                                     .then(|| (id.clone(), draft.id.clone(), schedule.fire_at_ms))
                             }));
+                            let wakeup = session.committed_wakeup.clone();
+                            let wakeup = wakeup.filter(|(_, at, _)| *at <= now);
+                            wakeups.extend(wakeup.map(|wakeup| (id.clone(), wakeup)));
                         }
                     }
                 }
@@ -62,6 +71,9 @@ impl Drop for PendingTrash {
             let hub = Hub { inner };
             for (id, draft, fire_at) in due {
                 hub.arm_draft_timer(&id, &draft, fire_at);
+            }
+            for (id, (generation, fire_at, prompt)) in wakeups {
+                hub.arm_wakeup_timer(&id, generation, fire_at, prompt);
             }
         }
     }
@@ -116,20 +128,44 @@ impl Drop for FolderTxGuard {
     }
 }
 
-/// Why a session cannot move to Trash now, or `None` when it can.
-fn trash_refusal(meta: &super::SessionMeta, in_flight: bool) -> Option<&'static str> {
-    if meta.closing {
-        Some("is being deleted")
-    } else if meta.is_orchestrated_child() {
-        Some("is an orchestrated child managed by its parent session")
-    } else if meta.system && meta.status != Status::Crashed {
-        Some("is a system session")
-    } else if in_flight || meta.status == Status::Busy {
-        Some("is working; stop it first")
-    } else if meta.background_tasks > 0 {
-        Some("has background work running; stop it first")
-    } else {
-        None
+impl Session {
+    fn trash_state(&self) -> trash::State {
+        trash::State {
+            moving: self.trash_pending,
+            trashed: self.meta.trashed_at_ms.map(|at_ms| trash::Trashed {
+                at_ms,
+                with: self.meta.trashed_with.clone(),
+            }),
+            closing: self.meta.closing,
+        }
+    }
+
+    /// Decide `command` and install the result; a refusal changes nothing.
+    fn settle_trash(&mut self, command: Command) -> Result<Vec<Event>, Refusal> {
+        let decided = trash::Trash::decide(&self.trash_state(), command, rule_now())?;
+        self.install_trash(decided.state);
+        Ok(decided.events)
+    }
+
+    fn install_trash(&mut self, state: trash::State) {
+        let trash::State {
+            moving,
+            trashed,
+            closing,
+        } = state;
+        self.trash_pending = moving;
+        (self.meta.trashed_at_ms, self.meta.trashed_with) =
+            trashed.map_or((None, None), |trashed| (Some(trashed.at_ms), trashed.with));
+        self.meta.closing = closing;
+    }
+}
+
+fn trash_row(meta: &SessionMeta) -> trash::Row<'_> {
+    trash::Row {
+        id: &meta.id,
+        owner: meta.owner_user_id.as_deref(),
+        trashed_at_ms: meta.trashed_at_ms,
+        with: meta.trashed_with.as_deref(),
     }
 }
 
@@ -193,21 +229,12 @@ fn trash_targets(
 /// edges. A separately restored/re-trashed child has no such membership.
 fn cascade_members<'a>(
     sessions: &'a HashMap<String, Session>,
-    root: &SessionMeta,
+    root: &'a SessionMeta,
 ) -> impl Iterator<Item = &'a SessionMeta> {
-    let id = root.id.clone();
-    let owner = root.owner_user_id.clone();
-    let at = root.trashed_at_ms;
     sessions
         .values()
         .map(|session| &session.meta)
-        .filter(move |meta| {
-            meta.trashed_at_ms.is_some()
-                && meta.trashed_at_ms == at
-                && meta.trashed_with.as_deref() == Some(&id)
-                && meta.owner_user_id == owner
-                && meta.id != id
-        })
+        .filter(move |meta| trash_row(meta).went_with(&trash_row(root)))
 }
 
 fn expand_restored_sessions(
@@ -223,9 +250,7 @@ fn expand_restored_sessions(
         if let Some(root) = member.trashed_with.as_deref()
             && selected.contains(root)
             && !selected.contains(member.id.as_str())
-            && member.trashed_at_ms.is_some()
-            && sessions[root].meta.trashed_at_ms == member.trashed_at_ms
-            && sessions[root].meta.owner_user_id == member.owner_user_id
+            && trash_row(member).went_with(&trash_row(&sessions[root].meta))
         {
             admit(member)?;
             additional.push(member.id.clone());
@@ -243,7 +268,7 @@ impl Hub {
             .sessions
             .lock()
             .get(session_id)
-            .is_some_and(|session| session.trash_pending || session.meta.trashed_at_ms.is_some())
+            .is_some_and(|session| session.trash_state().refuses_work())
     }
 
     /// Close the last ingress race: a caller may have passed the server's
@@ -255,7 +280,7 @@ impl Hub {
         session: &super::Session,
         cmid: Option<&str>,
     ) -> bool {
-        if !session.trash_pending && session.meta.trashed_at_ms.is_none() {
+        if !session.trash_state().refuses_work() {
             return false;
         }
         if let Some(cmid) = cmid {
@@ -293,6 +318,22 @@ impl Hub {
     ) -> Result<Trashed, String> {
         let reservation = self.reserve_trash_items(actor, folder_ids, session_ids, now_ms)?;
         Ok(self.commit_reserved_trash(reservation, false))
+    }
+
+    fn trash_standing(&self, session: &Session) -> trash::Standing {
+        let meta = &session.meta;
+        trash::Standing {
+            status: rule_status(meta.status),
+            changing: self.execution_changing(&meta.id)
+                || session.clear_pending
+                || (self.inner.notice_claims.lock())
+                    .in_flight_pending_commits
+                    .contains_key(&meta.id),
+            orchestrated: meta.is_orchestrated_child(),
+            system: meta.system,
+            in_flight: session.in_flight,
+            background: meta.background_tasks > 0,
+        }
     }
 
     pub fn reserve_trash_items(
@@ -366,23 +407,26 @@ impl Hub {
                 &memberships,
             )?;
             let mut startup_failure = None;
+            let mut reserved = Vec::with_capacity(targets.len());
             for (id, _) in &targets {
                 let session = &sessions[id];
                 if !actor.sees_all && session.meta.owner_user_id != actor.user_id {
                     return Err("not allowed to change this session".into());
                 }
-                if self.agent_advance_reserved(id)
-                    || session.clear_pending
-                    || self
-                        .inner
-                        .notice_claims
-                        .lock()
-                        .in_flight_pending_commits
-                        .contains_key(id)
-                {
-                    return Err("A session mutation is in progress; retry Trash".into());
-                }
-                if let Some(reason) = trash_refusal(&session.meta, session.in_flight) {
+                let standing = self.trash_standing(session);
+                let reserve = Command::Reserve { standing };
+                let decided = trash::Trash::decide(&session.trash_state(), reserve, rule_now());
+                let reason = match decided {
+                    Ok(outcome) => {
+                        reserved.push((id.clone(), outcome.state));
+                        None
+                    }
+                    Err(refusal) => Some(refusal),
+                };
+                if let Some(reason) = reason {
+                    if reason == Refusal::Changing {
+                        return Err("A session mutation is in progress; retry Trash".into());
+                    }
                     let label = if memberships.iter().any(|(child, _)| child == id) {
                         "Sub-session "
                     } else {
@@ -409,9 +453,10 @@ impl Hub {
                     ));
                 }
             }
-            for (id, _) in &targets {
-                if let Some(session) = sessions.get_mut(id) {
-                    session.trash_pending = true;
+            // Only now, when every one of them can go.
+            for (id, state) in reserved {
+                if let Some(session) = sessions.get_mut(&id) {
+                    session.install_trash(state);
                 }
             }
             // Only filed sessions are pinned: an unfiled one keeps following
@@ -464,10 +509,10 @@ impl Hub {
                     .collect();
                 for id in &pending.result.sessions {
                     if let Some(session) = sessions.get_mut(id) {
-                        session.meta.trashed_at_ms = Some(pending.now_ms);
-                        session.trash_pending = false;
-                        session.meta.trashed_with =
-                            memberships.get(id.as_str()).map(|root| (*root).clone());
+                        let _committed = session.settle_trash(Command::Commit {
+                            at_ms: pending.now_ms,
+                            with: memberships.get(id.as_str()).map(|root| (*root).clone()),
+                        });
                         let key = format!("{}{id}", settings_keys::SESSION_TRASHED_WITH_PREFIX);
                         if let Some(root) = &session.meta.trashed_with {
                             settings.insert(
@@ -525,7 +570,7 @@ impl Hub {
         admit: impl Fn(&SessionMeta) -> Result<(), String>,
     ) -> Result<Restored, String> {
         let _guard = self.inner.sync_apply_gate.lock();
-        let (restored, pins, folders_by_owner) = {
+        let (restored, pins, folders_by_owner, timers) = {
             let mut sessions = self.inner.sessions.lock();
             let mut folders = self.inner.folders.lock();
             let mut candidate = folders.clone();
@@ -566,7 +611,8 @@ impl Hub {
                 if !actor.sees_all && meta.owner_user_id != actor.user_id {
                     return Err("not allowed to change this session".into());
                 }
-                if meta.closing {
+                let state = sessions[id].trash_state();
+                if trash::Trash::decide(&state, Command::Restore, rule_now()).is_err() {
                     return Err(format!("\"{}\" is being deleted permanently", meta.title));
                 }
             }
@@ -598,14 +644,14 @@ impl Hub {
                         settings_keys::SESSION_TRASHED_WITH_PREFIX
                     ));
                     let session = sessions.get_mut(id).expect("locked session");
-                    session.meta.trashed_at_ms = None;
-                    session.meta.trashed_with = None;
+                    let _restored = session.settle_trash(Command::Restore);
                 }
             }
+            let mut timers = Vec::with_capacity(targets.len());
             for id in &targets {
-                self.suppress_restored_startup_cleanup(
-                    sessions.get_mut(id).expect("locked session"),
-                );
+                let session = sessions.get_mut(id).expect("locked session");
+                self.suppress_restored_startup_cleanup(session);
+                timers.push((id.clone(), self.keep_missed_timers(session)));
             }
             *folders = candidate;
             self.reproject_sidebar_parents(&mut sessions, before, None);
@@ -621,12 +667,16 @@ impl Hub {
                 },
                 pins,
                 folders_by_owner,
+                timers,
             )
         };
         // Sessions leave Trash in storage before their folders do: a crash in
         // between must never leave a restored folder holding sessions that
         // retention would still delete.
         self.persist_trash(&restored.sessions, None, pins, folders_by_owner, Vec::new());
+        for (id, timers) in timers {
+            self.settle_timers(&id, timers);
+        }
         Ok(restored)
     }
 
@@ -689,11 +739,11 @@ impl Hub {
         admit: impl Fn(&SessionMeta) -> Result<(), String>,
     ) -> Result<Vec<String>, String> {
         let mut sessions = self.inner.sessions.lock();
+        let claim = Command::ClaimDeletion {
+            seen: expected_trashed_at_ms,
+        };
         let Some(root) = sessions.get(session_id).filter(|session| {
-            !session.meta.closing
-                && !session.trash_pending
-                && session.meta.trashed_at_ms.is_some()
-                && expected_trashed_at_ms.is_none_or(|at| session.meta.trashed_at_ms == Some(at))
+            trash::Trash::decide(&session.trash_state(), claim.clone(), rule_now()).is_ok()
         }) else {
             return Ok(Vec::new());
         };
@@ -708,7 +758,8 @@ impl Hub {
         targets.push(session_id.to_owned());
         let before = sidebar_roots(&sessions);
         for id in &targets {
-            sessions.get_mut(id).expect("locked session").meta.closing = true;
+            let session = sessions.get_mut(id).expect("locked session");
+            let _claimed = session.settle_trash(claim.clone());
         }
         self.reproject_sidebar_parents(&mut sessions, before, None);
         for id in &targets {
@@ -1132,7 +1183,7 @@ impl Hub {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::SessionOrigin;
+    use crate::core::{SessionOrigin, Status};
     use serde_json::json;
 
     fn hub(sessions: &[&str]) -> Hub {
@@ -1249,6 +1300,21 @@ mod tests {
                 .get("trashed_at_ms")
                 .is_none()
         );
+    }
+
+    /// A recovery or deletion of the execution would finish on a session that
+    /// was cleared or put away meanwhile.
+    #[test]
+    fn execution_maintenance_holds_a_clear_and_the_trash() {
+        let hub = hub(&["s"]);
+        let actor = FolderActor::local();
+        let maintenance = hub.reserve_execution_maintenance("s").unwrap();
+        let error = hub.trash_items(&actor, &[], &ids(&["s"]), 1).unwrap_err();
+        assert!(error.contains("in progress"), "{error}");
+        assert!(hub.begin_clear_conversation("s").is_err());
+        assert!(!hub.session_is_trashed("s"));
+        drop(maintenance);
+        hub.trash_items(&actor, &[], &ids(&["s"]), 1).unwrap();
     }
 
     #[test]

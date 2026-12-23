@@ -3,12 +3,20 @@
 //! chance to replay snapshots.
 use super::rule_inputs::{rule_now, rule_status};
 use super::{Envelope, Event, Hub, Session, Status, WorkerSnapshot};
-use crate::matrix_session_rules::{Outcome, Rules, restart, settled};
+use crate::matrix_session_rules::{
+    Outcome, Rules,
+    restart::{self, LastTurn},
+    settled,
+};
 use crate::runtime_wire::WorkerState;
 
 type Decided = Outcome<restart::State, restart::Event, restart::Effect>;
 
 pub(super) const RESTART_DETAIL: &str = "turn cut off by a cowboy restart — it never finished";
+/// The restart cut nothing off, but the turn did not finish either. The status
+/// stays the same: what waits in the queue must not leave by itself.
+const STOPPED_DETAIL: &str =
+    "the last turn had stopped before Matrix restarted — it did not finish";
 
 /// Restore the Controller status from an observed runtime, otherwise use
 /// the persisted lifecycle and its bounded missing-Busy recovery behavior.
@@ -203,14 +211,18 @@ impl Hub {
         completed_status: Status,
         revision: (Status, u64),
     ) -> bool {
-        let completed = (self.inner.sessions.lock().get(id))
-            .is_some_and(|s| restart::finished(s.log.iter().map(rule_trace)));
-        if completed {
-            self.set_status_if_revision(id, Some(revision), completed_status, None);
-            false
-        } else {
-            self.record_restart_interruption_at(id, revision)
-        }
+        let last_turn = (self.inner.sessions.lock().get(id)).map_or(LastTurn::Open, |s| {
+            restart::last_turn(s.log.iter().map(rule_trace))
+        });
+        let detail = match last_turn {
+            LastTurn::Finished => {
+                self.set_status_if_revision(id, Some(revision), completed_status, None);
+                return false;
+            }
+            LastTurn::Stopped => STOPPED_DETAIL,
+            LastTurn::Open => RESTART_DETAIL,
+        };
+        self.record_restart_interruption_at(id, revision, detail)
     }
 }
 
@@ -279,7 +291,7 @@ impl Hub {
     ) {
         let changed = restart::Command::StatusChanged {
             to: rule_status(status),
-            by_restart: detail == Some(RESTART_DETAIL),
+            by_restart: matches!(detail, Some(RESTART_DETAIL | STOPPED_DETAIL)),
         };
         self.settle_restart(session_id, s, changed);
     }

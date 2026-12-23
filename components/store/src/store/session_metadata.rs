@@ -290,7 +290,7 @@ impl PostgresStorage {
         also: &[ClearFence<'_>],
     ) -> Result<Option<serde_json::Value>> {
         let now_ms = chrono::Utc::now().timestamp_millis();
-        let mut tx = Box::pin(crate::store::eval_sources::pre_delete::begin_clear_pg(
+        let (mut tx, prepared) = Box::pin(crate::store::eval_sources::pre_delete::begin_clear_pg(
             store,
             &self.pool,
             session_id,
@@ -325,6 +325,7 @@ impl PostgresStorage {
             session_id,
             transcript.is_some(),
             fence.is_some(),
+            prepared.children(),
             now_ms,
         )
         .await?;
