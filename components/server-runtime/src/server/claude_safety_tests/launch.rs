@@ -345,15 +345,15 @@ async fn an_unreadable_catalog_refuses_and_sends_nothing() {
     );
     controller.submit(SESSION, "second", "Again").await;
     assert_eq!(machine.settled().await.len(), 1);
+    let why = controller.explain().await;
+    assert!(why.contains("Session policy unavailable"), "{why}");
     served::mend(dir);
     tokio::time::sleep(std::time::Duration::from_millis(1_200)).await;
     let store = controller.store();
     assert!(!store.agents(OWNER_ID).await.unwrap().is_empty());
     assert_eq!(machine.settled().await.len(), 1);
-    println!(
-        "queued, drafts, transcript: {:?}",
-        controller.seen(SESSION, "Again")
-    );
+    // It waits in the queue for a person.
+    assert_eq!(controller.seen(SESSION, "Again"), (1, 0, 0));
     controller.end(End::Crash).await;
 
     let controller = HubController::start_with(dir, &machine, Some(state)).await;
