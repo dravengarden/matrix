@@ -23,7 +23,7 @@ use super::*;
 use crate::account_controls::{
     self as policy, AccountState, Control, Fence, FenceState, Gate, GateInput,
 };
-use crate::core::SessionMeta;
+use crate::core::{SessionMeta, wait_reason};
 use crate::provider_account::{
     AccountFenceAction, AccountFenceObservation, AccountFenceRequest, ProviderAccountId,
 };
@@ -457,7 +457,7 @@ impl Cache {
     }
 }
 
-const SIGNAL_PENDING: &str = "a backend signal of this account is being recorded";
+const SIGNAL_PENDING: &str = wait_reason::SIGNAL_PENDING;
 
 fn wait(reason: &str) -> String {
     format!("{}{reason}", crate::server::WAIT_PREFIX)
@@ -752,7 +752,7 @@ impl Controls {
             return None;
         }
         if !self.cache.loaded.load(Ordering::Acquire) {
-            return Some("account controls are loading".into());
+            return Some(wait_reason::CONTROLS_LOADING.into());
         }
         match self.gate(meta) {
             Gate::Park(reason) => Some(reason),
@@ -774,7 +774,7 @@ impl Controls {
                 clears_rate_limit: true
             }
         )
-        .then(|| "the account's rate limit ended; send again".to_owned())
+        .then(|| wait_reason::LIMIT_ENDED.to_owned())
     }
 
     pub fn revival_gate(&self, meta: &SessionMeta) -> Result<(), String> {
@@ -782,7 +782,7 @@ impl Controls {
             return Ok(());
         }
         if !self.cache.loaded.load(Ordering::Acquire) {
-            return Err(wait("account controls are loading"));
+            return Err(wait(wait_reason::CONTROLS_LOADING));
         }
         if self.signal_pending(&meta.provider_account_id) {
             return Err(wait(SIGNAL_PENDING));

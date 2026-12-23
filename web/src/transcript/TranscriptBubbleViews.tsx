@@ -30,6 +30,7 @@ import {
   isCompactionCommandText,
   isCompactionCompletionText,
 } from "../derive";
+import type { OutgoingWaitTone } from "../outgoingDelivery";
 import { homeForOrigin, pendingSyncAppearance, returnLabelForHome } from "../localFirstDelivery";
 import { useNetworkActionState } from "../NetworkActionFeedback";
 import { TranscriptMarkdown, transcriptUserBubbleInlineSx } from "./TranscriptMarkdown";
@@ -441,7 +442,7 @@ export function OptimisticUserBubble({
           sessionId={sessionId}
           queuedId={message.id}
           label={outgoing.label}
-          waiting={outgoing.tone === "waiting"}
+          tone={outgoing.tone}
           cancellable={!outgoing.departed}
         />
       )}
@@ -513,16 +514,16 @@ function OutgoingDeliveryLine({
   sessionId,
   queuedId,
   label,
-  waiting,
+  tone,
   cancellable,
 }: {
   sessionId: string;
   queuedId: string;
   label: string;
-  waiting: boolean;
+  tone: OutgoingWaitTone;
   cancellable: boolean;
 }): React.JSX.Element {
-  const tone = waiting ? "warning.main" : "text.secondary";
+  const color = tone === "waiting" ? "warning.main" : "text.secondary";
   const desktop = useContext(SurfaceContext)?.kind === "desktop";
   const cancel = useNetworkActionState();
   return (
@@ -535,12 +536,12 @@ function OutgoingDeliveryLine({
         alignItems="center"
         sx={{ minWidth: 0, "& > svg, & > .MuiCircularProgress-root": { flexShrink: 0 } }}
       >
-        {waiting ? (
-          <HourglassEmpty sx={{ fontSize: glyphSize(13), color: tone }} />
+        {tone !== "progress" ? (
+          <HourglassEmpty sx={{ fontSize: glyphSize(13), color }} />
         ) : (
-          <CircularProgress size={desktopSize(11)} thickness={5} sx={{ color: tone }} />
+          <CircularProgress size={desktopSize(11)} thickness={5} sx={{ color }} />
         )}
-        <Typography variant="caption" sx={{ color: tone, overflowWrap: "anywhere" }}>
+        <Typography variant="caption" sx={{ color, overflowWrap: "anywhere" }}>
           {label}
         </Typography>
       </Stack>
