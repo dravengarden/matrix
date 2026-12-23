@@ -19,6 +19,13 @@ export function isFetchFailure(error: unknown): boolean {
   return error instanceof TypeError && FETCH_FAILURE.test(error.message.trim());
 }
 
+/** The closed cause of a refused local write, for a diagnostic record. */
+export function storageFailureFields(error: unknown): Record<string, string> {
+  return error instanceof IdbPersistenceError
+    ? { error_code: error.code, native_error_name: error.nativeErrorName }
+    : {};
+}
+
 /** User-facing text for a failed action. Other TypeErrors stay verbatim: a
  *  programming error must not masquerade as a connectivity problem. */
 export function actionErrorMessage(error: unknown, fallback: string): string {
