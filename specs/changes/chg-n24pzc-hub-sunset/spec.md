@@ -519,7 +519,7 @@ provider has moved and works. The same rules apply to them, and three more:
 
 ### The Session actor
 
-Design of Stage 7; only the rules in `components/session-rules` exist. Numbers
+Design of Stage 7. The [slices](#slices) that exist run in tests only. Numbers
 are from the live database of 2026-12-23. What was decided for it is under
 [Decisions](#decisions-on-the-session-actor).
 
@@ -541,7 +541,7 @@ one session.
 | State, target 8 KiB, limit 64 KiB | One field per rule family; identity (Provider, account, Machine, pins); order and kind of queue and draft items, without text; the prompt in flight; holds; timers with their generation; open operations (Clear, fork, handoff, reservation); clear generation; an optional `supervisor`, always empty for now |
 | `core_session_owners` | Session, `hub` or `actor`, generation. No row means Hub |
 | `core_session_items` | Text and attachments of a queue item, draft or notice. A large one is an Object |
-| `core_session_prompts` | One row per dispatch: `cmid`, origin, effect, turn, outcome. It replaces `prompt_dispatches` |
+| `core_session_prompts` | One row per dispatch: `cmid`, origin, effect, turn, outcome. It replaces `prompt_dispatches`. Named by the epoch and by the count of moves to the actor, because the Hub's epoch starts again with each process |
 | `core_session_commands` | A client's `cmid` or request ID and its result, for the life of the session |
 | `core_session_work` | Leases, and the state of each notice and round |
 | `core_session_details` | Option lists of the agent, usage and other values that no rule reads |
@@ -694,10 +694,67 @@ the first proposal:
   prompt. It is stored with the armed echo and survives a crash.
 - A lease that was not kept ends by a wake of the session.
 - A refusal is not stored. The same command can be given again under its ID.
+- A notice whose echo nobody can read gets an end. `sent` says whether the turn
+  of the notice's prompt is over, and the session says so only after the
+  transcript has that end. The calls side then reads the transcript to its end.
+  If the row is still open, it becomes `unknown` with the reason
+  `echo_unreadable`. The owner sees it, and only a person closes it. Nothing is
+  sent again. A readable echo that is found later still counts. How the owner's
+  mark is stored is open.
+- `Drop` and `Untell` also count when they come first. The session remembers the
+  round as never started, or the notice as withdrawn, and a later `Round` or
+  `Tell` queues nothing. A lease that such a `Tell` ends still ends. The Trash
+  and a reservation refuse neither command.
 - A notice names its origin (one of the seven of today), and its ID is the `cmid`
   of its prompt and echo. A client's `cmid` may not start like a notice's, as
   today. The actor writes nothing to `prompt_dispatches`; the calls side takes
   `sent` or `unconfirmed` from the session instead.
+
+#### Commands per Provider
+
+A session can move when everything its Provider offers works on the actor. The
+code offers most commands for every Provider; no Provider package can turn one
+off. The rest depends on what the running worker advertises, and the actor gets
+that as an observation. So the first session of the first Provider already needs
+all slices.
+
+`server::session_actor::commands_tests` compares this table with the commands of
+the WebSocket (`Inbound`) and with the writing operations of the Agent API below
+`sessions`, `queue`, `drafts` and `tools.session`. It does not see HTTP routes
+without a counterpart there, nor the mutations inside `sync`. For those the test
+of the fence in slice 3 goes through `tools/session-mutation-inventory.json`.
+
+"Slice" is the one that brings the command. "Outside" means that no session
+decides it, or that it stays with its present owner.
+
+| Command | Slice | Offered |
+| --- | --- | --- |
+| `submit`, `prompt`, `request_send_queued`, `queue.submit`, `queue.send` | 2 | Always |
+| `cancel_submitted`, `remove_queued`, `edit_queued`, `clear_queue`, `reorder_queue`, `queued_to_draft`, `set_queue_editing`, `queue.edit`, `queue.remove`, `queue.clear`, `queue.reorder`, `queue.to_draft` | 1 | Always |
+| `add_draft`, `edit_draft`, `remove_draft`, `clear_drafts`, `reorder_drafts`, `drafts.add`, `drafts.edit`, `drafts.remove`, `drafts.clear`, `drafts.reorder` | 1 | Always |
+| `activate_draft`, `activate_all_drafts`, `drafts.activate`, `drafts.activate_all` | 2 | Always |
+| `schedule_draft`, `unschedule_draft`, `drafts.schedule`, `drafts.unschedule` | 5 | Always |
+| `move_draft`, `drafts.move` | 5 | Always. Two sessions, perhaps with two owners |
+| `set_paused`, `sessions.pause` | 1 | Always |
+| `cancel`, `permission`, `sessions.cancel` | 2 | Always |
+| `retry_turn`, `sessions.retry` | 2 | Always |
+| `force_push_queued`, `queue.force_send`, `queue.policy_set`, `queue.release_hold` | 2 | Always. Steering inside a turn only if the worker advertises it |
+| `cancel_subagent`, `sessions.cancel_subagent` | 2 | If the worker can stop one subagent |
+| `btw_ask`, `btw_cancel`, `btw_discard` | 2 | If the worker advertises side questions |
+| `open_session`, `sessions.wake`, `sessions.hibernate` | 2 | Always |
+| `trash_items`, `restore_items`, `purge_items`, `delete_session`, `sessions.trash`, `sessions.restore`, `sessions.purge`, `sessions.delete` | 3 | Always |
+| `reset_session`, `sessions.reset` | 5 | Always |
+| `rename_session`, `sessions.rename` | 5 | Always |
+| `set_config_option`, `sessions.configure`, `sessions.config_revert_restore`, `sessions.update_policy`, `sessions.context_rollover_set`, `tools.session_set` | 5 | Always. The choices come from the worker |
+| `sessions.reload` | 5 | Always |
+| `sessions.fork`, `sessions.duplicate`, `sessions.context_set`, `sessions.context_send` | 5 | Always. Without a native fork the new session gets the transcript as text |
+| `sync` | 5 | Always. Only its mutations of a session; the order of the sidebar is `library`'s |
+| `new_session`, `sessions.create`, `sessions.delegate` | 4 | Always. Created in the main Store, then moved |
+| `sessions.call_cancel`, `sessions.calls_dismiss` | Outside | The calls side |
+| `reorder_sessions` | Outside | `library` |
+| `sessions.review_open`, `sessions.review_fetch`, `watch_session_task_output` | Outside | Views |
+| `auth_activity`, `connection_probe` | Outside | About the connection |
+| `set_session_auto_resume`, `resume_turn`, `set_setting`, `sessions.sol_delegation_set`, `sessions.acknowledge_uncertain_effect` | Outside | Retired; accepted without effect |
 
 #### Slices
 
@@ -705,7 +762,8 @@ Each is dark: nothing outside tests calls it.
 
 1. State, rows and transitions of queue, drafts, turn and holds. The same random
    commands go to the Hub and to the actor, and both must show the same queue,
-   drafts, flight and dispatches.
+   drafts, flight and dispatches. One difference is intended: a prompt that
+   comes back keeps its item ID, so an open editor stays with it.
 2. Dispatch with its handler and a fake Machine. Crash tests before and after
    each step, and the `claude_safety` suite on the actor.
 3. Leases, notices, rounds, reservation; the fence with its triggers.

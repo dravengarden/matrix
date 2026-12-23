@@ -1,0 +1,518 @@
+//! The `session:<id>` actor (Stage 7 of `chg-n24pzc-hub-sunset`). It connects
+//! the rules of a session to the ledger: its state, its rows and the effect
+//! that sends a prompt. Nothing outside tests adds it to a Home yet, and no
+//! handler sends its prompts.
+use anyhow::{Context as _, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::actor_ledger::{Connection, EffectClass, LocalCas};
+use crate::actor_runtime::{ActorCall, ActorInput, Decision, Delivered, NewEffect, RustActor};
+use crate::matrix_session_rules::{
+    Now, Rules as _, Status,
+    session::{
+        Command as Rule, Context, Effect, Event, Facts, Identity, Input, Refusal, Session, Stage,
+        State,
+    },
+    snapshot,
+};
+use crate::session_rows::{self as rows, Body, ClientId, PromptKey, SessionTables, Use};
+
+const PREFIX: &str = "session:";
+/// Kept free for the reports on a prompt, which may not be refused because
+/// somebody filled the queue.
+const RESERVED_BYTES: usize = 4 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Text {
+    pub text: String,
+    /// Attachments and other content blocks.
+    pub content: Vec<Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Command {
+    /// The actor takes a session without prompts. The import replaces this.
+    Begin { identity: Identity, status: Status },
+    Decide {
+        rule: Rule,
+        /// A prompt can leave now, as the Controller sees it.
+        open: bool,
+        context: Context,
+        /// What the item gets, if the command brings a text.
+        text: Option<Text>,
+        /// The ID that the client gave to this command.
+        request: Option<String>,
+        /// The Controller made this message ID, and makes it again when the
+        /// owner asks for the same prompt again.
+        again: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Reply {
+    Done {
+        events: Vec<Event>,
+        /// The prompt that leaves with this command.
+        sent: Option<u64>,
+    },
+    /// The client gave this command before; nothing was done now.
+    Repeated { waiting: bool },
+}
+
+/// The rules said no. Nothing was written, and the same command can be given
+/// again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Refused(pub Refusal);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the session refused: {:?}", self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// What the rows say before a command.
+pub struct Known {
+    /// None while the Hub decides about this session.
+    generation: Option<u64>,
+    messages: Vec<String>,
+    /// The request was taken before, and whether it waits.
+    request: Option<bool>,
+}
+
+pub struct SessionActor {
+    cas: LocalCas,
+}
+
+impl SessionActor {
+    #[must_use]
+    pub const fn new(cas: LocalCas) -> Self {
+        Self { cas }
+    }
+}
+
+fn session(actor: &str) -> Result<&str> {
+    let id = actor.strip_prefix(PREFIX).filter(|id| !id.is_empty());
+    id.context("not a session")
+}
+
+impl RustActor for SessionActor {
+    const COMPONENT: &'static str = "session";
+    const PREFIX: &'static str = PREFIX;
+    /// A snapshot of the rules, with its version.
+    type State = Value;
+    type Command = Command;
+    type Facts = Known;
+    type Reply = Reply;
+
+    fn facts(
+        &self,
+        db: &Connection,
+        call: ActorCall<'_>,
+        input: &ActorInput<Command>,
+    ) -> Result<Known> {
+        let id = session(call.actor)?;
+        let mut known = Known {
+            generation: rows::generation(db, id)?,
+            messages: Vec::new(),
+            request: None,
+        };
+        let ActorInput::Command(Command::Decide {
+            rule,
+            request,
+            again,
+            ..
+        }) = input
+        else {
+            return Ok(known);
+        };
+        if let Some(request) = request {
+            known.request = rows::command(db, id, ClientId::Request(request))?;
+        }
+        match rule {
+            Rule::Submit { new, .. } => {
+                if let Some(cmid) = &new.cmid {
+                    let taken = if *again {
+                        rows::used(db, id, cmid, Use::Now)?
+                    } else {
+                        rows::command(db, id, ClientId::Message(cmid))?.is_some()
+                            || rows::used(db, id, cmid, Use::Ever)?
+                    };
+                    known.messages.extend(taken.then(|| cmid.clone()));
+                }
+            }
+            // The draft's own ID is in the state, which is not at hand here.
+            Rule::SendDraft { .. } | Rule::SendAllDrafts { .. } => {
+                known.messages = rows::all_used(db, id)?;
+            }
+            _ => {}
+        }
+        Ok(known)
+    }
+
+    fn apply(
+        &self,
+        call: ActorCall<'_>,
+        state: Option<Value>,
+        input: ActorInput<Command>,
+        known: Known,
+    ) -> Result<Decision<Value, Reply>> {
+        let id = session(call.actor)?;
+        if let ActorInput::Command(_) = &input {
+            // The ledger tells operations apart by user, not by actor.
+            let own = call.op_id.strip_prefix("session/");
+            let own = own.and_then(|rest| rest.strip_prefix(id));
+            ensure!(
+                own.is_some_and(|rest| rest.starts_with('/')),
+                "the operation belongs to another session"
+            );
+        }
+        match input {
+            ActorInput::Command(Command::Begin { identity, status }) => begin(id, identity, status),
+            ActorInput::Command(Command::Decide {
+                rule,
+                open,
+                context,
+                text,
+                request,
+                again,
+            }) => {
+                if let Some(waiting) = known.request {
+                    return Ok(Decision::keep(Reply::Repeated { waiting }));
+                }
+                if let Rule::SendNow { command, .. } = &rule {
+                    ensure!(*command == request, "two request IDs for one command");
+                }
+                let turn = Turn {
+                    id,
+                    generation: known.generation.context("the Hub has this session")?,
+                    now_ms: call.now_ms,
+                    before: load(state)?,
+                };
+                let message = match &rule {
+                    Rule::Submit { new, .. } if !again => new.cmid.clone(),
+                    Rule::SendDraft { cmid, .. } => cmid.clone(),
+                    _ => None,
+                };
+                let input = Input {
+                    facts: Facts {
+                        open,
+                        context,
+                        known: known.messages,
+                    },
+                    command: rule,
+                };
+                turn.decide(&self.cas, input, text, message, request)
+            }
+            ActorInput::Delivered(Delivered::Wake { payload, .. }) => {
+                let due = Due::deserialize(&payload)?;
+                // The session went back to the Hub, and its timers with it.
+                let Some(generation) = known.generation.filter(|now| *now == due.generation) else {
+                    return Ok(Decision::keep(done()));
+                };
+                let turn = Turn {
+                    id,
+                    generation,
+                    now_ms: call.now_ms,
+                    before: load(state)?,
+                };
+                // A wake sees no worker. The draft goes to the queue, and the
+                // Controller lets the queue go on.
+                let input = Input {
+                    facts: Facts {
+                        open: false,
+                        context: Context::Open,
+                        known: Vec::new(),
+                    },
+                    command: Rule::DraftDue {
+                        id: due.draft,
+                        at_ms: Some(due.at_ms),
+                    },
+                };
+                match turn.decide(&self.cas, input, None, None, None) {
+                    // A refused wake is over; the draft keeps its time.
+                    Err(error) if error.is::<Refused>() => Ok(Decision::keep(done())),
+                    decided => decided,
+                }
+            }
+            ActorInput::Delivered(_) => bail!("a session takes no messages yet"),
+        }
+    }
+}
+
+/// The payload of a wake.
+#[derive(Serialize, Deserialize)]
+struct Due {
+    draft: String,
+    at_ms: i64,
+    generation: u64,
+}
+
+const fn done() -> Reply {
+    Reply::Done {
+        events: Vec::new(),
+        sent: None,
+    }
+}
+
+fn load(state: Option<Value>) -> Result<State> {
+    let state = state.context("the session has no state")?;
+    Ok(snapshot::decode::<Session>(&serde_json::to_vec(&state)?)?)
+}
+
+fn begin(id: &str, identity: Identity, status: Status) -> Result<Decision<Value, Reply>> {
+    let state = snapshot::encode::<Session>(&State::new(identity, status))?;
+    let mut decision = Decision::change(serde_json::from_slice(&state)?, done());
+    let id = id.to_owned();
+    decision.rows = Some(Box::new(move |home, _| {
+        home.core::<SessionTables, _>(|tx| rows::take(tx, &id))
+    }));
+    Ok(decision)
+}
+
+/// A change of a row, in the order in which the rules asked for it.
+enum Change {
+    Put {
+        item: String,
+        body: Body,
+    },
+    Drop {
+        item: String,
+    },
+    Leaves {
+        epoch: u64,
+        item: String,
+        cmid: Option<String>,
+        origin: String,
+        sender: String,
+        effect_id: String,
+    },
+    Prompt {
+        epoch: u64,
+        stage: rows::Stage,
+        turn: Option<String>,
+    },
+    Message {
+        id: String,
+    },
+    Request {
+        id: String,
+        waiting: bool,
+    },
+}
+
+struct Turn<'a> {
+    id: &'a str,
+    generation: u64,
+    now_ms: i64,
+    before: State,
+}
+
+impl Turn<'_> {
+    fn decide(
+        self,
+        cas: &LocalCas,
+        input: Input,
+        text: Option<Text>,
+        message: Option<String>,
+        request: Option<String>,
+    ) -> Result<Decision<Value, Reply>> {
+        let ending = match &input.command {
+            Rule::Returned { .. } => rows::Stage::Returned,
+            Rule::NoTrace { .. } => rows::Stage::Parked,
+            _ => rows::Stage::Ended,
+        };
+        let out = Session::decide(&self.before, input, Now::from_unix_ms(self.now_ms))
+            .map_err(Refused)?;
+        let encoded = snapshot::encode::<Session>(&out.state)?;
+        let mut changes = Vec::new();
+        self.prompt_moves(&out.state, ending, &mut changes);
+        let (mut effects, mut wakes, mut sent) = (Vec::new(), Vec::new(), None);
+        let mut text = text.map(|text| serde_json::to_string(&text)).transpose()?;
+        for effect in out.effects {
+            match effect {
+                Effect::Put { id } => {
+                    ensure!(
+                        encoded.len() <= snapshot::MAX_BYTES - RESERVED_BYTES,
+                        "the session has too many prompts and drafts"
+                    );
+                    let json = text.take().context("the command has no text")?;
+                    let body = Body::stage(cas, json)?;
+                    changes.push(Change::Put { item: id, body });
+                }
+                Effect::Drop { id } => changes.push(Change::Drop { item: id }),
+                Effect::Send {
+                    id,
+                    cmid,
+                    epoch,
+                    origin,
+                    by,
+                } => {
+                    ensure!(sent.replace(epoch).is_none(), "two prompts at once");
+                    let effect_id =
+                        format!("session/{}/prompt/{}/{epoch}", self.id, self.generation);
+                    effects.push(NewEffect {
+                        effect_id: effect_id.clone(),
+                        class: EffectClass::Unverifiable,
+                        // Without the text, which is a row.
+                        payload: json!({
+                            "kind": "session.prompt",
+                            "session": self.id,
+                            "generation": self.generation,
+                            "epoch": epoch,
+                            "item": id,
+                            "cmid": cmid,
+                        }),
+                    });
+                    changes.push(Change::Leaves {
+                        epoch,
+                        item: id,
+                        cmid,
+                        origin: serde_json::to_string(&origin)?,
+                        sender: serde_json::to_string(&by)?,
+                        effect_id,
+                    });
+                }
+                Effect::Wake { id, at_ms } => {
+                    let due = Due {
+                        draft: id,
+                        at_ms,
+                        generation: self.generation,
+                    };
+                    wakes.push((at_ms, serde_json::to_value(due)?));
+                }
+                Effect::CommandEnded { command } => changes.push(Change::Request {
+                    id: command,
+                    waiting: false,
+                }),
+                Effect::CommandReopened { command } => changes.push(Change::Request {
+                    id: command,
+                    waiting: true,
+                }),
+            }
+        }
+        let repeated = |event: &Event| matches!(event, Event::Duplicate { .. });
+        let message = message.filter(|_| !out.events.iter().any(repeated));
+        changes.extend(message.map(|id| Change::Message { id }));
+        changes.extend(request.map(|id| {
+            Change::Request {
+                waiting: (out.state.queue.iter())
+                    .filter_map(|item| item.request.as_ref()?.command.as_ref())
+                    .any(|command| *command == id),
+                id,
+            }
+        }));
+        let events = out
+            .events
+            .iter()
+            .map(serde_json::to_value)
+            .collect::<Result<_, _>>()?;
+        let reply = Reply::Done {
+            events: out.events,
+            sent,
+        };
+        if out.state == self.before && changes.is_empty() && wakes.is_empty() {
+            return Ok(Decision::keep(reply));
+        }
+        let mut decision = Decision::change(serde_json::from_slice(&encoded)?, reply);
+        decision.events = events;
+        decision.effects = effects;
+        decision.wakes = wakes;
+        decision.rows = Some(self.write(changes));
+        Ok(decision)
+    }
+
+    /// What this command did to the prompt that was on its way before it.
+    fn prompt_moves(&self, after: &State, ending: rows::Stage, changes: &mut Vec<Change>) {
+        let Some(before) = &self.before.sent else {
+            return;
+        };
+        let now = (after.sent.as_ref()).filter(|sent| sent.epoch == before.epoch);
+        let turn_of = |state: &State| {
+            let current = state.flight.epoch == before.epoch;
+            state.flight.turn.clone().filter(|_| current)
+        };
+        let (stage, turn) = match now {
+            None => (ending, turn_of(&self.before)),
+            Some(sent) => {
+                let turn = turn_of(after);
+                if sent.stage == before.stage && turn == turn_of(&self.before) {
+                    return;
+                }
+                let stage = match sent.stage {
+                    Stage::Leaving => rows::Stage::Leaving,
+                    Stage::Delivered => rows::Stage::Delivered,
+                    Stage::Unconfirmed => rows::Stage::Unconfirmed,
+                };
+                (stage, turn)
+            }
+        };
+        changes.push(Change::Prompt {
+            epoch: before.epoch,
+            stage,
+            turn,
+        });
+    }
+
+    fn write(self, changes: Vec<Change>) -> crate::actor_runtime::CoreRows {
+        let (id, generation, at_ms) = (self.id.to_owned(), self.generation, self.now_ms);
+        Box::new(move |home, _| {
+            home.core::<SessionTables, _>(|tx| {
+                // The commit of a move could have come between.
+                ensure!(
+                    rows::generation(tx, &id)? == Some(generation),
+                    "the session has moved"
+                );
+                let key = |epoch| PromptKey {
+                    session: &id,
+                    generation,
+                    epoch,
+                };
+                for change in changes {
+                    match change {
+                        Change::Put { item, body } => rows::put_item(tx, &id, &item, body)?,
+                        Change::Drop { item } => rows::drop_item(tx, &id, &item)?,
+                        Change::Leaves {
+                            epoch,
+                            item,
+                            cmid,
+                            origin,
+                            sender,
+                            effect_id,
+                        } => {
+                            let prompt = rows::NewPrompt {
+                                item: &item,
+                                cmid: cmid.as_deref(),
+                                origin: &origin,
+                                sender: &sender,
+                                effect_id: &effect_id,
+                            };
+                            rows::prompt_leaves(tx, key(epoch), &prompt, at_ms)?;
+                        }
+                        Change::Prompt { epoch, stage, turn } => {
+                            rows::set_prompt(tx, key(epoch), stage, turn.as_deref(), at_ms)?;
+                        }
+                        Change::Message { id: message } => {
+                            rows::set_command(tx, &id, ClientId::Message(&message), false, at_ms)?;
+                        }
+                        Change::Request {
+                            id: request,
+                            waiting,
+                        } => {
+                            let request = ClientId::Request(&request);
+                            rows::set_command(tx, &id, request, waiting, at_ms)?;
+                        }
+                    }
+                }
+                Ok(())
+            })
+        })
+    }
+}
+
+#[cfg(test)]
+mod commands_tests;
