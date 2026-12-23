@@ -39,8 +39,8 @@ pub fn verify_translation(en_markdown: &str, translated_md: &str) -> ValidationO
     let en_no_code = strip_inline_code_spans(en_markdown);
     let zh_no_code = strip_inline_code_spans(translated_md);
 
-    let en_rfc = extract_rfc2119_keywords(&en_no_code);
-    let zh_rfc = extract_rfc2119_keywords(&zh_no_code);
+    let en_rfc = extract_rfc2119_keywords(&join_soft_breaks(&en_no_code));
+    let zh_rfc = extract_rfc2119_keywords(&join_soft_breaks(&zh_no_code));
     if en_rfc != zh_rfc {
         return ValidationOutcome::Unverified(format!(
             "RFC 2119 keyword mismatch (expected {}, got {})",
@@ -99,6 +99,25 @@ fn format_multiset(map: &BTreeMap<String, usize>) -> String {
         .join(", ")
 }
 
+/// Markdown renders a line break inside a paragraph as a space, also within a
+/// code span, and drops the indentation around it. Source text is hard-wrapped
+/// and a translation usually is not, so a wrap is not a difference.
+fn join_soft_breaks(text: &str) -> String {
+    if !text.contains('\n') {
+        return text.to_owned();
+    }
+    let mut joined = String::with_capacity(text.len());
+    for (index, line) in text.split('\n').enumerate() {
+        if index == 0 {
+            joined.push_str(line.trim_end());
+        } else {
+            joined.push(' ');
+            joined.push_str(line.trim());
+        }
+    }
+    joined
+}
+
 fn extract_inline_code_spans(text: &str) -> BTreeMap<String, usize> {
     let mut counts = BTreeMap::new();
     let bytes = text.as_bytes();
@@ -130,7 +149,7 @@ fn extract_inline_code_spans(text: &str) -> BTreeMap<String, usize> {
             }
         }
         if let Some(span) = found {
-            *counts.entry(span.to_owned()).or_insert(0) += 1;
+            *counts.entry(join_soft_breaks(span)).or_insert(0) += 1;
         } else {
             break;
         }

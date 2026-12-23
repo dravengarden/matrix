@@ -124,7 +124,9 @@ export function useDocReviewController(props: DocReviewProps) {
       Boolean(parsed?.document) && translation.allVerified && !translation.degradedReason,
     commenting: comment !== null,
   });
-  const canStageNotes = Boolean(compiled && (target.target || props.onPickNotesTarget) && !comment && !approval.quickApproval);
+  const canStageNotes = Boolean(
+    compiled && (target.target || props.onPickNotesTarget) && !comment && !approval.quickApproval,
+  );
   const move = (index: number, scroll = true) => {
     const next = Math.max(0, Math.min(index, blocks.length - 1));
     setCurrent(next);
@@ -147,7 +149,7 @@ export function useDocReviewController(props: DocReviewProps) {
   const startComment = () => {
     const block = blocks[current];
     if (!canAnnotate || !block || desktopCompositionActive()) return;
-    const mode = translation.degradedReason ? "en" : reading.mode;
+    const mode = translation.englishOnly ? "en" : reading.mode;
     const translatedQuote =
       mode !== "en" ? blockTranslatedQuote(block, translation.results) : undefined;
     setComment({

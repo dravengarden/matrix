@@ -94,6 +94,70 @@ fn validator_catches_inverted_rfc2119_and_mismatched_ids() {
 }
 
 #[test]
+fn validator_accepts_a_rewrapped_code_span_and_keyword() {
+    let en = "Run `nix develop -c\n  just verify` first. It MUST\n  NOT be skipped.";
+    let zh = "先运行 `nix develop -c just verify`。它 MUST NOT 被跳过。";
+    assert_eq!(verify_translation(en, zh), ValidationOutcome::Verified);
+    // Only a line wrap is equivalent; other text still has to match exactly.
+    let changed = "先运行 `nix develop -c  just verify`。它 MUST NOT 被跳过。";
+    assert!(matches!(
+        verify_translation(en, changed),
+        ValidationOutcome::Unverified(msg) if msg.contains("inline code")
+    ));
+    let inverted = "先运行 `nix develop -c just verify`。它 MUST 被跳过。";
+    assert!(matches!(
+        verify_translation(en, inverted),
+        ValidationOutcome::Unverified(msg) if msg.contains("RFC 2119")
+    ));
+}
+
+#[tokio::test]
+async fn a_cache_only_lookup_returns_hits_and_calls_no_provider() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::connect("sqlite::memory:", dir.path().join("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    let stub = Arc::new(StubTranslator {
+        calls: AtomicUsize::new(0),
+        delay: None,
+        outputs: HashMap::from([("b0".to_owned(), "已缓存。".to_owned())]),
+        tokens: 1,
+    });
+    let coordinator = Arc::new(TranslationCoordinator::with_upstream(stub.clone()));
+    let route = RouteIdentity::from_preferences(&DocTranslationPreferences::default());
+    coordinator
+        .translate_blocks(
+            Some(store.clone()),
+            route.clone(),
+            api_scope("owner"),
+            "zh-CN".to_owned(),
+            vec![block("b0", "Cached.")],
+            2,
+            10_000,
+        )
+        .await;
+    let hits = super::service::cached_results(
+        Some(&store),
+        &route,
+        "zh-CN",
+        &[block("miss", "Not cached."), block("moved", "Cached.")],
+    )
+    .await;
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].id, "moved");
+    assert_eq!(hits[0].block_hash, "h-moved");
+    assert_eq!(hits[0].status, BlockStatus::Verified);
+    assert!(hits[0].cached);
+    assert_eq!(stub.calls.load(Ordering::SeqCst), 1);
+    assert!(
+        super::service::cached_results(None, &route, "zh-CN", &[block("b0", "Cached.")])
+            .await
+            .is_empty()
+    );
+}
+
+#[test]
 fn route_hash_isolates_same_model_across_endpoints() {
     let codex_prefs = DocTranslationPreferences {
         reasoning_effort: "none".to_owned(),
