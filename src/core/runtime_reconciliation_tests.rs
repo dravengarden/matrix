@@ -224,6 +224,7 @@ pub(super) fn restored_busy(id: &str) -> RestoredSession {
             provider_update: None,
             provider_update_available: None,
             resource_wait: None,
+            resource_wait_kind: None,
             next_schedule_ms: None,
             owner_user_id: None,
             owner_username: None,
@@ -629,4 +630,66 @@ fn model_idle_ignores_tool_progress_and_busy_heartbeats() {
         hub.push(id, event);
         assert!(hub.session_model_idle_for(id).unwrap() < std::time::Duration::from_secs(5));
     }
+}
+
+#[test]
+fn a_stop_is_remembered_until_its_turn_ends_or_the_session_starts_anew() {
+    let hub = Hub::new();
+    hub.restore_reconciling_runtime(vec![restored_busy("s")]);
+    let cut_off = || {
+        let sessions = hub.inner.sessions.lock();
+        hub.cut_off_by_restart(&sessions["s"])
+    };
+    hub.note_stop_asked("s");
+    hub.record_restart_interruption("s");
+    assert!(!cut_off(), "somebody had stopped the turn");
+    hub.set_status("s", Status::Starting, None);
+    assert!(!hub.is_stop_asked("s"));
+    hub.set_status("s", Status::Busy, None);
+    hub.record_restart_interruption("s");
+    assert!(cut_off(), "that stop was for the turn before");
+
+    // A later stop takes the right away again.
+    hub.note_stop_asked("s");
+    assert!(!cut_off());
+
+    hub.set_status("s", Status::Running, None);
+    hub.set_status("s", Status::Busy, None);
+    hub.complete_turn("s");
+    assert!(!hub.is_stop_asked("s"), "the turn ended");
+
+    // Nothing runs, so there is nothing to remember.
+    hub.set_status("s", Status::Running, None);
+    hub.note_stop_asked("s");
+    assert!(!hub.is_stop_asked("s"));
+}
+
+#[test]
+fn whoever_goes_on_ends_an_earlier_stop() {
+    let stopped = || {
+        let hub = Hub::new();
+        hub.restore_reconciling_runtime(vec![restored_busy("s")]);
+        hub.note_stop_asked("s");
+        hub.record_restart_interruption("s");
+        let (tx, sent) = tokio::sync::mpsc::channel(4);
+        hub.set_dispatch_tx(tx);
+        assert!(hub.is_stop_asked("s"));
+        (hub, sent)
+    };
+    let person = &crate::prompt_origin::RequestCaller::Person;
+
+    let (hub, mut sent) = stopped();
+    hub.submit("s", "go on".into(), vec![], Some("p".into()), person);
+    assert!(sent.try_recv().is_ok());
+    assert!(!hub.is_stop_asked("s"), "a prompt of a person");
+
+    let (hub, _sent) = stopped();
+    hub.lift_automatic_hold("s");
+    assert!(!hub.is_stop_asked("s"), "a retry, or a turn that ended");
+
+    // Pausing, or another report of the interruption, ends nothing.
+    let (hub, _sent) = stopped();
+    hub.set_paused("s", true);
+    hub.set_status("s", Status::Interrupted, None);
+    assert!(hub.is_stop_asked("s"));
 }

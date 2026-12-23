@@ -642,6 +642,10 @@
     "call:sync_apply_as": 3,
     "call:sync_value": 1
   },
+  "components/server-runtime/src/server/home_domains.rs": {
+    "call:move_experiments": 1,
+    "call:move_receipts": 1
+  },
   "components/server-runtime/src/server/library.rs": {
     "call:begin_archive": 1,
     "call:begin_restore": 1,
@@ -1270,6 +1274,7 @@
     "setting:SESSION_STARTUP_CLEANUP_PREFIX": 3,
     "setting:SESSION_STARTUP_HISTORY_PREFIX": 3,
     "setting:SESSION_STEER_RESERVATIONS_PREFIX": 3,
+    "setting:SESSION_STOP_ASKED_PREFIX": 3,
     "setting:SESSION_SUBAGENT_PARENT_PREFIX": 3,
     "setting:SESSION_SUBAGENT_POLICY_PREFIX": 3,
     "setting:SESSION_SWARM_IDENTITY_PREFIX": 3,
@@ -1371,6 +1376,13 @@
   "components/store/src/store/agents/sequence/adoption.rs": {
     "call:create_agent": 3,
     "call:replace_agent": 1
+  },
+  "components/store/src/store/agents/sequence/neighbours.rs": {
+    "call:create_agent": 2,
+    "call:replace_agent": 1,
+    "ordering:settings": 3,
+    "sql:insert_into:settings": 1,
+    "sql:update:provider_account_registries": 1
   },
   "components/store/src/store/agents/stable.rs": {
     "call:write_agent": 1
@@ -2565,9 +2577,11 @@
   },
   "src/core/runtime_reconciliation.rs": {
     "call:record_restart_interruption_at": 1,
+    "call:set_setting": 2,
     "call:set_status_if_revision": 1,
     "call:settle_restart": 4,
-    "ordering:sessions": 4
+    "ordering:sessions": 4,
+    "setting:SESSION_STOP_ASKED_PREFIX": 1
   },
   "src/core/session_agent_advance.rs": {
     "call:apply_canonical_hot_log": 1,
@@ -2872,6 +2886,7 @@
     "call:clear_pending": 1,
     "call:create_session": 1,
     "call:mark_context_rolled_over": 1,
+    "call:note_stop_asked": 2,
     "call:reserve_session_id_with": 3,
     "call:set_active_turn_compacting": 1,
     "call:set_owner_config_preference": 1,

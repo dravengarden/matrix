@@ -420,14 +420,16 @@ impl Hub {
         }
     }
 
-    /// Only the original, undelivered queue head can retry after a crash.
+    /// Only the original, undelivered queue head can retry after a crash or
+    /// after a restart that cut the turn off.
     /// Resolve its current row id since requeueing assigns a new one.
     pub fn returned_dispatch_head(&self, id: &str) -> Option<String> {
         let wait = self.setting(&resource_wait_key(id))?;
         self.inspect_session(id, |session| {
             let head = session.queue.first()?;
             let status = rule_status(session.meta.status);
-            request::returned_dispatch(Some(&wait), status, head_facts(head))
+            let cut_off = self.cut_off_by_restart(session);
+            request::returned_dispatch(Some(&wait), status, cut_off, head_facts(head))
                 .then(|| head.id.clone())
         })?
     }

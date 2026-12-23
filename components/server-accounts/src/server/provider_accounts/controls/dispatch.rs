@@ -6,7 +6,7 @@
 use super::*;
 
 fn state_changed() -> String {
-    wait("the account's state changed; send again")
+    wait(wait_reason::ACCOUNT_CHANGED)
 }
 
 /// The account gate of every dispatch of `session` (user prompts and
@@ -67,7 +67,7 @@ impl Controls {
                     Gate::Park(reason) => Err(wait(&reason)),
                     Gate::Proceed {
                         clears_rate_limit: true,
-                    } => Err(wait("the account's rate limit changed; send again")),
+                    } => Err(wait(wait_reason::LIMIT_CHANGED)),
                     Gate::Proceed {
                         clears_rate_limit: false,
                     } => Ok(()),

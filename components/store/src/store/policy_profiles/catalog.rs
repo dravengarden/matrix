@@ -9,7 +9,7 @@ use anyhow::{Result, ensure};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
-pub(super) fn skill(name: &str, runtime: &str) -> Resource {
+pub(in crate::store) fn skill(name: &str, runtime: &str) -> Resource {
     let Some(def) = catalog::get(name) else {
         return Resource::CatalogRef(name.to_owned());
     };
@@ -48,7 +48,12 @@ fn explicit(owner: &str, value: &Value) -> Option<Vec<Resource>> {
     )
 }
 
-fn seed_id(owner: &str, source: &str, digest: &str, prefix: &str) -> Result<String> {
+pub(in crate::store) fn seed_id(
+    owner: &str,
+    source: &str,
+    digest: &str,
+    prefix: &str,
+) -> Result<String> {
     let key = Sha256::digest(canonical(&(owner, source, &digest))?.as_bytes());
     let id =
         crate::model::short_id::mint_deterministic(prefix, &key, crate::model::short_id::TIER_L);

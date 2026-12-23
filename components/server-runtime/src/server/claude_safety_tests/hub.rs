@@ -13,7 +13,7 @@ use tokio::task::JoinHandle;
 use super::login::{self, MACHINE};
 use super::machine::Machine;
 use super::{Controller, End};
-use crate::account_controls::AccountState;
+use crate::account_controls::{AccountState, Transition};
 use crate::acp::AgentCommand;
 use crate::agent_model::Status;
 use crate::core::{
@@ -303,6 +303,27 @@ impl HubController {
         while !runtime.connected() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
+    }
+}
+
+impl HubController {
+    /// A signal of the account's backend puts it in `state`.
+    pub(super) async fn signal_account(&self, state: AccountState, until_ms: Option<i64>) {
+        let controls = &self.fixture.state;
+        let store = controls.store.as_ref().unwrap();
+        let account = login::profile(store).await.account_id;
+        let signal = Transition {
+            state,
+            reason: state.as_str().into(),
+            stop_units: false,
+            until_ms,
+        };
+        let written = provider_accounts::controls::of(&controls.accounts)
+            .unwrap()
+            .raise(account.as_str(), OWNER_ID, "claude-code", &signal)
+            .await
+            .unwrap();
+        assert!(written, "{state:?}");
     }
 }
 

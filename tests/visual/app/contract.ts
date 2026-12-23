@@ -26,6 +26,9 @@ export interface Controls {
   /** The open session's Machine leaves; the Controller stays. */
   machineOffline(): void;
   queue(count: number): void;
+  /** A prompt of the open session waits: for its turn to start, or because a
+   * person must look after the account. `null` ends the wait and sends it. */
+  accountWait(what: "start_turn" | "hold" | null): void;
   drafts(count: number): void;
   plan(count: number): void;
   toolCall(): void;
