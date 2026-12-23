@@ -53,7 +53,7 @@ mod tests {
                 // Both are sorted again by `arrange_sessions`.
                 "store/restore.rs",
                 "store/sqlite.rs",
-                "store/sqlite/startup.rs",
+                "store/sqlite/startup/index_reads.rs",
             ]
         );
     }
