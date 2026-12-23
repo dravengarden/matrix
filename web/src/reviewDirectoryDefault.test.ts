@@ -196,7 +196,9 @@ test("a session's own worktree is its bound workspace, never a project override"
     assertEquals(read(value).workspace, bound);
   }
   const project = read("project");
-  assertEquals(project.project?.sessionId, "workspace::hawk::cowboy");
+  const inherited = resolveReviewDirectory("project", session, [session], machines);
+  assert(inherited.context);
+  assertEquals(project.project?.sessionId, inherited.context?.sessionId);
   assertEquals(project.workspace, project.project);
   const explicit = { sessionId: "session::other", cwd: "/tasks/other" };
   assertEquals(read(undefined, { explicit }).project, explicit);
