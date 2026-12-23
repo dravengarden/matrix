@@ -25,7 +25,8 @@ fn stopped_first(rows: &[Definition]) -> Vec<&ExperimentRecord> {
 macro_rules! impl_definitions_backend {
     (
         $storage:ty, $db:ty, $copy:ident, $experiment:ident, $revision:ident, $proposal:ident,
-        $audit:ident, $snapshot:ident, $after_audit:expr
+        $audit:ident, $snapshot:ident, $last_audit:literal,
+        $forget_last_audit:expr, $set_last_audit:literal
     ) => {
         /// A row that is already newer stays: two copies can overtake each other.
         async fn $copy(tx: &mut sqlx::Transaction<'_, $db>, rows: &[Definition]) -> Result<()> {
@@ -92,6 +93,7 @@ macro_rules! impl_definitions_backend {
                     revisions: all!("experiment_revisions", $revision),
                     proposals: all!("experiment_proposals", $proposal),
                     audit: all!("experiment_audit_log", $audit),
+                    last_audit: sql::query_scalar($last_audit).fetch_one(&self.pool).await?,
                     snapshots: all!("experiment_decision_snapshots", $snapshot),
                 }
                 .sorted())
@@ -100,23 +102,33 @@ macro_rules! impl_definitions_backend {
             pub(super) async fn copy_definitions(&self, rows: &[Definition]) -> Result<()> {
                 let mut tx = sql::begin(&self.pool).await?;
                 $copy(&mut tx, rows).await?;
+                Self::fence_assignments(&mut tx, rows).await?;
                 sql::commit(tx).await?;
+                Ok(())
+            }
+
+            async fn fence_assignments(
+                tx: &mut sqlx::Transaction<'_, $db>,
+                rows: &[Definition],
+            ) -> Result<()> {
+                for row in rows {
+                    sql::query(
+                        "UPDATE session_experiment_assignments SET exposure_state='fenced' \
+                         WHERE experiment_id=$1 AND arm_id IS NOT NULL AND experiment_revision<$2 \
+                         AND exposure_state<>'fenced'",
+                    )
+                    .bind(&row.record.id)
+                    .bind(row.fenced_below)
+                    .execute(&mut **tx)
+                    .await?;
+                }
                 Ok(())
             }
 
             pub(super) async fn restore_definitions(&self, rows: &Definitions) -> Result<()> {
                 let mut tx = sql::begin(&self.pool).await?;
                 $copy(&mut tx, &rows.experiments).await?;
-                for row in &rows.experiments {
-                    sql::query(
-                        "UPDATE session_experiment_assignments SET exposure_state='fenced' \
-                         WHERE experiment_id=$1 AND arm_id IS NOT NULL AND experiment_revision<$2",
-                    )
-                    .bind(&row.record.id)
-                    .bind(row.fenced_below)
-                    .execute(&mut *tx)
-                    .await?;
-                }
+                Self::fence_assignments(&mut tx, &rows.experiments).await?;
                 for row in &rows.revisions {
                     sql::query(
                         "INSERT INTO experiment_revisions \
@@ -132,9 +144,16 @@ macro_rules! impl_definitions_backend {
                     .await?;
                 }
                 Self::restore_decisions(&mut tx, rows).await?;
-                let after: Option<&str> = $after_audit;
-                if let Some(statement) = after {
-                    sql::query(statement).execute(&mut *tx).await?;
+                if rows.last_audit > 0 {
+                    // The next entry must not get an ID that was in use.
+                    let forget: Option<&str> = $forget_last_audit;
+                    if let Some(statement) = forget {
+                        sql::query(statement).execute(&mut *tx).await?;
+                    }
+                    sql::query($set_last_audit)
+                        .bind(rows.last_audit)
+                        .execute(&mut *tx)
+                        .await?;
                 }
                 sql::commit(tx).await?;
                 Ok(())
@@ -238,11 +257,9 @@ impl_definitions_backend!(
     decode_proposal_row_pg,
     decode_audit_row_pg,
     decode_snapshot_row_pg,
-    // The next entry must not get an ID that came back.
-    Some(
-        "SELECT setval(pg_get_serial_sequence('experiment_audit_log','id'), \
-         (SELECT COALESCE(MAX(id),0)+1 FROM experiment_audit_log), false)"
-    )
+    "SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM experiment_audit_log_id_seq",
+    None,
+    "SELECT setval('experiment_audit_log_id_seq', $1)"
 );
 
 impl_definitions_backend!(
@@ -254,5 +271,7 @@ impl_definitions_backend!(
     decode_proposal_row_sqlite,
     decode_audit_row_sqlite,
     decode_snapshot_row_sqlite,
-    None
+    "SELECT COALESCE(MAX(seq),0) FROM sqlite_sequence WHERE name='experiment_audit_log'",
+    Some("DELETE FROM sqlite_sequence WHERE name='experiment_audit_log'"),
+    "INSERT INTO sqlite_sequence(name,seq) VALUES('experiment_audit_log',$1)"
 );

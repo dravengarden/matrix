@@ -2,7 +2,7 @@
 //! They are in the main Store, or in the Home ledger.
 use super::{
     StorageBackend, Store,
-    ledger_place::{Domain as _, main, receipts_here},
+    ledger_place::{main, receipts_here},
 };
 use crate::store::observed_sql as sql;
 use anyhow::Result;
@@ -66,7 +66,7 @@ impl Store {
             receipts_here!(),
             " ON CONFLICT DO NOTHING"
         );
-        let place = ReceiptTables::place(self).stay().await?;
+        let place = self.stay::<ReceiptTables>().await?;
         if let Some(home) = place.home() {
             let key = key(owner, parent, operation);
             return home.admit(key, request_hash.into(), now_ms).await;
@@ -140,7 +140,7 @@ impl Store {
         parent: &str,
         operation: &str,
     ) -> Result<Option<(String, Option<String>)>> {
-        let place = ReceiptTables::place(self).stay().await?;
+        let place = self.stay::<ReceiptTables>().await?;
         match place.home() {
             Some(home) => home.receipt(key(owner, parent, operation)).await,
             None => self.main_receipt(owner, parent, operation).await,
@@ -155,7 +155,7 @@ impl Store {
         result: &Value,
     ) -> Result<()> {
         let encoded = serde_json::to_string(result)?;
-        let place = ReceiptTables::place(self).stay().await?;
+        let place = self.stay::<ReceiptTables>().await?;
         let finished = if let Some(home) = place.home() {
             home.finish(key(owner, parent, operation), encoded).await?
         } else {
@@ -218,7 +218,7 @@ impl Store {
             "not an unsent supervision reservation"
         );
         let encoded = serde_json::to_string(previous)?;
-        let place = ReceiptTables::place(self).stay().await?;
+        let place = self.stay::<ReceiptTables>().await?;
         if let Some(home) = place.home() {
             let key = key(owner, parent, operation);
             return home.reopen(key, encoded, hash.into()).await;
@@ -239,15 +239,48 @@ impl Store {
         ))
     }
 
+    /// The rows of sessions that no longer exist, which stay in the main Store.
+    async fn supervisions_of_deleted(
+        &self,
+        owner: &str,
+        before: &(i64, String, String),
+    ) -> Result<Vec<Supervision>> {
+        Ok(main!(
+            self,
+            db,
+            sql::query_as(
+                "SELECT o.parent_session_id,o.operation_id,o.result,o.created_at_ms \
+                 FROM agent_api_operations o WHERE o.owner_user_id=$1 AND o.operation_id LIKE 'sa-%' \
+                 AND (o.created_at_ms,o.operation_id,o.parent_session_id)<($2,$3,$4) \
+                 AND NOT EXISTS(SELECT 1 FROM sessions s WHERE s.id=o.parent_session_id)"
+            )
+            .bind(owner)
+            .bind(before.0)
+            .bind(&before.1)
+            .bind(&before.2)
+            .fetch_all(&db.pool)
+            .await?
+        ))
+    }
+
     /// Bounded, newest first; pending means unknown and must never be replayed.
     pub async fn superagent_activity(
         &self,
         owner: &str,
         before: &(i64, String, String),
     ) -> Result<Vec<Value>> {
-        let place = ReceiptTables::place(self).stay().await?;
+        let place = self.stay::<ReceiptTables>().await?;
         let rows: Vec<Supervision> = if let Some(home) = place.home() {
-            home.supervisions(owner.into(), before.clone()).await?
+            let mut rows = home.supervisions(owner.into(), before.clone()).await?;
+            let left = home.left_sessions().await?;
+            if !left.is_empty() {
+                let mut stayed = self.supervisions_of_deleted(owner, before).await?;
+                stayed.retain(|row| left.contains(&row.0));
+                rows.append(&mut stayed);
+                rows.sort_by(|a, b| (b.3, &b.1, &b.0).cmp(&(a.3, &a.1, &a.0)));
+                rows.truncate(100);
+            }
+            rows
         } else {
             let rows = main!(self, db, sql::query_as(
                 "SELECT parent_session_id,operation_id,result,created_at_ms FROM agent_api_operations \
