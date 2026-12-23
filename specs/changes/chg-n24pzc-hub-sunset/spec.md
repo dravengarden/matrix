@@ -850,6 +850,40 @@ Where the actor checks it:
 | H42 | The configuration of the worker is not applied yet | `reserve_for_write` | Handler | The same function | Slice 2 `a_hold_that_comes_during_the_preflight_stops_the_prompt` |
 | H43 | The account closes, or its turn is not there, when the frame is written | `account_gate::admits` | Handler | The same function. The command waits in the transport as today | Slice 2 `the_claude_safety_suite_passes_on_the_actor` |
 | H44 | The prompt cannot be stored before it is sent | `admit_and_track_prompt` | Handler | The effect is stored in the turn, before the handler runs | `a_prompt_its_text_and_its_effect_are_one_commit` |
+| H45 | The session was interrupted by more than a restart, and an automatic prompt came back | `retry_waiting_sessions`, `returned_dispatch_head`, `cut_off_by_restart` | Rules | Not there yet: see "After an interruption" | `a_session_that_was_stopped_waits_for_a_person`, Slice 2 `an_interrupted_session_retries_as_in_the_hub` |
+
+**After an interruption** (H45). An automatic prompt that certainly did not
+leave starts an interrupted session again only when nothing but a restart ended
+the turn.
+
+This rule is for a prompt that came back. A new wakeup, completion notice or
+other automatic prompt still starts an interrupted session, also one that a
+person stopped, when its queue is empty and no hold applies
+(`an_automatic_prompt_revives_a_stopped_session_with_an_empty_queue`). That is
+today's deliberate behaviour, and the actor keeps it until the owner decides
+otherwise.
+
+The actor copies these parts:
+
+1. `request::returned_dispatch` with its argument `cut_off`, and
+   `request::retires`, which keeps the wait of a prompt that may not go.
+2. `restart::cut_off`. The actor knows the origin when it interrupts the turn,
+   so it stores `restart::Interruption` in its state instead of reading it from
+   the text of the newest lifecycle event.
+3. The stop that somebody asked for (`session_stop_asked:` in the Hub). It is
+   noted before the worker is told, and the stop never waits for the Store. It
+   ends when that turn ends, a prompt of a person leaves, a person retries or
+   resumes, or the session starts again. A stop command of the actor sets it in
+   its own turn; if that commit fails, the stop still goes to the worker. Import
+   carries it.
+4. The reason `wait_reason::STOPPED`, of the kind `stopped`.
+5. A stop also ends the right to the retry of the execution Machine
+   (`awaits_target`) for an automatic prompt.
+
+The retry has no path of its own: it takes one turn of H25 and H28 and passes
+H23 to H44. A refusal before the worker starts is tried again at each tick of
+2 seconds at most, without a start. A start that fails makes the session
+crashed, and there H16 allows one more start.
 
 Conditions for the tests and for the lane, decided on 2026-12-23:
 
@@ -1507,7 +1541,7 @@ methods of the Store as before.
   seen failures as new and push them again, so the host has to refuse it. Built, and neither read nor written by a release yet:
   `READER` and `WRITES` are unchanged.
 - **The move** has the common steps of `store/ledger_place.rs`
-  ([domains.md](domains.md#built-and-not-in-use)): a person starts it, and reads
+  ([domains.md](domains.md#built-and-what-a-release-does)): a person starts it, and reads
   and writes wait until it is done. One ledger commit decides. A failed move
   leaves them in the main Store. There is no way back; the rollback floor is the
   protection.
@@ -1693,8 +1727,8 @@ Home ledger and its backup. The live cache has 365 rows and 45 kB.
 
 ### Moving the catalog
 
-No actor is written yet. The old answers are recorded, and the rules and most
-reads outside a change are in one place each. The tables named "catalog" are four things.
+The actor, its rows and the import exist, but no Home runs the actor and nothing
+calls the import. All reads and writes use the main Store. The tables named "catalog" are four things.
 Rows are from the live database of 2026-12-22.
 
 | Tables | What they are | Rows | Goes to |
@@ -1757,6 +1791,23 @@ path and the actor both call. One actor, and not one per Agent, because a profil
 can be shared and a route names several Agents. It replaces the `agent:<id>` slot
 that the table of actors plans.
 
+The code is `store/agents/home.rs` (command, decision, import), `home/rows.rs`
+(tables), `home/change.rs` (what one change makes of the rows) and
+`server/catalog.rs` (the actor). A turn reads all rows of its owner, decides on a
+copy, and stores the difference in its commit. The live owner has under 100 rows.
+
+- The caller decides first, on what it read, with the same function. It mints the
+  new IDs and sends them with the command. The actor decides again on the
+  committed rows, so a command made from older rows is refused.
+- The approval check for a wider pin stays where it was. The caller calls it
+  during its decision, and only then does the command carry the digest of that
+  adoption. The actor stores a wider adoption only with exactly that digest.
+- The caller keeps what needs other tables: accounts and the slug from them,
+  folders, the hold on automations, and the Portolan journal. The reply has the
+  journal's texts in order. How they reach the main Store is part of step 4.
+- A name, slug or key that another Agent has gives `agent_conflict`. The SQL
+  tables answer an edit like this with the database's own constraint error.
+
 `Store` keeps its interface and gets one source: main tables, ledger, or
 **lost**. Reads use the ledger's read-only connections, which work before the
 Home opens. A moved catalog that cannot be read is an error for every reader. It
@@ -1770,17 +1821,32 @@ never held across a prompt, a network call or a Machine call. Pins are immutable
 so only "is this still the head" and "is it archived" need it. After Stage 8 the
 session's own command carries the pins and the barrier goes away.
 
+**Folders and an open replacement.** A replacement preview holds the
+`folder_revision` of each folder that names the Agent. A trigger raises that
+revision on every update of a folder row, on both databases, so a replacement
+raises it too. The Hub writes all folders of an owner together. So any folder
+change of that owner refuses an open preview with `agent_conflict`. This stays:
+the folder part of the check belongs to the caller, and the actor checks the
+Agent, its aliases and its routes.
+
 **Defaults** stay in `settings`. Their shadow profile is derived, and none exists
 today. After the move the reader computes it, and a difference is refused as now.
 
 **The seeds at start** (`index_catalog`, `index_agent_resources`) insert missing
-rows with fixed IDs. After the move the actor does it, with the same IDs.
+rows, the first with fixed IDs. After the move the actor does it
+(`Change::Seed`), with the same rows.
 
 **The move** follows preferences: a mark closes the tables, all rows are read,
 one ledger commit stores and compares them and records counts and a digest, and
-that commit decides. It can be repeated until then. The old rows stay. It needs a
-new ledger format, and the rollback floor must first refuse releases that cannot
-read it. A person starts it; no release or restart does.
+that commit decides. It can be repeated until then. The old rows stay. A person
+starts it; no release or restart does. The import without the mark is written
+(`Store::import_catalog`).
+
+**Ledger format 10** means "the catalog is in the ledger". The number is reserved
+as `ledger_format::CATALOG`, see the table under "Rollback floor".
+The import records it in its commit. It is not in `WRITES`, and `READER` stays
+below it, so the import refuses with `rollback_release_unverified`. It also
+refuses until the host's rollback floor reaches 10.
 
 **Order.**
 
@@ -1791,8 +1857,13 @@ read it. A person starts it; no release or restart does.
    Behavior the same, no move. Not in the source yet: reads that join other
    tables (supply, admission shadow, session agents, the target of a binding,
    Portolan baseline, Store copy).
-3. Build actor, rows and import, not connected. `agents` belongs to this track.
-4. Add the barrier. Run both sources side by side in tests.
+3. Done: actor, rows and import, not connected. `agents` belongs to this track.
+   `server/catalog/tests.rs` gives random changes to the tables and to the actor
+   and compares all rows, refusals and journal texts. It also interrupts and
+   kills the import at each point.
+4. Add the second read source and the barrier, send the changes to the actor, and
+   bring the journal's texts to the main Store. Run both sources side by side in
+   tests.
 5. Move, on request, after Claude sessions (Stage 8). Supply follows accounts.
 
 **What proves that Claude sees the same.** `claude_safety_tests/launch.rs::a_claude_launch_from_the_catalog_is_unchanged`
@@ -1801,7 +1872,7 @@ snapshot with its digest, and the `StartSession` that a fake Machine gets.
 `a_claude_launch_with_a_skill_and_a_server_is_unchanged` does the same with a
 Skill and an MCP server, and records the tools that the Machine is asked for.
 `store/agents/sequence/adoption.rs` shows when the approval for a wider pin is
-asked, and that a refused adoption or replacement writes nothing. Step 3 adds the
+asked, and that a refused adoption or replacement writes nothing. Step 4 adds the
 comparison of both sources:
 
 - `agents/policy/parity.rs::a_claude_launch_is_byte_identical_from_both_catalogs`:

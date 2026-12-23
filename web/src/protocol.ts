@@ -326,6 +326,12 @@ export interface SessionMeta extends AgentBinding {
    *  none is waiting or an update is already in progress. Transient. */
   provider_update_available?: ProviderUpdateAvailable;
   resource_wait?: string;
+  /** What that wait is for: `start_turn` another session of the account just
+   *  started, `transient` a Machine, memory, a workspace or a record being
+   *  written. Both end by themselves. `stopped`: the session was interrupted
+   *  and a person has to send the message. Absent with a reason: it may be a
+   *  hold of the account (or an older Controller sent it). */
+  resource_wait_kind?: "start_turn" | "transient" | "stopped";
   /** Full latest ACP usage update. `raw` retains optional standard cost and
    * provider `_meta` rate-limit fields for the Info → Usage panel. */
   usage?: {

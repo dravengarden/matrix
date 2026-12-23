@@ -1,4 +1,4 @@
-//! The receipts in the Home ledger, and the way there and back. Not in use.
+//! The receipts in the Home ledger, and the way there and back.
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
@@ -15,7 +15,7 @@ use crate::{
     ledger_format,
     store::{
         StorageBackend, Store,
-        ledger_place::{Domain, Home, Place, Return, main},
+        ledger_place::{Domain, DomainPlace, Home, Place, Return, main},
         observed_sql as sql,
     },
 };
@@ -308,6 +308,10 @@ impl Store {
     /// When the main Store cannot be read.
     pub async fn locate_receipts(&self, home: Option<PathBuf>) -> Result<()> {
         self.locate_domain::<ReceiptTables>(home).await
+    }
+
+    pub async fn receipts_place(&self) -> DomainPlace {
+        self.place_of::<ReceiptTables>().await
     }
 
     /// Give receipts that are in the ledger the open Home.

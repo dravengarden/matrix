@@ -39,7 +39,10 @@ pub const LIBRARY_ORDERS: u32 = 7;
 pub const NOTIFICATIONS: u32 = 8;
 /// The incidents are in the ledger.
 pub const INCIDENTS: u32 = 9;
-// 10 is for the catalog.
+/// Agents, what they may use, and routes are in the ledger. Nothing puts it in
+/// use yet: `READER` reaches this number only in a release that starts sessions
+/// from there.
+pub const CATALOG: u32 = 10;
 /// Transcripts of sessions are in the ledger, no longer in the main Store.
 /// `READER` reaches this number only in a release that shows, continues and
 /// forks such a session. Until then nothing may put it in use.
@@ -48,7 +51,7 @@ pub const TRANSCRIPTS: u32 = 11;
 // sessions that are actors.
 
 /// The newest format this release reads.
-pub const READER: u32 = PREFERENCES;
+pub const READER: u32 = EXPERIMENTS;
 /// The formats this release puts in use. A newer one does not imply an older.
 pub const WRITES: &[u32] = &[PREFERENCES];
 /// The newest of `WRITES`; 0 while there is none.

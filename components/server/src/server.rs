@@ -176,6 +176,7 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
         .await?;
         let mut store = automation_store(store, Arc::clone(&runtime_restrictions));
         startup_restore::locate_domains(&args, store.as_ref()).await?;
+        let (project_placement, home_files) = home_domains::open_placement(&args)?;
         let (mirror, portolan) = start_portolan(&args, &store, &shutdown_rx).await?;
         let plugin_storage = match store.as_ref() {
             Some(store) => store.plugin_storage(plugin_dir.clone()),
@@ -338,10 +339,7 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
             code_cache,
             code_navigation_admission: args.code_navigation_admission
                 == crate::serve_args::CodeNavigationAdmission::Candidate,
-            project_placement: crate::project_placement::Store::new(
-                &args.data_dir,
-                args.execution_runtime_machine,
-            )?,
+            project_placement,
             colocated_machines: args.colocated_machines.iter().cloned().collect(),
             allow_colocated_trusted_unattended: args.allow_colocated_trusted_unattended,
             zed_adapter_socket: args.zed_adapter_socket,
@@ -361,7 +359,7 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
 
         let (runtime_router, hub) = (Arc::clone(&state.runtime_router), state.hub.clone());
         let serving = serve_axum(
-            (args.bind, args.home_admission_config),
+            (args.bind, args.home_admission_config, home_files),
             args.data_dir.clone(),
             state,
             shutdown_tx,
@@ -942,10 +940,14 @@ fn start_session_recovery(state: &Arc<AppState>) {
 async fn start_home_actors(
     home: Option<&home_admission_http::startup::OpenedHomeAdmission>,
     state: &Arc<AppState>,
-) {
+    files: home_domains::Files,
+) -> Option<Arc<home_domains::HomeDomains>> {
     startup_phases::done("home");
+    let mut domains = None;
     // Before anything that edits them once they are in the Home.
     if let Some(home) = home {
+        let (store, placement) = (state.store.as_ref(), &state.project_placement);
+        domains = home_domains::connect(store, placement, files, &home.service).await;
         principal::start(state.store.as_ref(), &home.service).await;
         matrix_server_runtime::server::doc_translation::start(state.store.as_ref(), &home.service)
             .await;
@@ -960,9 +962,7 @@ async fn start_home_actors(
     principal::connect_acknowledgements(state.store.as_ref(), service).await;
     connect_incidents(state.store.as_ref(), service).await;
     notifications::connect(state, service).await;
-    let Some(home) = home else {
-        return;
-    };
+    let home = home?;
     quota_actor::start(&state.accounts, &home.service).await;
     let mut effects = swarms::install(state, &home.service).await;
     effects.extend(automations::install(state, &home.service).await);
@@ -970,6 +970,7 @@ async fn start_home_actors(
     home.service
         .start_actors(effects, state.shutdown.clone())
         .await;
+    domains
 }
 
 /// Give the incidents the open Home, if it has them.
@@ -989,7 +990,7 @@ async fn connect_incidents(
 }
 
 async fn serve_axum(
-    (bind, home_config): (SocketAddr, Option<PathBuf>),
+    (bind, home_config, home_files): (SocketAddr, Option<PathBuf>, home_domains::Files),
     data_dir: PathBuf,
     state: Arc<AppState>,
     shutdown_tx: watch::Sender<bool>,
@@ -999,7 +1000,7 @@ async fn serve_axum(
 ) -> anyhow::Result<()> {
     startup_phases::done("runtime");
     let home = open_home_service(home_config.as_deref(), &state).await?;
-    start_home_actors(home.as_deref(), &state).await;
+    let home_domains = start_home_actors(home.as_deref(), &state, home_files).await;
     agents::policy::install(&state);
     agents::startup(&state).await;
     provider_accounts::browser::install_observer(&state.accounts);
@@ -1083,7 +1084,7 @@ async fn serve_axum(
     startup_phases::finish("routes");
 
     #[cfg(unix)]
-    let local_operator = local_operator::start(&data_dir, Arc::clone(&state))?;
+    let local_operator = local_operator::start(&data_dir, Arc::clone(&state), home_domains)?;
 
     lifetime.spawn_native_gc(&state)?;
     // Start retention only once the HTTP/WS listener exists. Its first sweep

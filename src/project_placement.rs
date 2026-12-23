@@ -21,6 +21,7 @@ pub use floor::EgressConnection;
 pub(crate) use floor::test_host;
 pub(crate) use floor::{Operation, validate_signed_floor};
 use floor::{PlacementFloor, Refusal, Vendor};
+pub use home::Places;
 pub use source::{Configuration, File, Found, Mode, Policy, Source, Store};
 use std::{
     collections::{BTreeMap, BTreeSet},

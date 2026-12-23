@@ -101,6 +101,22 @@ pub(super) fn matches_projection(
         (wanted, stored) => limits.is_none() && *wanted == stored,
     }
 }
+/// A pin that allows more needs the approval of exactly this adoption.
+pub(in crate::store) fn approved_adoption(
+    owner: &str,
+    agent: &str,
+    expected: i64,
+    set: &[Selection],
+) -> Result<()> {
+    let req = authorization::request().context("step_up_required")?;
+    req.check(owner, true)?;
+    ensure!(
+        matches!(req.purpose, authorization::Purpose::AgentPatch { .. })
+            && req.digest == adoption_digest(owner, agent, expected, set),
+        "step_up_required"
+    );
+    Ok(())
+}
 macro_rules! registry {
  ($storage:ty,$backend:ty)=>{
         impl $storage {
@@ -141,14 +157,7 @@ macro_rules! registry {
                     let table = rules::table_of(pin)?;
                     let (payload,digest):(String,String)=sql::query_as(&format!("SELECT payload,digest FROM {table} WHERE owner_user_id=$1 AND id=$2 AND revision=$3 AND schema_version=1 AND ($4 OR (archived=FALSE AND NOT EXISTS(SELECT 1 FROM {table} newer WHERE newer.owner_user_id=$1 AND newer.id=$2 AND newer.revision>$3)))")).bind(owner).bind(&pin.id).bind(pin.revision).bind(adoption.keeps(pin)).fetch_optional(&mut **tx).await?.context("resource_conflict")?;
                     adoption.add(pin, payload, digest, || {
-                        let req = authorization::request().context("step_up_required")?;
-                        req.check(owner, true)?;
-                        ensure!(
-                            matches!(req.purpose, authorization::Purpose::AgentPatch { .. })
-                                && req.digest == adoption_digest(owner, agent, number - 1, set),
-                            "step_up_required"
-                        );
-                        Ok(())
+                        approved_adoption(owner, agent, number - 1, set)
                     })?;
                     sql::query(&format!("INSERT INTO agent_{table}(owner_user_id,agent_id,agent_revision,resource_id,resource_revision,constraints) VALUES($1,$2,$3,$4,$5,$6)")).bind(owner).bind(agent).bind(number).bind(&pin.id).bind(pin.revision).bind(pin.constraints.as_ref().map(canonical).transpose()?).execute(&mut **tx).await?;
                 }
@@ -253,6 +262,14 @@ impl Store {
         archive: bool,
     ) -> Result<(String, i64)> {
         rules::appendable(owner, resource, expected, archive)?;
+        #[cfg(any(test, feature = "test-support"))]
+        crate::store::agents::home::observed::saw(owner, || {
+            crate::store::agents::home::change::Change::Resource {
+                resource: Box::new(resource.clone()),
+                expected: expected.map(|(id, n)| (id.to_owned(), n)),
+                archive,
+            }
+        });
         let barrier = self.portolan.admit().await?;
         macro_rules! append {
             ($db:expr) => {{

@@ -243,6 +243,15 @@ enum OperatorCommand {
         #[arg(long)]
         machine: String,
     },
+    /// Show which parts of the Controller are in the Home ledger, or move one
+    /// there or back with --domain and --to.
+    HomeDomains {
+        #[arg(long, requires = "to")]
+        domain: Option<String>,
+        /// `home`, or `main` for the way back.
+        #[arg(long, requires = "domain")]
+        to: Option<String>,
+    },
     /// Read Machine runtime policies and the preferred AI Machine.
     ProjectPolicies,
     /// Adopt current bootstrap projects into Cowboy without changing their roots.
@@ -571,6 +580,7 @@ pub async fn run(args: OperatorArgs) -> Result<()> {
             None,
             None,
         ),
+        OperatorCommand::HomeDomains { domain, to } => home_domains(domain, to),
         OperatorCommand::ProjectPolicies => (
             reqwest::Method::GET,
             vec!["project-policies".into()],
@@ -793,6 +803,18 @@ pub async fn run(args: OperatorArgs) -> Result<()> {
         bail!("local Operator returned HTTP {status}; inspect receipts before retrying a write");
     }
     Ok(())
+}
+
+type Request = (reqwest::Method, Vec<String>, Option<Value>, Option<String>);
+
+/// Without a domain nothing moves.
+fn home_domains(domain: Option<String>, to: Option<String>) -> Request {
+    let mut path = vec!["home-domains".into()];
+    let Some(domain) = domain else {
+        return (reqwest::Method::GET, path, None, None);
+    };
+    path.extend([domain, "move".into()]);
+    (reqwest::Method::POST, path, Some(json!({"to": to})), None)
 }
 
 mod converge;
