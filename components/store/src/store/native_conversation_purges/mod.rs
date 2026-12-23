@@ -1,6 +1,11 @@
-//! Durable Controller-authoritative purge outbox for hard-deleted or
-//! context-renewed native conversation artifacts (starting with Antigravity
-//! shared-home conversations and their observed native subagents).
+//! Durable Controller-authoritative purge outbox for native conversation
+//! artifacts (starting with Antigravity shared-home conversations and their
+//! observed native subagents).
+//!
+//! A conversation is deleted only when its session is gone for good or its
+//! owner cleared the session. One that was merely replaced (context renewal, a
+//! resume that started anew) is registered as `deferred` and kept until then.
+//! The claim decides this for every row, whatever queued it.
 //!
 //! Soft deletion (`delete_session`) NEVER enqueues purge work: recoverable
 //! sessions remain owners until hard deletion (`purge_deleted`) removes the
@@ -149,6 +154,9 @@ pub enum NativeConversationReferenceState {
     /// A surviving session (including soft-deleted rows in retention), subagent,
     /// unbackfilled legacy subagent event, or staging/pending fork references it.
     RetainedByLiveSession,
+    /// A session that still exists had it and was not cleared by its owner, or
+    /// is in the Trash, from where it can be restored.
+    KeptForSession,
     /// The source session still participates in an unfinished managed call.
     ActiveManagedCall,
     /// An unfinished plugin uninstall operation still protects sessions on
@@ -168,7 +176,8 @@ pub enum NativeConversationPurgeClaim {
         /// freshly from `'pending'` or `'deferred'`.
         recovered: bool,
     },
-    /// Reference check found an owner; entry moved to non-terminal `'deferred'`.
+    /// Reference check found an owner; entry moved to non-terminal `'deferred'`,
+    /// or stays `'purging'` when an earlier attempt may have reached the Machine.
     Deferred {
         state: NativeConversationReferenceState,
         detail: String,

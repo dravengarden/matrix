@@ -510,12 +510,8 @@ mod tests {
             .update_agent_session_id(&meta.id, Some(&conv))
             .await
             .unwrap();
-        // Release root to enqueue pending purge row.
-        let conv2 = uuid::Uuid::new_v4().to_string();
-        store
-            .update_agent_session_id(&meta.id, Some(&conv2))
-            .await
-            .unwrap();
+        // The owner's Clear releases the root and enqueues a pending purge row.
+        clear(&store, &meta.id).await;
         let due = store
             .list_due_native_conversation_purges(i64::MAX, 10)
             .await
@@ -808,6 +804,15 @@ mod tests {
         );
     }
 
+    async fn clear(store: &Store, id: &str) {
+        let fence = format!("session_cleared_native:{id}");
+        let fence = Some((fence.as_str(), &serde_json::json!([])));
+        store
+            .clear_conversation(id, i64::MAX, fence, None, None)
+            .await
+            .unwrap();
+    }
+
     async fn store_with_purges(accounts: &[&str], rows: usize) -> (tempfile::TempDir, Store) {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::connect(
@@ -827,13 +832,14 @@ mod tests {
             meta.provider_account_id = (*account).to_owned().try_into().unwrap();
             meta.status = crate::core::Status::Exited;
             store.insert_session(&meta).await.unwrap();
-            // Every replaced root releases its conversation to the outbox.
-            for _ in 0..=rows {
+            // Every Clear releases its conversation to the outbox.
+            for _ in 0..rows {
                 let root = uuid::Uuid::new_v4().to_string();
                 store
                     .update_agent_session_id(&meta.id, Some(&root))
                     .await
                     .unwrap();
+                clear(&store, &meta.id).await;
             }
         }
         (dir, store)
