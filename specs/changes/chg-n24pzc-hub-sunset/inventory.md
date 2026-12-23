@@ -58,7 +58,7 @@ follow in Stage 8.
 | `ci_hosts`, `ci_workers`, `ci_jobs` | Retired: Fleet runs CI. No code reads them; dropped with their rows | 11 |
 | `portolan_approvals`, `portolan_audit`, `portolan_outbox`, `portolan_watermark` | `catalog` effects; audit in the Log | 10 |
 | `route_receipts` | With `call`: why a route was advised, written once and never changed | 9 |
-| `runtime_incidents` | `signal` | 10 |
+| `runtime_incidents` | Core table `core_signal_incidents`; built, not in use | 10 |
 | `telemetry_binding_journal` | Core | 10 |
 | `settings` | Split by key, see below | 7, 9, 10 |
 | `_sqlx_migrations` | Ends with the main Store | 11 |
@@ -113,7 +113,7 @@ Not constants, but keys of the same table:
 | Keys | What they are | Target | Stage |
 | --- | --- | --- | --- |
 | `session-create:<digest>` | Receipts of created sessions (`store/creation_receipts.rs`). A repeated request gets the first answer instead of a second session, and pending ones are finished after a restart | `session`, seen commands | 7 |
-| `transcript_ledger:in_use`, `transcript_ledger:session:<id>`, `notification_ledger:in_use`, `acknowledgement_ledger:in_use` | Notes that the ledger has the data, for a start without it | End with the main Store | 11 |
+| `transcript_ledger:in_use`, `transcript_ledger:session:<id>`, `notification_ledger:in_use`, `acknowledgement_ledger:in_use`, `signal_ledger:in_use` | Notes that the ledger has the data, for a start without it | End with the main Store | 11 |
 | `session.autoResume.default` | Retired | Not imported | — |
 
 ## Hub memory per session (`struct Session`)
@@ -306,8 +306,8 @@ only), preferences (moved), notifications (built, not in use).
 | Agent API receipts | `agent_api_operations` | 4930 | Who splits them: a receipt belongs to the actor that executed the command, and there are many |
 | Subagents | `subagent_sessions`, `subagent_turns`, `subagent_notices`, `subagent_events` | 77k events | A design. The events are a transcript, so the transcript reader has to know this second kind |
 | Experiments | `experiments` and four tables | 3 | Moves with session creation, also the native Claude path. No design |
-| Widgets and pinned documents | `session_widgets` and six tables, `session_doc_snapshots`, `session_pinned_docs` | 12, 60, 46 | A design of the `doc` side. Clear and purge delete them in the session's transaction |
-| Incidents | `runtime_incidents` | 7729 | A design of `signal`. The event batch and `RecordOccurrence` write it; Evals, digest and overview read it |
+| Widgets and pinned documents | `session_widgets` and six tables, `session_doc_snapshots`, `session_pinned_docs` | 12, 60, 46 | Designed: widgets with `session`, pinned documents in `principal`. Clear and purge change them in the session's transaction |
+| Incidents | `runtime_incidents` | 7729 | Built, not in use. Needs a reader of format 8 first |
 | Task acknowledgements | `task_acknowledgements` | 9 | Built in `principal`, not in use. Needs a reader of format 7 first |
 | Notification outbox | `notification_intents` | 900 a week | Its writers are the event batch and calls. It ends with them and is nobody's step yet |
 | Push subscriptions | `web_push_subscriptions`, capabilities | 0 | A Core table. The sign-in session owns a subscription, so with auth |
@@ -334,7 +334,10 @@ secrets, `plugins/` files or the launch of Claude. 1 to 3 change no behavior.
 4. Translation cache: a Core table. Built, not in use.
 5. Task acknowledgements into `principal`, with a ledger format of its own. Built,
    not in use.
-6. Incidents into `signal`, after the event batch has moved.
+6. Incidents into the ledger. Built, not in use. They are written after the event
+   batch, not with it, so they need not wait for it.
+7. Pinned documents, then widgets: see "Moving widgets and pinned documents" in the
+   specification.
 
 ### Readers that are not in the Controller
 

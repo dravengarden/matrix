@@ -91,7 +91,9 @@ the list and the work view are built in memory from committed state.
 A **Core record** is a table in `home.sqlite3` that Rust writes without an
 actor. It is allowed only for the transcript, auth, accounts and their browsers,
 Machines and their desired set, push endpoints, Home admission and session
-ownership.
+ownership. Proposed in addition, because nobody decides anything about them and an
+actor would only add a turn to each write: incidents, and caches that can be
+computed again.
 
 ### Actors
 
@@ -730,6 +732,105 @@ methods of the Store as before.
 
 - Verified-by: `test:components/server-runtime/src/server/notifications_delivery_tests.rs::acknowledgements_answer_alike_in_the_ledger`
 - Verified-by: `test:components/server-runtime/src/server/notifications_delivery_tests.rs::what_was_seen_stays_seen_when_acknowledgements_move`
+
+### Moving incidents
+
+`runtime_incidents` becomes `core_signal_incidents`. The Store's methods stay and
+answer from either place: the overview, the digest, Evals and the diagnostic log
+all use them. The incidents are records. Nothing in Matrix acts on one, and the
+decisions about them, the triage, are in the digest's own file. So Core writes
+them, and there is no `signal` actor until something has to decide.
+
+- **Format 8**, `INCIDENTS`. An older release would show old incidents as if they
+  were all. Built, and neither read nor written by a release yet.
+- **The move** is one ledger commit at a start, before the first request, with
+  the same steps as the acknowledgements (`store/ledger_place.rs`). It takes 7,700
+  rows with 2.5 MB of detail. It refuses PostgreSQL, which ends in Stage 11.
+- **Independent of the event batch.** Incidents are written after the batch, each in
+  a transaction of its own, so nothing that was atomic is split.
+- **Without the ledger** a moved Store refuses to read and write incidents. The
+  event writer treats that like any failed write: it retries the batch and then
+  stops, and with it the storing of transcripts. That is so today for the main
+  Store. A configured Home that does not open already stops the start, so this
+  needs a Home that was removed from the configuration.
+- **Nothing is ever deleted**, as before. A retention is still to be decided.
+
+- Verified-by: `test:components/store/src/store/runtime_incidents/tests.rs::the_ledger_answers_like_the_main_store`
+- Verified-by: `test:components/store/src/store/runtime_incidents/tests.rs::the_move_keeps_every_incident_and_happens_once`
+
+### Moving widgets and pinned documents
+
+Design only. They look alike and are not: a widget belongs to a transcript, a
+pinned document to a user.
+
+**Widgets go with their session.** Rows of 2026-12-23: 12 widgets with 18 kB, 4
+clears, no interactions and no HTML versions.
+
+| What ties them to the session | Where |
+| --- | --- |
+| Clear bumps the generation and tombstones the widgets in its own transaction | `session_widgets.rs::clear_transcript_projections_*` |
+| A widget write is refused if the transcript was cleared after its admission | `session_widgets/order.rs` |
+| A click becomes a prompt; its row says whether that prompt was delivered | `session_widgets/interactions.rs`, `managed_calls/notice_delivery.rs` |
+| Background commands and worker tasks read the generation | `background_commands/queries.rs`, `worker_tasks.rs` |
+
+A move on its own would split Clear over two databases, and could deliver a
+decision of a cleared widget as a prompt. So the generation and the index of
+widgets are state of `session:<id>`, and Clear stays one commit. The documents and
+the interactions are rows of that commit, HTML versions are Objects. The
+`doc:<id>` actor is not needed for them.
+
+**Pinned documents go to `principal:<user>`.** 46 documents, 60 snapshots with
+1.8 MB, the largest 181 kB. Their rules are per user: at most 32 MB of referenced
+snapshots, at most 24 active pins per session, and a snapshot goes when no pin
+names it. Every write already takes a lock on the owner.
+
+- Rows `core_pins_documents`; each snapshot, up to 4 MB, is an Object that its
+  document holds. The Object goes with its last holder, which replaces
+  `gc_snapshots_tx`.
+- Three questions reach outside: the message a pin points to (`events`, by
+  `Store::transcript`), whether the origin session was deleted (`sessions`), and
+  the sidebar folder (`library`).
+- Two foreign transactions change pins today: the purge of sessions
+  (`purge_session_pins_*`) and the removal of a folder. The purge becomes a command
+  after the deletion, repeated at each start, as for acknowledgements. The folder
+  removal belongs to the operation of `library`, which already treats it as a step
+  of its own.
+
+**Slices**, each one change:
+
+1. Pins: `events` and `sessions` are read through the transcript reader and one
+   method of the session domain. A test names the files with SQL on the pin
+   tables. No change of behavior.
+2. Pins: record the answers of all methods over random changes, on both backends.
+3. Pins: rules as pure functions, actor commands, rows and Objects, and the move
+   with a format of its own. Not in use. The answers of slice 2 must be the same.
+4. Pins: purge and folder removal as commands, with a test that stops between the
+   two commits.
+5. Widgets: the same record of answers, including Clear against a late write and
+   a late click.
+6. Widgets: into the rules of `session`, and into its import. This is part of
+   Stage 7 and 8, not a move of its own. **No Claude session before Stage 8.**
+
+Slice 3 waits for the transcript reader (slice 1). Slice 6 waits for the
+session actor. Agents present documents and widgets by tools, and a click sends
+a prompt, so slice 6 also needs the comparison of what Claude observes.
+
+### Artifacts and cache facts
+
+Who should own what is left. A proposal; nothing is built.
+
+| Data | Owner | Why, and what it takes |
+| --- | --- | --- |
+| `artifacts/`, 2,400 files with 467 MB | The CAS. Each reference is held by the row that names it: transcript, managed call, widget, archived lineage | Today a sweep reads every payload to find what is still named. With holders the sweep ends. Three steps: new images go to the CAS while `/api/artifacts/<name>` reads both places; the import of each domain takes its images along; the directory goes with the last domain. The name is a hash of the content, so URLs in old transcripts stay valid. Owner of the first step: the transcript track, which writes nearly all of them |
+| `turn_cache_facts` | Evals, projected from the transcript | As in `transcript-reads.md` |
+| `turn_cache_backfill_state`, 1 row | Nobody. It ends | The cursor of the projection replaces it. Not imported: a new projection starts from the beginning |
+| `session_cache_events`, 74,000 rows with 49 MB, 30 days | Evals | Observations of requests, in no transaction with anything else. They already pass through a queue that may drop them, and no decision reads them. So they belong in `evals.sqlite`, not in the Home ledger, where they would be its largest table after the transcripts. The report for the cache heartbeat reads them there. Rows of the last 30 days are copied once |
+
+`next_session_number` looks for used session numbers in both `turn_cache_facts`
+and `session_cache_events`. It has to stop, or ask Evals, before they leave.
+
+Moving `session_cache_events` needs no ledger format. An older release would
+see a gap in the heartbeat report until the rows it writes itself fill it.
 
 ### Moving the translation cache
 

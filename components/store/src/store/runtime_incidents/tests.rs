@@ -1,7 +1,15 @@
-//! The same answers from both backends.
+//! The same answers from both backends, and from the ledger.
+use std::path::{Path, PathBuf};
+
 use serde_json::{Value, json};
 
-use crate::store::{DiagnosticLogFilter, RuntimeIncident, RuntimeIncidentWrite, Store};
+use crate::{
+    actor_ledger::{HomeWriter, Ledger, RecoveryEvidence, Startup},
+    store::{
+        DiagnosticLogFilter, RuntimeIncident, RuntimeIncidentWrite, StorageBackend, Store,
+        observed_sql as sql,
+    },
+};
 
 const T: i64 = 1_900_000_000_000;
 
@@ -42,6 +50,10 @@ async fn contract(url: &str) {
         .await
         .unwrap();
     store.migrate().await.unwrap();
+    same_answers(&store).await;
+}
+
+async fn same_answers(store: &Store) {
     assert!(store.runtime_incidents(10).await.unwrap().is_empty());
 
     // A repeat joins the details and extends the evidence. Nothing else changes.
@@ -51,7 +63,7 @@ async fn contract(url: &str) {
     again.severity = "critical".into();
     again.evidence_end_ms = T + 1;
     store.upsert_runtime_incident(&again).await.unwrap();
-    let row = one(&store, "ab").await;
+    let row = one(store, "ab").await;
     assert_eq!(row.detail, json!({"kept": 1, "text": null, "new": [2]}));
     assert_eq!((row.occurred_at_ms, row.evidence_end_ms), (T, T + 5));
     assert_eq!(
@@ -80,15 +92,15 @@ async fn contract(url: &str) {
             let write = incident(id, T - 100, None, detail);
             store.upsert_runtime_incident(&write).await.unwrap();
         }
-        assert_eq!(one(&store, id).await.detail, joined, "{id}");
+        assert_eq!(one(store, id).await.detail, joined, "{id}");
     }
 
     // Newest first, and never without a limit.
     let newest = incident("newest", T + 100, Some("gone"), json!({}));
     store.upsert_runtime_incident(&newest).await.unwrap();
-    assert_eq!(ids(&store, 2).await, ["newest", "ab"]);
-    assert_eq!(ids(&store, 0).await, ["newest"]);
-    assert_eq!(ids(&store, i64::MAX).await.len(), 6);
+    assert_eq!(ids(store, 2).await, ["newest", "ab"]);
+    assert_eq!(ids(store, 0).await, ["newest"]);
+    assert_eq!(ids(store, i64::MAX).await.len(), 6);
 
     // The end of an outage concerns active rows of the Controller only.
     let mut worker = incident("worker", T, Some("gone"), json!({}));
@@ -102,7 +114,7 @@ async fn contract(url: &str) {
     let recover = || store.recover_runtime_incident("gone", T + 500, "back");
     assert_eq!(recover().await.unwrap(), 1);
     assert_eq!(recover().await.unwrap(), 0);
-    let row = one(&store, "newest").await;
+    let row = one(store, "newest").await;
     assert_eq!(row.state, "recovered");
     assert_eq!(row.recovered_at_ms, Some(T + 500));
     assert_eq!(row.recovery_outcome.as_deref(), Some("back"));
@@ -111,7 +123,7 @@ async fn contract(url: &str) {
         ("failed", "failed"),
         ("other", "active"),
     ] {
-        assert_eq!(one(&store, id).await.state, state, "{id}");
+        assert_eq!(one(store, id).await.state, state, "{id}");
     }
 
     let filter = DiagnosticLogFilter {
@@ -142,6 +154,114 @@ async fn contract(url: &str) {
 #[tokio::test]
 async fn sqlite_runtime_incident_contract() {
     contract("sqlite::memory:").await;
+}
+
+async fn main_store(dir: &Path) -> Store {
+    let url = format!("sqlite://{}?mode=rwc", dir.join("main.sqlite3").display());
+    let store = Store::connect(&url, dir.join("artifacts")).await.unwrap();
+    store.migrate().await.unwrap();
+    store
+}
+
+fn ledger(dir: &Path) -> Ledger {
+    let evidence = RecoveryEvidence {
+        deleted: &[],
+        revoked: &[],
+    };
+    let home = dir.join("home");
+    Ledger::start(HomeWriter::open(&home, 10, 1 << 20, Startup::Live, evidence).unwrap())
+}
+
+fn floor(dir: &Path, reader: u32) -> PathBuf {
+    let path = dir.join("floor.json");
+    let text = json!({"schema": 1, "readerSchema": reader}).to_string();
+    std::fs::write(&path, text).unwrap();
+    path
+}
+
+#[tokio::test]
+async fn the_ledger_answers_like_the_main_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, ledger) = (main_store(dir.path()).await, ledger(dir.path()));
+    store
+        .connect_incidents_for_test(&ledger, &floor(dir.path(), 8))
+        .await
+        .unwrap();
+    same_answers(&store).await;
+    let left: i64 = main_rows(&store).await;
+    assert_eq!(left, 0, "nothing was written to the main Store");
+}
+
+async fn main_rows(store: &Store) -> i64 {
+    let StorageBackend::Sqlite(db) = &store.backend else {
+        panic!("not SQLite")
+    };
+    sql::query_scalar("SELECT count(*) FROM runtime_incidents")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap()
+}
+
+/// Everything the readers of incidents get.
+async fn answers(store: &Store) -> String {
+    let mut listed = store.runtime_incidents(500).await.unwrap();
+    listed.sort_by(|a, b| a.id.cmp(&b.id));
+    let received: Vec<_> = store
+        .incidents_received(0, i64::MAX, (-1, ""), 500)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| (row.received_ms, row.occurred_ms, row.id, row.classification))
+        .collect();
+    format!("{listed:?} {received:?}")
+}
+
+#[tokio::test]
+async fn the_move_keeps_every_incident_and_happens_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, ledger) = (main_store(dir.path()).await, ledger(dir.path()));
+    for (id, detail) in [("a", json!({"text": "\"é"})), ("b", json!([1, 2.5]))] {
+        let write = incident(id, T, Some("gone"), detail);
+        store.upsert_runtime_incident(&write).await.unwrap();
+    }
+    store
+        .recover_runtime_incident("gone", T + 1, "back")
+        .await
+        .unwrap();
+    let open = incident("c", T + 9, Some("gone"), json!({}));
+    store.upsert_runtime_incident(&open).await.unwrap();
+    let before = answers(&store).await;
+
+    // Neither this release nor a host without the floor moves anything.
+    store.connect_incidents(Some(&ledger)).await.unwrap();
+    let refused = store
+        .connect_incidents_for_test(&ledger, &floor(dir.path(), 7))
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("rollback_release_unverified"));
+    assert_eq!(answers(&store).await, before);
+    store.upsert_runtime_incident(&open).await.unwrap();
+    assert_eq!(main_rows(&store).await, 3);
+    let before = answers(&store).await;
+
+    store
+        .connect_incidents_for_test(&ledger, &floor(dir.path(), 8))
+        .await
+        .unwrap();
+    assert_eq!(answers(&store).await, before);
+    let recovered = store
+        .recover_runtime_incident("gone", T + 10, "again")
+        .await;
+    assert_eq!(recovered.unwrap(), 1);
+
+    // A later start of this release finds them, one without a Home refuses.
+    let next = main_store(dir.path()).await;
+    next.connect_incidents(None).await.unwrap();
+    assert!(next.runtime_incidents(1).await.is_err());
+    assert!(next.upsert_runtime_incident(&open).await.is_err());
+    next.connect_incidents(Some(&ledger)).await.unwrap();
+    assert_eq!(answers(&next).await, answers(&store).await);
+    assert_eq!(one(&next, "c").await.state, "recovered");
 }
 
 #[tokio::test]

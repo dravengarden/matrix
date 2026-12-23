@@ -949,6 +949,7 @@ async fn start_home_actors(
     .await;
     let service = home.map(|opened| &opened.service);
     principal::connect_acknowledgements(state.store.as_ref(), service).await;
+    connect_incidents(state.store.as_ref(), service).await;
     notifications::connect(state, service).await;
     let Some(home) = home else {
         return;
@@ -960,6 +961,24 @@ async fn start_home_actors(
     home.service
         .start_actors(effects, state.shutdown.clone())
         .await;
+}
+
+/// Find the incidents, also when there is no Home.
+async fn connect_incidents(
+    store: Option<&crate::store::Store>,
+    home: Option<&Arc<home_admission_http::HomeAdmissionHttpService>>,
+) {
+    let Some(store) = store else { return };
+    let ledger = match home {
+        Some(home) => home.ledger().await,
+        None => None,
+    };
+    if let Err(error) = store.connect_incidents(ledger.as_ref()).await {
+        tracing::error!(
+            error = format!("{error:#}"),
+            "incidents did not move to the Home, or cannot be read"
+        );
+    }
 }
 
 async fn serve_axum(

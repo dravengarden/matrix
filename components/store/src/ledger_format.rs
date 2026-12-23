@@ -35,6 +35,8 @@ pub const NOTIFICATIONS: u32 = 4;
 /// What users have seen of their sessions' tasks is in the ledger. 5 and 6 are
 /// for the library.
 pub const ACKNOWLEDGEMENTS: u32 = 7;
+/// The incidents are in the ledger.
+pub const INCIDENTS: u32 = 8;
 
 /// The newest format this release reads.
 pub const READER: u32 = PREFERENCES;

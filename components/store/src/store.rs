@@ -77,6 +77,7 @@ pub use in_flight_prompts::{
 };
 pub mod colocated_binding;
 pub mod colocated_recovery;
+mod ledger_place;
 mod managed_calls;
 mod memory_settings_migration;
 mod passkey_step_up;
@@ -532,6 +533,7 @@ pub struct Store {
     transcripts: std::sync::Arc<transcripts::Place>,
     translations: std::sync::Arc<doc_translation_cache::Place>,
     acknowledgements: std::sync::Arc<task_notifications::acknowledgements::Place>,
+    incidents: std::sync::Arc<runtime_incidents::ledger::Place>,
 }
 
 /// How long a storage gauge observation is reused. Counting every event row
@@ -1908,10 +1910,15 @@ impl Store {
         &self,
         filter: &DiagnosticLogFilter,
     ) -> Result<Vec<DiagnosticLogSummary>> {
-        dispatch_storage!(self, diagnostic_logs(filter))
+        self.diagnostic_logs_of(filter).await
     }
 
     pub async fn diagnostic_log_detail(&self, id: &str) -> Result<Option<DiagnosticLogDetail>> {
+        if let Some(incident) = id.strip_prefix("runtime:")
+            && let Some(found) = self.moved_incident(incident).await?
+        {
+            return Ok(found.map(|incident| sqlite::runtime_diagnostic_detail(id, incident)));
+        }
         dispatch_storage!(self, diagnostic_log_detail(id))
     }
 

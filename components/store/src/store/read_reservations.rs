@@ -73,6 +73,7 @@ impl<'a> ReadView<'a> {
             transcripts: store.transcripts.clone(),
             translations: store.translations.clone(),
             acknowledgements: store.acknowledgements.clone(),
+            incidents: store.incidents.clone(),
             advance_policy: store.advance_policy.clone(),
             observed_storage_metrics: Arc::clone(&store.observed_storage_metrics),
         };

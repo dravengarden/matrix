@@ -938,59 +938,6 @@ struct ProviderCoverageRow {
     last_received_at_ms: i64,
 }
 
-#[derive(sqlx::FromRow)]
-struct RuntimeIncidentWithProvider {
-    id: String,
-    occurred_at_ms: i64,
-    updated_at_ms: i64,
-    source: String,
-    classification: String,
-    severity: String,
-    state: String,
-    summary: String,
-    fingerprint: String,
-    session_id: Option<String>,
-    client_id: Option<String>,
-    machine_id: Option<String>,
-    trace_id: Option<String>,
-    build: Option<String>,
-    evidence_start_ms: i64,
-    evidence_end_ms: i64,
-    detail: serde_json::Value,
-    recovered_at_ms: Option<i64>,
-    recovery_outcome: Option<String>,
-    provider: Option<String>,
-}
-
-impl RuntimeIncidentWithProvider {
-    fn into_parts(self) -> (RuntimeIncident, Option<String>) {
-        (
-            RuntimeIncident {
-                id: self.id,
-                occurred_at_ms: self.occurred_at_ms,
-                updated_at_ms: self.updated_at_ms,
-                source: self.source,
-                classification: self.classification,
-                severity: self.severity,
-                state: self.state,
-                summary: self.summary,
-                fingerprint: self.fingerprint,
-                session_id: self.session_id,
-                client_id: self.client_id,
-                machine_id: self.machine_id,
-                trace_id: self.trace_id,
-                build: self.build,
-                evidence_start_ms: self.evidence_start_ms,
-                evidence_end_ms: self.evidence_end_ms,
-                detail: self.detail,
-                recovered_at_ms: self.recovered_at_ms,
-                recovery_outcome: self.recovery_outcome,
-            },
-            self.provider,
-        )
-    }
-}
-
 async fn provider_usage_coverage(
     pool: &SqlitePool,
     provider: &str,
@@ -1229,7 +1176,10 @@ fn matches_diagnostic_filter(summary: &DiagnosticLogSummary, filter: &Diagnostic
         })
 }
 
-fn runtime_diagnostic_detail(id: &str, incident: RuntimeIncident) -> DiagnosticLogDetail {
+pub(super) fn runtime_diagnostic_detail(
+    id: &str,
+    incident: RuntimeIncident,
+) -> DiagnosticLogDetail {
     let mut identity = vec![diagnostic_field("Log ID", id, true)];
     optional_diagnostic_field(
         &mut identity,
@@ -5144,27 +5094,26 @@ impl SqliteStorage {
     pub(super) async fn diagnostic_logs(
         &self,
         filter: &DiagnosticLogFilter,
+        incidents: Vec<RuntimeIncident>,
     ) -> Result<Vec<DiagnosticLogSummary>> {
-        let incidents: Vec<RuntimeIncidentWithProvider> = sql::query_as(
-            "SELECT incident.id, incident.occurred_at_ms, incident.updated_at_ms, \
-             incident.source, incident.classification, incident.severity, incident.state, \
-             incident.summary, incident.fingerprint, incident.session_id, incident.client_id, \
-             incident.machine_id, incident.trace_id, incident.build, incident.evidence_start_ms, \
-             incident.evidence_end_ms, incident.detail, incident.recovered_at_ms, \
-             incident.recovery_outcome, session.provider \
-             FROM runtime_incidents incident LEFT JOIN sessions session \
-             ON session.id = incident.session_id \
-             WHERE incident.occurred_at_ms >= ?1 AND incident.occurred_at_ms <= ?2",
+        let sessions: std::collections::BTreeSet<_> = incidents
+            .iter()
+            .filter_map(|incident| incident.session_id.as_deref())
+            .collect();
+        let providers: std::collections::HashMap<String, String> = sql::query_as(
+            "SELECT id, provider FROM sessions WHERE id IN (SELECT value FROM json_each(?1))",
         )
-        .bind(filter.since_ms)
-        .bind(filter.until_ms)
+        .bind(serde_json::to_string(&sessions)?)
         .fetch_all(&self.pool)
         .await
-        .context("load SQLite runtime diagnostics")?;
+        .context("load SQLite providers of runtime diagnostics")?
+        .into_iter()
+        .collect();
         let mut summaries = incidents
             .into_iter()
-            .map(RuntimeIncidentWithProvider::into_parts)
-            .map(|(incident, provider)| {
+            .map(|incident| {
+                let session = incident.session_id.as_ref();
+                let provider = session.and_then(|id| providers.get(id)).cloned();
                 let agent = provider.as_deref().and_then(|provider| {
                     crate::plugin_runtime_args::adapter_slot_for_provider(provider)
                         .map(str::to_owned)

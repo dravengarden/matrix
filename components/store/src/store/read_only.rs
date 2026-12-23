@@ -79,6 +79,7 @@ impl Store {
             transcripts: std::sync::Arc::default(),
             translations: std::sync::Arc::default(),
             acknowledgements: std::sync::Arc::default(),
+            incidents: std::sync::Arc::default(),
             advance_policy: std::sync::Arc::default(),
             portolan: std::sync::Arc::default(),
             agent_use: std::sync::Arc::default(),

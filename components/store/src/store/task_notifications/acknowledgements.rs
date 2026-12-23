@@ -4,14 +4,9 @@
 //! The ledger decides which. The main Store keeps a note, so that a start
 //! without the ledger refuses to answer from the rows a move left behind: they
 //! would report tasks as unseen, and push them again.
-use std::{
-    future::Future,
-    path::Path,
-    pin::Pin,
-    sync::{Arc, RwLock},
-};
+use std::{future::Future, path::Path, pin::Pin, sync::Arc};
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Result, ensure};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use tokio::task::spawn_blocking;
@@ -19,11 +14,12 @@ use tokio::task::spawn_blocking;
 use crate::{
     actor_ledger::{Connection, CoreTables, CoreTx, Ledger, WriteClass},
     ledger_format,
-    store::{StorageBackend, Store, observed_sql as sql},
+    store::{
+        StorageBackend, Store,
+        ledger_place::{self, Domain, Switch},
+        observed_sql as sql,
+    },
 };
-
-/// The note in the main Store, see `ledger.rs`.
-const IN_USE: &str = "acknowledgement_ledger:in_use";
 
 pub struct AcknowledgementTables;
 
@@ -42,7 +38,7 @@ impl CoreTables for AcknowledgementTables {
         -- Present once this ledger, and not the main Store, has them.
         CREATE TABLE core_acknowledgements_moved(
             singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-            seen INTEGER NOT NULL,
+            entries INTEGER NOT NULL,
             at_ms INTEGER NOT NULL
         ) STRICT;
     "];
@@ -70,46 +66,12 @@ pub trait AcknowledgementCommands: Send + Sync {
 }
 
 #[derive(Clone)]
-pub(super) struct Home {
+pub(in crate::store) struct Home {
     ledger: Ledger,
     commands: Arc<dyn AcknowledgementCommands>,
 }
 
-#[derive(Clone, Default)]
-enum Source {
-    #[default]
-    Main,
-    Home(Home),
-    /// They left the main Store, and their ledger is not here.
-    Lost,
-}
-
-/// Set at a start, before the first request.
-#[derive(Default)]
-pub(in crate::store) struct Place(RwLock<Source>);
-
-impl Place {
-    fn set(&self, source: Source) {
-        *self
-            .0
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = source;
-    }
-
-    /// The ledger that has them, `None` for the main Store.
-    pub(super) fn home(&self) -> Result<Option<Home>> {
-        let source = self
-            .0
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        match source {
-            Source::Main => Ok(None),
-            Source::Home(home) => Ok(Some(home)),
-            Source::Lost => bail!("the acknowledgements are in the Home, which is not here"),
-        }
-    }
-}
+pub(in crate::store) type Place = ledger_place::Place<Home>;
 
 impl Home {
     async fn read<T: Send + 'static>(
@@ -186,14 +148,6 @@ pub fn store(tx: &CoreTx<'_, AcknowledgementTables>, owner: &str, command: &Comm
     Ok(())
 }
 
-fn moved(db: &Connection) -> Result<bool> {
-    Ok(db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM core_acknowledgements_moved)",
-        [],
-        |row| row.get(0),
-    )?)
-}
-
 type Row = (String, String, String, String, i64);
 
 fn all(db: &Connection) -> Result<Vec<Row>> {
@@ -211,6 +165,36 @@ fn all(db: &Connection) -> Result<Vec<Row>> {
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+impl Domain for AcknowledgementTables {
+    const WHAT: &'static str = "task acknowledgements";
+    const NOTE: &'static str = "acknowledgement_ledger:in_use";
+    const FORMAT: u32 = ledger_format::ACKNOWLEDGEMENTS;
+    type Rows = Vec<Row>;
+
+    async fn read(store: &Store) -> Result<Vec<Row>> {
+        const ALL: &str = "SELECT owner_user_id,session_id,task_key,marker,acknowledged_at_ms \
+             FROM task_acknowledgements";
+        Ok(match &store.backend {
+            StorageBackend::Postgres(db) => sql::query_as(ALL).fetch_all(&db.pool).await?,
+            StorageBackend::Sqlite(db) => sql::query_as(ALL).fetch_all(&db.pool).await?,
+        })
+    }
+
+    fn copy(tx: &CoreTx<'_, Self>, mut rows: Vec<Row>) -> Result<usize> {
+        for row in &rows {
+            tx.execute(
+                "INSERT INTO core_acknowledgements_seen VALUES(?,?,?,?,?)",
+                params![row.0, row.1, row.2, row.3, row.4],
+            )?;
+        }
+        let mut stored = all(tx)?;
+        rows.sort_unstable();
+        stored.sort_unstable();
+        ensure!(rows == stored, "the ledger has other acknowledgements");
+        Ok(rows.len())
+    }
+}
+
 impl Store {
     /// Find out where the acknowledgements are, and move them if this release
     /// and this host allow it. Call it once at a start, also without a Home.
@@ -223,11 +207,7 @@ impl Store {
         &self,
         home: Option<(&Ledger, Arc<dyn AcknowledgementCommands>)>,
     ) -> Result<()> {
-        let floor = self.portolan.preferences.floor().filter(|floor| {
-            ledger_format::WRITES.contains(&ledger_format::ACKNOWLEDGEMENTS)
-                && ledger_format::reader_floor(floor) >= ledger_format::ACKNOWLEDGEMENTS
-        });
-        self.connect_acknowledgements_as(home, floor, ledger_format::WRITES)
+        self.connect_acknowledgements_as(home, self.switch::<AcknowledgementTables>())
             .await
     }
 
@@ -241,83 +221,25 @@ impl Store {
         home: (&Ledger, Arc<dyn AcknowledgementCommands>),
         floor: &Path,
     ) -> Result<()> {
-        let writes = &[ledger_format::ACKNOWLEDGEMENTS];
-        self.connect_acknowledgements_as(Some(home), Some(floor), writes)
-            .await
+        let switch = Some((floor, &[ledger_format::ACKNOWLEDGEMENTS] as &[u32]));
+        self.connect_acknowledgements_as(Some(home), switch).await
     }
 
     async fn connect_acknowledgements_as(
         &self,
         home: Option<(&Ledger, Arc<dyn AcknowledgementCommands>)>,
-        floor: Option<&Path>,
-        writes: &'static [u32],
+        switch: Switch<'_>,
     ) -> Result<()> {
-        // Closed until both places have answered.
-        self.acknowledgements.set(Source::Lost);
-        let Some((ledger, commands)) = home else {
-            if !self.ledger_may_have(IN_USE).await? {
-                self.acknowledgements.set(Source::Main);
-            }
-            return Ok(());
-        };
-        let tables = ledger.clone();
-        spawn_blocking(move || tables.install_core::<AcknowledgementTables>()).await??;
-        let read = async || {
-            let ledger = ledger.clone();
-            spawn_blocking(move || ledger.read(moved)).await?
-        };
-        let mut result = Ok(());
-        if !read().await?
-            && let Some(floor) = floor
-        {
-            result = self.move_acknowledgements(ledger, floor, writes).await;
-        }
-        let moved = read().await?;
-        self.note_ledger_has(IN_USE, moved).await?;
-        if moved {
-            let ledger = ledger.clone();
-            self.acknowledgements
-                .set(Source::Home(Home { ledger, commands }));
-            self.forget_acknowledgements_of_purged_sessions().await?;
-        } else {
-            self.acknowledgements.set(Source::Main);
-        }
-        result
-    }
-
-    async fn move_acknowledgements(
-        &self,
-        ledger: &Ledger,
-        floor: &Path,
-        writes: &'static [u32],
-    ) -> Result<()> {
-        const ALL: &str = "SELECT owner_user_id,session_id,task_key,marker,acknowledged_at_ms \
-             FROM task_acknowledgements";
-        let mut rows: Vec<Row> = match &self.backend {
-            StorageBackend::Postgres(db) => sql::query_as(ALL).fetch_all(&db.pool).await?,
-            StorageBackend::Sqlite(db) => sql::query_as(ALL).fetch_all(&db.pool).await?,
-        };
-        self.note_ledger_has(IN_USE, true).await?;
-        let (floor, now) = (floor.to_owned(), chrono::Utc::now().timestamp_millis());
-        ledger
-            .core::<AcknowledgementTables, _>(WriteClass::Control, move |tx| {
-                for row in &rows {
-                    tx.execute(
-                        "INSERT INTO core_acknowledgements_seen VALUES(?,?,?,?,?)",
-                        params![row.0, row.1, row.2, row.3, row.4],
-                    )?;
-                }
-                let mut stored = all(tx)?;
-                rows.sort_unstable();
-                stored.sort_unstable();
-                ensure!(rows == stored, "the ledger has other acknowledgements");
-                tx.execute(
-                    "INSERT INTO core_acknowledgements_moved VALUES(1,?,?)",
-                    params![i64::try_from(rows.len())?, now],
-                )?;
-                ledger_format::mark_as(tx, &floor, ledger_format::ACKNOWLEDGEMENTS, writes)
-            })
-            .await
+        let home = home.map(|(ledger, commands)| {
+            let handle = Home {
+                ledger: ledger.clone(),
+                commands,
+            };
+            (ledger, handle)
+        });
+        self.connect_domain::<AcknowledgementTables, _>(&self.acknowledgements, home, switch)
+            .await?;
+        self.forget_acknowledgements_of_purged_sessions().await
     }
 
     /// What a foreign key does in the main Store. Each purge of deleted

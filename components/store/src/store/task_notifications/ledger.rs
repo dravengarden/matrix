@@ -369,37 +369,6 @@ impl Store {
         self.note_ledger_has(IN_USE, moved).await
     }
 
-    /// Whether the main Store has the note `key`.
-    pub(super) async fn ledger_may_have(&self, key: &str) -> Result<bool> {
-        const QUERY: &str = "SELECT EXISTS(SELECT 1 FROM settings WHERE key=$1)";
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => {
-                let query = sql::query_scalar(QUERY).bind(key);
-                query.fetch_one(&db.pool).await?
-            }
-            StorageBackend::Sqlite(db) => {
-                let query = sql::query_scalar(QUERY).bind(key);
-                query.fetch_one(&db.pool).await?
-            }
-        })
-    }
-
-    pub(super) async fn note_ledger_has(&self, key: &str, moved: bool) -> Result<()> {
-        const FORGET: &str = "DELETE FROM settings WHERE key=$1";
-        const NOTE: &str =
-            "INSERT INTO settings(key,value) VALUES($1,'true') ON CONFLICT(key) DO NOTHING";
-        let query = if moved { NOTE } else { FORGET };
-        match &self.backend {
-            StorageBackend::Postgres(db) => {
-                sql::query(query).bind(key).execute(&db.pool).await?;
-            }
-            StorageBackend::Sqlite(db) => {
-                sql::query(query).bind(key).execute(&db.pool).await?;
-            }
-        }
-        Ok(())
-    }
-
     /// Move the pending deliveries into the ledger, once this release puts
     /// that format in use and the host refuses older readers. Nobody may
     /// deliver meanwhile. The ledger commit decides; repeating the move changes
