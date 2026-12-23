@@ -2946,6 +2946,7 @@
   },
   "src/supervisor/session_lifecycle.rs": {
     "call:clear_automation_dispatch_token": 1,
+    "call:clear_pending": 1,
     "call:set_status": 1,
     "call:update_session_cwd": 1
   },
