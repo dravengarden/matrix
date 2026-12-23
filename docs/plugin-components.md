@@ -83,6 +83,16 @@ moving references are invalid.
 
 ## Independent Plugin releases
 
+Claude Code 3.20.190 gives subagents the one-hour prompt cache that the main
+conversation already has, with `CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL=1h` (an
+explicit value wins). Claude Code defaults to five minutes there, so a subagent
+that waited longer wrote its whole context again: on OVH, 492 times and 106 of
+152 million written tokens in the 24 hours before 2026-12-23 20:00 UTC, for a
+subagent cache hit rate of 88% against 97% in main conversations. Read the TTL
+that applied from `usage.cache_creation` in the `subagents/*.jsonl` transcripts;
+native OTLP reports no split for subagent requests. It stays on component
+release 3.271.0.
+
 Claude Code 3.20.189 is an unpublished source-only patch version on component
 release 3.271.0: only a startup test changed, not the runtime.
 
