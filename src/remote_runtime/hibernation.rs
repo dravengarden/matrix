@@ -98,8 +98,12 @@ impl RemoteRuntime {
                         &self.shared,
                         worker,
                     ) || has_queued_prompt
-                        || self.shared.hub.output_is_behind(&worker.session_id)
                     {
+                        return None;
+                    }
+                    if self.shared.hub.output_is_behind(&worker.session_id) {
+                        // Its next prompt starts one with the new login.
+                        tracing::info!(session = %worker.session_id, "a worker keeps its old login until its output is stored");
                         return None;
                     }
                     let launch = worker.launch.as_ref()?;

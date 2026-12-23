@@ -518,6 +518,7 @@ async fn evaluate_hibernate_candidate(state: &AppState, meta: crate::core::Sessi
     if !crate::core::status_allows_sleep(&meta)
         || !ordinary(state, &meta)
         || state.hub.session_has_in_flight_prompt(&meta.id)
+        || state.hub.output_is_behind(&meta.id)
         || state
             .hub
             .session_info(&meta.id)

@@ -191,6 +191,18 @@ impl State {
     }
 }
 
+impl State {
+    /// As the Machine reports the session to a new connection.
+    fn current(&self, session: &str) -> WorkerSnapshot {
+        let mut snapshot = self.snapshot(session);
+        if self.workers[session].lost {
+            snapshot.worker_epoch = format!("broker-{session}");
+            snapshot.last_runtime_seq = 0;
+        }
+        snapshot
+    }
+}
+
 fn epoch(worker: &Worker) -> String {
     format!("worker-{}", worker.replaced)
 }
@@ -520,15 +532,7 @@ impl Machine {
         }
         match frame {
             Frame::Hello { .. } => {
-                let workers = state.workers.iter().map(|(id, worker)| {
-                    let mut snapshot = state.snapshot(id);
-                    if worker.lost {
-                        snapshot.worker_epoch = format!("broker-{id}");
-                        snapshot.last_runtime_seq = 0;
-                    }
-                    snapshot
-                });
-                let workers = workers.collect();
+                let workers = state.workers.keys().map(|id| state.current(id)).collect();
                 state.send(Frame::Welcome {
                     protocol: PROTOCOL_VERSION,
                     controller_epoch: 1,
@@ -568,6 +572,10 @@ impl Machine {
                     return;
                 }
                 let worker = state.workers.get(&session_id);
+                if worker.is_some_and(|worker| worker.lost) {
+                    let worker = Box::new(state.current(&session_id));
+                    return state.send(Frame::Snapshot { worker });
+                }
                 let worker = worker.filter(|worker| epoch(worker) == worker_epoch);
                 for (seq, event) in worker.iter().flat_map(|worker| &worker.unread) {
                     let worker = worker.unwrap();

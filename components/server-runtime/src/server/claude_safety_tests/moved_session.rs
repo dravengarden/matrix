@@ -17,7 +17,7 @@ use crate::product_auth::ProductPrincipal;
 use crate::prompt_origin::RequestCaller;
 use crate::server::background_jobs::moved_lane::{Answer, Record};
 use crate::server::capability_exposure::test_support::OWNER_ID;
-use crate::server::session_trash;
+use crate::server::{session_reclaim, session_trash};
 use crate::store::fixtures::TranscriptHome;
 use crate::transcript::record::{Commit, StoredSession};
 
@@ -494,12 +494,99 @@ async fn the_output_of_an_agent_that_ended_in_an_outage_is_requested() {
     assert_eq!(scene.queued(MOVED), 1);
 }
 
+/// The Machine answers the request with what it knows about the session.
+#[tokio::test]
+async fn output_lost_with_its_worker_is_told_without_a_new_connection() {
+    let scene = Scene::new().await;
+    let machine = &scene.machine;
+    let connections = machine.connections();
+    an_outage(&scene).await;
+    machine.lose_worker(MOVED);
+    scene.mode(WORKS);
+    until("the pause is over", async || scene.reason().is_none()).await;
+    until("it is told", async || scene.lost_lines().await == 1).await;
+    assert_eq!(machine.connections(), connections, "nothing is forced");
+    assert_eq!(machine.settled().await.len(), 3, "nothing by itself");
+    assert_eq!(machine.launches(), 2, "no worker starts");
+    assert_eq!(scene.queued(MOVED), 1);
+}
+
+/// A pause may last. Whatever stops idle workers by itself passes the session by
+/// without trying, and a person who asks is told why. The other session is
+/// treated as before.
+#[tokio::test]
+async fn nothing_stops_the_worker_of_a_paused_session_or_keeps_trying() {
+    let scene = Scene::new().await;
+    let (machine, controller) = (&scene.machine, &scene.controller);
+    let (hub, supervisor) = (controller.hub(), &controller.state().supervisor);
+    scene.mode(FAILS);
+    say_many(machine, 0..1_500);
+    until("it is paused", async || scene.reason().is_some()).await;
+
+    let device = hub.session_machine_id(MOVED).unwrap();
+    let candidates = session_reclaim::candidates(controller.state(), &device);
+    assert_eq!(candidates.len(), 2);
+    let alone = |id: &str| {
+        let mut candidates = candidates.clone();
+        candidates.retain(|one| one.id == id);
+        session_reclaim::choose(&candidates, Duration::ZERO).is_some()
+    };
+    assert!(!alone(MOVED), "no memory or slot is reclaimed from it");
+    assert!(alone(OTHER));
+
+    let offer = crate::model::ProviderUpdateOffer {
+        version: "99.0.0".into(),
+        digest: "newer".into(),
+        when_idle: true,
+        automatic_after: None,
+        on_open: false,
+    };
+    for (session, updates) in [(MOVED, false), (OTHER, true)] {
+        hub.publish_provider_update_offers([(session.to_owned(), offer.clone())].into());
+        assert_eq!(hub.provider_update_poll_ready(), updates, "{session}");
+        let meta = hub.session_info(session).unwrap().meta;
+        let newer = crate::supervisor::ProviderGeneration {
+            account_id: None,
+            version: "99.0.0",
+            digest: "newer",
+            auth_generation: None,
+            behavior: None,
+        };
+        let refused = supervisor.reload_session_provider(&meta, newer, true, None);
+        let refused = refused.unwrap_err();
+        assert_eq!(
+            refused.contains("could not be stored"),
+            !updates,
+            "{refused}"
+        );
+    }
+    hub.publish_provider_update_offers(Default::default());
+    let refused = supervisor.hibernate_session(MOVED).unwrap_err();
+    assert!(refused.contains("could not be stored"), "{refused}");
+    supervisor.hibernate_session(OTHER).unwrap();
+    until("the other one is asked to sleep", async || {
+        let asked = machine.commands();
+        asked.iter().any(|one| one.starts_with("hibernate"))
+    })
+    .await;
+    let asked = machine.commands();
+    let mut asked = asked.iter().filter(|one| one.starts_with("hibernate"));
+    assert!(asked.all(|one| one.contains(OTHER)));
+    assert_eq!(machine.launches(), 2);
+
+    scene.mode(WORKS);
+    until("the pause is over", async || scene.reason().is_none()).await;
+    assert_eq!(scene.messages().await, many(0..1_500));
+    supervisor.hibernate_session(MOVED).unwrap();
+}
+
 /// The worker dies during the outage, with the end of its turn. Whether that
-/// prompt was carried out is not known any more.
+/// prompt was carried out is not known any more. This Machine does not answer.
 #[tokio::test]
 async fn output_lost_with_its_worker_is_told_once_and_the_queue_waits() {
     let mut scene = Scene::new().await;
     let machine = scene.machine.clone();
+    machine.drop_replays(usize::MAX);
     an_outage(&scene).await;
     machine.lose_worker(MOVED);
     scene.mode(WORKS);
