@@ -683,6 +683,10 @@ async fn automations_stay_off_while_an_old_one_has_no_actor() {
     let moved = stage_input(OWNER_ID, "moved", "stage", &manual());
     let moved = ledger(&first.state).stage_automation_revision(&moved);
     let moved = moved.await.unwrap().automation.id;
+    let moved_ledger = ledger(&first.state);
+    // An actor is never deleted. Archiving is all an owner can do.
+    let archived = decide(moved_ledger, &moved, ChallengeAction::Archive).await;
+    assert_eq!(archived.unwrap().state, AutomationState::Archived);
     let old = async |state: &AppState, id: &str| {
         let row = format!(
             "INSERT INTO automations(id,owner_user_id,slug,title,state,created_at_ms,updated_at_ms) VALUES('{id}','{OWNER_ID}','{id}','Old','active',1,2)"
