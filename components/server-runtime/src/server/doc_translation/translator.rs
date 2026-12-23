@@ -21,6 +21,9 @@ use serde_json::json;
 use std::sync::Arc;
 use std::time::Duration;
 
+mod connection;
+use connection::Connection;
+
 /// The service accepts 4 MiB of source; JSON escapes can double it.
 const MAX_DOCUMENT_BYTES: usize = 8 * 1024 * 1024 + 64 * 1024;
 const MAX_CONTROL_BYTES: usize = 64 * 1024;
@@ -28,17 +31,7 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(20);
 /// A stream ends after this, and the reader's next one is authorized again.
 const STREAM_LIFETIME: Duration = Duration::from_secs(15 * 60);
 
-/// How the Controller reaches the service. `None` in production: nothing
-/// provides one until the owner has decided how Matrix identifies itself.
-pub trait TranslatorConnection: Send + Sync {
-    /// Start a request to `path` below the service's root on behalf of `owner`.
-    /// The client must not follow redirects.
-    fn request(&self, method: Method, path: &str, owner: &str) -> reqwest::RequestBuilder;
-}
-
-pub type Connection = Option<Arc<dyn TranslatorConnection>>;
-
-pub fn routes(connection: Connection) -> Router<Arc<AppState>> {
+pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/doc-translation/translator", get(status))
         .route(
@@ -55,7 +48,6 @@ pub fn routes(connection: Connection) -> Router<Arc<AppState>> {
             "/api/doc-translation/documents/{id}/retranslate",
             post(retranslate).layer(DefaultBodyLimit::max(MAX_CONTROL_BYTES)),
         )
-        .layer(Extension(connection))
 }
 
 #[derive(Deserialize)]
@@ -63,12 +55,9 @@ struct ReaderQuery {
     reader: String,
 }
 
-async fn status(
-    State(state): State<Arc<AppState>>,
-    Extension(connection): Extension<Connection>,
-) -> Response {
+async fn status(State(state): State<Arc<AppState>>) -> Response {
     let plugin = state.plugin_catalog.document_translator();
-    let connected = plugin.is_some() && connection.is_some();
+    let connected = connection(&state).is_some();
     (
         [(header::CACHE_CONTROL, "no-store")],
         Json(json!({"plugin": plugin, "connected": connected})),
@@ -79,10 +68,9 @@ async fn status(
 async fn submit(
     State(state): State<Arc<AppState>>,
     Extension(auth): Extension<AuthenticatedProductRequest>,
-    Extension(connection): Extension<Connection>,
     body: Bytes,
 ) -> Response {
-    let translator = match admit(&state, &auth, connection).await {
+    let translator = match admit(&state, &auth).await {
         Ok(translator) => translator,
         Err(refusal) => return refusal,
     };
@@ -94,11 +82,10 @@ async fn submit(
 async fn events(
     State(state): State<Arc<AppState>>,
     Extension(auth): Extension<AuthenticatedProductRequest>,
-    Extension(connection): Extension<Connection>,
     Path(id): Path<String>,
     Query(query): Query<ReaderQuery>,
 ) -> Response {
-    let translator = match admit(&state, &auth, connection).await {
+    let translator = match admit(&state, &auth).await {
         Ok(translator) => translator,
         Err(refusal) => return refusal,
     };
@@ -111,34 +98,31 @@ async fn events(
 async fn focus(
     State(state): State<Arc<AppState>>,
     Extension(auth): Extension<AuthenticatedProductRequest>,
-    Extension(connection): Extension<Connection>,
     Path(id): Path<String>,
     body: Bytes,
 ) -> Response {
-    control(&state, &auth, connection, Method::PUT, &id, "/focus", body).await
+    control(&state, &auth, Method::PUT, &id, "/focus", body).await
 }
 
 async fn retranslate(
     State(state): State<Arc<AppState>>,
     Extension(auth): Extension<AuthenticatedProductRequest>,
-    Extension(connection): Extension<Connection>,
     Path(id): Path<String>,
     body: Bytes,
 ) -> Response {
     let action = "/retranslate";
-    control(&state, &auth, connection, Method::POST, &id, action, body).await
+    control(&state, &auth, Method::POST, &id, action, body).await
 }
 
 async fn control(
     state: &AppState,
     auth: &AuthenticatedProductRequest,
-    connection: Connection,
     method: Method,
     id: &str,
     action: &str,
     body: Bytes,
 ) -> Response {
-    let translator = match admit(state, auth, connection).await {
+    let translator = match admit(state, auth).await {
         Ok(translator) => translator,
         Err(refusal) => return refusal,
     };
@@ -151,12 +135,11 @@ async fn control(
 async fn leave(
     State(state): State<Arc<AppState>>,
     Extension(auth): Extension<AuthenticatedProductRequest>,
-    Extension(connection): Extension<Connection>,
     Path(id): Path<String>,
     Query(query): Query<ReaderQuery>,
 ) -> Response {
     // Leaving works after translation was turned off, or work would go on.
-    let Some(translator) = selected(&state, &auth, connection) else {
+    let Some(translator) = selected(&state, &auth) else {
         return refuse(StatusCode::SERVICE_UNAVAILABLE, "translator_not_connected");
     };
     let Some(path) = document_path(&id, "", Some(&query.reader)) else {
@@ -165,14 +148,18 @@ async fn leave(
     translator.forward(Method::DELETE, &path, None).await
 }
 
-fn selected(
-    state: &AppState,
-    auth: &AuthenticatedProductRequest,
-    connection: Connection,
-) -> Option<Translator> {
-    state.plugin_catalog.document_translator()?;
+/// Only a selected translator has one, whatever files exist.
+fn connection(state: &AppState) -> Option<Connection> {
+    let plugin = state.plugin_catalog.document_translator()?;
+    connection::load(&connection::path(
+        state.plugin_catalog.plugin_dir.root(),
+        &plugin.id,
+    ))
+}
+
+fn selected(state: &AppState, auth: &AuthenticatedProductRequest) -> Option<Translator> {
     Some(Translator {
-        connection: connection?,
+        connection: connection(state)?,
         owner: auth.principal.user_id.clone(),
     })
 }
@@ -181,9 +168,8 @@ fn selected(
 async fn admit(
     state: &AppState,
     auth: &AuthenticatedProductRequest,
-    connection: Connection,
 ) -> Result<Translator, Response> {
-    let translator = selected(state, auth, connection)
+    let translator = selected(state, auth)
         .ok_or_else(|| refuse(StatusCode::SERVICE_UNAVAILABLE, "translator_not_connected"))?;
     if load_preferences(state, &translator.owner).await.enabled {
         Ok(translator)
@@ -223,7 +209,7 @@ fn refuse(status: StatusCode, code: &str) -> Response {
 }
 
 pub(super) struct Translator {
-    pub(super) connection: Arc<dyn TranslatorConnection>,
+    pub(super) connection: Connection,
     pub(super) owner: String,
 }
 

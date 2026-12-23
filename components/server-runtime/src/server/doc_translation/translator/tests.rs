@@ -1,33 +1,27 @@
 use super::*;
 use axum::body::to_bytes;
+use std::net::SocketAddr;
+use std::os::unix::fs::PermissionsExt as _;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 
 const ID: &str = "0123456789abcdef0123456789abcdef";
 
-struct Fixture {
-    client: reqwest::Client,
-    root: String,
+const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+fn write(path: &std::path::Path, content: &str, mode: u32) {
+    std::fs::write(path, content).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
 }
 
-impl TranslatorConnection for Fixture {
-    fn request(&self, method: Method, path: &str, owner: &str) -> reqwest::RequestBuilder {
-        self.client
-            .request(method, format!("{}/{path}", self.root))
-            .header("x-fixture-owner", owner)
-    }
-}
-
-fn translator(root: String) -> Translator {
+fn translator(address: SocketAddr) -> Translator {
     let _ = rustls::crypto::ring::default_provider().install_default();
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("torres.json");
+    let document = json!({"address": address, "token": TOKEN});
+    write(&path, &document.to_string(), 0o600);
     Translator {
-        connection: Arc::new(Fixture {
-            client: reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .build()
-                .unwrap(),
-            root,
-        }),
+        connection: connection::load(&path).unwrap(),
         owner: "user-1".to_owned(),
     }
 }
@@ -35,7 +29,7 @@ fn translator(root: String) -> Translator {
 /// A service that answers one request, and returns what it was asked.
 async fn service(answer: String) -> (Translator, tokio::task::JoinHandle<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let root = format!("http://{}", listener.local_addr().unwrap());
+    let address = listener.local_addr().unwrap();
     let asked = tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.unwrap();
         let mut request = vec![0_u8; 8192];
@@ -43,7 +37,7 @@ async fn service(answer: String) -> (Translator, tokio::task::JoinHandle<String>
         stream.write_all(answer.as_bytes()).await.unwrap();
         String::from_utf8_lossy(&request[..read]).into_owned()
     });
-    (translator(root), asked)
+    (translator(address), asked)
 }
 
 fn http(status: &str, headers: &str, body: &str) -> String {
@@ -51,6 +45,46 @@ fn http(status: &str, headers: &str, body: &str) -> String {
         "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     )
+}
+
+#[test]
+fn a_connection_needs_a_private_file_with_a_private_address() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let directory = tempfile::tempdir().unwrap();
+    let path = connection::path(directory.path(), "torres");
+    assert!(path.ends_with("connections/torres.json"));
+    std::fs::create_dir(path.parent().unwrap()).unwrap();
+    assert!(matches!(connection::read(&path), Ok(None)));
+
+    let document =
+        |address: &str, token: &str| json!({"address": address, "token": token}).to_string();
+    for address in ["127.0.0.1:8799", "[::1]:8799", "100.64.0.4:8799"] {
+        write(&path, &document(address, TOKEN), 0o600);
+        assert!(matches!(connection::read(&path), Ok(Some(_))), "{address}");
+    }
+    write(&path, &document("127.0.0.1:8799", TOKEN), 0o640);
+    assert!(connection::read(&path).is_err(), "readable by the group");
+
+    let refused = [
+        document("0.0.0.0:8799", TOKEN),
+        document("192.168.1.2:8799", TOKEN),
+        document("100.128.0.1:8799", TOKEN),
+        document("127.0.0.1:0", TOKEN),
+        document("translator.example:8799", TOKEN),
+        document("127.0.0.1:8799", "short-secret"),
+        document("127.0.0.1:8799", &format!("{TOKEN}\r\nx: y")),
+    ];
+    for content in refused {
+        write(&path, &content, 0o600);
+        let error = connection::read(&path).err().expect("refused");
+        let error = format!("{error:#}");
+        assert!(!error.contains(TOKEN) && !error.contains("short-secret"));
+    }
+    let real = directory.path().join("real.json");
+    write(&real, &document("127.0.0.1:8799", TOKEN), 0o600);
+    std::fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink(&real, &path).unwrap();
+    assert!(connection::read(&path).is_err(), "a link");
 }
 
 #[test]
@@ -86,7 +120,8 @@ async fn a_request_names_its_owner_and_the_service_headers_stay_behind() {
     assert_eq!(&body[..], b"{\"id\":1}");
     let asked = asked.await.unwrap();
     assert!(asked.starts_with("POST /v1/translations HTTP/1.1"));
-    assert!(asked.contains("x-fixture-owner: user-1"));
+    assert!(asked.contains("x-torres-owner: user-1"));
+    assert!(asked.contains(&format!("authorization: Bearer {TOKEN}")));
 }
 
 #[tokio::test]
@@ -105,20 +140,20 @@ async fn a_refused_controller_does_not_sign_the_reader_out() {
 #[tokio::test]
 async fn an_unreachable_service_is_unavailable_without_its_address() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap().to_string();
+    let address = listener.local_addr().unwrap();
     drop(listener);
-    let response = translator(format!("http://{address}"))
+    let response = translator(address)
         .forward(Method::POST, "v1/translations", None)
         .await;
     assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
     let body = to_bytes(response.into_body(), 1024).await.unwrap();
-    assert!(!String::from_utf8_lossy(&body).contains(&address));
+    assert!(!String::from_utf8_lossy(&body).contains(&address.to_string()));
 }
 
 #[tokio::test]
 async fn events_pass_as_they_come_and_end_with_the_controller() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let translator = translator(format!("http://{}", listener.local_addr().unwrap()));
+    let translator = translator(listener.local_addr().unwrap());
     let service = tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.unwrap();
         let mut request = [0_u8; 4096];

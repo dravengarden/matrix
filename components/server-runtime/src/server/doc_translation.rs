@@ -54,7 +54,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         )
         .route("/api/doc-translation/cache", delete(clear_cache))
         .route("/api/doc-translation/stats", get(stats))
-        .merge(translator::routes(None))
+        .merge(translator::routes())
         .layer(Extension(coordinator))
 }
 
