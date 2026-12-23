@@ -16,7 +16,7 @@
 <p align="center">
   <a href="https://dravengarden.github.io/matrix/zh/">官网</a>
   · <a href="#上手">上手</a>
-  · <a href="docs/INDEX.md">文档</a>
+  · <a href="#文档">文档</a>
   · <a href="LICENSE">MIT 许可证</a>
 </p>
 
@@ -38,7 +38,7 @@ Matrix 是一台由你自己托管的服务器。它在你的 Linux 和 macOS �
 - **你的机器就是厂房。** 每台机器主动连到你的服务器，不用对外开端口。在 Git 项目里，每个会话都有自己的 worktree。
 - **你走开，活儿照做。** 每个会话都是所在机器上的独立进程。关掉浏览器、重启服务器，它都继续跑。
 - **干活的是不同厂商的 agent。** 它们可以请对方做只读审查，也可以把任务交给一个新会话。
-- **自动化负责开工。** 可以定时，也可以手动触发。每个版本都要你批准才能跑，这个功能默认关闭。
+- **自动化负责开工。** 让 Codex 定时运行，也可以手动触发。每个版本都要你批准才能跑，这个功能默认关闭。
 - **队列和审批就是控制台。** 排好下一件事，批准或拒绝一条命令，看 diff，在电脑或手机上都行。
 
 不是把需求丢进去，成品就自己出来。什么时候开工、允许做什么、合并什么，都由你决定。
@@ -61,15 +61,15 @@ Matrix 是一台由你自己托管的服务器。它在你的 Linux 和 macOS �
      --database-url "sqlite://$PWD/matrix.sqlite3"
    ```
 
-2. 在同一台电脑上放一个 HTTPS 代理，转发到 `127.0.0.1:3333`（见[传输安全](docs/device-transport-security.md)）。打开你的地址，输入服务器日志里的设置码，创建账号。
+2. 在同一台电脑上放一个 HTTPS 代理，转发到 `127.0.0.1:3333`。代理必须覆盖转发头。打开你的地址，输入服务器日志里的设置码，创建账号。
 
-3. 添加机器。用 `just build-machine-bootstrap` 构建它需要的命令，在 Matrix 里生成一次性代码，然后在那台机器上运行（见[机器运维](docs/machine-operations.md)）：
+3. 添加机器。用 `just build-machine-bootstrap` 构建它需要的命令，在 Matrix 里生成一次性代码，然后在那台机器上运行：
 
    ```sh
    matrix register https://matrix.example --background
    ```
 
-4. 给机器装上 agent。agent 是签过名的插件，目前没有公开的下载：想用哪个，就自己构建、签名，再发布到自己的服务器（见[插件发布](docs/plugin-packages.md#dependency-upgrade-and-release)）。
+4. 给机器装上 agent。agent 是签过名的插件，目前没有公开的下载：想用哪个，就用 [justfile](justfile) 里的 `plugin-*` 命令自己构建、签名，再发布到自己的服务器。
 
 ## 支持的 agent
 
@@ -91,14 +91,16 @@ Matrix 是一台由你自己托管的服务器。它在你的 Linux 和 macOS �
 
 不能丢的状态正在搬进 actor：一个 actor 一次只处理一条消息，新状态和接下来要做的事一起保存。自动化已经这样运行，会话正在迁移。
 
-完整的结构见[架构概览](docs/architecture/00-overview.md)。
-
 ## 现状
 
 Matrix 公开开发，目前从源码使用。一台服务器只有一个用户。部署时请固定 commit，升级前先看提交历史。
 
-## 更多
+## 文档
 
-- [文档](docs/INDEX.md)和[规范](specs/README.md)
-- [插件](docs/plugin-packages.md)和[登录方式](examples/authentication/README.md)
-- [参与贡献](CONTRIBUTING.md)和[问题反馈](https://github.com/dravengarden/matrix/issues)
+- [会话怎么一直跑下去](docs/architecture/03-supervisor.md)
+- [命令行](docs/product-cli.md)
+- [登录方式](examples/authentication/README.md)
+- [编辑器插件](docs/editor-plugins.md)
+- [备份与运维](docs/architecture/11-operations.md)
+
+以上文档是英文的。想参与，请看[贡献指南](CONTRIBUTING.md)，或者提一个 [issue](https://github.com/dravengarden/matrix/issues)。

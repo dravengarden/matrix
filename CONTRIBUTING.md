@@ -1,11 +1,11 @@
-# Contributing to Cowboy
+# Contributing to Matrix
 
-Thanks for helping improve Cowboy. Focused bug fixes, documentation repairs,
+Thanks for helping improve Matrix. Focused bug fixes, documentation repairs,
 Provider work, tests, and thoughtful product proposals are welcome.
 
 ## Before you start
 
-- Search [existing issues](https://github.com/dravengarden/cowboy/issues) before
+- Search [existing issues](https://github.com/dravengarden/matrix/issues) before
   opening a duplicate.
 - Open an issue before a large architectural change, new persistence model, or
   Provider-platform contract change so the direction can be agreed first.
@@ -13,12 +13,12 @@ Provider work, tests, and thoughtful product proposals are welcome.
 
 ## Development environment
 
-Cowboy uses a pinned Nix development shell for Rust, Bun, Node, and project
+Matrix uses a pinned Nix development shell for Rust, Bun, Node, and project
 tools.
 
 ```sh
-git clone https://github.com/dravengarden/cowboy.git
-cd cowboy
+git clone https://github.com/dravengarden/matrix.git
+cd matrix
 nix develop
 just install
 ```
@@ -53,7 +53,7 @@ just dev-web
 
 Please preserve these boundaries when making changes:
 
-- Cowboy is Provider-agnostic. New Provider behavior belongs in versioned Plugin
+- Matrix is Provider-agnostic. New Provider behavior belongs in versioned Plugin
   contracts rather than Provider-ID branches in the product shell.
 - Plugin UI is typed, data-only IR. It cannot inject arbitrary JavaScript, HTML,
   CSS, or DOM behavior.
@@ -113,5 +113,5 @@ Avoid unrelated cleanup in the same change.
 
 ## License
 
-By contributing, you agree that your contributions are licensed under Cowboy's
+By contributing, you agree that your contributions are licensed under Matrix's
 [MIT License](LICENSE).

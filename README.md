@@ -16,7 +16,7 @@
 <p align="center">
   <a href="https://dravengarden.github.io/matrix/">Website</a>
   · <a href="#quick-start">Quick start</a>
-  · <a href="docs/INDEX.md">Documentation</a>
+  · <a href="#documentation">Documentation</a>
   · <a href="LICENSE">MIT License</a>
 </p>
 
@@ -43,8 +43,8 @@ them, answer them and read their changes.
   machine. Close the browser or restart the server, and it keeps running.
 - **Agents of different vendors do the work.** They can ask each other for a
   read-only review, or hand a task to a new session.
-- **Automations start work** on a schedule or by hand. You approve each version
-  before it may run. They are off until you switch them on.
+- **Automations start work.** They run Codex on a schedule or by hand. You approve
+  each version before it may run. They are off until you switch them on.
 - **Queues and approvals are the control desk.** Queue the next task, allow or
   deny a command, and read the diff, at the desk or on the phone.
 
@@ -69,13 +69,12 @@ You need [Nix](https://nixos.org/download/) with flakes, Git, and Linux or macOS
      --database-url "sqlite://$PWD/matrix.sqlite3"
    ```
 
-2. Put an HTTPS proxy on the same computer in front of `127.0.0.1:3333`
-   ([transport security](docs/device-transport-security.md)). Open your address
-   and enter the setup code from the server log to create your account.
+2. Put an HTTPS proxy on the same computer in front of `127.0.0.1:3333`.
+   It must overwrite forwarded headers. Open your address and enter the setup
+   code from the server log to create your account.
 
 3. Add a machine. Build its commands with `just build-machine-bootstrap`, create
-   a one-time code in Matrix, and run this on the machine
-   ([machine operations](docs/machine-operations.md)):
+   a one-time code in Matrix, and run this on the machine:
 
    ```sh
    matrix register https://matrix.example --background
@@ -83,7 +82,7 @@ You need [Nix](https://nixos.org/download/) with flakes, Git, and Linux or macOS
 
 4. Install an agent on the machine. Agents are signed plugins, and there is no
    public download of them yet: build, sign and publish the ones you want to
-   your own server ([plugin release](docs/plugin-packages.md#dependency-upgrade-and-release)).
+   your own server with the `plugin-*` recipes in the [justfile](justfile).
 
 ## Supported agents
 
@@ -110,15 +109,18 @@ State that must survive is moving into actors: an actor takes one message at a
 time and saves its new state together with everything it wants to happen next.
 Automations already run this way. Sessions are being moved.
 
-The [architecture overview](docs/architecture/00-overview.md) has the full map.
-
 ## Status
 
 Matrix is built in public and used from source. Each server has one user. Pin the
 commit you deploy, and read the history before you upgrade.
 
-## More
+## Documentation
 
-- [Documentation](docs/INDEX.md) and [specifications](specs/README.md)
-- [Plugins](docs/plugin-packages.md) and [sign-in methods](examples/authentication/README.md)
-- [Contributing](CONTRIBUTING.md) and [issues](https://github.com/dravengarden/matrix/issues)
+- [How sessions stay alive](docs/architecture/03-supervisor.md)
+- [Command line](docs/product-cli.md)
+- [Sign-in methods](examples/authentication/README.md)
+- [Editor plugins](docs/editor-plugins.md)
+- [Backups and operations](docs/architecture/11-operations.md)
+
+To help, read [Contributing](CONTRIBUTING.md) or open an
+[issue](https://github.com/dravengarden/matrix/issues).

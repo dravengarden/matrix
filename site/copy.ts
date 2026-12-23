@@ -12,6 +12,7 @@ const en = {
   "nav.how": "How it works",
   "nav.start": "Get started",
   "nav.docs": "Docs",
+  "nav.docsUrl": "https://github.com/dravengarden/matrix#documentation",
   "nav.label": "Main",
   "nav.other": "中文",
   "nav.otherLang": "zh-CN",
@@ -78,7 +79,7 @@ const en = {
     "An agent can ask an agent of another vendor for a second opinion. The reviewer gets a fixed, read-only copy of the change and returns findings with file and line. Longer work goes to a session of its own, and the first agent hears when it is done.",
   "auto.title": "Automations start work",
   "auto.body":
-    "Run Codex or Claude Code on a schedule or by hand. An automation is a small file. You approve each version in the browser before it may run, and automations stay off until you switch them on.",
+    "Run Codex on a schedule or by hand. An automation is a small file. You approve each version in the browser before it may run, and automations stay off until you switch them on.",
   "desk.title": "Queues and approvals are the control desk",
   "desk.body":
     "Follow plans, tool calls and diffs as they happen. Queue the next task while one is running. When an agent needs permission, answer from the desk or from your phone. Desktop is built for the keyboard, the phone for touch.",
@@ -97,7 +98,7 @@ const en = {
     'One server, written in Rust, keeps the order of events, the queue and the permissions, and stores them in SQLite. A small host program on each machine starts the agents. They speak the open <a href="https://agentclientprotocol.com/">Agent Client Protocol</a>.',
   "build.actors":
     "State that must survive is moving into actors. An actor takes one message at a time, and its new state is written to disk together with everything it wants to happen next. Automations already run this way. Sessions are being moved.",
-  "build.link": "Architecture overview",
+  "build.link": "How sessions stay alive",
 
   "start.title": "Get started",
   "start.body": "You need Nix with flakes, Git, and Linux or macOS. Build the server and start it:",
@@ -128,7 +129,6 @@ const en = {
   "kind.eval_metric_pack": "Metrics",
 
   "footer.license": "MIT License",
-  "footer.specs": "Specifications",
   "footer.issues": "Issues",
   "footer.privacy": "This page loads nothing from other sites and runs no scripts.",
 
@@ -166,6 +166,7 @@ const zh: Copy = {
   "nav.how": "怎么运作",
   "nav.start": "上手",
   "nav.docs": "文档",
+  "nav.docsUrl": "https://github.com/dravengarden/matrix/blob/main/README.zh-CN.md#文档",
   "nav.label": "主导航",
   "nav.other": "English",
   "nav.otherLang": "en",
@@ -229,7 +230,7 @@ const zh: Copy = {
     "一个 agent 可以找另一家的 agent 听听意见。审查方拿到的是改动的固定只读副本，返回的问题带文件和行号。更长的活儿交给单独的会话，做完会通知原来的 agent。",
   "auto.title": "自动化负责开工",
   "auto.body":
-    "让 Codex 或 Claude Code 定时运行，也可以手动触发。一项自动化就是一个小文件，每个版本都要你在浏览器里批准才能跑。这个功能默认关闭，由你打开。",
+    "让 Codex 定时运行，也可以手动触发。一项自动化就是一个小文件，每个版本都要你在浏览器里批准才能跑。这个功能默认关闭，由你打开。",
   "desk.title": "队列和审批就是控制台",
   "desk.body":
     "计划、工具调用和 diff 随时看得到。一件事还在做，就能把下一件排进队列。agent 需要许可时，在电脑或手机上都能答复。桌面端为键盘设计，手机端为触屏设计。",
@@ -247,7 +248,7 @@ const zh: Copy = {
     '一台用 Rust 写的服务器管着事件顺序、队列和权限，数据存在 SQLite 里。每台机器上有一个小程序负责启动 agent，双方用开放的 <a href="https://agentclientprotocol.com/">Agent Client Protocol</a> 通信。',
   "build.actors":
     "不能丢的状态正在搬进 actor。一个 actor 一次只处理一条消息，新状态和接下来要做的事一起写进磁盘。自动化已经这样运行，会话正在迁移。",
-  "build.link": "架构概览",
+  "build.link": "会话怎么一直跑下去",
 
   "start.title": "上手",
   "start.body": "需要启用了 flakes 的 Nix、Git，以及 Linux 或 macOS。先构建并启动服务器：",
@@ -278,7 +279,6 @@ const zh: Copy = {
   "kind.eval_metric_pack": "指标",
 
   "footer.license": "MIT 许可证",
-  "footer.specs": "规范",
   "footer.issues": "问题反馈",
   "footer.privacy": "本页不加载任何外部资源，也不运行脚本。",
 
