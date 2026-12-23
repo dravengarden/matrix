@@ -1112,7 +1112,8 @@
     "call:drain_teardown_requeues": 1,
     "call:rearm_scheduled_drafts": 1,
     "call:rearm_wakeup": 1,
-    "call:set_scheduler_tx": 1
+    "call:set_scheduler_tx": 1,
+    "call:withdraw_resets_after_restore": 1
   },
   "components/server-runtime/src/server/startup_tasks/lost_handoffs.rs": {
     "call:park_lost_handoff": 1,

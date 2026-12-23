@@ -74,6 +74,15 @@ pub async fn restore_provider_reset_schedules(
     let Some(store) = store else {
         return Ok(());
     };
+    // A restored Store can have a schedule again that was already sent. If this
+    // fails, the Controller does not start, so no timer runs.
+    let withdrawn = store
+        .withdraw_resets_after_restore(now_ms())
+        .await
+        .context("withdrawing the scheduled resets of a restored Store")?;
+    if !withdrawn.is_empty() {
+        tracing::warn!(lanes = ?withdrawn, "withdrew scheduled resets after a restore");
+    }
     // A retired card's pending Service reset would fire again after a
     // rollback, spending a credit of whatever credential is active then.
     // Matched by the retired lanes, also when their Plugin binding is absent.
@@ -374,5 +383,28 @@ impl ControllerTasks {
         }
         stop.within(TASKS, "telemetry", telemetry_shutdown.drain())
             .await;
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use crate::file_origin::DataFile;
+
+    #[tokio::test]
+    async fn a_start_after_a_restore_has_no_scheduled_reset_for_a_timer() {
+        let fixture = peer_notices::tests::fixture().await;
+        let state = &fixture.state;
+        let store = state.store.as_ref().unwrap();
+        for (last_restore, left) in [(None, 1), (Some(5), 0)] {
+            store.origins().suppose(DataFile::Main, last_restore);
+            let set = store.upsert_account_reset_schedule("owner", "acct", 1, "key", "sign-in");
+            set.await.unwrap();
+            restore_provider_reset_schedules(&state.usage, Some(store))
+                .await
+                .unwrap();
+            let due = store.due_account_reset_schedules(now_ms(), 9).await;
+            assert_eq!(due.unwrap().len(), left);
+        }
     }
 }
