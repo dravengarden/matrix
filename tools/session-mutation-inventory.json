@@ -1826,6 +1826,11 @@
     "call:update_agent_session_id": 1,
     "call:upsert_event_batch": 1
   },
+  "components/store/src/store/restored_resets.rs": {
+    "sql:delete_from:provider_account_reset_schedules": 1,
+    "sql:delete_from:settings": 1,
+    "sql:insert_into:settings": 1
+  },
   "components/store/src/store/runtime_incidents.rs": {
     "call:recover_incident_at": 1,
     "call:upsert_incident_at": 1

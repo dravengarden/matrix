@@ -214,6 +214,24 @@ impl Origins {
         Some(last.map(|restore| restore.epoch))
     }
 
+    /// Say that `file` was observed and when it was last restored.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn suppose(&self, file: DataFile, last_restore: Option<i64>) {
+        let last_restore = last_restore.map(|epoch| Restore {
+            epoch,
+            at_ms: epoch,
+            cause: Cause::Snapshot.as_str().to_owned(),
+            snapshot_id: None,
+            snapshot_taken_at_ms: None,
+        });
+        let observed = Observed {
+            finding: Finding::Continued,
+            starts: 1,
+            last_restore,
+        };
+        self.files.lock().insert(file, observed);
+    }
+
     #[must_use]
     pub fn report(&self) -> serde_json::Value {
         let files = self.files.lock();

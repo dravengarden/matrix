@@ -147,3 +147,67 @@ async fn sqlite_account_reset_schedules_contract() {
 async fn postgres_account_reset_schedules_contract() {
     assert_account_reset_schedules_contract(&test_support::postgres().await.store).await;
 }
+
+async fn schedule_both(store: &Store) {
+    store
+        .upsert_account_reset_schedule("owner-r", "acct", 5_000, "named-12345678", "sha256:r")
+        .await
+        .unwrap();
+    let lane = store.upsert_provider_reset("codex", 5_000, "service-87654321");
+    lane.await.unwrap();
+}
+
+async fn schedules(store: &Store) -> (usize, bool) {
+    let named = store.due_account_reset_schedules(i64::MAX, 10).await;
+    let service = store.load_provider_reset("codex").await;
+    (named.unwrap().len(), service.unwrap().is_some())
+}
+
+#[tokio::test]
+async fn a_restore_withdraws_every_scheduled_reset_once() {
+    use crate::file_origin::DataFile::Main;
+    let test = test_support::sqlite().await;
+    let store = &test.store;
+    let start = async || store.withdraw_resets_after_restore(42).await.unwrap();
+    schedule_both(store).await;
+    store.origins().suppose(Main, None);
+    assert!(start().await.is_empty());
+    assert_eq!(schedules(store).await, (1, true));
+
+    // Equality decides: a restore can bring an older epoch back, or none.
+    for epoch in [Some(7), Some(3), None] {
+        store.origins().suppose(Main, epoch);
+        assert_eq!(start().await, ["account-acct", "codex"]);
+        assert_eq!(schedules(store).await, (0, false));
+        // What the owner sets after the restore stays at the next start.
+        schedule_both(store).await;
+        assert!(start().await.is_empty());
+        assert_eq!(schedules(store).await, (1, true));
+    }
+    let logs = store.provider_action_logs(10).await.unwrap();
+    assert_eq!(logs.len(), 6);
+    assert!(logs.iter().all(|log| log.status == "cancelled"));
+    let suffixes: Vec<_> = logs
+        .iter()
+        .filter_map(|log| log.idempotency_suffix.as_deref())
+        .collect();
+    assert!(suffixes.contains(&"12345678") && suffixes.contains(&"87654321"));
+}
+
+async fn assert_unobserved_store_keeps_no_schedule(store: &Store) {
+    schedule_both(store).await;
+    let withdrawn = store.withdraw_resets_after_restore(42).await.unwrap();
+    assert_eq!(withdrawn, ["account-acct", "codex"]);
+    assert_eq!(schedules(store).await, (0, false));
+}
+
+#[tokio::test]
+async fn sqlite_unobserved_store_keeps_no_schedule() {
+    assert_unobserved_store_keeps_no_schedule(&test_support::sqlite().await.store).await;
+}
+
+#[tokio::test]
+#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
+async fn postgres_unobserved_store_keeps_no_schedule() {
+    assert_unobserved_store_keeps_no_schedule(&test_support::postgres().await.store).await;
+}
