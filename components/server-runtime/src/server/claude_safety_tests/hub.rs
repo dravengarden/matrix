@@ -475,6 +475,12 @@ impl Controller for HubController {
         login::sign_in_again(self.fixture.state.store.as_ref().unwrap()).await;
     }
 
+    async fn lose_holds(&self) {
+        let store = self.fixture.state.store.as_ref().unwrap();
+        let lose = "DELETE FROM provider_account_controls";
+        store.execute_for_test(lose).await.unwrap();
+    }
+
     async fn begin_sign_in(&self) -> login::Started {
         login::begin_again(self.fixture.state.store.as_ref().unwrap()).await
     }

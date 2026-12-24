@@ -57,6 +57,9 @@ impl Controls {
             })
             .collect();
         let write = self.cache.writes.lock().await;
+        if self.put_back(None).await.is_err() {
+            return;
+        }
         let held = self
             .store
             .hold_claude_after_restore(&used, self.env.now_ms())

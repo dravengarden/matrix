@@ -25,6 +25,7 @@
     "call:record_browser_share_revocation": 1
   },
   "components/server-accounts/src/server/provider_accounts/controls.rs": {
+    "call:put_back_account_control": 1,
     "call:set_account_state": 1,
     "ordering:sessions": 4,
     "setting:SESSION_UNCERTAIN_EFFECT_ACK_PREFIX": 1
@@ -1355,7 +1356,7 @@
   "components/store/src/store/account_controls.rs": {
     "sql:delete_from:provider_account_restores": 1,
     "sql:delete_from:provider_account_unobserved_files": 1,
-    "sql:insert_into:provider_account_controls": 1,
+    "sql:insert_into:provider_account_controls": 2,
     "sql:insert_into:provider_account_fences": 2,
     "sql:insert_into:provider_account_restores": 1,
     "sql:insert_into:provider_account_unobserved_files": 1,
