@@ -187,12 +187,23 @@ impl Parts {
         accept: Option<String>,
     ) -> anyhow::Result<()> {
         if let Some(accept) = accept {
-            anyhow::ensure!(domain == Domain::Catalog, "only the catalog can differ");
-            let keep = match target {
-                Target::Main => Keep::Main,
-                Target::Home => Keep::Home,
+            return match domain {
+                Domain::Catalog => {
+                    let keep = match target {
+                        Target::Main => Keep::Main,
+                        Target::Home => Keep::Home,
+                    };
+                    self.store.settle_catalog(&self.ledger, keep, &accept).await
+                }
+                Domain::PinnedDocuments if target == Target::Home => {
+                    self.store.settle_pins(&accept).await
+                }
+                Domain::PinnedDocuments => anyhow::bail!(
+                    "the old rows lack every later change; \
+                     restore the main Store and the ledger from the same backup"
+                ),
+                _ => anyhow::bail!("this domain cannot differ"),
             };
-            return self.store.settle_catalog(&self.ledger, keep, &accept).await;
         }
         let mut place = self.place(domain).await?;
         if place == DomainPlace::Unreadable {
@@ -260,9 +271,12 @@ impl HomeDomains {
                 "format": format,
                 "may_move": ledger_format::WRITES.contains(&format) && floor >= format,
             });
-            if domain == Domain::Catalog
-                && let Some(difference) = self.parts.store.catalog_difference().await?
-            {
+            let difference = match domain {
+                Domain::Catalog => self.parts.store.catalog_difference().await?,
+                Domain::PinnedDocuments => self.parts.store.pins_difference().await?,
+                _ => None,
+            };
+            if let Some(difference) = difference {
                 shown["difference"] = difference;
             }
             let name = serde_json::to_value(domain)?;

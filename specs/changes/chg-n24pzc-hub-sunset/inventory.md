@@ -66,6 +66,7 @@ follow in Stage 8.
 | `_sqlx_migrations` | Ends with the main Store | 11 |
 | `session_reservations` | `session`, as its reservation; new for the library | 8 |
 | `session_draft_transfers` | `session`, its answers to draft transfers; new for the library | 8 |
+| `session_purges` | Proof that a missing session was purged; ends with the main Store | 11 |
 | `library_moved` | The mark of switch B: refuses writes to the old rows of the library; ends with the main Store | 11 |
 | `session_work_leases` | `session`, as its leases; new for the runs of automations | 9 |
 

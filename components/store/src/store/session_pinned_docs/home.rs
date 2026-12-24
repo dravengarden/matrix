@@ -5,7 +5,7 @@ use std::{
     future::Future,
     path::{Path, PathBuf},
     pin::Pin,
-    sync::{Arc, PoisonError, RwLock},
+    sync::{Arc, PoisonError, RwLock, atomic::AtomicBool},
 };
 
 use anyhow::{Context as _, Result, bail, ensure};
@@ -71,10 +71,16 @@ pub(in crate::store) struct PinPlace {
     place: Place<PinTables>,
     /// Set at each opening of a Home.
     commands: RwLock<Option<Arc<dyn PinCommands>>>,
+    /// The main Store knows, or has purged, every session of the documents.
+    pub(super) checked: AtomicBool,
+    /// It does not, and a person has to choose.
+    pub(super) differ: AtomicBool,
+    /// Held during that check, and while a choice is carried out.
+    pub(super) turn: tokio::sync::Mutex<()>,
 }
 
 impl PinPlace {
-    async fn command(&self, owner: &str, command: Command) -> Result<Reply> {
+    pub(super) async fn command(&self, owner: &str, command: Command) -> Result<Reply> {
         let commands = self.commands.read();
         let commands = commands.unwrap_or_else(PoisonError::into_inner).clone();
         let commands =
@@ -87,7 +93,11 @@ fn holder(owner: &str, sha256: &str) -> String {
     format!("{owner}/{sha256}")
 }
 
-fn documents(db: &Connection, rest: &str, bind: impl Params) -> Result<Vec<SessionPinnedDoc>> {
+pub(super) fn documents(
+    db: &Connection,
+    rest: &str,
+    bind: impl Params,
+) -> Result<Vec<SessionPinnedDoc>> {
     let mut query =
         db.prepare_cached(&format!("SELECT document FROM core_pins_documents {rest}"))?;
     let rows = query.query_map(bind, |row| row.get::<_, String>(0))?;
@@ -247,10 +257,13 @@ impl PinRows {
             .filter_map(|doc| doc.session_id.clone())
             .collect();
         // Its purge has passed, and would never come again.
-        let purged = store
-            .purged_sessions(sessions.into_iter().collect())
+        let missing = store
+            .missing_sessions(sessions.into_iter().collect())
             .await?;
-        ensure!(purged.is_empty(), "a session was purged; try again");
+        ensure!(
+            missing.purged.is_empty() && missing.unknown.is_empty(),
+            "a session was purged; try again"
+        );
         Ok(())
     }
 
@@ -293,6 +306,12 @@ impl Domain for PinTables {
     async fn read_main(store: &Store) -> Result<PinRows> {
         let mut rows = PinRows::of_main(main!(store, db, db.all_pins().await?));
         rows.check()?;
+        let sessions = rows.docs.iter().filter_map(|doc| doc.session_id.clone());
+        let missing = store.missing_sessions(sessions.collect()).await?;
+        ensure!(
+            missing.unknown.is_empty(),
+            "pinned documents belong to sessions that this Store does not know"
+        );
         let mut staged = Vec::new();
         for (owner, meta) in &rows.snapshots {
             let snapshot = main!(
@@ -469,12 +488,13 @@ impl Store {
 
     /// What the purge of a session does in its own transaction while the
     /// documents are in the main Store: they go, and those in the sidebar stay
-    /// without a session. After each purge, and at each start.
+    /// without a session. After each purge, and at each start. A session that is
+    /// missing without a note of its purge changes nothing (`restored.rs`).
     ///
     /// # Errors
     /// When either place cannot be read, or an actor cannot write.
     pub async fn forget_pins_of_purged_sessions(&self) -> Result<()> {
-        let place = self.stay::<PinTables>().await?;
+        let place = self.stay_with_pins().await?;
         let Some(home) = place.home() else {
             return Ok(());
         };
@@ -493,7 +513,7 @@ impl Store {
             owners.entry(owner).or_default().push(session);
         }
         for (owner, sessions) in owners {
-            let sessions = self.purged_sessions(sessions).await?;
+            let sessions = self.missing_sessions(sessions).await?.purged;
             if !sessions.is_empty() {
                 let now_ms = chrono::Utc::now().timestamp_millis();
                 let command = Command::PinForget { sessions, now_ms };

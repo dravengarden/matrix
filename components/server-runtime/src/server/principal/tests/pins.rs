@@ -21,6 +21,8 @@ use crate::{
 use serde_json::json;
 use std::path::Path;
 
+mod restored;
+
 /// As a start does it: look, open the Home, connect.
 async fn started(dir: &Path) -> (Store, OpenedHomeAdmission) {
     let store = store(dir).await;

@@ -80,6 +80,7 @@ const TABLES: &[&str] = &[
     "external_passkey_ceremonies",
     "session_folders",
     "sessions",
+    "session_purges",
     "session_agents",
     "session_reservations",
     "session_draft_transfers",
