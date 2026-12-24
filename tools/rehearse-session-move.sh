@@ -23,7 +23,8 @@ umask 077
 for old in "${TMPDIR:?}"/session-move.*; do
   [[ -d "$old" && ! -L "$old" && -O "$old" ]] || continue
   if [[ -e "$old/lock" ]]; then
-    flock -n "$old/lock" rm -rf -- "$old" || continue
+    # A step of a killed run may still end. No copy stays without a word.
+    flock -w 60 "$old/lock" rm -rf -- "$old" || { echo "another run is at work" >&2; exit 1; }
   else
     # One that began just now has no lock yet.
     [[ -n "$(find "$old" -maxdepth 0 -mmin +10)" ]] || continue
@@ -48,8 +49,8 @@ trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 exec 9>"$dir/lock"
 flock -n 9
-# With what is only in the log of the database yet.
-size() { du -cb -- "$@" 2>/dev/null | tail -1 | cut -f1; }
+# With what is only in the log of the database yet. A part that is missing counts nothing.
+size() { { du -cb -- "$@" 2>/dev/null || true; } | tail -1 | cut -f1; }
 need=$(size "$store" "$store-wal")
 [[ -z "$home" ]] || need=$((need + $(size "$home/home.sqlite3" "$home/home.sqlite3-wal" "$home/objects" "$home/packs")))
 free=$(($(df --output=avail -B1 "$dir" | tail -1)))
