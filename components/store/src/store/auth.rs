@@ -12,6 +12,7 @@ use super::{
     StorageBackend, Store,
 };
 
+pub mod file;
 pub(super) mod postgres;
 pub(super) mod sqlite;
 
@@ -591,9 +592,11 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    const ALLOWED: [&str; 26] = [
+    const ALLOWED: [&str; 27] = [
         // Core passkeys, their own source.
         "components/store/src/core_passkeys.rs",
+        // The move into a file of its own.
+        "components/store/src/store/auth/file.rs",
         "components/store/src/store/auth/postgres/clients.rs",
         "components/store/src/store/auth/postgres/devices.rs",
         "components/store/src/store/auth/postgres/passkeys.rs",

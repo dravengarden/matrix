@@ -39,6 +39,8 @@ const SCHEMA: &str = "dravengarden.matrix.file-witness/v1";
 pub enum DataFile {
     Main,
     Ledger,
+    /// `auth.sqlite3`, once the sign-ins have moved there.
+    Auth,
 }
 
 impl DataFile {
@@ -47,6 +49,7 @@ impl DataFile {
         match self {
             Self::Main => "main",
             Self::Ledger => "ledger",
+            Self::Auth => "auth",
         }
     }
 }
@@ -248,8 +251,12 @@ impl Origins {
     #[must_use]
     pub fn report(&self) -> serde_json::Value {
         let files = self.files.lock();
+        let auth = files
+            .contains_key(&DataFile::Auth)
+            .then_some(DataFile::Auth);
         [DataFile::Main, DataFile::Ledger]
             .into_iter()
+            .chain(auth)
             .map(|file| {
                 let value = files.get(&file).map_or_else(
                     || serde_json::json!({"status": "unobserved"}),
@@ -316,6 +323,12 @@ impl Origins {
         observe()
             .inspect_err(|error| unobserved(DataFile::Ledger, error))
             .ok()
+    }
+
+    /// Observe the file with the sign-ins inside a transaction on it, which an
+    /// error has to end. Call [`Self::committed`] with the result.
+    pub(crate) fn observe_auth(&self, tx: &Connection, empty: bool) -> Result<Observation> {
+        self.observe(tx, DataFile::Auth, is_marked(tx)?, empty, now_ms())
     }
 
     /// Judge the file, record the result in it and announce the new start to
@@ -472,6 +485,20 @@ impl Origins {
 
 /// A result that counts only once its transaction is committed.
 pub(crate) struct Observation(Observed);
+
+impl Observation {
+    /// The restore that this start found.
+    pub(crate) fn restore(&self) -> Option<&Restore> {
+        let Observed {
+            finding,
+            last_restore,
+            ..
+        } = &self.0;
+        last_restore
+            .as_ref()
+            .filter(|_| matches!(finding, Finding::Restored(_)))
+    }
+}
 
 fn unobserved(file: DataFile, error: &anyhow::Error) {
     tracing::error!(

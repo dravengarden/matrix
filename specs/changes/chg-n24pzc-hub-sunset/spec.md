@@ -3507,8 +3507,8 @@ today, and none may be added.
 
 1. This slice: one source, no change.
 2. `auth.sqlite3` with its schema, import and comparison, on made-up data only. File
-   mode 0600, WAL, `synchronous=FULL` and foreign keys on, checked at start as for the
-   main Store. It takes part in "Recognising a restore".
+   mode 0600, WAL, `synchronous=FULL` and foreign keys on. It takes part in
+   "Recognising a restore". Built in `store/auth/file.rs`; nothing calls it yet.
 3. A backup of its own and a restore drill. Before that, no switch.
 4. A release that reads the file. It serves the main tables. Then the host's floor.
 5. The move, at a start and at the request of the owner. No request is served
@@ -3523,6 +3523,26 @@ today, and none may be added.
 | After the mark, before the commit in the file | Finds no move ID in the file, removes the unfinished file, takes the mark back. Main; nobody could sign in or out meanwhile |
 | After the commit, before the mark is complete | Completes the mark. File |
 | Mark complete, file gone or an older one | Lost: refused |
+
+The rows, their number, their digest and the move ID are one commit in the file, so
+an unequal copy is never committed. An error during the move ends it the same way as
+the next start would.
+
+"Lost" names its reason. Beside the rows of the table above it is: a link or a file
+that others can read; damage; another database; a newer format; a file whose move the
+main Store does not know, because the main Store is a copy of before the move; and a
+file whose origin cannot be told, because the witness cannot be read or written.
+Nothing in the file is changed then. With the right file back, everybody is still
+signed in.
+
+**What a restore of the file ends**, in the commit that takes its mark away:
+sign-ins, devices with their refresh tokens, API tokens, connected and waiting
+clients, passkey ceremonies that had begun, and push subscriptions with their
+preferences. What stays, and so is as old as the backup: users with password and
+"disabled", passkeys, the audit, the list of used sign-in receipts.
+
+While the mark is there, the main Store refuses new and changed rows in the tables
+left behind. Only the row of a user can still be added and deleted.
 
 **The way back** is the release from step 4, which reads the file. An older release is
 refused by the host's floor. The rows are not copied back, and the mark is not

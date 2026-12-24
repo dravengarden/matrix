@@ -1043,6 +1043,7 @@ macro_rules! dispatch_storage {
     };
 }
 mod auth;
+pub use auth::file as auth_file;
 pub mod cardea_v4;
 pub mod library;
 pub mod machines;
