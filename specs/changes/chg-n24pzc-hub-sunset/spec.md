@@ -2162,8 +2162,8 @@ Who should own what is left. The last two rows are built, the others are a propo
 
 **`session_cache_events` in `evals.sqlite`.** The table has the same columns and
 keys there. On PostgreSQL the facts of Evals are in the main database, so
-nothing changes. The first use in each process copies the rows of the last
-30 days from the main database, and rows that are already there stay as they
+nothing changes. After each start the collector copies, in the background, the
+rows of the last 30 days from the main database, and rows that are already there stay as they
 are. Until that has succeeded there is no answer: a report with missing events
 would be wrong, so it is an error, and the next use tries again. New events are
 written only to `evals.sqlite`. The old rows expire in the main database, and
