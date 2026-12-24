@@ -654,7 +654,8 @@ actor, and forgets them after 30 days. So every ID starts with
 
 | Command | Operation ID after the prefix |
 | --- | --- |
-| Send, steer, interrupt, edit, reorder, hold, cancel, answer a question | `client/<cmid or request ID>` |
+| Send, steer, interrupt, edit, reorder, hold, cancel, answer a question | `client/<command>/<cmid>`: one message ID can name a draft and then a prompt. Without one `request/<new ID>` |
+| Prompt of the superagent | `client/<cmid>` |
 | Rename, configure, clear, fork, handoff | `request/<ID>`; a Controller-made ID if the client has none |
 | Decision of the transcript | `inbox/<source>` |
 | Observation of a worker | `worker/<epoch>/<number>` |
@@ -1085,6 +1086,31 @@ Conditions for the tests and for the lane, decided on 2026-12-23:
     the Hub. Before the first move each one goes to the actor or refuses its
     session, and none can send a prompt past the actor. The client and the Agent API
     then show the actor's rows with their texts.
+
+    The inventory, decided on 2026-12-24. A command of a client is turned into a
+    command of the actor where it enters (`server::actor_commands`: the socket, the
+    Agent API and the prompt route of a session). Behind that, each function of the
+    Hub that changes rows refuses the session itself, whoever calls it, so a
+    forgotten caller queues and sends nothing.
+
+    | Functions of the Hub | What a client's command becomes | Why |
+    | --- | --- | --- |
+    | `submit_inner` (`submit`), `add_draft_with_origin`, `edit_queued`, `remove_queued`, `clear_queue`, `reorder_queue`, `queued_to_draft`, `edit_draft`, `remove_draft`, `clear_drafts`, `reorder_drafts`, `schedule_draft`, `unschedule_draft`, `activate_draft_with_front`, `stage_regular_draft_activation`, `activate_all_drafts`, `set_paused`, `set_queue_editing_with_token`, `release_queue_editing_if_epoch` | The command of the same name | The rules have each of them, compared with the Hub at random |
+    | `force_submit_with_provenance`, `drain_now`, `retry_turn` | `SubmitFirst` | Placing and sending are one commit, where the Hub takes two steps |
+    | `promote_queued`, `request_send_queued_as`, `hold_queued`, `held_send_replay` | `SendNow` | A send that has to wait comes back to the front with its request |
+    | `withdraw_queued_by_cmid`, `cancel_steered`, `drop_unsteered` | `CancelQueued` | One command also finds a prompt on its way |
+    | `reserve_recovery_draft_activation`, `begin_durable_recovery_draft_activation`, `commit_recovery_draft_activation` | `SendDraft` | One commit needs no reservation |
+    | `fire_scheduled_draft_at`, `take_due_deferred_drafts`, `lift_hold` | None: the actor's own wakes and reports | The Hub has no timer for these drafts |
+    | `wrap_up_queued_row`, `activate_draft_wrap_up`, `front_submit_with_outcome`, `try_enqueue_wrap_up_hint`, `validate_recovery_draft_for_wrap_up` | Refused | The actor cannot fence a hint to a turn yet. Only Antigravity has wrap-up, so none of its sessions moves before that |
+    | `reserve_steer_source`, `commit_steer_reservation`, `publish_delivery_hold`, `dispatch_interrupt_once` | Refused | The rules know a steer and a hold, but the receipt of the operation has no row yet |
+    | `move_draft`, `with_restored_draft`, `reserve_draft_for_transfer`, `stage_atomic_draft_removal`, `stage_atomic_draft_restore`, `snapshot_for_staged_transfer`, `commit_durable_draft_transfer`, `remove_draft_if_unchanged` | Refused | Two owners take part: another session or `library` (Slice 5) |
+    | `submit_context`, managed prompts, `submit_plain`, wakeups and notices through `submit_inner`, `remove_queued_by_cmid` | Refused | They move with the leases (Slice 5) |
+    | `requeue_dispatch_inner`, `retry_held_for_editing`, `end_explicit_intent`, `explicit_head` | None | A returned prompt goes to the actor by `end_actor_prompt`; maintenance has the actor's own heads |
+    | `queue_facts`, `drain_decision`, `drain_head_inner`, `only_unasked_rows`, `queue_row`, `head_command`, `restore_dispatch_intent`, `prompt_already_accepted_excluding_draft`, `settle_restored_cancels`, `drop` (two) | None | Parts of the functions above, or no rows are left to find |
+
+    A refusal has a plain reason and changes nothing. Widgets, the external intake
+    and automations that add a prompt or a draft themselves are refused as well
+    until Slice 5 gives them the actor.
 
 What the drains of an actor do not cover yet, each to be closed before the first
 move:
