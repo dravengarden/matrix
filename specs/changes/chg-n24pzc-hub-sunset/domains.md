@@ -861,18 +861,18 @@ no folders, folder and draft requests get the reason, and nothing is written.
 private copy that is deleted afterwards. It compares every row there and back, kills the
 process at each step, takes marks out of the main Store and prints counts and times only.
 
-Last run on 2026-12-24, in a debug build and before the orders followed. The copy had
-10 folders, 911 places, 27 documents, 34 versions, 173 operations and 297 sessions in the
-Trash.
+Last run on 2026-12-24, in a debug build of the release that serves. The copy had
+10 folders, 911 places, 27 documents, 34 versions, 173 operations, 297 sessions in the
+Trash, and orders of 1,189 sessions and 5,456 sidebar items.
 
 | | Time |
 | --- | --- |
-| The question, with its checks and counts | 34 ms |
-| The start took longer by, there (5 rounds) | 372 to 397 ms |
-| The start took longer by, back (5 rounds) | 269 to 311 ms |
-| The next start after a kill, in place of about 140 ms | 134 to 274 ms |
+| The question, with its checks and counts | 35 ms |
+| The start took longer by, there (5 rounds) | 366 to 399 ms |
+| The start took longer by, back (5 rounds) | 288 to 370 ms |
+| The next start after a kill, in place of about 150 ms | 147 to 540 ms |
 
-All rows were equal there and back, and after each of the nine kills. Of the 297 Trash
+All rows were equal there and back, and after each of the twelve kills. Of the 297 Trash
 marks, 99 were taken out of the main Store. The start repaired and kept all 99, and they
 stayed kept on the way back. The copy had only these tables and an empty ledger, so the
 live start can take a little longer. There is no limit on the whole move, only the busy
@@ -1097,19 +1097,17 @@ that a large future came back: `Box::pin` it.
 
 ## Switching the pinned documents
 
-Not possible yet: no release has `PINS` in `WRITES`. The steps are those of
-[the placement](#switching-the-placement), with N for its number, 10.
-How they are served is in `spec.md`, "Moving widgets and pinned documents".
+In a release with 10 (`PINS`) in `WRITES`, and only by the command. The steps are those
+of [the placement](#switching-the-placement). How they are served is in `spec.md`, "Moving widgets and pinned documents".
 
-**Reader.** The release that gives `PINS` the number after `READER` and raises `READER`
-to it. It must have the refusal after a restore, because a rollback selects it.
-
-**Writer.** A later release with N in `WRITES`. The reader release is accepted, and the
-bootstrap release reads N. The activation raises the floor to N.
+**Before the release.** A release that reads 10 is accepted, and the bootstrap release
+reads 10 as well. It must have the refusal after a restore, because a rollback selects
+it. The activation raises the floor to 10. While the floor is lower, the command answers
+`rollback_release_unverified` and nothing changes.
 
 | Read | Before | After |
 | --- | --- | --- |
-| `$M home-domains` | `floor` N, pinned_documents `main` with `may_move` true | pinned_documents `home`, the others unchanged, no `difference` |
+| `$M home-domains` | `floor` 10, 10 in `writes`, pinned_documents `main` with `may_move` true | pinned_documents `home`, the others unchanged, no `difference` |
 | Mark in the main Store: `agent_api_operations` with owner `matrix.moved` and operation `pins` | No row | `request_hash` is `moved` |
 | `SELECT count(*) FROM core_pins_documents` in the ledger, read-only | No such table | As in `session_pinned_docs` |
 | The pinned documents in the app | | As before, with their texts |
