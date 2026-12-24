@@ -416,7 +416,7 @@ impl PostgresStorage {
 
 /// Explicit three-state update for nullable session metadata columns:
 /// leave the column untouched, clear it to SQL `NULL`, or set a value.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub enum NullableFieldUpdate<T> {
     #[default]
     Unchanged,

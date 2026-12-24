@@ -810,6 +810,82 @@ async fn output_lost_with_its_worker_is_told_once_and_the_queue_waits() {
     assert_eq!(scene.lost_lines().await, 1);
 }
 
+/// What becomes of output that the Machine kept over a restart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kept {
+    Arrives,
+    /// The worker is lost after the Machine sent it. The connection keeps the
+    /// order, so the Controller still takes it before it hears of the loss.
+    OnItsWay,
+    /// The worker is lost before the Machine sent any of it.
+    Lost,
+}
+
+/// The Controller restarts during the pause. The Machine has the echo of a prompt
+/// whose agent ended, so nobody may take that prompt for lost before the output is
+/// here, or the worker is gone with it. Afterwards the prompt is in the transcript
+/// or it is a draft, and never both.
+async fn a_prompt_with_its_echo_at_the_machine(kept: Kept) {
+    let mut scene = Scene::new().await;
+    let machine = scene.machine.clone();
+    scene.controller.submit(MOVED, "second", "second").await;
+    assert!(machine.wait_for(3).await);
+    scene.taken(MOVED).await;
+    scene.mode(FAILS);
+    say_many(&machine, 0..1_100);
+    until("it is paused", async || scene.reason().is_some()).await;
+    // From here on the Machine sends no output, whatever is asked of it.
+    machine.hold_events(true);
+    machine.answer_commands(true);
+    machine.drop_replays(usize::MAX);
+    machine.echo(MOVED, "second", "second");
+    // No worker with a turn is left that could still have the prompt.
+    machine.finish(MOVED);
+    machine.end_agent(MOVED);
+    assert!(scene.is_marked().await);
+    // What was taken is stored, so the rest fits at once later.
+    scene.mode(WORKS);
+    until("the backlog is stored", async || {
+        machine.unread(MOVED) < 1_000
+    })
+    .await;
+    scene = scene.crash().await;
+
+    assert!(scene.controller.settle_handoffs(true).await, "too early");
+    assert_eq!(scene.controller.drafts(MOVED), 0);
+    assert!(scene.reason().is_some(), "a person sees why");
+    assert_eq!(scene.said("second").await, 0, "{kept:?}: it is held");
+    if kept != Kept::Lost {
+        machine.send_held(MOVED);
+    }
+    if kept != Kept::Arrives {
+        machine.lose_worker(MOVED);
+    }
+    machine.drop_replays(0);
+    until("the pause is over", async || scene.reason().is_none()).await;
+    assert!(!scene.controller.settle_handoffs(true).await);
+    let (said, drafts) = if kept == Kept::Lost { (0, 1) } else { (1, 0) };
+    assert_eq!(scene.said("second").await, said, "{kept:?}");
+    assert_eq!(scene.controller.drafts(MOVED), drafts, "{kept:?}");
+    assert_eq!(scene.lost_lines().await, drafts, "{kept:?}");
+    assert_eq!(machine.settled().await.len(), 3, "nothing by itself");
+}
+
+#[tokio::test]
+async fn a_prompt_whose_echo_the_machine_keeps_is_not_taken_for_lost() {
+    a_prompt_with_its_echo_at_the_machine(Kept::Arrives).await;
+}
+
+#[tokio::test]
+async fn a_prompt_whose_echo_the_machine_keeps_arrives_before_the_loss() {
+    a_prompt_with_its_echo_at_the_machine(Kept::OnItsWay).await;
+}
+
+#[tokio::test]
+async fn a_prompt_whose_echo_the_machine_keeps_is_a_draft_once_that_is_lost() {
+    a_prompt_with_its_echo_at_the_machine(Kept::Lost).await;
+}
+
 /// The Machine leaves time between two replays of a session and drops a request
 /// that comes too early. The Controller asks again by itself.
 #[tokio::test]

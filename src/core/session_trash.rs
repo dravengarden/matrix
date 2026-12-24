@@ -331,7 +331,7 @@ impl Hub {
                     .contains_key(&meta.id),
             orchestrated: meta.is_orchestrated_child(),
             system: meta.system,
-            in_flight: session.in_flight,
+            in_flight: self.waiting(session).in_flight,
             background: meta.background_tasks > 0,
         }
     }
@@ -436,7 +436,7 @@ impl Hub {
                 }
                 if let Some(next_seq) = startup_failure_seq {
                     if session.next_seq != next_seq
-                        || !session.can_auto_trash_startup_failure()
+                        || !self.can_auto_trash_startup_failure(session)
                         || !self.startup_cleanup_is_current(session, next_seq)
                         || self
                             .inner

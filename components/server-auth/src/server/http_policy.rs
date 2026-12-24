@@ -850,14 +850,13 @@ pub fn user_json(hub: &Hub, user: &crate::store::ProductUser) -> serde_json::Val
     })
 }
 
-pub async fn instance_needs_setup(state: &ProductAuthState) -> bool {
+/// Whether nobody owns this instance yet. A Store that does not answer is an
+/// error and never a new instance: otherwise whoever has the setup token could
+/// become its owner.
+pub async fn instance_needs_setup(state: &ProductAuthState) -> anyhow::Result<bool> {
     match durable_store(&state.store) {
-        Some(store) => store
-            .list_users()
-            .await
-            .map(|users| users.is_empty())
-            .unwrap_or(true),
-        None => true,
+        Some(store) => Ok(store.list_users().await?.is_empty()),
+        None => Ok(true),
     }
 }
 

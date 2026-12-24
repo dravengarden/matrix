@@ -90,7 +90,7 @@ fn superagent_session_off_and_mandate_are_independent_from_patterns() {
             profile: "global".into(),
             coordinator: "coordinator".into(),
             mode: Mode::Observe,
-            preset: Preset::AstraMax,
+            preset: Preset::AstraMedium,
             max_followups: 2,
             learning: false,
         },
@@ -140,7 +140,7 @@ async fn superagent_sparse_settings_preserve_library_and_original_receipts() {
         scope: SCOPE.into(),
         expected_revision: 1,
         changes: json!({"configuration":{"projects":{"cowboy":{
-            "profile":"global","coordinator":"coordinator","preset":"astra-max","mode":"off"
+            "profile":"global","coordinator":"coordinator","preset":"astra-6-3-medium","mode":"off"
         }}}}),
     };
     let first = store
@@ -192,4 +192,18 @@ async fn superagent_sparse_settings_preserve_library_and_original_receipts() {
             .unwrap(),
         first
     );
+}
+
+/// Settings that name the retired model go on with the one that replaced it.
+#[test]
+fn a_retired_preset_is_read_as_its_successor() {
+    let preset = |name: &str| serde_json::from_value::<Preset>(name.into());
+    for name in ["astra-max", "astra-6-3-medium"] {
+        assert_eq!(preset(name).unwrap(), Preset::AstraMedium, "{name}");
+    }
+    let stored = serde_json::to_value(Preset::AstraMedium).unwrap();
+    assert_eq!(stored, "astra-6-3-medium");
+    for name in ["astra-6-3-xhigh", "astra-6-3-max"] {
+        assert!(preset(name).is_err(), "{name}");
+    }
 }

@@ -1,7 +1,7 @@
 //! How prompts leave and what becomes of them.
 
-use super::super::{Rules, Status, flight, queue, request, settled, stop};
-use super::items::{has_cmid, position};
+use super::super::{Rules, Status, flight, queue, request, restart, settled, stop};
+use super::items::{CameBack, has_cmid, position};
 use super::{Effect, Event, Item, Kind, New, Origin, Refusal, Sent, Stage, State, Turn};
 
 type Done = Result<(), Refusal>;
@@ -15,7 +15,7 @@ impl State {
             status: self.status,
             // An unconfirmed prompt may still run, whatever the worker said.
             free: self.flight.free() && !self.unconfirmed(),
-            trashed: self.trashed,
+            trashed: self.trash.refuses_work() || self.trash.closing,
             delivery_hold: self.delivery_hold.is_some(),
             clearing: self.clearing,
             moving: self.moving,
@@ -27,6 +27,50 @@ impl State {
     #[must_use]
     pub fn unconfirmed(&self) -> bool {
         (self.sent.as_ref()).is_some_and(|sent| sent.stage == Stage::Unconfirmed)
+    }
+
+    /// The head, if it left before and came back.
+    #[must_use]
+    pub fn returned_head(&self) -> Option<&CameBack> {
+        let head = self.queue.first()?;
+        self.came_back.as_ref().filter(|back| back.id == head.id)
+    }
+
+    /// Whether only a restart ended the turn ([`restart::cut_off`]).
+    #[must_use]
+    pub fn cut_off(&self) -> bool {
+        let by = self.interrupted.unwrap_or(restart::Interruption::Other);
+        restart::cut_off(self.status, by, self.stop_asked)
+    }
+
+    /// Whether the head is an automatic prompt that came back, and more than a
+    /// restart interrupted the session: only a person sends it. The return of
+    /// its execution Machine outweighs that, but not a stop.
+    #[must_use]
+    pub fn waits_for_a_person(&self) -> bool {
+        let head = self.queue.first();
+        self.status == Status::Interrupted
+            && !self.cut_off()
+            && (self.stop_asked || !self.requests.awaits_target)
+            && self.returned_head().is_some()
+            && head.is_some_and(|head| head.request.is_none())
+    }
+
+    /// Whether the head is an automatic prompt that waits because the session
+    /// failed again after an automatic restart ([`stop::Unasked::Held`]).
+    #[must_use]
+    pub fn holds_unasked_head(&self) -> bool {
+        self.identity.counts_restarts
+            && self.queue.first().is_some_and(|head| {
+                let cmid = head.cmid.as_deref().filter(|_| head.kind.unasked());
+                let unasked = |cmid| (self.stop).unasked(self.status, self.restart.as_ref(), cmid);
+                head.request.is_none() && cmid.map(unasked) == Some(stop::Unasked::Held)
+            })
+    }
+
+    #[must_use]
+    pub fn is_steered(&self, id: &str) -> bool {
+        self.steered.iter().any(|held| held.id == id)
     }
 
     #[must_use]
@@ -90,7 +134,62 @@ impl Turn<'_> {
         Ok(())
     }
 
-    fn accepted(&self, cmid: &str) -> bool {
+    pub(super) fn submit_first(
+        &mut self,
+        new: New,
+        origin: Option<Origin>,
+        by: Origin,
+        now: bool,
+    ) -> Done {
+        if self.s.identity.managed || self.s.identity.automated {
+            return Err(Refusal::Controlled);
+        }
+        self.refuse_trashed()?;
+        if let Some(cmid) = new.cmid.clone()
+            && self.accepted(&cmid)
+        {
+            self.events.push(Event::Duplicate { cmid });
+            return Ok(());
+        }
+        let owner = origin.as_ref().is_some_and(Origin::is_owner) && by.is_owner();
+        self.put(&new.id);
+        let item = Item {
+            id: new.id,
+            cmid: new.cmid,
+            kind: new.kind,
+            origin,
+            by: Some(by.clone()),
+            schedule: None,
+            request: None,
+        };
+        let admission = queue::Admission {
+            wired: self.facts.open,
+            front: true,
+            forced: true,
+        };
+        let cmid = item.cmid.as_deref();
+        let allowed = self.facts.context.allows(cmid);
+        let (gate, queued) = (self.s.gate(self.facts.unread), self.s.queue_facts());
+        let placed = queue::place(gate, queued, admission, || allowed);
+        if placed == queue::Placement::Direct {
+            self.send(item, by, true);
+        } else {
+            let id = item.id.clone();
+            self.s.queue.insert(0, item);
+            self.settle_requests();
+            let runs = matches!(self.s.status, Status::Busy | Status::Starting);
+            if now && !(runs && allowed) {
+                let requested = queue::Drain::Requested;
+                self.drain(requested, true, Some(&id), Some(&by), None);
+            }
+        }
+        if owner {
+            self.owner_turn();
+        }
+        Ok(())
+    }
+
+    pub(super) fn accepted(&self, cmid: &str) -> bool {
         self.facts.knows(cmid)
             || has_cmid(&self.s.queue, cmid)
             || has_cmid(&self.s.drafts, cmid)
@@ -104,8 +203,37 @@ impl Turn<'_> {
 
     /// An owner acted: automatic prompts may start a worker again.
     pub(super) fn owner_turn(&mut self) {
-        self.s.restart = None;
+        self.lift_hold();
         self.events.push(Event::OwnerTurn);
+    }
+
+    /// The count of starts begins again, an earlier stop is over, and the
+    /// timers that waited are due.
+    pub(super) fn lift_hold(&mut self) {
+        self.s.stop_asked = false;
+        if self.s.restart.take().is_some_and(|restart| restart.held) {
+            self.wake_due();
+        }
+    }
+
+    /// The timers that went off while nothing could leave are due again.
+    pub(super) fn wake_due(&mut self) {
+        let now = self.now.unix_ms();
+        let due = self.s.drafts.iter().filter_map(|draft| {
+            let at_ms = draft.schedule.as_ref()?.at_ms;
+            let id = draft.id.clone();
+            (at_ms <= now).then_some(Effect::Wake { id, at_ms })
+        });
+        self.effects.extend(due);
+    }
+
+    /// Only a stop of something that runs, or was cut off, means anything.
+    pub(super) fn ask_stop(&mut self, by: &Origin) {
+        if by.is_owner() {
+            self.lift_hold();
+        }
+        let works = [Status::Busy, Status::Starting, Status::Interrupted];
+        self.s.stop_asked |= works.contains(&self.s.status);
     }
 
     pub(super) fn passes_notices(&self, owner: bool) -> bool {
@@ -183,6 +311,7 @@ impl Turn<'_> {
     }
 
     fn send(&mut self, item: Item, by: Origin, requested: bool) {
+        self.s.came_back = None;
         self.fly(flight::Command::Dispatch);
         let epoch = self.s.flight.epoch;
         self.effects.push(Effect::Send {
@@ -197,6 +326,8 @@ impl Turn<'_> {
             epoch,
             stage: Stage::Leaving,
             requested,
+            cancelled: false,
+            over: false,
         });
     }
 
@@ -226,15 +357,24 @@ impl Turn<'_> {
         if !self.facts.open || only.is_some_and(|id| head.id != id) {
             return;
         }
+        // Trying a lasting refusal again changes nothing.
+        let lasting = || self.s.returned_head().is_some_and(|back| !back.passes);
+        if by == queue::Drain::Retry && lasting() {
+            return;
+        }
         let revive = revive || (self.s.stop.may_revive() && self.s.status == Status::Exited);
-        let context = || self.facts.context.allows(head.cmid.as_deref());
-        // Withdrawing and steering reserve a row; both are still to come.
+        let context = || self.facts.context.lets_go(head);
+        // An owner's withdrawal is one turn here, so only a steer holds a row.
+        let steered = || self.s.is_steered(&head.id);
         let (gate, facts) = (self.s.gate(self.facts.unread), self.s.queue_facts());
-        if queue::drain(gate, facts, by, revive, context, || false) != queue::Decision::Dispatch {
+        if queue::drain(gate, facts, by, revive, context, steered) != queue::Decision::Dispatch {
             return;
         }
         let (kind, cmid) = (head.kind, head.cmid.clone());
         let person = asked.is_some_and(Origin::is_owner);
+        if !by.requested() && !person && self.s.waits_for_a_person() {
+            return;
+        }
         if !by.requested() && !person && !self.starts_unasked(kind, cmid.as_deref(), true) {
             return;
         }
@@ -254,7 +394,7 @@ impl Turn<'_> {
         if owner {
             self.owner_turn();
         } else if person {
-            self.s.restart = None;
+            self.lift_hold();
         }
     }
 
@@ -262,9 +402,7 @@ impl Turn<'_> {
         if self.s.identity.managed {
             return Err(Refusal::Controlled);
         }
-        if queue::Edit::Promote.respects().trash {
-            self.refuse_trashed()?;
-        }
+        self.refuse(queue::Edit::Promote, Some(id))?;
         let at = position(&self.s.queue, id).ok_or(Refusal::Missing)?;
         let mut item = self.s.queue.remove(at);
         item.by = Some(by.clone());
@@ -322,31 +460,162 @@ impl Turn<'_> {
 
     pub(super) fn delivered(&mut self, epoch: u64) -> Done {
         // Late evidence counts as well: the prompt did arrive.
-        self.sent(epoch)?.stage = Stage::Delivered;
+        let sent = self.sent(epoch)?;
+        sent.stage = Stage::Delivered;
+        sent.cancelled = false;
+        let over = sent.over;
         self.fly(flight::Command::HandedOver { epoch });
+        if !self.s.queue_facts().head_requested {
+            self.awaits_target(false);
+        }
+        // The queue goes on by the next drain.
+        if over && self.fly(flight::Command::Over { epoch }).is_some() {
+            self.forget_sent();
+        }
         Ok(())
     }
 
-    pub(super) fn returned(&mut self, epoch: u64) -> Done {
-        self.sent(epoch)?;
+    /// The turn that the prompt started is over. Until it is known that the
+    /// prompt arrived, that is only remembered: the end may be that of an
+    /// earlier turn.
+    pub(super) fn over(&mut self, epoch: Option<u64>) -> Done {
+        let sent = self.s.sent.as_mut();
+        if let Some(sent) = sent.filter(|sent| sent.stage != Stage::Delivered) {
+            if Some(sent.epoch) != epoch {
+                return Err(Refusal::NotCurrent);
+            }
+            sent.over = true;
+            return Ok(());
+        }
+        if epoch.is_none() && self.s.sent.is_some() {
+            return Err(Refusal::NotCurrent);
+        }
+        let epoch = epoch.unwrap_or(self.s.flight.epoch);
+        let over = flight::Command::Over { epoch };
+        self.fly(over).ok_or(Refusal::NotCurrent)?;
+        self.forget_sent();
+        self.drain_automatic();
+        Ok(())
+    }
+
+    pub(super) fn turn_observed(&mut self, turn: Option<String>) {
+        self.fly(flight::Command::TurnObserved { turn });
+    }
+
+    pub(super) fn worker_holds_prompt(&mut self) {
+        self.fly(flight::Command::WorkerHoldsPrompt);
+    }
+
+    /// The prompt leaves now or is refused. Nothing that waits is overtaken,
+    /// and neither a pause nor a stop is overruled.
+    pub(super) fn supervise(&mut self, new: New, by: Origin, pair: bool) -> Done {
+        if self.s.identity.managed || self.s.identity.automated {
+            return Err(Refusal::Controlled);
+        }
+        self.refuse_trashed()?;
+        let cmid = new.cmid.ok_or(Refusal::Missing)?;
+        if self.accepted(&cmid) {
+            return Err(Refusal::IdInUse);
+        }
+        let idle = pair
+            && self.facts.open
+            && !self.s.paused
+            && self.s.queue.is_empty()
+            && self.s.gate(self.facts.unread).ready(false)
+            && self.facts.context.allows(Some(&cmid));
+        if !idle {
+            return Err(Refusal::NotIdle);
+        }
+        self.put(&new.id);
+        let item = Item {
+            id: new.id,
+            cmid: Some(cmid),
+            kind: Kind::Supervised,
+            origin: Some(by.clone()),
+            by: Some(by.clone()),
+            schedule: None,
+            request: None,
+        };
+        self.send(item, by, false);
+        Ok(())
+    }
+
+    /// The prompts wait for the execution Machine of the session, as the Hub's
+    /// stored wait says it: until one was delivered, until a lasting refusal,
+    /// or until nothing is left to send. Only a retry sends one meanwhile.
+    fn awaits_target(&mut self, awaits_target: bool) {
+        self.request(request::Command::WaitChanged { awaits_target });
+    }
+
+    /// Nothing waits when the queue is empty and nothing is on its way.
+    pub(super) fn settle_wait(&mut self) {
+        if self.s.queue.is_empty() && !self.s.flight.taken && self.s.requests.awaits_target {
+            self.awaits_target(false);
+        }
+    }
+
+    pub(super) fn returned(
+        &mut self,
+        epoch: u64,
+        keeps_request: bool,
+        passes: bool,
+        reason: Option<String>,
+    ) -> Done {
+        if self.sent(epoch)?.item.kind == Kind::Supervised {
+            return self.never_leaves(epoch);
+        }
         let Some(sent) = self.s.sent.take() else {
             return Err(Refusal::NotCurrent);
         };
         let owner = flight::Owner::Epoch(epoch);
         self.fly(flight::Command::Return { owner });
         let head_requested = self.s.queue_facts().head_requested;
+        if passes && reason.as_deref() == Some(request::TARGET_REASON) {
+            self.awaits_target(true);
+        }
+        let over = !passes && !head_requested;
+        if sent.cancelled {
+            let Item { id, cmid, .. } = sent.item;
+            self.effects.push(Effect::Drop { id });
+            self.cancelled(cmid);
+            self.drain_automatic();
+            // As in the Hub, only after the queue had its chance.
+            if over {
+                self.awaits_target(false);
+            }
+            return Ok(());
+        }
+        if over {
+            self.awaits_target(false);
+        }
         let at = queue::return_position(head_requested).min(self.s.queue.len());
         let request = self.request(request::Command::Returned {
             cmid: Some(sent.item.id.clone()),
             first: at == 0,
-            requested: sent.requested,
+            requested: sent.requested && keeps_request && passes,
             occupied: false,
         });
         let item = Item {
             request,
             ..sent.item
         };
+        self.s.came_back = Some(CameBack {
+            id: item.id.clone(),
+            passes,
+            reason: reason.filter(|_| passes),
+        });
         self.s.queue.insert(at, item);
+        Ok(())
+    }
+
+    pub(super) fn never_leaves(&mut self, epoch: u64) -> Done {
+        self.sent(epoch)?;
+        let owner = flight::Owner::Epoch(epoch);
+        self.fly(flight::Command::Return { owner });
+        if let Some(sent) = self.s.sent.take() {
+            self.effects.push(Effect::Drop { id: sent.item.id });
+            self.cancelled(sent.item.cmid.filter(|_| sent.cancelled));
+        }
         Ok(())
     }
 
@@ -354,15 +623,27 @@ impl Turn<'_> {
         let sent = self.sent(epoch)?;
         if sent.stage == Stage::Leaving {
             sent.stage = Stage::Unconfirmed;
+            if std::mem::take(&mut sent.cancelled) {
+                let cmid = sent.item.cmid.clone();
+                (self.events).extend(cmid.map(|cmid| Event::CancelUncertain { cmid }));
+            }
         }
         Ok(())
     }
 
     /// The only way out of "unconfirmed" without evidence of the prompt. It
-    /// sends nothing: the text becomes a draft that only a person can send.
-    pub(super) fn no_trace(&mut self, epoch: u64) -> Done {
-        if self.sent(epoch)?.stage != Stage::Unconfirmed {
+    /// sends nothing: the text becomes a draft that only a person can send. The
+    /// same holds for a prompt that the Machine accepted and no agent showed.
+    pub(super) fn no_trace(&mut self, epoch: u64, absent: &[String]) -> Done {
+        let sent = self.sent(epoch)?;
+        if sent.stage == Stage::Leaving {
             return Err(Refusal::NotUnconfirmed);
+        }
+        if (sent.item.cmid.as_ref()).is_some_and(|cmid| !absent.contains(cmid)) {
+            return Err(Refusal::NotSought);
+        }
+        if sent.item.kind == Kind::Supervised {
+            return self.never_leaves(epoch);
         }
         let Some(sent) = self.s.sent.take() else {
             return Err(Refusal::NotCurrent);
@@ -379,6 +660,83 @@ impl Turn<'_> {
         Ok(())
     }
 
+    /// See [`super::Command::CameBack`].
+    pub(super) fn came_back(
+        &mut self,
+        epoch: u64,
+        new: New,
+        origin: Option<Origin>,
+        by: Option<Origin>,
+        parked: bool,
+    ) -> Done {
+        if self.sent(epoch).is_ok() {
+            return Err(Refusal::NotCurrent);
+        }
+        if let Some(cmid) = new.cmid.clone()
+            && self.accepted(&cmid)
+        {
+            self.events.push(Event::Duplicate { cmid });
+            return Ok(());
+        }
+        // The superagent never repeats one.
+        if new.kind == Kind::Supervised {
+            return Ok(());
+        }
+        self.put(&new.id);
+        let mut item = Item {
+            id: new.id,
+            cmid: new.cmid,
+            kind: new.kind,
+            origin,
+            by,
+            schedule: None,
+            request: None,
+        };
+        if parked {
+            item.kind = Kind::Recovery;
+            item.by = None;
+            let id = item.id.clone();
+            self.s.drafts.push(item);
+            self.events.push(Event::Parked { id });
+            return Ok(());
+        }
+        let at = queue::return_position(self.s.queue_facts().head_requested);
+        self.s.came_back = Some(CameBack {
+            id: item.id.clone(),
+            passes: false,
+            reason: None,
+        });
+        self.s.queue.insert(at.min(self.s.queue.len()), item);
+        Ok(())
+    }
+
+    /// See [`super::Command::Inherited`].
+    pub(super) fn inherited(&mut self, new: New, origin: Option<Origin>) {
+        let held = |items: &[Item]| position(items, &new.id).is_some();
+        let known = (new.cmid.as_ref()).is_some_and(|cmid| self.accepted(cmid));
+        if known || held(&self.s.drafts) || held(&self.s.queue) {
+            let cmid = new.cmid.unwrap_or(new.id);
+            self.events.push(Event::Duplicate { cmid });
+            return;
+        }
+        // The superagent never repeats one.
+        if new.kind == Kind::Supervised {
+            return;
+        }
+        self.put(&new.id);
+        let id = new.id.clone();
+        self.s.drafts.push(Item {
+            id: new.id,
+            cmid: new.cmid,
+            kind: Kind::Recovery,
+            origin,
+            by: None,
+            schedule: None,
+            request: None,
+        });
+        self.events.push(Event::Parked { id });
+    }
+
     /// The turn is over, so its prompt needs no copy any more.
     fn forget_sent(&mut self) {
         // An unconfirmed prompt stays: an end may be that of an earlier turn.
@@ -393,11 +751,21 @@ impl Turn<'_> {
         Ok(())
     }
 
-    pub(super) fn turn_ended(&mut self, turn: Option<String>) -> Done {
-        let ended = flight::Command::TurnEnded { turn };
-        if self.fly(ended).ok_or(Refusal::NotCurrent)? {
-            self.forget_sent();
-            self.drain_automatic();
+    pub(super) fn turn_ended(&mut self, turn: Option<String>, normal: bool) -> Done {
+        let freed = self.fly(flight::Command::TurnEnded { turn });
+        // As in the Hub, the normal end of any turn lifts the hold.
+        if freed.is_none() && !normal {
+            return Err(Refusal::NotCurrent);
+        }
+        if let Some(freed) = freed {
+            self.s.stop_asked = false;
+            if freed {
+                self.forget_sent();
+                self.drain_automatic();
+            }
+        }
+        if normal {
+            self.lift_hold();
         }
         Ok(())
     }
@@ -411,7 +779,7 @@ impl Turn<'_> {
         Ok(())
     }
 
-    pub(super) fn status_changed(&mut self, to: Status, reason: stop::Reason) {
+    pub(super) fn status_changed(&mut self, to: Status, reason: stop::Reason, by_restart: bool) {
         let from = self.s.status;
         let changed = stop::StatusChanged { from, to, reason };
         let Ok(stopped) = stop::Stop::decide(&self.s.stop, changed, self.now) else {
@@ -429,6 +797,14 @@ impl Turn<'_> {
         {
             restart.started = true;
         }
+        if to == Status::Starting && from != Status::Starting {
+            self.s.stop_asked = false;
+        }
+        self.s.interrupted = (to == Status::Interrupted).then_some(if by_restart {
+            restart::Interruption::Restart
+        } else {
+            restart::Interruption::Other
+        });
         self.s.status = to;
         self.drain(queue::Drain::Automatic, false, None, None, None);
     }

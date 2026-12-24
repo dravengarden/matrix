@@ -376,9 +376,12 @@ impl Store {
             return Ok(Vec::new());
         }
         Ok(read_ledger!(self.eval_ledger()?, |pool| {
-            sql::query_scalar("SELECT session_id FROM eval_fact_sessions ORDER BY session_id")
-                .fetch_all(pool)
-                .await
+            sql::query_scalar(
+                "SELECT session_id FROM eval_fact_sessions
+                 UNION SELECT session_id FROM session_cache_events ORDER BY session_id",
+            )
+            .fetch_all(pool)
+            .await
         })?)
     }
 

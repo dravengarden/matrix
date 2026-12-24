@@ -46,6 +46,7 @@ pub mod memory_reclaim;
 pub mod memory_relay;
 pub mod native_conversation_gc;
 pub use matrix_server_auth::server::secure_transport;
+pub mod actor_commands;
 pub mod colocated_preparation;
 pub mod send_delivery;
 pub mod session_actor;
@@ -474,6 +475,9 @@ pub async fn run_purge_sweeper(store: Store, config: crate::config::Handle) {
         }
         if let Err(error) = store.forget_acknowledgements_of_purged_sessions().await {
             tracing::warn!(%error, "acknowledgements of purged sessions stay for now");
+        }
+        if let Err(error) = store.forget_pins_of_purged_sessions().await {
+            tracing::warn!(%error, "pinned documents of purged sessions stay for now");
         }
         let unpinned_cutoff = chrono::Utc::now().timestamp_millis()
             - crate::store::session_pinned_docs::UNPINNED_RETENTION_MS;

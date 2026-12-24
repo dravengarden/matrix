@@ -32,7 +32,10 @@ pub async fn api_auth_status(
         }))
         .into_response();
     }
-    let setup_required = instance_needs_setup(&state).await;
+    let setup_required = match instance_needs_setup(&state).await {
+        Ok(required) => required,
+        Err(error) => return product_session_policy_unavailable(error),
+    };
     let setup_pending = setup_required
         && crate::admin::setup_cookie_token(&headers)
             .is_some_and(|token| state.setup.tickets.is_valid(&token));
@@ -215,9 +218,13 @@ pub async fn api_auth_setup(
     }
     let ip = crate::product_auth::client_ip(&headers, peer).to_string();
     apply_rate_limit(&state, "auth:setup", &ip).await;
-    if !instance_needs_setup(&state).await {
-        state.rate_limits.record_failure("auth:setup", &ip);
-        return (StatusCode::FORBIDDEN, "this instance already has its user").into_response();
+    match instance_needs_setup(&state).await {
+        Ok(true) => {}
+        Ok(false) => {
+            state.rate_limits.record_failure("auth:setup", &ip);
+            return (StatusCode::FORBIDDEN, "this instance already has its user").into_response();
+        }
+        Err(error) => return product_session_policy_unavailable(error),
     }
     let identities = admin_identities(&state.hub);
     if !identities.setup_token_matches(&request.token) {
@@ -268,8 +275,12 @@ pub async fn api_auth_register(
         return missing_store();
     };
     let _setup_guard = state.setup_lock.lock().await;
-    if !instance_needs_setup(&state).await {
-        return (StatusCode::FORBIDDEN, "this instance already has its user").into_response();
+    match instance_needs_setup(&state).await {
+        Ok(true) => {}
+        Ok(false) => {
+            return (StatusCode::FORBIDDEN, "this instance already has its user").into_response();
+        }
+        Err(error) => return product_session_policy_unavailable(error),
     }
     let setup_ok = crate::admin::setup_cookie_token(&headers)
         .is_some_and(|token| state.setup.tickets.is_valid(&token));

@@ -551,8 +551,8 @@ pub(crate) fn session_has_waiting_work(
 ) -> bool {
     let queued = state
         .hub
-        .queue_and_drafts(&meta.id, |_| true)
-        .is_some_and(|(queue, _)| !queue.is_empty());
+        .session_info(&meta.id)
+        .is_some_and(|info| info.queue_count > 0);
     queued || meta.resource_wait.is_some() || (meta.status == Status::Busy && hold_confirmed)
 }
 

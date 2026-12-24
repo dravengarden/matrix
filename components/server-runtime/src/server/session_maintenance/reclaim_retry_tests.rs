@@ -86,7 +86,9 @@ async fn reclaim_retry_waits_for_memory_then_delivers_the_returned_notice_once()
         Some("later".into()),
         &RequestCaller::Person,
     );
-    let tick = || retry_waiting_sessions(state, &hub.session_list());
+    let tick = || {
+        let _ = retry_waiting_sessions(state, &hub.session_list(), &Default::default());
+    };
     tick();
     assert!(waiting(hub, ID).is_some());
     assert!(rx.try_recv().is_err());

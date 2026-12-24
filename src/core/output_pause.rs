@@ -279,6 +279,13 @@ impl Hub {
         self.with_moved(session_id, |one| one.held || one.pause.is_some()) == Some(true)
     }
 
+    /// Whether output of the session is not here yet: the echo of a prompt, or the
+    /// end of its turn, may be in it. The session shows why as long as this lasts.
+    #[must_use]
+    pub fn misses_output(&self, session_id: &str) -> bool {
+        self.output_is_behind(session_id) || self.history_unavailable(session_id).is_some()
+    }
+
     /// The sessions that are paused, or should be.
     pub(crate) fn sessions_behind(&self) -> Vec<String> {
         let now = Instant::now();

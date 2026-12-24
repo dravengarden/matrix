@@ -670,7 +670,9 @@ async fn record_before_projection(
 
 /// Whether an event may be settled after the save of its returned prompt. A
 /// moved session is paused instead of failing the connection, and the Machine
-/// sends the event again.
+/// sends the event again. So is that of an actor, which may be the only one that
+/// fails. Its output should be in the ledger; if not, only its own events stay
+/// with the Machine, until the next connection.
 fn returned_prompt_saved(
     shared: &Shared,
     key: &(String, String),
@@ -681,7 +683,12 @@ fn returned_prompt_saved(
         return Ok(true);
     };
     if !shared.hub.output_is_in_ledger(&key.0) {
-        return Err(error);
+        if !shared.hub.is_actor_session(&key.0) {
+            return Err(error);
+        }
+        tracing::warn!(session = %key.0, error = %format!("{error:#}"), "a returned prompt is not saved");
+        record_unresolved_floor(shared, key.clone(), runtime_seq);
+        return Ok(false);
     }
     // The ledger may be the reason, and a new connection would stop every
     // other session of this Machine for it.

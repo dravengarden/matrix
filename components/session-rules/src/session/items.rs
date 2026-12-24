@@ -45,6 +45,8 @@ pub enum Kind {
     /// A draft of a prompt that may have been sent before. Only a person sends
     /// it, under a new message ID.
     Recovery,
+    /// The superagent wrote it. It never waits and never comes back.
+    Supervised,
 }
 
 impl Kind {
@@ -96,6 +98,30 @@ impl Item {
         self.cmid = None;
         self.kind = Kind::Prompt;
     }
+}
+
+/// A prompt that left and came back unsent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CameBack {
+    pub id: String,
+    /// What sent it back goes away by itself, or nothing refused it at all.
+    /// Any other refusal is lasting: only a person, or a change of the queue or
+    /// the turn, offers the prompt again. Lasting as well if nobody knows.
+    #[serde(default)]
+    pub passes: bool,
+    /// What it waits for, if that goes away by itself.
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// An item and the operation that steers it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Steered {
+    pub id: String,
+    pub operation: String,
+    /// Its sender took it back meanwhile. It goes if the agent did not get it.
+    #[serde(default)]
+    pub cancelled: bool,
 }
 
 /// The item somebody holds open.

@@ -7,7 +7,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use super::MACHINE_RECONNECT_SWEEP_INTERVAL;
-use crate::core::{HandoffOwner, Hub, LostHandoff};
+use crate::core::{HandoffOwner, Hub, LostHandoff, SessionMeta};
 use crate::runtime_router::RuntimeRouter;
 use crate::store::Store;
 use crate::store::transcripts::Find;
@@ -57,7 +57,7 @@ impl LostHandoffs {
                 return Some(left);
             }
         }
-        let waits = || hub.lost_handoff_waits(&lost, &owner(router, settled, &lost));
+        let waits = || hub.lost_handoff_waits(&lost, &owner(router, settled, &lost.session));
         if waits() {
             return Some(MACHINE_RECONNECT_SWEEP_INTERVAL);
         }
@@ -83,7 +83,11 @@ impl LostHandoffs {
     }
 }
 
-async fn echoed(store: Option<&Store>, session: &str, cmid: &str) -> anyhow::Result<bool> {
+pub(in crate::server) async fn echoed(
+    store: Option<&Store>,
+    session: &str,
+    cmid: &str,
+) -> anyhow::Result<bool> {
     let Some(store) = store else {
         return Ok(false);
     };
@@ -96,12 +100,11 @@ async fn echoed(store: Option<&Store>, session: &str, cmid: &str) -> anyhow::Res
     Ok(!transcript.outline(&echo).await?.is_empty())
 }
 
-fn owner(
+pub(in crate::server) fn owner(
     router: &RuntimeRouter,
     settled: &impl Fn(&str) -> bool,
-    lost: &LostHandoff,
+    session: &SessionMeta,
 ) -> HandoffOwner {
-    let session = &lost.session;
     if !settled(&session.machine_id) {
         return HandoffOwner::Unknown;
     }

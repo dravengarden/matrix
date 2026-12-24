@@ -2,7 +2,7 @@
 //! its turns.
 
 use super::*;
-use crate::matrix_session_rules::{Never, Outcome, Rules};
+use crate::matrix_session_rules::{Never, Outcome, Rules, session::Command};
 
 /// Why the worker says it stopped, from the lifecycle detail it reported.
 fn stop_reason(detail: Option<&str>) -> stop::Reason {
@@ -51,6 +51,15 @@ impl Hub {
         status: Status,
         detail: Option<&str>,
     ) -> Option<Outcome<stop::State, stop::Event, Never>> {
+        let changed = stop::StatusChanged {
+            from: rule_status(was),
+            to: rule_status(status),
+            reason: Self::reason_to_stop(s, was, detail),
+        };
+        stop::Stop::decide(&s.exit_flags, changed, rule_now()).ok()
+    }
+
+    fn reason_to_stop(s: &Session, was: Status, detail: Option<&str>) -> stop::Reason {
         let mut reason = stop_reason(detail);
         // Putting a worker to sleep that was kept after a failed turn is no
         // more than a clean recycle: the failure stays, and nothing queued
@@ -62,12 +71,22 @@ impl Hub {
         {
             reason = stop::Reason::CleanRecycle;
         }
-        let changed = stop::StatusChanged {
-            from: rule_status(was),
+        reason
+    }
+
+    /// What the actor of a session hears of a change of its status. Call it
+    /// before the change.
+    pub(in crate::core) fn status_report(
+        s: &Session,
+        was: Status,
+        status: Status,
+        detail: Option<&str>,
+    ) -> Command {
+        Command::StatusChanged {
             to: rule_status(status),
-            reason,
-        };
-        stop::Stop::decide(&s.exit_flags, changed, rule_now()).ok()
+            reason: Self::reason_to_stop(s, was, detail),
+            by_restart: detail == Some(crate::core::RESTART_DETAIL),
+        }
     }
 
     /// Install and store a decided stop. Returns whether queued work may start
@@ -115,14 +134,21 @@ impl Hub {
         let Some(s) = sessions.get_mut(session_id) else {
             return;
         };
+        let held = s.in_flight;
         Self::settle_flight(s, flight::Command::WorkerHoldsPrompt);
+        if !held {
+            self.actor_takes_slot(session_id, s.in_flight_epoch, None);
+            self.tell_actor(session_id, Command::WorkerHoldsPrompt);
+        }
     }
 
     /// Record the turn id of a newly started turn and arm its completion latch.
     pub fn note_turn_started(&self, session_id: &str, turn_id: &str) {
         if let Some(s) = self.inner.sessions.lock().get_mut(session_id) {
             let turn = turn_id.to_owned();
+            let started = Command::TurnStarted { turn: turn.clone() };
             Self::settle_flight(s, flight::Command::TurnStarted { turn });
+            self.tell_actor(session_id, started);
         }
     }
 
@@ -130,6 +156,10 @@ impl Hub {
     pub fn sync_active_turn_id(&self, session_id: &str, turn_id: Option<&str>) {
         if let Some(s) = self.inner.sessions.lock().get_mut(session_id) {
             let turn = turn_id.map(str::to_owned);
+            if s.active_turn_id != turn {
+                let turn = turn.clone();
+                self.tell_actor(session_id, Command::TurnObserved { turn });
+            }
             Self::settle_flight(s, flight::Command::TurnObserved { turn });
         }
     }
@@ -153,16 +183,40 @@ impl Hub {
     /// untracked), ignoring late `TurnEnded` notifications from an already
     /// superseded turn.
     pub fn complete_turn_for(&self, session_id: &str, turn_id: Option<&str>) {
+        self.end_turn(session_id, turn_id, false);
+    }
+
+    /// The same, and whether the agent finished the turn: that lifts the hold
+    /// on automatic prompts, whichever turn it was.
+    pub fn end_turn(&self, session_id: &str, turn_id: Option<&str>, normal: bool) {
+        self.free_slot_after(session_id, turn_id, normal);
+        if normal {
+            self.lift_hold(session_id);
+        }
+    }
+
+    fn free_slot_after(&self, session_id: &str, turn_id: Option<&str>, normal: bool) {
         let (first_completion, cleared_handoff) = {
             let mut sessions = self.inner.sessions.lock();
             let Some(s) = sessions.get_mut(session_id) else {
                 return;
             };
             let turn = turn_id.map(str::to_owned);
+            let ended = turn.clone();
+            self.tell_actor(
+                session_id,
+                Command::TurnEnded {
+                    turn: ended,
+                    normal,
+                },
+            );
             let Some(over) = Self::settle_flight(s, flight::Command::TurnEnded { turn }) else {
                 return;
             };
             self.forget_stop_asked(session_id);
+            if over.freed {
+                self.tell_actor_over(session_id, s.in_flight_epoch);
+            }
             (over.freed, over.copy_expired)
         };
         if cleared_handoff {
@@ -182,7 +236,11 @@ impl Hub {
             };
             let status = rule_status(s.meta.status);
             let epoch = expected_epoch;
-            Self::settle_flight(s, flight::Command::WorkerIdle { status, epoch }).is_some()
+            let idle = Self::settle_flight(s, flight::Command::WorkerIdle { status, epoch });
+            if idle.is_some() {
+                self.tell_actor_over(session_id, epoch);
+            }
+            idle.is_some()
         };
         if released {
             tracing::warn!(

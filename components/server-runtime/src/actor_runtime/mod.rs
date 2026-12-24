@@ -12,6 +12,7 @@ mod resources;
 mod rust_actor;
 mod scheduler;
 mod session;
+mod session_lane;
 #[cfg(test)]
 pub(crate) mod tests;
 mod turn;
@@ -26,8 +27,12 @@ pub use effects::{BudgetSettlement, DispatchReceipt, RetryProof};
 pub use envelope::ActorSnapshot;
 use lanes::Lanes;
 pub use maintenance::MaintenanceReport;
-pub use rust_actor::{ActorCall, ActorInput, Decision, Delivered, NewEffect, RustActor};
+pub use rust_actor::{
+    ActorCall, ActorInput, AfterCommit, Decision, Delivered, NewEffect, RustActor,
+};
 pub use scheduler::{EffectHandler, EffectHandlers, EffectReply, EffectRequest, Reconciled};
+pub(crate) use session_lane::STOP_WAIT;
+pub use session_lane::{ACCOUNT_REFUSED, Line, PASSES};
 
 use anyhow::Result;
 use matrix_codeact_runtime::bluegreen_pool::{
