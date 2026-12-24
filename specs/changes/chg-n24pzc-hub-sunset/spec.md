@@ -1477,6 +1477,13 @@ ledger with format 12 in the same commit. It is refused while a session is
 reserved or a draft transfer is open. It only copies: the switch, which is not
 built, stops every writer of the main Store first and leaves a mark there.
 
+The import checks for reserved sessions and open transfers before it reads, not
+inside its commit. So the switch checks both again once every writer of the main
+Store has stopped, and gives up if one is there. Then nothing can start one before
+the commit. At each start, before the first permanent deletion, it ends the
+reservations and draft transfers that an earlier process left open. Open removals of folders are resumed at each start, those recorded
+before the process started, and from time to time after that.
+
 **Members in the Hub.** While a session is still in the main Store, the Hub
 answers for it, for all members of one operation at once:
 
@@ -1565,9 +1572,16 @@ transaction of the agent decides a replacement, and the folder part is a step of
 request can be dropped or time out while that transaction still runs and commits
 later. Ending the operation then would replace the agent and leave its folders
 behind. So steps 2 and 3 run in a task of their own that a dropped request does
-not stop. The question for the receipt also takes the row lock that the agent
-transaction takes first, and so waits for one that still runs, also after a lost
-connection or a restart. Until the answer is there the operation stays open.
+not stop. The question for the receipt also waits for a transaction that still
+runs: it takes the turn of the catalog, begins a write transaction, locks the row
+of the owner in `provider_account_registries`, and only then reads the receipt.
+On SQLite the write transaction is the wait, on PostgreSQL that row. Until the
+answer is there the operation stays open.
+
+No lock covers the time between step 1 and the begin of that transaction. So
+step 3 of an operation never runs while its steps 1 and 2 are live in this
+process, also not from a sweep. After a restart none is live. The same holds for
+archiving, which has no receipt.
 
 A trigger raises `folder_revision` on every update of a folder row, also for a
 replacement. The rows of one owner are always written together, so each folder
@@ -1600,6 +1614,11 @@ is refused when it is sent again.
 
 The agent side provides the question for the receipt, and takes the two lists as
 input. When agents move later, only the place of the decision changes.
+
+While `library` has the folders, a change of the catalog owes the main Store no
+folder: it must not read or repair that table. What an earlier change still owes
+is repaired before the folders are imported. The preview of a replacement and the
+list that is published afterwards come from `library` too.
 
 These tests do not exist yet; they come with the folders in `library`:
 
@@ -1712,10 +1731,40 @@ is therefore never replaced by one that started empty.
 
 **Both moves** work like the preferences: a mark closes the old tables, the
 rows are read, and one ledger commit stores and compares them, records counts
-and digest, and marks the format. That commit decides. `position` and
-`folder_id` are columns of `sessions`, which stays open. One function writes
-each of them, and it refuses when the mark is set. A test names the files that
-may contain such SQL.
+and digest, and marks the format. That commit decides. `position` is a column of
+`sessions`, which stays open. One function writes it, and it refuses when the
+mark is set. A test names the files that may contain such SQL.
+
+**The fence of switch B.** Folders, places and drafts have more than thirty
+statements that write them. So triggers in the main Store refuse them all while
+`library_moved` has a row with the state `moved`: every insert, update and
+deletion in the ten tables, and in `sessions` only a real change of `folder_id`
+or a new row that has one. Any other write of a session stays possible, also
+Trash, restore and permanent deletion. The triggers also bind a release that does
+not know the move. Without the row nothing changes.
+
+- The migration runs live for at least one release before the switch.
+- The switch first repairs drafts of an earlier release, because a read cannot
+  do that later. Then it sets the mark and imports. In PostgreSQL the mark waits
+  for changes that have passed their trigger; SQLite has one writer anyway.
+- If the import did not happen, the mark is removed. That is only allowed while
+  the ledger has no library.
+- **The way back** needs stopped writers and no open transfer, Trash operation or
+  removal. One transaction of the main Store sets the state `returned`, replaces
+  the rows of nine tables with those of the ledger and sets the places. Owners
+  keep their row, and the times of the sessions stay. Then both are compared. If
+  they differ, the state goes back to `moved` and the ledger counts. Otherwise one
+  ledger commit removes the library there, and then the mark goes. It can end
+  anywhere and is called again. A place whose session no longer exists is counted
+  and left out.
+- After the way back the ledger keeps its format, so an older release still does
+  not start. The IDs of ended operations stay used.
+- A library in the ledger without a mark is an error, for example after a restore
+  of the main Store. Nothing then clears the ledger.
+- `store-copy` refuses a main Store with a mark.
+
+A write to a folder row pays one lookup of an empty table. The test
+`the_cost_of_the_triggers` measures it.
 
 **Claude.** Both orders and the places name Claude sessions, so the whole list
 moves at once. Nothing of the session itself moves: no transcript, prompt,
@@ -1756,6 +1805,10 @@ Claude session sends the same single stop to its idle worker as today.
 - Verified-by: `test:components/server-runtime/src/server/library/tests/removals.rs::a_folder_that_changes_meanwhile_stays`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/import.rs::the_library_is_imported_once_as_a_whole_and_an_undo_still_works`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/import.rs::a_killed_import_stores_nothing_and_can_be_repeated`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/fence.rs::only_the_mark_refuses_changes_and_only_of_the_library`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/fence.rs::the_way_back_returns_every_row`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/fence.rs::a_killed_way_back_loses_nothing_and_can_be_repeated`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/fence.rs::a_difference_leaves_the_library_in_the_ledger`
 - Verified-by: `test:components/store/src/store/storage_contract_tests/session_reservations.rs::sqlite_a_hold_writes_todays_marks_and_an_abort_removes_them`
 - Verified-by: `test:components/store/src/store/storage_contract_tests/session_reservations.rs::sqlite_two_operations_never_hold_one_session`
 - Verified-by: `test:components/store/src/store/storage_contract_tests/session_reservations.rs::sqlite_work_refuses_a_hold`

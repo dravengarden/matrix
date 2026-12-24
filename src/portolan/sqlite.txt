@@ -64,6 +64,7 @@ folder_trash_only_receipts
 identities
 identity_link_operations
 identity_links
+library_moved
 machine_enrollment_tokens
 machines
 managed_agent_calls

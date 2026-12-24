@@ -25,6 +25,7 @@ use crate::{
 };
 
 mod drafts;
+mod fence;
 mod folder_only;
 mod folders;
 mod futures;
