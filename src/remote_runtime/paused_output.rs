@@ -94,7 +94,19 @@ fn classify(worker: Option<&WorkerSnapshot>, worker_epoch: &str) -> OutputWorker
     if gone {
         OutputWorker::Gone
     } else {
-        OutputWorker::Keeps
+        let known = worker.worker_epoch == worker_epoch;
+        OutputWorker::Keeps {
+            last: known.then_some(worker.last_runtime_seq),
+        }
+    }
+}
+
+/// A new connection: the waits between requests belong to the old one.
+pub(super) fn connected_anew(shared: &Shared) {
+    for session_id in shared.hub.sessions_behind() {
+        if !foreign_session(shared, &session_id) {
+            shared.hub.request_output_anew(&session_id);
+        }
     }
 }
 
@@ -109,7 +121,8 @@ pub(super) async fn ask_again<W: AsyncWrite + Unpin + Send>(
         return Ok(());
     }
     for session_id in shared.hub.sessions_behind() {
-        if foreign_session(shared, &session_id) {
+        // Without its history it is not known what the ledger has.
+        if foreign_session(shared, &session_id) || shared.hub.session_is_cold(&session_id) {
             continue;
         }
         let worker = shared.workers.lock().get(&session_id).cloned();

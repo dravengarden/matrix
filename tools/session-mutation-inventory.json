@@ -1103,6 +1103,7 @@
   },
   "components/server-runtime/src/server/startup_restore/ledger.rs": {
     "call:observe_origin": 1,
+    "call:restore_pause": 1,
     "call:settle_transcript_marks": 1
   },
   "components/server-runtime/src/server/startup_restore/residency.rs": {
@@ -1287,6 +1288,7 @@
     "setting:SESSION_LIMITS_SETTING": 3,
     "setting:SESSION_MCP_BINDINGS_PREFIX": 3,
     "setting:SESSION_MCP_DEFAULT_PREFIX": 3,
+    "setting:SESSION_OUTPUT_PAUSE_PREFIX": 3,
     "setting:SESSION_OWNER_TURN_LOST_PREFIX": 3,
     "setting:SESSION_PENDING_UNDELIVERED_NOTICES_PREFIX": 3,
     "setting:SESSION_PROVIDER_AUTH_RECOVERY_PREFIX": 3,
@@ -2601,8 +2603,11 @@
     "store_write:Moved": 1
   },
   "src/core/output_pause.rs": {
+    "call:mark_pause": 4,
+    "call:set_setting": 2,
     "call:set_status": 1,
-    "ordering:sessions": 1
+    "ordering:sessions": 2,
+    "setting:SESSION_OUTPUT_PAUSE_PREFIX": 1
   },
   "src/core/owner_turn_loss.rs": {
     "call:commit_setting_locked": 1,
@@ -2616,6 +2621,7 @@
     "setting:SESSION_CONTINUED_FROM_PREFIX": 1,
     "setting:SESSION_CREATED_BY_PREFIX": 1,
     "setting:SESSION_FORK_PREFIX": 1,
+    "setting:SESSION_OUTPUT_PAUSE_PREFIX": 1,
     "setting:SESSION_SIDEBAR_DETACHED_PREFIX": 1,
     "setting:SESSION_SPAWNED_FROM_PREFIX": 1,
     "setting:SESSION_SUBAGENT_PARENT_PREFIX": 1,

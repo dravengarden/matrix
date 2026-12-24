@@ -19,7 +19,7 @@ use crate::transcript::writer::Output;
 pub(super) struct Moved {
     /// The last event of each worker that the ledger has. `None` until it is
     /// read, together with the history of a cold session.
-    durable: Option<HashMap<String, u64>>,
+    pub(super) durable: Option<HashMap<String, u64>>,
     pub(super) held: bool,
     pub(super) backlog: Backlog,
     /// Output waits at the Machine until the ledger works again.

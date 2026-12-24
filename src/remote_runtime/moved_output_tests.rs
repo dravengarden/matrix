@@ -6,7 +6,7 @@ use std::sync::Arc;
 use serde_json::json;
 
 use super::highwaters::send_stored_acks;
-use super::paused_output::ask_again;
+use super::paused_output::{ask_again, connected_anew};
 use super::{Frame, RemoteRuntime, RuntimeEvent, WorkerSnapshot, WorkerState, handle_frame};
 use crate::core::{
     DispatchReq, Event, Hub, MovedMark, OUTPUT_LOST, PersistenceHealth, SessionOrigin, Status,
@@ -385,6 +385,72 @@ async fn output_lost_with_its_worker_is_told_and_no_prompt_leaves_by_itself() {
             assert_eq!(next.cmid.as_deref(), Some("second"), "never the first");
             assert!(left.try_recv().is_err());
         }
+    }
+}
+
+/// A crash can come after the line and before the end of the mark. The start
+/// finds both.
+#[tokio::test(start_paused = true)]
+async fn a_pause_that_comes_back_is_told_once_and_needs_a_missing_event() {
+    let mut world = world();
+    let _left = world.in_an_outage();
+    world.heartbeats(20, None).await;
+    assert_eq!(world.told(), 1);
+    world.hub.restore_pause("moved");
+    assert!(world.hub.output_is_paused("moved"));
+    world.heartbeats(20, None).await;
+    assert!(!world.hub.output_is_paused("moved"));
+    assert_eq!(world.told(), 1, "once");
+
+    // A turn since then, and the ledger has the event of the mark. Only the
+    // worker knows whether that was its last one.
+    world.hub.set_status("moved", Status::Busy, None);
+    world.hub.output_stored("moved", "w", 5);
+    let mut worker = reported("w", WorkerState::Running, None);
+    worker.last_runtime_seq = 5;
+    world.hub.restore_pause("moved");
+    world.heartbeats(2, Some(worker.clone())).await;
+    assert!(!world.hub.output_is_paused("moved"));
+    assert_eq!(world.told(), 1);
+
+    worker.last_runtime_seq = 7;
+    world.hub.restore_pause("moved");
+    world.heartbeats(20, Some(worker)).await;
+    assert!(world.hub.output_is_paused("moved"), "6 and 7 are missing");
+    // Only a new connection can come without a worker that was listed.
+    connected_anew(&world.runtime.shared);
+    world.heartbeats(20, None).await;
+    assert_eq!(world.told(), 2);
+
+    // Nobody can say any more whether something is missing.
+    world.hub.set_status("moved", Status::Busy, None);
+    world.hub.restore_pause("moved");
+    world.heartbeats(20, None).await;
+    assert_eq!(world.told(), 3);
+}
+
+/// The waits of the old connection do not delay the new one, and no prompt
+/// leaves for it.
+#[tokio::test(start_paused = true)]
+async fn a_new_connection_asks_at_once_and_soon_tells_a_loss() {
+    for provider in ["codex", "claude-code"] {
+        let mut world = world_of(provider);
+        let mut left = world.in_an_outage();
+        let ended = Some(reported("w", WorkerState::Exited, None));
+        // Long enough for the longest wait between two requests.
+        world.heartbeats(100, ended.clone()).await;
+        assert!(world.heartbeats(12, ended).await <= 1);
+
+        let gone = Some(reported("broker-moved", WorkerState::Exited, None));
+        connected_anew(&world.runtime.shared);
+        assert_eq!(world.heartbeats(1, gone.clone()).await, 1, "at once");
+        assert_eq!(world.heartbeats(1, gone.clone()).await, 0, "and not again");
+        assert_eq!(world.told(), 0, "asked first over this connection");
+        assert!(left.try_recv().is_err());
+        world.heartbeats(1, gone).await;
+        assert_eq!(world.told(), 1);
+        assert!(!world.hub.output_is_paused("moved"));
+        assert!(left.try_recv().is_err(), "nothing leaves by itself");
     }
 }
 

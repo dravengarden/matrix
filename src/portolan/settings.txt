@@ -31,6 +31,7 @@ session_hibernated:
 session_in_flight_prompts:
 session_mcp_bindings:
 session_mcp_default:
+session_output_pause:
 session_owner_turn_lost:
 session_pending_undelivered_notices:
 session_provider_auth_recovery:
