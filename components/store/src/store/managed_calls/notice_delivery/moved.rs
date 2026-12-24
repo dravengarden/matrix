@@ -11,7 +11,7 @@ use std::ops::Range;
 use anyhow::{Result, ensure};
 
 use super::echo::{self, TurnEnd};
-use super::projection::{notice_tables, project_events_sqlite};
+use super::projection::{Kinds, notice_tables, project_events_sqlite};
 use crate::model::Envelope;
 pub(super) use crate::store::notices::rules::Asks;
 use crate::store::notices::rules::{self, Question};
@@ -127,7 +127,8 @@ async fn doubt(
     let seq = i64::try_from(seq)?;
     let cmid = label.and_then(|label| label.cmid.as_deref());
     let echo = may_be_echo(label);
-    for (table, key, _) in notice_tables() {
+    let kinds = Kinds::sqlite(tx).await?;
+    for (table, key, _) in notice_tables(kinds) {
         sql::query(&format!(
             "UPDATE {table} SET state = 'unknown', reason = 'turn_unconfirmed', \
                  updated_at_ms = MAX(updated_at_ms + 1, $3) \

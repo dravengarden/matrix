@@ -111,7 +111,8 @@ then. Today that is the incident of a broken usage event
 | `call:<id>`, `task:<id>` | Managed call; background command, subagent or browser job | Rust, taken from existing code |
 | `doc:<id>`, `principal:<user>` | Widget bodies; preferences | Rust |
 | `catalog`, `plugin:<machine>/<plugin>`, `agent:<id>`, `signal`, `experiment:<id>` | Models, routes, installs, agent definitions, incidents, experiments | Rust |
-| `quota:<account>`, `swarm:<id>`, `workflow:<id>`, `automation:<id>` | Policy and orchestration at a low rate | TypeScript Pack |
+| `workflow:<id>` | A script, its agents, requests and events | Rust, taken from existing code |
+| `quota:<account>`, `swarm:<id>`, `automation:<id>` | Policy and orchestration at a low rate | TypeScript Pack |
 | Accounts, auth, Machines, Home admission | Credentials references, grants, identity, lanes | Core record |
 
 The rule: extract rules that already work in Rust; use a Pack for policy that
@@ -408,9 +409,9 @@ another release writes it. The numbers are in `components/store/src/ledger_forma
 | Provisional | `LIBRARY` | Library: folders, places, draft documents, Trash | 7 |
 | Provisional | `SESSIONS` | Sessions are actors | 7 |
 | Provisional | `NOTICES` | Notices of calls, commands, workflows, watches and approvals | 9 |
-| Provisional | `WATCHES` | New watches | 9 |
+| Provisional | `WATCHES` | Watches | 9 |
 | Provisional | `TASKS` | Background commands and browsers | 9 |
-| Provisional | `CALLS` | Calls | 9 |
+| Provisional | `CALLS` | Calls and their approvals | 9 |
 | Provisional | `WORKFLOWS` | Workflows | 9 |
 
 Reader N reads every format up to N, so a kind gets its number only when its reader
@@ -1196,7 +1197,7 @@ Where the actor checks it:
 | H31 | The account is retired, held, limited, not admitted, still loading, or a signal is being stored; with `accounts.hold_after_restore`, a restore is not dealt with yet | `before_dispatch`, `handoff_refusal`, `revival_gate` | Handler | The same functions, in this order, the last one next to the frame | `a_refusal_before_the_frame_brings_the_prompt_back`, `a_hold_that_comes_during_the_preflight_stops_the_prompt` |
 | H32 | The execution environment is lost, being recovered or not permitted | `recovery::preflight`, `start_session`, `try_queue` | Handler | The same functions | `a_refusal_before_the_frame_brings_the_prompt_back` |
 | H33 | The linked context cannot be recorded | `claim_carrier_in` | Handler | The same function until Slice 5; then part of the turn | `a_refusal_before_the_frame_brings_the_prompt_back`, Slice 5 `an_open_context_change_lets_only_its_own_message_leave` |
-| H34 | A notice is being settled, was read, or its claim is not clear | `before_notice_dispatch_in` | Rules | A notice is taken by its row. `Drop`, `Untell` and `sent` replace the claim | Slice 3 `a_notice_that_was_read_or_withdrawn_does_not_leave` |
+| H34 | A notice is being settled, was read, or its claim is not clear | `before_notice_dispatch_in` | Rules | A notice is taken by its row. `Drop`, `Untell` and `sent` replace the claim. While a start moves the notices into the Home, all of them wait | Slice 3 `a_notice_that_was_read_or_withdrawn_does_not_leave` |
 | H35 | The message ID was used, is reserved or belongs to somebody else | `record_dispatch_provenance_in` | Rules | `core_session_prompts` and `core_session_commands` | `a_very_old_repeat_is_seen_and_a_returned_prompt_is_not_a_repeat`, `an_id_the_controller_makes_again_is_refused_only_while_it_is_open` |
 | H36 | The old delegation setting is not settled | `sol_delegation::delivery::reconcile` | None | Import refuses a session with that setting | Slice 4 `a_session_with_an_unknown_setting_is_refused` |
 | H37 | The P10 admission refuses, or an earlier attempt is uncertain | `dispatch_with_p10_guard` | Handler | The same functions; the attempt is named by the effect | `a_refusal_before_the_frame_brings_the_prompt_back`, `an_uncertain_attempt_of_the_admission_is_not_sent_again` |
@@ -2605,7 +2606,7 @@ from the live database of 2026-12-23. Paths below `store/` mean
 
 | Tables | Rows | Goes to |
 | --- | --- | --- |
-| `managed_agent_calls` | 823, all ended. A document has 16 KB on average and 116 KB at most | `call:<id>`. Request and result are Objects; what is left fits in 8 KiB |
+| `managed_agent_calls` | 823, all ended. A document has 16 KB on average and 116 KB at most | `call:<id>`, as a Core row with the documents of today. The state of the actor stays empty |
 | `managed_call_approvals`, `managed_call_approval_revisions` | 0 | `call:<id>`, as the state before `queued` |
 | `managed_review_inputs`, `managed_review_sources` | 312, 312 | A Core row, input identity → call |
 | `managed_call_notices`, `peer_notices`, `approval_notices`, `background_command_notices` | 812, 559, 0, 37, all settled | A row in the queue of the `session:<id>` that is told |
@@ -2613,7 +2614,7 @@ from the live database of 2026-12-23. Paths below `store/` mean
 | `background_commands` | 38, all ended | `task:<id>` |
 | `standalone_browsers`, `standalone_browser_operations` | 0, 6 | `task:<id>` with a K3 binding |
 | `session_worker_task_observations` | 1944 | `task:<session>:native`. Reports of the session's current clear generation, also those of exited workers: the task list shows them. Of all other rows only the worker's ID, which refuses a late report |
-| `workflows` and its four tables | 0 | `workflow:<id>`, a Pack |
+| `workflows` and its four tables | 0 | `workflow:<id>` |
 
 #### Who owns what
 
@@ -3017,29 +3018,93 @@ What moves:
 
 | Format | Moves | Refused while | Afterwards the main Store |
 | --- | --- | --- | --- |
-| `NOTICES` | All settled notices of the five kinds, with every column | One is `enqueued`, `accepted` or `pending_sync` | Takes no new row and no change |
-| `WATCHES` | Nothing. Old watches end where they are | | Takes no new watch. Old ones change and end |
+| `NOTICES` | All notices of the five kinds, with every column, each as it is | One cannot be taken over as it is | Takes no new row and no change |
+| `WATCHES` | All watches, open ones and results that wait for others | One has a state that the ledger has no place for | Takes no new row and no change |
+
+**One commit for all.** The formats of `ledger_format::NOTICE_WRITERS` move together, in one ledger commit
+(`components/store/src/store/notices/moving.rs`). Either all of them move, or none
+does and the old tables stay in charge. Once the notices are gone, no row of the main
+Store could commit its end any more, because its notice is written in the same commit.
+Nothing is handed over from the main Store to an actor later. Each kind keeps its own
+format number, and one release writes all five. If one of them is not ready, the switch
+waits. No release writes the five formats yet, so the move is always refused today.
+
+The move happens while a Controller starts, before `Coordinator::start`. From then on
+this process may have a call, a command or a watch in hand, and the move is refused.
 
 Notices of subagents and swarms move with their owners in Stage 10.
 
+**Open watches move as they are.** What the last Controller had only in memory is gone,
+as today: who still waits in a call, and which reminders are still in a queue. After
+the move each session with a watch gets `Resume`, once somebody has checked that both
+sessions are still the same. A result that waited for others is then told at once, as
+today. Each watch still ends a day after it began. The move is refused for a watch
+that has already ended without a result, a result with another ID (a wave of an old
+release, or a catch-up text), a failed first start that waits for its cleanup, a
+reminder that is not about an idle target, or two watches of the same prompt. Today's
+recovery ends all of these, so the next start can move.
+
+- **Differs from today.** Several results of one session that waited arrive as one
+  notice after a restart. Today each is a notice of its own.
+
+**Open notices move at a start.** One ledger commit takes all of them, and the
+import sends nothing. Then the recovery of the same start decides about each open
+one as it does today, but the actor carries it out:
+
+| Main Store | In the ledger | What the recovery does |
+| --- | --- | --- |
+| `enqueued`, never claimed | `unsent` | The actor tells the session, once, under the same ID. First those in the queue of the session, as they stand there, then the others by age |
+| `enqueued` and claimed | `handed_out` | Ends as `dispatch_unconfirmed`, unless its echo is in the transcript. It is never told again |
+| `accepted` | `arrived` | What the transcript says |
+| `consumed`, `unknown` | As it is | Nothing |
+
+- **All or nothing.** The move is refused, and the old tables stay in charge, when
+  one notice is `pending_sync`, has columns that contradict its state, has a prompt
+  with another ID, has no text, belongs to a call that is not over, or shares its ID
+  with a message of a client.
+- **The order of a start.** `hold_notices` comes before the dispatcher, the
+  scheduler and `spawn_runtime_reconciliation`. While it is held, no notice is
+  claimed, and neither the end of a turn that was cut off nor a history that is read
+  again settles one. They wait as long as the Home needs to open. The import takes
+  the hold, so it cannot run later. Without a hold nothing waits, as today.
+- **Copies in the queue of the Hub** cannot be sent any more, because their claim
+  is refused. The recovery removes each copy after the actor has decided, and the
+  copy of a notice that arrived. After a
+  crash between the two, the next start does it.
+- **The main Store** still takes the events of a transcript. It no longer settles the
+  moved notices by them (`Kinds` in `notice_delivery/projection.rs`).
+- A result that is read before the recovery: an unsent notice is taken back from the
+  session as usual. One that was handed out is not asked for, because the session
+  does not know it and would say that it never left.
+- **Differs from today.** An unconfirmed notice stays `dispatch_unconfirmed`. The main
+  Store later calls it `dispatch_irrecoverable`.
+
 Before either is switched on:
 
-1. The session's side: it takes `Tell` and `Untell` as messages, answers them, and
+1. The start: `hold_notices`, `connect_notices`, the move and the end of the hold are
+   not called by the server yet, and the way from the Store to the actors
+   (`NoticeCommands`) exists only in tests. Every session with an open notice needs
+   somebody who reads its transcript to the actor (`follow`). The import of a session
+   has to leave out the queued copies of moved notices.
+2. The session's side: it takes `Tell` and `Untell` as messages, answers them, and
    reports later states. The messages are `Message` and `Report` in
    `notice_actor.rs`. It also takes `Lease`, `Keep`, `Cleanup` and `End` as
    messages, and nobody waits for those answers. This needs Slice 3 of the session
    actor.
-2. Calls, commands, workflows and watches that are still rows of the main Store
-   give their notices to this actor. Otherwise their last commit is refused.
-3. The readers of the old tables, and the check of `notice_closed`, read the
+3. What the actors of tasks, calls and workflows need before their switch, as listed
+   with each of them.
+4. The readers of the old tables, and the check of `notice_closed`, read the
    ledger.
-4. Notices that a replaced session never got go to the new one. Today
+5. Notices that a replaced session never got go to the new one. Today
    `peer_notices/handoff.rs::relay_notices` does this. The actor does not yet.
-5. For `NOTICES`, a private read-only proof on the live Store that no ID occurs
+6. For `NOTICES`, a private read-only proof on the live Store that no ID occurs
    twice, with counts only. In the ledger one key spans the five old tables: the
    notice ID everywhere, and the delivery ID within a session. A duplicate would
    fail the import, which leaves the notices in the main Store.
-6. A failed first start is still tidied up through the Hub
+7. Whoever looks at the target of a watch (`peer_notices.rs::watch_prompt`, and its
+   recovery) says what it saw to the actor, and sends `Resume` at a start. The slots of
+   Codex delegations count the watches of the ledger.
+8. A failed first start is still tidied up through the Hub
    (`note_startup_failure_cleanup`). Whoever gives the result arms it, as today.
 
 - Verified-by: `test:components/store/src/transcript/tests/notices.rs::the_rules_settle_the_notices_as_the_main_store_does`
@@ -3053,12 +3118,26 @@ Before either is switched on:
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices.rs::time_ends_what_waits`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices.rs::an_idle_target_is_told_once`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices.rs::a_watch_is_not_lost_on_its_way`
+- Verified-by: `test:components/store/src/store/notices/ledger_tests.rs::open_notices_move_as_they_are`
+- Verified-by: `test:components/store/src/store/notices/ledger_tests.rs::a_notice_that_does_not_fit_keeps_all_in_the_main_store`
+- Verified-by: `test:components/store/src/store/notices/ledger_tests.rs::notices_are_held_only_before_anything_has_one`
+- Verified-by: `test:components/store/src/store/notices/ledger_tests.rs::a_move_that_fails_leaves_the_main_store_as_it_was`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/moved_tests.rs::imported_call_notices_are_recovered_as_recorded`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/moved_tests.rs::imported_peer_notices_are_recovered_as_recorded`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/moved_tests.rs::unsent_notices_keep_their_order_and_uncertain_ones_are_never_told`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/moved_tests.rs::a_notice_read_before_the_recovery_is_not_told`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/moved_tests.rs::a_home_that_opens_slowly_gets_the_notices_first`
 - Verified-by: `test:components/store/src/store/notices/ledger_tests.rs::settled_notices_move_with_every_column`
-- Verified-by: `test:components/store/src/store/notices/watch_tests.rs::old_watches_end_in_the_main_store_and_new_ones_do_not_begin_there`
+- Verified-by: `test:components/store/src/store/notices/watch_tests.rs::a_watch_moves_as_it_is`
+- Verified-by: `test:components/store/src/store/notices/watch_tests.rs::a_watch_that_the_ledger_cannot_say_does_not_move`
+- Verified-by: `test:components/store/src/store/notices/moving_tests.rs::all_that_writes_notices_moves_in_one_commit`
+- Verified-by: `test:components/store/src/store/notices/moving_tests.rs::one_row_that_does_not_fit_keeps_everything_where_it_is`
+- Verified-by: `test:components/store/src/store/notices/moving_tests.rs::one_format_alone_moves_nothing`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/moved.rs::open_watches_go_on`
 
 ##### Messages between `notices:<session>` and `session:<id>`
 
-Agreed with the session track, except for what is marked as proposed. The calls
+Agreed with the session track, except for what is marked as open. The calls
 side is built for everything up to the replacement; the session side is not. The
 types are `Message` and `Report` in `notice_actor.rs`, around those of
 `components/session-rules/src/work.rs`.
@@ -3101,6 +3180,9 @@ believed.
   keeps its mark that it wants the notice back, and the session remembers the
   `Untell`. If the notice then certainly did not leave, the session reports
   `withdrawn` instead of `waiting`, and that counts as the withdrawal.
+- **A result that was read** settles its notice as `consumed`, as today, also when
+  it is not known whether the notice arrived. Nothing is sent for that. A notice
+  that may still leave is taken back first.
 - **Silence is not a refusal.** Without an answer the actor waits. It has no timer
   that repeats a command.
 - **A deleted session.** `refused: deleted`, or a `Tell` that cannot be delivered,
@@ -3137,7 +3219,7 @@ Slice 5. Agreed:
    only difference that it allows; random chains of handoffs test it in Slice 5.
 8. Open watches go to `notices:<new>`, which takes the lease of its own session.
 
-Proposed, for the session track to confirm:
+Agreed for Slice 5:
 
 | Message | From, to | Meaning |
 | --- | --- | --- |
@@ -3161,16 +3243,20 @@ Proposed, for the session track to confirm:
 - **Clear generation.** A `Tell` for a passed notice has `ends: None`. The generation
   of the old conversation means nothing in the new one, and the actor may know an
   older one. So `clear_generation` becomes optional in `work.rs`, and `None` is the
-  conversation as it is when the `Tell` arrives. Reminders can use the same, since
+  conversation as it is when the `Tell` first arrives. A repeat finds its row and
+  does not read the generation again. Reminders can use the same, since
   today they take the generation at the time of sending.
 
-Open questions for the session track:
+- **Watches** follow the rule of notices: held if the successor had them.
 
-- "Continue here" can arrive while an `Untell` is open. The notice is then withdrawn
-  in the old session and cannot be told there again. Proposed: it still goes to the
-  successor that was named last.
-- A handoff back to an earlier session leaves two sessions that name each other.
-  Watches need the same rule as notices then: held if the successor had them.
+- **"Continue here" while an `Untell` is open.** The notice does not go to the
+  successor that was named last: a notice never starts a turn in a session that the
+  user just left. It is held unsent, and the user sees it.
+
+Open, to be decided in Slice 5 with the comparison against the Hub: whether the old
+session may take such a notice again. It could do so only from `withdrawn`, which
+proves that the notice did not leave, and only with a `Tell` that names a newer
+handoff than the withdrawal. Every other `Tell` stays a repeat.
 
 ##### The actor `task:<id>`
 
@@ -3213,10 +3299,20 @@ The ID is that of a background command or of a standalone browser.
   Machine has confirmed them. The host drives them under the lifecycle lock, as
   today. The start page is claimed once.
 
-What moves with `TASKS`: all commands, browsers and receipts. The move is refused
-while a command is not over, its cleanup is not confirmed, or a browser has
-unfinished work. Afterwards the main Store takes no new row and no change. Rows are
-still deleted with their session.
+What moves with `TASKS`, in the one commit with the notices: all commands, browsers
+and receipts, open ones too, each as it is. Nothing is started, stopped or asked by
+the move. Afterwards the main Store takes no new row and no change. Rows are still
+deleted with their session.
+
+- **A command that is `starting`** may or may not have reached its Machine. It counts
+  as asked, so `Start` never sends it again. It stays `starting` until the next
+  question to the Machine, as today.
+- **A running, stopping or not yet cleaned command** goes on with the next answer of
+  its Machine.
+- **A browser** keeps its open deletion or Clear data request with its ID. The host
+  repeats that request, as today.
+- **Refused:** a command that is not over although its session has a notice of its end,
+  or two owners who have a browser with the same ID.
 
 Before it is switched on:
 
@@ -3238,12 +3334,160 @@ Before it is switched on:
 
 - Verified-by: `test:components/store/src/store/tasks/tests.rs::the_rules_do_what_the_statements_do`
 - Verified-by: `test:components/store/src/store/tasks/tests.rs::the_commit_counts_again`
-- Verified-by: `test:components/store/src/store/tasks/tests.rs::only_finished_tasks_move`
+- Verified-by: `test:components/store/src/store/tasks/tests.rs::open_tasks_move_as_they_are`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/moved.rs::open_commands_end_as_they_do_today`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/tasks.rs::a_command_does_what_it_does_today`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/tasks.rs::a_command_starts_once_or_never`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/tasks.rs::a_cut_command_is_never_started`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/tasks.rs::a_task_speaks_for_itself`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/tasks/browsers.rs::a_browser_does_what_it_does_today`
+
+##### The actor `call:<id>`
+
+Built, and not in use: no Home has it, and no release reads or writes `CALLS`
+yet. The code is `components/server-runtime/src/server/call_actor.rs`, the rows are
+`components/store/src/store/managed_calls/ledger.rs`, and the decisions that today's
+code shares are in `managed_calls/rules.rs`.
+
+- **It only records.** The host runs the call as today and says what happened. The
+  actor has no effects and no wakes, so it can never prompt, launch or ask again. An
+  unknown outcome stays as it is until the host or a person says more.
+- **A change names what it saw:** revision and digest of the call. If the call is
+  different now, nothing changes and the caller hears `stale`. Several steps commit
+  together or not at all. The rules are `Record::accepts`, as today.
+- **The end is one commit:** the result, the message to `notices:<parent>`, the end of
+  the parent's lease (with the notice if there is one) and of the child's lease, and
+  the push for the owner. Today the row for the push is written into the outbox of the
+  main Store. Here it is a row in `core_calls_occurrences`, and the notifications have
+  to take it from there.
+- **An admission** needs both leases. The same request again gets the first call. A
+  child has one active call. A refusal writes nothing.
+- **Review inputs** are reserved in the turn of the review and read again in its
+  commit. If two reviews ask at once, the later one is refused and asks again.
+- **Reading the result** takes the notice back once.
+- **A clear** hides the same calls as today. A call that still runs gets the new clear
+  generation, because its parent hears of the end today too. An earlier version of
+  this plan said that such a notice is dropped. That would have changed what users
+  see.
+- **Documents stay in the row,** not in Objects. A change replaces them together with
+  the revision, readers need no second lookup, and all calls together have about
+  13 MB. A result of 1 MiB was tested.
+
+What moves with `CALLS`, in the one commit with the notices: calls, review inputs
+and their sources, with the bytes of their documents, and all approvals with the prompt
+revision of each parent. Afterwards the main Store takes no new row and no change.
+
+**Open calls move too, in the state that they have.** They move while a Controller
+starts. At that moment an open call is only a row: no runner has it in hand. One
+ledger commit takes all calls. The import sends and runs nothing. An approval that is
+still asked, or allowed and not used yet, moves as it is, and no call is made for it. Then the recovery
+of the same start finds the calls in the ledger and goes on as today. What is
+uncertain stays uncertain. There are no readers that merge both places: every
+question goes to the one place that has the calls.
+
+- **When:** in `start_home_actors` (`components/server/src/server.rs`), before
+  `agents::startup` and `start_session_recovery`.
+- **All or nothing.** The main Store keeps all calls, and stays in charge, if one call
+  cannot be read, is open although its parent has a notice of its end, or has a
+  document that this release would write in another way.
+- **An open call also gets** the owner who gets the push (nobody for a system session)
+  and the clear generation that its parent has now. The parent hears of a call that
+  outlives a clear, as today.
+- **The parent is told once.** The actor tells it in the commit of the end, so
+  `notify_parent` does nothing for a call in the ledger, or if its place is unknown.
+- **No answer about the place is an error**, never an empty list.
+
+Before it is switched on:
+
+1. `SESSIONS` and `NOTICES`, and the leases of both sessions (Slice 3).
+   The import of the sessions has to give parent and child of every open call their
+   lease, because the import of the calls sends nothing. It leaves out the queued copy
+   of a notice only if the ledger has that notice. Otherwise it refuses the session.
+2. A call that has ended with an open notice counts as told. Only the recovery of the
+   notices goes on with it.
+3. The start looks for the place of the calls, connects the actors and calls the
+   import. Runner, cancel, the list and `dismiss` use `store/managed_calls/place.rs`,
+   which asks the right place. Admission, `result` (`Read`), Clear and purge are not
+   connected yet. Until then Clear fails for a session with moved calls, and a new call
+   is refused.
+4. The notifications take the ends from the ledger. `Take` may be repeated.
+5. These readers of the old tables read the ledger: `session_work`, the audit's
+   `completed-calls`, Evals, retained session IDs and artifacts, purges of native
+   conversations, the cards, the open calls of the cache advice, and the call anchors.
+6. Approvals move, but nothing reads or changes them in the ledger yet. Asking,
+   deciding, expiry, the recovery of allowed calls and the notice of a declined one
+   have to go through actors first. Route receipts do not move yet.
+
+- Verified-by: `test:components/store/src/store/managed_calls/ledger/tests.rs::open_calls_move_as_they_are`
+- Verified-by: `test:components/store/src/store/managed_calls/ledger/tests.rs::a_call_that_does_not_fit_keeps_all_in_the_main_store`
+- Verified-by: `test:components/store/src/store/managed_calls/ledger/tests.rs::a_killed_move_leaves_all_calls_or_none`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/runner/recovery/import_tests.rs::imported_calls_recover_as_they_do_today`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/runner/recovery/import_tests.rs::calls_move_only_before_the_first_runner`
+- Verified-by: `test:components/store/src/store/managed_calls/ledger/tests.rs::the_commit_looks_again`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/calls.rs::a_call_does_what_it_does_today`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/calls.rs::a_call_outlives_a_clear`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/calls.rs::a_call_speaks_for_itself`
+
+##### The actor `workflow:<id>`
+
+Built, and not in use: no Home has it, and no release reads or writes `WORKFLOWS`
+yet. The code is `components/server-runtime/src/server/workflow_actor.rs`, the rows
+are `components/store/src/store/workflows/ledger.rs`, and the decisions of today's SQL
+are in `workflows/rules.rs`. It is a Rust slot and not a Pack, because the rules
+already work in Rust and a test can compare them with the statements of today.
+
+- **It only records and allows.** The host runs the script and the agents as today,
+  and says what happened. The actor has no effects and no wakes, so it can never
+  prompt or start anything.
+- **A start is allowed once.** If the answer of the Machine is lost, nobody asks it to
+  start again. The next question to the Machine tells what became of it.
+- **A prompt of an agent is allowed once per turn.** Today a second request for the
+  same turn is allowed too, but nothing makes one. The other conditions are those of
+  today: the script runs, was not cleared or fenced, and still wants the answer.
+- **The end is one commit:** the end itself, the stop of its agents and the message to
+  `notices:<parent>`. If a caller waits for the result, the text stays in the row until
+  the caller has the result or waits no more. The parent hears of the end from one of
+  the two, never from both. A result that a caller took leaves no notice.
+- **The lease of the parent** ends when nothing is left to clean up.
+- **Limits** are counted over the rows in the turn, and again in its commit. Children
+  that are not agents of a workflow are in other tables, and the host passes their
+  count.
+- **Large bodies stay in rows,** not in Objects. The trajectory and the definitions
+  have columns of their own that a change does not write again.
+
+What moves with `WORKFLOWS`, in the one commit with the notices: workflows, agents,
+receipts of requests, and events. Open ones move in the state that they have, and the
+import sends and starts nothing. Whether the last Controller had asked the Machine to
+start one is not known, so each counts as asked. The move is refused if a caller may
+still take a result, a workflow has a notice but is not over, an agent belongs to
+another session, or an event is missing. The error names every such workflow, its
+session and the reason, so the next attempt needs no guess.
+
+Before it is switched on:
+
+1. The host uses the actor: `server/workflows.rs` and its `rpc.rs`, `spawn.rs`,
+   `reconcile.rs`, the end of a turn, and the echo. Nothing asks for the place of the
+   workflows yet.
+2. The parent grants a lease before the start (Slice 3), and the import of a session
+   gives it one for each open workflow.
+3. The account is checked in the commit of the caller (Stage 10). Until then the host
+   checks it before.
+4. Subagents and swarms stay in the main Store until Stage 10. The room on a Machine
+   is then counted over both places. Without more, two starts at the same moment could
+   go past the limit. So the switch has one condition: all admissions of children, in
+   both places, take one lock in the Controller. It is built with the switch.
+5. The end of an account revocation, Clear, purge and Trash read or change the old
+   tables.
+6. The agents are sessions, and move with the sessions.
+
+- Verified-by: `test:components/store/src/store/workflows/rules_tests.rs::the_rules_do_what_the_statements_do`
+- Verified-by: `test:components/store/src/store/workflows/ledger_tests.rs::workflows_move_as_they_are`
+- Verified-by: `test:components/store/src/store/workflows/ledger_tests.rs::what_does_not_fit_is_refused`
+- Verified-by: `test:components/store/src/store/notices/moving_tests.rs::all_that_writes_notices_moves_in_one_commit`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/workflows.rs::a_workflow_does_what_it_does_today`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/workflows.rs::others_take_room_too`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/workflows.rs::a_workflow_speaks_for_itself`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/workflows.rs::a_lost_caller_is_replaced_by_a_notice`
 
 #### Crash points
 
@@ -3260,15 +3504,18 @@ Before it is switched on:
 | Result read by the parent while the notice waits | One turn: read and withdrawn | Nothing |
 | Cancel stored in the call, not at the child | Message waits | Delivers it. If the prompt still waits in the queue, the child removes it and says "never started" |
 | Start of a background command, no answer | Effect unknown | Asks the Machine by command ID, as `background_commands/reconcile.rs` does. It never starts a second one |
-| Clear of the parent before the result | Older clear generation in the call | The result is stored; the notice is recorded as read |
+| Clear of the parent before the result | The call gets the new clear generation | The result is stored, and the parent is told, as today |
 
 The unclear case of today, "claimed but not confirmed", exists in only one place
 afterwards: a prompt with `MayHaveSent`.
 
 #### Move and return
 
-A running call has no idle point like a session, and new calls start all the time.
-So its owner is decided **when it is created and never changes**:
+Notices and managed calls move at once, at a start, as described for the actors
+`notices:<session>` and `call:<id>`. So do watches, commands and browsers. The steps
+below are the plan for kinds that cannot move open. A running one has no idle point like a session,
+and new ones start all the time. So its owner is decided **when it is created and
+never changes**:
 
 1. One release can read and write calls, tasks and watches in the ledger. The
    floor is set. The format `CALLS` gets its number with that reader.
@@ -4103,7 +4350,7 @@ Three domains wait, although their tables are empty or small:
 - **Workflow moves with calls in Stage 9.** The end of a workflow and the notice
   to its parent are one SQL transaction today, and the notice uses the delivery
   of call notices. Capacity and account checks share transactions with
-  subagents and calls, and large bodies need Objects. Moving it earlier would
+  subagents and calls. Moving it earlier would
   need a bridge that Stage 9 deletes again. Clearing a transcript also updates
   workflow rows, in the transaction that clears every session, Claude's
   included. Account revocation counts them too. All five tables are empty and

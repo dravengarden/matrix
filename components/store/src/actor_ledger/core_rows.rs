@@ -83,7 +83,18 @@ impl<D> Deref for CoreTx<'_, D> {
     }
 }
 
-impl<D: CoreTables> CoreTx<'_, D> {
+impl<'a, D: CoreTables> CoreTx<'a, D> {
+    /// The same transaction for the tables of another domain.
+    pub(crate) const fn of<E: CoreTables>(&self) -> CoreTx<'a, E> {
+        CoreTx {
+            db: self.db,
+            cas: self.cas,
+            pins: self.pins,
+            sent: self.sent,
+            tables: PhantomData,
+        }
+    }
+
     /// Keep `object` for as long as `holder` refers to it. `holder` names a
     /// row in the domain's own tables.
     pub fn hold(&self, holder: &str, object: ObjectRef) -> Result<()> {
