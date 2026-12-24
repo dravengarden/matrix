@@ -331,6 +331,19 @@ two copies are never visible together, and never free or due together. A step
 that fails is repeated. After a crash a start asks the target; a draft that it
 did not take returns to the source (`ActorCommands::settle_moves`).
 
+**Title and options.** The actor has the title and what people chose for the
+agent (`State::settings`). A choice is stored first. Then the Hub's copy shows it
+and the worker hears of it, as for any session. Without the commit neither
+happens. An option for which the worker must start again is refused while a turn
+runs; if one begins between the commit and the restart, the client hears that
+the choice counts from the next start. When the worker no longer offers a choice,
+the actor corrects it only while it is still that choice. A title that Matrix
+makes replaces only the title that it knew. The Hub writes neither column of the
+main Store for such a session, and a start shows what the actor has. The
+following stay where they are: the working directory, the last options that the
+worker reported, the record for "Back", and the settings of a session for tools,
+updates and a new context, which are settings of the Hub and no rows of it.
+
 **Managed calls** use fixed operation IDs from the call ID for creating the
 child, sending the prompt and telling the parent.
 
@@ -1130,7 +1143,7 @@ decides it, or that it stays with its present owner.
 | `set_config_option`, `sessions.configure`, `sessions.config_revert_restore`, `sessions.update_policy`, `sessions.context_rollover_set`, `tools.session_set` | 5 | Always. The choices come from the worker |
 | `sessions.reload` | 5 | Always |
 | `sessions.fork`, `sessions.duplicate`, `sessions.context_set`, `sessions.context_send` | 5 | Always. Without a native fork the new session gets the transcript as text |
-| `sync` | 5 | Always. Only its mutations of a session; the order of the sidebar is `library`'s |
+| `sync` | 5 | Always. Only the title of a session. The order of the sidebar is `library`'s; what the review view shows (`mobile_review_state`) stays with the Hub, and no rule reads it |
 | `new_session`, `sessions.create`, `sessions.delegate` | 4 | Always. Created in the main Store, then moved |
 | `sessions.call_cancel`, `sessions.calls_dismiss` | Outside | The calls side |
 | `reorder_sessions` | Outside | `library` |
@@ -1422,6 +1435,10 @@ Conditions for the tests and for the lane, decided on 2026-12-23:
     | `publish_delivery_hold`, `dispatch_interrupt_once` | `HoldDelivery`, `ReplaceTurn`, `ReleaseDelivery` | The hold and the prompt that ends it are commits of the actor |
     | `move_draft` | `OfferDraft`, `Transfer`, `OfferEnded` | Two actors take part ("Moving a draft"). Between an actor and a session of the Hub it is refused |
     | `with_restored_draft`, `reserve_draft_for_transfer`, `stage_atomic_draft_removal`, `stage_atomic_draft_restore`, `snapshot_for_staged_transfer`, `commit_durable_draft_transfer` | `Transfer` | `library::sessions` asks the actor or the Hub. Today's SQL transactions between a session and the Trash refuse an actor's session until `library` moves these drafts |
+    | `rename_session`, `auto_title`, the title in `update_session_cwd` | `Rename` | A made title names the one that it replaces |
+    | `set_owner_config_preference` | `Configure` | The Hub shows only what the actor has stored |
+    | `set_config_options` | `Corrected` | Only for a choice that the worker no longer offers. Its snapshot stays in the Hub |
+    | `apply_rename_sync` | `Rename` | The ID of the change is that of the operation, so a repeat only confirms |
     | `remove_draft_if_unchanged` | Refused | It belongs to those SQL transactions |
     | `submit_context`, managed prompts, `submit_plain`, wakeups and notices through `submit_inner`, `remove_queued_by_cmid` | Refused | They move with the leases (Slice 5) |
     | `requeue_dispatch_inner`, `retry_held_for_editing`, `end_explicit_intent`, `explicit_head` | None | A returned prompt goes to the actor by `end_actor_prompt`; maintenance has the actor's own heads |
