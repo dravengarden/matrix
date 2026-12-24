@@ -59,7 +59,8 @@ async fn session(old: &Old, id: &str, child: &str) {
 
 /// Its old rows go, so that nobody can answer from them.
 async fn move_out(old: &Old, ledger: &Ledger, id: &str) {
-    let moved = finish(&old.gate, &old.store, ledger, id, Handover::default(), 5).await;
+    let gate = old.gate.clone().moving(&["codex", "antigravity"]);
+    let moved = finish(&gate, &old.store, ledger, id, Handover::default(), 5).await;
     assert!(moved.unwrap().is_some());
     for table in ["events", "transcript_anchors", "turn_cache_facts"] {
         let sql = format!("DELETE FROM {table} WHERE session_id = ?");

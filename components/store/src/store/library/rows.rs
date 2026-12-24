@@ -181,6 +181,23 @@ impl CoreTables for LibraryTables {
             at_ms INTEGER NOT NULL
         ) STRICT;
     ",
+        "
+        -- Agents that are replaced or archived. An open one holds the folders.
+        CREATE TABLE core_library_agent_changes(
+            owner TEXT NOT NULL,
+            operation TEXT NOT NULL,
+            -- 'ended' changed no folder.
+            phase TEXT NOT NULL CHECK(phase IN ('open','final','ended')),
+            digest TEXT NOT NULL,
+            -- JSON: the Agent, and the chosen folders with their revisions.
+            request TEXT NOT NULL,
+            recorded_at_ms INTEGER NOT NULL,
+            ended_at_ms INTEGER,
+            PRIMARY KEY(owner, operation)
+        ) STRICT;
+        CREATE UNIQUE INDEX core_library_agent_changes_open
+            ON core_library_agent_changes(phase) WHERE phase='open';
+    ",
     ];
 }
 
@@ -266,6 +283,8 @@ pub enum Command {
     },
     /// Remove folders for ever, live ones or those of the Trash.
     Removal(super::removal::Step),
+    /// Hold the folders while an Agent is replaced or archived.
+    Agent(super::agents::Step),
     /// Change a draft. Its text comes beside the command.
     Draft(Named),
     /// Hide a new draft until its row has left the session. The caller makes a
@@ -307,6 +326,7 @@ pub enum Reply {
     Transfer(Began),
     PurgedDrafts(super::purge::Purged),
     Removal(super::removal::Answer),
+    Agent(super::agents::Answer),
     FolderOnly {
         receipt: Box<FolderTrashOnlyReceiptPayload>,
         /// The drafts that moved, without their texts.

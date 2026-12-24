@@ -220,11 +220,26 @@ macro_rules! copy {
             /// as they were.
             pub(in crate::store) async fn commit_catalog(
                 &self,
+                tx: sqlx::Transaction<'_, $db>,
+                turn: &Turn<'_>,
+                owner: &str,
+                change: Change,
+                operations: &[&str],
+            ) -> Result<()> {
+                self.commit_catalog_owing(tx, turn, owner, change, operations, true)
+                    .await
+            }
+
+            /// Without `folders` the library writes the folders of the change,
+            /// and this transaction has not touched them.
+            pub(in crate::store) async fn commit_catalog_owing(
+                &self,
                 mut tx: sqlx::Transaction<'_, $db>,
                 turn: &Turn<'_>,
                 owner: &str,
                 change: Change,
                 operations: &[&str],
+                folders: bool,
             ) -> Result<()> {
                 let Some(home) = turn.home() else {
                     return Ok(sql::commit(tx).await?);
@@ -262,7 +277,7 @@ macro_rules! copy {
                 }
                 let write = Write {
                     owed: self
-                        .owed(&mut tx, turn, owner, &command.change, operations)
+                        .owed(&mut tx, turn, owner, &command.change, operations, folders)
                         .await?,
                     id: format!("{:032x}", rand::random::<u128>()),
                     command,
@@ -314,6 +329,7 @@ macro_rules! copy {
                 owner: &str,
                 change: &Change,
                 operations: &[&str],
+                folders: bool,
             ) -> Result<Owed> {
                 let mut owed = Owed::default();
                 for operation in operations {
@@ -343,7 +359,9 @@ macro_rules! copy {
                     .await?;
                     owed.audits.push(OwedAudit { operation, audit });
                 }
-                if let Change::Replace(change) = change {
+                if let Change::Replace(change) = change
+                    && folders
+                {
                     for id in &change.selected.folders {
                         let (revision, defaults) = sql::query_as(
                             "SELECT folder_revision,defaults_json FROM session_folders WHERE owner_user_id=$1 AND id=$2",

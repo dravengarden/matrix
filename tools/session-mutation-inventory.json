@@ -1409,12 +1409,13 @@
     "call:commit_catalog": 2,
     "call:insert_private_tx": 2,
     "call:project_additions": 1,
-    "call:write_agent": 6,
+    "call:write_agent": 7,
     "call:write_agent_noted": 1,
     "sql:update:session_agents": 1,
     "sql:update:session_folders": 1
   },
   "components/store/src/store/agents/home/copy.rs": {
+    "call:commit_catalog_owing": 1,
     "call:put_catalog": 1,
     "call:put_position": 2,
     "call:record_approval": 1,
@@ -1432,10 +1433,10 @@
     "call:repair_catalog": 1
   },
   "components/store/src/store/agents/replacement.rs": {
-    "call:commit_catalog": 1,
+    "call:commit_catalog_owing": 1,
     "call:insert_private_tx": 1,
     "call:replace_agent_noted": 1,
-    "sql:update:provider_account_registries": 1,
+    "sql:update:provider_account_registries": 2,
     "sql:update:session_folders": 1
   },
   "components/store/src/store/agents/sequence.rs": {
@@ -1622,6 +1623,9 @@
   "components/store/src/store/ledger_place.rs": {
     "call:set_moved_mark": 9,
     "call:write_main": 1
+  },
+  "components/store/src/store/library/agents.rs": {
+    "ordering:folders": 1
   },
   "components/store/src/store/library/documents.rs": {
     "ordering:folders": 5
