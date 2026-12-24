@@ -180,7 +180,10 @@ impl Turn<'_> {
             let foreign = item.origin.as_ref() != Some(&by) || item.by.as_ref() != Some(&by);
             if settled || (foreign && item.kind != Kind::Timer) {
                 item.detach();
+                // Nothing tries to send another prompt by itself.
+                self.s.came_back.take_if(|back| back.id == id);
             }
+            let item = &mut self.s.queue[at];
             item.origin = Some(by.clone());
             item.by = Some(by);
             self.put(id);
