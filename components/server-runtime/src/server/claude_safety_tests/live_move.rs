@@ -50,6 +50,10 @@ impl Scene {
             hub.handover_refusal(MOVED).is_none()
         })
         .await;
+        // Only the output of a moved session is durable once it is taken.
+        if !hub.output_is_in_ledger(MOVED) {
+            assert!(hub.store_barrier().unwrap().await.unwrap().unwrap());
+        }
     }
 }
 
