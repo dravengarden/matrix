@@ -3,6 +3,7 @@ import { type ClientFailure, createRecoveringRead, readControllerJson } from "./
 import { PREFERENCES_CHANGED } from "./aboutPreferences";
 import { productSessionSignal } from "./productSessionEnd";
 import { productSyncPrincipal } from "./productSyncIdentity";
+import { jsonValueEqual } from "./sessionIdentity";
 import { type AccountControls, validAccountControls } from "./accountControls";
 
 export interface SubscriptionAccount {
@@ -250,7 +251,9 @@ const reader = createRecoveringRead({
   },
   accept(value) {
     const old = current().data;
-    if (acceptsInventory(old, value)) snapshot = { ...current(), data: value };
+    // Every reconnect reads the inventory again. Each sidebar row depends on
+    // its identity, so an equal answer keeps the one already shown.
+    if (acceptsInventory(old, value) && !jsonValueEqual(old, value)) snapshot = { ...current(), data: value };
     snapshotOwner = value.dataset.user_id;
   },
   onFailure(issue) {
