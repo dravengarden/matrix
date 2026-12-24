@@ -45,6 +45,9 @@ pub const NOTIFICATIONS: u32 = 9;
 /// The pinned documents and their snapshots are in the ledger, no longer in the
 /// main Store.
 pub const PINS: u32 = 10;
+/// Agents, what they may use, and routes are in the ledger. Its reader starts
+/// sessions from there.
+pub const CATALOG: u32 = 11;
 /// Formats from here on have no reader in any release, so their numbers mean
 /// nothing outside this source and may change. A release that reads one of
 /// these kinds completely gives it the number `READER + 1`, and raises `READER`
@@ -54,9 +57,6 @@ pub const PROVISIONAL: u32 = 1001;
 pub const ACKNOWLEDGEMENTS: u32 = 1001;
 /// The incidents are in the ledger.
 pub const INCIDENTS: u32 = 1004;
-/// Agents, what they may use, and routes are in the ledger. Its reader starts
-/// sessions from there.
-pub const CATALOG: u32 = 1005;
 /// Sessions are actors.
 pub const SESSIONS: u32 = 1008;
 /// The notices of calls, commands, workflows, watches and approvals are in the
@@ -88,9 +88,9 @@ const KINDS: &[u32] = &[
     LIBRARY_ORDERS,
     NOTIFICATIONS,
     PINS,
+    CATALOG,
     ACKNOWLEDGEMENTS,
     INCIDENTS,
-    CATALOG,
     SESSIONS,
     NOTICES,
     WATCHES,
@@ -100,7 +100,7 @@ const KINDS: &[u32] = &[
 ];
 
 /// The newest format this release reads.
-pub const READER: u32 = PINS;
+pub const READER: u32 = CATALOG;
 /// The formats this release puts in use. A newer one does not imply an older.
 pub const WRITES: &[u32] = &[PREFERENCES, PLACEMENT, RECEIPTS, EXPERIMENTS];
 /// The newest of `WRITES`; 0 while there is none.

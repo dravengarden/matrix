@@ -729,8 +729,8 @@ ledger can be read again.
 
 ## Switching the catalog
 
-Later than the three, and not possible yet: no release has `CATALOG` in `WRITES`. In
-this section 10 stands for its number, which it gets with its reader. How the catalog
+Later than the three, and not possible yet: no release has `CATALOG` in `WRITES`. Its
+number is 11. How the catalog
 is served is in `spec.md`, "Moving the catalog".
 
 ### Before `WRITES` may have the format
@@ -754,20 +754,20 @@ is served is in `spec.md`, "Moving the catalog".
    brings Skills.
 
 Then, as for the placement: the reader release is activated and accepted, and only a
-later one adds 10 to `WRITES`.
+later one adds 11 to `WRITES`.
 
 ### Raising the floor
 
 The steps and commands are those of the placement. The reader release must show
-`readerSchema` 10 or more. The release to activate must show the same and `writerSchema`
-10, and the floor is 10 afterwards. From then on no release that reads less than 10 can
+`readerSchema` 11 or more. The release to activate must show the same and `writerSchema`
+11, and the floor is 11 afterwards. From then on no release that reads less than 11 can
 run on this host, also if nothing ever moves.
 
 ### The move
 
 **Preconditions**
 
-1. The floor is 10, and the release with 10 in `WRITES` serves.
+1. The floor is 11, and the release with 11 in `WRITES` serves.
 2. The newest backup set is complete and younger than a day, with the main Store and
    the ledger in it.
 3. Nobody edits Agents, routes, resources or defaults meanwhile, and no Agent is being
@@ -778,7 +778,7 @@ run on this host, also if nothing ever moves.
 
 | Read | Expected |
 | --- | --- |
-| `$M home-domains` | `floor` 10, 10 in `writes`, catalog `main` with `may_move` true |
+| `$M home-domains` | `floor` 11, 11 in `writes`, catalog `main` with `may_move` true |
 | The Agents in the app, one of each Provider | Keep name, model, tools and Skills |
 | Journal of `matrix.service` since its start | No error that names the catalog |
 
@@ -797,7 +797,7 @@ starts. No restart is needed.
 | `$M home-domains` | catalog `home`, the others unchanged |
 | `SELECT rows FROM core_catalog_moved` in the ledger, read-only | The number of all rows at the move |
 | `SELECT count(*) FROM core_catalog_owed` | 0. During a change it can be 1 for a moment |
-| `SELECT reader FROM ledger_use` | At least 10 |
+| `SELECT reader FROM ledger_use` | At least 11 |
 | The comparison below | For each table two equal numbers, then `0` and `0` |
 | The Agents in the app | As before |
 | Journal of `matrix.service` | `a domain was moved`, with `took_ms`; no `the copy of the catalog is not up to date` |
@@ -839,7 +839,7 @@ compare again. Look once more after the next ordinary restart. No restart only f
 It took 8 ms. It first settles what the ledger owes, then makes the tables equal to the
 ledger, clears the ledger's rows and removes the mark. Expected: catalog `main`, no row
 in `core_catalog_moved` and in the other `core_catalog_*` tables, and the Agents as they
-were last. `ledger_use` and the floor stay at 10.
+were last. `ledger_use` and the floor stay at 11.
 
 **If it stops halfway.** Never edit a row, the mark or the copy by hand, and do not
 restart in order to repair. The table of the placement holds for the answers of the

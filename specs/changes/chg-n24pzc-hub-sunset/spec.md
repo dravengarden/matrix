@@ -405,9 +405,9 @@ another release writes it. The numbers are in `components/store/src/ledger_forma
 | 8 | `LIBRARY_ORDERS` | Library: the two orders of the sidebar | 7 |
 | 9 | `NOTIFICATIONS` | Notification deliveries | 10 |
 | 10 | `PINS` | Pinned documents and their snapshots | 7 |
+| 11 | `CATALOG` | Catalog | 10 |
 | Provisional | `ACKNOWLEDGEMENTS` | Task acknowledgements | 9 |
 | Provisional | `INCIDENTS` | Incidents | 10 |
-| Provisional | `CATALOG` | Catalog | 10 |
 | Provisional | `SESSIONS` | Sessions are actors | 7 |
 | Provisional | `NOTICES` | Notices of calls, commands, workflows, watches and approvals | 9 |
 | Provisional | `WATCHES` | Watches | 9 |
@@ -2890,10 +2890,9 @@ that commit decides. It can be repeated until then. The old rows stay. A person
 starts it; no release or restart does. The way back first
 settles what the ledger owes and then does the same in the other direction.
 
-**Ledger format** `CATALOG` means "the catalog is in the ledger". Its number is
-provisional, see the table under "Rollback floor".
-The move records it in its commit. It is not in `WRITES`, and `READER` stays
-below it, so the move refuses with `rollback_release_unverified`. It also
+**Ledger format** `CATALOG` means "the catalog is in the ledger". Its number is in
+the table under "Rollback floor".
+The move records it in its commit. It is not in `WRITES`, so the move refuses with `rollback_release_unverified`. It also
 refuses until the host's rollback floor reaches it.
 
 **Order.**
