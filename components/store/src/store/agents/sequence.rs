@@ -874,6 +874,7 @@ impl Step<'_> {
             commit: commit(self.owner, &session, privileged, self.base().await?),
             fields: &fields,
             defaults: &defaults,
+            held: None,
         };
         let purpose = privileged.then_some(Purpose::Blueprint);
         let work = self.store.revise_agent_blueprint(self.owner, change);
@@ -944,6 +945,7 @@ impl Step<'_> {
             definition: &d,
             private: &[],
             staged: &[],
+            held: None,
         };
         let purpose = self.rng.gen_bool(0.9).then_some(Purpose::Agent);
         let work = self.store.replace_agent(replacement);
