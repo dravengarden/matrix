@@ -173,7 +173,7 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
         .await?;
         let mut store = automation_store(store, Arc::clone(&runtime_restrictions));
         startup_restore::locate_domains(&args, store.as_ref()).await?;
-        let (project_placement, home_work) = home_domains::open(&args, store.as_ref()).await?;
+        let (project_placement, home_work) = open_home_files(&args, store.as_ref()).await?;
         let (mirror, portolan) = start_portolan(&args, &store, &shutdown_rx).await?;
         let plugin_storage = match store.as_ref() {
             Some(store) => store.plugin_storage(plugin_dir.clone()),
@@ -946,6 +946,16 @@ type HomeWork = (
     home_domains::Files,
     Option<crate::store::notices::start::NoticeHold>,
 );
+
+/// From here on the notices wait, if they are to move into the Home.
+async fn open_home_files(
+    args: &ServeArgs,
+    store: Option<&Store>,
+) -> anyhow::Result<(crate::project_placement::Store, HomeWork)> {
+    let (placement, files) = home_domains::open_placement(args)?;
+    let hold = home_domains::hold_work(store, &files).await;
+    Ok((placement, (files, hold)))
+}
 
 async fn start_home_actors(
     home: Option<&home_admission_http::startup::OpenedHomeAdmission>,

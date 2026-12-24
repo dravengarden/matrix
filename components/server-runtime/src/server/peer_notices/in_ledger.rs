@@ -178,4 +178,4 @@ pub(in crate::server) fn flush_for_sender(state: &AppState, sender: &str) {
 }
 
 #[cfg(test)]
-mod tests;
+pub(in crate::server) mod tests;

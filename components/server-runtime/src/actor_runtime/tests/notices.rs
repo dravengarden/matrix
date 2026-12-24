@@ -19,6 +19,7 @@ use crate::server::notice_actor::replaced::Answer as HandoffAnswer;
 use crate::server::notice_actor::watches::{self, Command as Watches};
 use crate::server::notice_actor::{Because, Command, Message, NoticeActor, Notices, Reply, Report};
 use crate::store::NoticeDeliveryState as State;
+use crate::store::notices::handoffs::Handoff;
 use crate::store::notices::ledger::{self as rows, Entry, NoticeTables};
 use crate::store::notices::rules::Step;
 use crate::store::notices::start::{Followed, NoticeCommands, Page, Verdict};
@@ -32,7 +33,7 @@ mod follow;
 mod moved;
 mod new_work;
 mod replaced;
-mod session;
+pub(crate) mod session;
 mod tasks;
 mod workflows;
 
@@ -396,6 +397,11 @@ impl NoticeCommands for Decides {
             Ok(())
         })
     }
+
+    fn handoff<'a>(&'a self, session: &'a str, handoff: Handoff) -> Said<'a, bool> {
+        let command = Command::from(handoff);
+        Box::pin(async move { Ok(self.give(session, &command).await? == Reply::Done) })
+    }
 }
 
 impl Decides {
@@ -430,11 +436,11 @@ fn due_now(host: &Host) -> Result<()> {
 }
 
 /// The transcript settles only IDs of notices.
-fn id(n: usize) -> String {
+pub(crate) fn id(n: usize) -> String {
     format!("call-notice:{n}")
 }
 
-fn tell(n: usize, clear_generation: u64) -> Command {
+pub(crate) fn tell(n: usize, clear_generation: u64) -> Command {
     Command::Tell {
         notice: id(n),
         subject: format!("c{n}"),

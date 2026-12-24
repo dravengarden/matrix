@@ -225,8 +225,8 @@ async fn a_start_of_this_release_moves_no_work() {
     for format in ledger_format::NOTICE_WRITERS {
         assert!(!ledger_format::WRITES.contains(format), "{format}");
     }
-    let held = start.store.hold_notices_at_start(Some(&floor)).await;
-    assert!(held.unwrap().is_none(), "nothing waits");
+    let waits = start.store.hold_notices_at_start(Some(&floor)).await;
+    assert!(waits.unwrap().is_none(), "nothing waits");
     let hold = start.store.hold_notices().unwrap();
     let directory = start.dir.path().join("home");
     let moved = start

@@ -1,6 +1,7 @@
 //! The permanent deletion of a session that is with its actor. The Hub deletes
 //! what it has, so the session comes back first. If it cannot come, nothing of
-//! it is deleted on either side. One in the Trash stays there with the reason,
+//! it is deleted on either side. What its notices still have for the session that
+//! replaced it leaves before the deletion too. One in the Trash stays there with the reason,
 //! and every round of the Trash tries again, also after a restart.
 use std::sync::Arc;
 
@@ -9,7 +10,7 @@ use serde_json::Value;
 
 use crate::{
     model::settings_keys::SESSION_WAITING_DELETION_PREFIX as KEY,
-    server::{AppState, session_trash},
+    server::{AppState, session_context::passing, session_trash},
 };
 
 /// Somebody asked for it, or the time in the Trash is over.
@@ -38,18 +39,25 @@ pub fn waiting(state: &AppState) -> Vec<(String, Waiting)> {
     settings.filter_map(read).collect()
 }
 
-/// Whether one of these sessions has to come back first. Then the deletion of
-/// `root`, with all of them, goes on by itself.
-pub fn comes_back_first(state: &Arc<AppState>, root: &str, members: &[String]) -> bool {
+/// Whether one of these is with its actor, or its notices may still have something
+/// for the session that replaced it.
+pub fn is_early(state: &AppState, members: &[String]) -> bool {
     let with_actors = members.iter().any(|id| state.hub.is_actor_session(id));
-    if with_actors {
+    with_actors || passing::must_drain(state, members)
+}
+
+/// Whether something has to happen before these sessions can be deleted. Then the
+/// deletion of `root`, with all of them, goes on by itself.
+pub fn waits(state: &Arc<AppState>, root: &str, members: &[String]) -> bool {
+    let waits = is_early(state, members);
+    if waits {
         if let Some(trashed_at_ms) = trashed_at_ms(state, root) {
             note(state, root, trashed_at_ms, None);
         }
         let (state, root, members) = (Arc::clone(state), root.to_owned(), members.to_vec());
         tokio::spawn(async move { run(&state, &root, &members).await });
     }
-    with_actors
+    waits
 }
 
 fn note(state: &AppState, root: &str, trashed_at_ms: i64, reason: Option<String>) {
@@ -64,12 +72,18 @@ fn note(state: &AppState, root: &str, trashed_at_ms: i64, reason: Option<String>
 
 async fn run(state: &Arc<AppState>, root: &str, members: &[String]) {
     let at = trashed_at_ms(state, root);
-    let done = match back(state, members).await {
+    let ready = async {
+        back(state, members).await?;
+        passing::drain(state, members).await
+    };
+    let done = match ready.await {
         // It may have been restored meanwhile, and then it stays.
         Ok(()) if state.hub.session_info(root).is_some() && trashed_at_ms(state, root) == at => {
-            session_trash::delete_returned(state, root, at)
+            let done = session_trash::delete_returned(state, root, at);
+            passing::purged(state, members);
+            done
         }
-        Ok(()) => return,
+        Ok(()) => return passing::purged(state, members),
         Err(reason) => Err(reason),
     };
     let Err(reason) = done else {
@@ -97,6 +111,9 @@ async fn run(state: &Arc<AppState>, root: &str, members: &[String]) {
 }
 
 async fn back(state: &AppState, members: &[String]) -> Result<(), String> {
+    if !members.iter().any(|id| state.hub.is_actor_session(id)) {
+        return Ok(());
+    }
     let returns = state.session_maintenance.returns.get();
     let returns = returns.ok_or("the actors of sessions do not run")?;
     for member in members {

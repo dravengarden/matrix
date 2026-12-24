@@ -15,12 +15,15 @@ use tokio::{
     time::{Instant, sleep_until, timeout_at},
 };
 
-use super::{PREFIX, Text};
+use super::{PREFIX, Text, inbox};
 use crate::{
     actor_ledger::{EffectOutcome, Ledger, LocalCas},
     actor_runtime::{ACCOUNT_REFUSED, EffectHandler, EffectReply, EffectRequest, Line, PASSES},
     core::{ATTEMPT_TAKEN, ActorPrompt, ActorPromptEnd, ActorPromptWait, Of, attempt_cmid},
-    matrix_session_rules::session::{Item, Origin},
+    matrix_session_rules::{
+        session::{Item, Origin},
+        work::NoticeState,
+    },
     prompt_origin::{DeliveryOrigin, compute_dispatch_origin},
     server::{AppState, background_jobs, provider_accounts},
     session_rows as rows,
@@ -108,17 +111,29 @@ impl Prompts {
         }
     }
 
-    /// The text of the prompt, if it is still the one that leaves.
+    /// The text of the prompt, if it is still the one that leaves. A notice also
+    /// needs its row, which takes the place of the Hub's claim: only an actor of
+    /// this Home has told it, and nobody took it back meanwhile.
     async fn text(&self, prompt: &Prompt) -> Result<Text> {
         let (ledger, cas) = (self.ledger.clone(), self.cas.clone());
         let (session, item) = (prompt.session.clone(), prompt.item.clone());
         let generation = prompt.generation;
+        let notice = prompt.cmid.clone();
+        let notice = notice.filter(|cmid| crate::agent_model::is_reserved_call_notice_cmid(cmid));
         let json = tokio::task::spawn_blocking(move || {
             ledger.read(|db| {
                 ensure!(
                     rows::generation(db, &session)? == Some(generation),
                     "the session has moved"
                 );
+                if let Some(notice) = notice {
+                    let row = inbox::notice(db, &session, &notice)?;
+                    let row = row.context("nobody has told this notice")?;
+                    ensure!(
+                        row.state == NoticeState::Sending && !row.untold,
+                        "the notice was taken back"
+                    );
+                }
                 rows::item(db, &cas, &session, &item)
             })
         })
@@ -226,14 +241,9 @@ impl Prompts {
         if request.actor.strip_prefix(PREFIX) != Some(session.as_str()) {
             return Ok(refused("the prompt belongs to another session"));
         }
-        // Their claims are still the Hub's.
-        let reserved = |cmid: &str| {
-            crate::agent_model::is_reserved_call_notice_cmid(cmid)
-                || (prompt.supervision.is_none()
-                    && cmid.starts_with(crate::superagent::PROMPT_PREFIX))
-        };
-        if prompt.cmid.as_deref().is_some_and(reserved) {
-            return Ok(refused("the session actor sends no notices yet"));
+        let supervised = |cmid: &str| cmid.starts_with(crate::superagent::PROMPT_PREFIX);
+        if prompt.supervision.is_none() && prompt.cmid.as_deref().is_some_and(supervised) {
+            return Ok(refused("only the superagent sends its prompts"));
         }
         let text = match self.text(&prompt).await {
             Ok(text) => text,
