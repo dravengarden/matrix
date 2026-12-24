@@ -33,7 +33,7 @@ use crate::store::fixtures::transcript_gate;
 /// What `serve` stops at its end.
 pub(super) struct Served {
     lifetime: PersistenceLifetime,
-    home: OpenedHomeAdmission,
+    pub(super) home: OpenedHomeAdmission,
 }
 
 impl Served {
@@ -57,7 +57,7 @@ fn args(dir: &Path) -> ServeArgs {
 
 /// Start as `serve` does. `moves` is a release that moves transcripts; one that
 /// only reads them has to serve what the other one left.
-async fn serve(dir: &Path, machine: &Machine, moves: bool) -> HubController {
+pub(super) async fn serve(dir: &Path, machine: &Machine, moves: bool) -> HubController {
     let args = args(dir);
     std::fs::create_dir_all(&args.data_dir).unwrap();
     std::fs::write(args.data_dir.join("service-id"), SERVICE).unwrap();
@@ -94,6 +94,9 @@ async fn serve(dir: &Path, machine: &Machine, moves: bool) -> HubController {
     )
     .await;
     let home = open(dir).await;
+    let ledger = home.service.ledger().await.unwrap();
+    let store = fixture.state.store.as_ref().unwrap();
+    store.connect_incidents(&ledger).await.unwrap();
     lifetime.connect_ledger(Some(&home), &fixture.state).await;
     let stops = (stop, shutdown, watch::channel(false).0);
     let writer = tokio::spawn(async {});
@@ -104,7 +107,7 @@ async fn serve(dir: &Path, machine: &Machine, moves: bool) -> HubController {
 }
 
 /// The life of one Controller.
-fn process<T>(life: impl Future<Output = T>) -> T {
+pub(super) fn process<T>(life: impl Future<Output = T>) -> T {
     let mut runtime = tokio::runtime::Builder::new_multi_thread();
     let runtime = runtime.enable_all().build().unwrap();
     let left = runtime.block_on(Box::pin(life));
@@ -113,7 +116,7 @@ fn process<T>(life: impl Future<Output = T>) -> T {
 }
 
 /// The thread with the writer of a killed Controller ends a little later.
-fn gone(dir: &Path) {
+pub(super) fn gone(dir: &Path) {
     let plugins = PluginDir::open(&dir.join("data")).unwrap();
     for _ in 0..1_000 {
         if ControllerLock::acquire(&plugins).is_ok() {
@@ -128,7 +131,7 @@ async fn taken(machine: &Machine, id: &str) {
     until("its events are taken", async || machine.unread(id) == 0).await;
 }
 
-async fn turn(controller: &HubController, machine: &Machine, id: &str) {
+pub(super) async fn turn(controller: &HubController, machine: &Machine, id: &str) {
     let before = machine.settled().await.len();
     controller.submit(MOVED, id, id).await;
     assert!(
@@ -148,7 +151,7 @@ async fn turn(controller: &HubController, machine: &Machine, id: &str) {
 }
 
 /// Move the session as the operator does.
-async fn shift(controller: &HubController, dir: &Path, to: &str) {
+pub(super) async fn shift(controller: &HubController, dir: &Path, to: &str) {
     let home = &controller.served.as_ref().unwrap().home;
     let mover = Mover {
         store: controller.store(),

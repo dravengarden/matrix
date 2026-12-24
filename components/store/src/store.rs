@@ -503,7 +503,7 @@ struct PostgresStorage {
     artifacts: crate::artifacts::ArtifactStore,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RuntimeIncidentWrite {
     pub id: String,
     pub occurred_at_ms: i64,
