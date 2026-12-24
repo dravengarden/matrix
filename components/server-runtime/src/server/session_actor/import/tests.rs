@@ -729,6 +729,28 @@ async fn a_return_that_stops_half_way_leaves_the_actor_with_the_session() {
     desk.end().await;
 }
 
+/// A turn that runs keeps the session at its actor, and its end lets it go.
+#[tokio::test]
+async fn a_session_with_a_running_turn_stays_until_that_is_over() {
+    let mut desk = Desk::new(Seed::default()).await;
+    desk.moves().to_actor(S).await.unwrap();
+    let epoch = desk.state().sent.unwrap().epoch;
+    let delivered = Rule::Delivered {
+        epoch,
+        from_seq: None,
+    };
+    desk.give(delivered, None).await.unwrap();
+    let error = desk.moves().to_hub(S).await.unwrap_err();
+    assert!(reasons(&error).contains(&"turn"), "{error:?}");
+    assert_eq!(desk.owned(), Some(1));
+    let over = Rule::Over { epoch: Some(epoch) };
+    desk.give(over, None).await.unwrap();
+    desk.moves().to_hub(S).await.unwrap();
+    assert_eq!(desk.owned(), None);
+    desk.nothing_left();
+    desk.end().await;
+}
+
 /// The Hub sends no notice of an actor. One that waits would be neither told nor
 /// taken back there, and the purge of its session would wait for ever.
 #[tokio::test]
