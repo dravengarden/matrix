@@ -70,6 +70,46 @@ pub fn one(db: &Connection, owner: &str, id: &str) -> Result<Option<Browser>> {
     Ok(found.map(|(_, browser)| browser))
 }
 
+/// The browsers of an owner, in the order of their creation.
+///
+/// # Errors
+/// When the ledger cannot be read.
+pub fn of_owner(db: &Connection, owner: &str) -> Result<Vec<Browser>> {
+    let mut query = db.prepare_cached(
+        "SELECT owner,entry FROM core_tasks_browsers WHERE owner=? ORDER BY created_ms,browser",
+    )?;
+    let all = query.query_map([owner], browser)?;
+    all.map(|found| Ok(found?.1)).collect()
+}
+
+fn keys(
+    db: &Connection,
+    which: &str,
+    params: impl rusqlite::Params,
+) -> Result<Vec<(String, String)>> {
+    let mut query = db.prepare_cached(&format!(
+        "SELECT owner,browser FROM core_tasks_browsers WHERE {which} ORDER BY owner,browser"
+    ))?;
+    let all = query.query_map(params, |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(all.collect::<Result<_, _>>()?)
+}
+
+/// The browsers of a Machine, each with its owner.
+///
+/// # Errors
+/// When the ledger cannot be read.
+pub fn on_machine(db: &Connection, machine: &str) -> Result<Vec<(String, String)>> {
+    keys(db, "machine=?", [machine])
+}
+
+/// Those with a deletion or a Clear data request that is not finished.
+///
+/// # Errors
+/// When the ledger cannot be read.
+pub fn pending(db: &Connection) -> Result<Vec<(String, String)>> {
+    keys(db, "pending", [])
+}
+
 /// # Errors
 /// When the ledger cannot be read.
 pub fn receipt(

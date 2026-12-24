@@ -18,6 +18,7 @@ pub mod purge;
 pub mod removal;
 pub mod rows;
 pub mod side;
+pub mod switch;
 pub mod trash;
 
 pub use place::LibraryCommands;

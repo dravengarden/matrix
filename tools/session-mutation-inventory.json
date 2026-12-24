@@ -296,6 +296,7 @@
     "call:purge_deleted": 1,
     "call:purge_expired_unpinned_docs": 1,
     "call:purge_provider_usage": 1,
+    "call:settle_moved_work": 1,
     "call:upsert_event_batch_with_anchors": 1
   },
   "components/server-runtime/src/server/agent_api_bridge.rs": {
@@ -682,6 +683,8 @@
   "components/server-runtime/src/server/home_domains.rs": {
     "call:move_catalog": 1,
     "call:move_experiments": 1,
+    "call:move_incidents": 1,
+    "call:move_notifications": 1,
     "call:move_pins": 1,
     "call:move_receipts": 1,
     "call:settle_catalog": 1,
@@ -868,7 +871,6 @@
     "call:upsert_web_push_subscription": 1
   },
   "components/server-runtime/src/server/notifications/place.rs": {
-    "call:move_notifications": 1,
     "call:note_notifications_moved": 1
   },
   "components/server-runtime/src/server/peer_notices.rs": {
@@ -1176,6 +1178,7 @@
   "components/server-runtime/src/server/startup_restore.rs": {
     "call:apply_session_experiment_assignments": 1,
     "call:freeze_lineage_prefix": 3,
+    "call:move_asked_library": 1,
     "call:observe_origin": 1,
     "call:restore_agent_advance_reservations": 1,
     "call:restore_continuations": 1,
@@ -1873,6 +1876,12 @@
     "call:update_session_placement": 1,
     "ordering:folders": 2
   },
+  "components/store/src/store/library/switch.rs": {
+    "call:move_before_start": 1,
+    "call:move_contents_as": 1,
+    "call:note_library": 5,
+    "call:set_mark": 1
+  },
   "components/store/src/store/library/trash.rs": {
     "call:release_sessions": 1,
     "ordering:folders": 2
@@ -1931,7 +1940,8 @@
   },
   "components/store/src/store/notices/moving.rs": {
     "call:move_notices_as": 2,
-    "call:move_together": 1
+    "call:move_together": 1,
+    "call:settle_moved_work": 1
   },
   "components/store/src/store/observed_sql.rs": {
     "call:begin_with": 2
@@ -2167,7 +2177,8 @@
     "call:upsert_runtime_incident": 1
   },
   "components/store/src/store/runtime_incidents/ledger.rs": {
-    "call:move_domain": 2
+    "call:move_domain": 1,
+    "call:move_incidents_as": 2
   },
   "components/store/src/store/serialized_requirements.rs": {
     "call:remove_serialized_account_requirement": 2
@@ -2254,6 +2265,7 @@
     "call:clear_on_transcript_clear_pg": 3,
     "call:clear_transcript_projections_pg": 1,
     "call:enqueue_released_on_clear_pg": 1,
+    "call:finish_work_clears": 1,
     "call:insert_session_idempotent_with_enrollment": 1,
     "call:release_fork_rows": 1,
     "call:update_session_usage": 2,
@@ -2383,6 +2395,7 @@
     "call:enqueue_released_on_clear_sqlite": 1,
     "call:insert_session_idempotent_with_enrollment": 1,
     "call:note_clear": 1,
+    "call:note_work_clear": 1,
     "sql:delete_from:events": 1,
     "sql:insert_into:sessions": 1,
     "sql:insert_into:settings": 1,
@@ -3456,5 +3469,10 @@
   },
   "src/worker/remote_sink.rs": {
     "call:finish_turn": 1
+  },
+  "components/store/src/store/notices/conversation.rs": {
+    "call:finish_work_clears": 1,
+    "sql:delete_from:settings": 1,
+    "sql:insert_into:settings": 1
   }
 }

@@ -40,6 +40,14 @@ pub const TRANSCRIPTS: u32 = 6;
 pub const LIBRARY: u32 = 7;
 /// The orders of the sidebar are in the ledger, no longer in the main Store.
 pub const LIBRARY_ORDERS: u32 = 8;
+/// The deliveries of notifications are in the ledger.
+pub const NOTIFICATIONS: u32 = 9;
+/// The pinned documents and their snapshots are in the ledger, no longer in the
+/// main Store.
+pub const PINS: u32 = 10;
+/// Agents, what they may use, and routes are in the ledger. Its reader starts
+/// sessions from there.
+pub const CATALOG: u32 = 11;
 /// Formats from here on have no reader in any release, so their numbers mean
 /// nothing outside this source and may change. A release that reads one of
 /// these kinds completely gives it the number `READER + 1`, and raises `READER`
@@ -47,13 +55,8 @@ pub const LIBRARY_ORDERS: u32 = 8;
 pub const PROVISIONAL: u32 = 1001;
 /// What users have seen of their sessions' tasks is in the ledger.
 pub const ACKNOWLEDGEMENTS: u32 = 1001;
-/// The deliveries of notifications are in the ledger.
-pub const NOTIFICATIONS: u32 = 1003;
 /// The incidents are in the ledger.
 pub const INCIDENTS: u32 = 1004;
-/// Agents, what they may use, and routes are in the ledger. Its reader starts
-/// sessions from there.
-pub const CATALOG: u32 = 1005;
 /// Sessions are actors.
 pub const SESSIONS: u32 = 1008;
 /// The notices of calls, commands, workflows, watches and approvals are in the
@@ -69,9 +72,6 @@ pub const TASKS: u32 = 1011;
 pub const CALLS: u32 = 1012;
 /// Workflows are in the ledger. They move in the one commit with the notices.
 pub const WORKFLOWS: u32 = 1013;
-/// The pinned documents and their snapshots are in the ledger, no longer in the
-/// main Store.
-pub const PINS: u32 = 1014;
 /// Everything that writes notices. A release writes all of them or none, and they
 /// move in one commit: once the notices are gone, no other row of the main Store
 /// could commit its end.
@@ -86,26 +86,40 @@ const KINDS: &[u32] = &[
     TRANSCRIPTS,
     LIBRARY,
     LIBRARY_ORDERS,
-    ACKNOWLEDGEMENTS,
     NOTIFICATIONS,
-    INCIDENTS,
+    PINS,
     CATALOG,
+    ACKNOWLEDGEMENTS,
+    INCIDENTS,
     SESSIONS,
     NOTICES,
     WATCHES,
     TASKS,
     CALLS,
     WORKFLOWS,
-    PINS,
 ];
 
 /// The newest format this release reads.
-pub const READER: u32 = LIBRARY_ORDERS;
+pub const READER: u32 = CATALOG;
 /// The formats this release puts in use. A newer one does not imply an older.
-pub const WRITES: &[u32] = &[PREFERENCES, PLACEMENT, RECEIPTS, TRANSCRIPTS];
+pub const WRITES: &[u32] = &[
+    PREFERENCES,
+    PLACEMENT,
+    RECEIPTS,
+    EXPERIMENTS,
+    TRANSCRIPTS,
+    LIBRARY,
+    LIBRARY_ORDERS,
+];
 /// The newest of `WRITES`; 0 while there is none.
 pub const WRITER: u32 = newest(WRITES);
 const _: () = assert!(WRITER <= READER, "a release reads every format it writes");
+// The commit of a transcript row does not store its incident yet, and a start would
+// lose it. See "Moving incidents" in the plan.
+const _: () = assert!(
+    !(has(WRITES, INCIDENTS) && has(WRITES, TRANSCRIPTS)),
+    "incidents and transcripts are not in the ledger together"
+);
 const _: () = assert!(
     READER < PROVISIONAL && WRITER < PROVISIONAL,
     "a provisional format is in no release"
@@ -137,6 +151,17 @@ const fn is_sequence(kinds: &[u32], reader: u32) -> bool {
         at += 1;
     }
     released + 1 == reader
+}
+
+const fn has(formats: &[u32], format: u32) -> bool {
+    let mut at = 0;
+    while at < formats.len() {
+        if formats[at] == format {
+            return true;
+        }
+        at += 1;
+    }
+    false
 }
 
 const fn newest(formats: &[u32]) -> u32 {

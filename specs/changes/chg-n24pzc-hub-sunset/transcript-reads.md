@@ -59,7 +59,11 @@ named.
 | `changing` | A Clear, a deletion, a fork or a change of the agent |
 | `too_slow`, `too_much_output` | A quieter moment |
 | `history_unavailable`, `rows_lost` | A restart of the Controller |
-| `no_session` | Nothing. It is in the Trash, and stays where it is until the purge |
+| `no_session` | Nothing. It was deleted, and the purge takes it three days after that |
+
+A session in the Trash moves like any other without a worker: the Controller has it
+until it is deleted. It can be restored or deleted while it moves. The same holds for
+one whose worker crashed.
 
 On the way back a worker whose position the Controller does not know is no obstacle,
 because the ledger has it.
@@ -171,7 +175,9 @@ here with 6 in place of 3, and no release that reads less can run on the host ag
 4. The newest backup set is complete and younger than a day.
 5. Every Machine that runs a Codex worker accepts `Frame::Replay` and answers a request
    for a worker that it does not have with its snapshot. Where that is not so, only
-   sessions without a worker may move.
+   sessions without a worker may move, by name. Such a session gets a worker with its
+   next prompt. If the ledger is slow then, it can stay paused until its Machine
+   connects again, so the sessions used last go last.
 6. The model audit reads `moved_turns_without_facts`.
 7. A rehearsal on a private copy of the real transcripts found no difference and no
    failure (below).
@@ -193,7 +199,9 @@ here with 6 in place of 3, and no release that reads less can run on the host ag
 No other release is activated between the first move and the end of step 4.
 
 After each run read `transcript-moves`: `ended` is `done`, `failed` is 0, and
-`longest_gate_ms` below 1000. Open one moved session, page back to its beginning, open a
+`longest_gate_ms` below 1000. Five minutes after the last turn that it should cover, run
+`matrix model-audit cache-facts` with `--since-ms` before the first of them. It leaves
+out the last five minutes, so its `until_ms` has to be later than that last turn. Open one moved session, page back to its beginning, open a
 fork of one, and search for a word in it.
 
 ### Stop
@@ -240,7 +248,9 @@ held again its owner can only give it up (see "A session that stays broken").
 that nobody else can read and that is deleted afterwards. It opens the live database
 read-only and leaves out titles, paths, accounts, drafts and native IDs. Each session
 gets new rows while it is copied, in both directions, and what readers, forks and a
-start see is compared before and after. It prints counts, sizes and times only. It has
+start see is compared before and after. Those that are in the Trash or deleted then
+move once more. They are read again after a restore without their old rows, and purged:
+nothing of them may be left, unless a fork shows it, and the others stay the same. It prints counts, sizes and times only. It has
 no Hub, no worker and no Machine, so its gate times leave out the wait for the store
 queue.
 

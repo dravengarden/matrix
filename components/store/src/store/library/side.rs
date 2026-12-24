@@ -331,7 +331,7 @@ impl Store {
             .await
     }
 
-    async fn move_contents_as(
+    pub(super) async fn move_contents_as(
         &self,
         home: &Path,
         ledger: &Ledger,
