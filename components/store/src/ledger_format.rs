@@ -175,7 +175,9 @@ pub fn inspect(home: &Path) -> LedgerState {
     inspect_as(home, READER)
 }
 
-fn inspect_as(home: &Path, reader: u32) -> LedgerState {
+/// `inspect` for a release that reads every format up to `reader`.
+#[must_use]
+pub fn inspect_as(home: &Path, reader: u32) -> LedgerState {
     let path = home.join("home.sqlite3");
     match path.try_exists() {
         Ok(true) => {}

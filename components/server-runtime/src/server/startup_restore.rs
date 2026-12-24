@@ -505,7 +505,7 @@ pub async fn open_persistence(
     runtime_health: &Arc<RuntimeHealth>,
     lifetime: &mut super::persistence_lifetime::PersistenceLifetime,
 ) -> anyhow::Result<Persistence> {
-    ledger::refuse_newer(args)?;
+    ledger::refuse_newer(args, lifetime.ledger_reader())?;
     if let Some(url) = args.database_url() {
         let store = Store::connect(url, args.data_dir.join("artifacts"))
             .await
