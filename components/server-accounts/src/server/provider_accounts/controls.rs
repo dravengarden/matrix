@@ -472,6 +472,12 @@ impl Cache {
             .is_some_and(|control| control.state == AccountState::Blocked))
     }
 
+    /// A refusal of `account` is still being recorded.
+    fn signal_pending(&self, account: &str) -> bool {
+        let pending = self.pending_signals.lock();
+        pending.get(account).is_some_and(|pending| *pending > 0)
+    }
+
     fn account_fences(&self, account: &str) -> Vec<Fence> {
         self.fences
             .read()
@@ -528,6 +534,39 @@ pub async fn blocked(state: &AppState, account: &ProviderAccountId) -> Result<bo
         .account_controls
         .blocked(store, account.as_str())
         .await
+}
+
+/// Whether usage readings and due resets of `account` stop: it is on hold for a
+/// verification or a suspension, or that is not known yet. Read from the store;
+/// a record that is gone was lost, so the last one known still counts.
+pub async fn usage_held(
+    state: &AppState,
+    provider: &str,
+    account: &ProviderAccountId,
+) -> Result<bool, &'static str> {
+    if account.is_default() || !crate::provider_account::supports_account_controls(provider) {
+        return Ok(false);
+    }
+    let cache = &state.account_controls;
+    if cache.signal_pending(account.as_str()) || claude_restore::usage_open(state, provider) {
+        return Ok(true);
+    }
+    let store = state.store.as_ref().ok_or("unavailable")?;
+    let stored = store.account_control(account.as_str()).await;
+    Ok(stored
+        .map_err(|_| "unavailable")?
+        .or_else(|| cache.control(account.as_str()))
+        .is_some_and(|control| control.state.stops_usage()))
+}
+
+/// The same from memory, for the moment a request is handed to a Machine: a
+/// refusal that arrived since [`usage_held`] is known here at once.
+pub fn usage_held_now(state: &AppState, account: &ProviderAccountId) -> bool {
+    let cache = &state.account_controls;
+    cache.signal_pending(account.as_str())
+        || cache
+            .control(account.as_str())
+            .is_some_and(|control| control.state.stops_usage())
 }
 
 fn governed(meta: &SessionMeta) -> bool {
@@ -754,10 +793,7 @@ impl Controls {
             return Some(wait_reason::CONTROLS_LOADING);
         }
         self.cache
-            .pending_signals
-            .lock()
-            .get(meta.provider_account_id.as_str())
-            .is_some_and(|pending| *pending > 0)
+            .signal_pending(meta.provider_account_id.as_str())
             .then_some(SIGNAL_PENDING)
     }
 
@@ -956,6 +992,10 @@ impl Controls {
         let _ = self.refresh().await;
         drop(holds);
         drop(write);
+        // The usage views name a hold as the reason for old figures.
+        if control.state.stops_usage() != next.stops_usage() {
+            self.env.account_changed(&control.owner_user_id);
+        }
         tracing::info!(
             account = %control.account_id,
             state = next.as_str(),

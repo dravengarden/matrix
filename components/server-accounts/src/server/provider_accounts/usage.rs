@@ -43,6 +43,14 @@ impl Resolved {
         }
     }
 
+    /// The Provider of the account, as its controls name it.
+    fn account_provider(&self) -> &str {
+        match self {
+            Self::Native(target) => &target.completion.profile.provider_id,
+            Self::Portable(target) => &target.scope.portable_provider,
+        }
+    }
+
     fn provider(&self) -> &str {
         match self {
             Self::Native(target) => &target.provider,
@@ -64,6 +72,13 @@ fn public_code(code: &'static str) -> &'static str {
         code
     }
 }
+
+/// Nothing is asked of the Provider while the account is on hold for a
+/// verification or a suspension.
+const ON_HOLD: &str = "account_on_hold";
+
+/// The same for a scheduled reset.
+const RESET_ON_HOLD: &str = "reset_account_on_hold";
 
 /// What a native login is resolved for: any usage-capable login, or only
 /// a login whose Machine can spend a banked reset under host policy.
@@ -426,6 +441,9 @@ fn error_message(code: &str) -> &str {
         "antigravity_account_blocked" | "account_blocked" => {
             "The account is blocked; unblock it before querying usage."
         }
+        ON_HOLD => {
+            "This account is on hold, so Matrix does not ask for its usage. These are the last figures from before; they refresh after the hold is released."
+        }
         "account_busy" | "native_usage_busy" | "machine_usage_busy" => {
             "This Machine is busy. Matrix will retry the usage query automatically."
         }
@@ -489,6 +507,7 @@ fn error_message(code: &str) -> &str {
         "native_reset_outcome_unknown" | "reset_outcome_unknown" => {
             "The reset outcome is unknown. Check credits before trying again."
         }
+        RESET_ON_HOLD => "The account is on hold; no reset was sent.",
         "native_reset_expired" => "The reset was not started in time; no reset was sent.",
         "reset_confirmation_required" => "Type confirm to use a reset.",
         "reset_schedule_time_invalid" => {
@@ -630,10 +649,19 @@ async fn read_one_with(
     }
     value["last_attempt_at_ms"] = json!(budget.last_attempt_ms);
     value["next_refresh_at_ms"] = json!(retry_at_ms);
-    if let Some(code) = if stopped {
+    let held = super::controls::usage_held(state, target.account_provider(), id).await;
+    let held = held == Ok(true);
+    if held && value["usage"].is_object() {
+        value["usage"]["refresh"]["stale"] = json!(true);
+    }
+    if let Some(code) = if held {
+        Some(ON_HOLD)
+    } else if stopped {
         Some("usage_admission_unavailable")
     } else {
-        current_error(entry.error, placed_now).or_else(|| {
+        // A hold is told from the account's state, never from an old attempt.
+        let error = entry.error.filter(|code| *code != ON_HOLD);
+        current_error(error, placed_now).or_else(|| {
             durable_renewal
                 .as_ref()
                 .map(|_| "native_usage_authentication_required")
@@ -755,7 +783,12 @@ async fn refresh_owned(
     target(state, owner, id).await.map_err(public_code)?;
     let cache = state.usage.native.entry(owner, id.as_str());
     let collection = Arc::clone(&cache.collection).lock_owned().await;
-    let target = match target(state, owner, id).await.map_err(public_code)? {
+    let target = target(state, owner, id).await.map_err(public_code)?;
+    // Before anything is reserved or marked as an attempt.
+    if super::controls::usage_held(state, target.account_provider(), id).await? {
+        return Ok(());
+    }
+    let target = match target {
         Resolved::Native(target) => *target,
         Resolved::Portable(target) => {
             return portable::refresh(state, owner, id, &target, &cache, collection).await;
@@ -991,7 +1024,8 @@ fn collection_outcome(error: Option<&str>) -> crate::usage::limiter::Outcome {
             | "portable_usage_dispatch_failed"
             | "antigravity_account_not_admitted"
             | "antigravity_account_blocked"
-            | "account_blocked",
+            | "account_blocked"
+            | ON_HOLD,
         ) => Outcome::LocalFailure,
         Some(_) => Outcome::Failure,
     }
@@ -1009,7 +1043,9 @@ async fn collect(state: &AppState, owner: &str, target: &Target) -> Result<Value
             // Keep transport/admission reasons separate from a database binding
             // rejection, without exporting arbitrary internal error text.
             Ok(
-                if state
+                if super::controls::usage_held_now(state, &completion.profile.account_id) {
+                    Err(ON_HOLD)
+                } else if state
                     .supervisor
                     .vendor_request_allowed(&completion.profile.provider_id, &completion.machine_id)
                 {

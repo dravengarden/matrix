@@ -293,7 +293,7 @@ async fn consume(
     owner: &str,
     id: &ProviderAccountId,
     admitted: Admitted,
-    idempotency_key: &str,
+    (idempotency_key, trigger): (&str, Trigger),
     expected_credit_id: &str,
 ) -> Result<ResetResult, ResetError> {
     let Admitted {
@@ -319,8 +319,9 @@ async fn consume(
         // Protocol 51: the Machine also keeps it from the identity read.
         min_spacing_ms: Some(spacing),
     };
+    let held = || trigger == Trigger::Scheduled && controls::usage_held_now(state, id);
     let reply = match &route.target {
-        RouteTarget::Native(target) => dispatch(state, owner, target, request, timing).await,
+        RouteTarget::Native(target) => dispatch(state, owner, target, request, timing, held).await,
         RouteTarget::Portable { target, machine } => {
             portable::dispatch(
                 state,
@@ -330,6 +331,7 @@ async fn consume(
                 &route,
                 request,
                 expires_at_ms,
+                held,
             )
             .await
         }
@@ -502,13 +504,15 @@ fn closed_reset_code(code: Option<&str>) -> &'static str {
 /// host policy, rechecked inside the binding transaction. It carries the
 /// selected exact release and an absolute expiry after which the Machine
 /// never starts it. Once enqueued, only its reply decides the outcome, even
-/// if the binding transaction then fails to commit.
+/// if the binding transaction then fails to commit. `held` stops a scheduled
+/// one whose account went on hold since.
 async fn dispatch(
     state: &AppState,
     owner: &str,
     target: &Target,
     request: crate::machine_protocol::NativeResetRequest,
     release: crate::machine_protocol::NativeResetDispatch,
+    held: impl Fn() -> bool + Send + Sync,
 ) -> Result<Value, NativeResetFailure> {
     let store = state.store.as_ref().ok_or(unsent("unavailable"))?;
     let completion = &target.completion;
@@ -538,6 +542,9 @@ async fn dispatch(
                 .vendor_request_allowed(&completion.profile.provider_id, &completion.machine_id)
             {
                 return Ok(Err("runtime_not_allowed"));
+            }
+            if held() {
+                return Ok(Err(RESET_ON_HOLD));
             }
             Ok(state
                 .machine_control
@@ -694,7 +701,7 @@ async fn spend(
             .finish(crate::usage::limiter::Outcome::Unused, now_ms());
         return Spent::NotAudited;
     }
-    match consume(state, owner, id, admitted, key, expected).await {
+    match consume(state, owner, id, admitted, (key, trigger), expected).await {
         Ok(result) => {
             let phase = ("succeeded", "provider_response");
             log(

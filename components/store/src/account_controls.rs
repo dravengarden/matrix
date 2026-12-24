@@ -154,6 +154,13 @@ impl AccountState {
         matches!(self, Self::Suspended | Self::Blocked | Self::NeedsAttention)
     }
 
+    /// Whether nothing at all is asked of the Provider for the account: no usage
+    /// reading and no due reset (owner's decision of 2026-12-24).
+    #[must_use]
+    pub const fn stops_usage(self) -> bool {
+        matches!(self, Self::VerificationRequired | Self::Suspended)
+    }
+
     /// The owner-facing explanation of a parked queue.
     #[must_use]
     pub const fn describe(self) -> &'static str {
