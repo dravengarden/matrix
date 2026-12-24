@@ -77,17 +77,12 @@ fn items_of(controller: &HubController, session: &str) -> [Vec<String>; 2] {
 
 /// Two sessions with a transcript in the ledger, whose queues are paused.
 async fn seeded(dir: &Path, machine: &Machine) {
-    seeded_on(dir, machine, Some(ACCOUNT)).await;
-}
-
-/// None: the account of the Machine.
-async fn seeded_on(dir: &Path, machine: &Machine, account: Option<&str>) {
     let controller = HubController::start(dir, machine).await;
     for id in [MOVED, OTHER] {
         let named = |meta: &mut crate::core::SessionMeta| {
-            if let Some(account) = account {
-                meta.provider_account_id = account.to_owned().try_into().unwrap();
-            }
+            meta.provider_account_id = ACCOUNT.to_owned().try_into().unwrap();
+            // Without one a named account is not complete, and nothing leaves.
+            meta.provider_auth_generation = Some(1);
         };
         controller.add_changed_session(CODEX, id, named).await;
     }
@@ -381,7 +376,7 @@ async fn move_draft(controller: &HubController, from: &str, to: &str) -> bool {
 fn a_draft_waits_for_the_end_of_a_turn_and_then_moves_in_the_hub() {
     let directory = tempfile::tempdir().unwrap();
     let (dir, machine) = (directory.path(), Machine::default());
-    process(seeded_on(dir, &machine, None));
+    process(seeded(dir, &machine));
     process(prepared(dir, &machine, false));
     let here = [Vec::new(), vec!["draft".to_owned()]];
     let nothing: [Vec<String>; 2] = Default::default();
@@ -651,7 +646,7 @@ fn a_session_whose_actor_cannot_be_read_is_unavailable_and_the_others_work() {
 fn a_session_with_its_actor_still_gets_the_release_that_it_waits_for() {
     let directory = tempfile::tempdir().unwrap();
     let (dir, machine) = (directory.path(), Machine::default());
-    process(seeded_on(dir, &machine, None));
+    process(seeded(dir, &machine));
     process(prepared(dir, &machine, false));
     let repin = |controller: &HubController| {
         let hub = controller.hub();
