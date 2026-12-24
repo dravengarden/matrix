@@ -127,6 +127,7 @@ cdp-browser-conformance ENDPOINT SUITE THEME="light":
 # the shortcut audit: every visible control must show a keyboard slot.
 desktop-keyboard-acceptance ENDPOINT OUT:
     bun tools/cdp-palette-acceptance.ts "{{ENDPOINT}}" "{{OUT}}" after
+    bun tools/cdp-switcher-acceptance.ts "{{ENDPOINT}}" "{{OUT}}"
     bun tools/cdp-keyboard-acceptance.ts "{{ENDPOINT}}" "{{OUT}}"
     bun tools/cdp-keyboard-acceptance.ts "{{ENDPOINT}}" "{{OUT}}" draft
     bun tools/cdp-keyboard-acceptance.ts "{{ENDPOINT}}" "{{OUT}}" approval
