@@ -1,6 +1,6 @@
-//! Drafts in the Home ledger. Nothing uses them yet. The rules are those of
+//! Drafts in the Home ledger. The rules are those of
 //! [`draft_documents`](crate::store::draft_documents), which decides them
-//! today.
+//! while the main Store has them.
 //!
 //! The log keeps the command of each turn. So a command only names what it
 //! changes; the texts come beside it, or a draft that is deleted for ever

@@ -1787,6 +1787,24 @@ before, also as today. The reserved way back is for sessions that are actors.
 *Removing a folder* keeps today's order: clear the pins, then remove the folder.
 The recorded removal stays unused until after the switch.
 
+*Drafts* (`store/draft_documents/sides.rs`). Each read and change asks the same
+question, so the routes, the tools of agents and pinned documents do not know the
+side. The rules, answers and order of the news are the same on both.
+
+- A change brings the folders that the Hub shows, because the queue may not have
+  written a new one yet. For a folder that the ledger knows, the ledger counts.
+- A move between a session and the Trash (`server/library/moves.rs`) keeps
+  today's steps in the Hub. The library records the move, the session answers in
+  the main Store, and the library follows. Under the lock of the session, each
+  such request first ends what an earlier one left open. If the end fails, the
+  request fails and the end is repeated in the background. The same request then
+  gets the answer that it would have had.
+- A start ends open transfers before the first purge, and then turns draft
+  folders of early releases into folders, by the rules of today.
+- Without a readable side, every request gives the reason (503). A refusal of the
+  library for the user is a conflict (409). A pinned draft counts as unavailable,
+  never as deleted.
+
 *Several owners.* If a change of an administrator touches folders of more than one
 owner, the queue still stores only those of one owner, as today.
 
@@ -1869,6 +1887,10 @@ Claude session sends the same single stop to its idle worker as today.
 - Verified-by: `test:components/server-runtime/src/server/library/tests/moves.rs::both_sides_have_the_same_trash_over_random_requests_and_restarts`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/moves.rs::a_refusal_of_either_side_holds_and_moves_nothing`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/moves.rs::a_killed_move_into_the_trash_moves_all_or_nothing`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/draft_routes.rs::both_sides_answer_the_same_requests_the_same_way`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/draft_routes.rs::a_killed_request_is_ended_by_the_next_start`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/draft_routes.rs::without_a_ledger_every_request_gives_the_reason_and_sessions_start`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/draft_routes.rs::a_draft_of_an_earlier_release_moves_with_its_repair`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/fence.rs::only_the_mark_refuses_changes_and_only_of_the_library`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/fence.rs::the_way_back_returns_every_row`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/fence.rs::a_killed_way_back_loses_nothing_and_can_be_repeated`

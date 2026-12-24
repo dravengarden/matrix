@@ -160,7 +160,8 @@
   },
   "components/server-agent-api/src/server/agent_api/actions.rs": {
     "call:mutate_draft_document_with_options": 1,
-    "call:sync_value": 1
+    "call:sync_value": 1,
+    "ordering:folders": 1
   },
   "components/server-agent-api/src/server/agent_api/code_reads/diagnostics.rs": {
     "call:observe_language_server_trust": 1
@@ -602,7 +603,8 @@
   "components/server-runtime/src/server/draft_documents.rs": {
     "call:mutate_draft_document_with_options": 1,
     "call:remove_draft_if_unchanged": 1,
-    "call:sync_value": 1
+    "call:sync_value": 1,
+    "ordering:folders": 1
   },
   "components/server-runtime/src/server/draft_documents/folder_trash_routes.rs": {
     "call:begin_folder_tx": 2,
@@ -674,13 +676,17 @@
     "call:delete_drafts": 1,
     "call:set_order": 1,
     "call:settle_library": 1,
-    "ordering:folders": 9
+    "ordering:folders": 10
+  },
+  "components/server-runtime/src/server/library/moves.rs": {
+    "call:commit_durable_draft_transfer": 1,
+    "call:update_pending": 1
   },
   "components/server-runtime/src/server/library/removals.rs": {
     "ordering:folders": 2
   },
   "components/server-runtime/src/server/library/transfers.rs": {
-    "call:commit_durable_draft_transfer": 2,
+    "call:commit_durable_draft_transfer": 1,
     "call:release_restored_draft": 1,
     "call:reserve_draft_for_transfer": 1,
     "call:stage_atomic_draft_removal": 1,
@@ -1367,10 +1373,6 @@
     "sql:update:folder_id": 1,
     "sql:update:sessions": 12
   },
-  "components/store/src/store/auth.rs": {
-    "call:delete_user": 1,
-    "call:insert_user": 1
-  },
   "components/store/src/store/account_controls.rs": {
     "sql:delete_from:provider_account_restores": 1,
     "sql:delete_from:provider_account_unobserved_files": 1,
@@ -1399,7 +1401,7 @@
     "call:commit_catalog": 2,
     "call:insert_private_tx": 2,
     "call:project_additions": 1,
-    "call:write_agent": 7,
+    "call:write_agent": 6,
     "call:write_agent_noted": 1,
     "sql:update:session_agents": 1,
     "sql:update:session_folders": 1
@@ -1462,6 +1464,10 @@
     "call:commit_catalog": 1,
     "call:write_agent": 1
   },
+  "components/store/src/store/auth.rs": {
+    "call:delete_user": 1,
+    "call:insert_user": 1
+  },
   "components/store/src/store/background_commands/queries.rs": {
     "call:enqueue_notice_tx": 1,
     "call:insert_admitted_tx": 1,
@@ -1521,19 +1527,23 @@
   "components/store/src/store/draft_documents/atomic_transfers/answers.rs": {
     "sql:insert_into:session_draft_transfers": 1
   },
-  "components/store/src/store/draft_documents/trash.rs": {
+  "components/store/src/store/draft_documents/sides.rs": {
+    "call:mutate_draft": 1,
     "call:purge_trashed_drafts_with_restore_receipt": 1,
+    "ordering:folders": 1
+  },
+  "components/store/src/store/draft_documents/trash.rs": {
     "sql:delete_from:draft_document_history": 2,
     "sql:delete_from:draft_document_tombstones": 1,
     "sql:delete_from:draft_document_trash_meta": 3,
     "sql:delete_from:draft_documents": 2,
-    "sql:insert_into:draft_document_owners": 6,
+    "sql:insert_into:draft_document_owners": 4,
     "sql:insert_into:draft_document_purged_ops": 2,
     "sql:insert_into:draft_document_tombstones": 2,
     "sql:insert_into:draft_document_trash_meta": 2,
     "sql:insert_into:draft_workspace_folder_imports": 1,
     "sql:update:draft_document_trash_meta": 1,
-    "sql:update:draft_documents": 3
+    "sql:update:draft_documents": 1
   },
   "components/store/src/store/eval_facts/capture.rs": {
     "call:insert_eval_facts": 2,
@@ -1623,6 +1633,9 @@
   },
   "components/store/src/store/library/documents.rs": {
     "ordering:folders": 5
+  },
+  "components/store/src/store/library/documents/draft_folders.rs": {
+    "ordering:folders": 4
   },
   "components/store/src/store/library/documents/transfers.rs": {
     "ordering:folders": 1
