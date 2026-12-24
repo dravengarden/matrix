@@ -1,5 +1,6 @@
 //! The start of the Controller itself, in the order of `server.rs`.
 use super::*;
+use crate::server::workflow_actor::Step;
 use crate::{
     core::Hub,
     core_security::ControllerLock,
@@ -179,6 +180,7 @@ async fn a_controller_start_finds_the_work_where_it_is() {
     let first = Controller::start(dir, &unmoved).await;
     assert!(first.hub.queued_row_id_by_cmid("a", NOTICE).is_some());
     first.stop().await;
+    released(dir).await;
 
     let moved = start(dir).await;
     moved.move_all(dir).await;
@@ -188,6 +190,7 @@ async fn a_controller_start_finds_the_work_where_it_is() {
     let mut before = answers(&moved.store).await;
     assert_ne!(before, unmoved);
     moved.stop().await;
+    released(dir).await;
 
     for round in 1..3 {
         let controller = Controller::start(dir, &before).await;
@@ -200,5 +203,6 @@ async fn a_controller_start_finds_the_work_where_it_is() {
             before = after;
         }
         controller.stop().await;
+        released(dir).await;
     }
 }
