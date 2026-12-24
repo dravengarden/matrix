@@ -5,7 +5,7 @@ use crate::core::SessionInfo;
 use crate::session_context::{Context, Delivery, Injection, Link, NextAgent, Source};
 
 mod cancel;
-mod fork;
+pub(super) mod fork;
 mod inheritance;
 pub mod lineage;
 pub mod rollover;
@@ -1142,6 +1142,10 @@ async fn deliver(
     if let Some(previous) = replay(&context, &request)? {
         return Ok(previous);
     }
+    if context.next_agent.is_some() && state.hub.is_actor_session(&id) {
+        // Its queue would have to move to the new session, which is the Hub's.
+        return Err(crate::core::ACTOR_REFUSAL.into());
+    }
     let (text, content, _json_blocks, admitted_consumed) =
         resolve_send_payload(&state, &id, &context, &request)?;
     // Sending names its own carrier, for callers that want a receipt.
@@ -1257,6 +1261,24 @@ async fn deliver(
     .await
 }
 
+/// The message goes first, as in the Hub. The error is why the actor did not take
+/// it, or `None` if nobody knows.
+async fn give_to_actor(
+    state: &Arc<AppState>,
+    caller: &crate::prompt_origin::RequestCaller,
+    id: &str,
+    prompt: (String, Vec<serde_json::Value>),
+    cmid: String,
+) -> Result<(), Option<&'static str>> {
+    use super::client_commands::actor::{Admission, Place, submit};
+    match submit(state, caller, id, prompt, Some(cmid), Place::Next).await {
+        Admission::Accepted | Admission::Repeated => Ok(()),
+        Admission::Refused(reason) => Err(Some(reason)),
+        Admission::NotStored => Err(Some(super::actor_commands::NOT_STORED)),
+        Admission::Unknown => Err(None),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn dispatch_prepared_context(
     state: &Arc<AppState>,
@@ -1274,19 +1296,32 @@ async fn dispatch_prepared_context(
 ) -> Result<Delivery, String> {
     // No retry ever reaches this dispatch twice: the durable intent above is
     // observation-only, even if the process dies before recording acceptance.
-    let admission = state
-        .hub
-        .submit_context(target_id, text, content, cmid, caller);
-    if !admission.admitted() {
-        preparation_failed(
-            state,
-            id,
-            &mut context,
-            &mut delivery,
-            "The prompt was not admitted; retry with a new send id".into(),
-        )
-        .await?;
-        return Ok(delivery);
+    let admission = if state.hub.is_actor_session(target_id) {
+        give_to_actor(state, caller, target_id, (text, content), cmid).await
+    } else {
+        let admission = state
+            .hub
+            .submit_context(target_id, text, content, cmid, caller);
+        let refused = "The prompt was not admitted; retry with a new send id";
+        admission.admitted().then_some(()).ok_or(Some(refused))
+    };
+    match admission {
+        Ok(()) => {}
+        Err(Some(refused)) => {
+            let refused = refused.to_owned();
+            preparation_failed(state, id, &mut context, &mut delivery, refused).await?;
+            return Ok(delivery);
+        }
+        Err(None) => {
+            // Only this message may leave, if it was stored, until a person has
+            // looked at the receipt.
+            delivery.state = "unknown".into();
+            delivery.error = Some(super::actor_commands::UNKNOWN.into());
+            let mut unknown = target_context;
+            unknown.delivery = Some(delivery.clone());
+            save(state, id, &unknown).await?;
+            return Ok(delivery);
+        }
     }
     finalize_delivery_contexts(
         state,

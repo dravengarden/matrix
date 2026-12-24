@@ -243,6 +243,7 @@ impl Hub {
             // Unless it was applied.
             self.end_ledger_clear(session_id, session, false);
         }
+        self.end_actor_clear(session_id);
         self.try_drain(session_id);
     }
 

@@ -51,7 +51,27 @@ fn agent_operations() -> impl Iterator<Item = String> {
 
 /// Commands of Slice 5 that work on the actor, moved here from
 /// [`RUNS_IN_THE_HUB`].
-const ON_THE_ACTOR: &[&str] = &[];
+const ON_THE_ACTOR: &[&str] = &[
+    "reset_session",
+    "sessions.reset",
+    "sessions.reload",
+    "rename_session",
+    "sessions.rename",
+    "set_config_option",
+    "sessions.configure",
+    "sessions.config_revert_restore",
+    "sessions.update_policy",
+    "sessions.context_rollover_set",
+    "tools.session_set",
+    "sync",
+    "schedule_draft",
+    "unschedule_draft",
+    "drafts.schedule",
+    "drafts.unschedule",
+    "sessions.fork",
+    "sessions.duplicate",
+    "sessions.context_set",
+];
 
 /// The commands of the table, each with its slice.
 fn design() -> Vec<(String, String)> {

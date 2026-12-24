@@ -638,3 +638,64 @@ async fn message_reads_steer_numeric_seq_and_missing_ids_toward_events() {
         .unwrap_err();
     assert!(self_err.contains("session.event(seq,"), "{self_err}");
 }
+
+#[tokio::test]
+async fn the_rows_of_an_actors_session_read_like_those_of_the_hub() {
+    use crate::core::{ActorRow, ActorRows, ActorView};
+    let root = tempfile::tempdir().unwrap();
+    let plugins = Arc::new(crate::plugin_catalog::PluginCatalog::open(root.path(), None).unwrap());
+    let catalog = crate::provider_catalog::ProviderCatalog::open(root.path(), plugins).unwrap();
+    let hub = Hub::new();
+    session(&hub, "hub", Some("me"), false);
+    session(&hub, "actor", Some("me"), false);
+    session(&hub, "foreign", Some("other"), false);
+    let person = &crate::prompt_origin::RequestCaller::Person;
+    hub.set_paused("hub", true);
+    hub.submit(
+        "hub",
+        "queued text".into(),
+        vec![],
+        Some("c".into()),
+        person,
+    );
+    let (queue, drafts) = hub.queue_and_drafts("hub", |_| true).unwrap();
+    assert_eq!((queue.len(), drafts.len()), (1, 1));
+    // Without their texts the rows are not known, and not empty either.
+    let bare = |rows: &[_]| -> Vec<ActorRow> {
+        let bare = |row| ActorRow::new(Clone::clone(row), false);
+        rows.iter().map(bare).collect()
+    };
+    let mut rows = ActorRows {
+        queue: bare(&queue),
+        drafts: bare(&drafts),
+        ..ActorRows::default()
+    };
+    for id in ["actor", "foreign"] {
+        hub.show_actor(id, Some(ActorView::default()));
+    }
+    hub.show_actor_rows("actor", rows.clone());
+    let parent = hub.session_info("hub").unwrap().meta;
+    let ask =
+        |method: &'static str, args: serde_json::Value| read(&hub, &catalog, &parent, method, args);
+    for method in ["sessions.queue", "sessions.drafts"] {
+        let answer = ask(method, json!({"session_id":"actor"})).await;
+        assert!(answer.unwrap_err().starts_with("queue_unavailable"));
+    }
+    for (row, own) in rows.all_mut().zip(queue.iter().chain(&drafts)) {
+        row.give(own.text.clone(), own.content.clone());
+    }
+    for id in ["actor", "foreign"] {
+        hub.show_actor_rows(id, rows.clone());
+    }
+    for method in ["sessions.queue", "sessions.drafts"] {
+        let own = ask(method, json!({"session_id":"hub"})).await.unwrap();
+        let actor = ask(method, json!({"session_id":"actor"})).await.unwrap();
+        assert_eq!(own, actor);
+        let id = &own[0]["id"];
+        let own = ask("sessions.message", json!({"session_id":"hub","id":id})).await;
+        let actor = ask("sessions.message", json!({"session_id":"actor","id":id})).await;
+        assert_eq!(own.unwrap(), actor.unwrap());
+        let foreign = ask(method, json!({"session_id":"foreign"})).await;
+        assert_eq!(foreign.unwrap_err(), "not_found");
+    }
+}

@@ -14,13 +14,13 @@ impl Turn<'_> {
         self.effects.push(Effect::Put { id: id.to_owned() });
     }
 
-    fn dropped(&mut self, item: &Item) {
+    pub(super) fn dropped(&mut self, item: &Item) {
         self.effects.push(Effect::Drop {
             id: item.id.clone(),
         });
     }
 
-    fn stop_editing(&mut self, id: &str) {
+    pub(super) fn stop_editing(&mut self, id: &str) {
         self.s.editing.take_if(|editor| editor.id == id);
     }
 
@@ -37,7 +37,8 @@ impl Turn<'_> {
         }
     }
 
-    fn refuse_steered(&self, id: &str) -> Done {
+    pub(super) fn refuse_steered(&self, id: &str) -> Done {
+        self.refuse_held(id)?;
         if self.s.is_steered(id) {
             return Err(Refusal::Steered);
         }
@@ -48,6 +49,7 @@ impl Turn<'_> {
     /// edit takes it meanwhile.
     pub(super) fn steer(&mut self, id: &str, operation: String) -> Done {
         self.refuse_trashed()?;
+        self.refuse_held(id)?;
         let other = |held: &Steered| held.id == id && held.operation != operation;
         if self.s.steered.iter().any(other) {
             return Err(Refusal::Steered);
@@ -187,9 +189,10 @@ impl Turn<'_> {
         Ok(())
     }
 
-    /// The first item that no steer holds.
+    /// The first item that neither a steer nor a transfer holds.
     fn first_free(&self, items: &[Item]) -> Option<usize> {
-        items.iter().position(|item| !self.s.is_steered(&item.id))
+        let free = |item: &Item| !self.s.is_steered(&item.id) && !self.s.is_held(&item.id);
+        items.iter().position(free)
     }
 
     pub(super) fn clear_queue(&mut self) -> Done {
@@ -262,10 +265,11 @@ impl Turn<'_> {
         Ok(())
     }
 
-    fn take_draft(&mut self, at: usize) -> Item {
+    pub(super) fn take_draft(&mut self, at: usize) -> Item {
         let item = self.s.drafts.remove(at);
         self.s.deferred.retain(|id| *id != item.id);
         self.s.steered.retain(|held| held.id != item.id);
+        self.s.held_drafts.retain(|held| held.id != item.id);
         self.stop_editing(&item.id);
         item
     }
@@ -291,6 +295,7 @@ impl Turn<'_> {
 
     pub(super) fn remove_draft(&mut self, id: &str) -> Done {
         self.refuse_trashed()?;
+        self.refuse_held(id)?;
         let at = position(&self.s.drafts, id).ok_or(Refusal::Missing)?;
         let item = self.take_draft(at);
         self.dropped(&item);
@@ -375,7 +380,8 @@ impl Turn<'_> {
         schedule::Draft {
             fire_at_ms: draft.and_then(|item| Some(item.schedule.as_ref()?.at_ms)),
             in_use: self.s.editing.as_ref().is_some_and(|open| open.id == id)
-                || self.s.is_steered(id),
+                || self.s.is_steered(id)
+                || self.s.is_held(id),
         }
     }
 
@@ -431,7 +437,7 @@ impl Turn<'_> {
         self.refuse_steered(id)?;
         let at = position(&self.s.drafts, id).ok_or(Refusal::Missing)?;
         let recovery = self.s.drafts[at].kind == Kind::Recovery;
-        if recovery && cmid.is_none() {
+        if recovery && (cmid.is_none() || cmid == self.s.drafts[at].cmid) {
             // Its own ID names the prompt that may have been sent.
             return Err(Refusal::IdInUse);
         }
@@ -466,6 +472,7 @@ impl Turn<'_> {
             let cmid = item.cmid.clone();
             if item.kind == Kind::Recovery
                 || self.s.is_steered(&item.id)
+                || self.s.is_held(&item.id)
                 || cmid.as_deref().is_some_and(|cmid| self.taken(cmid, at))
             {
                 at += 1;
@@ -490,11 +497,16 @@ impl Turn<'_> {
     }
 
     pub(super) fn edit(&mut self, id: Option<String>, token: Option<String>) -> Done {
-        if id.is_some() {
+        let holds = id.is_some();
+        if holds {
             self.refuse_trashed()?;
         }
         self.s.editing = id.map(|id| Editor { id, token });
         self.editing_changed();
+        if holds {
+            let epoch = self.s.editing_epoch;
+            self.events.push(Event::Editing { epoch });
+        }
         Ok(())
     }
 
@@ -518,7 +530,7 @@ impl Turn<'_> {
     }
 
     /// Scheduled drafts that came due while they were in use.
-    fn fire_deferred(&mut self) {
+    pub(super) fn fire_deferred(&mut self) {
         for id in std::mem::take(&mut self.s.deferred) {
             match self.draft_facts(&id).released(self.now) {
                 schedule::DraftDue::Defer => self.s.deferred.push(id),

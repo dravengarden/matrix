@@ -434,12 +434,19 @@ pub async fn api_session_cache_protection_disable(
             .into_response();
     }
     let owner_authorized = matches!(auth.caller, crate::prompt_origin::RequestCaller::Person);
-    if let Err(error) = state.supervisor.set_managed_config_option_for_caller(
-        &session_id,
-        crate::managed_config::CACHE_PROTECTION_ID,
-        serde_json::Value::Bool(false),
-        owner_authorized,
-    ) {
+    let id = crate::managed_config::CACHE_PROTECTION_ID;
+    let off = serde_json::Value::Bool(false);
+    let stored =
+        super::actor_settings::store(&state, &session_id, id, &off, owner_authorized).await;
+    if let Err(error) = stored.and_then(|replaced| {
+        state.supervisor.set_managed_config_option_for_caller(
+            &session_id,
+            id,
+            off,
+            owner_authorized,
+            replaced.as_ref(),
+        )
+    }) {
         return (StatusCode::CONFLICT, error).into_response();
     }
     if let Err(error) = state
@@ -521,7 +528,17 @@ pub async fn api_session_prompt(
         Ok(guard) => guard,
         Err(refusal) => return refusal.into_response(),
     };
-    let response = dispatch_prompt_under_fence(&state, &session_id, &caller, req, delivery);
+    let response = if state.hub.is_actor_session(&session_id) {
+        let response = prompt_admission::to_actor(&state, &session_id, &caller, req, delivery);
+        let response = response.await;
+        if response.status() == StatusCode::SERVICE_UNAVAILABLE {
+            // The same operation is given again, so it is not settled yet.
+            return response;
+        }
+        response
+    } else {
+        dispatch_prompt_under_fence(&state, &session_id, &caller, req, delivery)
+    };
     // Keep queued 202 prompts Prepared until actual worker delivery in `dispatch_admitted`.
     // Only settle pre-queue refusals (4xx -> NonDispatch) or unexpected server errors here.
     if response.status() != StatusCode::ACCEPTED {
@@ -558,37 +575,9 @@ fn dispatch_prompt_under_fence(
     {
         return (StatusCode::CONFLICT, refusal).into_response();
     }
-    let Some(info) = state.hub.session_info(session_id) else {
-        return (StatusCode::NOT_FOUND, "unknown session").into_response();
-    };
-    if info.meta.trashed_at_ms.is_some() {
-        return (StatusCode::CONFLICT, session_trash::TRASHED_REFUSAL).into_response();
-    }
-    if info
-        .meta
-        .execution_binding
-        .as_ref()
-        .is_some_and(|binding| binding.managed().is_some())
-    {
-        return (
-            StatusCode::CONFLICT,
-            "this child conversation is controlled by its parent's managed call",
-        )
-            .into_response();
-    }
-    if req
-        .operation
-        .as_deref()
-        .is_some_and(crate::agent_model::is_reserved_call_notice_cmid)
-    {
-        return (
-            StatusCode::BAD_REQUEST,
-            "reserved completion notice message id is not allowed",
-        )
-            .into_response();
-    }
-    let Some(built_blocks) = build_prompt_blocks(&req.text, &req.content) else {
-        return (StatusCode::BAD_REQUEST, "empty prompt: no text or content").into_response();
+    let built_blocks = match prompt_admission::prompt_blocks(state, session_id, &req) {
+        Ok(blocks) => blocks,
+        Err(response) => return response,
     };
     if delivery == SendDelivery::WrapUp {
         let response = submit_wrap_up_prompt(state, session_id, caller, req, &built_blocks);

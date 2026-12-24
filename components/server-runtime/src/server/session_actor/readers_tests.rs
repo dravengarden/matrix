@@ -23,9 +23,14 @@ enum Why {
     /// It fills the Hub's memory from the main Store. The import of a session
     /// takes it from there.
     Restore,
-    /// A command that changes the Hub's rows, or its own checks. It must go to
-    /// the actor before a session moves.
-    Command,
+    /// It changes the Hub's rows, and refuses the session of an actor first. What
+    /// a client asks goes to the actor instead (`client_commands::actor`).
+    Refuses,
+    /// Only a function that refuses comes here, or it finds no rows: the Hub has
+    /// none of an actor's session.
+    Within,
+    /// It handles the rows that an actor has shown, not the Hub's own.
+    Theirs,
     /// Notices and prompts of calls, by their row. They move with the leases.
     Notices,
     /// The way of a prompt that may be lost, by its row.
@@ -39,16 +44,19 @@ enum Why {
     Stored,
 }
 use Why::{
-    Asks, Command, Continuation, Display, Maintenance, Notices, Restore, Slot, Stored, Uncertain,
+    Asks, Continuation, Display, Maintenance, Notices, Refuses, Restore, Slot, Stored, Theirs,
+    Uncertain, Within,
 };
 
 #[rustfmt::skip]
 const OWN: &[(&str, Why, &str)] = &[
     ("src/core.rs", Asks, "session_info"),
-    ("src/core.rs", Command, "set_paused"),
+    ("src/core.rs", Refuses, "set_paused"),
     ("src/core.rs", Restore, "rearm_scheduled_drafts restore_impl"),
-    ("src/core.rs", Slot, "in_flight_prompt_epoch set_status_if_revision"),
+    ("src/core.rs", Slot, "in_flight_prompt_epoch set_status_if_revision reset_context"),
     ("src/core/dispatch_wait.rs", Maintenance, "returned_row_at_head"),
+    ("src/core/hub_actor_rows.rs", Asks, "shown_rows"),
+    ("src/core/hub_actor_rows.rs", Theirs, "all all_mut complete shape show_actor_rows actor_rows actor_drafts_for_fork actor_item first_queued"),
     ("src/core/hub_actor_evidence.rs", Slot, "holds_slot compare_actor"),
     ("src/core/hub_actor_sessions.rs", Asks, "waiting has_in_queue schedules"),
     ("src/core/hub_config.rs", Display, "display_config_options set_dormant_config_choices"),
@@ -56,7 +64,7 @@ const OWN: &[(&str, Why, &str)] = &[
     ("src/core/hub_dispatch_origin.rs", Restore, "arm_restored_dispatches"),
     ("src/core/hub_dispatch_origin.rs", Uncertain, "has_pending_echo_for_undelivered take_pending_echo_for_undelivered"),
     ("src/core/hub_in_flight.rs", Slot, "flight settle_flight notice_on_its_way current_in_flight_epoch"),
-    ("src/core/hub_in_flight.rs", Command, "durable_queue_snapshot save_pending_locked"),
+    ("src/core/hub_in_flight.rs", Within, "durable_queue_snapshot save_pending_locked"),
     ("src/core/hub_in_flight.rs", Uncertain, "admit_durable_in_flight_prompt preview_and_send_undelivered_prompt_salvage commit_undelivered_prompt_salvage"),
     ("src/core/hub_managed_calls.rs", Asks, "has_no_trace_of"),
     ("src/core/hub_managed_calls.rs", Notices, "finish_in_flight_pending_commit discard_managed_prompt queued_managed_calls preview_and_send_undelivered_notice_requeue commit_undelivered_notice_requeue release_rejected_settled_notice_dispatch fallback_undelivered_notice_requeue fallback_undelivered_notice_requeue_rejected preview_and_send_reconcile_notice_requeue"),
@@ -65,29 +73,35 @@ const OWN: &[(&str, Why, &str)] = &[
     ("src/core/hub_peer_notice.rs", Notices, "queue_durable_peer_notice durable_pending_snapshot prepare_durable_peer_notice remove_trusted_queued_by_cmid stranded_reclaim_notice"),
     ("src/core/hub_queue.rs", Restore, "seed_restored_queue_ids"),
     ("src/core/hub_queue.rs", Slot, "gate"),
-    ("src/core/hub_queue.rs", Command, "queue_facts drain_decision drain_head_inner requeue_dispatch_inner remove_queued remove_queued_by_cmid edit_queued clear_queue promote_queued queued_to_draft take_due_deferred_drafts reserve_steer_source commit_steer_reservation set_queue_editing_with_token reorder_queue reorder_drafts"),
-    ("src/core/hub_queue/automatic_restart.rs", Command, "only_unasked_rows queue_row lift_hold"),
-    ("src/core/hub_queue/draft_transfers.rs", Command, "drop with_restored_draft reserve_draft_for_transfer stage_atomic_draft_removal stage_atomic_draft_restore snapshot_for_staged_transfer commit_durable_draft_transfer"),
-    ("src/core/hub_queue/drafts.rs", Command, "add_draft_with_origin schedule_draft unschedule_draft fire_scheduled_draft_at edit_draft remove_draft_if_unchanged remove_draft move_draft clear_drafts reserve_recovery_draft_activation begin_durable_recovery_draft_activation commit_recovery_draft_activation activate_draft_with_front stage_regular_draft_activation activate_all_drafts"),
+    ("src/core/hub_queue.rs", Refuses, "drain_head_inner remove_queued remove_queued_by_cmid edit_queued clear_queue promote_queued queued_to_draft reserve_steer_source commit_steer_reservation set_queue_editing_with_token reorder_queue reorder_drafts"),
+    ("src/core/hub_queue.rs", Within, "queue_facts drain_decision requeue_dispatch_inner take_due_deferred_drafts"),
+    ("src/core/hub_queue/automatic_restart.rs", Within, "only_unasked_rows queue_row lift_hold"),
+    ("src/core/hub_queue/draft_transfers.rs", Refuses, "with_restored_draft reserve_draft_for_transfer stage_atomic_draft_removal stage_atomic_draft_restore snapshot_for_staged_transfer"),
+    ("src/core/hub_queue/draft_transfers.rs", Within, "drop commit_durable_draft_transfer"),
+    ("src/core/hub_queue/drafts.rs", Refuses, "add_draft_with_origin schedule_draft unschedule_draft fire_scheduled_draft_at edit_draft remove_draft_if_unchanged remove_draft move_draft clear_drafts reserve_recovery_draft_activation activate_draft_with_front activate_all_drafts"),
+    ("src/core/hub_queue/drafts.rs", Within, "begin_durable_recovery_draft_activation commit_recovery_draft_activation stage_regular_draft_activation"),
     ("src/core/hub_queue/explicit_intent.rs", Restore, "normalize_explicit_intents"),
-    ("src/core/hub_queue/explicit_intent.rs", Command, "explicit_head head_command end_explicit_intent restore_dispatch_intent held_send_replay retry_held_for_editing hold_queued"),
+    ("src/core/hub_queue/explicit_intent.rs", Refuses, "hold_queued"),
+    ("src/core/hub_queue/explicit_intent.rs", Within, "explicit_head head_command end_explicit_intent restore_dispatch_intent held_send_replay retry_held_for_editing"),
     ("src/core/hub_queue/explicit_intent.rs", Maintenance, "returned_dispatch_head clear_idle_resource_wait"),
     ("src/core/hub_queue/missed_timers.rs", Restore, "keep_missed_timers settle_timers"),
-    ("src/core/hub_queue/retry.rs", Command, "retry_turn"),
-    ("src/core/hub_queue/returned_cancels.rs", Command, "cancel_steered drop_unsteered settle_restored_cancels"),
+    ("src/core/hub_queue/retry.rs", Asks, "plan_retry"),
+    ("src/core/hub_queue/returned_cancels.rs", Within, "cancel_steered drop_unsteered settle_restored_cancels"),
     ("src/core/hub_queue/submit.rs", Asks, "is_delivery_proven_in_hub"),
-    ("src/core/hub_queue/submit.rs", Command, "force_submit_with_provenance withdraw_queued_by_cmid prompt_already_accepted_excluding_draft"),
+    ("src/core/hub_queue/submit.rs", Refuses, "force_submit_with_provenance withdraw_queued_by_cmid"),
+    ("src/core/hub_queue/submit.rs", Within, "prompt_already_accepted_excluding_draft"),
     ("src/core/hub_queue/submit.rs", Notices, "wake_queued_call_notice"),
     ("src/core/hub_queue/turn_lifecycle.rs", Slot, "adopt_worker_pending_prompt"),
     ("src/core/hub_superagent.rs", Asks, "dispatch_superagent_once superagent_dispatch_current"),
     ("src/core/hub_superagent.rs", Slot, "abandon_superagent_prompt"),
-    ("src/core/hub_wrap_up.rs", Command, "validate_recovery_draft_for_wrap_up wrap_up_queued_row activate_draft_wrap_up try_enqueue_wrap_up_hint front_submit_with_outcome"),
+    ("src/core/hub_wrap_up.rs", Refuses, "validate_recovery_draft_for_wrap_up wrap_up_queued_row activate_draft_wrap_up try_enqueue_wrap_up_hint front_submit_with_outcome"),
     ("src/core/lost_handoffs.rs", Uncertain, "park_lost_handoff recovery_draft_stored"),
     ("src/core/session_broadcast.rs", Asks, "derive_session_meta"),
-    ("src/core/session_continuation.rs", Continuation, "begin_cancel_handoff commit_cancel_handoff_memory take_sole_queued queued_message has_movable_drafts handoff_queue_cancellable begin_transfer_pending_on_replace begin_restore_drafts_on_cancel_replay commit_transfer_pending_memory begin_cancel_handoff_with_restore commit_cancel_handoff_memory_with_restore copy_drafts_for_fork"),
+    ("src/core/session_continuation.rs", Continuation, "begin_cancel_handoff commit_cancel_handoff_memory take_sole_queued queued_message has_movable_drafts handoff_queue_cancellable begin_transfer_pending_on_replace begin_restore_drafts_on_cancel_replay commit_transfer_pending_memory begin_cancel_handoff_with_restore commit_cancel_handoff_memory_with_restore"),
+    ("src/core/session_continuation.rs", Asks, "copy_drafts_for_fork"),
     ("src/core/session_continuation/handoff_work.rs", Continuation, "undelivered_notice_rows"),
-    ("src/core/session_continuation/transfer_helpers.rs", Continuation, "plan_movable_drafts plan_movable_queue take_live_drafts_by_ids take_live_queue_by_ids plan_fork_draft_copies"),
-    ("src/core/session_trash.rs", Command, "drop"),
+    ("src/core/session_continuation/transfer_helpers.rs", Continuation, "plan_movable_drafts plan_movable_queue take_live_drafts_by_ids take_live_queue_by_ids"),
+    ("src/core/session_trash.rs", Within, "drop"),
     ("src/core/session_trash.rs", Asks, "reserve_trash_items_inner"),
     ("src/core/startup_failure.rs", Asks, "can_auto_trash_startup_failure"),
     ("src/core/stored_queue.rs", Asks, "publish_stored_rows queue_resync"),
@@ -251,6 +265,8 @@ fn whoever_answers_for_an_actor_asks_for_its_view() {
         "actor_queues(",
         "actor_parks(",
         "views",
+        "actor_has_rows(",
+        "shown_rows(",
         // By the function of the same name beside it.
         "can_auto_trash_startup_failure(session)",
         "broadcast_session(",
@@ -269,6 +285,33 @@ fn whoever_answers_for_an_actor_asks_for_its_view() {
                 inside && asks.iter().any(|ask| line.contains(ask))
             });
             assert!(answers, "{wanted} of {file}");
+        }
+    }
+}
+
+#[test]
+fn every_command_of_the_hub_refuses_the_session_of_an_actor() {
+    let mut refuse = BTreeSet::new();
+    let mut files = vec![Path::new(ROOT).join("src/core.rs")];
+    sources(&Path::new(ROOT).join("src/core"), &mut files);
+    for path in files {
+        let mut current = String::new();
+        for line in read(&path).lines() {
+            if let Some(name) = function(line) {
+                name.clone_into(&mut current);
+            } else if line.contains("refuses_actor(") {
+                refuse.insert((name(&path), current.clone()));
+            }
+        }
+    }
+    for (file, why, names) in OWN {
+        // The wake of a queued notice refuses too, until notices move.
+        if matches!(why, Notices) {
+            continue;
+        }
+        for wanted in names.split_whitespace() {
+            let refuses = refuse.contains(&(file.to_string(), wanted.to_owned()));
+            assert_eq!(refuses, matches!(why, Refuses), "{wanted} of {file}");
         }
     }
 }

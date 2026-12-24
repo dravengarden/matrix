@@ -41,7 +41,7 @@ use crate::{
         Status,
         queue::Drain,
         session::{
-            Command as Rule, Context, Identity, Kind, New, Origin, Session, Stage, State,
+            Command as Rule, Context, Identity, Kind, New, Origin, Session, Settings, Stage, State,
             Text as Given,
         },
         snapshot, stop,
@@ -120,6 +120,7 @@ async fn begin(host: &Host, session: &str) {
     let command = Command::Begin {
         identity: Identity::default(),
         status: Status::Exited,
+        settings: Settings::default(),
     };
     give(host, session, "begin", &command).await;
 }
