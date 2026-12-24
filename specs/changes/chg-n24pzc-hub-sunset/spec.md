@@ -1481,13 +1481,13 @@ of its session or an owner's Clear does.
 **The import** copies folders, places, drafts with their history and receipts, and
 the folder receipts in one commit, compares them with their source, and marks the
 ledger with format `LIBRARY` in the same commit. It is refused while a session is
-reserved or a draft transfer is open. It only copies: the switch, which is not
-built, stops every writer of the main Store first and leaves a mark there.
+reserved or a draft transfer is open. It only copies: the switch leaves a mark in the
+main Store first, and runs in a start, before anything writes there.
 
 The import checks for reserved sessions and open transfers before it reads, not
-inside its commit. So the switch checks both again once every writer of the main
-Store has stopped, and gives up if one is there. Then nothing can start one before
-the commit. At each start, before the first permanent deletion, it ends the
+inside its commit. So the switch checks both again in the start that moves, where no
+other writer exists yet, and gives up if one is there. Then nothing can start one
+before the commit. At each start, before the first permanent deletion, it ends the
 reservations and draft transfers that an earlier process left open. Open removals of folders are resumed at each start, those recorded
 before the process started, and from time to time after that.
 
@@ -1687,8 +1687,9 @@ the row of the agent, which every archiving takes.
 `fence_library` takes the turn of the catalog before it sets the mark. That
 writes the folders which a replacement still owes, and none is owed again
 afterwards. A later repair of the catalog would otherwise meet the trigger and
-fail. The turn needs the catalog connected, so the switch, and the end of open
-operations at a start, come after `connect_catalog`.
+fail. The turn needs the catalog connected. The start that moves the library comes
+before `connect_catalog`, so a move there is refused while the catalog is in the
+ledger: the library moves first.
 
 Loading and publishing the folders after a replacement, and the migration of old
 agents with its list for the Hub, read from the side that has them.
@@ -1851,8 +1852,16 @@ side. The rules, answers and order of the news are the same on both.
 *Several owners.* If a change of an administrator touches folders of more than one
 owner, the queue still stores only those of one owner, as today.
 
-The switch stops every writer of the main Store, and checks again under that stop
-that no session is reserved and no transfer is open.
+**The switch** (`store/library/switch.rs`). A person asks for it through the operator
+command of the running Controller. That only leaves a note in the main Store. The next
+start does it after the main Store is open and before the Hub reads anything: there is
+no writer yet that would have to be stopped. It checks again that no session is
+reserved and no transfer is open. If anything is refused or fails, the library stays
+where it is and the start goes on; each start tries at most once, and a start that ended
+during its try is followed by none until a person asks again. The writer of the ledger
+that it uses is closed before the Home opens. It raises no epoch and settles nothing
+there, and it refuses a ledger that no start has admitted. The way back is the same.
+Commands, checks and times are in `domains.md`, "Switching the library".
 
 **The fence of switch B.** Folders, places and drafts have more than thirty
 statements that write them. So triggers in the main Store refuse them all while
