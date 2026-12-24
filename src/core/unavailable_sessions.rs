@@ -1,0 +1,168 @@
+//! Sessions that the start left out, because their rows in the main Store are
+//! old, or may be. The Hub has no session for them, so nothing here can send a
+//! prompt, start a worker or store a row for one. People still see them, with
+//! the reason.
+use super::{ActorSessions, Hub, SessionMeta};
+
+/// What the main Store says about a session that leaves it. A session without a
+/// mark belongs to the Hub.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SessionMark {
+    /// Only the ledger can tell who has the session.
+    Moving,
+    /// Its actor has it.
+    Moved,
+    /// Nobody may act for it, for this reason.
+    Unavailable(String),
+}
+
+struct LeftOut {
+    /// What a list shows. None if the main Store has no such session.
+    meta: Option<SessionMeta>,
+    reason: String,
+}
+
+#[derive(Default)]
+pub(super) struct Marks {
+    marks: super::HashMap<String, SessionMark>,
+    /// Sorted, so that every list has them in the same order.
+    left_out: std::collections::BTreeMap<String, LeftOut>,
+}
+
+impl ActorSessions {
+    fn left_out(&self, session_id: &str) -> Option<&LeftOut> {
+        self.moved.left_out.get(session_id)
+    }
+}
+
+impl Hub {
+    /// The main Store has this mark now.
+    pub fn mark_session(&self, session_id: &str, mark: SessionMark) {
+        let marks = &mut self.inner.actor_sessions.lock().moved.marks;
+        marks.insert(session_id.to_owned(), mark);
+    }
+
+    /// The main Store has no mark any more: the Hub has the session again.
+    pub fn unmark_session(&self, session_id: &str) {
+        let marks = &mut self.inner.actor_sessions.lock().moved.marks;
+        marks.remove(session_id);
+    }
+
+    /// An actor asks this before it takes a command. Until the main Store says
+    /// that the session has moved, a restart may give it back to the Hub.
+    ///
+    /// # Errors
+    /// Why the actor may not act.
+    pub fn actor_may_act(&self, session_id: &str) -> Result<(), String> {
+        match self.inner.actor_sessions.lock().moved.marks.get(session_id) {
+            Some(SessionMark::Moved) => Ok(()),
+            Some(SessionMark::Moving) => Err("the move of this session is not finished".to_owned()),
+            Some(SessionMark::Unavailable(reason)) => Err(reason.clone()),
+            None => Err("the main Store has no mark that this session moved".to_owned()),
+        }
+    }
+
+    /// The start does not restore this session. `meta` is only for display.
+    pub fn leave_out(&self, session_id: &str, meta: Option<SessionMeta>, mark: SessionMark) {
+        let reason = match &mark {
+            SessionMark::Unavailable(reason) => reason.clone(),
+            SessionMark::Moving | SessionMark::Moved => {
+                "this session has moved to an actor that is not running".to_owned()
+            }
+        };
+        let moved = &mut self.inner.actor_sessions.lock().moved;
+        moved.marks.insert(session_id.to_owned(), mark);
+        moved
+            .left_out
+            .insert(session_id.to_owned(), LeftOut { meta, reason });
+    }
+
+    /// Someone who has read the ledger restores the session after all.
+    pub fn admit_left_out(&self, session_id: &str) {
+        let removed = {
+            let moved = &mut self.inner.actor_sessions.lock().moved;
+            moved.left_out.remove(session_id)
+        };
+        if removed.is_some() {
+            self.broadcast_sessions();
+        }
+    }
+
+    #[must_use]
+    pub fn is_left_out(&self, session_id: &str) -> bool {
+        let actors = self.inner.actor_sessions.lock();
+        actors.left_out(session_id).is_some()
+    }
+
+    /// Nobody has this session any more: it is not only left out.
+    #[must_use]
+    pub fn session_is_gone(&self, session_id: &str) -> bool {
+        self.session_info(session_id).is_none() && !self.is_left_out(session_id)
+    }
+
+    /// The reason, if the start left this session out.
+    #[must_use]
+    pub fn left_out_reason(&self, session_id: &str) -> Option<String> {
+        let actors = self.inner.actor_sessions.lock();
+        Some(actors.left_out(session_id)?.reason.clone())
+    }
+
+    /// The row that a list shows for a session that the start left out.
+    #[must_use]
+    pub fn left_out_row(&self, session_id: &str) -> Option<SessionMeta> {
+        let actors = self.inner.actor_sessions.lock();
+        actors.left_out(session_id)?.row()
+    }
+
+    pub(in crate::core) fn left_out_rows(&self) -> Vec<SessionMeta> {
+        let actors = self.inner.actor_sessions.lock();
+        let rows = actors.moved.left_out.values();
+        rows.filter_map(LeftOut::row).collect()
+    }
+}
+
+impl LeftOut {
+    fn row(&self) -> Option<SessionMeta> {
+        let mut meta = self.meta.clone()?;
+        meta.history_unavailable = Some(self.reason.clone());
+        Some(meta)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_actor_acts_only_when_the_main_store_says_moved() {
+        let hub = Hub::new();
+        assert!(hub.actor_may_act("s").is_err());
+        hub.mark_session("s", SessionMark::Moving);
+        assert!(hub.actor_may_act("s").is_err());
+        hub.mark_session("s", SessionMark::Unavailable("held".to_owned()));
+        assert_eq!(hub.actor_may_act("s"), Err("held".to_owned()));
+        hub.mark_session("s", SessionMark::Moved);
+        assert_eq!(hub.actor_may_act("s"), Ok(()));
+        hub.unmark_session("s");
+        assert!(hub.actor_may_act("s").is_err());
+    }
+
+    #[test]
+    fn a_session_that_was_left_out_is_shown_and_not_there() {
+        let hub = Hub::new();
+        let meta = crate::store::fixtures::session("s");
+        let mark = SessionMark::Unavailable("no ledger".to_owned());
+        hub.leave_out("s", Some(meta), mark);
+        hub.leave_out("gone", None, SessionMark::Moved);
+        let shown = hub.session_list_for_client(|_| true);
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].history_unavailable.as_deref(), Some("no ledger"));
+        assert!(hub.session_list().is_empty());
+        assert!(hub.session_info("s").is_none());
+        assert!(hub.is_left_out("s") && hub.is_left_out("gone"));
+        assert!(hub.actor_may_act("s").is_err());
+        assert!(hub.actor_may_act("gone").is_ok());
+        hub.admit_left_out("s");
+        assert!(hub.session_list_for_client(|_| true).is_empty());
+    }
+}

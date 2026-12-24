@@ -93,6 +93,14 @@ pub(super) async fn locate_transcripts(args: &ServeArgs, store: &Store) -> anyho
     Ok(())
 }
 
+/// Find out which sessions left the main Store for an actor, before anything
+/// reads a session row. A ledger that cannot be read now makes its sessions
+/// unavailable, not the start.
+pub(super) async fn settle_session_marks(args: &ServeArgs, store: &Store) -> anyhow::Result<()> {
+    let settled = store.settle_session_marks(home_directory(args)?).await;
+    settled.context("finding the sessions that moved to an actor")
+}
+
 /// Tell the Hub which sessions have their transcript in the ledger, before it
 /// takes any output of them. A cold session learns the rest with its history.
 pub(super) async fn keep_moved_output(store: &Store, hub: &Hub) -> anyhow::Result<()> {
@@ -106,6 +114,9 @@ pub(super) async fn keep_moved_output(store: &Store, hub: &Hub) -> anyhow::Resul
     });
     let moved = store.moved_sessions().await;
     for id in moved.context("listing the moved sessions")? {
+        if hub.is_left_out(&id) {
+            continue;
+        }
         hub.keep_output_in_ledger(&id);
         if held.contains(&id) {
             hub.output_failed_before(&id);

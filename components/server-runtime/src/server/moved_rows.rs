@@ -178,10 +178,15 @@ pub(super) fn may_delete(hub: &Hub, session_id: &str) -> Result<(), String> {
 }
 
 /// Before the Hub restores its sessions: apply what a crash left behind. A
-/// session that cannot be brought up to date is held, and the others start.
+/// session that cannot be brought up to date is held, and the others start. One
+/// that is left out keeps its rows as they are.
 pub async fn catch_up(store: &Store) -> anyhow::Result<Vec<String>> {
+    let left_out = store.left_out_sessions().await?;
     let mut behind = Vec::new();
     for id in store.moved_sessions().await? {
+        if left_out.contains_key(&id) {
+            continue;
+        }
         if let Err(error) = apply(store, &id, Seen::AtStart).await {
             tracing::error!(session = %id, error = %format!("{error:#}"), "the rows of a moved session are not applied");
             behind.push(id);

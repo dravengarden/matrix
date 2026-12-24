@@ -376,6 +376,9 @@ pub(super) async fn held(store: &Store, session: &str) -> Result<Vec<(String, St
 /// When the Store fails.
 pub async fn hold_open(store: &Store, hub: &Hub) -> Result<()> {
     for (session, transfer, record) in open(store).await? {
+        if hub.is_left_out(&session) {
+            continue;
+        }
         let found = match record {
             Ok(record) => match record.holds() {
                 Some(draft) => hub.hold_restored_draft(&session, draft),

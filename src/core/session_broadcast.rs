@@ -61,7 +61,7 @@ fn build_session_list(
     keep: impl Fn(Option<&str>) -> bool,
     for_client: bool,
 ) -> Vec<SessionMeta> {
-    order
+    let mut list: Vec<_> = order
         .iter()
         .filter_map(|id| {
             sessions.get(id).and_then(|s| {
@@ -74,7 +74,14 @@ fn build_session_list(
                 })
             })
         })
-        .collect()
+        .collect();
+    if for_client {
+        let left_out = hub.left_out_rows().into_iter();
+        let shown = left_out
+            .filter(|meta| !meta.is_orchestrated_child() && keep(meta.owner_user_id.as_deref()));
+        list.extend(shown.map(SessionMeta::for_client));
+    }
+    list
 }
 
 impl Hub {
