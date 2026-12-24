@@ -880,6 +880,21 @@ fn a_normal_turn_a_stop_or_a_retry_of_a_person_lifts_the_hold() {
         state = decide(&state, command).unwrap().state;
     }
     assert!(state.restart.as_ref().unwrap().held);
+    let another = Command::Submit {
+        new: New {
+            kind: Kind::Timer,
+            ..new("x")
+        },
+        origin: Some(Origin::Automation),
+        by: Origin::controller("wakeup"),
+        front: false,
+        managed: false,
+    };
+    let waits = decide(&state, another).unwrap();
+    assert_eq!((sends(&waits), waits.state.queue.len()), (0, 1));
+    assert!(waits.state.holds_unasked_head());
+    let lifted = decide(&waits.state, Command::LiftHold).unwrap().state;
+    assert!(!lifted.holds_unasked_head() && !state.holds_unasked_head());
     let again = Effect::Wake {
         id: "d".into(),
         at_ms: 5,

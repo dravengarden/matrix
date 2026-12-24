@@ -75,6 +75,7 @@ fn head(state: &State, context: &Context) -> Option<ActorHead> {
         reason: state.returned_head().and_then(|back| back.reason.clone()),
         cut_off: state.cut_off(),
         stop_asked: state.stop_asked,
+        failed_again: state.holds_unasked_head(),
     })
 }
 

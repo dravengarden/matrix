@@ -1179,10 +1179,19 @@ reported everything it has. It sends nothing. In this order:
    the worker never confirmed the prompt. If the transcript shows it, the record
    is retired. Otherwise the text becomes a draft that only a person sends.
 
+While the Machine keeps output that is not stored yet, none of the three decides
+anything: the echo may be in it
+(`an_open_prompt_waits_for_the_output_that_the_machine_keeps`).
+
 A record is retired only after the actor has stored the result, so a crash at any
 point repeats the comparison. One limit stays: if the report of a normal turn end
 or of `LiftHold` is lost, automatic prompts stay held until a person writes or the
-next turn ends normally. That is too strict, never too loose. A stop that was lost
+next turn ends normally. That is too strict, never too loose. The queue shows why:
+`wait_reason::FAILED_AGAIN`, or `STOPPED` for an interrupted session
+(`an_actor_whose_session_failed_again_shows_why_its_prompt_waits`). It is only
+shown and changes nothing about what leaves. Still missing: the line in the
+transcript that the Hub writes once for the first prompt it holds
+(`Event::AutomaticPromptsWait` has no reader yet). A stop that was lost
 comes from the Hub's stored note.
 
 At the live start `Reports::show_all` runs before a Machine connects and before an

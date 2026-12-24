@@ -1033,6 +1033,9 @@
     "call:set_resource_wait": 2,
     "setting:SESSION_RESOURCE_WAIT_PREFIX": 1
   },
+  "components/server-runtime/src/server/session_maintenance/actor_queues.rs": {
+    "call:set_resource_wait": 2
+  },
   "components/server-runtime/src/server/session_provider_updates.rs": {
     "call:clear_provider_generation_missing": 3,
     "call:publish_provider_update_offers": 1,

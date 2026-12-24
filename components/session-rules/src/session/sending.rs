@@ -56,6 +56,18 @@ impl State {
             && head.is_some_and(|head| head.request.is_none())
     }
 
+    /// Whether the head is an automatic prompt that waits because the session
+    /// failed again after an automatic restart ([`stop::Unasked::Held`]).
+    #[must_use]
+    pub fn holds_unasked_head(&self) -> bool {
+        self.identity.counts_restarts
+            && self.queue.first().is_some_and(|head| {
+                let cmid = head.cmid.as_deref().filter(|_| head.kind.unasked());
+                let unasked = |cmid| (self.stop).unasked(self.status, self.restart.as_ref(), cmid);
+                head.request.is_none() && cmid.map(unasked) == Some(stop::Unasked::Held)
+            })
+    }
+
     #[must_use]
     pub fn is_steered(&self, id: &str) -> bool {
         self.steered.iter().any(|held| held.id == id)
