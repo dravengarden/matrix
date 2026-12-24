@@ -236,6 +236,18 @@ impl Store {
             .collect()
     }
 
+    /// How many old rows these sessions have together, counted in an index.
+    pub(super) async fn transcript_rows_of(&self, sessions: &[String]) -> Result<i64> {
+        let db = self.transcript_source()?;
+        sql::query_scalar(
+            "SELECT count(*) FROM events WHERE session_id IN (SELECT value FROM json_each(?1))",
+        )
+        .bind(serde_json::to_string(sessions)?)
+        .fetch_one(&db.pool)
+        .await
+        .context("count the old rows of moved transcripts")
+    }
+
     pub async fn transcript_row_count(&self, session_id: &str) -> Result<u64> {
         let db = self.transcript_source()?;
         let rows: i64 = sql::query_scalar("SELECT count(*) FROM events WHERE session_id = ?1")

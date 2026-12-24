@@ -309,9 +309,6 @@ impl Store {
     /// Both are counted in indexes. Nothing changes while the ledger cannot say.
     pub(in crate::store) async fn moved_row_difference(&self) -> Result<i64> {
         let marks = self.transcript_marks().await?;
-        let StorageBackend::Sqlite(db) = &self.backend else {
-            return Ok(0);
-        };
         // Until a move is decided, the old rows are the session's.
         let moved = marks
             .into_iter()
@@ -336,13 +333,7 @@ impl Store {
                 return Ok(0);
             }
         };
-        let old: i64 = sql::query_scalar(
-            "SELECT count(*) FROM events WHERE session_id IN (SELECT value FROM json_each(?1))",
-        )
-        .bind(serde_json::to_string(&moved)?)
-        .fetch_one(&db.pool)
-        .await
-        .context("count the old rows of moved transcripts")?;
+        let old = self.transcript_rows_of(&moved).await?;
         Ok(kept - old)
     }
 
