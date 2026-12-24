@@ -250,10 +250,7 @@ pub async fn try_advance_agent(
         provider_account_id: account.into(),
     };
     let op = uuid::Uuid::new_v4().to_string();
-    store
-        .plan_agent_advance(&key, &op, &from, &to)
-        .await
-        .unwrap();
+    store.plan_agent_advance(&key, &op, &from, &to).await?;
     store
         .phase_agent_advance(&key, &op, "planned", "stop_requested", None)
         .await
@@ -417,7 +414,8 @@ impl TranscriptHome {
             positions: positions.collect(),
             open_rows: Vec::new(),
         };
-        let gate = Gate::switched(floor);
+        // The second has an account in a whole Controller without a login.
+        let gate = Gate::switched(floor).moving(&["codex", "matrix-pi-openai"]);
         finish(&gate, store, &self.ledger, id, handover, 1)
             .await
             .unwrap();

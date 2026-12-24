@@ -16,6 +16,10 @@ Store of 2026-12-23. `store/` means `components/store/src/store/`, `rt/` means
 | Automations (owner: the accounts track) | Moved already: `automation:<id>`, Pack `automation`. Left are the import of old rows, the browser preferences and the engine | Old rows any time; preferences with the push subscriptions; the engine with the sessions it starts, Claude in Stage 8 | None of its own so far |
 | Experiments | Definitions: Core rows. Assignment: with its `session` | Definitions as a whole, apart from the sessions; assignments with each session | 5 for the definitions |
 
+Transcripts move one session at a time and by provider, not as a domain. The plan is
+in [transcript-reads.md](transcript-reads.md#plan). The observed subagents stay in the
+main Store until the second timeline exists.
+
 Common to all, and as for preferences: a mark in the main Store closes the old
 tables, all rows are read, one ledger commit stores and compares them, and that
 commit decides. It can be repeated until then. If the ledger is missing after the
