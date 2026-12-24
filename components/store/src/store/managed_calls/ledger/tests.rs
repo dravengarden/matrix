@@ -1,3 +1,5 @@
+use std::{collections::BTreeSet, os::unix::process::ExitStatusExt as _};
+
 use rand::{Rng as _, SeedableRng as _, rngs::StdRng};
 
 use super::*;
@@ -7,7 +9,7 @@ use crate::{
     managed_calls::lifecycle::State,
     store::{
         fixtures::{managed_call, managed_call_in, session},
-        preferences::faults::failing_at,
+        preferences::faults::{KILL_AT, failing_at},
     },
 };
 
@@ -62,11 +64,17 @@ async fn history(store: &Store, rng: &mut StdRng) -> Vec<Record> {
         let next = [
             State::Starting,
             State::Running,
+            State::WaitingInput,
+            State::Stopping,
             State::Completed,
             State::Failed,
             State::Cancelled,
-        ][rng.gen_range(0..5)];
-        let next = managed_call_in(&all[at], next, step);
+        ][rng.gen_range(0..7)];
+        let mut next = managed_call_in(&all[at], next, step);
+        if rng.gen_bool(0.1) {
+            next = managed_call_in(&all[at], all[at].state, step);
+            next.cancel_requested_at_ms = Some(step);
+        }
         if store
             .advance_managed_call(&all[at], &next)
             .await
@@ -76,15 +84,6 @@ async fn history(store: &Store, rng: &mut StdRng) -> Vec<Record> {
         }
     }
     all
-}
-
-async fn finish(store: &Store, all: &mut [Record], but: usize) {
-    let open = all.iter_mut().filter(|call| !call.state.terminal());
-    for call in open.skip(but) {
-        let next = managed_call_in(call, State::Failed, 500);
-        assert!(store.advance_managed_call(call, &next).await.unwrap());
-        *call = next;
-    }
 }
 
 fn records(entries: Vec<Entry>) -> Vec<Record> {
@@ -187,49 +186,65 @@ async fn same_answers(store: &Store, ledger: &Ledger, all: &[Record]) {
     }
 }
 
+/// What was told is settled, and the notices are in the ledger.
+async fn notices_first(store: &Store, path: &Path, ledger: &Ledger, floor: &Path) {
+    let settled = "UPDATE managed_call_notices SET state='consumed'";
+    store.execute_for_test(settled).await.unwrap();
+    let moved = store.move_notices_for_test(path, ledger, floor).await;
+    moved.unwrap();
+}
+
+fn reads_format(floor: &Path, reader: u32) {
+    let text = format!(r#"{{"schema":1,"readerSchema":{reader}}}"#);
+    std::fs::write(floor, text).unwrap();
+}
+
+/// Every call moves in the state that it has, or none does.
 #[tokio::test]
-async fn only_ended_calls_move() {
+async fn open_calls_move_as_they_are() {
+    let mut states = BTreeSet::new();
     for seed in 0..6 {
         let mut rng = StdRng::seed_from_u64(seed);
         let dir = tempfile::tempdir().unwrap();
         let store = store(dir.path()).await;
         let ledger = home(dir.path());
         let (path, floor) = (dir.path().join("home"), dir.path().join("floor"));
-        let reads = |reader: u32| {
-            let text = format!(r#"{{"schema":1,"readerSchema":{reader}}}"#);
-            std::fs::write(&floor, text).unwrap();
-        };
+        store
+            .execute_for_test(
+                "INSERT INTO session_widget_clears(session_id,generation) VALUES('b',4)",
+            )
+            .await
+            .unwrap();
         let mut all = history(&store, &mut rng).await;
         for call in all.iter().filter(|call| call.state.terminal()).step_by(4) {
             let parent = &call.placement.parent_session_id;
             let hidden = store.dismiss_managed_call(parent, &call.call_id, true);
             assert!(hidden.await.unwrap());
         }
-        let ids = ["a", "call-last", "child-last", "last"];
+        let ids = ["b", "call-last", "child-last", "last"];
         let (last, request) = managed_call(ids, "look", true, 400);
         store.admit_managed_call(&last, &request).await.unwrap();
         all.push(last);
-        finish(&store, &mut all[..], 1).await;
-        let last = all.iter().position(|call| !call.state.terminal()).unwrap();
+        states.extend(all.iter().map(|call| call.state.code()));
 
-        reads(ledger_format::CALLS);
+        reads_format(&floor, ledger_format::CALLS);
+        let early = store.move_calls_for_test(&path, &ledger, &floor).await;
+        assert!(format!("{:#}", early.unwrap_err()).contains("the notices are not in the ledger"));
+        notices_first(&store, &path, &ledger, &floor).await;
         assert!(store.move_calls(&path, &ledger, &floor).await.is_err());
-        let open = store.move_calls_for_test(&path, &ledger, &floor).await;
-        assert!(format!("{:#}", open.unwrap_err()).contains("1 calls are not over"));
-        finish(&store, &mut all[last..=last], 0).await;
-        reads(ledger_format::CALLS - 1);
+        reads_format(&floor, ledger_format::CALLS - 1);
         let early = store.move_calls_for_test(&path, &ledger, &floor).await;
         assert!(early.is_err());
-        reads(ledger_format::CALLS);
-        let id = all[last].call_id.clone();
-        let parent = all[last].placement.parent_session_id.clone();
+        reads_format(&floor, ledger_format::CALLS);
+        let id = all.iter().find(|call| call.state.terminal()).unwrap();
+        let (parent, id) = (&id.placement.parent_session_id, &id.call_id);
         for (point, hide) in [
             ("after the mark", true),
             ("before the ledger commit", false),
         ] {
             let moved = failing_at(point, store.move_calls_for_test(&path, &ledger, &floor));
             assert!(moved.await.is_err(), "{point}");
-            let hidden = store.dismiss_managed_call(&parent, &id, hide).await;
+            let hidden = store.dismiss_managed_call(parent, id, hide).await;
             assert!(hidden.unwrap(), "a failed move holds nothing up");
         }
         let main = CallTables::read_main(&store).await.unwrap();
@@ -238,11 +253,149 @@ async fn only_ended_calls_move() {
             moved.unwrap();
             assert!(ledger.read(CallTables::read).unwrap() == main);
         }
+        let last = ledger.read(|db| reads::one(db, "call-last")).unwrap();
+        let last = last.unwrap();
+        assert_eq!((last.clear_generation, last.told), (4, false));
+
+        // Another process that does not know of the move still sees the old rows.
+        let url = format!("sqlite://{}", dir.path().join("main.sqlite").display());
+        let unaware = Store::connect(&url, dir.path().join("artifacts")).await;
+        let unaware = unaware.unwrap();
+        same_answers(&unaware, &ledger, &all).await;
         same_answers(&store, &ledger, &all).await;
-        let late = store.dismiss_managed_call(&parent, &id, true).await;
-        assert!(late.is_err());
         let (late, request) = managed_call(["a", "late", "late", "late"], "look", true, 900);
-        assert!(store.admit_managed_call(&late, &request).await.is_err());
+        for store in [&unaware, &store] {
+            let hidden = store.dismiss_managed_call(parent, id, true).await;
+            assert!(hidden.is_err());
+            assert!(store.admit_managed_call(&late, &request).await.is_err());
+        }
+    }
+    let every = ["queued", "starting", "running", "waiting_input", "stopping"];
+    assert!(
+        every.iter().all(|state| states.contains(state)),
+        "{states:?}"
+    );
+}
+
+/// One call that the actor could not go on with keeps all of them where they are.
+#[tokio::test]
+async fn a_call_that_does_not_fit_keeps_all_in_the_main_store() {
+    const TOLD: &str = "INSERT INTO managed_call_notices \
+        (completion_id,call_id,parent_session_id,state,created_at_ms,updated_at_ms) \
+        VALUES('call-notice:c1','c1','a','consumed',1,1)";
+    for (change, why) in [
+        (TOLD.to_owned(), "it is not over"),
+        (
+            rewrite("json_set(document,'$.state','paused')"),
+            "cannot move",
+        ),
+        (rewrite("document || ' '"), "in another way"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path()).await;
+        let ledger = home(dir.path());
+        let (path, floor) = (dir.path().join("home"), dir.path().join("floor"));
+        reads_format(&floor, ledger_format::CALLS);
+        for call in ["c0", "c1"] {
+            let (record, request) = managed_call(["a", call, call, call], "look", true, 1);
+            store.admit_managed_call(&record, &request).await.unwrap();
+        }
+        store.execute_for_test(&change).await.unwrap();
+        notices_first(&store, &path, &ledger, &floor).await;
+        // The checksum is what a release that writes such a row would store.
+        let StorageBackend::Sqlite(db) = &store.backend else {
+            unreachable!()
+        };
+        let document = "SELECT document FROM managed_agent_calls WHERE call_id='c1'";
+        let document: String = sql::query_scalar(document)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        let digest = checksum(&document);
+        let sql =
+            format!("UPDATE managed_agent_calls SET document_sha256='{digest}' WHERE call_id='c1'");
+        store.execute_for_test(&sql).await.unwrap();
+
+        let moved = store.move_calls_for_test(&path, &ledger, &floor).await;
+        let error = format!("{:#}", moved.unwrap_err());
+        assert!(error.contains(why) && error.contains("c1"), "{error}");
+        assert!(!store.calls_tell_themselves().await.unwrap());
+        let (kept, _) = managed_call(["a", "c0", "c0", "c0"], "look", true, 1);
+        let next = managed_call_in(&kept, State::Starting, 2);
+        assert!(store.advance_managed_call(&kept, &next).await.unwrap());
+    }
+}
+
+fn rewrite(document: &str) -> String {
+    format!("UPDATE managed_agent_calls SET document={document} WHERE call_id='c1'")
+}
+
+const DIR: &str = "MATRIX_TEST_CALLS_DIR";
+const ONLY_NOTICES: &str = "MATRIX_TEST_CALLS_ONLY_NOTICES";
+
+/// A start that moves the calls.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "the child process of the test below"]
+async fn child() {
+    let dir = std::path::PathBuf::from(std::env::var_os(DIR).expect(DIR));
+    let store = store(&dir).await;
+    let (path, floor) = (dir.join("home"), dir.join("floor"));
+    reads_format(&floor, ledger_format::CALLS);
+    let at = Some(path.clone());
+    store
+        .locate_domain::<NoticeTables>(at.clone())
+        .await
+        .unwrap();
+    store.locate_domain::<CallTables>(at).await.unwrap();
+    let ledger = home(&dir);
+    if std::env::var_os(ONLY_NOTICES).is_some() {
+        return notices_first(&store, &path, &ledger, &floor).await;
+    }
+    let moved = store.move_calls_for_test(&path, &ledger, &floor).await;
+    moved.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_killed_move_leaves_all_calls_or_none() {
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let start = |dir: &Path| {
+        let mut start = std::process::Command::new(std::env::current_exe().unwrap());
+        start
+            .args([&format!("{module}::child"), "--exact", "--ignored"])
+            .env(DIR, dir)
+            .stdout(std::process::Stdio::null());
+        start
+    };
+    for (point, stored) in [
+        ("after the mark", false),
+        ("before the ledger commit", false),
+        ("after the ledger commit", true),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let first = store(dir).await;
+        history(&first, &mut StdRng::seed_from_u64(9)).await;
+        let ready = start(dir).env(ONLY_NOTICES, "1").status().unwrap();
+        assert!(ready.success(), "{ready}");
+        let main = CallTables::read_main(&first).await.unwrap();
+        assert!(main.calls.iter().any(Stored::active));
+        for kill_at in [point, "never"] {
+            let status = start(dir).env(KILL_AT, kill_at).status().unwrap();
+            let killed = kill_at != "never";
+            assert_eq!(status.signal(), killed.then_some(9), "{point}: {status}");
+            assert_eq!(status.success(), !killed, "{point}: {status}");
+            assert!(
+                CallTables::read_main(&first).await.unwrap() == main,
+                "{point}"
+            );
+            let db = Connection::open(dir.join("home/home.sqlite3")).unwrap();
+            let rows = CallTables::read(&db).unwrap();
+            if killed && !stored {
+                assert!(rows.calls.is_empty(), "{point}");
+            } else {
+                assert!(rows == main, "{point}");
+            }
+        }
     }
 }
 

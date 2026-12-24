@@ -2672,17 +2672,41 @@ code shares are in `managed_calls/rules.rs`.
   13 MB. A result of 1 MiB was tested.
 
 What moves with format 17: calls, review inputs and their sources, with the bytes of
-their documents. The move is refused while a call is not over. Afterwards the main
-Store takes no new row and no change.
+their documents. Afterwards the main Store takes no new row and no change.
+
+**Open calls move too, in the state that they have.** They move while a Controller
+starts. At that moment an open call is only a row: no runner has it in hand. One
+ledger commit takes all calls. The import sends and runs nothing. Then the recovery
+of the same start finds the calls in the ledger and goes on as today. What is
+uncertain stays uncertain. There are no readers that merge both places: every
+question goes to the one place that has the calls.
+
+- **When:** in `start_home_actors` (`components/server/src/server.rs`), after the
+  notices moved and before `agents::startup` and `start_session_recovery`.
+  `Coordinator::start` closes the time for it: a later move is refused.
+- **All or nothing.** The main Store keeps all calls, and stays in charge, if one call
+  cannot be read, is open although its parent has a notice of its end, or has a
+  document that this release would write in another way.
+- **An open call also gets** the owner who gets the push (nobody for a system session)
+  and the clear generation that its parent has now. The parent hears of a call that
+  outlives a clear, as today.
+- **The parent is told once.** The actor tells it in the commit of the end, so
+  `notify_parent` does nothing for a call in the ledger, or if its place is unknown.
+- **No answer about the place is an error**, never an empty list.
 
 Before it is switched on:
 
 1. Formats 13 (sessions) and 14 (notices), and the leases of both sessions (Slice 3).
-2. **A moment without an open call.** On a busy host there may be none. The other way
-   is in "Move and return": old calls end in the old tables, new ones start as actors.
-   It needs readers that merge both. Which one to build is not decided.
-3. The runner, the coordinator, cancel, `result` and the list use the actor. Clear and
-   purge do too.
+   The import of the sessions has to give parent and child of every open call their
+   lease, because the import of the calls sends nothing.
+2. The notices still move only when none is open. An unread notice in a busy session
+   holds up its own move, and with it the calls. Whether open notices move like open
+   calls is not decided.
+3. The start looks for the place of the calls, connects the actors and calls the
+   import. Runner, cancel, the list and `dismiss` use `store/managed_calls/place.rs`,
+   which asks the right place. Admission, `result` (`Read`), Clear and purge are not
+   connected yet. Until then Clear fails for a session with moved calls, and a new call
+   is refused.
 4. The notifications take the ends from the ledger. `Take` may be repeated.
 5. These readers of the old tables read the ledger: `session_work`, the audit's
    `completed-calls`, Evals, retained session IDs and artifacts, purges of native
@@ -2691,7 +2715,11 @@ Before it is switched on:
    approval is granted before its call exists, and its last step looks for the call in
    the main Store.
 
-- Verified-by: `test:components/store/src/store/managed_calls/ledger/tests.rs::only_ended_calls_move`
+- Verified-by: `test:components/store/src/store/managed_calls/ledger/tests.rs::open_calls_move_as_they_are`
+- Verified-by: `test:components/store/src/store/managed_calls/ledger/tests.rs::a_call_that_does_not_fit_keeps_all_in_the_main_store`
+- Verified-by: `test:components/store/src/store/managed_calls/ledger/tests.rs::a_killed_move_leaves_all_calls_or_none`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/runner/recovery/import_tests.rs::imported_calls_recover_as_they_do_today`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/runner/recovery/import_tests.rs::calls_move_only_before_the_first_runner`
 - Verified-by: `test:components/store/src/store/managed_calls/ledger/tests.rs::the_commit_looks_again`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/calls.rs::a_call_does_what_it_does_today`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/calls.rs::a_call_outlives_a_clear`
@@ -2719,8 +2747,10 @@ afterwards: a prompt with `MayHaveSent`.
 
 #### Move and return
 
-A running call has no idle point like a session, and new calls start all the time.
-So its owner is decided **when it is created and never changes**:
+Managed calls move at once, at a start, as described for the actor `call:<id>`. The
+steps below are for the other kinds. A running one has no idle point like a session,
+and new ones start all the time. So its owner is decided **when it is created and
+never changes**:
 
 1. One release can read and write calls, tasks and watches in the ledger. The
    floor is set. The ledger gets a new format number, the next free one when this

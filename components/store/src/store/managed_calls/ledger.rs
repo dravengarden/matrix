@@ -11,6 +11,7 @@ use crate::{
     ledger_format,
     store::{
         ledger_place::{Domain, Place},
+        notices::ledger::NoticeTables,
         task_notifications::Intent,
     },
     task_notifications::Occurrence,
@@ -411,8 +412,8 @@ pub fn forget(tx: &Tx<'_>, call: &str) -> Result<()> {
     Ok(())
 }
 
-/// Every row, sorted. The occurrences stay behind: the main Store delivers its
-/// own.
+/// Every row, sorted, in the state that it has. The occurrences stay behind: the
+/// main Store delivers its own.
 #[derive(Clone, PartialEq)]
 pub struct Rows {
     calls: Vec<Stored>,
@@ -422,18 +423,43 @@ pub struct Rows {
     sources: Vec<(String, String, String)>,
 }
 
+/// Only an open call still needs to know who hears of its end, and in which
+/// conversation. Nobody hears of the calls of a system session or of nobody.
 const MAIN: &str = "SELECT c.admission_order, c.call_id, c.parent_session_id, c.request_id, \
      c.request_document, c.child_session_id, c.state, c.revision, c.document, c.document_sha256, \
      c.owner_turn, c.dismissed, \
-     EXISTS(SELECT 1 FROM managed_call_notices n WHERE n.call_id = c.call_id) AS told \
-     FROM managed_agent_calls c ORDER BY c.admission_order";
+     EXISTS(SELECT 1 FROM managed_call_notices n WHERE n.call_id = c.call_id) AS told, \
+     CASE WHEN c.state NOT IN ('completed', 'failed', 'cancelled') AND NOT s.system \
+         THEN s.owner_user_id END AS owner, \
+     CASE WHEN c.state NOT IN ('completed', 'failed', 'cancelled') \
+         THEN COALESCE(g.generation, 0) ELSE 0 END AS clear_generation \
+     FROM managed_agent_calls c \
+     LEFT JOIN sessions s ON s.id = c.parent_session_id \
+     LEFT JOIN session_widget_clears g ON g.session_id = c.parent_session_id \
+     ORDER BY c.admission_order";
+
+/// Whether the actor can go on exactly where the main Store is.
+fn fits(call: &Stored) -> Result<()> {
+    let entry = call.clone().decode()?;
+    if !call.active() {
+        return Ok(());
+    }
+    ensure!(!entry.told, "its parent has a notice, but it is not over");
+    // A change names the version that it saw. The main Store would refuse every
+    // change of this one.
+    ensure!(
+        digest(&entry.record)? == call.document_sha256,
+        "this release writes it in another way"
+    );
+    Ok(())
+}
 
 impl Domain for CallTables {
     const FORMAT: u32 = ledger_format::CALLS;
     type Rows = Rows;
 
     fn place(store: &Store) -> &Place<Self> {
-        &store.moved.calls
+        &store.moved.calls.place
     }
 
     async fn read_main(store: &Store) -> Result<Rows> {
@@ -441,11 +467,8 @@ impl Domain for CallTables {
             bail!("only the calls of a SQLite Store move")
         };
         let calls: Vec<Stored> = sql::query_as(MAIN).fetch_all(&db.pool).await?;
-        let open = calls.iter().filter(|call| call.active()).count();
-        ensure!(open == 0, "{open} calls are not over yet");
         for call in &calls {
-            let entry = call.clone().decode();
-            entry.with_context(|| format!("the call {} cannot be read", call.call_id))?;
+            fits(call).with_context(|| format!("the call {} cannot move", call.call_id))?;
         }
         let inputs = "SELECT parent_session_id, input_identity, call_id FROM managed_review_inputs \
                       ORDER BY 1, 2";
@@ -495,12 +518,15 @@ const FENCED: [&str; 3] = [
 ];
 
 impl Store {
-    /// Move the calls into the ledger of the open Home. Refused while a call is
-    /// not over: it ends in the main Store.
+    /// Move all calls into the ledger of the open Home, each as it is. An open call
+    /// is only a row while the Controller starts, so this comes before
+    /// `calls_may_run`. Nothing is sent or run: the recovery of this start then
+    /// finds the same calls in the ledger.
     ///
     /// # Errors
-    /// `rollback_release_unverified` until this release and this host allow it.
-    /// A failure leaves them in the main Store.
+    /// `rollback_release_unverified` until this release and this host allow it. When
+    /// one call cannot be taken over as it is, none is. A failure leaves them in the
+    /// main Store.
     pub async fn move_calls(&self, home: &Path, ledger: &Ledger, floor: &Path) -> Result<()> {
         self.move_calls_as(home, ledger, floor, ledger_format::WRITES)
             .await
@@ -536,7 +562,12 @@ impl Store {
         if self.stay::<CallTables>().await?.home().is_some() {
             return Ok(());
         }
-        // Before the mark, so that open work is not even held up.
+        self.moved.calls.none_runs()?;
+        // The end of a call goes to the actor of the notices, and the recovery of
+        // the old ones asks for the call.
+        let notices = self.stay::<NoticeTables>().await?.home().is_some();
+        ensure!(notices, "the notices are not in the ledger");
+        // Before the mark, so that a refusal does not even hold anything up.
         CallTables::read_main(self).await?;
         self.fence_moved::<CallTables>(&FENCED, &["INSERT", "UPDATE"])
             .await?;

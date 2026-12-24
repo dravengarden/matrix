@@ -1609,9 +1609,6 @@
     "call:release_sessions": 1,
     "ordering:folders": 2
   },
-  "components/store/src/store/managed_calls.rs": {
-    "call:admit_managed_call_in_turn": 1
-  },
   "components/store/src/store/managed_calls/approvals.rs": {
     "call:bump_revision": 5,
     "call:insert_approval_notice": 2,
@@ -1645,6 +1642,9 @@
   "components/store/src/store/managed_calls/peer_approval_notices.rs": {
     "call:commit_peer_notice_and_retire_watches": 2,
     "sql:update:sessions": 2
+  },
+  "components/store/src/store/managed_calls/place.rs": {
+    "call:admit_managed_call_in_turn": 1
   },
   "components/store/src/store/memory_settings_migration.rs": {
     "setting:SESSION_TOOLS_PREFIX": 2,

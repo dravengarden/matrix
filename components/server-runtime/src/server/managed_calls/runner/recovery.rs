@@ -2,6 +2,8 @@
 use std::{sync::Arc, time::Duration};
 
 use super::{AppState, Record, Store, ensure_runner};
+#[cfg(test)]
+use super::{Step, lost_prompt, next_step};
 
 /// Remove restored queue rows whose call already ended or is unknown.
 /// Withdrawal before a terminal write is persisted best-effort, so a crash
@@ -47,3 +49,32 @@ async fn open_calls(state: &AppState, store: &Store) -> Vec<Record> {
         Vec::new()
     })
 }
+
+/// [`recover`] without its pauses, one call after the other, until each is over
+/// or waits for something.
+#[cfg(test)]
+pub(in crate::server) async fn recover_until_it_waits(state: &Arc<AppState>) {
+    let store = state.store.as_ref().unwrap();
+    withdraw_ended(state, store).await;
+    for record in open_calls(state, store).await {
+        let parent = &record.placement.parent_session_id;
+        let mut follow = lost_prompt::Follow::default();
+        let mut steps = 0;
+        loop {
+            let now = store.managed_call(parent, &record.call_id).await;
+            let now = now.unwrap().unwrap();
+            if !matches!(
+                next_step(state, store, &now, &mut follow).await,
+                Step::Again
+            ) {
+                break;
+            }
+            steps += 1;
+            assert!(steps < 20, "{} never waits", record.call_id);
+        }
+    }
+    super::super::notice_delivery::recover_in(&state.hub, store).await;
+}
+
+#[cfg(test)]
+mod import_tests;

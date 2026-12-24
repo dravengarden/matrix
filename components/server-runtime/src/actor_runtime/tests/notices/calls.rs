@@ -1,5 +1,13 @@
 //! `call:<id>` beside the notices and made-up sessions, compared with what the
 //! main Store does with the same requests.
+use std::{
+    pin::Pin,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
 use anyhow::Context as _;
 
 use super::*;
@@ -9,12 +17,15 @@ use crate::managed_calls::{
 };
 use crate::server::call_actor::{self, Admit, CallActor, Command as Call};
 use crate::store::fixtures::{managed_call, managed_call_in};
-use crate::store::managed_calls::ledger::{self as call_rows, CallTables, reads};
+use crate::store::managed_calls::{
+    CallCommands,
+    ledger::{self as call_rows, CallTables, reads},
+};
 use crate::store::{Store, completion_id_for_call};
 
 const PARENTS: [&str; 2] = ["a", "b"];
 
-async fn calls_home(path: &Path) -> Result<Host> {
+pub(crate) async fn calls_home(path: &Path) -> Result<Host> {
     let host = home(path).await?.with_rust_actor(CallActor);
     host.ledger().install_core::<CallTables>()?;
     Ok(host)
@@ -40,6 +51,67 @@ fn advance(from: &Record, steps: &[Record]) -> Call {
         revision: from.revision,
         digest: call_rows::digest(from).unwrap(),
         steps: steps.to_vec(),
+    }
+}
+
+/// The parent is gone, and its session says so.
+pub(crate) async fn delete_session(host: &Host, id: &str) -> Result<()> {
+    let actor = format!("session:{id}");
+    let turn = Turn {
+        component: Some("fake-session"),
+        input: json!(Does::Refuse(Some(Refusal::Deleted))),
+        ..request(host.ledger().epoch(), &actor, "deleted", 0)
+    };
+    host.turn_reply(&turn, None).await?;
+    Ok(())
+}
+
+/// The way from the Store to the actors.
+pub(crate) struct Commands {
+    host: Arc<Host>,
+    turns: AtomicUsize,
+}
+
+impl Commands {
+    pub(crate) fn new(host: Arc<Host>) -> Self {
+        let turns = AtomicUsize::new(0);
+        Self { host, turns }
+    }
+
+    async fn say(&self, id: &str, call: Call) -> Result<call_actor::Reply> {
+        let turn = self.turns.fetch_add(1, Ordering::Relaxed);
+        say(&self.host, &format!("store/{turn}"), id, &call).await
+    }
+}
+
+type Said<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
+
+impl CallCommands for Commands {
+    fn advance<'a>(&'a self, from: &'a Record, steps: &'a [Record]) -> Said<'a, bool> {
+        Box::pin(async move {
+            match self.say(&from.call_id, advance(from, steps)).await? {
+                call_actor::Reply::Call { .. } => Ok(true),
+                call_actor::Reply::Stale => Ok(false),
+                other => anyhow::bail!("{other:?}"),
+            }
+        })
+    }
+
+    fn reserve<'a>(&'a self, call: &'a str, identity: &'a str) -> Said<'a, String> {
+        Box::pin(async move {
+            let identity = identity.to_owned();
+            match self.say(call, Call::Reserve { identity }).await? {
+                call_actor::Reply::Source { call } => Ok(call),
+                other => anyhow::bail!("{other:?}"),
+            }
+        })
+    }
+
+    fn dismiss<'a>(&'a self, call: &'a str, dismissed: bool) -> Said<'a, bool> {
+        Box::pin(async move {
+            let said = self.say(call, Call::Dismiss { dismissed }).await?;
+            Ok(matches!(said, call_actor::Reply::Call { .. }))
+        })
     }
 }
 

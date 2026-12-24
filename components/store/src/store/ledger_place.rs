@@ -168,7 +168,7 @@ pub(in crate::store) struct Places {
     pub(super) notices: Place<super::notices::ledger::NoticeTables>,
     pub(super) watches: Place<super::notices::watches::WatchTables>,
     pub(super) tasks: Place<super::tasks::TaskTables>,
-    pub(super) calls: Place<super::managed_calls::ledger::CallTables>,
+    pub(super) calls: super::managed_calls::place::Calls,
     /// Held during the deletion of a user, and while finishing an earlier one.
     pub(super) deletions: Mutex<()>,
 }

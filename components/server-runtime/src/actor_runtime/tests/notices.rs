@@ -20,13 +20,13 @@ use crate::store::notices::watches::{MOST, WatchTables};
 const ACTOR: &str = "notices:s";
 const SESSION: &str = "session:s";
 
-mod calls;
+pub(crate) mod calls;
 mod tasks;
 
 struct FakeSession;
 
 #[derive(Default, Serialize, Deserialize)]
-struct Sessions {
+pub(crate) struct Sessions {
     refuse: Option<Refusal>,
     clear_generation: u64,
     taken: BTreeSet<String>,
@@ -34,10 +34,10 @@ struct Sessions {
     /// Every prompt that left, or may have left.
     sent: Vec<String>,
     /// Every notice that it queued, with its text.
-    told: Vec<(String, String)>,
+    pub(crate) told: Vec<(String, String)>,
     /// The leases that it was asked for.
     held: BTreeSet<String>,
-    ended: BTreeSet<String>,
+    pub(crate) ended: BTreeSet<String>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -319,7 +319,7 @@ async fn session_does(host: &Host, op: &str, does: Does) -> Result<()> {
 }
 
 /// Nothing is left to deliver, and no wake is waited for.
-async fn settle(host: &Host) -> Result<()> {
+pub(crate) async fn settle(host: &Host) -> Result<()> {
     loop {
         due_now(host)?;
         if host.deliver_due().await? == 0 {
@@ -377,7 +377,7 @@ fn sessions(host: &Host) -> Sessions {
     session(host, SESSION)
 }
 
-fn session(host: &Host, actor: &str) -> Sessions {
+pub(crate) fn session(host: &Host, actor: &str) -> Sessions {
     let state = host.actor_state(actor, AUTH.owner_scope).unwrap();
     state
         .map(|state| serde_json::from_value(state).unwrap())
