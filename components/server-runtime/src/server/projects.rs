@@ -5,9 +5,19 @@ use crate::machine_protocol::projects::Request;
 use crate::project_placement::{Mode, Policy};
 
 pub async fn policies(State(state): State<Arc<AppState>>) -> Response {
+    let placement = state.project_placement.snapshot();
+    // An empty list of policies would read as "everything is allowed".
+    if placement.lost || placement.unavailable {
+        let reason = if placement.lost {
+            "Machine policies are lost"
+        } else {
+            "Machine policies are unavailable, try again"
+        };
+        return (StatusCode::SERVICE_UNAVAILABLE, reason).into_response();
+    }
     no_store_json(
         StatusCode::OK,
-        serde_json::to_value(state.project_placement.snapshot()).expect("placement JSON"),
+        serde_json::to_value(placement).expect("placement JSON"),
     )
 }
 
@@ -54,22 +64,37 @@ pub async fn update_policy(
         )
             .into_response();
     }
-    match state.project_placement.update(
-        &request.expected_revision,
-        machine.clone(),
-        request.policy,
-        request.preferred,
-    ) {
-        Ok(value) => {
-            let rev = crate::supervisor::p10::numeric_policy_revision(&value.revision);
-            crate::supervisor::p10::global_egress_tracker().note_policy_change(&machine, rev);
-            crate::supervisor::p10::global_egress_tracker().note_policy_change_all(rev);
-            no_store_json(
-                StatusCode::OK,
-                serde_json::to_value(value).expect("placement JSON"),
-            )
+    let placement = state.project_placement.clone();
+    // The whole edit, with what follows from it, also when the client is gone.
+    let saved = tokio::task::spawn_blocking(move || {
+        placement.update_and(
+            &request.expected_revision,
+            machine.clone(),
+            request.policy,
+            request.preferred,
+            |value| {
+                let rev = crate::supervisor::p10::numeric_policy_revision(&value.revision);
+                crate::supervisor::p10::global_egress_tracker().note_policy_change(&machine, rev);
+                crate::supervisor::p10::global_egress_tracker().note_policy_change_all(rev);
+            },
+        )
+    });
+    let Ok(saved) = saved.await else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    match saved {
+        Ok(value) => no_store_json(
+            StatusCode::OK,
+            serde_json::to_value(value).expect("placement JSON"),
+        ),
+        Err(error) => {
+            let status = if state.project_placement.snapshot().unavailable {
+                StatusCode::SERVICE_UNAVAILABLE
+            } else {
+                StatusCode::CONFLICT
+            };
+            (status, error.to_string()).into_response()
         }
-        Err(error) => (StatusCode::CONFLICT, error.to_string()).into_response(),
     }
 }
 

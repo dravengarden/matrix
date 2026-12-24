@@ -160,8 +160,8 @@ export function useAboutPreferences(connected: boolean) {
 }
 
 /** Existing Credential and group exclusions remain additive after grouping. */
-export function identityWindows(values:AboutValues,id:string,name:string){
+export function identityWindows(values:AboutValues,id:string){
  const saved=values.usage_windows?.find(entry=>entry.startsWith(id+"::"))?.split("::");
- const first=saved?.[2]??(/\b(lark|pika)\b/i.test(name)?"W":"5h");
+ const first=saved?.[2]??"5h";
  return {meter:saved?.[1]??"auto",first};
 }

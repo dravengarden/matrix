@@ -45,7 +45,7 @@ test("session list uses project identity across machine worktrees", () => {
 });
 
 test("legacy session list context is compact and does not expose generated task ids", () => {
-  for (const name of ["columbus", "suger"]) {
+  for (const name of ["columbus", "acme"]) {
     assertEquals(
       sessionListProjectLabel(session({ cwd: `/home/draven/${name}/` })),
       name,

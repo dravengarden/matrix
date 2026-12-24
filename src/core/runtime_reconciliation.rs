@@ -10,9 +10,16 @@ use crate::matrix_session_rules::{
 };
 use crate::runtime_wire::WorkerState;
 
+fn stop_asked_key(session_id: &str) -> String {
+    format!(
+        "{}{session_id}",
+        super::settings_keys::SESSION_STOP_ASKED_PREFIX
+    )
+}
+
 type Decided = Outcome<restart::State, restart::Event, restart::Effect>;
 
-pub(super) const RESTART_DETAIL: &str = "turn cut off by a cowboy restart — it never finished";
+pub const RESTART_DETAIL: &str = "turn cut off by a cowboy restart — it never finished";
 /// The restart cut nothing off, but the turn did not finish either. The status
 /// stays the same: what waits in the queue must not leave by itself.
 const STOPPED_DETAIL: &str =
@@ -102,6 +109,59 @@ impl Hub {
             };
         }
         decided
+    }
+
+    /// Whether only a restart ended the session's turn. Read from the stored
+    /// history and settings, so a later restart answers the same.
+    pub(super) fn cut_off_by_restart(&self, s: &Session) -> bool {
+        let newest = s.log.iter().rev().find_map(|entry| match &entry.event {
+            Event::Lifecycle { status, detail } => Some((*status, detail.as_deref())),
+            _ => None,
+        });
+        let by = if newest == Some((Status::Interrupted, Some(RESTART_DETAIL))) {
+            restart::Interruption::Restart
+        } else {
+            restart::Interruption::Other
+        };
+        restart::cut_off(
+            rule_status(s.meta.status),
+            by,
+            self.is_stop_asked(&s.meta.id),
+        )
+    }
+
+    /// Whether somebody asked to stop the turn that was interrupted.
+    pub fn is_stop_asked(&self, session_id: &str) -> bool {
+        self.setting(&stop_asked_key(session_id)).is_some()
+    }
+
+    /// Somebody asks to stop the session's work. Noted before the worker is
+    /// told: a restart can come before the worker reports the end, and must
+    /// not look like the only thing that ended the turn.
+    ///
+    /// The stop never waits for this: the write is only queued, and a Store
+    /// that is slow, full or gone refuses it at once. Then this process still
+    /// knows the stop, and only a restart would forget it.
+    ///
+    /// It is over ([`Self::forget_stop_asked`]) when that turn ends, a prompt
+    /// of a person leaves, a person retries or resumes, or the session starts
+    /// again for any other reason.
+    pub fn note_stop_asked(&self, session_id: &str) {
+        self.tell_actor_stop(session_id);
+        let works = matches!(
+            self.status(session_id),
+            Some(Status::Busy | Status::Starting | Status::Interrupted)
+        );
+        if works && !self.is_stop_asked(session_id) {
+            self.set_setting(stop_asked_key(session_id), serde_json::Value::Bool(true));
+        }
+    }
+
+    /// See [`Self::note_stop_asked`] for when.
+    pub fn forget_stop_asked(&self, session_id: &str) {
+        if self.is_stop_asked(session_id) {
+            self.set_setting(stop_asked_key(session_id), serde_json::Value::Null);
+        }
     }
 
     /// A Clear takes the history that a restart's judgement would read.
@@ -294,6 +354,9 @@ impl Hub {
             by_restart: matches!(detail, Some(RESTART_DETAIL | STOPPED_DETAIL)),
         };
         self.settle_restart(session_id, s, changed);
+        if status == Status::Starting && s.meta.status != Status::Starting {
+            self.forget_stop_asked(session_id);
+        }
     }
 }
 

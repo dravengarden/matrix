@@ -69,6 +69,8 @@ export interface TranslatorStatus {
 export async function readTranslatorStatus(signal?: AbortSignal): Promise<TranslatorStatus> {
   const response = await apiFetch("/api/doc-translation/translator", {
     cache: "no-store",
+    // A Controller without this route refuses it, which is no fault.
+    expectedStatuses: [401, 403, 404],
     ...(signal ? { signal } : {}),
   });
   await expectRecoveryHttpOk(response, "Read the document translator");

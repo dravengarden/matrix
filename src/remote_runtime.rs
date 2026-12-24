@@ -42,12 +42,16 @@ mod config_sync;
 mod context_fence_tests;
 mod declarations;
 mod deferred_notice_receipts;
+#[cfg(test)]
+mod moved_output_tests;
 pub use deferred_notice_receipts::reconcile_deferred_undelivered_notices_for_machine;
 mod cache_events;
 mod departing_cleanup;
 mod hibernation;
 mod highwaters;
 mod subagent_delivery;
+#[cfg(test)]
+mod undelivered_replay_tests;
 mod worker_tasks;
 pub use highwaters::RuntimeHighwaters;
 #[cfg(test)]
@@ -55,6 +59,7 @@ use highwaters::update_snapshot_from_event;
 mod native_admission;
 mod native_donor;
 mod notice_recovery;
+mod paused_output;
 mod pending_commands;
 mod prompt_tracking;
 mod protocol_gate;
@@ -155,6 +160,11 @@ pub struct Shared {
     /// Sessions of which this connection dropped events without an ACK, because
     /// their history cannot be read.
     withheld_events: Mutex<HashSet<String>>,
+    /// Sessions whose worker still has a conversation that was cleared.
+    cleared_workers: Mutex<HashSet<String>>,
+    /// Workers of moved sessions, and up to where this connection has
+    /// acknowledged their events.
+    stored_acks: Mutex<HashMap<(String, String), u64>>,
     pending: Mutex<PendingCommands>,
     steering: Mutex<HashMap<(String, String), oneshot::Sender<String>>>,
     /// The Machine starts a `native_fork` launch with `session/fork`; an
@@ -367,6 +377,8 @@ impl RemoteRuntime {
                 pending_tail_reads: Mutex::new(HashSet::new()),
                 pending_worker_events: Mutex::new(HashMap::new()),
                 withheld_events: Mutex::new(HashSet::new()),
+                cleared_workers: Mutex::default(),
+                stored_acks: Mutex::default(),
                 pending: Mutex::new(PendingCommands::default()),
                 steering: Mutex::new(HashMap::new()),
                 native_fork_protocol: machine_protocol
@@ -433,6 +445,14 @@ impl RemoteRuntime {
     }
 
     #[cfg(any(test, feature = "test-support"))]
+    fn adopted(worker: &WorkerSnapshot) -> Option<(String, StartSession)> {
+        let mut session = worker.launch.clone()?;
+        session.adopt_only = true;
+        session.initial_config_preferences = None;
+        Some((session.session_id.clone(), session))
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     fn new_inner(
         hub: Hub,
         bootstrap: &RemoteBootstrap,
@@ -442,15 +462,7 @@ impl RemoteRuntime {
     ) -> Arc<Self> {
         let (notify, notify_rx) = mpsc::unbounded_channel();
         let workers = &bootstrap.workers;
-        let declarations = workers
-            .iter()
-            .filter_map(|worker| worker.launch.clone())
-            .map(|mut session| {
-                session.adopt_only = true;
-                session.initial_config_preferences = None;
-                (session.session_id.clone(), session)
-            })
-            .collect();
+        let declarations = workers.iter().filter_map(Self::adopted).collect();
         Arc::new(Self {
             shared: Arc::new(Shared {
                 socket: bootstrap.socket.clone(),
@@ -461,6 +473,8 @@ impl RemoteRuntime {
                 pending_tail_reads: Mutex::new(HashSet::new()),
                 pending_worker_events: Mutex::new(HashMap::new()),
                 withheld_events: Mutex::new(HashSet::new()),
+                cleared_workers: Mutex::default(),
+                stored_acks: Mutex::default(),
                 pending: Mutex::new(PendingCommands::default()),
                 steering: Mutex::new(HashMap::new()),
                 native_fork_protocol: true,
@@ -569,6 +583,11 @@ impl RemoteRuntime {
     #[cfg(any(test, feature = "test-support"))]
     pub fn pending_for_test(&self) -> Vec<CoreCommand> {
         self.shared.pending.lock().values().cloned().collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cleared_worker_for_test(&self, session_id: &str) {
+        self.shared.cleared_workers.lock().insert(session_id.into());
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -872,6 +891,14 @@ impl RemoteRuntime {
                 )
             })
             .collect()
+    }
+
+    /// Whether the Machine still has the worker of a cleared conversation, and
+    /// nothing replaces it yet.
+    #[must_use]
+    pub fn has_cleared_worker(&self, session_id: &str) -> bool {
+        !self.shared.resetting.lock().contains(session_id)
+            && self.shared.cleared_workers.lock().contains(session_id)
     }
 
     #[must_use]
@@ -1716,6 +1743,29 @@ impl RemoteRuntime {
         Ok(())
     }
 
+    /// Take back a prompt that still waits here. True only when no byte of it
+    /// was written, and then none will be.
+    #[must_use]
+    pub fn withdraw_unsent_prompt(&self, session_id: &str, command_id: &str) -> bool {
+        let shared = &self.shared;
+        {
+            // `reserve_for_write` marks an attempt under the same lock.
+            let mut pending = shared.pending.lock();
+            let waits = matches!(pending.get(command_id),
+                Some(CoreCommand::Prompt { session_id: owner, .. }) if owner == session_id);
+            if !waits
+                || shared.sent.lock().contains(command_id)
+                || shared.attempted_sends.lock().contains(command_id)
+            {
+                return false;
+            }
+            pending.remove(command_id);
+            shared.fenced_commands.lock().remove(command_id);
+        }
+        prompt_tracking::retire_command(shared, session_id, command_id);
+        true
+    }
+
     fn queue(&self, key: String, command: CoreCommand) {
         insert_pending(&self.shared, key, command);
         let _ = self.shared.notify.send(());
@@ -1960,6 +2010,7 @@ async fn connection_manager(
         shared.sent.lock().clear();
         shared.sent_ensure_versions.lock().clear();
         shared.accepted_reset_ensure_versions.lock().clear();
+        paused_output::connected_anew(&shared);
         if let Err(error) =
             Box::pin(connected(&shared, reader, writer, buffered, &mut notify_rx)).await
         {
@@ -1968,6 +2019,7 @@ async fn connection_manager(
         shared.inventory_seen.store(false, Ordering::Release);
         shared.pending_worker_events.lock().clear();
         shared.withheld_events.lock().clear();
+        shared.stored_acks.lock().clear();
         shared.pending_inventory.lock().clear();
         notice_recovery::set_connected(&shared, false);
         if shared.shutdown.load(Ordering::Acquire) {
@@ -2060,10 +2112,37 @@ async fn connected(
     }
 }
 
+/// R3-M11: mark `key` sent ONLY if `version` is still the current pending
+/// entry; a newer reset staged during socket write must stay unsent and trigger
+/// an immediate retry pass.
+fn mark_sent(shared: &Shared, key: String, version: u64, command: &CoreCommand) {
+    let still_current = {
+        let pending = shared.pending.lock();
+        let mut sent = shared.sent.lock();
+        if pending.version(&key) == Some(version) {
+            sent.insert(key);
+            if let CoreCommand::EnsureSession { session } = command {
+                shared
+                    .sent_ensure_versions
+                    .lock()
+                    .insert(session.session_id.clone(), version);
+            }
+            true
+        } else {
+            false
+        }
+    };
+    if !still_current {
+        let _ = shared.notify.send(());
+    }
+}
+
 async fn send_pending<W: tokio::io::AsyncWrite + Unpin + Send>(
     shared: &Arc<Shared>,
     writer: &mut W,
 ) -> Result<()> {
+    highwaters::send_stored_acks(shared, writer).await?;
+    paused_output::ask_again(shared, writer).await?;
     let mut commands: Vec<_> = {
         let pending = shared.pending.lock();
         pending
@@ -2130,28 +2209,7 @@ async fn send_pending<W: tokio::io::AsyncWrite + Unpin + Send>(
         let write = native_admission::send(shared, writer, expected, command.clone());
         match Box::pin(write).await? {
             native_admission::SendOutcome::Sent => {
-                // R3-M11: mark `key` sent ONLY if `version` is still the
-                // current pending entry; a newer reset staged during socket
-                // write must stay unsent and trigger an immediate retry pass.
-                let still_current = {
-                    let pending = shared.pending.lock();
-                    let mut sent = shared.sent.lock();
-                    if pending.version(&key) == Some(version) {
-                        sent.insert(key);
-                        if let CoreCommand::EnsureSession { session } = &command {
-                            shared
-                                .sent_ensure_versions
-                                .lock()
-                                .insert(session.session_id.clone(), version);
-                        }
-                        true
-                    } else {
-                        false
-                    }
-                };
-                if !still_current {
-                    let _ = shared.notify.send(());
-                }
+                mark_sent(shared, key, version, &command);
             }
             native_admission::SendOutcome::Skipped => {
                 if let Some(sid) = adopt_only_session {
@@ -2474,6 +2532,11 @@ async fn apply_command_ack(
         && shared.hub.status(&session_id) == Some(Status::Starting)
     {
         shared.hub.set_status(&session_id, Status::Exited, None);
+    }
+    if accepted && matches!(&command, Some(CoreCommand::Prompt { .. })) {
+        let of = crate::core::Of::Command(&command_id);
+        let end = crate::core::ActorPromptEnd::Delivered;
+        shared.hub.end_actor_prompt(&session_id, of, end);
     }
     if !accepted && !parked_ambiguous {
         notice_recovery::handle_rejected_ack(
@@ -4433,7 +4496,7 @@ pub(crate) mod tests {
                 "{}s",
                 crate::core::settings_keys::SESSION_MCP_BINDINGS_PREFIX
             ),
-            serde_json::json!({"bindings":[{"name":"suger"}]}),
+            serde_json::json!({"bindings":[{"name":"acme"}]}),
         )]);
         assert_eq!(
             native_admission::send(
@@ -4484,7 +4547,7 @@ pub(crate) mod tests {
         launch.mcp_plan = Some(
             serde_json::from_value(serde_json::json!({
                 "schema":1,"command":"/bin/cowboy",
-                "bindings":[{"name":"suger","descriptor":"/private/suger.json"}]
+                "bindings":[{"name":"acme","descriptor":"/private/acme.json"}]
             }))
             .unwrap(),
         );
@@ -4567,7 +4630,7 @@ pub(crate) mod tests {
         let plan: crate::mcp_binding::NativeLaunchPlan =
             serde_json::from_value(serde_json::json!({
                 "schema":1,"command":"/nix/store/fixture/bin/cowboy",
-                "bindings":[{"name":"suger","descriptor":"/private/binding.json"}]
+                "bindings":[{"name":"acme","descriptor":"/private/binding.json"}]
             }))
             .unwrap();
         let runtime = RemoteRuntime::for_test(Hub::new(), vec![snapshot("s")]);
@@ -5282,7 +5345,7 @@ pub(crate) mod tests {
         launch.extensions = None;
         launch.mcp_plan = Some(Box::new(
             serde_json::from_value(serde_json::json!({"schema":1,"command":"/bin/cowboy",
-                "bindings":[{"name":"suger","descriptor":"/d.json"}]}))
+                "bindings":[{"name":"acme","descriptor":"/d.json"}]}))
             .unwrap(),
         ));
         let draining = worker.clone();

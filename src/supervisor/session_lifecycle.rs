@@ -119,6 +119,23 @@ impl Supervisor {
         Ok(true)
     }
 
+    /// The Controller stopped before a Clear had replaced the worker of the
+    /// cleared conversation, so the first prompt after it does. The caller has
+    /// the admission for a start. Nothing else starts a worker for this.
+    pub(super) fn replace_cleared_worker(&self, session_id: &str) -> Result<bool, String> {
+        if self.hub.clear_pending(session_id)
+            || !self
+                .runtime_for_session(session_id)?
+                .has_cleared_worker(session_id)
+        {
+            return Ok(false);
+        }
+        self.refuse_unprepared_workspace(session_id)?;
+        self.resolve_and_persist_cwd(session_id)?;
+        self.recycle_session_inner(session_id)?;
+        Ok(true)
+    }
+
     pub(super) fn resolve_and_persist_cwd(&self, session_id: &str) -> Result<bool, String> {
         let meta = self
             .hub
@@ -205,13 +222,19 @@ impl Supervisor {
     }
 
     /// Controller-engine-private hard stop of an Automation run's worker
-    /// without deleting the Hub session or transcript.
+    /// without deleting the Hub session or transcript. What still waits for
+    /// the account or the Machine is withdrawn, so it cannot go out later. A
+    /// prompt that is not handed over yet loses its token and is refused. The
+    /// lifecycle lock keeps a handover from being between the two.
     pub fn stop_automation_worker(&self, session_id: &str) -> Result<bool, String> {
         if !self.hub.is_automation_run(session_id) {
             return Err("session is not an automation run".into());
         }
+        let _lifecycle = self.lifecycle.lock();
+        self.hub.clear_automation_dispatch_token(session_id);
         let runtime = self.runtime_for_session(session_id)?;
         let had_worker = runtime.has_worker(session_id);
+        runtime.withdraw_unsent(session_id);
         if had_worker {
             runtime.cancel(session_id);
             runtime.stop(session_id);

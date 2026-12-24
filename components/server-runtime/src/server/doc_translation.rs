@@ -41,8 +41,8 @@ const MAX_BLOCKS_PER_REQUEST: usize = 64;
 /// ordinary document at once.
 const MAX_CACHED_BLOCKS_PER_REQUEST: usize = 512;
 
-pub fn routes() -> Router<Arc<AppState>> {
-    let coordinator = Arc::new(TranslationCoordinator::default());
+pub fn routes(shutdown: watch::Receiver<bool>) -> Router<Arc<AppState>> {
+    let coordinator = Arc::new(TranslationCoordinator::default().stopping_with(shutdown));
     Router::new()
         .route(
             "/api/doc-translation/blocks",
@@ -56,6 +56,20 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/doc-translation/stats", get(stats))
         .merge(translator::routes())
         .layer(Extension(coordinator))
+}
+
+/// Find the cache in the open Home. After a failure it stays in the main Store;
+/// that costs translations made since, never a wrong one.
+pub async fn start(store: Option<&Store>, home: &home_admission_http::HomeAdmissionHttpService) {
+    let (Some(store), Some(ledger)) = (store, home.ledger().await) else {
+        return;
+    };
+    if let Err(error) = store.connect_doc_translations(&ledger).await {
+        tracing::error!(
+            error = format!("{error:#}"),
+            "the translation cache is not in the Home"
+        );
+    }
 }
 
 #[derive(Deserialize)]

@@ -420,7 +420,7 @@ anti-spam prohibitions:
    visible, unbound quiet folder with no additional facts. A bound
    project/location, real activity or an actually truncated title qualifies.
 2. **No isolated value echoes.** A bubble repeating just a printed account
-   name (`Husky`), model nickname, machine or count is not a useful hint.
+   name, model nickname, machine or count is not a useful hint.
    The Sidebar Line 2 Account / Machine / Model cluster contributes to
    the row's one fused `EntityTooltipWidget` (standalone when actions are
    unavailable): full account and Provider, runtime → execution

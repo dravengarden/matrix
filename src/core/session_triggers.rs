@@ -129,15 +129,15 @@ impl Hub {
         sessions
             .values()
             .filter_map(|session| {
-                let meta = &session.meta;
+                let (meta, waits) = (&session.meta, self.waiting(session));
                 if meta.closing
                     || meta.trashed_at_ms.is_some()
                     || meta.system
-                    || session.in_flight
+                    || waits.in_flight
                     || meta.status == Status::Busy
                     || (meta.status != Status::Exited
                         && session.worker_background.pins() != Some(0))
-                    || !session.queue.is_empty()
+                    || waits.queued > 0
                 {
                     return None;
                 }

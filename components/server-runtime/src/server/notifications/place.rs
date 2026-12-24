@@ -19,7 +19,8 @@ use crate::store::task_notifications::{
 };
 
 /// All effects of the Home share 8 places. A push service that does not answer
-/// must leave some to the others. What does not fit is due again.
+/// must leave some to the others. What does not fit is due again. A push that
+/// has reported needs no place, even if its actor could not take the report.
 pub(super) const MAX_OPEN: usize = 6;
 
 pub enum Place {
@@ -159,6 +160,11 @@ pub fn handlers(handlers: EffectHandlers, state: &Arc<AppState>) -> EffectHandle
 impl EffectHandler for Push {
     fn sends_prompt(&self) -> bool {
         false
+    }
+
+    /// Otherwise each restart repeats the pushes on their way.
+    fn finishes(&self) -> bool {
+        true
     }
 
     fn dispatch(&self, request: EffectRequest) -> BoxFuture<'_, Result<EffectReply>> {

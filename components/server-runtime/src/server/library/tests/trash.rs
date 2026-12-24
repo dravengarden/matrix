@@ -10,6 +10,7 @@ use crate::store::{
         folders::{Change, Refused},
         trash::{Request, Sessions, open_operation, operation},
     },
+    preferences::faults::hit,
     reservations::{Decision, Move, Reserve},
 };
 
@@ -48,7 +49,19 @@ impl Library {
         home.shutdown().await.unwrap();
         drop((home, store));
         gone(&runtime).await;
+        let library = Self::open(dir).await;
+        library.settle().await;
+        library
+    }
+
+    async fn open(dir: PathBuf) -> Self {
         let (store, home) = (super::store(&dir).await, open(&dir).await);
+        Self { dir, store, home }
+    }
+
+    /// End what an earlier process left behind.
+    async fn settle(&self) {
+        let Self { store, home, .. } = self;
         let ledger = home.service.ledger().await.unwrap();
         let restores = store
             .settle_reserved_sessions(|id| {
@@ -57,22 +70,23 @@ impl Library {
             .await
             .unwrap();
         for held in restores {
+            hit("before a decided restore is released").unwrap();
             let released = store.release_sessions(&held.operation, Decision::Final);
             released.await.unwrap();
         }
         if let Some(open) = ledger.read(open_operation).unwrap() {
+            hit("before the open operation ends").unwrap();
             let operation = open.id;
             let give_up = Command::Decide {
                 operation: operation.clone(),
                 commit: false,
             };
-            command(&home, &format!("{operation}/give-up"), give_up)
+            command(home, &format!("{operation}/give-up"), give_up)
                 .await
                 .unwrap();
         }
         assert_eq!(store.reserved_sessions().await.unwrap(), []);
         assert_eq!(ledger.read(open_operation).unwrap(), None);
-        Self { dir, store, home }
     }
 
     async fn step(&self, id: &str, name: &str, step: Command) -> Result<Option<Value>> {
@@ -102,7 +116,9 @@ impl Library {
             operation: id.into(),
             request: request.clone(),
         };
+        hit("before the record").unwrap();
         self.step(id, "record", record).await?;
+        hit("after the record").unwrap();
         let folders = ledger_folders(&self.home).await;
         self.refuses_other_changes(id, members.first()).await;
         if stop == Stop::AfterRecord {
@@ -110,6 +126,7 @@ impl Library {
         }
         let reserved = self.store.reserve_sessions(id, &members, change, now);
         assert_eq!(reserved.await.unwrap(), Reserve::Reserved);
+        hit("after the reservation").unwrap();
         assert_eq!(ledger_folders(&self.home).await, folders, "not decided yet");
         if stop == Stop::AfterReserve {
             return Ok(());
@@ -120,11 +137,13 @@ impl Library {
         };
         let decided = self.step(id, "decide", decide).await.unwrap();
         assert_eq!(decided, Some(json!("final")));
+        hit("after the decision").unwrap();
         if stop == Stop::AfterDecide {
             return Ok(());
         }
         let released = self.store.release_sessions(id, Decision::Final);
         released.await.unwrap();
+        hit("after the release").unwrap();
         Ok(())
     }
 
@@ -182,7 +201,7 @@ fn marks(dir: &Path) -> [Vec<Vec<String>>; 2] {
 }
 
 /// The way of `move_to_trash`, as far as the stored rows go.
-async fn trash_today(
+pub(super) async fn trash_today(
     today: &Server,
     folders: &[String],
     sessions: &[String],
@@ -288,6 +307,8 @@ async fn trash_and_restore_store_the_same_as_today_wherever_the_process_ends() {
     for seed in 0..4 {
         let (old_dir, new_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let (today, mut library) = pair(old_dir.path(), new_dir.path()).await;
+        let conversations = "UPDATE sessions SET agent_session_id='native-'||id";
+        library.store.execute_for_test(conversations).await.unwrap();
         let mut random = StdRng::seed_from_u64(seed);
         let sessions = SESSIONS.map(String::from);
         for n in 0..40 {
@@ -408,6 +429,8 @@ async fn trash_and_restore_store_the_same_as_today_wherever_the_process_ends() {
                 "{stop:?}"
             );
         }
+        // Only a permanent deletion of the session may delete its conversation.
+        assert_eq!(super::purge::native_purges(new_dir.path()), "0");
         library.home.shutdown().await.unwrap();
         today.stop().await;
     }
@@ -450,4 +473,111 @@ async fn a_decision_is_final_and_its_id_is_not_used_twice() {
     assert_eq!(ledger_folders(&library.home).await, before);
     library.home.shutdown().await.unwrap();
     today.stop().await;
+}
+
+/// What the child process runs, as JSON.
+const MOVE: &str = "MATRIX_TEST_LIBRARY_MOVE";
+
+/// Starts, ends what is left, and runs one move.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "the child process of the test below"]
+async fn child() {
+    let text = std::env::var(MOVE).expect(MOVE);
+    let (request, cascade): (Request, Vec<(String, String)>) = serde_json::from_str(&text).unwrap();
+    let library = Library::open(std::env::var_os(DIR).expect(DIR).into()).await;
+    library.settle().await;
+    let ran = library.run("op", request, &cascade, Stop::Never).await;
+    ran.unwrap();
+}
+
+fn killed_at(point: &str, dir: &Path, change: &str) {
+    use std::os::unix::process::ExitStatusExt as _;
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let status = Process::new(std::env::current_exe().unwrap())
+        .args([&format!("{module}::child"), "--exact", "--ignored"])
+        .env(DIR, dir)
+        .env(MOVE, change)
+        .env(KILL_AT, point)
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    assert_eq!(status.signal(), Some(9), "{point}: {status}");
+}
+
+/// The process gets SIGKILL between two steps, and in some cases the next one
+/// too while it ends what is left.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kill_between_the_steps_moves_folders_and_sessions_together_or_not_at_all() {
+    const OPEN: &str = "before the open operation ends";
+    for (restore, points, decided) in [
+        (false, &["before the record"][..], false),
+        (false, &["after the record"], false),
+        (false, &["after the record", OPEN], false),
+        (false, &["after the reservation"], false),
+        (false, &["after the reservation", OPEN], false),
+        (false, &["after the decision"], true),
+        (false, &["after the release"], true),
+        (true, &["before the record"], false),
+        (true, &["after the record"], false),
+        (true, &["after the reservation"], false),
+        (true, &["after the reservation", OPEN], false),
+        (true, &["after the decision"], true),
+        (
+            true,
+            &["after the decision", "before a decided restore is released"],
+            true,
+        ),
+        (true, &["after the release"], true),
+    ] {
+        let case = format!("restore {restore}, killed {points:?}");
+        let (old_dir, new_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (new, old) = (new_dir.path(), old_dir.path());
+        let (today, library) = pair(old, new).await;
+        let folders = ["x".to_owned()];
+        let sessions = ["b".to_owned()];
+        let (mut request, mut cascade) = trash_today(&today, &folders, &sessions, 1_000)
+            .await
+            .unwrap();
+        if restore {
+            let trashed = library.run("first", request, &cascade, Stop::Never);
+            trashed.await.unwrap();
+            let live = today.hub.restore_items(&alice(), &folders, &sessions);
+            today.flushed().await;
+            request = Request {
+                user: Some(OWNER.into()),
+                sees_all: true,
+                folders: folders.to_vec(),
+                sessions: Sessions::Live {
+                    members: live.unwrap().sessions,
+                },
+            };
+            cascade.clear();
+        }
+        let before = (marks(new), ledger_folders(&library.home).await);
+        let runtime = Arc::downgrade(&library.home.runtime().unwrap());
+        library.home.shutdown().await.unwrap();
+        drop(library);
+        gone(&runtime).await;
+
+        let change = serde_json::to_string(&(&request, &cascade)).unwrap();
+        for point in points {
+            killed_at(point, new, &change);
+        }
+        let library = Library::open(new.to_owned()).await;
+        library.settle().await;
+        if !decided {
+            let after = (marks(new), ledger_folders(&library.home).await);
+            assert_eq!(after, before, "{case}");
+            let again = library.run("again", request, &cascade, Stop::Never);
+            again.await.unwrap();
+        }
+        assert_eq!(marks(new), marks(old), "{case}");
+        assert_eq!(
+            timeless(ledger_folders(&library.home).await),
+            timeless(today.store.main_folders().await.unwrap()),
+            "{case}"
+        );
+        library.home.shutdown().await.unwrap();
+        today.stop().await;
+    }
 }

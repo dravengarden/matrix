@@ -527,8 +527,8 @@ async fn delegate_copies_effective_agent_tools_capabilities_and_mcp_before_prepa
             "schema":1,"revision":4,"commands":true,"code_reads":false,"post_edit":"off","workflows":false
         }),
     );
-    let bindings = json!([{"name":"suger","server":{"plugin_id":"suger",
-        "generation_digest":format!("sha256:{}", "b".repeat(64))},"tools":["suger_status"],"sources":["github"]}]);
+    let bindings = json!([{"name":"acme","server":{"plugin_id":"acme",
+        "generation_digest":format!("sha256:{}", "b".repeat(64))},"tools":["acme_status"],"sources":["github"]}]);
     // Use the normal owner writer to establish an explicit, scoped policy.
     let response = web::mcp_bindings::configure(
         web::State(state.clone()),
@@ -697,8 +697,8 @@ async fn delegate_preserves_inherited_mcp_while_colocated_worktree_is_pending() 
         "claude-code",
         crate::execution_environment::fixture(),
     );
-    let bindings = json!([{"name":"suger","server":{"plugin_id":"suger",
-        "generation_digest":format!("sha256:{}", "b".repeat(64))},"tools":["suger_status"]}]);
+    let bindings = json!([{"name":"acme","server":{"plugin_id":"acme",
+        "generation_digest":format!("sha256:{}", "b".repeat(64))},"tools":["acme_status"]}]);
     hub.set_setting(
         format!("{SESSION_MCP_DEFAULT_PREFIX}{}", source.id),
         json!({"state":"pending","bindings":bindings}),
@@ -788,8 +788,8 @@ async fn delegate_keeps_required_mcp_policy_when_launch_preparation_fails() {
         "codex",
         crate::execution_environment::fixture(),
     );
-    let bindings = json!([{"name":"suger","server":{"plugin_id":"suger",
-        "generation_digest":format!("sha256:{}", "b".repeat(64))},"tools":["suger_status"],"sources":["github"]}]);
+    let bindings = json!([{"name":"acme","server":{"plugin_id":"acme",
+        "generation_digest":format!("sha256:{}", "b".repeat(64))},"tools":["acme_status"],"sources":["github"]}]);
     hub.set_setting(
         format!("{SESSION_MCP_DEFAULT_PREFIX}{}", target.id),
         json!({"state":"pending","required":true,"bindings":bindings}),
@@ -1832,7 +1832,7 @@ fn peer_wait_replay_keeps_legacy_operation_identity() {
 }
 
 #[test]
-fn clio_diagnostics_are_read_only_query_envelope_routes() {
+fn observability_diagnostics_are_read_only_query_envelope_routes() {
     for (name, path, query) in [
         (
             "diagnostics.upgrade_overview",
@@ -2016,11 +2016,10 @@ async fn evals_health_mcp_requires_operator_and_returns_the_fixed_shape() {
     assert_eq!(health["projectors"], json!([]));
     assert_eq!(health["facts_24h"], json!([]));
     assert_eq!(
-        health["rollups"],
+        health["vela"],
         json!({
-            "complete_through_ms":null,
-            "dirty_hours":0,
-            "session_daily":{"covered":[],"pending_days":0,"late_facts":0,"excluded_facts":0},
+            "configured":false,"readable":false,"error":"evals_vela_not_configured",
+            "complete_through_ms":null,"unsent_facts":0,"oldest_unsent_age_ms":null,
         })
     );
     assert_eq!(health["lanes_24h"], json!([]));
@@ -2042,6 +2041,8 @@ async fn evals_health_mcp_requires_operator_and_returns_the_fixed_shape() {
 
 #[tokio::test]
 async fn evals_reads_are_mode_gated_and_echo_resolved_query() {
+    use std::os::unix::fs::PermissionsExt as _;
+
     use crate::store::eval_facts::EvalsMode;
     use web::capability_exposure::test_support::Fixture;
     let fixture = Fixture::new(Arc::new(super::super::Bridge)).await;
@@ -2071,9 +2072,31 @@ async fn evals_reads_are_mode_gated_and_echo_resolved_query() {
         .as_ref()
         .unwrap()
         .set_evals_mode(EvalsMode::Monitor);
-    let result = read(&fixture.state, &parent, "control.read", json!({
+    let args = json!({
         "name":"evals.overview","input":{"query":{"window":"7d"}},"selection":{"describe":false},
-    })).await.unwrap();
+    });
+    assert_eq!(
+        read(&fixture.state, &parent, "control.read", args.clone())
+            .await
+            .unwrap_err(),
+        "http_503: evals_vela_not_configured"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let vela = dir.path().join("vela");
+    let answer = json!({"cols":[],"coverage":"complete","reasons":[],"rows":[],"truncated":false});
+    std::fs::write(
+        &vela,
+        format!("#!/bin/sh\ncat > /dev/null\necho '{answer}'\n"),
+    )
+    .unwrap();
+    std::fs::set_permissions(&vela, std::fs::Permissions::from_mode(0o700)).unwrap();
+    fixture
+        .state
+        .evals
+        .connect(crate::vela::sql::Reader::new(vela, dir.path().into()));
+    let result = read(&fixture.state, &parent, "control.read", args)
+        .await
+        .unwrap();
     let data = &result["page"]["data"];
     assert_eq!(data["schema"], "matrix.evals.overview/v1");
     assert_eq!(
@@ -2337,6 +2360,7 @@ async fn claude_placement_writes_refused_at_both_layers() {
             | "accounts.native_claude_login"
             | "accounts.antigravity_admitted"
             | "accounts.antigravity_orchestrator_grants"
+            | "accounts.hold_after_restore"
             | "accounts.machine_browser"
             | "browsers.standalone" => true,
             // Includes operator-only settings and preferences which cannot override the pin.
@@ -2374,7 +2398,6 @@ async fn claude_placement_writes_refused_at_both_layers() {
             | "doc_translation.daily_token_budget"
             | "doc_translation.machine_order"
             | "doc_translation.max_concurrency"
-            | "evals.hourly_retention_days"
             | "evals.mode"
             | "evals.raw_retention_days"
             | "experiments.ai_control_policy"

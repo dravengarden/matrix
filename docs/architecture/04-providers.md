@@ -246,7 +246,7 @@ or omits a required account. Nothing automatically clears that requirement.
 Until policy activation is separately accepted, these are internal
 Machine/Controller commands; there is intentionally no MCP or UI policy
 writer.
-This does not alter Antigravity's currently deployed concurrent OVH profile.
+This does not alter Antigravity's currently deployed concurrent Studio profile.
 For the owner's 2026-12-05 single-account development-Machine trust decision,
 serialized admission remains off for the direct-native profile as well.
 
@@ -270,7 +270,7 @@ new isolated filesystem role. The worker keeps its unsynchronized
 direct-native activity pin through idle until stop/reap; a fully idle Stop or
 a prompt result does not prove all native tasks ended. See
 [Colocated workspace preparation](../execution-environments.md#colocated-workspace-preparation).
-The OVH split-execution and managed-read-only profiles and Claude Code
+The Studio split-execution and managed-read-only profiles and Claude Code
 placement retain their current routes.
 
 A split-execution or managed-read-only Antigravity session's execution binding
@@ -454,6 +454,10 @@ Only when the standard capability is absent and initialize reports
 `_meta.grokShell: true`, the worker sends `_x.ai/btw` with the previous
 ephemeral exchanges prepended to the follow-up question. Grok has no streaming
 or cancellation. A method-not-found reply disables the capability.
+
+The Controller withholds the capability from execution-bound Claude Code
+sessions, where the launcher refuses the control. [Side questions](../side-questions.md)
+describes this, the surfaces and the failure log.
 
 Explicit `POST /api/sessions/{id}/btw/promote` accepts `exchanges` and an
 optional `title`. It uses the ordinary native attached fork checks, then saves

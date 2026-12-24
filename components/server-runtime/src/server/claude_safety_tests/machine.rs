@@ -18,6 +18,10 @@ use crate::runtime_wire::{
 /// Two rounds of the 2 s retry of held prompts, the slowest path to a send.
 const QUIET: Duration = Duration::from_secs(5);
 
+/// The broker's own words, which the Controller reads.
+const CRASHED_REFUSAL: &str =
+    "unhanded: crashed worker is draining for rollout; retry on replacement";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Delivered {
     pub(super) session: String,
@@ -38,14 +42,24 @@ pub(super) enum Reported {
 struct Worker {
     /// What it was started with, which it reports with every snapshot.
     launch: Option<StartSession>,
-    /// What replaces it when the Controller resets it, as after a new sign-in.
-    staged: Option<StartSession>,
+    /// The provider's name of the conversation, a new one unless it was started
+    /// to go on with one.
+    native: String,
     /// How many workers the session had before this one.
     replaced: u32,
     crashed: bool,
     exit_detail: Option<String>,
+    /// Its agent has ended. The worker stays until its events are acknowledged.
+    ended: bool,
+    /// Its process is gone, and its events with it. The Machine keeps only the
+    /// session, under an epoch of its own from the next connection on.
+    lost: bool,
+    /// The Machine has nothing of it but the session.
+    forgotten: bool,
     /// Not ready yet.
     starting: bool,
+    /// Its configuration, as an agent reports it.
+    options: Vec<serde_json::Value>,
     turn: Option<String>,
     last_seq: u64,
     /// Events no Controller has acknowledged.
@@ -55,6 +69,9 @@ struct Worker {
 #[derive(Default)]
 struct State {
     workers: BTreeMap<String, Worker>,
+    /// What a session's worker is started from when the Controller resets it,
+    /// as after a new sign-in or a crash. Kept without a worker too.
+    staged: BTreeMap<String, StartSession>,
     delivered: Vec<Delivered>,
     /// Accept a prompt without telling the Controller.
     silent: bool,
@@ -64,8 +81,20 @@ struct State {
     lost_prompt: Option<String>,
     /// Keep every event of a worker from the Controller until it connects anew.
     holds_events: bool,
+    /// Still answer commands while it does.
+    answers: bool,
+    /// Lose every acknowledgement of an event, so that it is sent again.
+    loses_acks: bool,
+    /// Those that were lost: session and sequence.
+    lost_acks: Vec<(String, u64)>,
+    /// How many requests to repeat the events of one session are dropped.
+    drops_replays: usize,
+    /// Those requests, with the session.
+    replays: Vec<String>,
     /// Receive a launch and do nothing, as a Machine that dies over it.
     loses_launches: bool,
+    /// The same for the replacement of a worker.
+    loses_resets: bool,
     /// When each session was asked to start a worker, also a lost one.
     asked_to_start: Vec<(String, Instant)>,
     overlapping: usize,
@@ -112,8 +141,16 @@ impl State {
             .workers
             .get(session)
             .map_or(0, |last| last.replaced + 1);
+        let native = launch
+            .agent_session_id
+            .clone()
+            .unwrap_or_else(|| match replaced {
+                0 => format!("native-{session}"),
+                _ => format!("native-{session}-{replaced}"),
+            });
         let worker = Worker {
             launch: Some(launch),
+            native,
             replaced,
             ..Worker::default()
         };
@@ -147,12 +184,13 @@ impl State {
             "state": match worker.turn {
                 Some(_) => "busy",
                 None if worker.crashed => "crashed",
+                None if worker.ended => "exited",
                 None if worker.starting => "starting",
                 None => "running",
             },
-            "agent_session_id": format!("native-{session}"),
+            "agent_session_id": worker.native,
             "native_thread_materialized": true,
-            "config_options": [],
+            "config_options": worker.options,
             // An idle worker says that no background task keeps it.
             "supports_current_turn": true, "delivery_controls": {"version": 1},
             "btw": {
@@ -166,7 +204,19 @@ impl State {
         snapshot.exit_detail.clone_from(&worker.exit_detail);
         snapshot.last_runtime_seq = worker.last_seq;
         snapshot.launch.clone_from(&worker.launch);
+        if worker.forgotten {
+            snapshot.worker_epoch = format!("broker-{session}");
+            snapshot.last_runtime_seq = 0;
+        }
         snapshot
+    }
+
+    /// From now on the Machine reports the sessions of lost workers under an
+    /// epoch of its own, in every answer.
+    fn forget_lost_workers(&mut self) {
+        for worker in self.workers.values_mut() {
+            worker.forgotten = worker.lost;
+        }
     }
 }
 
@@ -209,6 +259,131 @@ impl Machine {
         self.0.lock().holds_events = hold;
     }
 
+    /// Hold no more events, and send those of `session` over this connection.
+    pub(super) fn send_held(&self, session: &str) {
+        let mut state = self.0.lock();
+        state.holds_events = false;
+        let worker = &state.workers[session];
+        for (seq, event) in &worker.unread {
+            state.send(event_frame(session, worker, *seq, event.clone()));
+        }
+    }
+
+    /// The Controller hears that its commands arrived, also while it hears of
+    /// no event.
+    pub(super) fn answer_commands(&self, answer: bool) {
+        self.0.lock().answers = answer;
+    }
+
+    pub(super) fn lose_acks(&self, lose: bool) {
+        self.0.lock().loses_acks = lose;
+    }
+
+    /// Drop the next requests to repeat events without an answer, as a Machine
+    /// does that just repeated them. One from before `Frame::Replay` was
+    /// accepted drops all.
+    pub(super) fn drop_replays(&self, count: usize) {
+        self.0.lock().drops_replays = count;
+    }
+
+    /// The sessions whose events the Controller requested again.
+    pub(super) fn replays(&self) -> Vec<String> {
+        self.0.lock().replays.clone()
+    }
+
+    /// How often the last event of `session` was acknowledged in vain.
+    pub(super) fn lost_acks(&self, session: &str) -> usize {
+        let state = self.0.lock();
+        let last = state.workers[session].last_seq;
+        let lost = state.lost_acks.iter();
+        lost.filter(|(id, seq)| id == session && *seq >= last)
+            .count()
+    }
+
+    /// The events of `session` that are not acknowledged.
+    pub(super) fn unread(&self, session: &str) -> usize {
+        self.0.lock().workers[session].unread.len()
+    }
+
+    pub(super) fn last_seq(&self, session: &str) -> u64 {
+        self.0.lock().workers[session].last_seq
+    }
+
+    pub(super) fn connections(&self) -> usize {
+        self.0.lock().connections
+    }
+
+    /// A worker that nobody asked for here, idle and configured like this.
+    pub(super) fn run_idle(&self, session: &str, options: Vec<serde_json::Value>) {
+        let mut state = self.0.lock();
+        let worker = Worker {
+            options,
+            ..Worker::default()
+        };
+        state.workers.insert(session.to_owned(), worker);
+        let worker = Box::new(state.snapshot(session));
+        state.send(Frame::Snapshot { worker });
+    }
+
+    /// The worker of `session` writes a message.
+    pub(super) fn say(&self, session: &str, id: &str, text: &str) {
+        let update = json!({
+            "sessionUpdate": "agent_message_chunk", "messageId": id,
+            "content": {"type": "text", "text": text},
+        });
+        let cmid = None;
+        let event = RuntimeEvent::Update { update, cmid };
+        self.0.lock().event(session, event);
+    }
+
+    /// The worker of `session` repeats the prompt that it runs.
+    pub(super) fn echo(&self, session: &str, id: &str, text: &str) {
+        let update = json!({
+            "sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": text},
+        });
+        let cmid = Some(id.to_owned());
+        let event = RuntimeEvent::Update { update, cmid };
+        self.0.lock().event(session, event);
+    }
+
+    /// The agent of `session` ends as it should. Its worker stays for the
+    /// events that no Controller has acknowledged.
+    pub(super) fn end_agent(&self, session: &str) {
+        let mut state = self.0.lock();
+        state.workers.get_mut(session).unwrap().ended = true;
+        let exited = RuntimeEvent::Status {
+            state: WorkerState::Exited,
+            detail: None,
+        };
+        state.event(session, exited);
+        state.send(Frame::Snapshot {
+            worker: Box::new(state.snapshot(session)),
+        });
+    }
+
+    /// The process of the session's worker ends, and its events are lost.
+    pub(super) fn lose_worker(&self, session: &str) {
+        let mut state = self.0.lock();
+        let worker = state.workers.get_mut(session).unwrap();
+        (worker.crashed, worker.lost, worker.turn) = (true, true, None);
+        worker.unread.clear();
+        state.send(Frame::Snapshot {
+            worker: Box::new(state.snapshot(session)),
+        });
+    }
+
+    /// Lose the last event of `session`, as a worker's damaged buffer would.
+    pub(super) fn lose_last_event(&self, session: &str) {
+        let mut state = self.0.lock();
+        state.workers.get_mut(session).unwrap().unread.pop();
+    }
+
+    /// Every event of `session` counts as acknowledged.
+    pub(super) fn forget_events(&self, session: &str) {
+        let mut state = self.0.lock();
+        state.workers.get_mut(session).unwrap().unread.clear();
+    }
+
     /// The worker of `session` returns a prompt it never ran.
     pub(super) fn return_prompt(&self, session: &str, command_id: &str, id: &str, text: &str) {
         self.0.lock().event(
@@ -225,6 +400,18 @@ impl Machine {
     /// Lose (or stop losing) every launch: no worker, and no answer.
     pub(super) fn lose_launches(&self, lose: bool) {
         self.0.lock().loses_launches = lose;
+    }
+
+    /// Lose (or stop losing) every request to replace a worker.
+    pub(super) fn lose_resets(&self, lose: bool) {
+        self.0.lock().loses_resets = lose;
+    }
+
+    /// Every worker is gone, and nothing reports it.
+    pub(super) fn lose_workers(&self) {
+        let mut state = self.0.lock();
+        state.workers.clear();
+        state.staged.clear();
     }
 
     pub(super) fn asked_to_start(&self) -> Vec<(String, Instant)> {
@@ -366,18 +553,25 @@ impl Machine {
         let machine = self.clone();
         tokio::spawn(async move {
             let mut reader = FrameReader::new(reader);
-            loop {
-                tokio::select! {
-                    frame = outgoing.recv() => {
-                        let Some(frame) = frame else { return };
-                        if write_frame(&mut writer, &frame).await.is_err() { return }
-                    }
-                    frame = reader.next() => {
-                        let Ok(Some(frame)) = frame else { return };
-                        if machine.0.lock().connections != current { return }
-                        machine.receive(frame);
+            // Apart, as in the broker: both sides may write much at once.
+            let write = async {
+                while let Some(frame) = outgoing.recv().await {
+                    if write_frame(&mut writer, &frame).await.is_err() {
+                        return;
                     }
                 }
+            };
+            let read = async {
+                while let Ok(Some(frame)) = reader.next().await {
+                    if machine.0.lock().connections != current {
+                        return;
+                    }
+                    machine.receive(frame);
+                }
+            };
+            tokio::select! {
+                () = write => {}
+                () = read => {}
             }
         });
         controller
@@ -392,6 +586,7 @@ impl Machine {
         }
         match frame {
             Frame::Hello { .. } => {
+                state.forget_lost_workers();
                 let workers = state.workers.keys().map(|id| state.snapshot(id)).collect();
                 state.send(Frame::Welcome {
                     protocol: PROTOCOL_VERSION,
@@ -415,8 +610,32 @@ impl Machine {
                 runtime_seq,
                 ..
             } => {
-                if let Some(worker) = state.workers.get_mut(&session_id) {
+                if state.loses_acks {
+                    state.lost_acks.push((session_id, runtime_seq));
+                } else if let Some(worker) = state.workers.get_mut(&session_id) {
                     worker.unread.retain(|(seq, _)| *seq > runtime_seq);
+                }
+            }
+            Frame::Replay {
+                session_id,
+                worker_epoch,
+                ..
+            } => {
+                state.replays.push(session_id.clone());
+                if state.drops_replays > 0 {
+                    state.drops_replays -= 1;
+                    return;
+                }
+                if state.workers.get(&session_id).is_some_and(|one| one.lost) {
+                    state.forget_lost_workers();
+                    let worker = Box::new(state.snapshot(&session_id));
+                    return state.send(Frame::Snapshot { worker });
+                }
+                let worker = state.workers.get(&session_id);
+                let worker = worker.filter(|worker| epoch(worker) == worker_epoch);
+                for (seq, event) in worker.iter().flat_map(|worker| &worker.unread) {
+                    let worker = worker.unwrap();
+                    state.send(event_frame(&session_id, worker, *seq, event.clone()));
                 }
             }
             Frame::CoreCommand { command } => command_received(&mut state, command),
@@ -448,13 +667,22 @@ fn describe(frame: &Frame) -> String {
     )
 }
 
-fn fail_start(state: &mut State, id: String, how: Reported, detail: String) {
+/// Whether the worker that `command` has just started fails, as configured.
+fn fails_to_start(state: &mut State, id: &str, command: String) -> bool {
+    let refusal = state.refused_starts.get(id).cloned();
+    if let Some((how, detail)) = refusal.clone() {
+        fail_start(state, id.to_owned(), command, how, detail);
+    }
+    refusal.is_some()
+}
+
+fn fail_start(state: &mut State, id: String, command: String, how: Reported, detail: String) {
     let snapshot = |state: &State| Frame::Snapshot {
         worker: Box::new(state.snapshot(&id)),
     };
     state.workers.get_mut(&id).unwrap().starting = true;
     state.send(snapshot(state));
-    acknowledge(state, id.clone(), format!("ensure:{id}"));
+    acknowledge(state, id.clone(), command);
     let worker = state.workers.get_mut(&id).unwrap();
     worker.crashed = true;
     worker.exit_detail = Some(detail.clone());
@@ -471,7 +699,7 @@ fn fail_start(state: &mut State, id: String, how: Reported, detail: String) {
 }
 
 fn acknowledge(state: &State, session_id: String, command_id: String) {
-    if state.holds_events {
+    if state.holds_events && !state.answers {
         return;
     }
     state.send(Frame::CommandAck {
@@ -496,12 +724,12 @@ fn command_received(state: &mut State, command: CoreCommand) {
                 }
                 if state.workers.get(&id).is_none_or(|worker| worker.crashed) {
                     state.start(&id, session);
-                    if let Some((how, detail)) = state.refused_starts.get(&id).cloned() {
-                        return fail_start(state, id, how, detail);
+                    if fails_to_start(state, &id, format!("ensure:{id}")) {
+                        return;
                     }
                 }
-            } else if let Some(worker) = state.workers.get_mut(&id) {
-                worker.staged = Some(session);
+            } else {
+                state.staged.insert(id.clone(), session);
             }
             // The broker reports the worker it has before it accepts.
             if state.workers.contains_key(&id) {
@@ -515,8 +743,18 @@ fn command_received(state: &mut State, command: CoreCommand) {
             session_id,
             command_id,
         } if command_id.starts_with("reset-") => {
-            let staged = state.workers.get_mut(&session_id).unwrap().staged.take();
-            state.start(&session_id, staged.unwrap());
+            if state.loses_resets {
+                return;
+            }
+            let staged = state.staged.remove(&session_id).unwrap();
+            if !state.workers.contains_key(&session_id) {
+                let asked = (session_id.clone(), Instant::now());
+                state.asked_to_start.push(asked);
+            }
+            state.start(&session_id, staged);
+            if fails_to_start(state, &session_id, command_id.clone()) {
+                return;
+            }
             acknowledge(state, session_id.clone(), command_id);
             state.send(Frame::Snapshot {
                 worker: Box::new(state.snapshot(&session_id)),
@@ -541,6 +779,16 @@ fn command_received(state: &mut State, command: CoreCommand) {
                 .filter_map(|block| block["text"].as_str())
                 .collect::<Vec<_>>()
                 .join("\n");
+            // The broker hands no prompt to a worker that has crashed.
+            if state.workers.get(&session_id).is_some_and(|w| w.crashed) {
+                return state.send(Frame::CommandAck {
+                    busy: None,
+                    session_id,
+                    command_id,
+                    accepted: false,
+                    reason: Some(CRASHED_REFUSAL.into()),
+                });
+            }
             state.delivered.push(Delivered {
                 session: session_id.clone(),
                 id: cmid.clone().unwrap_or_default(),

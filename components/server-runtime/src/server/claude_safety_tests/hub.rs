@@ -6,27 +6,73 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use agent_client_protocol::v1::schema::ContentBlock;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
 use super::login::{self, MACHINE};
 use super::machine::Machine;
-use super::{Controller, End};
-use crate::account_controls::AccountState;
+use super::{Controller, End, cases};
+use crate::account_controls::{AccountState, Transition};
+use crate::acp::AgentCommand;
 use crate::agent_model::Status;
 use crate::core::{
-    DispatchReq, Hub, Outbound, PersistenceHealth, SessionOrigin, SessionRegistration, StoreSink,
+    AutomationDispatchToken, DispatchReq, Hub, Outbound, PersistenceHealth, SessionMeta,
+    SessionOrigin, SessionRegistration, StoreSink,
 };
+use crate::execution_environment::ExecutionBinding;
 use crate::machine_protocol::{MACHINE_PROTOCOL_VERSION, MachineCapacity};
 use crate::prompt_origin::RequestCaller;
+use crate::remote_runtime::account_gate::{Admission, Failure};
 use crate::remote_runtime::{RemoteBootstrap, RemoteRuntime};
+use crate::server::background_jobs::moved_lane;
 use crate::server::capability_exposure::test_support::{Fixture, OWNER_ID};
+use crate::server::persistence_lifetime::moved_output;
 use crate::server::{
-    background_jobs, client_ws, peer_notices, provider_accounts, restore_hub_from_store,
-    send_delivery, session_maintenance, startup_tasks,
+    MACHINE_RECONNECT_SWEEP_INTERVAL, background_jobs, client_ws, peer_notices, provider_accounts,
+    restore_hub_from_store, send_delivery, session_maintenance, startup_restore, startup_tasks,
 };
 
 const SERVICE: &str = "svc-c1a0de5afe00000000000000000000c1";
+
+/// A ledger that has transcripts, and the store writer's way to it.
+pub(super) struct Transcripts {
+    pub(super) home: std::path::PathBuf,
+    pub(super) ledger: crate::actor_ledger::Ledger,
+    pub(super) record: Arc<dyn moved_lane::Record>,
+}
+
+/// Stops prompts that left the queue, before their dispatch begins.
+pub(super) struct Gate {
+    /// For Controllers with moved sessions.
+    pub(super) transcripts: Option<Transcripts>,
+    open: watch::Sender<bool>,
+    left: Arc<parking_lot::Mutex<Vec<Option<String>>>>,
+}
+
+impl Default for Gate {
+    fn default() -> Self {
+        Self {
+            transcripts: None,
+            open: watch::channel(true).0,
+            left: Arc::default(),
+        }
+    }
+}
+
+impl Gate {
+    pub(super) fn open(&self, open: bool) {
+        self.open.send_replace(open);
+    }
+
+    /// How often `id` has left the queue.
+    pub(super) fn left(&self, id: &str) -> usize {
+        let left = self.left.lock();
+        left.iter()
+            .filter(|left| left.as_deref() == Some(id))
+            .count()
+    }
+}
 
 pub(super) struct HubController {
     fixture: Fixture,
@@ -36,6 +82,56 @@ pub(super) struct HubController {
     dispatcher: JoinHandle<()>,
     scheduler: JoinHandle<()>,
     writer: JoinHandle<()>,
+    reconciler: Option<JoinHandle<()>>,
+}
+
+fn registration(provider: &str, session: &str) -> SessionRegistration {
+    SessionRegistration {
+        id: session.into(),
+        provider: provider.into(),
+        provider_version: "1.0.0".into(),
+        provider_generation_digest: format!("sha256:{}", "a".repeat(64)),
+        provider_account_id: crate::provider_account::ProviderAccountId::default(),
+        provider_auth_generation: None,
+        provider_behavior: Some(crate::provider::legacy_behavior(provider)),
+        machine_id: MACHINE.into(),
+        workspace_id: None,
+        workspace_name: None,
+        workspace_source_path: None,
+        execution_binding: None,
+        cwd: "/tasks/matrix".into(),
+        title: session.into(),
+        origin: SessionOrigin::Api,
+        system: false,
+        owner_user_id: Some(OWNER_ID.into()),
+        owner_username: None,
+    }
+}
+
+/// The account of `session` is refused, as in the cases of the Hub: through the
+/// recorder that the Machine's connection calls when a worker reports it. Here
+/// no turn has to fail first. Returns once the production gate holds.
+pub(super) async fn hold_account(state: &Arc<crate::server::AppState>, session: &str) {
+    let [_, error, _] = cases::refusals();
+    let failure = Failure {
+        session_id: session.into(),
+        ending: format!("error: {error}"),
+        auth_generation: None,
+    };
+    let recorder = provider_accounts::controls::refusal_recorder(&state.accounts);
+    let stored = recorder(failure).expect("the account was refused");
+    stored.await.unwrap();
+
+    let store = state.store.as_ref().unwrap();
+    let account = login::profile(store).await.account_id;
+    let control = store.account_control(account.as_str()).await.unwrap();
+    let held = control.expect("the hold is stored").state;
+    assert_eq!(held, AccountState::VerificationRequired);
+    let meta = state.hub.session_info(session).unwrap().meta;
+    let gate = provider_accounts::controls::send_gate(&state.accounts);
+    assert!(gate(&meta, false) == Admission::Held, "the gate is open");
+    let parked = provider_accounts::controls::parked_reason(&state.accounts, &meta);
+    assert!(parked.is_some(), "the queue goes on");
 }
 
 impl HubController {
@@ -43,8 +139,41 @@ impl HubController {
         &self.fixture.state
     }
 
+    /// The Machine comes back: every session that exists starts in turn.
+    pub(super) fn pace_starts(&self, gap: Duration) {
+        let accounts = &self.fixture.state.accounts;
+        provider_accounts::controls::set_start_gap(accounts, gap);
+        provider_accounts::controls::machine_connects(accounts, MACHINE);
+    }
+
+    /// The signal of a release. What it stops is waited for by `end`.
+    pub(super) fn begin_stop(&self) {
+        self.stop.send_replace(true);
+    }
+
+    /// A session of another Provider, changed before anybody knows it.
+    pub(super) async fn add_changed_session(
+        &self,
+        provider: &str,
+        session: &str,
+        change: impl FnOnce(&mut SessionMeta),
+    ) {
+        let hub = self.hub();
+        let mut meta = Hub::prepare_session(registration(provider, session));
+        change(&mut meta);
+        self.store().insert_session(&meta).await.unwrap();
+        assert!(hub.project_persisted_session(meta));
+        hub.set_status(session, Status::Exited, None);
+    }
+
     pub(super) fn hub(&self) -> Hub {
         self.fixture.state.hub.clone()
+    }
+
+    /// The Machine is gone, for the Controller too.
+    pub(super) fn disconnect(&self) {
+        self.machine.drop_connection();
+        self.fixture.state.runtime_router.disconnect_all();
     }
 
     pub(super) fn store(&self) -> crate::store::Store {
@@ -56,6 +185,16 @@ impl HubController {
         directory: &Path,
         machine: &Machine,
         home: Option<std::path::PathBuf>,
+    ) -> Self {
+        Self::start_held(directory, machine, home, &Gate::default()).await
+    }
+
+    /// Prompts that left the queue get no further while `gate` is closed.
+    pub(super) async fn start_held(
+        directory: &Path,
+        machine: &Machine,
+        home: Option<std::path::PathBuf>,
+        gate: &Gate,
     ) -> Self {
         let database = directory.join("matrix.sqlite");
         let restarted = database.exists();
@@ -79,30 +218,79 @@ impl HubController {
         .await;
         let state = &fixture.state;
         let store = state.store.clone().unwrap();
-        let writer = tokio::spawn(background_jobs::run_store_writer_with_acks(
+        let mut lane = None;
+        if let Some(Transcripts {
+            home,
+            ledger,
+            record,
+        }) = &gate.transcripts
+        {
+            store.locate_transcripts(home.clone()).await.unwrap();
+            // As the real start, which goes on without the ledger.
+            if let Err(error) = store.settle_transcript_marks().await {
+                tracing::error!(error = %format!("{error:#}"), "the marks are not settled");
+            }
+            store.hold_fork_rows_in(ledger.clone());
+            if let Err(error) = store.settle_fork_holds(None).await {
+                tracing::error!(error = %format!("{error:#}"), "the holds are not settled");
+            }
+            let (reports, told) = mpsc::unbounded_channel();
+            lane = Some(moved_lane::LaneConfig {
+                record: Arc::clone(record),
+                reports,
+                limits: moved_lane::Limits::default(),
+            });
+            let machines = Arc::clone(&state.runtime_router);
+            tokio::spawn(moved_output::tell_hub(told, hub.clone(), machines));
+        }
+        tokio::spawn(hub.show_stored_rows_only());
+        let writer = tokio::spawn(background_jobs::run_store_writer_with_lane(
             store.clone(),
             writes,
             health,
             writer_shutdown,
             Some(hub.store_ack_sink()),
+            lane,
         ));
         if !restarted {
             login::sign_in(&store, directory).await;
         }
+        store.locate_catalog(home.clone()).await.unwrap();
         store.locate_library(home, None).await.unwrap();
         restore_hub_from_store(&store, &hub).await.unwrap();
-        let (dispatch, requests) = mpsc::channel::<DispatchReq>(1_024);
+        let (dispatch, mut left) = mpsc::channel::<DispatchReq>(1_024);
         hub.set_dispatch_tx(dispatch);
+        let (pass, requests) = mpsc::channel::<DispatchReq>(1_024);
+        let (wait, mut waiting) = mpsc::channel::<DispatchReq>(1_024);
+        let mut open = gate.open.subscribe();
+        let seen = Arc::clone(&gate.left);
+        // Counted at once, also behind a prompt that is held.
+        tokio::spawn(async move {
+            while let Some(request) = left.recv().await {
+                seen.lock().push(request.cmid.clone());
+                if wait.send(request).await.is_err() {
+                    return;
+                }
+            }
+        });
+        tokio::spawn(async move {
+            while let Some(request) = waiting.recv().await {
+                if open.wait_for(|open| *open).await.is_err() || pass.send(request).await.is_err() {
+                    return;
+                }
+            }
+        });
         let scheduler =
             startup_tasks::start_scheduler(&hub, Some(&store), &state.runtime_health).await;
         provider_accounts::controls::start(&state.accounts);
         session_maintenance::start(state);
+        startup_restore::spawn_history_recovery(&hub, Some(&store), &shutdown);
         let dispatcher = tokio::spawn(background_jobs::run_dispatcher(
             Arc::clone(state),
             requests,
             shutdown,
         ));
-        let controller = Self {
+        let mut controller = Self {
             fixture,
             machine: machine.clone(),
             stop,
@@ -110,10 +298,107 @@ impl HubController {
             dispatcher,
             scheduler,
             writer,
+            reconciler: None,
         };
         controller.attach().await;
         hub.finalize_runtime_reconciliation();
+        controller.reconciler = Some(tokio::spawn(async move {
+            // A session without its history is judged once that is there.
+            while hub.runtime_reconciliation_pending() {
+                tokio::time::sleep(MACHINE_RECONNECT_SWEEP_INTERVAL).await;
+                hub.finalize_runtime_reconciliation();
+            }
+        }));
         controller
+    }
+
+    /// As every live session: on a named account, since Claude's default
+    /// account is retired, and on the Machine Claude is pinned to.
+    async fn registration(&self, session: &str) -> SessionRegistration {
+        let store = self.fixture.state.store.as_ref().unwrap();
+        let profile = login::profile(store).await;
+        SessionRegistration {
+            id: session.into(),
+            provider: "claude-code".into(),
+            provider_version: profile.provider_version,
+            provider_generation_digest: profile.generation_digest,
+            provider_account_id: profile.account_id,
+            provider_auth_generation: Some(profile.generation),
+            provider_behavior: Some(crate::provider::legacy_behavior("claude-code")),
+            machine_id: MACHINE.into(),
+            workspace_id: None,
+            workspace_name: None,
+            workspace_source_path: None,
+            execution_binding: None,
+            cwd: "/tasks/matrix".into(),
+            title: session.into(),
+            origin: SessionOrigin::Api,
+            system: false,
+            owner_user_id: Some(OWNER_ID.into()),
+            owner_username: None,
+        }
+    }
+
+    /// Create the session of an automation's run and send its prompt, as
+    /// `Launch::send` does once the run is bound.
+    pub(super) async fn start_run(&self, session: &str) -> Result<(), String> {
+        let prompt = self.prepare_run(session).await;
+        self.fixture.state.supervisor.send(session, prompt)
+    }
+
+    /// As [`Self::start_run`], once the account lets a run start.
+    pub(super) async fn start_run_in_turn(&self, session: &str) {
+        let state = &self.fixture.state.accounts;
+        let account = login::profile(&self.store()).await.account_id;
+        let turn = loop {
+            match provider_accounts::controls::run_turn(state, "claude-code", &account) {
+                Ok(turn) => break turn.expect("a run of Claude takes a turn"),
+                Err(wait) => tokio::time::sleep(wait).await,
+            }
+        };
+        self.start_run(session).await.unwrap();
+        drop(turn);
+    }
+
+    /// The session of a run and its prompt, which may be sent once.
+    pub(super) async fn prepare_run(&self, session: &str) -> AgentCommand {
+        let state = &self.fixture.state;
+        let mut registration = self.registration(session).await;
+        let digest = registration.provider_generation_digest.clone();
+        let binding = serde_json::json!({
+            "schema": 1,
+            "phase": "automation_run",
+            "automation_id": "auto_1",
+            "run_id": format!("arun_{session}"),
+            "revision_id": "arev_1",
+            "session_id": session,
+            "execution_machine_id": MACHINE,
+            "runtime_machine_id": MACHINE,
+            "workspace_id": null,
+            "workspace_incarnation_id": "winc_1",
+            "cwd": registration.cwd,
+            "profile": "read_only_v1",
+            "provider_generation_digest": digest,
+            "target_executor_digest": digest,
+        });
+        registration.execution_binding = Some(ExecutionBinding::from_record(binding));
+        let meta = Hub::prepare_session(registration);
+        self.store().insert_session(&meta).await.unwrap();
+        assert!(state.hub.project_persisted_session(meta));
+        assert!(state.hub.is_automation_run(session));
+        let blocks = vec![ContentBlock::from("scheduled work".to_owned())];
+        let content = serde_json::to_vec(&blocks).unwrap();
+        let command_id = format!("auto:{session}");
+        state.hub.register_automation_dispatch_token(
+            session,
+            AutomationDispatchToken {
+                run_id: format!("arun_{session}"),
+                turn_id: "aturn_1".into(),
+                command_id: command_id.clone(),
+                content_digest: crate::automations::sha256_prefixed(&content),
+            },
+        );
+        AgentCommand::Prompt(blocks, Some(command_id), None)
     }
 
     async fn attach(&self) {
@@ -162,6 +447,27 @@ impl HubController {
     }
 }
 
+impl HubController {
+    /// A signal of the account's backend puts it in `state`.
+    pub(super) async fn signal_account(&self, state: AccountState, until_ms: Option<i64>) {
+        let controls = &self.fixture.state;
+        let store = controls.store.as_ref().unwrap();
+        let account = login::profile(store).await.account_id;
+        let signal = Transition {
+            state,
+            reason: state.as_str().into(),
+            stop_units: false,
+            until_ms,
+        };
+        let written = provider_accounts::controls::of(&controls.accounts)
+            .unwrap()
+            .raise(account.as_str(), OWNER_ID, "claude-code", &signal)
+            .await
+            .unwrap();
+        assert!(written, "{state:?}");
+    }
+}
+
 impl Controller for HubController {
     async fn start(directory: &Path, machine: &Machine) -> Self {
         Self::start_with(directory, machine, None).await
@@ -169,29 +475,7 @@ impl Controller for HubController {
 
     async fn add_session(&self, session: &str) {
         let state = &self.fixture.state;
-        // As every live session: on a named account, since Claude's default
-        // account is retired, and on the Machine Claude is pinned to.
-        let profile = login::profile(state.store.as_ref().unwrap()).await;
-        state.hub.create_session(SessionRegistration {
-            id: session.into(),
-            provider: "claude-code".into(),
-            provider_version: profile.provider_version,
-            provider_generation_digest: profile.generation_digest,
-            provider_account_id: profile.account_id,
-            provider_auth_generation: Some(profile.generation),
-            provider_behavior: Some(crate::provider::legacy_behavior("claude-code")),
-            machine_id: MACHINE.into(),
-            workspace_id: None,
-            workspace_name: None,
-            workspace_source_path: None,
-            execution_binding: None,
-            cwd: "/tasks/matrix".into(),
-            title: session.into(),
-            origin: SessionOrigin::Api,
-            system: false,
-            owner_user_id: Some(OWNER_ID.into()),
-            owner_username: None,
-        });
+        state.hub.create_session(self.registration(session).await);
         let meta = state.hub.session_info(session).unwrap().meta;
         state
             .store
@@ -206,26 +490,7 @@ impl Controller for HubController {
 
     async fn add_session_of(&self, provider: &str, session: &str) {
         let state = &self.fixture.state;
-        state.hub.create_session(SessionRegistration {
-            id: session.into(),
-            provider: provider.into(),
-            provider_version: "1.0.0".into(),
-            provider_generation_digest: format!("sha256:{}", "a".repeat(64)),
-            provider_account_id: crate::provider_account::ProviderAccountId::default(),
-            provider_auth_generation: None,
-            provider_behavior: Some(crate::provider::legacy_behavior(provider)),
-            machine_id: MACHINE.into(),
-            workspace_id: None,
-            workspace_name: None,
-            workspace_source_path: None,
-            execution_binding: None,
-            cwd: "/tasks/matrix".into(),
-            title: session.into(),
-            origin: SessionOrigin::Api,
-            system: false,
-            owner_user_id: Some(OWNER_ID.into()),
-            owner_username: None,
-        });
+        state.hub.create_session(registration(provider, session));
         let meta = state.hub.session_info(session).unwrap().meta;
         let store = state.store.as_ref().unwrap();
         store.insert_session(&meta).await.unwrap();
@@ -289,6 +554,12 @@ impl Controller for HubController {
 
     async fn sign_in_again(&self) {
         login::sign_in_again(self.fixture.state.store.as_ref().unwrap()).await;
+    }
+
+    async fn lose_holds(&self) {
+        let store = self.fixture.state.store.as_ref().unwrap();
+        let lose = "DELETE FROM provider_account_controls";
+        store.execute_for_test(lose).await.unwrap();
     }
 
     async fn begin_sign_in(&self) -> login::Started {
@@ -452,9 +723,10 @@ impl Controller for HubController {
             let info = hub.session_info(&session.id).unwrap();
             let log = hub.snapshot(&session.id).map(|(log, _)| log);
             lines.push(format!(
-                "{} {:?} queued {} drafts {} waits {:?} log {:?}",
+                "{} {:?} {:?} queued {} drafts {} waits {:?} log {:?}",
                 session.id,
                 info.meta.status,
+                info.meta.history_unavailable,
                 info.queue_count,
                 info.drafts_count,
                 info.meta.resource_wait,
@@ -465,6 +737,11 @@ impl Controller for HubController {
                     .collect::<Vec<_>>()
             ));
         }
+        let pump = |machine: &str| {
+            let runtime = self.fixture.state.runtime_router.runtime(machine)?;
+            Some(format!("{:?}", runtime.pump_progress()))
+        };
+        lines.extend(pump(MACHINE));
         // A refused dispatch says why here.
         let store = self.fixture.state.store.as_ref().unwrap();
         lines.push(format!("{:?}", store.runtime_incidents(3).await));
@@ -473,6 +750,9 @@ impl Controller for HubController {
 
     async fn end(self, how: End) {
         let router = &self.fixture.state.runtime_router;
+        if let Some(reconciler) = &self.reconciler {
+            reconciler.abort();
+        }
         match how {
             End::Crash => {
                 self.writer.abort();
@@ -482,11 +762,15 @@ impl Controller for HubController {
                 // The dead process must not reach the next one's Machine.
                 router.disconnect_all();
             }
-            End::Release => {
+            End::Release | End::Cut => {
                 self.stop.send_replace(true);
                 router.disconnect_all();
                 self.scheduler.abort();
-                self.dispatcher.await.unwrap();
+                if matches!(how, End::Cut) {
+                    self.dispatcher.abort();
+                } else {
+                    self.dispatcher.await.unwrap();
+                }
                 self.stop_writer.send_replace(true);
                 self.writer.await.unwrap();
                 self.machine.drop_connection();

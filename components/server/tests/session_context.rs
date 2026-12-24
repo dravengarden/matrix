@@ -176,7 +176,19 @@ impl Fixture {
         fixture
     }
 
+    /// Another process can take the free port before the Controller does. Then
+    /// this one exits, and the other one may even answer, so its own log says
+    /// who listens.
     async fn start(&mut self) -> (Controller, String) {
+        for _ in 0..5 {
+            if let Some(started) = self.start_on_a_free_port().await {
+                return started;
+            }
+        }
+        panic!("no port stayed free");
+    }
+
+    async fn start_on_a_free_port(&mut self) -> Option<(Controller, String)> {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         drop(listener);
@@ -210,28 +222,31 @@ impl Fixture {
                 .unwrap(),
         );
         let base = format!("http://{address}");
-        tokio::time::timeout(Duration::from_secs(15), async {
+        let said = || std::fs::read_to_string(self.root.path().join("controller.log")).unwrap();
+        let listens = tokio::time::timeout(Duration::from_secs(15), async {
             loop {
-                if self
-                    .http
-                    .get(format!("{base}/healthz"))
-                    .send()
-                    .await
-                    .is_ok()
-                {
-                    break;
+                if said().contains("WS/HTTP listening") {
+                    let health = self.http.get(format!("{base}/healthz")).send();
+                    if health.await.is_ok() {
+                        return true;
+                    }
                 }
                 if let Some(status) = controller.0.try_wait().unwrap() {
-                    panic!(
-                        "controller {status}: {}",
-                        std::fs::read_to_string(self.root.path().join("controller.log")).unwrap()
+                    let said = said();
+                    assert!(
+                        said.contains("Address already in use"),
+                        "controller {status}: {said}"
                     );
+                    return false;
                 }
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
         })
         .await
-        .unwrap();
+        .unwrap_or_else(|_| panic!("the Controller does not listen: {}", said()));
+        if !listens {
+            return None;
+        }
         let challenge: Value = self
             .http
             .get(format!("{base}/api/auth/browser/challenge"))
@@ -243,7 +258,7 @@ impl Fixture {
             .await
             .unwrap();
         self.epoch = challenge["epoch"].as_str().unwrap().to_owned();
-        (controller, base)
+        Some((controller, base))
     }
 
     fn browser_proof(&self, method: &str, target: &str) -> String {

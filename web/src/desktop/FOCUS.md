@@ -306,7 +306,10 @@ Shift Shift opens the same list as a switcher: up to five sessions waiting
 elsewhere (approvals and questions, longest first, snoozed ones left out),
 then Recent, nine rows in total and no filter. The cursor starts on the
 previous item, so `⇧ ⇧` `Enter` is Alt-Tab whatever is waiting. Rows are
-fixed while it is open. It works from Insert because Shift types nothing.
+fixed while it is open. A row is one line: digit, the sidebar's own state
+glyph (live, unlike the order), Provider, title and project, then the sidebar
+fact line (model, machine, account, badges) in a fixed column and the waiting
+reason or age. An age under a minute is left out. It works from Insert because Shift types nothing.
 `doubleShift.ts` counts only two clean taps within 300 ms: another key, a
 modifier, a hold, a pointer press or a composition starts over. It observes
 and never consumes Shift, so an input method still toggles as usual. Open
@@ -2056,11 +2059,12 @@ one/all eligible blockers, never questions or approvals. `x` confirms Stop,
 `L` locates the anchor, `Esc` returns to Prompt. Focused chips show only
 applicable Enter/a labels; residual verbs live in the Status Bar.
 
-## BTW
+## Side question (BTW)
 
-When the session supports side questions, `␣?` opens BTW in Insert above
+When the session supports side questions, `␣?` opens the panel in Insert above
 the Conversation dock. The non-modal popup owns its keys while focused.
 `Mod+Enter` asks and `Mod+.` stops only the side request. Escape enters
 Normal (`j`/`k`, `Ctrl-D`/`Ctrl-U`, `y` to copy, `i` to type). Another
 Escape or moving focus outside minimizes to a pill. Reopen with `␣?`.
-Discard clears the temporary conversation.
+The Clear icon ends the temporary conversation. A failed question stays with its
+reason and a Retry button; nothing sends it again by itself.

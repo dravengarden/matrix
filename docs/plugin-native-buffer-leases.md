@@ -1,6 +1,6 @@
 # Original-owner native buffer references
 
-Status: [verified Machine/Zed candidate](releases/plugin-native-buffer-leases-2026-09-15.md),
+Status: verified Machine/Zed candidate,
 not published or activated as a Plugin. The ordinary
 Controller/Web buffer API is **not yet switched**. This is a prerequisite for
 cross-request ownership, not its production acceptance or a generic DAG executor.

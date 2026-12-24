@@ -55,6 +55,6 @@ This covers configurations the Machine actually accepts. It does not detect
 unobserved on-disk edits, make inventory delivery atomic across a connection,
 cancel already-dispatched reads, or extend identity to Session worktrees or
 security domains. The original protocol-22 candidate was not activated by its
-source task. Hawk's later October 2 protocol-24 Machine activation includes the
-fix; see the [production adoption record](releases/plugin-root-identity-adoption-2026-10-03.md).
+source task. Workshop's later October 2 protocol-24 Machine activation includes the
+fix.
 That maintenance receipt establishes adoption, not a new production ABA test.

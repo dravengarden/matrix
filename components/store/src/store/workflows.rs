@@ -3,7 +3,9 @@
 //! `workflow_notices`).
 
 mod agent_queries;
+pub mod ledger;
 mod queries;
+pub mod rules;
 #[cfg(test)]
 mod tests;
 pub mod types;
@@ -156,6 +158,21 @@ macro_rules! dispatch {
 }
 
 impl Store {
+    /// Whether this session is an agent of a workflow.
+    pub async fn session_is_workflow_agent(&self, session_id: &str) -> Result<bool> {
+        Ok(super::eval_sources::read_source!(
+            self,
+            |pool, _postgres| {
+                sql::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM workflow_agents WHERE session_id = $1)",
+                )
+                .bind(session_id)
+                .fetch_one(pool)
+                .await
+            }
+        )?)
+    }
+
     pub async fn admit_workflow(&self, req: AdmitWorkflow) -> Result<AdmitWorkflowOutcome> {
         dispatch!(self, admit_workflow(req))
     }
@@ -539,17 +556,6 @@ impl Store {
         limit: i64,
     ) -> Result<Vec<WorkflowRecord>> {
         dispatch!(self, list_workflows_pending_target_purge(limit))
-    }
-
-    pub async fn release_stale_workflow_notice_claim(
-        &self,
-        completion_id: &str,
-        now_ms: i64,
-    ) -> Result<bool> {
-        dispatch!(
-            self,
-            release_stale_workflow_notice_claim(completion_id, now_ms)
-        )
     }
 
     pub async fn workflow_agent_by_create_rpc_id(

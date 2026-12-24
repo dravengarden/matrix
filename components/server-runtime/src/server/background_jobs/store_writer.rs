@@ -2,16 +2,20 @@
 //! acknowledged lineage-freeze / clear serialization.
 
 mod clear;
+pub mod moved_lane;
 mod passive;
 
 use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::time::Duration;
 
 use super::super::*;
-use super::in_flight_writes::{fail_write_ack, store_write_ack_id, store_write_session_id};
+use super::in_flight_writes::{
+    batch_gap, fail_write_ack, refuse_queue_save, store_write_ack_id, store_write_session_id,
+};
 use super::{NonEventWriteOutcome, apply_non_event_write};
 
 mod dependencies;
+use moved_lane::MovedLane;
 
 /// Cap retained failed fire-and-forget items and payload bytes so a sustained
 /// DB outage cannot grow Controller memory unboundedly even when consecutive
@@ -25,6 +29,8 @@ const MAX_QUARANTINED_SESSIONS: usize = 4096;
 /// wedged forever. Transient and unclassified global DB faults never advance
 /// this counter and are never dropped.
 const MAX_FK_HEAD_FAILURES: u32 = 3;
+/// How long a shutdown waits for the ledger.
+const LANE_SHUTDOWN: Duration = Duration::from_secs(5);
 const IDLE_RETRY_INITIAL_MS: u64 = 250;
 const IDLE_RETRY_MAX_MS: u64 = 2000;
 const QUARANTINED_WRITE_ERROR: &str =
@@ -738,6 +744,8 @@ struct PendingQueue {
     /// below `before_seq` was dropped in this or a prior drain.
     dropped_session_min_seq: HashMap<String, u64>,
     retry_state: dependencies::RetryState,
+    /// Clears that the lane acknowledges, once the ledger has cleared too.
+    ledger_clears: HashSet<String>,
 }
 
 impl PendingQueue {
@@ -748,6 +756,7 @@ impl PendingQueue {
             quarantined_sessions: HashSet::new(),
             dropped_session_min_seq: HashMap::new(),
             retry_state: dependencies::RetryState::default(),
+            ledger_clears: HashSet::new(),
         }
     }
 
@@ -831,6 +840,7 @@ impl PendingQueue {
                 "dropping write for a quarantined session (identity conflict or unknown Clear)"
             );
             fail_write_ack(&write, acks, QUARANTINED_WRITE_ERROR);
+            refuse_queue_save(&write, QUARANTINED_WRITE_ERROR);
             return None;
         }
         match write {
@@ -864,6 +874,12 @@ impl PendingQueue {
 
     fn is_empty(&self) -> bool {
         self.units.is_empty()
+    }
+
+    /// Sessions with a write that failed and is tried again.
+    fn retrying(&self) -> HashSet<&str> {
+        let units = self.units.iter();
+        units.filter_map(PendingUnit::other_lane).collect()
     }
 
     fn retained_items(&self) -> usize {
@@ -959,6 +975,18 @@ pub async fn run_store_writer_with_acks(
     shutdown: watch::Receiver<bool>,
     acks: Option<crate::core::StoreAckSink>,
 ) {
+    run_store_writer_with_lane(store, rx, health, shutdown, acks, None).await;
+}
+
+/// See [`run_store_writer_with_floors`].
+pub async fn run_store_writer_with_lane(
+    store: Store,
+    rx: StoreReceiver,
+    health: Arc<PersistenceHealth>,
+    shutdown: watch::Receiver<bool>,
+    acks: Option<crate::core::StoreAckSink>,
+    lane: Option<moved_lane::LaneConfig>,
+) {
     let mut initial_floors = Vec::new();
     match store.load_all_lineage_edges().await {
         Ok(edges) => {
@@ -980,16 +1008,122 @@ pub async fn run_store_writer_with_acks(
     if let Ok(reserved_floors) = store.load_reserved_duplicate_freeze_floors().await {
         initial_floors.extend(reserved_floors);
     }
-    run_store_writer_with_floors(store, rx, health, shutdown, acks, initial_floors).await;
+    run_store_writer_with_floors(store, rx, health, shutdown, acks, initial_floors, lane).await;
 }
 
+/// `lane` is where the rows of moved sessions go. Without it the main Store
+/// refuses them.
 pub async fn run_store_writer_with_floors(
+    store: Store,
+    rx: StoreReceiver,
+    health: Arc<PersistenceHealth>,
+    shutdown: watch::Receiver<bool>,
+    acks: Option<crate::core::StoreAckSink>,
+    initial_freeze_floors: Vec<(String, u64)>,
+    lane: Option<moved_lane::LaneConfig>,
+) {
+    let lane = match lane {
+        None => None,
+        Some(config) => match MovedLane::start(&store, config, acks.clone()).await {
+            Ok(lane) => Some(lane),
+            Err(error) => {
+                tracing::error!(%error, "store writer failed to list the moved sessions");
+                health.mark_failed_batch();
+                if let Some(acks) = acks {
+                    acks.fail_all("store writer failed to list the moved sessions");
+                }
+                return;
+            }
+        },
+    };
+    write_until_closed(
+        store,
+        rx,
+        health,
+        shutdown,
+        acks,
+        initial_freeze_floors,
+        lane,
+    )
+    .await;
+}
+
+/// Start what the lane can start, and write what it has released.
+async fn pump_lane(
+    lane: &mut Option<MovedLane>,
+    store: &Store,
+    reducer: &mut EventReducer,
+    queue: &mut PendingQueue,
+    acks: Option<&crate::core::StoreAckSink>,
+) -> bool {
+    let mut ok = true;
+    while let Some(lane) = lane {
+        let ready = lane.pump(&queue.retrying());
+        if ready.is_empty() {
+            break;
+        }
+        ok &= apply_released(lane, store, reducer, queue, ready, acks).await;
+    }
+    ok
+}
+
+async fn apply_released(
+    lane: &MovedLane,
+    store: &Store,
+    reducer: &mut EventReducer,
+    queue: &mut PendingQueue,
+    writes: Vec<StoreWrite>,
+    acks: Option<&crate::core::StoreAckSink>,
+) -> bool {
+    // The lane sees the turn ends of its sessions, so it keeps their usage.
+    let metered = lane.usage_in(&writes);
+    queue.ledger_clears = lane.clears_in(&writes);
+    let ok = apply_store_batch_with_acks(store, reducer, queue, writes, acks).await;
+    for id in metered {
+        queue.passive.usage(&id, None);
+    }
+    ok
+}
+
+async fn lane_changed(lane: &mut Option<MovedLane>) {
+    match lane {
+        Some(lane) if lane.is_active() => lane.changed().await,
+        _ => std::future::pending().await,
+    }
+}
+
+/// Let the lane finish what it has begun. What is not durable by the end was
+/// not acknowledged.
+async fn close_lane(
+    lane: &mut Option<MovedLane>,
+    store: &Store,
+    reducer: &mut EventReducer,
+    queue: &mut PendingQueue,
+    acks: Option<&crate::core::StoreAckSink>,
+) -> bool {
+    let until = tokio::time::Instant::now() + LANE_SHUTDOWN;
+    let mut ok = true;
+    loop {
+        if let Some(lane) = lane {
+            lane.close();
+        }
+        ok &= pump_lane(lane, store, reducer, queue, acks).await;
+        let active = lane.as_ref().is_some_and(MovedLane::is_active);
+        let changed = tokio::time::timeout_at(until, lane_changed(lane));
+        if !active || changed.await.is_err() {
+            return ok;
+        }
+    }
+}
+
+async fn write_until_closed(
     store: Store,
     mut rx: StoreReceiver,
     health: Arc<PersistenceHealth>,
     mut shutdown: watch::Receiver<bool>,
     acks: Option<crate::core::StoreAckSink>,
     initial_freeze_floors: Vec<(String, u64)>,
+    mut lane: Option<MovedLane>,
 ) {
     let mut reducer = EventReducer::default();
     for (session_id, before_seq) in initial_freeze_floors {
@@ -1005,6 +1139,9 @@ pub async fn run_store_writer_with_floors(
         rx.close();
     }
     loop {
+        if !pump_lane(&mut lane, &store, &mut reducer, &mut queue, acks.as_ref()).await {
+            health.mark_failed_batch();
+        }
         if queue.at_capacity() && !draining {
             let healthy = queue
                 .drain(&store, &mut reducer, acks.as_ref())
@@ -1064,6 +1201,7 @@ pub async fn run_store_writer_with_floors(
                 continue;
             }
             write = rx.recv_ready() => write,
+            () = lane_changed(&mut lane) => continue,
         };
         let Some(first) = first else { break };
         let byte_budget = MAX_PENDING_BYTES.saturating_sub(queue.retained_bytes());
@@ -1071,24 +1209,35 @@ pub async fn run_store_writer_with_floors(
             .saturating_sub(queue.retained_items())
             .clamp(1, 256);
         let mut bytes = crate::core::estimated_store_write_bytes(&first);
+        let mut gap = batch_gap(&first);
         let mut batch = vec![first];
         while batch.len() < item_budget && bytes < byte_budget {
-            match tokio::time::timeout(Duration::from_millis(10), rx.recv_ready()).await {
+            match tokio::time::timeout(gap, rx.recv_ready()).await {
                 Ok(Some(write)) => {
                     bytes = bytes.saturating_add(crate::core::estimated_store_write_bytes(&write));
+                    gap = gap.min(batch_gap(&write));
                     batch.push(write);
                 }
                 Ok(None) | Err(_) => break,
             }
         }
-        if apply_store_batch_with_acks(&store, &mut reducer, &mut queue, batch, acks.as_ref()).await
-        {
+        let written = if let Some(lane) = &mut lane {
+            let batch: Vec<_> = batch.into_iter().filter_map(|one| lane.take(one)).collect();
+            apply_released(lane, &store, &mut reducer, &mut queue, batch, acks.as_ref()).await
+        } else {
+            apply_store_batch_with_acks(&store, &mut reducer, &mut queue, batch, acks.as_ref())
+                .await
+        };
+        if written {
             if queue.is_empty() {
                 retry_backoff_ms = IDLE_RETRY_INITIAL_MS;
             }
         } else {
             health.mark_failed_batch();
         }
+    }
+    if !close_lane(&mut lane, &store, &mut reducer, &mut queue, acks.as_ref()).await {
+        health.mark_failed_batch();
     }
     if !queue
         .drain(&store, &mut reducer, acks.as_ref())
@@ -1254,7 +1403,9 @@ async fn apply_store_batch_with_acks(
                     }
                 }
             }
-            StoreWrite::Barrier { session_id, ack_id } => {
+            StoreWrite::Barrier {
+                session_id, ack_id, ..
+            } => {
                 let (settled, failure) = if let Some(session_id) = session_id {
                     (
                         queue

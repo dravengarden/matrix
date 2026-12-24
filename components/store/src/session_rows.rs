@@ -1,0 +1,412 @@
+//! Rows of the `session` actors in the Home ledger. Only such an actor writes
+//! them, in the commit of its own turn. No session has any yet.
+use anyhow::{Context as _, Result, ensure};
+use rusqlite::{OptionalExtension as _, params};
+
+use crate::actor_ledger::{Connection, CoreTables, CoreTx, LocalCas, ObjectRef};
+
+/// A larger text is an Object, so the ledger file stays small.
+const LARGE: usize = 4 * 1024;
+
+pub struct SessionTables;
+
+impl CoreTables for SessionTables {
+    const NAME: &'static str = "session";
+    const STEPS: &'static [&'static str] = &["
+        -- Who decides about a session. No row means the Hub.
+        CREATE TABLE core_session_owners(
+            session_id TEXT PRIMARY KEY,
+            owner TEXT NOT NULL CHECK(owner IN ('hub','actor')),
+            -- Counts the moves to the actor.
+            generation INTEGER NOT NULL
+        ) STRICT;
+        -- Text and attachments of a queued prompt, a draft or a prompt on its
+        -- way, as JSON. The actor's state has the order and everything else.
+        CREATE TABLE core_session_items(
+            session_id TEXT NOT NULL,
+            item_id TEXT NOT NULL,
+            body TEXT,
+            object TEXT,
+            PRIMARY KEY(session_id, item_id),
+            CHECK((body IS NULL) <> (object IS NULL))
+        ) STRICT;
+        -- Every prompt that was given to the worker, or may have been.
+        CREATE TABLE core_session_prompts(
+            session_id TEXT NOT NULL,
+            generation INTEGER NOT NULL,
+            epoch INTEGER NOT NULL,
+            item_id TEXT NOT NULL,
+            cmid TEXT,
+            -- Author and sender, as JSON.
+            origin TEXT NOT NULL,
+            sender TEXT NOT NULL,
+            effect_id TEXT NOT NULL UNIQUE,
+            stage TEXT NOT NULL CHECK(stage IN
+                ('leaving','delivered','unconfirmed','returned','parked','ended')),
+            turn TEXT,
+            left_at_ms INTEGER NOT NULL,
+            changed_at_ms INTEGER NOT NULL,
+            PRIMARY KEY(session_id, generation, epoch)
+        ) STRICT;
+        CREATE INDEX core_session_prompts_cmid
+            ON core_session_prompts(session_id, cmid) WHERE cmid IS NOT NULL;
+        -- IDs that clients made, for as long as the session exists. The ledger
+        -- itself forgets an operation after 30 days.
+        CREATE TABLE core_session_commands(
+            session_id TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK(kind IN ('message','request')),
+            id TEXT NOT NULL,
+            state TEXT NOT NULL CHECK(state IN ('done','waiting')),
+            at_ms INTEGER NOT NULL,
+            PRIMARY KEY(session_id, kind, id)
+        ) STRICT;
+    "];
+}
+
+type Tx<'a> = CoreTx<'a, SessionTables>;
+
+/// How far a prompt came.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    Leaving,
+    Delivered,
+    Unconfirmed,
+    /// It certainly did not arrive.
+    Returned,
+    /// It was unconfirmed and is a draft now.
+    Parked,
+    Ended,
+}
+
+impl Stage {
+    const fn code(self) -> &'static str {
+        match self {
+            Self::Leaving => "leaving",
+            Self::Delivered => "delivered",
+            Self::Unconfirmed => "unconfirmed",
+            Self::Returned => "returned",
+            Self::Parked => "parked",
+            Self::Ended => "ended",
+        }
+    }
+}
+
+/// The generation of a session that the actor owns.
+///
+/// # Errors
+/// When the ledger cannot be read.
+pub fn generation(db: &Connection, session: &str) -> Result<Option<u64>> {
+    Ok(db
+        .query_row(
+            "SELECT generation FROM core_session_owners WHERE session_id=? AND owner='actor'",
+            [session],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+/// All sessions that the actor owns, and whether each has an item. One without
+/// has an empty queue, because an item and its place there are one commit.
+///
+/// # Errors
+/// When the ledger cannot be read.
+pub fn owned(db: &Connection) -> Result<Vec<(String, bool)>> {
+    let mut query = db.prepare(
+        "SELECT session_id, EXISTS(
+             SELECT 1 FROM core_session_items AS item WHERE item.session_id=owner.session_id)
+         FROM core_session_owners AS owner WHERE owner='actor'",
+    )?;
+    let ids = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(ids.collect::<rusqlite::Result<_>>()?)
+}
+
+/// The actor owns the session from this commit on.
+///
+/// # Errors
+/// When the actor owns it already.
+pub fn take(tx: &Tx<'_>, session: &str) -> Result<()> {
+    let changed = tx.execute(
+        "INSERT INTO core_session_owners VALUES(?,'actor',1)
+         ON CONFLICT(session_id) DO UPDATE SET owner='actor', generation=generation+1
+         WHERE owner='hub'",
+        [session],
+    )?;
+    ensure!(changed == 1, "the actor owns this session already");
+    Ok(())
+}
+
+/// The text of an item, ready for a commit.
+pub enum Body {
+    Inline(String),
+    Object(ObjectRef),
+}
+
+impl Body {
+    /// Publish a large text. It syncs files, so it runs before the commit. An
+    /// Object that no commit refers to is collected later.
+    ///
+    /// # Errors
+    /// When the Object cannot be written.
+    pub fn stage(cas: &LocalCas, json: String) -> Result<Self> {
+        Ok(if json.len() > LARGE {
+            Self::Object(cas.stage(json.as_bytes())?)
+        } else {
+            Self::Inline(json)
+        })
+    }
+}
+
+fn holder(session: &str, item: &str) -> String {
+    format!("item/{}/{session}/{item}", session.len())
+}
+
+/// Store or replace the text of an item.
+///
+/// # Errors
+/// When the row or the reference to its Object cannot be written.
+pub fn put_item(tx: &Tx<'_>, session: &str, item: &str, body: Body) -> Result<()> {
+    let (inline, object) = match &body {
+        Body::Inline(json) => (Some(json.as_str()), None),
+        Body::Object(object) => (None, Some(object.digest())),
+    };
+    tx.execute(
+        "INSERT INTO core_session_items VALUES(?,?,?,?)
+         ON CONFLICT(session_id, item_id)
+         DO UPDATE SET body=excluded.body, object=excluded.object",
+        params![session, item, inline, object],
+    )?;
+    let holder = holder(session, item);
+    tx.release(&holder)?;
+    if let Body::Object(object) = body {
+        tx.hold(&holder, object)?;
+    }
+    Ok(())
+}
+
+/// # Errors
+/// When the item has no text.
+pub fn drop_item(tx: &Tx<'_>, session: &str, item: &str) -> Result<()> {
+    let dropped = tx.execute(
+        "DELETE FROM core_session_items WHERE session_id=? AND item_id=?",
+        [session, item],
+    )?;
+    ensure!(dropped == 1, "the item has no text");
+    tx.release(&holder(session, item))
+}
+
+/// The text of an item, as it was given to [`Body::stage`].
+///
+/// # Errors
+/// When the ledger or the Object cannot be read.
+pub fn item(db: &Connection, cas: &LocalCas, session: &str, item: &str) -> Result<Option<String>> {
+    let row: Option<(Option<String>, Option<String>)> = db
+        .query_row(
+            "SELECT body, object FROM core_session_items WHERE session_id=? AND item_id=?",
+            [session, item],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    row.map(|(inline, object)| match inline {
+        Some(json) => Ok(json),
+        None => Ok(String::from_utf8(
+            cas.read(&object.context("an item without a text")?)?,
+        )?),
+    })
+    .transpose()
+}
+
+/// The IDs of all items that have a text, sorted.
+///
+/// # Errors
+/// When the ledger cannot be read.
+pub fn item_ids(db: &Connection, session: &str) -> Result<Vec<String>> {
+    let mut query =
+        db.prepare("SELECT item_id FROM core_session_items WHERE session_id=? ORDER BY item_id")?;
+    let ids = query.query_map([session], |row| row.get(0))?;
+    Ok(ids.collect::<Result<_, _>>()?)
+}
+
+/// Names one prompt for ever.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PromptKey<'a> {
+    pub session: &'a str,
+    pub generation: u64,
+    pub epoch: u64,
+}
+
+pub struct NewPrompt<'a> {
+    pub item: &'a str,
+    pub cmid: Option<&'a str>,
+    /// JSON.
+    pub origin: &'a str,
+    /// JSON.
+    pub sender: &'a str,
+    pub effect_id: &'a str,
+}
+
+/// Record a prompt in the commit that proposes its effect.
+///
+/// # Errors
+/// When this prompt was recorded before.
+pub fn prompt_leaves(
+    tx: &Tx<'_>,
+    key: PromptKey<'_>,
+    prompt: &NewPrompt<'_>,
+    at_ms: i64,
+) -> Result<()> {
+    tx.execute(
+        "INSERT INTO core_session_prompts VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'leaving',NULL,?9,?9)",
+        params![
+            key.session,
+            key.generation,
+            key.epoch,
+            prompt.item,
+            prompt.cmid,
+            prompt.origin,
+            prompt.sender,
+            prompt.effect_id,
+            at_ms
+        ],
+    )?;
+    Ok(())
+}
+
+/// # Errors
+/// When there is no such prompt.
+pub fn set_prompt(
+    tx: &Tx<'_>,
+    key: PromptKey<'_>,
+    stage: Stage,
+    turn: Option<&str>,
+    at_ms: i64,
+) -> Result<()> {
+    let changed = tx.execute(
+        "UPDATE core_session_prompts
+         SET stage=?4, turn=coalesce(?5,turn), changed_at_ms=?6
+         WHERE session_id=?1 AND generation=?2 AND epoch=?3",
+        params![
+            key.session,
+            key.generation,
+            key.epoch,
+            stage.code(),
+            turn,
+            at_ms
+        ],
+    )?;
+    ensure!(changed == 1, "unknown prompt");
+    Ok(())
+}
+
+/// Whether the turn of this prompt ended, so that its text is gone.
+///
+/// # Errors
+/// When the ledger cannot be read.
+pub fn ended(db: &Connection, key: PromptKey<'_>) -> Result<bool> {
+    let stage: Option<String> = db
+        .query_row(
+            "SELECT stage FROM core_session_prompts
+             WHERE session_id=? AND generation=? AND epoch=?",
+            params![key.session, key.generation, key.epoch],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(stage.as_deref() == Some(Stage::Ended.code()))
+}
+
+/// Which prompts count as a use of their message ID. One that returned never
+/// does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Use {
+    /// It arrived, or may have.
+    Ever,
+    /// It is on its way, runs, or nobody knows.
+    Now,
+}
+
+/// Whether a prompt used this message ID.
+///
+/// # Errors
+/// When the ledger cannot be read.
+pub fn used(db: &Connection, session: &str, cmid: &str, when: Use) -> Result<bool> {
+    let over = match when {
+        Use::Ever => "'returned'",
+        Use::Now => "'returned','parked','ended'",
+    };
+    Ok(db.query_row(
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM core_session_prompts
+             WHERE session_id=? AND cmid=? AND stage NOT IN ({over}))"
+        ),
+        [session, cmid],
+        |row| row.get(0),
+    )?)
+}
+
+/// Every message ID that a prompt of this session used.
+///
+/// # Errors
+/// When the ledger cannot be read.
+pub fn all_used(db: &Connection, session: &str) -> Result<Vec<String>> {
+    let mut query = db.prepare(
+        "SELECT DISTINCT cmid FROM core_session_prompts
+         WHERE session_id=? AND cmid IS NOT NULL AND stage<>'returned'",
+    )?;
+    let ids = query.query_map([session], |row| row.get(0))?;
+    Ok(ids.collect::<Result<_, _>>()?)
+}
+
+/// An ID that a client made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClientId<'a> {
+    /// Of a message.
+    Message(&'a str),
+    /// Of any other command.
+    Request(&'a str),
+}
+
+impl<'a> ClientId<'a> {
+    const fn columns(self) -> (&'static str, &'a str) {
+        match self {
+            Self::Message(id) => ("message", id),
+            Self::Request(id) => ("request", id),
+        }
+    }
+}
+
+/// None if the session never took this ID, otherwise whether its command still
+/// waits.
+///
+/// # Errors
+/// When the ledger cannot be read.
+pub fn command(db: &Connection, session: &str, id: ClientId<'_>) -> Result<Option<bool>> {
+    let (kind, id) = id.columns();
+    Ok(db
+        .query_row(
+            "SELECT state='waiting' FROM core_session_commands
+             WHERE session_id=? AND kind=? AND id=?",
+            [session, kind, id],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+/// Remember an ID, or change whether its command waits.
+///
+/// # Errors
+/// When the row cannot be written.
+pub fn set_command(
+    tx: &Tx<'_>,
+    session: &str,
+    id: ClientId<'_>,
+    waiting: bool,
+    at_ms: i64,
+) -> Result<()> {
+    let (kind, id) = id.columns();
+    let state = if waiting { "waiting" } else { "done" };
+    tx.execute(
+        "INSERT INTO core_session_commands VALUES(?,?,?,?,?)
+         ON CONFLICT(session_id, kind, id) DO UPDATE SET state=excluded.state",
+        params![session, kind, id, state, at_ms],
+    )?;
+    Ok(())
+}

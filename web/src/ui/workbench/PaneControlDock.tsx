@@ -1,5 +1,6 @@
 import { Box } from "@mui/material";
 import { type ReactNode, type RefObject, useLayoutEffect, useRef } from "react";
+import { holdLeftEdge } from "./heldLeftEdge";
 import { useUiTokens } from "../primitives/useUiTokens";
 import { UI_FONT_FAMILY, UI_RADIUS, UI_TYPE, uiSize } from "../tokens/designTokens";
 
@@ -15,37 +16,14 @@ export interface PaneControlDockProps {
   centerKey?: string | undefined;
 }
 
-/**
- * The row is centered, so an item that joins it on its own would slide every
- * control sideways by half its width. Hold the left edge instead and grow to
- * the right while there is room; a new pane width or `centerKey` centers it.
- */
 function useHeldLeftEdge(bar: RefObject<HTMLDivElement | null>, centerKey: string | undefined) {
   useLayoutEffect(() => {
     const row = bar.current;
     const pane = row?.parentElement;
     if (!row || !pane || typeof ResizeObserver !== "function") return;
-    row.style.translate = "";
-    let centered = row.offsetWidth;
-    let available = pane.clientWidth;
-    const observer = new ResizeObserver(() => {
-      const width = row.offsetWidth;
-      if (pane.clientWidth !== available || centered === 0) {
-        available = pane.clientWidth;
-        centered = width;
-      }
-      const room = Math.max(0, (available - width) / 2 - DOCK_SIDE_ROOM);
-      const shift = Math.max(-room, Math.min(room, (width - centered) / 2));
-      // A transform keeps this outside layout, so the observer cannot loop.
-      row.style.translate = shift === 0 ? "" : `${String(shift)}px 0`;
-    });
-    observer.observe(row);
-    observer.observe(pane);
-    return () => observer.disconnect();
+    return holdLeftEdge(row, pane);
   }, [bar, centerKey]);
 }
-
-const DOCK_SIDE_ROOM = 8;
 
 /**
  * One floating row in a pane's viewport. The full-height, pointer-transparent

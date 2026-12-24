@@ -1,5 +1,6 @@
 import { hasRecoveryDraftForSend } from "./localFirstDelivery";
 import type { MachineSummary, SessionMeta } from "./protocol";
+import { resourceWaitReason } from "./resourceWait";
 import type { QueuedMessage } from "./store/types";
 import { isOwnerAuthoredRow } from "./wrapUpDelivery";
 
@@ -16,7 +17,12 @@ import { isOwnerAuthoredRow } from "./wrapUpDelivery";
 
 export type OutgoingSession = Pick<
   SessionMeta,
-  "status" | "paused" | "machine_id" | "resource_wait" | "history_unavailable"
+  | "status"
+  | "paused"
+  | "machine_id"
+  | "resource_wait"
+  | "resource_wait_kind"
+  | "history_unavailable"
 >;
 
 export interface OutgoingQueueOptions {
@@ -102,7 +108,8 @@ export function queueOrderFromPanel(
   return live.map((id) => (moved.has(id) ? ordered[index++]! : id));
 }
 
-export type OutgoingWaitTone = "progress" | "waiting";
+/** `turn`: an ordinary wait that ends by itself, so nothing to warn about. */
+export type OutgoingWaitTone = "progress" | "waiting" | "turn";
 
 export interface OutgoingWait {
   label: string;
@@ -118,7 +125,12 @@ export function outgoingWait(
 ): OutgoingWait {
   const machine = machineWait(session, machines);
   if (machine !== null) return machine;
-  if (session?.resource_wait) return { label: session.resource_wait, tone: "waiting" };
+  const reason = session && resourceWaitReason(session);
+  if (reason)
+    return {
+      label: reason,
+      tone: session.resource_wait_kind === "start_turn" ? "turn" : "waiting",
+    };
   return session?.status === "starting"
     ? { label: "Starting the agent…", tone: "progress" }
     : { label: "Sending…", tone: "progress" };

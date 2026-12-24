@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 
 use super::{Store, millis, sql};
 use crate::store::native_conversation_purges::children::{Children, named_children};
@@ -226,6 +226,7 @@ impl Store {
     /// rows are deleted inside the same purge transaction for exactly the
     /// purged set, so no cross-statement snapshot can strand or drop them.
     pub async fn purge_deleted(&self, retention_days: i64) -> Result<u64> {
+        self.settle_deleted_status().await?;
         let purged = match &self.backend {
             crate::store::StorageBackend::Postgres(backend) => {
                 crate::store::session_lineage::purge_deleted_pg(self, backend, retention_days)
@@ -238,6 +239,109 @@ impl Store {
         };
         self.purge_orphaned_prompt_dispatches(crate::store::prompt_dispatches::ORPHAN_GRACE_MS)
             .await?;
+        // Also when nothing was purged now: an earlier release can have failed.
+        self.release_fork_rows(None).await;
         Ok(purged)
+    }
+
+    /// End the status of deleted sessions that still say they work: rows
+    /// deleted before the deletion recorded it, or a status written late.
+    async fn settle_deleted_status(&self) -> Result<()> {
+        macro_rules! settle {
+            ($db:expr, $deleted:literal) => {
+                sql::query(concat!(
+                    "UPDATE sessions SET status = 'exited' WHERE ",
+                    $deleted,
+                    " IS NOT NULL AND status IN ('starting','running','busy')"
+                ))
+                .execute(&$db.pool)
+                .await
+                .context("settle the status of deleted sessions")?
+                .rows_affected()
+            };
+        }
+        let settled = match &self.backend {
+            crate::store::StorageBackend::Postgres(db) => settle!(db, "deleted_at"),
+            crate::store::StorageBackend::Sqlite(db) => settle!(db, "deleted_at_ms"),
+        };
+        if settled > 0 {
+            tracing::info!(settled, "ended the status of deleted sessions");
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent_model::Status;
+
+    async fn status(store: &Store, id: &str) -> String {
+        let query = "SELECT status FROM sessions WHERE id = $1";
+        match &store.backend {
+            crate::store::StorageBackend::Postgres(db) => {
+                sql::query_scalar(query).bind(id).fetch_one(&db.pool).await
+            }
+            crate::store::StorageBackend::Sqlite(db) => {
+                sql::query_scalar(query).bind(id).fetch_one(&db.pool).await
+            }
+        }
+        .unwrap()
+    }
+
+    /// A deleted session never stays at work, and nothing else changes.
+    async fn a_deleted_session_has_ended_contract(store: &Store) {
+        for (id, before, after) in [
+            ("ended-starting", Status::Starting, "exited"),
+            ("ended-running", Status::Running, "exited"),
+            ("ended-busy", Status::Busy, "exited"),
+            ("ended-crashed", Status::Crashed, "crashed"),
+            ("ended-interrupted", Status::Interrupted, "interrupted"),
+        ] {
+            let session = crate::store::fixtures::session(id);
+            store.insert_session(&session).await.unwrap();
+            store.update_status(id, before).await.unwrap();
+            store.delete_session(id).await.unwrap();
+            assert_eq!(status(store, id).await, after, "{id}");
+        }
+        let live = crate::store::fixtures::session("ended-not");
+        store.insert_session(&live).await.unwrap();
+        store
+            .update_status("ended-not", Status::Running)
+            .await
+            .unwrap();
+
+        // A row deleted before the deletion recorded the end.
+        store
+            .update_status("ended-running", Status::Running)
+            .await
+            .unwrap();
+        assert_eq!(store.purge_deleted(3).await.unwrap(), 0);
+        assert_eq!(status(store, "ended-running").await, "exited");
+        assert_eq!(status(store, "ended-crashed").await, "crashed");
+        assert_eq!(status(store, "ended-not").await, "running");
+    }
+
+    async fn check_on(url: &str) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::connect(url, dir.path().join("artifacts"))
+            .await
+            .unwrap();
+        store.migrate().await.unwrap();
+        a_deleted_session_has_ended_contract(&store).await;
+    }
+
+    #[tokio::test]
+    async fn a_deleted_session_has_ended() {
+        check_on("sqlite::memory:").await;
+    }
+
+    #[tokio::test]
+    #[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
+    async fn postgres_a_deleted_session_has_ended() {
+        let (_, url) = std::env::vars()
+            .find(|(key, _)| key.ends_with("_TEST_POSTGRES_URL"))
+            .expect("the PostgreSQL gate names an isolated empty database");
+        check_on(&url).await;
     }
 }

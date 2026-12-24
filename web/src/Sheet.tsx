@@ -152,6 +152,10 @@ export function Sheet(
     portal?: boolean;
     /** Keep DetentSheet mounted even while cover is false (peek <-> cover). */
     detent?: boolean;
+    /** Compact card: icon buttons before the `mobileDismiss="header"` close. */
+    headerActions?: ReactNode | undefined;
+    /** Compact card: a stable height for content that grows while open. */
+    cardHeight?: string | undefined;
     /** Compact decision cards may own a synchronous or blocked dismissal. */
     dismissal?: SheetDismissal | undefined;
   },
@@ -173,6 +177,8 @@ export function Sheet(
     portal = false,
     detent = false,
     dismissal,
+    headerActions,
+    cardHeight,
     ...bottomSheetProps
   } = props;
   const handleDesktopClose = (event: object, reason: string): void => {
@@ -246,6 +252,9 @@ export function Sheet(
         floatingDismiss={props.mobileDismiss === "footer"}
         fill={props.fill}
         dismissal={dismissal}
+        headerDismiss={props.mobileDismiss === "header"}
+        headerActions={headerActions}
+        height={cardHeight}
       >
         {props.children}
       </ObsidianSheet>,

@@ -191,24 +191,14 @@ fn builtin_group(agent: &str) -> [Value; 3] {
 }
 pub fn agent_document(hub: &crate::core::Hub, agent: &str) -> Option<Value> {
     let _turn = SAVES.lock();
-    let snapshot = hub.settings_snapshot();
-    let stored = snapshot
-        .get(&format!("{AGENT_TOOLS_PREFIX}{agent}"))
-        .cloned()?;
+    let [stored, effort, budget] = hub.settings_at([
+        &format!("{AGENT_TOOLS_PREFIX}{agent}"),
+        &format!("{AGENT_REVIEW_EFFORT_PREFIX}{agent}"),
+        &format!("{AGENT_TURN_BUDGET_PREFIX}{agent}"),
+    ]);
+    let stored = stored?;
     let digest = crate::managed_calls::canonical_digest(&stored);
-    let document = merge(
-        stored,
-        snapshot
-            .get(&format!("{AGENT_REVIEW_EFFORT_PREFIX}{agent}"))
-            .cloned(),
-    );
-    Some(merge_budget(
-        document,
-        snapshot
-            .get(&format!("{AGENT_TURN_BUDGET_PREFIX}{agent}"))
-            .cloned(),
-        &digest,
-    ))
+    Some(merge_budget(merge(stored, effort), budget, &digest))
 }
 
 pub fn session_document(hub: &crate::core::Hub, session: &str) -> Option<Value> {
@@ -417,6 +407,25 @@ mod tests {
                 .max_per_turn,
             32
         );
+    }
+
+    #[test]
+    fn defaults_are_read_without_copying_every_setting() {
+        let hub = crate::core::Hub::new();
+        let read = |agent| {
+            let before = hub.full_snapshot_read_counts().0;
+            let document = agent_document(&hub, agent);
+            assert_eq!(hub.full_snapshot_read_counts().0, before);
+            document
+        };
+        assert_eq!(read("codex"), None);
+        saved(&hub, 8);
+        assert_eq!(read("codex").unwrap()["calls"]["max_per_turn"], 8);
+        assert_eq!(read("grok"), None);
+        // A reset leaves nulls, which are not the same as no rows.
+        store_agent(&hub, "codex", None);
+        assert_eq!(read("codex"), Some(Value::Null));
+        assert!(!super::super::hub_agent_defaults(&hub, "codex").1);
     }
 
     #[test]

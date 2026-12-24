@@ -22,8 +22,10 @@ import {
   nativeArguments,
   nativeCommand,
   nativeRuntimeEnvironment,
+  promptCacheEnvironment,
   scrubNativeEnvironment,
   STARTUP_TRACE,
+  SUBAGENT_CACHE_TTL,
   startupPhase,
   startupTrace,
   acquireStageOwner,
@@ -280,6 +282,17 @@ test("native Claude checks for garbage often unless the user chose otherwise", (
   });
   assert.deepEqual(nativeRuntimeEnvironment({ BUN_GC_TIMER_INTERVAL: "1000" }), {
     BUN_GC_TIMER_INTERVAL: "1000",
+  });
+});
+
+test("subagents keep a one-hour prompt cache unless the user chose otherwise", () => {
+  const environment = scrubNativeEnvironment(promptCacheEnvironment({}), {
+    keepContext: true,
+    bound: true,
+  });
+  assert.deepEqual(environment, { CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL: "1h" });
+  assert.deepEqual(promptCacheEnvironment({ [SUBAGENT_CACHE_TTL]: "5m" }), {
+    CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL: "5m",
   });
 });
 

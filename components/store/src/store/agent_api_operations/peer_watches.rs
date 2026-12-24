@@ -549,18 +549,17 @@ impl Store {
     }
 
     pub async fn peer_watches_before_generation(&self, generation: &str) -> Result<Vec<PeerWatch>> {
-        let sql = "SELECT sender,target,prompt,owner,kind,started_at_ms,generation,sender_created_at_ms,target_created_at_ms,terminal,reminders FROM peer_watches WHERE generation <> $1 ORDER BY started_at_ms,sender,target,prompt,generation";
-        macro_rules! list {
-            ($db:expr) => {
-                sql::query_as(sql)
-                    .bind(generation)
-                    .fetch_all(&$db.pool)
-                    .await?
-            };
-        }
+        let mut all = self.peer_watches().await?;
+        all.retain(|watch| watch.generation != generation);
+        Ok(all)
+    }
+
+    /// Those of every Controller, the oldest first.
+    pub(in crate::store) async fn peer_watches(&self) -> Result<Vec<PeerWatch>> {
+        let sql = "SELECT sender,target,prompt,owner,kind,started_at_ms,generation,sender_created_at_ms,target_created_at_ms,terminal,reminders FROM peer_watches ORDER BY started_at_ms,sender,target,prompt,generation";
         Ok(match &self.backend {
-            StorageBackend::Postgres(db) => list!(db),
-            StorageBackend::Sqlite(db) => list!(db),
+            StorageBackend::Postgres(db) => sql::query_as(sql).fetch_all(&db.pool).await?,
+            StorageBackend::Sqlite(db) => sql::query_as(sql).fetch_all(&db.pool).await?,
         })
     }
 }

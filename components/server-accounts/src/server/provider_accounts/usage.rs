@@ -7,6 +7,8 @@ use crate::store::provider_accounts::logins::NativeCompletion;
 use crate::usage::native::Scope;
 
 mod eval_snapshots;
+mod native_machines;
+use native_machines::Skipped;
 mod passive;
 mod pools;
 pub(crate) mod portable;
@@ -41,6 +43,14 @@ impl Resolved {
         }
     }
 
+    /// The Provider of the account, as its controls name it.
+    fn account_provider(&self) -> &str {
+        match self {
+            Self::Native(target) => &target.completion.profile.provider_id,
+            Self::Portable(target) => &target.scope.portable_provider,
+        }
+    }
+
     fn provider(&self) -> &str {
         match self {
             Self::Native(target) => &target.provider,
@@ -62,6 +72,13 @@ fn public_code(code: &'static str) -> &'static str {
         code
     }
 }
+
+/// Nothing is asked of the Provider while the account is on hold for a
+/// verification or a suspension.
+const ON_HOLD: &str = "account_on_hold";
+
+/// The same for a scheduled reset.
+const RESET_ON_HOLD: &str = "reset_account_on_hold";
 
 /// What a native login is resolved for: any usage-capable login, or only
 /// a login whose Machine can spend a banked reset under host policy.
@@ -154,12 +171,11 @@ async fn target_for(
             .cloned()
             .collect()
     };
-    let (mut outdated, mut pending, mut unsupported, mut read_only) = (false, false, false, false);
-    let mut capability_missing = false;
+    let mut skipped = Skipped::default();
     for machine in &machines {
         let (login, login_pending) = snapshot.native_login(store, owner, id, &machine.id).await?;
         let Some((operation, completion)) = login else {
-            pending |= login_pending;
+            skipped.pending |= login_pending;
             continue;
         };
         let Ok(installed) = active_machine_plugin(
@@ -187,13 +203,13 @@ async fn target_for(
             // A Provider upgrade invalidates a native Claude login by design;
             // say so instead of implying the account never signed in.
             Err(UsageGeneration::Outdated) => {
-                outdated = true;
+                skipped.outdated = true;
                 continue;
             }
             Err(UsageGeneration::Unavailable) => continue,
             // Another login may still declare usage: keep looking.
             Err(UsageGeneration::Unsupported) => {
-                unsupported = true;
+                skipped.unsupported = true;
                 continue;
             }
         };
@@ -203,7 +219,7 @@ async fn target_for(
             .into_iter()
             .find(|binding| binding.account == provider)
         else {
-            unsupported = true;
+            skipped.unsupported = true;
             continue;
         };
         // A reset considers only a login whose exact installed release
@@ -211,7 +227,7 @@ async fn target_for(
         if purpose == Purpose::Reset
             && reset::exact_reset_binding(state, &installed, &provider).is_none()
         {
-            read_only = true;
+            skipped.read_only = true;
             continue;
         }
         match native_route_after_binding(
@@ -223,11 +239,11 @@ async fn target_for(
         ) {
             Ok(()) => {}
             Err("broker_capability_missing") => {
-                capability_missing = true;
+                skipped.capability_missing = true;
                 continue;
             }
             Err(_) => {
-                read_only = true;
+                skipped.read_only = true;
                 continue;
             }
         }
@@ -239,20 +255,7 @@ async fn target_for(
             installed,
         })));
     }
-    Err(if capability_missing {
-        "broker_capability_missing"
-    } else if purpose == Purpose::Reset && read_only {
-        // Verified logins exist, but none can spend a reset.
-        "account_reset_unsupported"
-    } else if pending {
-        "native_login_pending"
-    } else if outdated {
-        "native_login_outdated"
-    } else if unsupported {
-        SIGNED_IN_USAGE_UNSUPPORTED
-    } else {
-        "native_login_required"
-    })
+    Err(skipped.refusal(purpose))
 }
 
 /// The ranking is only a snapshot. The login/profile awaits can span a
@@ -275,31 +278,27 @@ fn ranked_native_machines<'a>(
     purpose: Purpose,
     machines: &'a [crate::store::MachineRecord],
 ) -> Vec<&'a crate::store::MachineRecord> {
-    let mut machines: Vec<_> = machines
-        .iter()
-        .filter(|machine| !machine.revoked)
-        // A reset considers only logins whose Machine can spend one under
-        // host policy, before ranking: an old or disallowed login never
-        // masks an eligible one.
-        .filter(|machine| {
-            purpose == Purpose::Usage
-                || resets_on(state, &account.provider_id, &machine.id)
-                || state
-                    .machine_control
-                    .check_account_admission(&machine.id, &account.provider_id, &account.id)
-                    .is_err()
-        })
-        .collect();
-    // Prefer the login whose Machine can serve every named-usage operation
-    // (reads and resets) under host policy, so an old or disallowed login
-    // never masks an eligible one; the order is deterministic.
-    machines.sort_by_key(|machine| {
-        (
-            machine_rank(state, &account.provider_id, &machine.id),
-            machine.id.clone(),
-        )
-    });
-    machines
+    let control = &state.machine_control;
+    native_machines::ranked(
+        machines,
+        purpose,
+        |machine| resets_on(state, &account.provider_id, machine),
+        |machine| {
+            control
+                .check_account_admission(machine, &account.provider_id, &account.id)
+                .is_err()
+        },
+        |machine| {
+            control
+                .connection_protocol(machine)
+                .map(|(_, version)| version)
+        },
+        |machine| {
+            state
+                .supervisor
+                .vendor_request_allowed(&account.provider_id, machine)
+        },
+    )
 }
 
 /// Whether a login's Machine can spend a named reset under host policy.
@@ -320,33 +319,6 @@ fn reset_protocol_current(
             // A two-start reset needs a Machine that enforces its spacing.
             version >= crate::machine_protocol::NATIVE_RESET_SPACING_PROTOCOL_VERSION
         })
-}
-
-fn machine_rank(state: &AppState, provider_id: &str, machine_id: &str) -> (bool, u8) {
-    login_rank(
-        state
-            .machine_control
-            .connection_protocol(machine_id)
-            .map(|(_, version)| version),
-        state
-            .supervisor
-            .vendor_request_allowed(provider_id, machine_id),
-    )
-}
-
-/// Placement rank of a native login's Machine: allowed by host policy and
-/// reset-capable first, then usage-capable, then connected, then offline.
-fn login_rank(protocol: Option<u16>, allowed: bool) -> (bool, u8) {
-    use crate::machine_protocol::{
-        NATIVE_RESET_SPACING_PROTOCOL_VERSION, NATIVE_USAGE_PROTOCOL_VERSION,
-    };
-    let capability = match protocol {
-        Some(version) if version >= NATIVE_RESET_SPACING_PROTOCOL_VERSION => 0,
-        Some(version) if version >= NATIVE_USAGE_PROTOCOL_VERSION => 1,
-        Some(_) => 2,
-        None => 3,
-    };
-    (!allowed || protocol.is_none(), capability)
 }
 
 /// Why a Machine's installed generation cannot serve an account's usage.
@@ -469,6 +441,9 @@ fn error_message(code: &str) -> &str {
         "antigravity_account_blocked" | "account_blocked" => {
             "The account is blocked; unblock it before querying usage."
         }
+        ON_HOLD => {
+            "This account is on hold, so Matrix does not ask for its usage. These are the last figures from before; they refresh after the hold is released."
+        }
         "account_busy" | "native_usage_busy" | "machine_usage_busy" => {
             "This Machine is busy. Matrix will retry the usage query automatically."
         }
@@ -532,6 +507,7 @@ fn error_message(code: &str) -> &str {
         "native_reset_outcome_unknown" | "reset_outcome_unknown" => {
             "The reset outcome is unknown. Check credits before trying again."
         }
+        RESET_ON_HOLD => "The account is on hold; no reset was sent.",
         "native_reset_expired" => "The reset was not started in time; no reset was sent.",
         "reset_confirmation_required" => "Type confirm to use a reset.",
         "reset_schedule_time_invalid" => {
@@ -586,6 +562,11 @@ async fn read_one_with(
     // can still be cancelled, and the timer withdraws it if it cannot run.
     if let Ok(Some(schedule)) = store.account_reset_schedule(owner, id.as_str()).await {
         value["reset_schedule"] = json!({"fire_at_ms":schedule.fire_at_ms});
+    }
+    let scheduled = value["reset_schedule"].is_object();
+    let notice = store.reset_notice(id.as_str(), scheduled, now_ms()).await;
+    if let Ok(Some(notice)) = notice {
+        value["reset_notice"] = json!(notice);
     }
     let target = match target_with(state, owner, id, snapshot).await {
         Ok(target) => target,
@@ -668,10 +649,19 @@ async fn read_one_with(
     }
     value["last_attempt_at_ms"] = json!(budget.last_attempt_ms);
     value["next_refresh_at_ms"] = json!(retry_at_ms);
-    if let Some(code) = if stopped {
+    let held = super::controls::usage_held(state, target.account_provider(), id).await;
+    let held = held == Ok(true);
+    if held && value["usage"].is_object() {
+        value["usage"]["refresh"]["stale"] = json!(true);
+    }
+    if let Some(code) = if held {
+        Some(ON_HOLD)
+    } else if stopped {
         Some("usage_admission_unavailable")
     } else {
-        current_error(entry.error, placed_now).or_else(|| {
+        // A hold is told from the account's state, never from an old attempt.
+        let error = entry.error.filter(|code| *code != ON_HOLD);
+        current_error(error, placed_now).or_else(|| {
             durable_renewal
                 .as_ref()
                 .map(|_| "native_usage_authentication_required")
@@ -784,6 +774,17 @@ pub async fn refresh_one(
         .map_err(|_| "native_usage_unavailable")?
 }
 
+/// What usage is read from, or nothing while the account is on hold.
+async fn unheld_target(
+    state: &AppState,
+    owner: &str,
+    id: &ProviderAccountId,
+) -> Result<Option<Resolved>, &'static str> {
+    let target = target(state, owner, id).await.map_err(public_code)?;
+    let held = super::controls::usage_held(state, target.account_provider(), id).await?;
+    Ok((!held).then_some(target))
+}
+
 async fn refresh_owned(
     state: &Arc<AppState>,
     owner: &str,
@@ -793,9 +794,11 @@ async fn refresh_owned(
     target(state, owner, id).await.map_err(public_code)?;
     let cache = state.usage.native.entry(owner, id.as_str());
     let collection = Arc::clone(&cache.collection).lock_owned().await;
-    let target = match target(state, owner, id).await.map_err(public_code)? {
-        Resolved::Native(target) => *target,
-        Resolved::Portable(target) => {
+    // Before anything is reserved or marked as an attempt.
+    let target = match unheld_target(state, owner, id).await? {
+        None => return Ok(()),
+        Some(Resolved::Native(target)) => *target,
+        Some(Resolved::Portable(target)) => {
             return portable::refresh(state, owner, id, &target, &cache, collection).await;
         }
     };
@@ -1029,7 +1032,8 @@ fn collection_outcome(error: Option<&str>) -> crate::usage::limiter::Outcome {
             | "portable_usage_dispatch_failed"
             | "antigravity_account_not_admitted"
             | "antigravity_account_blocked"
-            | "account_blocked",
+            | "account_blocked"
+            | ON_HOLD,
         ) => Outcome::LocalFailure,
         Some(_) => Outcome::Failure,
     }
@@ -1047,7 +1051,9 @@ async fn collect(state: &AppState, owner: &str, target: &Target) -> Result<Value
             // Keep transport/admission reasons separate from a database binding
             // rejection, without exporting arbitrary internal error text.
             Ok(
-                if state
+                if super::controls::usage_held_now(state, &completion.profile.account_id) {
+                    Err(ON_HOLD)
+                } else if state
                     .supervisor
                     .vendor_request_allowed(&completion.profile.provider_id, &completion.machine_id)
                 {
@@ -1175,6 +1181,9 @@ pub async fn run(state: Arc<AppState>) {
         tokio::time::sleep(std::time::Duration::from_secs(60)).await;
     }
 }
+
+#[cfg(test)]
+pub(super) mod native_target_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1340,30 +1349,6 @@ mod tests {
                 || Some("anthropic".into())
             ),
             Ok("anthropic".to_owned())
-        );
-    }
-
-    #[test]
-    fn an_old_or_disallowed_login_never_masks_an_eligible_one() {
-        use crate::machine_protocol::{
-            NATIVE_RESET_PROTOCOL_VERSION, NATIVE_RESET_SPACING_PROTOCOL_VERSION,
-            NATIVE_USAGE_PROTOCOL_VERSION,
-        };
-        let eligible = login_rank(Some(NATIVE_RESET_SPACING_PROTOCOL_VERSION), true);
-        for worse in [
-            // A Machine that cannot enforce the reset spacing never ranks
-            // as reset-capable.
-            login_rank(Some(NATIVE_RESET_PROTOCOL_VERSION), true),
-            login_rank(Some(NATIVE_USAGE_PROTOCOL_VERSION), true),
-            login_rank(Some(NATIVE_RESET_SPACING_PROTOCOL_VERSION), false),
-            login_rank(Some(1), true),
-            login_rank(None, true),
-        ] {
-            assert!(eligible < worse, "{worse:?}");
-        }
-        assert!(
-            login_rank(Some(NATIVE_USAGE_PROTOCOL_VERSION), true)
-                < login_rank(Some(NATIVE_RESET_SPACING_PROTOCOL_VERSION), false)
         );
     }
 

@@ -298,6 +298,12 @@ fn resolve_native_expiry_notification(
     })
 }
 
+/// Whether [`persist_native_auth_expired_before_ack`] may have to store this.
+pub(super) fn reports_expired_auth(event: &RuntimeEvent) -> bool {
+    matches!(event, RuntimeEvent::Status { detail: Some(detail), .. }
+        if crate::provider_behavior::is_provider_auth_required_error(detail))
+}
+
 /// Durably persist an advisory native login renewal observation directly in the
 /// Controller's `Store` BEFORE acknowledging the originating `WorkerEvent`
 /// frame, eliminating detached-task crash/drop loss (M7).
@@ -306,14 +312,7 @@ pub(super) async fn persist_native_auth_expired_before_ack(
     session_id: &str,
     event: &RuntimeEvent,
 ) {
-    let RuntimeEvent::Status {
-        detail: Some(detail),
-        ..
-    } = event
-    else {
-        return;
-    };
-    if !crate::provider_behavior::is_provider_auth_required_error(detail) {
+    if !reports_expired_auth(event) {
         return;
     }
     let Some(notification) = resolve_native_expiry_notification(shared, session_id, None, None)

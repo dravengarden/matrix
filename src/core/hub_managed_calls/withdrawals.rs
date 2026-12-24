@@ -213,9 +213,10 @@ impl Hub {
                     }
                     return OwnerQueueMutation::AppliedSync(false);
                 }
-                s.queue = queue;
+                let before = std::mem::replace(&mut s.queue, queue);
                 s.drafts = drafts;
                 s.editing = editing;
+                self.note_gone(session_id, s, &before);
                 // A withdrawn held row's command ends with this write.
                 self.save_pending_locked(session_id, s, PendingSave::default());
             } else {
@@ -414,6 +415,7 @@ impl Hub {
                 claims.in_flight_pending_commits.remove(&preview.session_id);
                 return false;
             };
+            let before = s.queue.clone();
             let (changed, _) = apply_withdrawal_to_lists(
                 &mut s.queue,
                 &mut s.drafts,
@@ -421,6 +423,7 @@ impl Hub {
                 op,
                 &preview.clear_ids,
             );
+            self.note_gone(&preview.session_id, s, &before);
             self.settle_explicit_locked(&preview.session_id, s);
             let queue = s.queue.clone();
             let drafts = s.drafts.clone();
@@ -520,6 +523,13 @@ impl Hub {
         content: Vec<serde_json::Value>,
         cmid: Option<String>,
     ) {
+        if let Some(id) = cmid.as_deref() {
+            let reason = "nobody knows whether the prompt reached the agent".to_owned();
+            let end = ActorPromptEnd::Unconfirmed { reason };
+            if self.end_actor_prompt(session_id, Of::Message(id, None), end) {
+                return;
+            }
+        }
         let Some(notice_cid) = cmid
             .as_deref()
             .filter(|id| crate::agent_model::is_runtime_ledger_notice_cmid(id))

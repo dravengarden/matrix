@@ -1,7 +1,10 @@
 use super::*;
 mod driver;
+pub(crate) mod notices;
 mod regressions;
 mod rust_actor;
+mod session_actor;
+mod session_lane;
 use crate::actor_ledger::{Attempt, Authority, Effect, EffectOutcome, ExecutionState, Startup};
 use matrix_codeact_runtime::bluegreen_pool::{
     MultithreadProbe, PoolColor, PoolError, WorkerdCommandSpec,
@@ -151,7 +154,7 @@ pub(crate) async fn start_admitted(writer: HomeWriter, admission: TurnAdmission)
     Ok(host)
 }
 
-async fn open(path: &Path) -> Result<Host> {
+pub(crate) async fn open(path: &Path) -> Result<Host> {
     start(path, Startup::Live, EMPTY, Arc::default()).await
 }
 

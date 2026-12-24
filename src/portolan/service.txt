@@ -1,6 +1,7 @@
 accounts.antigravity_admission
 accounts.antigravity_admitted
 accounts.antigravity_orchestrator_grants
+accounts.hold_after_restore
 accounts.machine_browser
 accounts.native_claude_login
 accounts.native_claude_sessions
@@ -38,7 +39,6 @@ diagnostics.signal_source_catalog
 doc_translation.daily_token_budget
 doc_translation.machine_order
 doc_translation.max_concurrency
-evals.hourly_retention_days
 evals.mode
 evals.raw_retention_days
 experiments.ai_control_policy

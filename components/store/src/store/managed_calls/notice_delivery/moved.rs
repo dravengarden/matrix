@@ -11,8 +11,10 @@ use std::ops::Range;
 use anyhow::{Result, ensure};
 
 use super::echo::{self, TurnEnd};
-use super::projection::{notice_tables, project_events_sqlite};
+use super::projection::{Kinds, notice_tables, project_events_sqlite};
 use crate::model::Envelope;
+pub(super) use crate::store::notices::rules::Asks;
+use crate::store::notices::rules::{self, Question};
 use crate::store::transcript_steps::{PROMPT, TURN_END, event};
 use crate::store::transcripts::{Find, Kind, Outline, Read, Row, Transcript};
 use crate::store::{StorageBackend, Store, observed_sql as sql};
@@ -20,23 +22,6 @@ use crate::store::{StorageBackend, Store, observed_sql as sql};
 const LIFECYCLE: Kind = Kind::Event("lifecycle");
 const STEP_ROWS: usize = 256;
 const STEP_BYTES: usize = 4 << 20;
-
-/// The later event that asks whether the turn of a notice was over before it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum Asks {
-    /// It may be one more block of the notice.
-    UntaggedPrompt,
-    /// It may end the turn of the notice.
-    TurnEnd,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct Question {
-    cmid: String,
-    /// The rows between the echo and the event.
-    between: Range<u64>,
-    asks: Asks,
-}
 
 /// What the ledger said. Rows do not change, so an answer stays true.
 #[derive(Debug, Default)]
@@ -63,8 +48,9 @@ impl Answers {
     /// question without an answer yet makes the transaction void.
     pub(super) fn ended(&mut self, cmid: &str, echo: i64, seq: i64, asks: Asks) -> Result<bool> {
         let question = Question {
-            cmid: cmid.to_owned(),
-            between: u64::try_from(echo)?.saturating_add(1)..u64::try_from(seq)?,
+            delivery: cmid.to_owned(),
+            echo_seq: u64::try_from(echo)?,
+            seq: u64::try_from(seq)?,
             asks,
         };
         if let Some(ended) = self.known.get(&question) {
@@ -76,17 +62,21 @@ impl Answers {
 
     async fn read(&mut self, rows: &mut Transcript<'_>) -> Result<()> {
         for question in std::mem::take(&mut self.open) {
-            let Question { cmid, between, .. } = &question;
-            let ended = match question.asks {
-                Asks::UntaggedPrompt => !echo::only_the_notice(rows, cmid, between.clone()).await?,
-                Asks::TurnEnd => {
-                    echo::turn_end(rows, cmid, between.clone()).await? != TurnEnd::Open
-                }
-            };
+            let ended = answer(rows, &question).await?;
             self.known.insert(question, ended);
         }
         Ok(())
     }
+}
+
+/// Read the answer from the transcript.
+async fn answer(rows: &mut Transcript<'_>, question: &Question) -> Result<bool> {
+    let cmid = &question.delivery;
+    let between: Range<u64> = question.echo_seq.saturating_add(1)..question.seq;
+    Ok(match question.asks {
+        Asks::UntaggedPrompt => !echo::only_the_notice(rows, cmid, between).await?,
+        Asks::TurnEnd => echo::turn_end(rows, cmid, between).await? != TurnEnd::Open,
+    })
 }
 
 enum Step {
@@ -119,6 +109,12 @@ impl Step {
     }
 }
 
+/// The end of a turn or a worker is no echo, whatever else it says.
+fn may_be_echo(label: Option<&Outline>) -> bool {
+    let event = label.and_then(|label| label.event.as_deref());
+    !matches!(event, Some("turn_end" | "lifecycle"))
+}
+
 /// The row may be the echo of a notice that was handed over before, or the end
 /// of the turn of one that has arrived. Nobody can tell, so both are
 /// unconfirmed. A later echo still settles the first.
@@ -130,10 +126,9 @@ async fn doubt(
 ) -> Result<()> {
     let seq = i64::try_from(seq)?;
     let cmid = label.and_then(|label| label.cmid.as_deref());
-    // The end of a turn or a worker is no echo, whatever else it says.
-    let event = label.and_then(|label| label.event.as_deref());
-    let echo = !matches!(event, Some("turn_end" | "lifecycle"));
-    for (table, key, _) in notice_tables() {
+    let echo = may_be_echo(label);
+    let kinds = Kinds::sqlite(tx).await?;
+    for (table, key, _) in notice_tables(kinds) {
         sql::query(&format!(
             "UPDATE {table} SET state = 'unknown', reason = 'turn_unconfirmed', \
                  updated_at_ms = MAX(updated_at_ms + 1, $3) \
@@ -167,7 +162,109 @@ async fn doubt(
     Ok(())
 }
 
+fn page(range: Range<u64>) -> Find<'static> {
+    Find {
+        range,
+        kinds: &[PROMPT, TURN_END, LIFECYCLE, Kind::Unknown],
+        limit: STEP_ROWS,
+        bytes: STEP_BYTES,
+        ..Find::default()
+    }
+}
+
+/// The next rows that can say something about notices, with the label of each
+/// that cannot be decoded.
+async fn read_page(
+    rows: &mut Transcript<'_>,
+    session: &str,
+    page: &mut Find<'static>,
+) -> Result<Option<Vec<(Step, Option<Outline>)>>> {
+    let found = rows.read(page).await?;
+    let Some(last) = found.last().map(Read::seq) else {
+        return Ok(None);
+    };
+    page.range.start = last.saturating_add(1);
+    let mut steps = Vec::new();
+    for read in found {
+        let read = Step::of(session, &read);
+        let mut label = None;
+        if let Step::Undecodable { seq, .. } = read {
+            let one = Find {
+                range: seq..seq.saturating_add(1),
+                ..Find::default()
+            };
+            label = rows.outline(&one).await?.pop();
+        }
+        steps.push((read, label));
+    }
+    Ok(Some(steps))
+}
+
+/// What the rows from `next` on say, for the actor of the session's notices.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct NoticeSteps {
+    pub steps: Vec<rules::Step>,
+    /// Where the next page begins.
+    pub next: u64,
+    /// There was no row behind these.
+    pub end: bool,
+}
+
 impl Store {
+    /// The next rows of a moved session, from `from` on, that can settle its
+    /// notices.
+    ///
+    /// # Errors
+    /// When the transcript cannot be read. That is never an empty one.
+    pub async fn notice_steps(&self, session: &str, from: u64) -> Result<NoticeSteps> {
+        ensure!(
+            self.transcript_moved(session).await?,
+            "the rows of {session} settle its notices in their own commit"
+        );
+        let mut rows = self.transcript(session).await?;
+        let last = rows.bounds(from..u64::MAX).await?.last;
+        let end = last.map_or(from, |last| last.saturating_add(1));
+        let mut page = page(from..end);
+        let read = read_page(&mut rows, session, &mut page).await?;
+        let mut found = NoticeSteps {
+            next: if read.is_some() {
+                page.range.start
+            } else {
+                end
+            },
+            end: read.is_none(),
+            ..NoticeSteps::default()
+        };
+        for (step, label) in read.into_iter().flatten() {
+            found.steps.extend(match step {
+                Step::Event(event) => rules::Step::of(&event),
+                Step::Undecodable { seq, .. } => Some(rules::Step::Unreadable {
+                    seq,
+                    cmid: label.as_ref().and_then(|label| label.cmid.clone()),
+                    echo: may_be_echo(label.as_ref()),
+                }),
+            });
+        }
+        Ok(found)
+    }
+
+    /// Answer the questions of [`rules::project`] from the transcript.
+    ///
+    /// # Errors
+    /// When it cannot be read.
+    pub async fn answer_notice_questions(
+        &self,
+        session: &str,
+        questions: &[Question],
+    ) -> Result<rules::Answers> {
+        let mut rows = self.transcript(session).await?;
+        let mut known = rules::Answers::new();
+        for question in questions {
+            known.insert(question.clone(), answer(&mut rows, question).await?);
+        }
+        Ok(known)
+    }
+
     /// Settle the notices of a moved session by its rows from `from` on, and
     /// return where to go on. The caller keeps that position and may lose it:
     /// rows that are read again change nothing. Sends nothing.
@@ -202,34 +299,13 @@ impl Store {
             return Ok(from);
         };
         let end = last.saturating_add(1);
-        let mut step = Find {
-            range: from..end,
-            kinds: &[PROMPT, TURN_END, LIFECYCLE, Kind::Unknown],
-            limit: STEP_ROWS,
-            bytes: STEP_BYTES,
-            ..Find::default()
-        };
+        let mut step = page(from..end);
         let mut undecodable = Vec::new();
-        loop {
-            let found = rows.read(&step).await?;
-            let Some(last) = found.last().map(Read::seq) else {
-                break;
-            };
-            step.range.start = last.saturating_add(1);
-            let mut steps = Vec::new();
-            for read in found {
-                let read = Step::of(session, &read);
-                let mut label = None;
-                if let Step::Undecodable { seq, .. } = read {
-                    undecodable.push(seq);
-                    let one = Find {
-                        range: seq..seq.saturating_add(1),
-                        ..Find::default()
-                    };
-                    label = rows.outline(&one).await?.pop();
-                }
-                steps.push((read, label));
-            }
+        while let Some(steps) = read_page(&mut rows, session, &mut step).await? {
+            undecodable.extend(steps.iter().filter_map(|(step, _)| match step {
+                Step::Undecodable { seq, .. } => Some(*seq),
+                Step::Event(_) => None,
+            }));
             let mut answers = Answers {
                 queue,
                 ..Answers::default()

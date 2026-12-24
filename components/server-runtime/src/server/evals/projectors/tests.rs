@@ -85,8 +85,7 @@ async fn events_resume_contract(store: &Store) {
         assert_eq!(counts.facts[&Family::Cost], 3);
         assert_eq!(store.eval_session_cursor(&key).await.unwrap(), Some(3));
         let text_keys = store.eval_user_turn_text_keys(&key).await.unwrap();
-        assert_eq!(text_keys.len(), 2);
-        assert_eq!(text_keys[0], text_keys[1]);
+        assert_eq!(text_keys.len(), 1, "both turns have the same text");
     }
 }
 
@@ -264,12 +263,15 @@ async fn request_and_incident_contract(store: &Store) {
         machine_id: "hawk".into(),
         producer_id: "projector-gateway".into(),
     };
-    let requests = store.eval_gateway_requests(&source, 0, 1).await.unwrap();
+    let requests = store
+        .usage_requests((&source.machine_id, &source.producer_id), 0, 1)
+        .await
+        .unwrap();
     let [fact, _] = requests[0].facts(&source).unwrap();
     assert_eq!(fact.measures["input"], 80);
     assert_eq!(fact.measures["uncached_input"], 30);
     let requests = store
-        .eval_cache_observations(true, 0, now, &EvalTimeKey::default(), 10)
+        .cache_observations(true, 0, now, EvalTimeKey::default().parts(), 10)
         .await
         .unwrap();
     let request = requests.iter().find(|row| row.is_claude_request()).unwrap();

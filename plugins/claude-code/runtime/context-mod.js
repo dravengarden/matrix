@@ -886,6 +886,60 @@ async function agent($, event, next) {
   };
 }
 
+// Agents whose last resume was declined; sending again resumes them.
+const declinedResumes = new Set();
+// The SendMessage calls those declines answered, until each call returns.
+const declinedCalls = new Set();
+
+// The session's own context renewal policy (docs/context-rollover.md), read
+// when it is needed so a changed preference applies at once.
+async function renewalPolicy($) {
+  return targetControlCall($, 10, "matrix_read", {
+    code:
+      "const { id } = await matrix.session.info(); " +
+      'return (await matrix.control.read("sessions.context_rollover", { session_id: id }, ' +
+      '{ path: "/policy", describe: false })).page.data;',
+  });
+}
+
+export function renewalReason(idle, policy) {
+  if (
+    policy?.enabled !== true ||
+    !Number.isSafeInteger(policy.idle_minutes) ||
+    !Number.isSafeInteger(policy.min_context_tokens) ||
+    !(idle?.idleMs >= policy.idle_minutes * 60000) ||
+    !(idle.contextTokens >= policy.min_context_tokens)
+  )
+    return null;
+  return (
+    `it has been idle for ${Math.floor(idle.idleMs / 60000)} minutes, past its prompt cache ` +
+    `(${policy.idle_minutes} minutes), so resuming it would send its whole ` +
+    `${Math.round(idle.contextTokens / 1000)}k-token context again uncached. Start a new Agent ` +
+    "with a self-contained prompt instead: the original task, what this agent reported, the files " +
+    "and state to check, and this message. Only if the work needs context that this agent never " +
+    "reported, send the message again: it then resumes."
+  );
+}
+
+// Why a SendMessage should start a new agent instead of resuming this one, by
+// the policy that renews the main conversation. An agent that its own
+// background work wakes always resumes: native tells nobody about that refusal.
+async function declineResume($, event) {
+  const agentId = event.resume?.agentId;
+  if (!agentId || !agentOutputs.has(agentId)) return null;
+  if (declinedResumes.delete(agentId) || !event.tool_use_id) return null;
+  const response = await bridgePost($, "/agent-idle", { agentId });
+  const idle = response.ok ? JSON.parse(response.text) : {};
+  // Below the smallest values the policy accepts, it need not be read.
+  if (!(idle.idleMs >= 60000) || !(idle.contextTokens >= 8000)) return null;
+  const reason = renewalReason(idle, await renewalPolicy($));
+  if (reason) {
+    declinedResumes.add(agentId);
+    declinedCalls.add(event.tool_use_id);
+  }
+  return reason;
+}
+
 function environment() {
   return { text: context?.environment ?? unavailable };
 }
@@ -1617,6 +1671,19 @@ export function postEditValue(run) {
   }
 }
 
+// One control-plane tool call on the target, with the session's own gateway
+// context; null when it could not run or was refused.
+async function targetControlCall($, timeout, name, args) {
+  const run = await runTargetHook(
+    $,
+    { command: "cowboy mcp", argv: ["cowboy", "mcp"], timeout },
+    { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } },
+    undefined,
+    { abandoned: () => false, abandon() {}, hooks: [] },
+  );
+  return postEditValue(run);
+}
+
 function scheduleShellChanges($) {
   postEdit.changedTurnEpoch = postEdit.turnEpoch;
   if (!postEdit.running) runPostEdit($).catch(() => {});
@@ -1704,29 +1771,13 @@ async function runPostEdit($) {
         if (!fallbackEntries.length) continue;
       }
       const fallbackPaths = fallbackEntries.map(([path]) => path);
-      const input = {
-        jsonrpc: "2.0",
-        id: 1,
-        method: "tools/call",
-        params: {
-          name: "cowboy_execute",
-          arguments: {
-            action: "code.post_edit",
-            arguments: changed ? { changed: true } : { paths: fallbackPaths },
-            operation: "post-edit-" + crypto.randomUUID(),
-          },
-        },
-      };
-      const run = await runTargetHook(
-        $,
-        { command: "cowboy mcp", argv: ["cowboy", "mcp"], timeout: 20 },
-        input,
-        undefined,
-        { abandoned: () => false, abandon() {}, hooks: [] },
-      );
+      const value = await targetControlCall($, 20, "cowboy_execute", {
+        action: "code.post_edit",
+        arguments: changed ? { changed: true } : { paths: fallbackPaths },
+        operation: "post-edit-" + crypto.randomUUID(),
+      });
       // A file edited again meanwhile (by root or subagent) or a turn change
       // supersedes this fallback observation.
-      const value = postEditValue(run);
       const entryByPath = new Map(fallbackEntries);
       if (postEdit.turnEpoch !== batchTurnEpoch) {
         continue;
@@ -1818,7 +1869,8 @@ export function register(on) {
       try {
         await previous;
         const result = await next(event);
-        if (result?.isError !== true) {
+        // A declined resume left the agent as it was.
+        if (!declinedCalls.delete(event.tool_use_id) && result?.isError !== true) {
           stoppedAgents.delete(event.to);
           await bridgePost($, "/agent-resume", { agentId: event.to }).catch(() => {});
         }
@@ -2076,11 +2128,18 @@ export function register(on) {
       subagentTypes.set(event.agent_id, event.agent_type);
     return next(event);
   });
+  // Refuses only the resume a SendMessage asked for: its caller reads the
+  // reason. A failure resumes the agent, as without this hook.
+  on("agent.spawn", async ($, event, next) => {
+    const reason = await declineResume($, event).catch(() => null);
+    return reason ? { deny: reason } : next(event);
+  });
   on("turn.complete", async ($, event, next) => {
     if (event.agentId === undefined) {
       notePostEditTurnBoundary();
     }
     if (event.agentId !== undefined && agentOutputs.has(event.agentId)) {
+      declinedResumes.delete(event.agentId);
       if (event.isAborted === true) stoppedAgents.add(event.agentId);
       try {
         await agentRegistrations.get(event.agentId);

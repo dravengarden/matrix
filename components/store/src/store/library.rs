@@ -4,8 +4,15 @@
 use super::preferences::faults;
 use super::{StorageBackend, Store, observed_sql as sql};
 
+pub mod agents;
+pub mod documents;
+pub mod fence;
+pub mod folder_only;
 pub mod folders;
+pub mod import;
 mod place;
+pub mod purge;
+pub mod removal;
 pub mod rows;
 pub mod trash;
 
@@ -52,7 +59,7 @@ mod tests {
                 // Both are sorted again by `arrange_sessions`.
                 "store/restore.rs",
                 "store/sqlite.rs",
-                "store/sqlite/startup.rs",
+                "store/sqlite/startup/index_reads.rs",
             ]
         );
     }

@@ -104,7 +104,8 @@ impl RouteOverlay {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Route {
     pub revision: i64,
     pub overlay: Option<RouteOverlay>,
@@ -160,6 +161,14 @@ impl AgentRevision {
         (self.explicit_empty_tools || !self.tools.is_empty())
             .then(|| self.tools.iter().cloned().collect())
     }
+    /// A stored revision, or why it cannot be used.
+    pub(super) fn stored(version: i64, revision: i64, payload: &str) -> Result<Self> {
+        ensure!(version == 1 && revision > 0, "unsupported agent revision");
+        let r: Self = serde_json::from_str(payload)?;
+        r.validate()?;
+        Ok(r)
+    }
+
     pub(super) fn validate(&self) -> Result<()> {
         ensure!(
             self.required_policy_schema.is_none_or(|v| v == 1)
@@ -230,13 +239,11 @@ impl Store {
         id: &str,
         revision: i64,
     ) -> Result<Option<AgentRevision>> {
-        let Some((version, payload)) = self.catalog().revision(owner, id, revision).await? else {
+        let Some((version, payload)) = self.catalog().await?.revision(owner, id, revision).await?
+        else {
             return Ok(None);
         };
-        ensure!(version == 1 && revision > 0, "unsupported agent revision");
-        let r: AgentRevision = serde_json::from_str(&payload)?;
-        r.validate()?;
-        Ok(Some(r))
+        AgentRevision::stored(version, revision, &payload).map(Some)
     }
 
     pub async fn agent(&self, owner: &str, id: &str) -> Result<Option<Agent>> {
@@ -251,7 +258,7 @@ impl Store {
         id: &str,
         pin: Option<i64>,
     ) -> Result<Option<Agent>> {
-        let Some(head) = self.catalog().head(owner, id).await? else {
+        let Some(head) = self.catalog().await?.head(owner, id).await? else {
             return Ok(None);
         };
         ensure!(!head.name.trim().is_empty(), "missing agent name");
@@ -271,7 +278,7 @@ impl Store {
     }
 
     pub async fn agent_route(&self, owner: &str, id: &str) -> Result<Option<Route>> {
-        let Some(row) = self.catalog().route(owner, id).await? else {
+        let Some(row) = self.catalog().await?.route(owner, id).await? else {
             return Ok(None);
         };
         let RouteRow {

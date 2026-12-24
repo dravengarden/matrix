@@ -1,0 +1,745 @@
+//! A whole session as one state: its queue, drafts, the prompt on its way and
+//! what holds them. The other families decide the single questions; this module
+//! joins them, so that one command is one transition.
+//!
+//! The state keeps no text. An item is named by its ID, and its text is a row
+//! that the caller stores in the same commit ([`Effect::Put`], [`Effect::Drop`]).
+
+mod delivery;
+mod items;
+mod lists;
+mod sending;
+mod trashing;
+
+use serde::{Deserialize, Serialize};
+
+use super::{Now, Outcome, Rules, Status, flight, queue, request, restart, stop, trash};
+pub use items::{CameBack, Delivery, Editor, Item, Kind, Origin, Schedule, Steered, Text};
+
+/// What does not change while the session exists.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct Identity {
+    /// After a failure only one prompt that nobody asked for starts the worker.
+    pub counts_restarts: bool,
+    /// The message ID of a fired draft is this and the draft's ID.
+    pub timer_prefix: String,
+    /// A managed call owns the conversation.
+    pub managed: bool,
+    /// An automation run owns it.
+    pub automated: bool,
+}
+
+/// How far the prompt on its way has come.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stage {
+    /// The effect is proposed. Whether it left is not known here.
+    Leaving,
+    /// The worker has it.
+    Delivered,
+    /// It may have left and nobody confirmed it. It is never sent again by
+    /// itself.
+    Unconfirmed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sent {
+    pub item: Item,
+    pub epoch: u64,
+    pub stage: Stage,
+    /// Somebody asked for it now, so a return keeps that request.
+    pub requested: bool,
+    /// Its sender took it back on the way. It does not return to the queue.
+    #[serde(default)]
+    pub cancelled: bool,
+    /// Its turn ended before the Machine's word came that it arrived.
+    #[serde(default)]
+    pub over: bool,
+}
+
+/// What an operation wants of a session that it reserved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Release {
+    /// Nothing: the operation was given up.
+    GiveUp,
+    Trash {
+        at_ms: i64,
+        with: Option<String>,
+    },
+    Restore,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct State {
+    pub identity: Identity,
+    pub status: Status,
+    pub flight: flight::State,
+    pub stop: stop::State,
+    pub restart: Option<stop::Restart>,
+    pub requests: request::State,
+    pub paused: bool,
+    pub trash: trash::State,
+    /// The operation that reserved the session.
+    #[serde(default)]
+    pub reserved_by: Option<String>,
+    pub clearing: bool,
+    /// The conversation moves to another session.
+    pub moving: bool,
+    pub fork_staging: bool,
+    /// The interrupting message that owns the next turn.
+    pub delivery_hold: Option<String>,
+    pub queue: Vec<Item>,
+    pub drafts: Vec<Item>,
+    /// Scheduled drafts that came due while they were in use.
+    pub deferred: Vec<String>,
+    /// Items being steered into the running turn. They stay as they are until
+    /// it is known whether the agent has them.
+    #[serde(default)]
+    pub steered: Vec<Steered>,
+    pub editing: Option<Editor>,
+    pub editing_epoch: u64,
+    pub sent: Option<Sent>,
+    #[serde(default)]
+    pub came_back: Option<CameBack>,
+    /// How the session came to be interrupted, while it is.
+    #[serde(default)]
+    pub interrupted: Option<restart::Interruption>,
+    /// Somebody asked to stop the turn, and its end is not reported yet.
+    #[serde(default)]
+    pub stop_asked: bool,
+    /// The session that supervises this one. Always empty for now.
+    pub supervisor: Option<String>,
+}
+
+impl State {
+    #[must_use]
+    pub fn new(identity: Identity, status: Status) -> Self {
+        Self {
+            identity,
+            status,
+            flight: flight::State::default(),
+            stop: stop::State::default(),
+            restart: None,
+            requests: request::State::default(),
+            paused: false,
+            trash: trash::State::default(),
+            reserved_by: None,
+            clearing: false,
+            moving: false,
+            fork_staging: false,
+            delivery_hold: None,
+            queue: Vec::new(),
+            drafts: Vec::new(),
+            deferred: Vec::new(),
+            steered: Vec::new(),
+            editing: None,
+            editing_epoch: 0,
+            sent: None,
+            came_back: None,
+            interrupted: None,
+            stop_asked: false,
+            supervisor: None,
+        }
+    }
+}
+
+/// What the caller observed for this command.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Facts {
+    /// A prompt can leave now: the worker can be reached or started, the
+    /// account admits it and there is memory.
+    pub open: bool,
+    /// The stored conversation cannot be read now.
+    pub unread: bool,
+    /// Which prompts the conversation takes.
+    pub context: Context,
+    /// Those of the message IDs in question that were used before.
+    pub known: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Context {
+    Open,
+    /// Only the prompt with this message ID, if any.
+    Held {
+        except: Option<String>,
+    },
+    /// Another session took over. Completion notices that wait here belong to
+    /// it, and everything else leaves as before.
+    TakenOver,
+}
+
+impl Facts {
+    fn knows(&self, cmid: &str) -> bool {
+        self.known.iter().any(|known| known == cmid)
+    }
+}
+
+impl Context {
+    fn allows(&self, cmid: Option<&str>) -> bool {
+        match self {
+            Self::Open | Self::TakenOver => true,
+            Self::Held { except } => cmid.is_some() && except.as_deref() == cmid,
+        }
+    }
+
+    /// The same for one that waits in the queue.
+    fn lets_go(&self, item: &Item) -> bool {
+        let elsewhere = *self == Self::TakenOver && item.kind == Kind::Notice;
+        !elsewhere && self.allows(item.cmid.as_deref())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Input {
+    pub facts: Facts,
+    pub command: Command,
+}
+
+/// A new prompt or draft. `id` names the item from now on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct New {
+    pub id: String,
+    pub cmid: Option<String>,
+    pub kind: Kind,
+    pub text: Text,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Command {
+    Submit {
+        new: New,
+        /// Who wrote it; a wakeup has an author of its own.
+        origin: Option<Origin>,
+        by: Origin,
+        front: bool,
+        /// Given by the call or run that owns the conversation.
+        managed: bool,
+    },
+    /// Put a new prompt first, whatever waits. It may leave through a pause.
+    SubmitFirst {
+        new: New,
+        origin: Option<Origin>,
+        by: Origin,
+        /// Send it at once if no turn runs. The caller stops one that does.
+        now: bool,
+    },
+    EditQueued {
+        id: String,
+        text: Text,
+        by: Origin,
+    },
+    RemoveQueued {
+        id: String,
+    },
+    /// A client takes back what it sent under this message ID.
+    CancelQueued {
+        cmid: String,
+    },
+    ClearQueue,
+    ReorderQueue {
+        order: Vec<String>,
+    },
+    SendNow {
+        id: String,
+        by: Origin,
+        /// The client's command, which it may repeat.
+        command: Option<String>,
+    },
+    QueuedToDraft {
+        id: String,
+        by: Origin,
+    },
+    AddDraft {
+        new: New,
+        by: Origin,
+    },
+    EditDraft {
+        id: String,
+        text: Text,
+        by: Origin,
+    },
+    RemoveDraft {
+        id: String,
+    },
+    ClearDrafts,
+    ReorderDrafts {
+        order: Vec<String>,
+    },
+    /// Schedule the draft with this ID or message ID, or a new one.
+    ScheduleDraft {
+        id: Option<String>,
+        new: New,
+        at_ms: i64,
+        delivery: Delivery,
+        by: Origin,
+    },
+    UnscheduleDraft {
+        id: String,
+    },
+    DraftDue {
+        id: String,
+        /// The time its timer was armed for.
+        at_ms: Option<i64>,
+    },
+    SendDraft {
+        id: String,
+        cmid: Option<String>,
+        front: bool,
+        by: Origin,
+    },
+    SendAllDrafts {
+        by: Origin,
+    },
+    Edit {
+        id: Option<String>,
+        token: Option<String>,
+    },
+    /// The client that edited is gone.
+    AbandonEdit {
+        id: String,
+        epoch: u64,
+    },
+    Pause {
+        on: bool,
+    },
+    /// Nothing else leaves until the message of this operation, which ends the
+    /// running turn, did. The operation is its message ID.
+    HoldDelivery {
+        operation: String,
+    },
+    /// The turn goes on, or a person decided so.
+    ReleaseDelivery {
+        operation: String,
+    },
+    /// The turn is over: the message that ended it takes the next one.
+    ReplaceTurn {
+        new: New,
+        by: Origin,
+    },
+    /// Hold an item for the operation that steers it into the running turn.
+    /// Without an item, a message of its own joins the turn.
+    Steer {
+        id: Option<String>,
+        operation: String,
+    },
+    /// The operation ended. The agent has the text, or certainly not.
+    Steered {
+        operation: String,
+        delivered: bool,
+    },
+    /// Something the head may have waited for has changed. Only for this row,
+    /// if one is named.
+    Drain {
+        by: queue::Drain,
+        #[serde(default)]
+        row: Option<String>,
+        revive: bool,
+    },
+    /// The worker has the prompt.
+    Delivered {
+        epoch: u64,
+    },
+    /// The prompt certainly did not reach the agent.
+    Returned {
+        epoch: u64,
+        /// A request to send it now holds, if the reason `passes`.
+        keeps_request: bool,
+        /// See [`CameBack::passes`].
+        #[serde(default)]
+        passes: bool,
+        /// See [`CameBack::reason`].
+        #[serde(default)]
+        reason: Option<String>,
+    },
+    /// The prompt certainly did not reach the agent, and there is nothing to
+    /// send again: it has no content, or its message ID was retired.
+    Dropped {
+        epoch: u64,
+    },
+    /// Nobody knows whether the prompt left.
+    Unconfirmed {
+        epoch: u64,
+    },
+    /// The Machine reported everything it has, and no trace of an unconfirmed
+    /// prompt, or of one that it accepted.
+    NoTrace {
+        epoch: u64,
+        /// The message IDs under which nothing was found.
+        absent: Vec<String>,
+    },
+    /// The prompt of `epoch` never reached the agent, but its turn seemed over
+    /// and the item is gone. The caller has its text and has checked that it
+    /// did not come back before.
+    CameBack {
+        epoch: u64,
+        new: New,
+        origin: Option<Origin>,
+        by: Option<Origin>,
+        /// Nobody can tell whether the agent has it: only a person sends it.
+        parked: bool,
+    },
+    /// A prompt that the Hub sent before the actor had the session, and that
+    /// came back or left no trace. It becomes a draft that only a person sends.
+    Inherited {
+        new: New,
+        origin: Option<Origin>,
+    },
+    TurnStarted {
+        turn: String,
+    },
+    TurnEnded {
+        turn: Option<String>,
+        /// The agent finished it. It did not fail, and nobody cut it off.
+        #[serde(default)]
+        normal: bool,
+    },
+    StatusChanged {
+        to: Status,
+        reason: stop::Reason,
+        /// The Controller or the Machine restarted under an open turn.
+        #[serde(default)]
+        by_restart: bool,
+    },
+    /// Somebody asks to stop the work. Given before the worker is told.
+    AskStop {
+        by: Origin,
+    },
+    /// A person retries: the count of automatic starts begins again.
+    LiftHold,
+    /// A person resumes the queue, so an earlier stop is over.
+    StopOver,
+    WorkerIdle {
+        epoch: u64,
+    },
+    /// What the worker says about its turn, without a start or an end.
+    TurnObserved {
+        turn: Option<String>,
+    },
+    /// The turn of this prompt is over, as the Controller saw it. That can be
+    /// heard before [`Self::Delivered`]. None: the work that the worker already
+    /// had ([`Self::WorkerHoldsPrompt`]).
+    Over {
+        epoch: Option<u64>,
+    },
+    /// The worker has a prompt that the session did not send in this process.
+    WorkerHoldsPrompt,
+    /// The worker starts again with new credentials. Only the status changes:
+    /// an earlier failure and a stop stay on record.
+    Reloading,
+    /// Send this now, or never: a prompt of the superagent waits in no queue
+    /// and starts no worker.
+    Supervise {
+        new: New,
+        by: Origin,
+        /// The other session of the pair takes part, and neither is one that
+        /// must be left alone.
+        pair: bool,
+    },
+    /// An operation of the library wants to move the session. It takes no new
+    /// work from here on.
+    Reserve {
+        operation: String,
+        /// The Controller works on it in a way that the session does not know.
+        changing: bool,
+        orchestrated: bool,
+        system: bool,
+        background: bool,
+    },
+    Release {
+        operation: String,
+        to: Release,
+    },
+    /// The session is being deleted, or that was given up.
+    Close {
+        on: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Event {
+    /// Accepted before; nothing is sent again.
+    Duplicate { cmid: String },
+    /// The owner began a turn.
+    OwnerTurn,
+    /// A completion notice left the queue unsent, by somebody's choice.
+    NoticeSettled { cmid: String },
+    /// The first prompt that waits after a second failure: tell the owner.
+    AutomaticPromptsWait,
+    /// Too late to take this prompt back for certain. If it turns out that the
+    /// agent never got it, it is dropped.
+    CancelNoted { cmid: String },
+    /// The prompt was taken back and will not run.
+    Cancelled { cmid: String },
+    /// The cancelled prompt may have reached the agent.
+    CancelUncertain { cmid: String },
+    /// An unconfirmed prompt became a draft.
+    Parked { id: String },
+    /// Scheduled drafts came due in the Trash. They are ordinary drafts now.
+    TimersMissed,
+    /// Whoever holds an item for editing gives it back with this number.
+    Editing { epoch: u64 },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Effect {
+    /// Store the text that came with the command under this item.
+    Put {
+        id: String,
+    },
+    /// The item is gone, and its text with it.
+    Drop {
+        id: String,
+    },
+    /// Send the item's text once. At most one for each command.
+    Send {
+        id: String,
+        cmid: Option<String>,
+        epoch: u64,
+        origin: Option<Origin>,
+        by: Origin,
+    },
+    /// Wake the session at this time for the draft. A later schedule or none
+    /// makes the wake stale, so nothing has to be cancelled.
+    Wake {
+        id: String,
+        at_ms: i64,
+    },
+    /// Remember that a held command ended, or that it waits again.
+    CommandEnded {
+        command: String,
+    },
+    CommandReopened {
+        command: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Refusal {
+    Trashed,
+    /// A call or an automation run owns the conversation.
+    Controlled,
+    /// There is no such item, or it is gone.
+    Missing,
+    /// The message ID belongs to another prompt.
+    IdInUse,
+    /// It is being steered into the running turn.
+    Steered,
+    /// The prompt may have reached the agent already.
+    TooLate,
+    /// A late report about another prompt or turn.
+    NotCurrent,
+    /// The prompt is still on its way.
+    NotUnconfirmed,
+    /// The prompt may have left under a message ID that nobody looked for.
+    NotSought,
+    /// One of the two sessions is busy, paused or has something waiting.
+    NotIdle,
+    /// It cannot go into the Trash, or out of it, now.
+    Stays(trash::Refusal),
+}
+
+/// A command while it is decided.
+struct Turn<'a> {
+    s: State,
+    facts: &'a Facts,
+    now: Now,
+    events: Vec<Event>,
+    effects: Vec<Effect>,
+}
+
+pub struct Session;
+
+impl Rules for Session {
+    const FAMILY: &'static str = "session";
+    const VERSION: u32 = 1;
+
+    type State = State;
+    type Command = Input;
+    type Event = Event;
+    type Effect = Effect;
+    type Refusal = Refusal;
+
+    fn decide(
+        state: &State,
+        Input { facts, command }: Input,
+        now: Now,
+    ) -> Result<Outcome<State, Event, Effect>, Refusal> {
+        let mut turn = Turn {
+            s: state.clone(),
+            facts: &facts,
+            now,
+            events: Vec::new(),
+            effects: Vec::new(),
+        };
+        turn.run(command)?;
+        turn.settle_requests();
+        turn.settle_wait();
+        Ok(Outcome {
+            state: turn.s,
+            events: turn.events,
+            effects: turn.effects,
+        })
+    }
+}
+
+impl Turn<'_> {
+    fn run(&mut self, command: Command) -> Result<(), Refusal> {
+        match command {
+            Command::Submit {
+                new,
+                origin,
+                by,
+                front,
+                managed,
+            } => self.submit(new, origin, by, front, managed),
+            Command::SubmitFirst {
+                new,
+                origin,
+                by,
+                now,
+            } => self.submit_first(new, origin, by, now),
+            Command::EditQueued { id, text, by } => self.edit_queued(&id, text, by),
+            Command::RemoveQueued { id } => self.remove_queued(&id),
+            Command::CancelQueued { cmid } => self.cancel_queued(&cmid),
+            Command::ClearQueue => self.clear_queue(),
+            Command::ReorderQueue { order } => self.reorder_queue(&order),
+            Command::SendNow { id, by, command } => self.send_now(&id, by, command),
+            Command::QueuedToDraft { id, by } => self.queued_to_draft(&id, by),
+            Command::AddDraft { new, by } => self.add_draft(new, by),
+            Command::EditDraft { id, text, by } => self.edit_draft(&id, text, by),
+            Command::RemoveDraft { id } => self.remove_draft(&id),
+            Command::ClearDrafts => self.clear_drafts(),
+            Command::ReorderDrafts { order } => self.reorder_drafts(&order),
+            Command::ScheduleDraft {
+                id,
+                new,
+                at_ms,
+                delivery,
+                by,
+            } => self.schedule_draft(id.as_deref(), new, at_ms, delivery, by),
+            Command::UnscheduleDraft { id } => self.unschedule_draft(&id),
+            Command::DraftDue { id, at_ms } => self.draft_due(&id, at_ms),
+            Command::SendDraft {
+                id,
+                cmid,
+                front,
+                by,
+            } => self.send_draft(&id, cmid, front, by),
+            Command::SendAllDrafts { by } => self.send_all_drafts(&by),
+            Command::Edit { id, token } => self.edit(id, token),
+            Command::AbandonEdit { id, epoch } => self.abandon_edit(&id, epoch),
+            Command::Pause { on } => {
+                self.pause(on);
+                Ok(())
+            }
+            Command::HoldDelivery { operation } => self.hold_delivery(operation),
+            Command::ReleaseDelivery { operation } => self.release_delivery(&operation),
+            Command::ReplaceTurn { new, by } => self.replace_turn(new, by),
+            Command::Steer {
+                id: Some(id),
+                operation,
+            } => self.steer_item(&id, operation),
+            Command::Steer {
+                id: None,
+                operation,
+            } => self.steer_new(&operation),
+            Command::Steered {
+                operation,
+                delivered,
+            } => self.steer_ended(&operation, delivered),
+            Command::Drain { by, row, revive } => {
+                self.drain(by, revive, row.as_deref(), None, None);
+                Ok(())
+            }
+            Command::Delivered { epoch } => self.delivered(epoch),
+            Command::Returned {
+                epoch,
+                keeps_request,
+                passes,
+                reason,
+            } => self.returned(epoch, keeps_request, passes, reason),
+            Command::Dropped { epoch } => self.never_leaves(epoch),
+            Command::Unconfirmed { epoch } => self.unconfirmed(epoch),
+            Command::NoTrace { epoch, absent } => self.no_trace(epoch, &absent),
+            Command::CameBack {
+                epoch,
+                new,
+                origin,
+                by,
+                parked,
+            } => self.came_back(epoch, new, origin, by, parked),
+            Command::Inherited { new, origin } => {
+                self.inherited(new, origin);
+                Ok(())
+            }
+            Command::TurnStarted { turn } => self.turn_started(turn),
+            Command::TurnEnded { turn, normal } => self.turn_ended(turn, normal),
+            Command::StatusChanged {
+                to,
+                reason,
+                by_restart,
+            } => {
+                self.status_changed(to, reason, by_restart);
+                Ok(())
+            }
+            Command::AskStop { by } => {
+                self.ask_stop(&by);
+                Ok(())
+            }
+            Command::LiftHold => {
+                self.lift_hold();
+                Ok(())
+            }
+            Command::StopOver => {
+                self.s.stop_asked = false;
+                Ok(())
+            }
+            Command::WorkerIdle { epoch } => self.worker_idle(epoch),
+            Command::TurnObserved { turn } => {
+                self.turn_observed(turn);
+                Ok(())
+            }
+            Command::Over { epoch } => self.over(epoch),
+            Command::WorkerHoldsPrompt => {
+                self.worker_holds_prompt();
+                Ok(())
+            }
+            Command::Reloading => {
+                self.s.status = Status::Starting;
+                Ok(())
+            }
+            Command::Supervise { new, by, pair } => self.supervise(new, by, pair),
+            Command::Reserve {
+                operation,
+                changing,
+                orchestrated,
+                system,
+                background,
+            } => {
+                let standing = trash::Standing {
+                    status: self.s.status,
+                    changing: changing || self.s.gate(false).changing(),
+                    orchestrated,
+                    system,
+                    in_flight: !self.s.gate(false).free,
+                    background,
+                };
+                self.reserve(operation, standing)
+            }
+            Command::Release { operation, to } => self.release(&operation, to),
+            Command::Close { on } => {
+                self.s.trash.closing = on;
+                Ok(())
+            }
+        }
+    }
+}

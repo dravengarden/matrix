@@ -13,7 +13,7 @@ use std::fmt::Write as _;
 const ECHO_SEQ: u64 = 7;
 const STAMP: i64 = 5_000;
 
-fn user_chunk(parent: &str, seq: u64, cmid: &str) -> Envelope {
+pub(super) fn user_chunk(parent: &str, seq: u64, cmid: &str) -> Envelope {
     Envelope {
         session_id: parent.into(),
         seq,
@@ -49,7 +49,7 @@ fn evidence(name: &str, parent: &str, cmid: &str) -> Vec<Envelope> {
 }
 
 /// Bring a fresh `enqueued` notice into the state of the case.
-async fn bring_to(store: &Store, parent: &str, cmid: &str, state: &str) {
+pub(super) async fn bring_to(store: &Store, parent: &str, cmid: &str, state: &str) {
     match state {
         "enqueued" => {}
         "claimed" | "owned" => {
@@ -77,7 +77,7 @@ async fn bring_to(store: &Store, parent: &str, cmid: &str, state: &str) {
     }
 }
 
-fn queue_row(cmid: &str, origin: &DeliveryOrigin) -> crate::core::QueuedMessage {
+pub(super) fn queue_row(cmid: &str, origin: &DeliveryOrigin) -> crate::core::QueuedMessage {
     serde_json::from_value(json!({
         "id": format!("row-{}", uuid::Uuid::new_v4()), "text": "notice", "cmid": cmid,
         "origin": origin, "initiator": origin,
@@ -85,7 +85,7 @@ fn queue_row(cmid: &str, origin: &DeliveryOrigin) -> crate::core::QueuedMessage 
     .unwrap()
 }
 
-fn queued(hub: &Hub, parent: &str, cmid: &str) -> usize {
+pub(super) fn queued(hub: &Hub, parent: &str, cmid: &str) -> usize {
     hub.queue_and_drafts(parent, |_| true)
         .map_or(0, |(rows, _)| {
             rows.iter()
@@ -95,7 +95,7 @@ fn queued(hub: &Hub, parent: &str, cmid: &str) -> usize {
 }
 
 /// `state/reason@echo` of a notice.
-async fn stored(store: &Store, parent: &str, cmid: &str) -> String {
+pub(super) async fn stored(store: &Store, parent: &str, cmid: &str) -> String {
     let row = store
         .call_notice_by_parent_completion_id(parent, cmid)
         .await
@@ -118,9 +118,17 @@ fn assert_recorded(actual: &str, recorded: &str) {
     );
 }
 
-#[tokio::test]
-async fn recovery_of_a_call_notice_decides_as_recorded() {
-    let (store, root) = setup_store("recorded-calls").await;
+/// The rows of its transcript, its state, its parent and its queue copy.
+pub(super) type CallCase = (&'static str, &'static str, &'static str, &'static str);
+
+pub(super) fn call_ids(index: usize) -> (String, String) {
+    (
+        format!("parent-{index}"),
+        format!("{CALL_NOTICE_PREFIX}call-{index}"),
+    )
+}
+
+pub(super) async fn call_cases(store: &Store) -> Vec<CallCase> {
     let mut cases = Vec::new();
     for evidence in ["absent", "open", "completed", "failed", "superseded"] {
         for state in ["enqueued", "claimed", "owned", "accepted", "unknown"] {
@@ -131,15 +139,9 @@ async fn recovery_of_a_call_notice_decides_as_recorded() {
             }
         }
     }
-    let ids = |index: usize| {
-        (
-            format!("parent-{index}"),
-            format!("{CALL_NOTICE_PREFIX}call-{index}"),
-        )
-    };
     for (index, (events, state, _, copy)) in cases.iter().enumerate() {
-        let (parent, cmid) = ids(index);
-        insert_parent(&store, &parent, "exited").await;
+        let (parent, cmid) = call_ids(index);
+        insert_parent(store, &parent, "exited").await;
         // The events come first, so that no live projection settles the row.
         let events = evidence(events, &parent, &cmid);
         if !events.is_empty() {
@@ -148,23 +150,41 @@ async fn recovery_of_a_call_notice_decides_as_recorded() {
                 .await
                 .unwrap();
         }
-        admit_and_complete_call(&store, &parent, &format!("call-{index}"), 1_000).await;
-        bring_to(&store, &parent, &cmid, state).await;
+        admit_and_complete_call(store, &parent, &format!("call-{index}"), 1_000).await;
+        bring_to(store, &parent, &cmid, state).await;
         if *copy == "queued" {
-            let row = queue_row(&cmid, &DeliveryOrigin::cowboy("managed_call"));
+            let row = queue_row(&cmid, &own("managed_call"));
             store.update_pending(&parent, &[row], &[]).await.unwrap();
         }
     }
+    cases
+}
 
+pub(super) fn set_parent(hub: &Hub, parent: &str, status: &str) {
+    match status {
+        "busy" => hub.set_status(parent, Status::Busy, None),
+        "closing" => hub.set_closing(parent, true),
+        _ => hub.set_status(parent, Status::Exited, None),
+    }
+}
+
+/// What was recorded for each case, by the names in the case.
+pub(super) fn recorded(table: &str) -> HashMap<&str, &str> {
+    table
+        .lines()
+        .filter_map(|line| line.split_once(": "))
+        .collect()
+}
+
+#[tokio::test]
+async fn recovery_of_a_call_notice_decides_as_recorded() {
+    let (store, root) = setup_store("recorded-calls").await;
+    let cases = call_cases(&store).await;
     let mut ctrl = TestController::start(&store).await;
     let mut actual = String::new();
     for (index, (events, state, status, copy)) in cases.iter().enumerate() {
-        let (parent, cmid) = ids(index);
-        match *status {
-            "busy" => ctrl.hub.set_status(&parent, Status::Busy, None),
-            "closing" => ctrl.hub.set_closing(&parent, true),
-            _ => ctrl.hub.set_status(&parent, Status::Exited, None),
-        }
+        let (parent, cmid) = call_ids(index);
+        set_parent(&ctrl.hub, &parent, status);
         if *state == "owned" {
             ctrl.hub
                 .record_notice_claim(&parent, &cmid, STAMP, "cmd-1".into());
@@ -192,7 +212,12 @@ async fn recovery_of_a_call_notice_decides_as_recorded() {
     assert_recorded(&actual, CALL_NOTICES);
 }
 
-async fn dispatched(store: &Store, parent: &str, cmid: &str, origin: DeliveryOrigin) {
+/// This service sent it.
+pub(super) fn own(source: &str) -> DeliveryOrigin {
+    DeliveryOrigin::cowboy(source)
+}
+
+pub(super) async fn dispatched(store: &Store, parent: &str, cmid: &str, origin: DeliveryOrigin) {
     store
         .record_prompt_dispatch(&PromptDispatchRecord {
             session_id: parent.into(),
@@ -208,7 +233,7 @@ async fn dispatched(store: &Store, parent: &str, cmid: &str, origin: DeliveryOri
 }
 
 async fn in_flight(store: &Store, parent: &str, cmid: &str) {
-    let ours = DeliveryOrigin::cowboy("session_notice");
+    let ours = own("session_notice");
     store
         .put_setting(
             &crate::store::in_flight_prompts::persisted_in_flight_key(parent),
@@ -246,40 +271,42 @@ async fn peer_notice(store: &Store, parent: &str, cmid: &str, kind: PeerNoticeKi
     }
 }
 
-#[tokio::test]
-async fn recovery_of_an_unclaimed_peer_notice_decides_as_recorded() {
-    let (store, root) = setup_store("recorded-peers").await;
-    let ours = DeliveryOrigin::cowboy("session_notice");
+/// The kind of notice, its dispatch, the prompt in flight and its queue copy.
+pub(super) type PeerCase = (&'static str, &'static str, &'static str, &'static str);
+
+pub(super) fn peer_ids(index: usize, kind: &str) -> (String, String) {
+    let end = if kind == "reminder" { ":r1" } else { "" };
+    (
+        format!("parent-{index}"),
+        format!("session-notice:target-{index}:brief{end}"),
+    )
+}
+
+pub(super) async fn peer_cases(store: &Store, dispatches: &[&'static str]) -> Vec<PeerCase> {
+    let ours = own("session_notice");
     let client = DeliveryOrigin::peer("someone");
     let mut cases = Vec::new();
     for kind in ["single", "reminder"] {
-        for dispatch in ["never", "sent", "returned", "client"] {
+        for dispatch in dispatches {
             for flight in ["landed", "flying"] {
                 for copy in ["missing", "ours", "client", "both"] {
-                    cases.push((kind, dispatch, flight, copy));
+                    cases.push((kind, *dispatch, flight, copy));
                 }
             }
         }
     }
-    let ids = |index: usize, kind: &str| {
-        let end = if kind == "reminder" { ":r1" } else { "" };
-        (
-            format!("parent-{index}"),
-            format!("session-notice:target-{index}:brief{end}"),
-        )
-    };
     for (index, (kind, dispatch, flight, copy)) in cases.iter().enumerate() {
-        let (parent, cmid) = ids(index, kind);
-        insert_parent(&store, &parent, "exited").await;
+        let (parent, cmid) = peer_ids(index, kind);
+        insert_parent(store, &parent, "exited").await;
         let notice_kind = if *kind == "reminder" {
             PeerNoticeKind::Reminder
         } else {
             PeerNoticeKind::Single
         };
-        peer_notice(&store, &parent, &cmid, notice_kind).await;
+        peer_notice(store, &parent, &cmid, notice_kind).await;
         match *dispatch {
-            "sent" | "returned" => dispatched(&store, &parent, &cmid, ours.clone()).await,
-            "client" => dispatched(&store, &parent, &cmid, client.clone()).await,
+            "sent" | "returned" => dispatched(store, &parent, &cmid, ours.clone()).await,
+            "client" => dispatched(store, &parent, &cmid, client.clone()).await,
             _ => {}
         }
         let queue: Vec<_> = match *copy {
@@ -294,14 +321,21 @@ async fn recovery_of_an_unclaimed_peer_notice_decides_as_recorded() {
             .await
             .unwrap();
         if *flight == "flying" {
-            in_flight(&store, &parent, &cmid).await;
+            in_flight(store, &parent, &cmid).await;
         }
     }
+    cases
+}
+
+#[tokio::test]
+async fn recovery_of_an_unclaimed_peer_notice_decides_as_recorded() {
+    let (store, root) = setup_store("recorded-peers").await;
+    let cases = peer_cases(&store, &["never", "sent", "returned", "client"]).await;
 
     let ctrl = TestController::start(&store).await;
     let mut actual = String::new();
     for (index, (kind, dispatch, flight, copy)) in cases.iter().enumerate() {
-        let (parent, cmid) = ids(index, kind);
+        let (parent, cmid) = peer_ids(index, kind);
         // Paused, so that a woken copy stays in the queue and can be counted.
         ctrl.hub.set_paused(&parent, true);
         let notice = store
@@ -331,7 +365,7 @@ async fn recovery_of_an_unclaimed_peer_notice_decides_as_recorded() {
     assert_recorded(&actual, PEER_NOTICES);
 }
 
-const CALL_NOTICES: &str = r"
+pub(super) const CALL_NOTICES: &str = r"
 absent enqueued exited queued: Enqueued/-@- queue=0 sent=1 retry=false
 absent enqueued exited missing: Enqueued/-@- queue=0 sent=1 retry=false
 absent enqueued busy queued: Enqueued/-@- queue=1 sent=0 retry=false
@@ -484,7 +518,7 @@ superseded unknown closing queued: Unknown/turn_unconfirmed@- queue=0 sent=0 ret
 superseded unknown closing missing: Unknown/turn_unconfirmed@- queue=0 sent=0 retry=false
 ";
 
-const PEER_NOTICES: &str = r"
+pub(super) const PEER_NOTICES: &str = r"
 single never landed missing: Enqueued/- old=1 new=- retry=false
 single never landed ours: Enqueued/- old=1 new=- retry=false
 single never landed client: Enqueued/- old=1 new=1 retry=false

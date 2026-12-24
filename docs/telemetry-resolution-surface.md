@@ -6,7 +6,7 @@ not require a separate admin account. The same core `ConfirmSheet` serves
 Desktop and Mobile. **Production Service resolution admission remains closed**;
 the deployed surface permits inspection, not confirmation. This is not P2 exit.
 
-The [release receipt](releases/telemetry-resolution-surface-2026-09-13.md)
+The release receipt
 records the separate Controller/Web transactions, actual reader checks and
 session continuity boundaries.
 
@@ -95,7 +95,7 @@ Unchanged: signed Plugin/SDK payloads, Machine protocol, durable
 schema/migrations, native ABI, private destinations and Provider state. Release
 Controller and Web independently; no Machine/worker or host-system activation is
 needed. The accepted
-[Hawk populated reader floor](releases/telemetry-reader-floors-2026-09-13.md) is
+Workshop populated reader floor is
 a separate prerequisite, not authority to open writes.
 
 The [distinct Machine recovery surface](telemetry-machine-recovery-surface.md)

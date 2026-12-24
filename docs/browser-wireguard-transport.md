@@ -54,7 +54,7 @@ it are outdated. Target Safari/PWA versions still require real-device validation
 
 ## Rust candidates and local compilation evidence
 
-The [compilation receipt](experiments/browser-wireguard-2026-10-03.json) records
+The compilation receipt records
 checks using Matrix's pinned Rust **1.98.1**, extended with the
 `wasm32-unknown-unknown` standard library through the same pinned Nix inputs.
 All probe crates and dependency patches were temporary; Matrix's Cargo files
@@ -93,7 +93,7 @@ Source references: [GotaTun manifest](https://github.com/mullvad/gotatun/blob/ad
 
 The [standalone experiment](../tools/browser-wireguard-probe/README.md) now runs
 GotaTun in a real Firefox **151.0.1** Web Worker against a native Rust GotaTun
-server. The [runtime receipt](experiments/browser-wireguard-runtime-2026-10-03.json)
+server. The runtime receipt
 records **15 passing checks**, plus source/artifact hashes and measurement limits.
 
 The browser generated its own key using its CSPRNG. WSS certificate validation

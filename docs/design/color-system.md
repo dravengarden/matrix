@@ -5,7 +5,7 @@ decisions: every colour Matrix draws comes from one strict semantic token set;
 themes are complete, IDE-style colour schemes (VS Code / Zed), switched at
 runtime; **Matrix** (dark + light) is the comfortable default theme; the former
 lilac default ships beside it as **Lilac Garden** along with thirteen community
-families. The [pre-migration colour inventory](https://github.com/dravengarden/matrix/blob/0261ae9a5a7f2a88078fabf751d809fe47a7cf92/docs/design/color-usage-audit.md) is historical evidence.
+families. The pre-migration colour inventory is historical evidence.
 Regenerate the current inventory from the repository root with
 `nix develop -c bun tools/color-usage-audit.ts /tmp/matrix-color-audit.json`.
 

@@ -1,13 +1,16 @@
 //! Adopting resources asks a person when a pin allows more, and a replacement
 //! can adopt an agent that is already there. A refusal of either writes nothing.
-use super::{tests::store, *};
+use super::{
+    tests::{postgres, store},
+    *,
+};
 use crate::store::policy_profiles::registry::Selection;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
 };
 
-const OWNER: &str = OWNERS[0];
+pub(super) const OWNER: &str = OWNERS[0];
 const PATCH: Purpose = Purpose::AgentPatch {
     admission_revision: 1,
 };
@@ -16,14 +19,15 @@ const PATCH: Purpose = Purpose::AgentPatch {
 async fn everything(store: &Store) -> Vec<String> {
     let mut lines = contents(store).await.unwrap();
     lines.extend(rows(store).await.unwrap());
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        unreachable!("the test opens SQLite")
-    };
     for query in [
         "SELECT id||'|'||folder_revision||'|'||defaults_json FROM session_folders ORDER BY id",
         "SELECT proof_id||'|'||operation_id||'|'||digest FROM portolan_approvals ORDER BY 1",
     ] {
-        let found: Vec<String> = sql::query_scalar(query).fetch_all(&db.pool).await.unwrap();
+        let found: Vec<String> = match &store.backend {
+            StorageBackend::Postgres(db) => sql::query_scalar(query).fetch_all(&db.pool).await,
+            StorageBackend::Sqlite(db) => sql::query_scalar(query).fetch_all(&db.pool).await,
+        }
+        .unwrap();
         lines.extend(found);
     }
     lines
@@ -31,7 +35,7 @@ async fn everything(store: &Store) -> Vec<String> {
 
 /// Run `work` with an approval that is withdrawn after `valid` checks of it.
 /// Returns how often it was checked.
-async fn approved<T>(
+pub(super) async fn approved<T>(
     purpose: Purpose,
     digest: &str,
     valid: usize,
@@ -53,7 +57,7 @@ async fn approved<T>(
     (result, checks.load(Ordering::Relaxed))
 }
 
-fn definition(account: usize) -> AgentRevision {
+pub(super) fn definition(account: usize) -> AgentRevision {
     let (runtime, backend, account) = ACCOUNTS[account];
     AgentRevision {
         account_id: account.into(),
@@ -115,15 +119,25 @@ const ASKED: usize = 7;
 #[tokio::test]
 async fn each_wider_pin_asks_for_the_approval_of_exactly_this_adoption() {
     let dir = tempfile::tempdir().unwrap();
-    let store = store(dir.path(), true).await;
-    let (id, set) = additions(&store).await;
+    Box::pin(asks_for_each(&store(dir.path(), true).await)).await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL via just test-postgres"]
+async fn postgres_each_wider_pin_asks_for_the_approval_of_exactly_this_adoption() {
+    let dir = tempfile::tempdir().unwrap();
+    Box::pin(asks_for_each(&postgres(dir.path(), true).await)).await;
+}
+
+async fn asks_for_each(store: &Store) {
+    let (id, set) = additions(store).await;
     let [profile, skill, server] = set.clone();
     let digest = adoption_digest(OWNER, &id, 1, &set);
-    let before = everything(&store).await;
+    let before = everything(store).await;
 
     let bare = store.adopt_resources(OWNER, &id, 1, &set).await;
     assert_eq!(bare.unwrap_err().to_string(), "step_up_required");
-    assert_eq!(everything(&store).await, before);
+    assert_eq!(everything(store).await, before);
 
     // An approval of anything else, valid until the first pin and beyond.
     let reordered = [profile.clone(), server.clone(), skill.clone()];
@@ -143,20 +157,20 @@ async fn each_wider_pin_asks_for_the_approval_of_exactly_this_adoption() {
             (Err("step_up_required".into()), BEFORE + 1),
             "{what}"
         );
-        assert_eq!(everything(&store).await, before, "{what}");
+        assert_eq!(everything(store).await, before, "{what}");
     }
     // One for another kind of change. Only the pin itself checks it.
     let work = store.adopt_resources(OWNER, &id, 1, &set);
     let answer = approved(Purpose::Agent, &digest, usize::MAX, work).await;
     assert_eq!(answer, (Err("step_up_required".into()), 1));
-    assert_eq!(everything(&store).await, before);
+    assert_eq!(everything(store).await, before);
 
     // The right one, withdrawn at each moment it is checked.
     for valid in 0..=BEFORE + 1 {
         let work = store.adopt_resources(OWNER, &id, 1, &set);
         let answer = approved(PATCH, &digest, valid, work).await;
         assert_eq!(answer, (Err("authorization changed".into()), valid + 1));
-        assert_eq!(everything(&store).await, before, "{valid}");
+        assert_eq!(everything(store).await, before, "{valid}");
     }
 
     // Asked pin after pin, and for each before it is compared with the
@@ -172,7 +186,7 @@ async fn each_wider_pin_asks_for_the_approval_of_exactly_this_adoption() {
         let work = store.adopt_resources(OWNER, &id, 1, &set);
         let answer = approved(PATCH, &digest, usize::MAX, work).await;
         assert_eq!(answer, (Err("rollback_mismatch".into()), asked));
-        assert_eq!(everything(&store).await, before);
+        assert_eq!(everything(store).await, before);
     }
 
     // No refusal used the approval up.
@@ -185,10 +199,10 @@ async fn each_wider_pin_asks_for_the_approval_of_exactly_this_adoption() {
     // A pin that allows less needs none; the way back does.
     let less = store.adopt_resources(OWNER, &id, 2, &narrowed).await;
     assert_eq!(less.unwrap(), 3);
-    let before = everything(&store).await;
+    let before = everything(store).await;
     let back = store.adopt_resources(OWNER, &id, 3, &set).await;
     assert_eq!(back.unwrap_err().to_string(), "step_up_required");
-    assert_eq!(everything(&store).await, before);
+    assert_eq!(everything(store).await, before);
 }
 
 struct Move<'a> {
@@ -217,6 +231,7 @@ impl Move<'_> {
             definition: &self.definition,
             private: &[],
             staged: &[],
+            held: None,
         };
         store.replace_agent(replacement).await
     }
@@ -353,6 +368,15 @@ async fn replacements(store: &Store) -> Vec<String> {
     let route = store.agent_route(OWNER, "coder").await.unwrap().unwrap();
     assert_eq!(route.agent_ids, [id.as_str()]);
     assert_eq!(route.pins, Some([(id.clone(), 1)].into()));
+    // The trigger on folders counts this change too, so a preview from before
+    // it is out of date.
+    let moved = store.replacement_inputs(OWNER, &id, account).await.unwrap();
+    let old = change
+        .inputs
+        .folders
+        .iter()
+        .map(|(id, n)| (id.clone(), n + 1));
+    assert_eq!(moved.folders, old.collect());
 
     // The same operation again answers the same and writes nothing.
     let after = everything(store).await;

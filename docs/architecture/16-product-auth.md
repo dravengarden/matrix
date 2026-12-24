@@ -333,7 +333,7 @@ login; **network / 5xx / 404** keep the cookie.
 
 Not implemented in this chapter. The packaged shell will store a self-host
 HTTPS origin and navigate the webview there. The installed browser PWA
-never shows Source. Do not hard-code `matrix.stormbird.xyz` as a product
+never shows Source. Do not hard-code `matrix.example.com` as a product
 default.
 
 ## Plugins
@@ -343,7 +343,7 @@ routes, install ≠ enable). Login does not depend on that rename. Plugin
 bytes are Service-ingested signed packages; Machines download from Matrix
 CAS, not from npm or client-direct GitHub.
 
-## Hawk enablement checklist
+## Workshop enablement checklist
 
 Do **not** switch `cowboy.service` until this stack is the intended
 activate and the operator has read this list. The first login-required

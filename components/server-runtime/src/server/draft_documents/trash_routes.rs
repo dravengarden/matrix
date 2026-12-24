@@ -9,6 +9,9 @@ use crate::store::draft_documents::{
 };
 use sha2::Sha256;
 
+/// Which dataset of drafts the client has.
+pub(in crate::server) const DATASET_HEADER: &str = "x-cowboy-dataset";
+
 pub(super) fn verify_operator_dataset(
     state: &Arc<AppState>,
     auth: &AuthenticatedProductRequest,
@@ -21,10 +24,7 @@ pub(super) fn verify_operator_dataset(
             format!("{action_label} requires an operator account"),
         ));
     }
-    let Some(dataset) = headers
-        .get("x-cowboy-dataset")
-        .and_then(|v| v.to_str().ok())
-    else {
+    let Some(dataset) = headers.get(DATASET_HEADER).and_then(|v| v.to_str().ok()) else {
         return Err((StatusCode::CONFLICT, "Draft dataset is required".to_owned()));
     };
     if !sync_dataset::matches(&state.service_id, &auth.principal, dataset) {
@@ -37,7 +37,7 @@ pub(super) fn verify_operator_dataset(
 }
 
 pub(super) async fn await_store_barrier(state: &Arc<AppState>) -> Result<(), (StatusCode, String)> {
-    let Some(rx) = state.hub.store_barrier() else {
+    let Some(rx) = state.hub.store_barrier_for::<&str>(&[]) else {
         if state.store.is_some() {
             return Err((
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -176,7 +176,7 @@ pub struct TrashSessionDraftRequest {
     attachments: Vec<serde_json::Value>,
 }
 
-fn schedule_exact_eq(
+pub(in crate::server) fn schedule_exact_eq(
     actual: Option<&crate::core::DraftSchedule>,
     expected: Option<&crate::core::DraftSchedule>,
 ) -> bool {
@@ -775,7 +775,7 @@ mod id_tests {
             tokio::select! {
                 result = &mut archive => panic!("archive bypassed barrier: {result:?}"),
                 write = writes.recv() => {
-                    if let Some(crate::core::StoreWrite::Barrier { session_id: None, ack_id: Some(ack) }) = write { break ack; }
+                    if let Some(crate::core::StoreWrite::Barrier { session_id: None, ack_id: Some(ack), .. }) = write { break ack; }
                 }
             }
         };
@@ -833,7 +833,7 @@ mod id_tests {
             tokio::select! {
                 result = &mut refused => panic!("restore bypassed barrier: {result:?}"),
                 write = writes.recv() => {
-                    if let Some(crate::core::StoreWrite::Barrier { session_id: None, ack_id: Some(ack) }) = write {break ack;}
+                    if let Some(crate::core::StoreWrite::Barrier { session_id: None, ack_id: Some(ack), .. }) = write {break ack;}
                 }
             }
         };
@@ -863,7 +863,7 @@ mod id_tests {
             tokio::select! {
                 result = &mut restore => panic!("restore bypassed barrier: {result:?}"),
                 write = writes.recv() => {
-                    if let Some(crate::core::StoreWrite::Barrier { session_id: None, ack_id: Some(ack) }) = write { break ack; }
+                    if let Some(crate::core::StoreWrite::Barrier { session_id: None, ack_id: Some(ack), .. }) = write { break ack; }
                 }
             }
         };

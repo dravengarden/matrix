@@ -1,5 +1,4 @@
-//! The placement in the Home ledger, and the way there and back. Not in use:
-//! no start calls this yet, and no release writes the format.
+//! The placement in the Home ledger, and the way there and back.
 //!
 //! The ledger decides where the placement is. A mark beside the file keeps the
 //! file left behind from answering again when the ledger is gone. The file
@@ -14,6 +13,7 @@ use anyhow::{Context as _, Result, bail, ensure};
 use matrix_store::{
     actor_ledger::Ledger,
     placement_record::{self, PlacementTables, Record},
+    store::DomainPlace,
 };
 
 use super::source::{Configuration, File, Found, Source, Store};
@@ -67,10 +67,15 @@ impl Places {
     /// # Errors
     /// When the data directory cannot be read or written.
     pub fn locate(&self) -> Result<Box<dyn Source>> {
+        self.find(None)
+    }
+
+    fn find(&self, ledger: Option<&Ledger>) -> Result<Box<dyn Source>> {
         let mark = self.mark()?;
-        let found = match &self.home {
-            Some(home) => placement_record::read_home(home),
-            None => Ok(None),
+        let found = match (ledger, &self.home) {
+            (Some(ledger), Some(_)) => ledger.read(placement_record::read),
+            (None, Some(home)) => placement_record::read_home(home),
+            (_, None) => Ok(None),
         };
         let reason = match (found, mark.as_deref()) {
             (Ok(Some(_)), mark) => {
@@ -78,7 +83,7 @@ impl Places {
                     self.set_mark(MOVED)?;
                 }
                 let home = self.home.clone().context("missing Home")?;
-                return Ok(Box::new(InLedger::new(home, None)));
+                return Ok(Box::new(InLedger::new(home, ledger.cloned())));
             }
             (Ok(None), None) => return Ok(Box::new(self.file())),
             (Ok(None), Some(MOVING)) if self.home.is_some() => {
@@ -87,9 +92,13 @@ impl Places {
                 return Ok(Box::new(self.file()));
             }
             (Ok(None), Some(_)) => "no configured Home ledger has it".to_owned(),
-            (Err(error), _) => format!("{error:#}"),
+            (Err(error), _) => {
+                let reason = format!("{error:#}");
+                tracing::error!(%reason, "the project placement cannot be read");
+                return Ok(Box::new(Unreadable::new(self, reason)));
+            }
         };
-        tracing::error!(%reason, "the project placement is unavailable");
+        tracing::error!(%reason, "the project placement is lost");
         Ok(Box::new(Closed(reason)))
     }
 }
@@ -120,6 +129,10 @@ fn found(record: Option<Record>) -> Found {
 }
 
 impl Source for InLedger {
+    fn place(&self) -> DomainPlace {
+        DomainPlace::Home
+    }
+
     fn read(&self) -> Result<Found> {
         Ok(found(match &self.ledger {
             Some(ledger) => ledger.read(placement_record::read)?,
@@ -161,12 +174,54 @@ impl Source for InLedger {
 struct Closed(String);
 
 impl Source for Closed {
+    fn place(&self) -> DomainPlace {
+        DomainPlace::Lost
+    }
+
     fn read(&self) -> Result<Found> {
         Ok(Found::Lost)
     }
 
     fn write(&self, _: &str, _: &Configuration) -> Result<()> {
         bail!("the project placement is unavailable: {}", self.0)
+    }
+}
+
+/// There is a ledger, and it cannot be read. Refuses every edit until it can.
+pub(super) struct Unreadable {
+    places: Places,
+    reason: String,
+}
+
+impl Unreadable {
+    pub(super) fn new(places: &Places, reason: String) -> Self {
+        Self {
+            places: places.clone(),
+            reason,
+        }
+    }
+}
+
+impl Source for Unreadable {
+    fn place(&self) -> DomainPlace {
+        DomainPlace::Unreadable
+    }
+
+    fn read(&self) -> Result<Found> {
+        Ok(Found::Unreadable)
+    }
+
+    fn write(&self, _: &str, _: &Configuration) -> Result<()> {
+        bail!("the project placement is unavailable: {}", self.reason)
+    }
+
+    fn recovered(&self, ledger: Option<&Ledger>) -> Result<Option<Box<dyn Source>>> {
+        let source = self.places.find(ledger)?;
+        // A file that is missing for a moment is not lost.
+        Ok(
+            (!matches!(source.read(), Ok(Found::Unreadable | Found::Lost) | Err(_)))
+                .then_some(source),
+        )
     }
 }
 
@@ -177,12 +232,19 @@ type Import = fn(&Ledger, &Path, Record) -> Result<()>;
 /// The way there and back. The text does not change, so neither does any
 /// decision, nor the revision that seeds the egress evidence. All blocking.
 impl Store {
-    /// Give a placement that `locate` found in the ledger the open Home.
+    /// Give a placement that `locate` found in the ledger the open Home. One
+    /// that is in its file stays there, and nothing is written.
     ///
     /// # Errors
     /// When the ledger does not have what was read before it was open.
     pub fn connect(&self, places: &Places, ledger: &Ledger) -> Result<()> {
+        // First, so that a ledger that can be read again later is complete.
+        let _ = self.ledger.set(ledger.clone());
         let mut source = self.source.lock();
+        self.recover(&mut source)?;
+        if source.place() == DomainPlace::Main {
+            return Ok(());
+        }
         ledger.install_core::<PlacementTables>()?;
         let stored = ledger.read(placement_record::read)?;
         let stored = stored.context("the ledger does not have the placement")?;
@@ -204,6 +266,20 @@ impl Store {
         self.move_as(places, ledger, floor, placement_record::import)
     }
 
+    /// The move of a later release, which writes the format.
+    ///
+    /// # Errors
+    /// Like `move_to_home`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn move_to_home_for_test(
+        &self,
+        places: &Places,
+        ledger: &Ledger,
+        floor: &Path,
+    ) -> Result<()> {
+        self.move_as(places, ledger, floor, placement_record::import_for_test)
+    }
+
     pub(super) fn move_as(
         &self,
         places: &Places,
@@ -212,6 +288,7 @@ impl Store {
         import: Import,
     ) -> Result<()> {
         let home = places.home.clone().context("no Home")?;
+        let _ = self.ledger.set(ledger.clone());
         // No edit from here on. Readers go on with the snapshot.
         let mut source = self.source.lock();
         ensure!(places.mark()?.is_none(), "the placement is not in its file");
@@ -241,8 +318,9 @@ impl Store {
             }
             (Err(error), _) => {
                 // Both places have the same text, so the snapshot is still
-                // right. Only an edit could go to the wrong one.
-                *source = Box::new(Closed(format!("{error:#}")));
+                // right. Only an edit could go to the wrong one, and it looks
+                // first where the placement is.
+                *source = Box::new(Unreadable::new(places, format!("{error:#}")));
                 Err(error)
             }
         }
@@ -277,7 +355,7 @@ impl Store {
                 Err(failure.context("the placement did not leave the ledger")?)
             }
             (Err(error), _) => {
-                *source = Box::new(Closed(format!("{error:#}")));
+                *source = Box::new(Unreadable::new(places, format!("{error:#}")));
                 Err(error)
             }
         }

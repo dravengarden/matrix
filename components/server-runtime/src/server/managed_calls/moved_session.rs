@@ -13,7 +13,7 @@ use cowboy::matrix_session_rules::work::{
 use crate::store::{NoticeDeliveryState, Store};
 
 #[cfg(test)]
-mod tests;
+pub(in crate::server) mod tests;
 
 /// How the Controller reaches the actors of sessions.
 pub trait Desk {
@@ -173,6 +173,53 @@ pub enum Told {
     Over,
 }
 
+/// What the session's word means for the row of a notice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Settled {
+    Open,
+    /// The turn that could have used it is over; the rows decide.
+    ByTranscript,
+    Ended(NoticeDeliveryState, &'static str),
+    NeverTaken,
+}
+
+#[must_use]
+pub const fn settled(state: NoticeState) -> Settled {
+    match state {
+        NoticeState::Waiting | NoticeState::Sending | NoticeState::Sent { turn_over: false } => {
+            Settled::Open
+        }
+        NoticeState::Sent { turn_over: true } => Settled::ByTranscript,
+        NoticeState::Unconfirmed => {
+            Settled::Ended(NoticeDeliveryState::Unknown, "dispatch_unconfirmed")
+        }
+        NoticeState::Dropped => Settled::Ended(NoticeDeliveryState::Consumed, "session_cleared"),
+        NoticeState::Withdrawn => Settled::Ended(NoticeDeliveryState::Unknown, "withdrawn"),
+        NoticeState::Unknown => Settled::NeverTaken,
+    }
+}
+
+/// What the answer to a `Tell` says about the notice. `None`: the session has
+/// not taken it, and the same command may be given again.
+///
+/// # Errors
+/// When no session answers a `Tell` like this.
+pub fn told(answer: Answer) -> Result<Option<NoticeState>> {
+    Ok(Some(match answer {
+        Answer::Queued => NoticeState::Waiting,
+        Answer::Cleared => NoticeState::Dropped,
+        // A deleted session has never taken it, or it would not refuse.
+        Answer::Withdrawn
+        | Answer::Refused {
+            reason: Refusal::Deleted,
+        } => NoticeState::Withdrawn,
+        Answer::Refused {
+            reason: Refusal::Reserved,
+        } => return Ok(None),
+        other => return Err(unexpected("tell", Some(other))),
+    }))
+}
+
 /// Hand a waiting notice to its session, or settle the row by what the session
 /// says. May be repeated at any time: the session queues it once and never sends
 /// an unconfirmed one again.
@@ -190,27 +237,21 @@ pub async fn tell(
     let mut state = notice_state(desk, session, &notice).await?;
     if state == NoticeState::Unknown {
         state = match desk.give(session, tell).await? {
-            Some(Answer::Queued) => NoticeState::Waiting,
-            Some(Answer::Cleared) => NoticeState::Dropped,
-            Some(Answer::Withdrawn) => NoticeState::Withdrawn,
-            Some(Answer::Refused {
-                reason: Refusal::Reserved,
-            }) => return Ok(Told::Later),
-            Some(Answer::Refused {
-                reason: Refusal::Deleted,
-            }) => NoticeState::Withdrawn,
+            Some(answer) => match told(answer)? {
+                Some(state) => state,
+                None => return Ok(Told::Later),
+            },
             None => notice_state(desk, session, &notice).await?,
-            other => return Err(unexpected("tell", other)),
         };
     }
-    let end = match state {
-        NoticeState::Waiting | NoticeState::Sending | NoticeState::Sent => {
-            return Ok(Told::Queued);
+    let end = match settled(state) {
+        Settled::Open => return Ok(Told::Queued),
+        Settled::ByTranscript => {
+            store.settle_after_turn(session, &notice, now_ms).await?;
+            return Ok(Told::Over);
         }
-        NoticeState::Unconfirmed => (NoticeDeliveryState::Unknown, "dispatch_unconfirmed"),
-        NoticeState::Dropped => (NoticeDeliveryState::Consumed, "session_cleared"),
-        NoticeState::Withdrawn => (NoticeDeliveryState::Unknown, "withdrawn"),
-        NoticeState::Unknown => bail!("the session took {notice} and does not know it"),
+        Settled::Ended(state, reason) => (state, reason),
+        Settled::NeverTaken => bail!("the session took {notice} and does not know it"),
     };
     store
         .settle_told_notice(session, &notice, end, now_ms)

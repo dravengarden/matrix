@@ -51,6 +51,7 @@ draft_workspace_folder_imports
 entitlements
 eval_account_windows
 eval_digests
+eval_fact_sessions
 eval_facts
 eval_meta
 eval_projector_state
@@ -61,6 +62,7 @@ eval_rollups_session_daily
 eval_session_cursors
 eval_session_rollup_days
 eval_session_rollup_dirty
+eval_user_text_keys
 events
 experiment_audit_log
 experiment_decision_snapshots
@@ -73,6 +75,7 @@ folder_trash_only_receipts
 identities
 identity_link_operations
 identity_links
+library_moved
 machine_enrollment_tokens
 machines
 managed_agent_calls
@@ -114,8 +117,10 @@ provider_account_fences
 provider_account_grants
 provider_account_operations
 provider_account_registries
+provider_account_restores
 provider_account_reset_schedules
 provider_account_stops
+provider_account_unobserved_files
 provider_accounts
 provider_action_logs
 provider_browser_share_bindings
@@ -146,6 +151,7 @@ session_agent_segments
 session_agents
 session_cache_events
 session_doc_snapshots
+session_draft_transfers
 session_duplicate_receipts
 session_experiment_assignments
 session_folders
@@ -154,6 +160,7 @@ session_mutation_receipts
 session_native_conversations
 session_pinned_docs
 session_policy_intents
+session_purges
 session_reservations
 session_turn_completions
 session_widget_clears
@@ -163,6 +170,7 @@ session_widget_html_stages
 session_widget_html_versions
 session_widget_interactions
 session_widgets
+session_work_leases
 session_worker_task_observations
 sessions
 settings

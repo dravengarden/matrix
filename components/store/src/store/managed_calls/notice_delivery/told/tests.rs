@@ -1,3 +1,4 @@
+use super::super::accept_echo_sql;
 use super::super::tests::{complete_steps, make_notify_call};
 use super::*;
 use crate::store::agent_api_operations::peer_watches::PeerWatch;
@@ -66,25 +67,51 @@ fn watch() -> PeerWatch {
     }
 }
 
-async fn rows_of_a_moved_session(url: &str) {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::connect(url, dir.path().join("artifacts"))
+/// What the projection runs when it reads the echo of a notice of `s`.
+async fn echo(store: &Store, cmid: &str, actor: bool) -> bool {
+    let max = match store.backend {
+        StorageBackend::Postgres(_) => "GREATEST",
+        StorageBackend::Sqlite(_) => "MAX",
+    };
+    let accept = accept_echo_sql(cmid, max, actor);
+    let settled = on_pool!(store, db => sql::query(&accept)
+        .bind("s")
+        .bind(cmid)
+        .bind(1_i64)
+        .bind(6_000_i64)
+        .execute(&db.pool)
         .await
-        .unwrap();
-    store.migrate().await.unwrap();
-    moved(&store, "s").await;
-    moved(&store, "s-t").await;
+        .unwrap()
+        .rows_affected());
+    settled == 1
+}
 
-    // Admission counts on the lease, not on the old row.
-    let (record, request) = make_notify_call("s", "c", "r", true);
-    assert!(store.admit_managed_call(&record, &request).await.is_err());
-    let admitted = store.admit_leased_managed_call(&record, &request, Some(4));
-    assert!(admitted.await.unwrap() == record);
-    let mut started = record.clone();
-    started.state = State::Running;
-    let refused = store.admit_leased_managed_call(&started, &request, None);
-    assert!(refused.await.is_err());
+/// `peer` has no readable echo, `call-notice:c` was only unconfirmed.
+async fn late_echoes(store: &Store, peer: &str) {
+    let unreadable = async || store.notice_echo_unreadable("s", peer).await.unwrap();
+    // It counts for the actor's sessions only.
+    assert!(!echo(store, peer, false).await);
+    assert!(unreadable().await);
+    assert!(echo(store, peer, true).await);
+    assert!(!unreadable().await);
+    // The other settles for all, as before.
+    assert!(echo(store, "call-notice:c", false).await);
+}
 
+/// The call `c` is over, and the audit finds it once.
+async fn completed_once(store: &Store) {
+    let done = store.completed_calls(0, 9).await.unwrap();
+    assert_eq!(done.len(), 1);
+    let document: serde_json::Value = serde_json::from_str(&done[0].document).unwrap();
+    assert_eq!(document["call_id"], "c");
+    let request: serde_json::Value = serde_json::from_str(&done[0].request_document).unwrap();
+    assert!(request.is_object());
+    let after = store.completed_calls(done[0].admission_order, 9);
+    assert!(after.await.unwrap().is_empty());
+}
+
+/// A command counts on the lease too, and on the conversation it was granted in.
+async fn admitted_commands(store: &Store) {
     let refused = store.admit_background_command(command("s", 7)).await;
     assert!(matches!(
         refused.unwrap(),
@@ -106,6 +133,28 @@ async fn rows_of_a_moved_session(url: &str) {
         panic!("admitted")
     };
     assert_eq!(running.clear_generation, 7);
+}
+
+async fn rows_of_a_moved_session(url: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::connect(url, dir.path().join("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    moved(&store, "s").await;
+    moved(&store, "s-t").await;
+
+    // Admission counts on the lease, not on the old row.
+    let (record, request) = make_notify_call("s", "c", "r", true);
+    assert!(store.admit_managed_call(&record, &request).await.is_err());
+    let admitted = store.admit_leased_managed_call(&record, &request, Some(4));
+    assert!(admitted.await.unwrap() == record);
+    let mut started = record.clone();
+    started.state = State::Running;
+    let refused = store.admit_leased_managed_call(&started, &request, None);
+    assert!(refused.await.is_err());
+
+    admitted_commands(&store).await;
 
     let watch = watch();
     for _ in 0..2 {
@@ -146,6 +195,7 @@ async fn rows_of_a_moved_session(url: &str) {
             .await
             .unwrap()
     );
+    completed_once(&store).await;
     assert_eq!(
         store.waiting_notices("s").await.unwrap(),
         ["session-notice:s-t:p", "call-notice:c"]
@@ -159,7 +209,16 @@ async fn rows_of_a_moved_session(url: &str) {
     assert!(!settle("call-notice:c", unconfirmed).await.unwrap());
     let read = (NoticeDeliveryState::Consumed, "result_read");
     assert!(!settle("call-notice:c", read).await.unwrap());
-    assert!(settle("session-notice:s-t:p", read).await.unwrap());
+    let unreadable = async |session, id| store.notice_echo_unreadable(session, id).await.unwrap();
+    assert!(!unreadable("s", "call-notice:c").await, "another reason");
+    let peer = "session-notice:s-t:p";
+    assert!(!unreadable("s", peer).await, "it still waits");
+    let lost = (NoticeDeliveryState::Unknown, ECHO_UNREADABLE);
+    assert!(settle(peer, lost).await.unwrap());
+    assert!(unreadable("s", peer).await);
+    assert!(!unreadable("s-t", peer).await, "another session");
+    assert!(!settle(peer, read).await.unwrap());
+    late_echoes(&store, peer).await;
     for state in [NoticeDeliveryState::Enqueued, NoticeDeliveryState::Accepted] {
         assert!(settle("call-notice:c", (state, "x")).await.is_err());
     }

@@ -25,7 +25,7 @@ impl Store {
         kind: &str,
     ) -> Result<Vec<(String, i64, i64)>> {
         let table = resource_table(kind)?;
-        self.catalog().keys(table, owner).await
+        self.catalog().await?.keys(table, owner).await
     }
     pub async fn card_usage(&self, owner: &str, kind: &str, id: &str) -> Result<(i64, i64)> {
         let field = match kind {
@@ -68,25 +68,15 @@ impl Store {
             }
             count += 1;
         };
-        self.catalog().uses(table, owner, id, each).await?;
+        self.catalog().await?.uses(table, owner, id, each).await?;
         Ok((format!("{:x}", digest.finalize()), count, page))
-    }
-    /// Project keys only. The Controller applies the same picker filter
-    /// used for `MachineSummary` before counting or materializing workspaces.
-    pub async fn card_machine_keys(&self, enrolled: bool) -> Result<Vec<(String, String)>> {
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db)=>sql::query_as("SELECT id, COALESCE((SELECT jsonb_agg(w->>'id') FROM jsonb_array_elements(inventory->'workspaces') w),'[]'::jsonb)::text FROM machines WHERE revoked_at IS NULL AND (NOT $1 OR public_key IS NOT NULL) LIMIT 301")
-                .bind(enrolled).fetch_all(&db.pool).await?,
-            StorageBackend::Sqlite(db)=>sql::query_as("SELECT id, (SELECT json_group_array(json_extract(w.value,'$.id')) FROM json_each(inventory,'$.workspaces') w) FROM machines WHERE revoked_at_ms IS NULL AND (NOT $1 OR public_key IS NOT NULL) LIMIT 301")
-                .bind(enrolled).fetch_all(&db.pool).await?,
-        })
     }
     pub async fn card_route_members(
         &self,
         owner: &str,
         id: &str,
     ) -> Result<Option<(String, Option<String>)>> {
-        self.catalog().route_members(owner, id).await
+        self.catalog().await?.route_members(owner, id).await
     }
     pub async fn card_account_count(&self, owner: &str) -> Result<i64> {
         Ok(match &self.backend {
@@ -130,11 +120,11 @@ impl Store {
         Ok(seqs.collect::<Result<_, _>>()?)
     }
     pub async fn card_agent_index(&self, owner: &str) -> Result<Vec<(String, String, bool)>> {
-        self.catalog().index(owner).await
+        self.catalog().await?.index(owner).await
     }
     pub async fn card_agent_policy_count(&self, owner: &str, ids: &[String]) -> Result<usize> {
         let keys = serde_json::to_string(ids)?;
-        let count = self.catalog().policy_count(owner, &keys).await?;
+        let count = self.catalog().await?.policy_count(owner, &keys).await?;
         Ok(count.try_into()?)
     }
     pub async fn card_agent_decisions(
@@ -143,7 +133,7 @@ impl Store {
         ids: &[String],
     ) -> Result<Vec<super::reader_floor::AgentDecision>> {
         let keys = serde_json::to_string(ids)?;
-        let rows = self.catalog().decisions(owner, &keys).await?;
+        let rows = self.catalog().await?.decisions(owner, &keys).await?;
         anyhow::ensure!(rows.len() == ids.len(), "Agent index changed");
         Ok(rows)
     }
@@ -162,19 +152,7 @@ impl Store {
         }))
     }
     pub async fn card_route_index(&self, owner: &str) -> Result<Vec<(String, String)>> {
-        self.catalog().route_index(owner).await
-    }
-    /// Bounded counts for P10-C Card facet admission pinning.
-    pub async fn card_p10_facet_counts(&self, owner: &str) -> Result<(i64, i64)> {
-        Ok(both!(self, db, {
-            sql::query_as(
-                "SELECT (SELECT COUNT(*) FROM (SELECT slug FROM p10_management_profiles WHERE owner_user_id=$1 LIMIT 301) AS p), \
-                        (SELECT COUNT(*) FROM (SELECT pool FROM p10_reservation_ledger WHERE owner_user_id=$1 LIMIT 301) AS r)",
-            )
-            .bind(owner)
-            .fetch_one(&db.pool)
-            .await?
-        }))
+        self.catalog().await?.route_index(owner).await
     }
 }
 

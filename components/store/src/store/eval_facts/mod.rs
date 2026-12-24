@@ -1,16 +1,14 @@
 //! Controller fact types, capture and durable ledger.
 
 pub mod capture;
+mod copy_out;
 pub mod events_map;
-pub mod exemplars;
 pub mod families;
+mod health;
 mod ledger;
 pub mod metric_registry;
 mod retention;
-mod rollups;
-mod session_rollups;
 mod sqlite;
-mod tier_reads;
 mod vocabulary;
 
 #[cfg(test)]
@@ -27,19 +25,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
+use super::turn_cache_facts::BackfillState;
 use super::{ObservedStorageMetrics, StorageBackend, Store};
+pub use copy_out::{EvalCopyCursor, EvalStoredFact, EvalUnsent};
 pub use families::{DimSpec, Family, FamilySpec};
 use families::{is_lower_hex, is_token48};
+pub use health::{EvalHealthCounts, EvalLaneCounts};
 pub use ledger::{EvalDigestKind, EvalProjectorError, EvalProjectorState};
 pub use retention::{
-    EVAL_DAY_MS, EVAL_HOUR_MS, EvalAccountWindow, EvalHealthCounts, EvalRollup, EvalRollupGrain,
-    eval_day_start,
-};
-pub use rollups::EvalRollupMeasure;
-pub use session_rollups::{EvalSessionRollupBudget, EvalSessionRollupMaintenance};
-pub use tier_reads::{
-    EVAL_ROLLUP_PAGE_SIZE, EvalReadSnapshot, EvalRollupPage, EvalRollupRow,
-    EvalSessionRollupCoverage, EvalSessionRollupDay, EvalSessionRollupRow,
+    EVAL_DAY_MS, EVAL_HOUR_MS, EVAL_PRUNE_BATCH, EvalAccountWindow, eval_day_start,
 };
 
 pub(super) use sqlite::{durable_sqlite_path, evals_path, migrate_evals_sqlite};
@@ -257,9 +251,11 @@ pub(super) struct StoreObservation {
     pub(super) metrics: tokio::sync::Mutex<Option<ObservedStorageMetrics>>,
     eval_ledger: Option<EvalLedger>,
     evals_mode: AtomicU8,
+    cache_events_copied: tokio::sync::OnceCell<()>,
+    turn_cache_backfill: parking_lot::Mutex<BackfillState>,
 }
 
-enum EvalLedger {
+pub(super) enum EvalLedger {
     Postgres(sqlx::PgPool),
     Sqlite(sqlite::SqliteLedger),
 }
@@ -277,10 +273,14 @@ impl Store {
             passkey_storage: Arc::default(),
             cardea_v4_subject: None,
             project_environment_floor: std::sync::Arc::default(),
+            reset_timers: std::sync::Arc::default(),
             origins: std::sync::Arc::default(),
             ledger_images: std::sync::Arc::default(),
             library: std::sync::Arc::default(),
             transcripts: std::sync::Arc::default(),
+            translations: std::sync::Arc::default(),
+            acknowledgements: std::sync::Arc::default(),
+            incidents: std::sync::Arc::default(),
             moved: std::sync::Arc::default(),
             advance_policy: std::sync::Arc::default(),
             portolan: std::sync::Arc::default(),
@@ -311,7 +311,16 @@ impl Store {
         }
     }
 
-    fn eval_ledger(&self) -> Result<&EvalLedger> {
+    /// Whether this process has copied the cache events of the main database.
+    pub(super) fn cache_events_copied(&self) -> &tokio::sync::OnceCell<()> {
+        &self.observed_storage_metrics.cache_events_copied
+    }
+
+    pub(super) fn turn_cache_backfill(&self) -> &parking_lot::Mutex<BackfillState> {
+        &self.observed_storage_metrics.turn_cache_backfill
+    }
+
+    pub(super) fn eval_ledger(&self) -> Result<&EvalLedger> {
         self.observed_storage_metrics
             .eval_ledger
             .as_ref()
@@ -378,4 +387,5 @@ macro_rules! write_ledger {
     }};
 }
 
-use {read_ledger, write_ledger};
+pub(super) use read_ledger;
+use write_ledger;

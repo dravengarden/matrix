@@ -1046,3 +1046,20 @@ fn an_interrupting_prompt_respects_the_trash() {
         assert!(!hub.trash_refuses_interrupt(S, "op"), "it was sent");
     }
 }
+
+#[test]
+fn a_dropped_dispatch_frees_only_its_own_slot() {
+    let (hub, mut rx) = wired();
+    for text in ["a", "b", "c"] {
+        send(&hub, text);
+    }
+    hub.set_status(S, Status::Running, None);
+    let first = sent(&mut rx);
+    hub.clear_in_flight(S);
+    let second = sent(&mut rx);
+    hub.drop_dispatch(&first.ownership);
+    nothing_sent(&mut rx);
+    assert!(hub.session_has_in_flight_prompt(S));
+    hub.drop_dispatch(&second.ownership);
+    assert_eq!(sent(&mut rx).text, "c");
+}

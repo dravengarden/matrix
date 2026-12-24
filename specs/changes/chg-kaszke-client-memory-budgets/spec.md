@@ -6,7 +6,7 @@
 
 ## Context
 
-Owner report, 2026-12-11: the Matrix Desktop client on a 16 GiB MacBook Air
+Owner report, 2026-12-11: the Matrix Desktop client on a 16 GiB laptop
 occupied about 7 GB. Is this a leak, an intentionally retained working set,
 or WebKit/graphics/process memory? The present observability surface cannot
 answer. `web/src/clientRuntimeMetrics.ts` reads Chromium's optional
@@ -56,7 +56,7 @@ three growing-content stream windows. DOM nodes oscillated 16,843–19,199
 during switches and fell to 13,660 after streaming; document count was one.
 Node count and useful mounted content changed together. This short run
 does not establish a monotonic leak, a 60-minute plateau, a physical
-WebKit result or an accepted latency/heap receipt (Hawk load was >4).
+WebKit result or an accepted latency/heap receipt (Workshop load was >4).
 
 One definite retention defect was separately corrected under the existing
 bounded-display contract: lifetime shell-formatter memo and oversized
@@ -78,7 +78,7 @@ cache retirement. This proves strong retention by the named owners,
 not that this workload occurred on the Mac or that all those references
 can be removed without a new lifetime contract.
 
-**Image owner retirement reproduced in Chromium.** Disposable Falcon
+**Image owner retirement reproduced in Chromium.** Disposable Attic
 diagnostic used unchanged shared `PlatformComposerEditor` and
 `ReviewCodeEditor`, actual synthetic ClipboardEvent, `fileToAttachment`,
 inline insert/delete and unmount, real theme, revision
@@ -97,12 +97,12 @@ retirement defect, not a physical IME test or a whole-client proof.
 
 The independent shell-cache fix is integrated at
 `0c2675a034bad5477784e33400ae4e0507932b21` with a passing complete gate.
-Quiet Falcon reference timing receipts before and after had the same
+Quiet Attic reference timing receipts before and after had the same
 pre-existing sidebar menu/drag fails (not a full Lab pass); the affected
 collapsed shell preview fixture passed on Desktop and Mobile layouts in
 light/dark and the reference stream/typing verdicts passed. This does
 not establish the future memory contract's soak/device acceptance.
-The Web-only release was published and activated on Hawk:
+The Web-only release was published and activated on Workshop:
 transaction `1796993253352286065-0c2675a034ba` succeeded/committed at
 12:47:33 UTC, artifact
 `/nix/store/pwvhjgskwmx2i2wlc0ixbh1yf59wv669-cowboy-web-release`.
@@ -758,7 +758,7 @@ before reserve/dedup/queue. Bounded receipt is admission, not retention;
 identical retry only live original grant, conflicting/revoked refused.
 Existing raw OTLP ingress unchanged; select route in existing serial
 idle slot, no second owner or legacy fallback. Implement the new bounded
-client-owned Hawk-local aggregate store/reader: 30 days, 1 MiB segments,
+client-owned Workshop-local aggregate store/reader: 30 days, 1 MiB segments,
 8 MiB total. Compute daily client rollups through the existing bounded
 local report helper only under exact admitted Provider report authority
 and verified own client aggregate-source read/receipt, using shared

@@ -7,15 +7,50 @@ use super::{
 };
 use crate::agent_model::{Event, NoticeKind, Status, is_tracked_notice_cmid};
 use crate::model::Envelope;
-use crate::store::observed_sql as sql;
+use crate::store::{notices::ledger::moves, observed_sql as sql};
 
 /// `(table, unqualified delivery key, table-qualified delivery key)` of every
 /// durable notice ledger.
-pub(super) fn notice_tables() -> impl Iterator<Item = (&'static str, String, String)> {
-    NoticeKind::ALL.into_iter().map(|kind| {
+pub(super) fn notice_tables(place: Kinds) -> impl Iterator<Item = (&'static str, String, String)> {
+    let here = NoticeKind::ALL
+        .into_iter()
+        .filter(move |kind| place.has(*kind));
+    here.map(|kind| {
         let table = kind_table(kind);
         (table, kind_key(kind, None), kind_key(kind, Some(table)))
     })
+}
+
+/// Which kinds the main Store still has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Kinds {
+    All,
+    /// The others are in the ledger, and their actors read the transcript.
+    Rest,
+}
+
+impl Kinds {
+    /// Asked in the transaction that settles, so that a move comes before or after.
+    pub(super) async fn sqlite(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<Self> {
+        let moved: bool = sql::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM agent_api_operations \
+             WHERE owner_user_id = 'matrix.moved' AND parent_session_id = '' \
+               AND operation_id = 'notices')",
+        )
+        .fetch_one(&mut **tx)
+        .await?;
+        Ok(if moved { Self::Rest } else { Self::All })
+    }
+
+    /// Only a SQLite Store has a ledger beside it.
+    #[allow(clippy::unused_async)] // The macro awaits either.
+    async fn postgres(_: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> Result<Self> {
+        Ok(Self::All)
+    }
+
+    fn has(self, kind: NoticeKind) -> bool {
+        self == Self::All || !moves(kind)
+    }
 }
 
 /// Archive old Calls on transcript clear while keeping visible any Call whose
@@ -108,6 +143,12 @@ fn event_relevant_for_notices(envelope: &Envelope) -> bool {
     }
 }
 
+/// Whether a prompt went into a turn that ran, and began none.
+pub(in crate::store) fn joined_a_turn(update: &serde_json::Value) -> bool {
+    let delivery = update.pointer("/_meta/cowboyDelivery");
+    delivery.and_then(serde_json::Value::as_str) == Some("current_turn")
+}
+
 macro_rules! project_events_fn {
     (
         $fn_name:ident,
@@ -123,7 +164,8 @@ macro_rules! project_events_fn {
         $p_update:literal,
         $p_delivery:literal,
         $max_fn:literal,
-        $is_pg:expr
+        $is_pg:expr,
+        $kinds:path
     ) => {
         #[allow(clippy::too_many_lines)]
         async fn $user_fn(
@@ -132,15 +174,12 @@ macro_rules! project_events_fn {
             update: &serde_json::Value,
             seq: i64,
             now_ms: i64,
+            kinds: Kinds,
             moved: Option<&mut Answers>,
         ) -> Result<()> {
             // Steering injected into the current turn shares the active turn
             // boundary and must not supersede an accepted notice.
-            let is_current_turn = update
-                .pointer("/_meta/cowboyDelivery")
-                .and_then(serde_json::Value::as_str)
-                == Some("current_turn");
-            if is_current_turn {
+            if joined_a_turn(update) {
                 return Ok(());
             }
             if let Some(cmid) = envelope
@@ -148,7 +187,7 @@ macro_rules! project_events_fn {
                 .as_deref()
                 .filter(|id| is_tracked_notice_cmid(id))
             {
-                for (table, key, _) in notice_tables() {
+                for (table, key, _) in notice_tables(kinds) {
                     let supersede_sql = format!(
                         "UPDATE {table} \
                          SET state = 'unknown', reason = 'superseded_by_user_turn', \
@@ -170,7 +209,8 @@ macro_rules! project_events_fn {
                 let actor = moved.is_some_and(|answers| answers.queue == Queue::Actor);
                 let accept_sql = accept_echo_sql(cmid, $max_fn, actor);
                 let named = update.get("promptOrigin").is_some_and(|origin| !origin.is_null());
-                if echo_origin_compatible(kind, update)
+                if kinds.has(kind)
+                    && echo_origin_compatible(kind, update)
                     && (named || !actor || !kind.rebindable())
                 {
                     sql::query(&accept_sql)
@@ -182,7 +222,7 @@ macro_rules! project_events_fn {
                         .await?;
                 }
             } else if envelope.cmid.is_some() {
-                for (table, _, _) in notice_tables() {
+                for (table, _, _) in notice_tables(kinds) {
                     let sql = format!(
                         "UPDATE {table} \
                          SET state = 'unknown', reason = 'superseded_by_user_turn', \
@@ -199,7 +239,7 @@ macro_rules! project_events_fn {
                         .await?;
                 }
             } else if let Some(answers) = moved {
-                for (table, key, _) in notice_tables() {
+                for (table, key, _) in notice_tables(kinds) {
                     let accepted_sql = format!(
                         "SELECT {key}, echo_seq FROM {table} \
                          WHERE parent_session_id = $1 AND state = 'accepted' \
@@ -232,7 +272,7 @@ macro_rules! project_events_fn {
                 // Contiguous untagged multi-block continuation chunks (such as a
                 // rollover preamble followed by the notice text) belong to the
                 // same turn and must not supersede their own notice.
-                for (table, _, qualified_key) in notice_tables() {
+                for (table, _, qualified_key) in notice_tables(kinds) {
                     let sql = format!(
                         "UPDATE {table} \
                          SET state = 'unknown', reason = 'superseded_by_user_turn', \
@@ -271,6 +311,7 @@ macro_rules! project_events_fn {
             seq: i64,
             stop_reason: &str,
             now_ms: i64,
+            kinds: Kinds,
             mut moved: Option<&mut Answers>,
         ) -> Result<()> {
             let completed = is_completed_turn_stop_reason(stop_reason);
@@ -279,7 +320,7 @@ macro_rules! project_events_fn {
             } else {
                 ("unknown", "turn_not_completed")
             };
-            for (table, _, _) in notice_tables() {
+            for (table, _, _) in notice_tables(kinds) {
                     let settle_sql = format!(
                         "UPDATE {table} \
                          SET state = $3, reason = $4, updated_at_ms = {}(updated_at_ms + 1, $5) \
@@ -321,7 +362,7 @@ macro_rules! project_events_fn {
                         AND COALESCE(", $p_delivery, ", '') != 'current_turn' \
                     ))))))"
             );
-            for (table, key, _) in notice_tables() {
+            for (table, key, _) in notice_tables(kinds) {
                 let candidates_sql = format!(
                     "SELECT {key}, echo_seq FROM {table} \
                      WHERE parent_session_id = $1 AND state = 'unknown' \
@@ -398,21 +439,22 @@ macro_rules! project_events_fn {
                         .await?;
                 }
             }
+            let kinds = $kinds(tx).await?;
             for envelope in relevant {
                 let seq = i64::try_from(envelope.seq)?;
                 match &envelope.event {
                     Event::Update { update } => {
-                        $user_fn(tx, envelope, update, seq, now_ms, moved.as_deref_mut()).await?;
+                        $user_fn(tx, envelope, update, seq, now_ms, kinds, moved.as_deref_mut()).await?;
                     }
                     Event::TurnEnd { stop_reason, .. } => {
                         let moved = moved.as_deref_mut();
-                        $turn_end_fn(tx, &envelope.session_id, seq, stop_reason, now_ms, moved).await?;
+                        $turn_end_fn(tx, &envelope.session_id, seq, stop_reason, now_ms, kinds, moved).await?;
                     }
                     Event::Lifecycle {
                         status: Status::Crashed | Status::Interrupted | Status::Exited,
                         ..
                     } => {
-                        for (table, _, _) in notice_tables() {
+                        for (table, _, _) in notice_tables(kinds) {
                             let stop_sql = format!(
                                 "UPDATE {table} \
                                  SET state = 'unknown', reason = 'worker_stopped', \
@@ -451,7 +493,8 @@ project_events_fn!(
     "(p.payload #>> '{update,sessionUpdate}')",
     "(p.payload #>> '{update,_meta,cowboyDelivery}')",
     "GREATEST",
-    true
+    true,
+    Kinds::postgres
 );
 
 project_events_fn!(
@@ -468,5 +511,6 @@ project_events_fn!(
     "json_extract(p.payload, '$.update.sessionUpdate')",
     "json_extract(p.payload, '$.update._meta.cowboyDelivery')",
     "MAX",
-    false
+    false,
+    Kinds::sqlite
 );

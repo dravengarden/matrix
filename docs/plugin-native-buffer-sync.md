@@ -1,7 +1,7 @@
 # Native buffer synchronization
 
-**Private native primitive published and installed on Hawk; not an enabled
-Service/Review effect.** The [accepted rollout](releases/zed-native-sync-2026-09-16.md)
+**Private native primitive published and installed on Workshop; not an enabled
+Service/Review effect.** The accepted rollout
 includes separate Machine maintenance and exact signed Zed installation.
 The owned Code APIs still refuse a content mismatch; they must not silently
 repair it by calling the legacy reload API. Ordinary Review still uses its
@@ -134,7 +134,7 @@ Review consumer.
 
 ## Remaining delivery boundary
 
-The [installed `1.8.0` release](releases/zed-sync-owners-2026-09-16.md) adds
+The installed `1.8.0` release adds
 [private adapter ownership exclusion](plugin-buffer-sync-owners.md)
 and a separate synchronization operation identity. It refuses shared native IDs,
 retains exclusion through Pending/Unknown, and never resends Apply. Its private
@@ -155,7 +155,7 @@ Both exact static releases passed the eight-group connected Code gate and were
 installed through the normal Plugin installer. The earlier `1.7.0` release's
 separately authorized Machine maintenance retained immediate worker processes;
 one later native identity-preserving roll is recorded in its
-[rollout evidence](releases/zed-native-sync-2026-09-16.md). The `1.8.0` upgrade
+rollout evidence. The `1.8.0` upgrade
 restarted no Machine or existing native process. Building or publishing
 alone still does not install a Plugin or enable its effects. Actual Review must
 pass independent-reader/authority-loss/HTTP-cancellation tests, reject stale

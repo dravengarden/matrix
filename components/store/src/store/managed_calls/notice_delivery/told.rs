@@ -5,7 +5,7 @@
 use anyhow::ensure;
 
 use super::super::{Record, Request, State, matches_request};
-use super::projection::notice_tables;
+use super::projection::{Kinds, notice_tables};
 use super::{NoticeDeliveryState, Result, notice_table};
 use crate::store::{StorageBackend, Store, observed_sql as sql};
 
@@ -17,6 +17,10 @@ macro_rules! on_pool {
         }
     };
 }
+
+/// Why a notice of a moved session is `unknown` when the turn that could have
+/// used it is over and its transcript, read to the end, shows no echo.
+pub const ECHO_UNREADABLE: &str = "echo_unreadable";
 
 #[cfg(test)]
 mod tests;
@@ -50,7 +54,13 @@ impl Store {
     /// The notices of a moved session that neither its answer nor its transcript
     /// has settled, oldest first.
     pub async fn waiting_notices(&self, session: &str) -> Result<Vec<String>> {
-        let each = notice_tables()
+        // The actors ask about their own.
+        let kinds = if self.notices_tell_themselves().await? {
+            Kinds::Rest
+        } else {
+            Kinds::All
+        };
+        let each = notice_tables(kinds)
             .map(|(table, ..)| {
                 format!(
                     "SELECT completion_id, created_at_ms FROM {table} \
@@ -65,6 +75,43 @@ impl Store {
         let ids: Vec<String> =
             on_pool!(self, db => sql::query_scalar(&all).bind(session).fetch_all(&db.pool).await?);
         Ok(ids)
+    }
+
+    /// Whether this notice of this session ended because nobody could read its
+    /// echo. Only such a notice can be closed by a person.
+    pub async fn notice_echo_unreadable(&self, session: &str, completion_id: &str) -> Result<bool> {
+        let select = format!(
+            "SELECT EXISTS(SELECT 1 FROM {} WHERE parent_session_id = $1 \
+             AND completion_id = $2 AND state = 'unknown' AND reason = $3)",
+            notice_table(completion_id)
+        );
+        let found: bool = on_pool!(self, db => sql::query_scalar(&select)
+            .bind(session)
+            .bind(completion_id)
+            .bind(ECHO_UNREADABLE)
+            .fetch_one(&db.pool)
+            .await?);
+        Ok(found)
+    }
+
+    /// The turn that could have used this notice is over. Settle it by the rows of
+    /// its session; if it still waits then, nobody could read its echo.
+    ///
+    /// Reads from the start: a notice ends here only after all rows were seen.
+    ///
+    /// # Errors
+    /// When the transcript cannot be read. Then the notice stays as it is.
+    pub async fn settle_after_turn(
+        &self,
+        session: &str,
+        completion_id: &str,
+        now_ms: i64,
+    ) -> Result<()> {
+        self.project_actor_notices(session, 0).await?;
+        let unreadable = (NoticeDeliveryState::Unknown, ECHO_UNREADABLE);
+        self.settle_told_notice(session, completion_id, unreadable, now_ms)
+            .await?;
+        Ok(())
     }
 
     /// End a notice as its session said. Only one without an echo: what the

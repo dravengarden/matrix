@@ -6,8 +6,6 @@ description: Canonical frontend performance budget pointers and machine-readable
 
 The [frontend measurement and acceptance budgets](../specs/ui/web/performance-budgets.md) and [shell continuity and deterministic performance](../specs/ui/web/shell-continuity-and-perf.md) own the requirements. Numeric thresholds remain in [machine-readable budget contract](../contracts/frontend-performance-budgets.json). Monitor registration and capture procedures are in [frontend performance monitor](client-opentelemetry.md#frontend-performance-monitor). The CI tables below retain the existing parser interface; their invariant cells link to Living Specs.
 
-[Archived original at 68fa6edae](https://github.com/dravengarden/matrix/blob/68fa6edae9e525ce66d550eb02c406847f5a7e8f/docs/frontend-performance-budgets.md).
-
 ## 1. Reference workload, tracks, and telemetry boundaries
 
 [req-0nj8ry](../specs/ui/web/performance-budgets.md#req-0nj8ry-reference-workload-and-five-independent-acceptance-tracks), [req-qqtn73](../specs/ui/web/performance-budgets.md#req-qqtn73-zero-hot-path-cost-and-bounded-local-aggregate-evidence).
@@ -24,7 +22,7 @@ The [frontend measurement and acceptance budgets](../specs/ui/web/performance-bu
 
 [req-9f6aka](../specs/ui/web/performance-budgets.md#req-9f6aka-only-eligible-aggregate-cohorts-produce-field-verdicts), [req-qqtn73](../specs/ui/web/performance-budgets.md#req-qqtn73-zero-hot-path-cost-and-bounded-local-aggregate-evidence), [req-30a54c](../specs/ui/web/shell-continuity-and-perf.md#req-30a54c-telemetry-callbacks-are-explicitly-bounded).
 
-### 1.4 Zero-overhead Clio collection & auto-rotation contract
+### 1.4 Zero-overhead collection & auto-rotation contract
 
 [req-qqtn73](../specs/ui/web/performance-budgets.md#req-qqtn73-zero-hot-path-cost-and-bounded-local-aggregate-evidence).
 
@@ -56,6 +54,10 @@ The [frontend measurement and acceptance budgets](../specs/ui/web/performance-bu
 | `PERF-CI-13` | [req-fmj463](../specs/ui/web/shell-continuity-and-perf.md#req-fmj463-scroll-and-streaming-avoid-speculative-work) | `web/src/MermaidDiagram.test.ts`, `web/src/transcriptSessionCache.test.ts`, `web/src/replica.test.ts`, `web/src/deliveryPolicy.test.ts` |
 | `PERF-CI-14` | [req-30a54c](../specs/ui/web/shell-continuity-and-perf.md#req-30a54c-telemetry-callbacks-are-explicitly-bounded) | `web/src/webkitStallProbe.test.ts` |
 | `PERF-CI-15` | [req-30a54c](../specs/ui/web/shell-continuity-and-perf.md#req-30a54c-telemetry-callbacks-are-explicitly-bounded) | `web/src/uiResponseCapture.test.ts` |
+| `PERF-CI-16` | [req-fmj463](../specs/ui/web/shell-continuity-and-perf.md#req-fmj463-scroll-and-streaming-avoid-speculative-work) | `web/src/sharedEditorThemes.test.ts` |
+| `PERF-CI-17` | [req-fmj463](../specs/ui/web/shell-continuity-and-perf.md#req-fmj463-scroll-and-streaming-avoid-speculative-work) | `web/src/appendOnlyStyles.test.tsx`, `web/src/desktop/desktopLayerFocusStore.test.ts` |
+| `PERF-CI-18` | [req-fmj463](../specs/ui/web/shell-continuity-and-perf.md#req-fmj463-scroll-and-streaming-avoid-speculative-work) | `web/src/asciiScripts.test.ts` |
+| `PERF-CI-19` | [req-wb8a11](../specs/ui/web/shell-continuity-and-perf.md#req-wb8a11-sidebar-selection-and-row-memoization-isolate-updates) | `web/src/sessionRowReconnect.test.ts` |
 
 ### 2.3 Static anti-pattern ratchet (`ci-static` — Phase 2)
 
@@ -100,4 +102,4 @@ The [frontend measurement and acceptance budgets](../specs/ui/web/performance-bu
 
 ### 5.2 Phased roadmap
 
-[Historical rollout roadmap](https://github.com/dravengarden/matrix/blob/68fa6edae9e525ce66d550eb02c406847f5a7e8f/docs/frontend-performance-budgets.md#52-phased-roadmap); [req-cwqqab](../specs/ui/web/performance-budgets.md#req-cwqqab-performance-policy-separates-deterministic-gates-release-evidence-and-triage).
+Historical rollout roadmap; [req-cwqqab](../specs/ui/web/performance-budgets.md#req-cwqqab-performance-policy-separates-deterministic-gates-release-evidence-and-triage).

@@ -13,8 +13,9 @@
 //! delegation and the same durable installation transaction as one upgrade
 //! submitted by hand.
 //!
-//! It fails closed. A dry run is the default. A Plugin holding an active
-//! session lease is reported, never recycled under a live worker. A release
+//! It fails closed. A dry run is the default. A Plugin with reported session
+//! leases is skipped, but Machines report zero, so running sessions do not hold
+//! an upgrade back; their workers keep the generation they launched. A release
 //! that is not `ready`, or that does not declare the Machine's platform, is
 //! not a target. An installed version ahead of the Catalog is reported rather
 //! than downgraded. Each upgrade gets a deterministic identity, so a retry

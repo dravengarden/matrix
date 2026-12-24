@@ -2,11 +2,12 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::store::cache_events::Attempt;
+use crate::store::cache_events::{Attempt, CacheObservation};
+use crate::store::usage::history::GatewayRequest;
 
 use super::super::super::{EvalEnvelope, EvalFact, EvalLane, Family};
 use super::super::{measure, set_dim};
-use super::{Store, millis, prices, sql};
+use super::prices;
 
 /// Stable tiebreakers for a page of time-ordered source rows. Empty fields
 /// are used for sources that have fewer components in their primary key.
@@ -16,6 +17,13 @@ pub struct EvalTimeKey {
     pub id: String,
     pub sub_id: String,
     pub kind: String,
+}
+
+impl EvalTimeKey {
+    #[must_use]
+    pub fn parts(&self) -> (i64, &str, &str, &str) {
+        (self.at_ms, &self.id, &self.sub_id, &self.kind)
+    }
 }
 
 impl Default for EvalTimeKey {
@@ -29,19 +37,6 @@ impl Default for EvalTimeKey {
     }
 }
 
-#[derive(sqlx::FromRow)]
-pub struct EvalCacheObservation {
-    pub session_id: String,
-    pub event_id: String,
-    pub agent_no: Option<i32>,
-    pub owner_user_id: String,
-    pub provider: String,
-    pub account_id: String,
-    pub at_ms: i64,
-    pub kind: String,
-    payload: String,
-}
-
 #[derive(
     Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, sqlx::FromRow,
 )]
@@ -50,92 +45,7 @@ pub struct EvalProducer {
     pub producer_id: String,
 }
 
-#[derive(sqlx::FromRow)]
-pub struct EvalGatewayRequest {
-    pub sequence: i64,
-    at_ms: i64,
-    account_fingerprint: String,
-    provider: String,
-    model: Option<String>,
-    reasoning_effort: String,
-    input_tokens: Option<i64>,
-    output_tokens: Option<i64>,
-    reasoning_tokens: Option<i64>,
-    cache_hit_tokens: Option<i64>,
-    cache_miss_tokens: Option<i64>,
-    duration_ms: Option<i64>,
-    request_bytes: Option<i64>,
-}
-
-impl Store {
-    pub async fn eval_cache_observations(
-        &self,
-        requests: bool,
-        since: i64,
-        through: i64,
-        after: &EvalTimeKey,
-        limit: i64,
-    ) -> Result<Vec<EvalCacheObservation>> {
-        Ok(read_source!(self, |pool, _postgres| {
-            sql::query_as(
-                "SELECT session_id, event_id, agent_no, owner_user_id, provider, account_id, at_ms, kind,
-                        payload
-                 FROM session_cache_events WHERE at_ms >= $1 AND at_ms <= $2
-                   AND (at_ms, session_id, event_id, kind) > ($3, $4, $5, $6)
-                   AND ((kind = 'request_observed') = $7)
-                 ORDER BY at_ms, session_id, event_id, kind LIMIT $8",
-            )
-            .bind(since).bind(through).bind(after.at_ms).bind(&after.id).bind(&after.sub_id)
-            .bind(&after.kind).bind(requests).bind(limit).fetch_all(pool).await
-        })?)
-    }
-
-    pub async fn eval_next_gateway_producer(
-        &self,
-        after: &EvalProducer,
-    ) -> Result<Option<EvalProducer>> {
-        Ok(read_source!(self, |pool, _postgres| {
-            sql::query_as(
-                "SELECT machine_id, producer_id FROM provider_usage_events
-                 WHERE (machine_id, producer_id) > ($1, $2)
-                 ORDER BY machine_id, producer_id LIMIT 1",
-            )
-            .bind(&after.machine_id)
-            .bind(&after.producer_id)
-            .fetch_optional(pool)
-            .await
-        })?)
-    }
-
-    pub async fn eval_gateway_requests(
-        &self,
-        source: &EvalProducer,
-        after_seq: i64,
-        limit: i64,
-    ) -> Result<Vec<EvalGatewayRequest>> {
-        Ok(read_source!(self, |pool, postgres| {
-            let at = millis("p.occurred_at", postgres);
-            let query = format!(
-                "SELECT sequence, {at} AS at_ms, account_fingerprint, provider,
-                    COALESCE(NULLIF(resolved_model, ''), model) AS model, reasoning_effort,
-                    input_tokens, output_tokens, reasoning_tokens, cache_hit_tokens, cache_miss_tokens,
-                    duration_ms, request_bytes
-                 FROM provider_usage_events p
-                 WHERE machine_id = $1 AND producer_id = $2 AND sequence > $3
-                 ORDER BY sequence LIMIT $4",
-            );
-            sql::query_as(&query)
-                .bind(&source.machine_id)
-                .bind(&source.producer_id)
-                .bind(after_seq)
-                .bind(limit)
-                .fetch_all(pool)
-                .await
-        })?)
-    }
-}
-
-impl EvalCacheObservation {
+impl CacheObservation {
     pub fn key(&self) -> EvalTimeKey {
         EvalTimeKey {
             at_ms: self.at_ms,
@@ -233,7 +143,7 @@ impl EvalCacheObservation {
     }
 }
 
-impl EvalGatewayRequest {
+impl GatewayRequest {
     pub fn facts(&self, source: &EvalProducer) -> Result<[EvalFact; 2]> {
         let mut fact = EvalFact::new(
             Family::LlmRequest,

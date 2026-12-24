@@ -27,7 +27,7 @@ export function superagentBrowserFixture() {
         profile: "project.cowboy",
         coordinator: "coordinator",
         mode: "observe",
-        preset: "astra-max",
+        preset: "astra-6-3-medium",
         max_followups: 2,
         learning: false,
       },
@@ -141,7 +141,7 @@ export function superagentBrowserFixture() {
         "search must still open the live agent tools, memory and context renewal settings",
       );
       assertAbsent("Desktop Settings search result");
-      // Clear search, keep the actual section and open its existing T mnemonic.
+      // Clear search, keep the actual section and open it with its T mnemonic.
       search.dispatchEvent(
         new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
       );
@@ -156,10 +156,23 @@ export function superagentBrowserFixture() {
         ?.click();
       const toolsRow = await until(tools, "Agent tools row did not return after clearing search");
       if (toolsRow.getAttribute("aria-expanded") !== "true") {
-        workbench.focus();
-        workbench.dispatchEvent(
-          new KeyboardEvent("keydown", { key: "t", code: "KeyT", bubbles: true, cancelable: true }),
-        );
+        // Escape left the cursor on the sections: letters act on the content
+        // pane only, so enter it first, as its status line says.
+        const press = (key: string): void =>
+          void document.activeElement!.dispatchEvent(
+            new KeyboardEvent("keydown", {
+              key,
+              code: `Key${key.toUpperCase()}`,
+              bubbles: true,
+              cancelable: true,
+            }),
+          );
+        press("t");
+        if (tools()?.getAttribute("aria-expanded") === "true") {
+          throw new Error("T must not act on a row of the pane that has no focus");
+        }
+        press("l");
+        press("t");
       }
       await until(
         () =>

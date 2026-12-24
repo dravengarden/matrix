@@ -760,11 +760,15 @@ impl Supervisor {
                 .runtime_for_session(session_id)?
                 .btw(session_id, command);
         }
-        let _admission = self.delivery_admission(session_id, &command, recovery.is_some())?;
+        let recovering = recovery.is_some();
+        let _admission = self.delivery_admission(session_id, &command, recovering)?;
         if let Some(handoff) = recovery {
             self.recover_execution_session_inner(session_id, handoff.intent)?;
         }
-        self.prepare_session_inner(session_id)?;
+        let prompt = matches!(command, AgentCommand::Prompt(..));
+        if !prompt || recovering || !self.replace_cleared_worker(session_id)? {
+            self.prepare_session_inner(session_id)?;
+        }
         self.refuse_unprepared_workspace(session_id)?;
         let runtime = self.runtime_for_session(session_id)?;
         match command {
@@ -878,7 +882,9 @@ impl Supervisor {
             .clone()
             .map(|admit| admit(session_id))
             .transpose()?;
-        self.prepare_session_inner(session_id)?;
+        if !self.replace_cleared_worker(session_id)? {
+            self.prepare_session_inner(session_id)?;
+        }
         self.refuse_unprepared_workspace(session_id)?;
         let session = self.start_session(session_id)?;
         if self.is_dormant(&runtime, session_id) {
@@ -905,10 +911,13 @@ impl Supervisor {
             AgentCommand::CancelAcpTerminal { .. } => {
                 Some(Err("terminal stop is worker-internal".into()))
             }
-            AgentCommand::Cancel => Some(
-                self.runtime_for_session(session_id)
-                    .map(|runtime| runtime.cancel(session_id)),
-            ),
+            AgentCommand::Cancel => {
+                self.hub.note_stop_asked(session_id);
+                Some(
+                    self.runtime_for_session(session_id)
+                        .map(|runtime| runtime.cancel(session_id)),
+                )
+            }
             AgentCommand::CancelSubagent {
                 subagent_session_id,
             } => Some(
@@ -1202,6 +1211,7 @@ impl Supervisor {
         {
             return Err("session has background work in progress".to_owned());
         }
+        self.refuse_output_behind(session_id)?;
         runtime.hibernate(session_id);
         Ok(())
     }
@@ -1318,6 +1328,7 @@ impl Supervisor {
     /// Machine-owned process maintenance if native cancellation does not finish.
     pub fn request_cancel_for_recycle(&self, session_id: &str) -> Result<(), String> {
         let _lifecycle = self.lifecycle.lock();
+        self.hub.note_stop_asked(session_id);
         self.runtime_for_session(session_id)?.cancel(session_id);
         self.start_session(session_id).map(|_| ()).map_err(|error| {
             format!(
@@ -1360,6 +1371,7 @@ impl Supervisor {
         if runtime.hibernation_pending(&expected.id) {
             return Err("session is finishing hibernation".into());
         }
+        self.refuse_output_behind(&expected.id)?;
         let behavior = generation
             .behavior
             .ok_or_else(|| "missing signed Provider behavior".to_owned())?;
@@ -1987,7 +1999,7 @@ mod tests {
         );
         hub.load_settings(vec![(
             key.clone(),
-            serde_json::json!({"bindings":[{"name":"suger"}]}),
+            serde_json::json!({"bindings":[{"name":"acme"}]}),
         )]);
         let error = supervisor.start_session("s").unwrap_err();
         assert!(error.contains("MCP"), "{error}");
@@ -2083,6 +2095,42 @@ mod tests {
         ));
         // Queueing is not admission: this fixture has no Store or transport.
         assert!(!runtime.has_worker("s"));
+    }
+
+    /// The note of a stop is only queued. Whatever the Store does with it, the
+    /// worker is told at once.
+    #[tokio::test]
+    async fn a_stop_reaches_the_worker_when_the_store_is_stuck_or_gone() {
+        use crate::core::{PersistenceHealth, StoreSink};
+        for gone in [false, true] {
+            let root = TestDir::new();
+            let cwd = root.path().display().to_string();
+            // Nobody reads the queue, and it is full.
+            let health = Arc::new(PersistenceHealth::default());
+            let (sink, receiver) = StoreSink::channel(1, health);
+            let hub = Hub::with_store(Some(sink.clone()));
+            preparing_web_session(&hub, &cwd);
+            hub.set_status("s", Status::Busy, None);
+            let write = || crate::core::StoreWrite::PutSetting {
+                key: format!("{}s", crate::core::settings_keys::SESSION_HIBERNATED_PREFIX),
+                value: serde_json::Value::Null,
+            };
+            while sink.send(write()) {}
+            let _stuck = (!gone).then_some(receiver);
+            let runtime = RemoteRuntime::for_test(hub.clone(), Vec::new());
+            let supervisor = remote_supervisor(hub.clone(), Arc::clone(&runtime), root.0.clone());
+            let cancels = || {
+                let pending = runtime.pending_for_test();
+                let cancel = |it: &&CoreCommand| matches!(it, CoreCommand::Cancel { .. });
+                pending.iter().filter(cancel).count()
+            };
+            supervisor.send("s", AgentCommand::Cancel).unwrap();
+            assert_eq!(cancels(), 1);
+            assert!(hub.is_stop_asked("s"), "this process knows it");
+            // Every further stop is sent as well.
+            supervisor.send("s", AgentCommand::Cancel).unwrap();
+            assert_eq!(cancels(), 2);
+        }
     }
 
     #[tokio::test]
@@ -2933,6 +2981,29 @@ mod tests {
                 .expect("open preparing session")
         );
         assert!(runtime.pending_for_test().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_worker_of_a_cleared_conversation_is_not_replaced_without_a_workspace() {
+        let root = TestDir::new();
+        let source = root.path().join("columbus");
+        std::fs::create_dir_all(&source).expect("source");
+        let hub = Hub::new();
+        preparing_web_session(&hub, source.to_string_lossy().as_ref());
+        let status = hub.status("s");
+        let runtime = RemoteRuntime::for_test(hub.clone(), Vec::new());
+        runtime.cleared_worker_for_test("s");
+        let supervisor = remote_supervisor(hub.clone(), runtime.clone(), root.0.clone());
+
+        let prompt = AgentCommand::Prompt(vec![], Some("c".into()), None);
+        let sent = supervisor.send("s", prompt);
+        let woken = supervisor.wake_for_queued_prompt("s");
+        for refused in [sent, woken] {
+            let reason = refused.expect_err("a worker on the source checkout");
+            assert!(reason.contains("preparing the workspace"), "{reason}");
+        }
+        assert!(runtime.pending_for_test().is_empty());
+        assert_eq!(hub.status("s"), status);
     }
 
     #[tokio::test]

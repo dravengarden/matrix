@@ -162,4 +162,4 @@ executor: codex/sol-6-2-medium — clear, bounded Rust version-gate plumbing wit
 
 1. Verify `t1` and `t2a`, integrate both into the integration worktree, then dispatch `t2b`.
 2. After `t2b` completes, integrate and run a cross-vendor code review (Antigravity or Claude Opus).
-3. Request owner approval for the single combined maintenance release: bump `cowboy-antigravity-acp` + `plugins/antigravity/provider.json` (`0.2.79`), advance the accepted worker pin once (covering both `t1` protocol-70 non-Git workspaces and `t2b` native steering), release & activate Controller + Machine + Workers + Plugin on Hawk and Falcon, and switch Open Design's Antigravity profile in Columbus to Hawk `direct-native`.
+3. Request owner approval for the single combined maintenance release: bump `cowboy-antigravity-acp` + `plugins/antigravity/provider.json` (`0.2.79`), advance the accepted worker pin once (covering both `t1` protocol-70 non-Git workspaces and `t2b` native steering), release & activate Controller + Machine + Workers + Plugin on Workshop and Attic, and switch Open Design's Antigravity profile in Columbus to Workshop `direct-native`.

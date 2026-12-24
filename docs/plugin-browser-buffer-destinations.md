@@ -93,7 +93,7 @@ release, and identity loss. The isolated Firefox owner suite requires all
 Response streams, cancellation, WebCrypto and structured cloning. All other
 Code browser suites and connected v5 checks remain required regressions.
 Exact source/artifact evidence belongs in the
-[candidate record](releases/browser-destination-candidate-2026-09-18.md).
+candidate record.
 
 This core handoff is consumed by the separate Review destination reader, which
 checks complete native text, actual UTF-16 coordinates and its view lifetime.

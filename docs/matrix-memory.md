@@ -104,16 +104,16 @@ Isolated variants never load another Provider's binding.
   "provider": "codex",
   "endpoint": "http://127.0.0.1:7331",
   "token": "PROVISION_A_PRIVATE_ZION_CLIENT_TOKEN",
-  "state_dir": "$OVH_HOME/.local/state/zion-delivery",
+  "state_dir": "$STUDIO_HOME/.local/state/zion-delivery",
   "projects": [
-    {"workspace": "cowboy", "machine": "hawk", "project": "cowboy"},
-    {"workspace": "cowboy", "machine": "falcon", "project": "cowboy"},
-    {"path": "$OVH_HOME/cowboy", "machine": "ovh", "project": "cowboy"}
+    {"workspace": "cowboy", "machine": "workshop", "project": "cowboy"},
+    {"workspace": "cowboy", "machine": "attic", "project": "cowboy"},
+    {"path": "$STUDIO_HOME/cowboy", "machine": "studio", "project": "cowboy"}
   ]
 }
 ```
 
-Replace `$OVH_HOME` with the absolute runtime user home on OVH before
+Replace `$STUDIO_HOME` with the absolute runtime user home on Studio before
 writing the JSON (the example placeholders are not shell expansions).
 Use actual registered workspace IDs. Remote sessions need exactly one
 workspace/executor mapping. Local sessions need an exact enrolled cwd; unknown
@@ -129,7 +129,7 @@ owns every remote filesystem/process operation.
 Claude's remote Mods facade allows only the four exact Zion MCP tools
 alongside existing target tools. Its input bridge retrieves fresh context before
 each user turn, including after compaction; native cached project instructions
-are not used for dynamic recall. Zion calls run on OVH;
+are not used for dynamic recall. Zion calls run on Studio;
 project tools continue through the target keeper. Local Claude retains its ACP
 execution surface with Zion recall/MCP added. Native auto-memory is disabled.
 

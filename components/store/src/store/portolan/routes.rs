@@ -1,8 +1,8 @@
 //! Revisioned maintenance of existing Route candidates. Membership can
 //! narrow in original order. P5 remains responsible for new routing choices.
 use super::{BlueprintCommit, Edit, StorageBackend, Store, sql};
-use crate::store::agents::rules;
 pub use crate::store::agents::rules::narrowing;
+use crate::store::agents::{home, rules};
 use anyhow::{Context as _, Result, ensure};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -42,11 +42,24 @@ pub(in crate::store) fn document(
 }
 impl Store {
     pub async fn route_revision(&self, owner: &str, id: &str) -> Result<i64> {
-        self.catalog().route_revision(owner, id).await
+        self.catalog().await?.route_revision(owner, id).await
     }
     pub async fn revise_route(&self, owner: &str, change: Change<'_>) -> Result<()> {
         let guard = self.portolan.admit().await?;
         ensure!(guard.enabled, "capture required");
+        let ledger = home::change::Change::NarrowRoute(Box::new(home::change::Narrowed {
+            id: change.id.into(),
+            expected: change.expected,
+            selected: change.selected.to_vec(),
+            overlay: change.overlay.clone(),
+            pin_heads: change.pin_heads,
+            pins: change.pins.clone(),
+            from_agent: change.session.is_some(),
+            privileged: change.privileged,
+        }));
+        #[cfg(any(test, feature = "test-support"))]
+        home::observed::saw(owner, || ledger.clone());
+        let turn = self.change_catalog().await?;
         both!(self, db, {
             let mut tx = sql::begin(&db.pool).await?;
             if change.privileged {
@@ -123,7 +136,8 @@ impl Store {
                 },
             )
             .await?;
-            sql::commit(tx).await?;
+            db.commit_catalog(tx, &turn, owner, ledger, &[change.operation])
+                .await?;
         });
         self.portolan.notify.notify_one();
         Ok(())
@@ -142,6 +156,13 @@ impl Store {
         let guard = self.portolan.admit().await?;
         let ids = &route.agent_ids;
         rules::valid_route(route)?;
+        let ledger = home::change::Change::Route {
+            id: id.into(),
+            route: route.clone(),
+        };
+        #[cfg(any(test, feature = "test-support"))]
+        home::observed::saw(owner, || ledger.clone());
+        let turn = self.change_catalog().await?;
         let schema = if route.overlay.is_some() { 2_i64 } else { 1 };
         let next = route.revision.checked_add(1).context("agent_conflict")?;
         both!(self, db, {
@@ -213,7 +234,8 @@ impl Store {
                 )
                 .await?;
             }
-            sql::commit(tx).await?;
+            db.commit_catalog(tx, &turn, owner, ledger, &[&operation])
+                .await?;
         });
         self.portolan.notify.notify_one();
         Ok(next)

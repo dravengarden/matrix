@@ -14,7 +14,7 @@ read-only and startup never retries it.
 Inspect the original Service operation and its affected-session count:
 
 ```sh
-matrix operator uninstall-operations --machine hawk --plugin claude-code
+matrix operator uninstall-operations --machine workshop --plugin claude-code
 ```
 
 Only a zero-session operation interrupted in `uninstalling` can subsequently

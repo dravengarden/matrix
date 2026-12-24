@@ -544,6 +544,10 @@ export const qClients = new Map<string, ReplicatedStore<QValue, typeof qMut>>();
 
 export const qLiveGeneration = new Map<string, number>();
 
+/** Sessions whose Controller still has queue rows to store. A message without
+ *  a receipt may be one of them, and may still leave. */
+export const qSaving = new Set<string>();
+
 export const qStatus = new Map<string, DeliveryStatus>();
 
 // Specific reasons a held delivery cannot proceed (Hub refusal, local storage,

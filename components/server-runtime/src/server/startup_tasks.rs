@@ -2,7 +2,10 @@
 //! Catalog preflight, local telemetry sinks, persisted timer restoration and
 //! the long-running scheduler, reconciliation and dispatcher tasks.
 
-use super::*;
+use super::{
+    stop_deadline::{StopDeadline, TASKS},
+    *,
+};
 
 pub(super) mod lost_handoffs;
 
@@ -71,6 +74,12 @@ pub async fn restore_provider_reset_schedules(
     let Some(store) = store else {
         return Ok(());
     };
+    // A restored Store can have a schedule again that was already sent. Without
+    // this check no timer runs, see `start_provider_reset_timer`.
+    let withdrawn = store.withdraw_resets_after_restore(now_ms()).await;
+    if !withdrawn.is_empty() {
+        tracing::warn!(lanes = ?withdrawn, "withdrew scheduled resets after a restore");
+    }
     // A retired card's pending Service reset would fire again after a
     // rollback, spending a credit of whatever credential is active then.
     // Matched by the retired lanes, also when their Plugin binding is absent.
@@ -110,6 +119,27 @@ pub async fn restore_provider_reset_schedules(
         }
     }
     Ok(())
+}
+
+/// Start the timer of the Service logins' resets, or none if this process could
+/// not check the schedules for a restore.
+pub fn start_provider_reset_timer(
+    usage: &UsageService,
+    store: Option<&Store>,
+    shutdown: &watch::Receiver<bool>,
+) -> tokio::task::JoinHandle<()> {
+    if store.is_some_and(|store| !store.reset_timers_may_run()) {
+        return tokio::spawn(async {});
+    }
+    spawn_provider_reset_timer(usage.clone(), store.cloned(), shutdown.clone())
+}
+
+/// The same for the named accounts' resets.
+pub async fn run_account_resets(state: Arc<AccountsState>) {
+    let store = state.store.as_ref();
+    if store.is_some_and(Store::reset_timers_may_run) {
+        provider_accounts::usage::reset::schedule::run(state).await;
+    }
 }
 
 /// Opens the configured local telemetry backends.
@@ -214,6 +244,19 @@ pub fn spawn_runtime_reconciliation(
 ) -> tokio::task::JoinHandle<()> {
     // A turn whose history cannot be read is judged after that is back.
     super::startup_restore::spawn_history_recovery(hub, store, shutdown);
+    let grace = RUNTIME_RECONCILIATION_GRACE;
+    reconcile_runtimes(hub, store, machine_control, router, shutdown, grace)
+}
+
+/// [`spawn_runtime_reconciliation`] with the time that workers have to come back.
+pub(super) fn reconcile_runtimes(
+    hub: &Hub,
+    store: Option<&Store>,
+    machine_control: &Arc<MachineControl>,
+    router: &Arc<crate::runtime_router::RuntimeRouter>,
+    shutdown: &watch::Receiver<bool>,
+    grace: std::time::Duration,
+) -> tokio::task::JoinHandle<()> {
     let store = store.cloned();
     let (hub, machine_control, router, mut shutdown) = (
         hub.clone(),
@@ -221,9 +264,12 @@ pub fn spawn_runtime_reconciliation(
         Arc::clone(router),
         shutdown.clone(),
     );
+    let started = tokio::time::Instant::now();
     tokio::spawn(async move {
-        let started = tokio::time::Instant::now();
-        let mut wait = RUNTIME_RECONCILIATION_GRACE;
+        if !notices_ready(store.as_ref(), &mut shutdown).await {
+            return;
+        }
+        let mut wait = grace.saturating_sub(started.elapsed());
         let mut handoffs = lost_handoffs::LostHandoffs::default();
         loop {
             tokio::select! {
@@ -262,6 +308,18 @@ pub fn spawn_runtime_reconciliation(
             };
         }
     })
+}
+
+/// The end of a turn settles notices, so it is judged only after a Home that opens
+/// slowly has them. `false` on shutdown.
+async fn notices_ready(store: Option<&Store>, shutdown: &mut watch::Receiver<bool>) -> bool {
+    let Some(store) = store else {
+        return true;
+    };
+    tokio::select! {
+        () = store.notices_ready() => true,
+        _ = shutdown.wait_for(|stop| *stop) => false,
+    }
 }
 
 pub(super) fn runtime_machine_settled(
@@ -321,7 +379,7 @@ pub fn spawn_dispatcher(
 /// The background tasks `serve` drains after Axum stops and the Catalog
 /// observer has shut down. Persistence closes last: the dispatcher returns
 /// undelivered prompts first, telemetry drains, then the write-behind store
-/// flushes.
+/// flushes in the time that [`StopDeadline`] keeps for it.
 pub struct ControllerTasks {
     pub hub: Hub,
     pub scheduler_task: tokio::task::JoinHandle<()>,
@@ -332,11 +390,14 @@ pub struct ControllerTasks {
     pub dispatcher_task: tokio::task::JoinHandle<()>,
     pub machine_presence_task: Option<tokio::task::JoinHandle<()>>,
     pub telemetry_shutdown: Observability,
-    pub ui_logs_shutdown: crate::ui_logs::UiLogWriter,
 }
 
 impl ControllerTasks {
-    pub async fn shutdown(self) {
+    /// Stop within [`TASKS`], so that the store writer keeps its
+    /// share. A dispatch that is cut leaves what a crash leaves: a prompt that
+    /// the Machine's connection has is uncertain and is never sent again by
+    /// itself, and any other is still in the stored queue.
+    pub async fn shutdown(self, stop: &StopDeadline) {
         let Self {
             hub,
             scheduler_task,
@@ -347,34 +408,68 @@ impl ControllerTasks {
             mut dispatcher_task,
             machine_presence_task,
             telemetry_shutdown,
-            ui_logs_shutdown,
         } = self;
         scheduler_task.abort();
         automations_task.abort();
         reset_task.abort();
         runtime_reconciliation_task.abort();
         web_push_task.abort();
-        match tokio::time::timeout(std::time::Duration::from_secs(5), &mut dispatcher_task).await {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => tracing::error!(%error, "dispatcher task failed during shutdown"),
-            Err(_) => {
-                tracing::warn!(
-                    "dispatcher still returning undelivered prompts; keeping persistence alive"
-                );
-                if let Err(error) = dispatcher_task.await {
-                    tracing::error!(%error, "dispatcher failed while finishing shutdown retention");
-                }
-            }
+        match stop.within(TASKS, "dispatcher", &mut dispatcher_task).await {
+            Some(Ok(())) => {}
+            Some(Err(error)) => tracing::error!(%error, "dispatcher task failed during shutdown"),
+            // Its dispatches end with it, before the writer takes its last write.
+            None => dispatcher_task.abort(),
         }
         // Finding 6 / Round 2 #12: drain runtime-teardown notice requeues
-        // before closing persistence; warn after 5s and keep persistence alive
-        // until bounded retries finish (matching `dispatcher_task` above).
-        hub.drain_teardown_requeues(std::time::Duration::from_secs(5))
-            .await;
+        // before closing persistence. A cut one leaves what a crash leaves.
+        let requeues = hub.drain_teardown_requeues(std::time::Duration::from_secs(5));
+        stop.within(TASKS, "teardown requeues", requeues).await;
         if let Some(task) = machine_presence_task {
             task.abort();
         }
-        telemetry_shutdown.drain().await;
-        ui_logs_shutdown.drain().await;
+        stop.within(TASKS, "telemetry", telemetry_shutdown.drain())
+            .await;
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use crate::file_origin::DataFile;
+
+    #[tokio::test]
+    async fn a_start_after_a_restore_has_no_scheduled_reset_for_a_timer() {
+        let fixture = peer_notices::tests::fixture().await;
+        let state = &fixture.state;
+        let store = state.store.as_ref().unwrap();
+        // Not observed, no restore, restored.
+        for (origin, left, timers) in [
+            (None, 1, false),
+            (Some(None), 1, true),
+            (Some(Some(5)), 0, true),
+        ] {
+            if let Some(last_restore) = origin {
+                store.origins().suppose(DataFile::Main, last_restore);
+            }
+            let set = store.upsert_account_reset_schedule("owner", "acct", 1, "key", "sign-in");
+            set.await.unwrap();
+            restore_provider_reset_schedules(&state.usage, Some(store))
+                .await
+                .unwrap();
+            let due = store.due_account_reset_schedules(now_ms(), 9).await;
+            assert_eq!(due.unwrap().len(), left);
+            assert_eq!(store.reset_timers_may_run(), timers);
+            // Without the check, both timers end at once instead of running.
+            let (_stop, stopped) = watch::channel(false);
+            let mut service = start_provider_reset_timer(&state.usage, Some(store), &stopped);
+            let mut named = tokio::spawn(run_account_resets(Arc::clone(&state.accounts)));
+            let short = std::time::Duration::from_secs(1);
+            let ended = tokio::time::timeout(short, &mut service).await.is_ok();
+            assert_eq!(ended, !timers);
+            let ended = tokio::time::timeout(short, &mut named).await.is_ok();
+            assert_eq!(ended, !timers);
+            service.abort();
+            named.abort();
+        }
     }
 }

@@ -63,8 +63,8 @@ General verified graph resolution, Service/Workspace/Session identity, exclusive
 state leases, independent post-effect/native recovery and real account/device
 acceptance remain in the [completion ledger](history/plugin-refactor-completion.md).
 
-The [Controller release](releases/plugin-release-leases-2026-09-15.md) is
-published and active on Hawk. Complete source gates and 807 immutable role
+The Controller release is
+published and active on Workshop. Complete source gates and 807 immutable role
 checks passed, including both real preflight ABA probes, 90 installation cold
 reads, 45 connected telemetry results and nine Victoria database pairs.
 Activation retained all 15 observed workers, Machine and Victoria processes; its

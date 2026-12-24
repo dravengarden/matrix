@@ -141,11 +141,11 @@ closed-label aggregate report and observation receipts documented here.
 They contain time windows, build and other closed dimensions, bucket and
 sample counts, percentile bounds, coverage, limits, and aggregate store
 and Controller health. Keep raw log results, page identities, sequences,
-principal hashes and OTLP payloads on Hawk. Loopback
+principal hashes and OTLP payloads on Workshop. Loopback
 `/metrics` carries only three allow-listed unlabeled health counters for
 the pilot (accepted, refused, error).
 
-### Operator Clio diagnostics
+### Operator diagnostics
 
 `GET /api/observability/overview` and
 `GET /api/observability/ui-anomalies` (both no-store, authenticated
@@ -179,8 +179,8 @@ The `cowboy.observability.overview/v1` projection has these bounded fields:
   `coverage_status`, `issues`, `truncated`, and omission counts.
   Without trends the complete JSON projection is capped at 10 KiB.
   The separate `cowboy.observability.ui-anomalies/v1` projection
-  returns `items`, `oldest_record_ms`, `degraded_layout`,
-  `retention_limited`, `issues`, `truncated` and `omitted_items`
+  returns `items`, `oldest_record_ms`, `retention_limited`,
+  `issues`, `truncated` and `omitted_items`
   in at most 12 KiB.
 
 Performance and store health are service-wide closed-label aggregates,
@@ -190,12 +190,10 @@ admin-cookie operators can read across owners. Incident summaries in the
 overview are limited to owned sessions for product principals. The UI
 reader accepts the six diagnostic domains and warning/error/critical,
 with optional code, trace ID and limit (default 30, max 50). It never
-returns arbitrary fields, page hashes or owner hashes. Missing/rotating
-segments, unavailable decompression and exhausted read budgets are explicit
-in coverage. UI eviction counts measure removed retained segment identities (not
-compression/rotation) since Controller startup; inventory observation
-failures are reported separately. Historical removals before startup are
-unknown, not zero.
+returns arbitrary fields, page hashes or owner hashes. Records that Vela
+could not read and exhausted read budgets are explicit in coverage. Vela
+maintains the UI log store, so the overview has its size, policy and
+segments but no eviction or maintenance counts.
 
 `contracts/frontend-performance-budgets.json` is the shared production/Lab
 threshold contract. Production `duration_slos` match operation, milestone
@@ -211,7 +209,7 @@ escalate, but a visible-session-hours denominator is still unavailable.
 Prompt long-input counts and viewport restore remain separate advisory
 signals, not invented duration SLOs.
 
-### Local Clio report
+### Local report
 
 `cowboy-frontend-performance-report --directory /var/lib/cowboy/frontend-performance --all`
 emits one closed UTC day. The report is also available from the source
@@ -233,25 +231,16 @@ Compare like-for-like stable operation, milestone, build, engine, platform,
 surface, outcome and source cohorts. Keep changes in workload, measurement
 semantics and sample coverage separate in the analysis.
 
-The Hawk daily timer writes closed days to
+The Workshop daily timer writes closed days to
 `/var/lib/cowboy-frontend-performance/YYYY-MM-DD.jsonl`. The archive limits
-are 90 days and 32 MiB. The host's
-`/etc/cowboy/frontend-performance-clio.json` is the live command source.
-An example query is:
-
-```sh
-clio query --file /var/lib/cowboy-frontend-performance/2026-12-03.jsonl \
-  --service cowboy-frontend-performance --from 7d --limit 512 --json
-```
-
-Clio may mark a command/file source coverage as unverified. Use the
-instrument's `local_query_complete`, `issues` and `client_coverage` fields.
+are 90 days and 32 MiB. Every line is one JSON object. Use the instrument's
+`local_query_complete`, `issues` and `client_coverage` fields.
 The observation timer stores fixed-offset checkpoint receipts alongside the
 daily reports. AI triage is launched manually.
 
 ### Same-build desktop acceptance
 
-Run the 250-session trusted-input fixture through Hawk Chrome in the
+Run the 250-session trusted-input fixture through Workshop Chrome in the
 anonymous disposable context:
 
 ```sh
@@ -284,7 +273,7 @@ Keep the same fixed limits in both comparisons.
 The receipt retains trial data, the observed noise and uncertainty. Keep
 the flag off if the baseline is too noisy or the added cost crosses a
 limit. The input metric measures dispatch delay, and frame timing in
-Hawk Chrome is browser lab evidence.
+Workshop Chrome is browser lab evidence.
 
 The Desktop pilot at `11fbd3845` passed in Chrome 151 with 22 of 24
 enabled arms uploading within the switch measurement. The upper bounds of
@@ -312,19 +301,19 @@ or physical Apple-device acceptance suite.
 
 **Lab overhead accepted; shipped; field verification pending.** The accepted
 same-build A/B revision was `74356dfb49706898fec89136886cfa982f34bc1f`.
-On Hawk, after six quiet minutes, both runs stayed inside load1 < 4 and
+On Workshop, after six quiet minutes, both runs stayed inside load1 < 4 and
 CPU some avg10 <= 5 throughout (16:50–17:02 UTC; two earlier noisy attempts
 were discarded). Chrome 151 passed all bounds: 24/24 overlapping switch
 uploads, +0.625 ms paired switch median (95% upper bound +2.7 ms against
 12 ms), zero added long tasks, zero median input-delay and p95 frame-gap
 delta. WebKitGTK 2.54.2 passed the isolated microbenchmark with zero paired
 median delta for timer p95, frame p95 and gaps >= 50 ms, and successful
-enabled-arm stall and trusted-input response uploads. Hawk receipts and
+enabled-arm stall and trusted-input response uploads. Workshop receipts and
 noise trace: `/tmp/webkit-reserved-window-20261210T115819Z/attempt-3/`
 and the parent `trace.jsonl`.
 
 The rebased release `07063ffabc28cf15562f1fb81e5aa162dccc3cc9` passed the
-full gate and was published to main. Hawk committed Controller activation
+full gate and was published to main. Workshop committed Controller activation
 `1796923166241655752-07063ffabc28` before Web activation
 `1796923212447061887-07063ffabc28`; health, version and Machine presence
 passed. The validated live pilot remains enabled with scope `all`.

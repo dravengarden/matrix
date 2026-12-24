@@ -1,6 +1,9 @@
-//! Identifier-only exemplars drawn from the newest matching visible facts.
+//! Identifier-only exemplars: the visible sessions with matching facts.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 
 use cowboy::analytical_query::{
     CURSOR_ERROR, MIN_WINDOW_MS, ResolvedTimeRange, TimeRangeLimits, TimeRangeQuery, decode_cursor,
@@ -10,26 +13,27 @@ use cowboy_plugin_sdk::EvalMetricTerm;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
+use tokio::time::Instant;
 
-use crate::config::schema::EVALS_RAW_RETENTION_DAYS;
 use crate::server::{
     AppState, AuthenticatedProductRequest, Extension, HeaderMap, IntoResponse, Query, Response,
     State, Uri, principal_can_see_session_meta,
 };
-use crate::store::eval_facts::{
-    EVAL_DAY_MS, Family, eval_day_start,
-    exemplars::{EVAL_EXEMPLAR_SAMPLE_LIMIT, EvalExemplarScan, EvalExemplarSession},
-    metric_registry::StratumVocabulary,
-};
+use crate::store::eval_facts::{EVAL_DAY_MS, metric_registry::StratumVocabulary};
+use crate::vela::sql::Reader;
 
 use super::{
     query::{
-        Detail, EVALS_READ, Failure, Filters, Flight, FlightKey, POINT_LIMIT, RawFilters,
-        ReadSnapshot, ResolvedQuery, Scope, follow, no_store,
+        Anchor, Bounds, DEADLINE, Detail, EVALS_READ, Failure, Filters, Flight, FlightKey, Horizon,
+        RawFilters, ResolvedQuery, Scope, follow, matching_sessions, no_store, reader,
     },
     registry::{self, MetricRegistry, RegistryMetric},
+    vela::{Answer, ask},
 };
 
+/// The facts of a longer time are for the other reads.
+const MAX_WINDOW_DAYS: i64 = 90;
+const MAX_STATEMENTS: usize = 64;
 const QUERY_ERROR: &str = "expected metric, window or from_ms/to_ms, filters, side, dim and value, cursor, limit or detail";
 const SIDE_ERROR: &str = "metric has no denominator term";
 const LIMIT_ERROR: &str = "limit must be between 1 and 20";
@@ -62,6 +66,16 @@ struct Params {
     session_origin: Option<String>,
     account_id: Option<String>,
     machine_id: Option<String>,
+}
+
+/// A session incarnation with matching facts. Vela sends the fields in this order.
+#[derive(Debug, Serialize, Deserialize)]
+struct Session {
+    session_id: String,
+    session_created_at_ms: i64,
+    events: u64,
+    first_at_ms: i64,
+    last_at_ms: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -98,12 +112,7 @@ struct Selection<'a> {
 }
 
 impl Params {
-    fn resolve(
-        self,
-        registry: &MetricRegistry,
-        now: i64,
-        retention_days: i64,
-    ) -> Result<Selection<'_>, Failure> {
+    fn resolve(self, registry: &MetricRegistry, now: i64) -> Result<Selection<'_>, Failure> {
         let metric = registry.metric(&self.metric).ok_or("unknown eval metric")?;
         let term = select_term(metric, self.side)?;
         let stratum = resolve_stratum(registry, metric, self.dim, self.value)?;
@@ -139,7 +148,7 @@ impl Params {
         };
         let limits = TimeRangeLimits {
             min_window_ms: MIN_WINDOW_MS,
-            max_window_ms: retention_days.min(90) * EVAL_DAY_MS,
+            max_window_ms: MAX_WINDOW_DAYS * EVAL_DAY_MS,
             default_window: "7d",
         };
         let range = if let Some(cursor) = &cursor {
@@ -225,16 +234,17 @@ async fn read(state: &AppState, scope: &Scope, uri: &Uri) -> Result<Vec<u8>, Fai
         return Err(QUERY_ERROR.into());
     };
     let registry = registry::snapshot(state);
-    let retention = state.service_config.get(&EVALS_RAW_RETENTION_DAYS);
-    let selected = params.resolve(&registry, as_of_ms, retention)?;
-    let mut snapshot = ReadSnapshot::begin(state, scope).await?;
-    let watermark = snapshot.complete_through_ms;
+    let selected = params.resolve(&registry, as_of_ms)?;
+    let deadline = Instant::now() + DEADLINE;
+    let horizon = Horizon::read(state, as_of_ms, deadline).await?;
+    let watermark = horizon.complete_through_ms;
     selected.check_cursor(scope, watermark)?;
+    let scope_key = (
+        Arc::as_ptr(&state.plugin_catalog) as usize,
+        scope.fingerprint(),
+    );
     let key = FlightKey {
-        scope: (
-            Arc::as_ptr(&state.plugin_catalog) as usize,
-            scope.fingerprint(),
-        ),
+        scope: scope_key,
         query: filter_hash(&(
             "evals.exemplars",
             selected.filters_hash,
@@ -246,22 +256,22 @@ async fn read(state: &AppState, scope: &Scope, uri: &Uri) -> Result<Vec<u8>, Fai
         complete_through_ms: watermark,
     };
     let page = match EVALS_READ.join(key) {
+        Flight::Ready(page) => page,
+        Flight::Follow(receiver) => follow(deadline, receiver).await?,
         Flight::Lead(leader) => {
-            let result = selected
-                .sample(state, scope, &mut snapshot, as_of_ms, retention)
-                .await;
-            leader.publish(result)?
-        }
-        Flight::Follow(receiver) => {
-            let deadline = snapshot.deadline;
-            drop(snapshot);
-            follow(deadline, receiver).await?
+            let result = async {
+                let _permit = EVALS_READ.admit(scope_key).await?;
+                let all = selected
+                    .matching(reader(state)?, horizon.anchor.as_ref(), deadline)
+                    .await?;
+                Ok(selected.sample(state, scope, all))
+            };
+            leader.publish(result.await)?
         }
     };
     let resolved = ResolvedQuery {
         window: selected.range.clone(),
         aligned: false,
-        tier: "raw",
         filters: &selected.filters,
         detail: selected.detail,
         registry: &registry,
@@ -290,82 +300,81 @@ impl Selection<'_> {
         Ok(())
     }
 
-    async fn sample(
+    /// All sessions with matching facts. A time with too many of them is split.
+    async fn matching(
         &self,
-        state: &AppState,
-        scope: &Scope,
-        snapshot: &mut ReadSnapshot,
-        now: i64,
-        retention_days: i64,
-    ) -> Result<Value, Failure> {
-        let store = state.store.as_ref().ok_or(Failure::Unavailable)?;
-        let origins = self.metric.session_origins(&[]);
-        let family = Family::parse(&self.term.family).expect("validated metric family");
-        let mut visible = HashMap::<String, Option<i64>>::new();
-        let sample = store
-            .eval_exemplar_sample(
-                &mut snapshot.ledger,
-                EvalExemplarScan {
-                    family,
-                    from_ms: self
-                        .range
-                        .from_ms
-                        .max(eval_day_start(now - retention_days * EVAL_DAY_MS)),
-                    to_ms: self.range.to_ms,
-                    deadline: snapshot.deadline,
-                    row_budget: POINT_LIMIT,
-                },
-                |id, created| match scope {
-                    Scope::Admin(_) => true,
-                    Scope::Product(principal) => {
-                        let current = visible.get(id).copied().unwrap_or_else(|| {
-                            let value = state.hub.session_info(id).and_then(|info| {
-                                principal_can_see_session_meta(principal, &info.meta)
-                                    .then_some(info.meta.created_at_ms)
-                                    .flatten()
-                            });
-                            visible.insert(id.to_owned(), value);
-                            value
-                        });
-                        current == Some(created)
-                    }
-                },
-                |fact| {
-                    origins.contains(fact.dimension("session_origin").unwrap_or_default())
-                        && self.filters.matches(|dim| fact.dimension(dim))
-                        && self
-                            .stratum
-                            .as_ref()
-                            .is_none_or(|(dim, value)| fact.dimension(dim) == Some(value.as_str()))
-                        && self.term.conditions.iter().all(|(dim, allowed)| {
-                            allowed.iter().any(|value| {
-                                let expected = value.as_str().or_else(|| {
-                                    value.as_bool().map(|b| if b { "true" } else { "false" })
-                                });
-                                expected.is_some() && fact.dimension(dim) == expected
-                            })
-                        })
-                        && self.term.count.as_deref().map_or_else(
-                            || self.term.sum.iter().flatten().any(|m| fact.has_measure(m)),
-                            |m| m == "$facts" || fact.has_measure(m),
-                        )
-                },
-            )
-            .await
-            .map_err(Failure::storage)?;
-        Ok(json!({
-            "schema": "matrix.evals.exemplars/v1",
-            "sampling": {
-                "population": "newest_facts",
-                "limit": EVAL_EXEMPLAR_SAMPLE_LIMIT,
-                "scanned": sample.scanned,
-                "truncated": sample.truncated,
-            },
-            "sessions": self.order(sample.sessions),
-        }))
+        vela: &Reader,
+        anchor: Option<&Anchor>,
+        deadline: Instant,
+    ) -> Result<Vec<Session>, Failure> {
+        let mut all = BTreeMap::<(String, i64), Session>::new();
+        let mut waiting = vec![Bounds::new(self.range.from_ms, self.range.to_ms)];
+        let mut statements = 0;
+        if let Some(anchor) = anchor {
+            anchor.check(vela, deadline).await?;
+        }
+        while let Some(bounds) = waiting.pop() {
+            statements += 1;
+            if statements > MAX_STATEMENTS {
+                return Err(Failure::VELA_TOO_MUCH);
+            }
+            let stratum = self.stratum.as_ref();
+            let stratum = stratum.map(|(dim, value)| (dim.as_str(), value.as_str()));
+            let statement =
+                matching_sessions(self.metric, self.term, &self.filters, stratum, bounds)?;
+            let rows = match ask(vela, &statement, deadline).await? {
+                Answer::Complete(rows) => rows,
+                Answer::Truncated => {
+                    let middle = bounds.from_ms + (bounds.to_ms - bounds.from_ms) / 2;
+                    waiting.push(Bounds::new(bounds.from_ms, middle));
+                    waiting.push(Bounds::new(middle, bounds.to_ms));
+                    continue;
+                }
+            };
+            for row in rows {
+                let session: Session =
+                    serde_json::from_value(Value::Array(row)).map_err(|error| {
+                        tracing::warn!(%error, "vela sent an unexpected session row");
+                        Failure::VELA_UNAVAILABLE
+                    })?;
+                all.entry((session.session_id.clone(), session.session_created_at_ms))
+                    .and_modify(|one| {
+                        one.events += session.events;
+                        one.first_at_ms = one.first_at_ms.min(session.first_at_ms);
+                        one.last_at_ms = one.last_at_ms.max(session.last_at_ms);
+                    })
+                    .or_insert(session);
+            }
+        }
+        Ok(all.into_values().collect())
     }
 
-    fn order(&self, sessions: Vec<EvalExemplarSession>) -> Vec<(SampleKey, EvalExemplarSession)> {
+    fn sample(&self, state: &AppState, scope: &Scope, mut all: Vec<Session>) -> Value {
+        if let Scope::Product(principal) = scope {
+            let mut visible = HashMap::<String, Option<i64>>::new();
+            all.retain(|session| {
+                let id = &session.session_id;
+                let created = visible.entry(id.clone()).or_insert_with(|| {
+                    state.hub.session_info(id).and_then(|info| {
+                        principal_can_see_session_meta(principal, &info.meta)
+                            .then_some(info.meta.created_at_ms)
+                            .flatten()
+                    })
+                });
+                *created == Some(session.session_created_at_ms)
+            });
+        }
+        json!({
+            "schema": "matrix.evals.exemplars/v1",
+            "sampling": {
+                "population": "matching_facts",
+                "scanned": all.iter().map(|session| session.events).sum::<u64>(),
+            },
+            "sessions": self.order(all),
+        })
+    }
+
+    fn order(&self, sessions: Vec<Session>) -> Vec<(SampleKey, Session)> {
         let mut rows: Vec<_> = sessions
             .into_iter()
             .filter_map(|session| {
@@ -382,7 +391,7 @@ impl Selection<'_> {
     }
 }
 
-fn sample_key(registry: &str, metric: &str, session: &EvalExemplarSession) -> SampleKey {
+fn sample_key(registry: &str, metric: &str, session: &Session) -> SampleKey {
     let session_id = &session.session_id;
     let created = session.session_created_at_ms;
     SampleKey {
@@ -470,7 +479,7 @@ mod tests {
     fn evals_exemplars_use_a_deterministic_session_incarnation_order() {
         let registry = registry();
         let metric = "evals-tools/tool_latency_p95";
-        let session = |id: &str, created| EvalExemplarSession {
+        let session = |id: &str, created| Session {
             session_id: id.into(),
             session_created_at_ms: created,
             events: 1,
@@ -491,51 +500,38 @@ mod tests {
     #[tokio::test]
     async fn evals_exemplars_product_operator_only_counts_visible_incarnations() {
         use crate::admin::AdminRole;
+        use crate::server::evals::query::tests::{complete, fake_vela};
         use crate::server::{
             ProductPrincipal, capability_exposure::test_support::OWNER_ID, peer_notices,
         };
-        use crate::store::eval_facts::{EvalFact, EvalLane, EvalsMode};
 
         let fixture = peer_notices::tests::fixture().await;
         let session = fixture.add("exemplar-visibility", "codex", true).await;
-        let store = fixture.state.store.as_ref().unwrap();
-        store.set_evals_mode(EvalsMode::Monitor);
         let now = chrono::Utc::now().timestamp_millis();
         let created = session.created_at_ms.unwrap();
-        let facts = [created, created + 1].map(|incarnation| {
-            let mut fact = EvalFact::new(
-                Family::ToolCall,
-                EvalLane::Projector,
-                now - 10,
-                &incarnation,
-            )
-            .unwrap();
-            fact.envelope.session_id = Some(session.id.clone());
-            fact.envelope.session_created_at_ms = Some(incarnation);
-            fact.envelope.session_origin = Some("interactive".into());
-            fact.measures.insert("duration_ms".into(), 10);
-            fact
-        });
-        store.insert_eval_facts(&facts).await.unwrap();
+        let rows = [created, created + 1].map(|one| json!([session.id, one, 2, now - 10, now - 5]));
+        let dir = tempfile::tempdir().unwrap();
+        let vela = fake_vela(dir.path(), 0, &complete(&rows));
         let registry = registry();
         for (user_id, expected) in [(OWNER_ID, 1), ("other-product-owner", 0)] {
             let selected = Params {
                 metric: "evals-tools/tool_latency_p95".into(),
                 ..Params::default()
             }
-            .resolve(&registry, now, 90)
+            .resolve(&registry, now)
             .unwrap();
             let scope = Scope::Product(ProductPrincipal {
                 user_id: user_id.into(),
                 username: user_id.into(),
                 role: AdminRole::Operator,
             });
-            let mut snapshot = ReadSnapshot::begin(&fixture.state, &scope).await.unwrap();
-            let payload = selected
-                .sample(&fixture.state, &scope, &mut snapshot, now, 90)
+            let all = selected
+                .matching(&vela, None, Instant::now() + DEADLINE)
                 .await
                 .unwrap();
-            assert_eq!(payload["sampling"]["scanned"], expected);
+            assert_eq!(all.len(), 2);
+            let payload = selected.sample(&fixture.state, &scope, all);
+            assert_eq!(payload["sampling"]["scanned"], 2 * expected);
             assert_eq!(payload["sessions"].as_array().unwrap().len(), expected);
             if expected == 1 {
                 assert_eq!(payload["sessions"][0][1]["session_id"], session.id);

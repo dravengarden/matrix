@@ -6,7 +6,7 @@ generation or permission to enable production navigation. Its finite change
 bounds individual native inputs **before** expensive allocation. It does not
 complete the [navigation acquisition budget](plugin-owned-navigation.md).
 
-The [candidate acceptance](releases/native-input-bounds-candidate-2026-09-18.md)
+The candidate acceptance
 records exact artifact hashes, the complete source gate, native filesystem/LSP
 tests, real pair and signed lifecycle gates, eighteen connected checks and
 twenty-four browser ownership regressions. No production component was activated.
@@ -61,7 +61,7 @@ cleanup are not production native-generation, device or restoration acceptance.
 
 ## Follow-up and still open
 
-The `1.14.0` [candidate record](releases/native-navigation-budgets-candidate-2026-09-18.md)
+The `1.14.0` candidate record
 adds all-server location/target budgets, original-worktree-only acquisition and
 typed whole-query refusal. It bounds registered-server enumeration, admits one
 private query handler at a time and limits observation deadlines. It does not

@@ -16,8 +16,8 @@ Finish the Phase 2 work that the §3.8 single-account amendment allows locally, 
 
 ## Non-goals
 
-- **No behaviour change for Antigravity remote modes.** Owner decision 2026-12-05: `split-execution` and `managed-read-only` are frozen; nothing in this plan changes their tools, prompts, hooks or tests, and OVH accounts keep concurrent admission.
-- Enabling `direct-native`, adding any `--provider-runtime-machine` value, changing OVH placement, concurrency or `agy` version.
+- **No behaviour change for Antigravity remote modes.** Owner decision 2026-12-05: `split-execution` and `managed-read-only` are frozen; nothing in this plan changes their tools, prompts, hooks or tests, and Studio accounts keep concurrent admission.
+- Enabling `direct-native`, adding any `--provider-runtime-machine` value, changing Studio placement, concurrency or `agy` version.
 - Capability-gated help/MCP demotion (§3.7.2): deferred to the owner's pending unified "Provider × run mode native capability" plan, designed and reviewed together with the `code` surface changes.
 - Darwin Gates 2 and 4 (§4.2, §4.4): deferred. They change the tracked `plugin-sdk`/`provider-sdk` components and every plugin's closure while Gates 1 and 5 are blocked on accounts.
 - Repeated `--provider-runtime-machine` validation (§3.7.1): deferred to the admission change that adds the first new value.
@@ -377,8 +377,8 @@ goal: A design document that lets the owner choose the host-privilege mechanism 
       children (§3.5), plus an evidence plan for A1/A2 marking what can be proven without a dedicated account.
 owns: docs/antigravity-linux-supervisor-design.md (new), docs/INDEX.md (one link)
 depends_on: []
-context: parent §3.0–§3.5; docs/antigravity-real-accounts-design.md (~90-112: why same-user confinement failed on Hawk
-      Landlock ABI 7 / OVH ABI 8; ~454-463: [R3-3]); docs/architecture/04-providers.md ~177 (retirement of
+context: parent §3.0–§3.5; docs/antigravity-real-accounts-design.md (~90-112: why same-user confinement failed on Workshop
+      Landlock ABI 7 / Studio ABI 8; ~454-463: [R3-3]); docs/architecture/04-providers.md ~177 (retirement of
       cowboy-account-sandbox in 0.2.44); docs/host-isolation-design.md; src/cgroup/containment.rs;
       components/machine/src/background_commands/init.rs.
 decided:
@@ -386,7 +386,7 @@ decided:
     privileged helper (polkit rule or dedicated root service) with fixed per-account users or DynamicUser;
     (b) unprivileged user namespaces (bubblewrap) plus a network namespace with a userspace egress proxy;
     (c) Option 2B-style mediation without native tools. For each, a table of which [R3-3] guarantees it meets on
-    Hawk, OVH and Falcon kernels (Landlock ABI, cgroup BPF egress, mount isolation, UID separation, signal and
+    Workshop, Studio and Attic kernels (Landlock ABI, cgroup BPF egress, mount isolation, UID separation, signal and
     abstract-socket isolation), its cost, and the NixOS changes it needs.
   - End with an explicit "Owner decision required" section; recommend one option with reasons but do not treat it as
     chosen. List open questions instead of guessing.
@@ -403,7 +403,7 @@ executor: codex/sol-6-2-medium — owner choice.
 
 ## Still owner-gated after this plan
 
-P4 signed-in `agy 1.5.22` evidence; A1–A5 canaries; Darwin Gates 1, 2, 4, 5; choosing and implementing the supervisor mechanism (after t5); read-only plan-mode worker and Tier A/B separately confined children (after the supervisor); a production writer for serialized-account policy; the unified Provider × run-mode capability plan (including §3.7.2); enabling `direct-native`; any runtime-machine flag; the OVH 1.5.22 upgrade; the full Machine maintenance release needed after `components/wire` changes; push/merge to `origin/main`, releases and activation.
+P4 signed-in `agy 1.5.22` evidence; A1–A5 canaries; Darwin Gates 1, 2, 4, 5; choosing and implementing the supervisor mechanism (after t5); read-only plan-mode worker and Tier A/B separately confined children (after the supervisor); a production writer for serialized-account policy; the unified Provider × run-mode capability plan (including §3.7.2); enabling `direct-native`; any runtime-machine flag; the Studio 1.5.22 upgrade; the full Machine maintenance release needed after `components/wire` changes; push/merge to `origin/main`, releases and activation.
 
 ## Review disposition
 

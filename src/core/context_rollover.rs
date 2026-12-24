@@ -387,7 +387,7 @@ impl Hub {
             return Err(format!("unknown session {session_id:?}"));
         };
         let idleness = idleness(s, min_idle, min_context_tokens.into(), keepalive_proof);
-        context::admit_idle(busyness(s), idleness).map_err(|refusal| refusal.to_string())
+        context::admit_idle(self.busyness(s), idleness).map_err(|refusal| refusal.to_string())
     }
 
     /// The dispatcher already owns the next prompt. Unlike the sweep, its
@@ -410,20 +410,43 @@ impl Hub {
             return Err(format!("unknown session {session_id:?}"));
         };
         let idleness = idleness(s, min_idle, Some(min_context_tokens), keepalive_proof);
-        context::admit_dispatch(busyness(s), idleness).map_err(|refusal| refusal.to_string())
+        context::admit_dispatch(self.busyness(s), idleness).map_err(|refusal| refusal.to_string())
+    }
+
+    fn busyness(&self, s: &super::Session) -> context::Busyness {
+        let waits = self.waiting(s);
+        context::Busyness {
+            status: rule_status(s.meta.status),
+            kept_after_failure: kept_after_failure(&s.meta),
+            in_flight: waits.in_flight,
+            in_preflight: waits.leaving,
+            queued: waits.queued,
+            worker_free: s.worker_background.pins() == Some(0),
+            background_tasks: s.meta.background_tasks > 0,
+            excluded_from_dispatch: s.meta.closing || s.meta.system,
+        }
     }
 }
 
-fn busyness(s: &super::Session) -> context::Busyness {
-    context::Busyness {
-        status: rule_status(s.meta.status),
-        in_flight: s.in_flight,
-        in_preflight: s.dispatch_pending.is_some(),
-        queued: s.queue.len(),
-        worker_free: s.worker_background.pins() == Some(0),
-        background_tasks: s.meta.background_tasks > 0,
-        excluded_from_dispatch: s.meta.closing || s.meta.system,
-    }
+/// The providers whose worker, kept alive after a failed turn, may be put to
+/// sleep like any idle one. Claude is left out on purpose: its worker and the
+/// account behind it stay as they are after a refusal.
+const SLEEPS_AFTER_FAILURE: &[&str] = &["antigravity"];
+
+/// Whether an idle worker may be put to sleep as far as the session's status
+/// goes: it runs, or its last turn failed and the worker was kept.
+#[must_use]
+pub fn status_allows_sleep(meta: &super::SessionMeta) -> bool {
+    meta.status == super::Status::Running
+        || (meta.status == super::Status::Crashed && kept_after_failure(meta))
+}
+
+fn kept_after_failure(meta: &super::SessionMeta) -> bool {
+    meta.recoverable_live_worker && sleeps_after_failure(&meta.provider)
+}
+
+pub(super) fn sleeps_after_failure(provider: &str) -> bool {
+    SLEEPS_AFTER_FAILURE.contains(&provider)
 }
 
 fn idleness(

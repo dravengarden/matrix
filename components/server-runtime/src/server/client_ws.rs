@@ -11,6 +11,7 @@ pub(in crate::server) use btw::handle as side_question;
 mod fanout;
 pub(in crate::server) mod legacy_bootstrap;
 use legacy_bootstrap::send_legacy_snapshots;
+pub(in crate::server) mod resume;
 mod sync_receipts;
 use fanout::*;
 #[cfg(test)]
@@ -639,7 +640,7 @@ pub async fn handle_ws(
         let hub = state.hub.clone();
         tokio::spawn(async move {
             tokio::time::sleep(QUEUE_EDIT_RECONNECT_GRACE).await;
-            hub.release_queue_editing_if_epoch(&session_id, &id, epoch);
+            hub.release_edit(&session_id, id, epoch);
         });
     }
     if wait_for_auth_close {
@@ -839,8 +840,8 @@ pub async fn handle_command(
     // commands carry one; NewSession doesn't (the session id is assigned
     // by the daemon after success).
     let session_id_for_err: Option<String> = command_session_id(&cmd);
-    if let Some(done) = prehandle_command(state, principal, caller, &cmd, &session_id_for_err).await
-    {
+    let done = prehandle_command(state, principal, caller, &cmd, held, command_trace);
+    if let Some(done) = done.await {
         return done;
     }
     let task_result = match &cmd {
@@ -982,6 +983,7 @@ fn handle_synchronous_command(
         | Inbound::ResumeTurn { .. }
         | Inbound::SetSetting { .. } => Ok(()),
         Inbound::SetPaused { session_id, paused } => {
+            resume::end_stop_on_resume(state, caller, &session_id, paused);
             state.hub.set_paused(&session_id, paused);
             Ok(())
         }
@@ -1214,6 +1216,10 @@ fn draft_command(
             content,
             cmid,
         } => {
+            let edit = cmid.as_deref();
+            state
+                .hub
+                .expect_edit(&session_id, &id, &text, &content, edit);
             if !state
                 .hub
                 .edit_draft(&session_id, &id, text, content, caller)

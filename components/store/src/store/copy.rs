@@ -23,6 +23,8 @@ const TABLES: &[&str] = &[
     "provider_account_agent_stops",
     "provider_account_controls",
     "provider_account_fences",
+    "provider_account_restores",
+    "provider_account_unobserved_files",
     "provider_account_grants",
     "provider_grant_routes",
     "provider_login_operations",
@@ -53,6 +55,7 @@ const TABLES: &[&str] = &[
     "draft_document_tombstones",
     "draft_document_purged_ops",
     "folder_trash_only_receipts",
+    "library_moved",
     "core_security_authority",
     "cardea_operation_capacity",
     "cardea_operations",
@@ -77,8 +80,11 @@ const TABLES: &[&str] = &[
     "external_passkey_ceremonies",
     "session_folders",
     "sessions",
+    "session_purges",
     "session_agents",
     "session_reservations",
+    "session_draft_transfers",
+    "session_work_leases",
     "session_agent_segments",
     "session_agent_advances",
     "session_active_spec",
@@ -216,6 +222,9 @@ const TABLES: &[&str] = &[
     "p10_profile_bindings",
 ];
 
+/// The main database keeps this table as well. Its rows are copied there, and
+/// the first start takes them over.
+const CACHE_EVENTS: &str = "session_cache_events";
 const EVAL_LEDGER_TABLES: &[&str] = &[
     "eval_facts",
     "eval_digests",
@@ -227,6 +236,8 @@ const EVAL_LEDGER_TABLES: &[&str] = &[
     "eval_rollups_session_daily",
     "eval_session_rollup_days",
     "eval_session_rollup_dirty",
+    "eval_fact_sessions",
+    "eval_user_text_keys",
     "eval_meta",
     "eval_account_windows",
 ];
@@ -661,6 +672,11 @@ async fn check_source(snapshot: &mut PgConnection) -> Result<SourceEras> {
         (P9B_TABLES, 147_i64),
         (&["pi_dispatch_reservations"][..], 146_i64),
         (&["session_reservations"][..], 152_i64),
+        (&["session_draft_transfers"][..], 154_i64),
+        (&["session_work_leases"][..], 156_i64),
+        (&["provider_account_restores"][..], 157_i64),
+        (&["provider_account_unobserved_files"][..], 158_i64),
+        (&["library_moved"][..], 159_i64),
     ] {
         let missing = tables.iter().all(|name| !available.contains(*name));
         if missing
@@ -701,6 +717,21 @@ async fn check_source(snapshot: &mut PgConnection) -> Result<SourceEras> {
     Ok(eras)
 }
 
+/// Once the library has moved, the rows here are old.
+async fn check_library(snapshot: &mut PgConnection, eras: &SourceEras) -> Result<()> {
+    if eras.skips("library_moved") {
+        return Ok(());
+    }
+    let marks: i64 = sql::query_scalar("SELECT COUNT(*) FROM library_moved")
+        .fetch_one(snapshot)
+        .await?;
+    anyhow::ensure!(
+        marks == 0,
+        "store-copy cannot copy folders and drafts that have moved to the home ledger"
+    );
+    Ok(())
+}
+
 async fn copy_snapshot(
     source: &mut PgConnection,
     main: &mut SqliteConnection,
@@ -722,7 +753,7 @@ async fn copy_snapshot(
     )?;
     require_tables(
         &sqlite_tables(evals).await?,
-        EVAL_LEDGER_TABLES.iter().copied(),
+        EVAL_LEDGER_TABLES.iter().copied().chain([CACHE_EVENTS]),
         "evals.sqlite",
     )?;
 
@@ -742,6 +773,7 @@ async fn copy_snapshot(
         moved == 0,
         "store-copy cannot copy transcripts that have moved to the home ledger: {moved} sessions"
     );
+    check_library(&mut snapshot, &eras).await?;
 
     let mut main_tx = sql::begin_conn(main)
         .await
@@ -1585,7 +1617,7 @@ mod tests {
                 .unwrap();
                 require_tables(
                     &sqlite_tables(&mut evals).await.unwrap(),
-                    EVAL_LEDGER_TABLES.iter().copied(),
+                    EVAL_LEDGER_TABLES.iter().copied().chain([CACHE_EVENTS]),
                     "evals.sqlite",
                 )
                 .unwrap();
@@ -1612,9 +1644,7 @@ mod tests {
     async fn postgres_copy_contract_preserves_evals_and_cleans_up_failures() {
         use super::super::{
             Store,
-            eval_facts::{
-                EVAL_DAY_MS, EvalFact, EvalLane, EvalSessionRollupBudget, EvalsMode, Family,
-            },
+            eval_facts::{EvalFact, EvalLane, EvalsMode, Family},
         };
         use serde_json::json;
 
@@ -1642,24 +1672,6 @@ mod tests {
         fact.measures.insert("bytes".into(), 5_000_000_000);
         source
             .insert_eval_facts(std::slice::from_ref(&fact))
-            .await
-            .unwrap();
-        assert!(
-            source
-                .upsert_eval_session_rollups_for_day(
-                    Family::PromptFootprint,
-                    0,
-                    &mut EvalSessionRollupBudget::default()
-                )
-                .await
-                .unwrap()
-        );
-        source
-            .seal_eval_session_rollup_days_before(EVAL_DAY_MS)
-            .await
-            .unwrap();
-        source
-            .mark_eval_rollup_dirty(Family::Turn, EVAL_DAY_MS)
             .await
             .unwrap();
         let key = source.eval_user_text_hmac_key().await.unwrap();
@@ -1704,11 +1716,8 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(report.tables["eval_facts"], 1);
-        assert_eq!(report.tables["eval_meta"], 2);
-        assert_eq!(report.tables["eval_rollup_dirty"], 2);
-        assert_eq!(report.tables["eval_session_rollup_dirty"], 1);
-        assert_eq!(report.tables["eval_rollups_session_daily"], 1);
-        assert_eq!(report.tables["eval_session_rollup_days"], 1);
+        assert_eq!(report.tables["eval_meta"], 1);
+        assert_eq!(report.tables["eval_fact_sessions"], 1);
         assert_eq!(report.integrity_check, "ok");
 
         let target = Store::connect(&url, artifact_dir).await.unwrap();
@@ -1728,20 +1737,6 @@ mod tests {
             0
         );
         check_copied_eval_fact(&evals).await;
-        let mut snapshot = target.begin_eval_read_snapshot().await.unwrap();
-        let family = [Family::PromptFootprint];
-        let days = target
-            .eval_session_rollup_days(&mut snapshot, &family, 0, EVAL_DAY_MS)
-            .await
-            .unwrap();
-        assert!(days[0].sealed);
-        let rows = target
-            .eval_session_rollup_rows(&mut snapshot, &family, 0, EVAL_DAY_MS, None)
-            .await
-            .unwrap();
-        assert_eq!(rows[0].session_id, "sess-ledger");
-        assert_eq!(rows[0].rollup.stats["bytes"].sum, 5_000_000_000);
-        drop(snapshot);
         target.close_for_test().await;
     }
 

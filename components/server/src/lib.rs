@@ -24,7 +24,7 @@ pub use cowboy::{
     provider_service, remote_runtime, review_directory, runtime, runtime_router, runtime_trace,
     runtime_wire, scheduler, send_delivery, serve_args, service_identity, session_context,
     session_folders, store, subagent_transcripts, superagent, supervisor, task_notifications,
-    telemetry_binding, telemetry_file, telemetry_plugin, transcript_anchors, ui_logs, usage,
+    telemetry_binding, telemetry_file, telemetry_plugin, transcript_anchors, ui_logs, usage, vela,
     web_push, workspace, workspace_extensions,
 };
 
@@ -42,11 +42,15 @@ mod controller_policy_tests;
 #[cfg(test)]
 mod doc_translation_preference_tests;
 #[cfg(test)]
+mod model_audit_tests;
+#[cfg(test)]
 mod plugin_catalog_tests;
 #[cfg(test)]
 mod preference_http_tests;
 #[cfg(test)]
 mod session_task_stop_tests;
+#[cfg(test)]
+mod transcript_check_tests;
 
 static ACTIVE_APP_STATE: std::sync::LazyLock<
     parking_lot::RwLock<Option<std::sync::Weak<server::AppState>>>,

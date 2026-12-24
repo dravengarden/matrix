@@ -188,17 +188,16 @@ fn the_text_goes_there_and_back_byte_for_byte() {
     assert_eq!(std::fs::read(host.file()).unwrap(), written);
 }
 
-/// This release does not write the format, and a host that could go back to an
-/// older release refuses.
+/// A host that could go back to a release from before the format refuses.
 #[test]
-fn nothing_moves_before_the_release_and_the_host_allow_it() {
+fn nothing_moves_before_the_host_allows_it() {
     let host = Host::new();
     let (store, ledger) = (host.start(), host.ledger());
     edit(&store, "ovh").unwrap();
     let floor = host.path("floor");
+    host.set_floor(matrix_store::ledger_format::PLACEMENT - 1);
     let refused = store.move_to_home(&host.places(), &ledger, &floor);
     assert_eq!(refused.unwrap_err().to_string(), REFUSED);
-    host.set_floor(matrix_store::ledger_format::PLACEMENT - 1);
     let refused = host.move_with(&store, &ledger, import_for_test);
     assert_eq!(refused.unwrap_err().to_string(), REFUSED);
     assert_eq!(host.mark(), None);
@@ -262,13 +261,9 @@ fn a_start_after_a_crash_finds_the_one_place() {
 #[test]
 fn a_placement_that_moved_and_is_not_readable_is_lost() {
     type Damage = fn(&Host) -> Places;
-    let damages: [Damage; 4] = [
+    let damages: [Damage; 3] = [
         |host| {
             std::fs::remove_file(host.path("home/home.sqlite3")).unwrap();
-            host.places()
-        },
-        |host| {
-            std::fs::write(host.path("home/home.sqlite3"), "not a database, not at all").unwrap();
             host.places()
         },
         |host| {
@@ -297,6 +292,69 @@ fn a_placement_that_moved_and_is_not_readable_is_lost() {
         let error = edit(&lost, "ovh").unwrap_err().to_string();
         assert_eq!(error, "the project placement is lost");
         assert!(host.mark().is_some());
+    }
+}
+
+/// An unreadable ledger allows nothing and is not lost: the same process goes on
+/// once it can be read, before and after its Home is open.
+#[test]
+fn a_ledger_that_can_be_read_again_needs_no_restart() {
+    const HOME: &str = "home/home.sqlite3";
+    let host = Host::new();
+    let (store, ledger) = (host.start(), host.ledger());
+    host.move_with(&store, &ledger, import_for_test).unwrap();
+    let saved = edit(&store, "hawk").unwrap();
+    drop((store, ledger));
+    // The log would still answer, so all of it goes into the file first.
+    let folded = rusqlite::Connection::open(host.path(HOME)).unwrap();
+    folded
+        .pragma_update(None, "journal_mode", "DELETE")
+        .unwrap();
+    drop(folded);
+    let file = std::fs::read(host.path(HOME)).unwrap();
+    std::fs::write(host.path(HOME), "not a database, not at all").unwrap();
+
+    let store = host.start();
+    let closed = store.snapshot();
+    assert!(closed.unavailable && !closed.lost);
+    assert!(!closed.allows("ovh", "ovh"));
+    let error = edit(&store, "ovh").unwrap_err().to_string();
+    assert_eq!(error, "the project placement is unavailable, try again");
+
+    std::fs::write(host.path(HOME), file).unwrap();
+    // A reader starts the look and does not wait for it.
+    while store.snapshot().unavailable {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(text(&store.snapshot()), text(&saved));
+    let error = edit(&store, "ovh").unwrap_err().to_string();
+    assert_eq!(error, "the Home is not open");
+    let ledger = host.ledger();
+    store.connect(&host.places(), &ledger).unwrap();
+    edit(&store, "ovh").unwrap();
+}
+
+/// After a move whose end is not known, an edit first looks where the placement is.
+#[test]
+fn an_edit_finds_the_placement_after_a_move_without_an_answer() {
+    for arrives in [true, false] {
+        let host = Host::new();
+        let (store, ledger) = (host.start(), host.ledger());
+        edit(&store, "hawk").unwrap();
+        if arrives {
+            host.move_with(&store, &ledger, import_for_test).unwrap();
+        }
+        host.set_mark("moving");
+        *store.source.lock() = Box::new(super::home::Unreadable::new(&host.places(), "x".into()));
+        let _ = store.ledger.set(ledger.clone());
+        let saved = edit(&store, "ovh").unwrap();
+        let in_ledger = ledger.read(placement_record::read).unwrap();
+        assert_eq!(in_ledger.is_some(), arrives);
+        let stored = in_ledger.map_or_else(
+            || std::fs::read(host.file()).unwrap(),
+            |record| record.text.unwrap(),
+        );
+        assert_eq!(stored, text(&saved));
     }
 }
 

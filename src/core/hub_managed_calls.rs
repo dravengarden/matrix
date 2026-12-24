@@ -157,6 +157,7 @@ impl Hub {
                 require_claim_release: false,
                 ack_id: None,
                 consumed_wakeup: deferred.consumed_wakeup,
+                ticket: self.save_ticket(session_id, s),
             });
             claims.note_pending_save(session_id, sent);
         }
@@ -203,7 +204,9 @@ impl Hub {
             !s.dispatched_cmids.iter().any(|seen| seen.cmid == cmid)
                 && !s.in_flight_dispatch_cmids.contains(cmid)
                 && !s.reserved_recovery_cmids.contains(cmid)
-                && !has(&s.queue)
+                && !self.has_in_queue(s, |queued| queued == cmid)
+                && !self.actor_sends(s, cmid)
+                && !self.actor_parks(s, cmid)
                 && !has(&s.drafts)
                 && !s.log.iter().any(|row| row.cmid.as_deref() == Some(cmid))
         })
@@ -773,20 +776,35 @@ impl Hub {
     /// Acknowledged once every store write admitted before it was applied.
     /// `None` without a store writer (nothing is durable to wait for).
     pub fn store_barrier(&self) -> Option<StoreAckRx> {
-        self.evidence_barrier(None)
+        self.evidence_barrier(None, false)
+    }
+
+    /// [`Self::store_barrier`] for work that concerns only these sessions, and
+    /// whatever belongs to no session. It does not wait for the ledger, so that
+    /// a failing one refuses nothing else, unless one of them has moved there.
+    pub fn store_barrier_for<S: AsRef<str>>(&self, sessions: &[S]) -> Option<StoreAckRx> {
+        let moved = sessions
+            .iter()
+            .any(|id| self.output_is_in_ledger(id.as_ref()));
+        self.evidence_barrier(None, !moved)
     }
 
     /// Read-only fence for a cold Session evidence lookup. Independent
     /// failed Session lanes do not invalidate the target's committed writes.
     pub fn session_store_barrier(&self, session_id: &str) -> Option<StoreAckRx> {
-        self.evidence_barrier(Some(session_id.to_owned()))
+        self.evidence_barrier(Some(session_id.to_owned()), false)
     }
 
-    fn evidence_barrier(&self, session_id: Option<String>) -> Option<StoreAckRx> {
+    fn evidence_barrier(
+        &self,
+        session_id: Option<String>,
+        beside_ledger: bool,
+    ) -> Option<StoreAckRx> {
         let tx = self.inner.store_tx.as_ref()?;
         let (ack_id, rx) = self.inner.store_acks.allocate();
         if !tx.send(StoreWrite::Barrier {
             session_id,
+            beside_ledger,
             ack_id: Some(ack_id),
         }) {
             self.inner.store_acks.cancel(ack_id);
@@ -842,6 +860,7 @@ impl Hub {
             require_claim_release,
             ack_id: Some(ack_id),
             consumed_wakeup: None,
+            ticket: None,
         });
         if !sent {
             self.inner.store_acks.cancel(ack_id);
@@ -1334,24 +1353,6 @@ impl Hub {
             self.mark_undelivered_key_seen(session_id, cmid, receipt_key);
             return UndeliveredRequeue::NoStore;
         };
-        let mut next_queue = s.queue.clone();
-        let added_message = if next_queue.iter().any(|m| m.cmid.as_deref() == Some(cmid)) {
-            None
-        } else {
-            let msg = QueuedMessage {
-                id: self.next_qid(),
-                text,
-                content,
-                cmid: Some(cmid.to_owned()),
-                schedule: None,
-                origin: Some(crate::prompt_origin::DeliveryOrigin::cowboy("managed_call")),
-                initiator: Some(crate::prompt_origin::DeliveryOrigin::cowboy("managed_call")),
-                explicit: None,
-            };
-            next_queue.insert(held_front(&next_queue), msg.clone());
-            Some(msg)
-        };
-        let drafts = s.drafts.clone();
         let active_claim = self
             .inner
             .notice_claims
@@ -1359,6 +1360,27 @@ impl Hub {
             .active
             .get(&(session_id.to_owned(), cmid.to_owned()))
             .cloned();
+        let claimed_by = active_claim.as_ref().map(|(_, command)| command.as_str());
+        let on_its_way = Self::notice_on_its_way(s, cmid, claimed_by, expected_command_id);
+        let mut next_queue = s.queue.clone();
+        let added_message =
+            if on_its_way || next_queue.iter().any(|m| m.cmid.as_deref() == Some(cmid)) {
+                None
+            } else {
+                let msg = QueuedMessage {
+                    id: self.next_qid(),
+                    text,
+                    content,
+                    cmid: Some(cmid.to_owned()),
+                    schedule: None,
+                    origin: Some(crate::prompt_origin::DeliveryOrigin::cowboy("managed_call")),
+                    initiator: Some(crate::prompt_origin::DeliveryOrigin::cowboy("managed_call")),
+                    explicit: None,
+                };
+                next_queue.insert(held_front(&next_queue), msg.clone());
+                Some(msg)
+            };
+        let drafts = s.drafts.clone();
         let (expected_stamp, resolved_cmd) = match (active_claim, expected_command_id) {
             (Some((stamp, active_cmd)), Some(req_cmd)) if active_cmd == req_cmd => {
                 (Some(stamp), Some(req_cmd.to_owned()))
@@ -1367,11 +1389,8 @@ impl Hub {
             (Some((stamp, active_cmd)), None) => (Some(stamp), Some(active_cmd)),
             (None, req_cmd) => (None, req_cmd.map(str::to_owned)),
         };
-        let expected_in_flight_epoch = s
-            .dispatched_cmids
-            .iter()
-            .any(|p| p.cmid == cmid && p.epoch == s.in_flight_epoch)
-            .then_some(s.in_flight_epoch);
+        let expected_in_flight_epoch =
+            (!on_its_way && Self::dispatched_now(s, cmid)).then_some(s.in_flight_epoch);
         if self.inner.store_tx.is_none() {
             if let Some(msg) = added_message {
                 s.queue.insert(held_front(&s.queue), msg);

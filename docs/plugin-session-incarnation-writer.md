@@ -1,6 +1,6 @@
 # Session incarnation writer (schema 1)
 
-Active on Hawk since 2026-10-06 ([release](releases/incarnation-writer-2026-10-06.md)).
+Active on Workshop since 2026-10-06.
 
 Third step of the [durable incarnation design](plugin-session-incarnation-design.md),
 on top of the [reader](plugin-session-incarnation-reader.md). No Controller
@@ -70,8 +70,7 @@ three wiring points fails these tests.
 The native production conformance additionally runs the writer against exact
 immutable releases (mint on a real declaration, replay, reopen by new, reader-only
 and previous writers, delete ending the lineage, storage-failure refusal, and six
-incarnation-floor refusal vectors that leave no namespace behind). See the
-[release record](releases/incarnation-writer-2026-10-06.md).
+incarnation-floor refusal vectors that leave no namespace behind).
 
 ## Limits
 
@@ -81,4 +80,4 @@ anything. Lineages are not state leases, not filesystem identities and do not
 survive loss of the dataset. Historical Sessions get a lineage only when first
 declared after activation, as `adopted` or `minted`. Creation is not atomic with
 the worker launch that follows it, and the deletion commit and lineage removal are
-two commits. Not a power-loss proof; Falcon's owner has not learned the dataset.
+two commits. Not a power-loss proof; Attic's owner has not learned the dataset.

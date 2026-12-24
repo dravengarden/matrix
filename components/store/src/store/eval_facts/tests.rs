@@ -40,7 +40,7 @@ fn every_family_rejects_unknown_dimension_values() {
         fact.measures.insert("undeclared".into(), 1);
         assert!(fact.validate().is_err(), "{family:?}");
         let spec = family.spec();
-        for &name in spec.rollup_dims {
+        for &name in spec.metric_dims {
             assert!(
                 spec.dims
                     .iter()
@@ -131,14 +131,6 @@ async fn ledger_insert_contract(store: &Store) {
         ["sess-ledger-only"]
     );
     assert_eq!(store.next_session_number().await.unwrap(), 1);
-    let dirty: Vec<(String, i64)> =
-        read_ledger!(store.eval_ledger().unwrap(), |pool| sql::query_as(
-            "SELECT family, bucket_start_ms FROM eval_rollup_dirty"
-        )
-        .fetch_all(pool)
-        .await)
-        .unwrap();
-    assert_eq!(dirty, vec![("user_turn".into(), EVAL_HOUR_MS)]);
     let health = store.eval_health_counts(EVAL_HOUR_MS).await.unwrap();
     assert_eq!(health.rows, 1);
     assert_eq!(health.facts, BTreeMap::from([(Family::UserTurn, 1)]));
@@ -320,83 +312,79 @@ async fn postgres_eval_ledger_advances_cursors_with_facts() {
 }
 
 async fn prune_contract(store: &Store) {
+    const LANE: &str = "copy.test";
     store.set_evals_mode(EvalsMode::Monitor);
-    let cutoff = EVAL_HOUR_MS;
-    let facts = [
-        sample(Family::Turn, cutoff - 1, "expired"),
-        sample(Family::Turn, cutoff, "retained"),
-        sample(Family::ToolCall, cutoff - 1, "other-family"),
+    let session = EvalSessionKey {
+        session_id: "sess-pruned".into(),
+        session_created_at_ms: 100,
+    };
+    let mut said = sample(Family::UserTurn, 1, "said");
+    said.envelope.session_id = Some(session.session_id.clone());
+    said.envelope.session_created_at_ms = Some(session.session_created_at_ms);
+    said.dims
+        .insert("text_key".into(), json!("fedcba0987654321"));
+    let marker = sample(Family::ReleaseMarker, 1, "marker");
+    let sent = [
+        said.clone(),
+        marker.clone(),
+        sample(Family::Turn, 2, "sent"),
     ];
-    assert_eq!(store.insert_eval_facts(&facts).await.unwrap(), 3);
+    assert_eq!(store.insert_eval_facts(&sent).await.unwrap(), 3);
+    for (at, name) in [(3, "last sent"), (1, "unsent")] {
+        let fact = [sample(Family::Turn, at, name)];
+        assert_eq!(store.insert_eval_facts(&fact).await.unwrap(), 1);
+    }
+    let all = store
+        .eval_facts_after(&EvalCopyCursor::default(), i64::MAX, 10)
+        .await
+        .unwrap();
+    assert!(all[2].ingested_at_ms < all[3].ingested_at_ms);
+    assert!(all[3].ingested_at_ms < all[4].ingested_at_ms);
 
-    let hourly = EvalRollup {
-        family: Family::Turn,
-        bucket_start_ms: 0,
-        dims_key: "all".into(),
-        dims: json!({}),
-        n: 1,
-        stats: json!({}),
-    };
-    let next = EvalRollup {
-        bucket_start_ms: cutoff,
-        ..hourly.clone()
-    };
+    // Without a copy nothing was sent, so nothing goes.
+    let prune = |cutoff| store.prune_sent_eval_facts(LANE, cutoff);
+    assert_eq!(prune(i64::MAX).await.unwrap(), 0);
+    assert_eq!(store.eval_unsent_facts(LANE).await.unwrap().facts, 5);
+
     store
-        .upsert_eval_rollups(EvalRollupGrain::Hourly, &[hourly.clone(), next])
+        .advance_eval_copy(LANE, &all[3].cursor(), 4)
         .await
         .unwrap();
-    store
-        .upsert_eval_rollups(EvalRollupGrain::Daily, std::slice::from_ref(&hourly))
-        .await
-        .unwrap();
-    let mut update = EvalRollup { n: 5, ..hourly };
-    store
-        .upsert_eval_rollups(EvalRollupGrain::Daily, std::slice::from_ref(&update))
-        .await
-        .unwrap();
+    let unsent = store.eval_unsent_facts(LANE).await.unwrap();
+    assert_eq!((unsent.facts, unsent.oldest_observed_ms), (1, Some(1)));
+    assert_eq!(prune(all[0].ingested_at_ms).await.unwrap(), 0);
+    assert_eq!(prune(i64::MAX).await.unwrap(), 2);
+    assert_eq!(prune(i64::MAX).await.unwrap(), 0);
     assert_eq!(
-        store
-            .prune_eval_facts_before(Family::Turn, cutoff)
-            .await
-            .unwrap(),
-        1
+        store.eval_health_counts(0).await.unwrap().facts,
+        BTreeMap::from([(Family::Turn, 2), (Family::ReleaseMarker, 1)])
+    );
+    // The last one that was sent keeps the times of new ones behind it.
+    let start = EvalCopyCursor::default();
+    let left = store.eval_facts_after(&start, i64::MAX, 10).await.unwrap();
+    assert!(left.contains(&all[3]));
+
+    // What must outlive a fact: the marker, the session and the text key.
+    assert_eq!(store.insert_eval_facts(&[marker]).await.unwrap(), 0);
+    assert_eq!(
+        store.eval_ledger_session_ids().await.unwrap(),
+        ["sess-pruned"]
     );
     assert_eq!(
-        store
-            .prune_eval_facts_before(Family::Turn, cutoff)
-            .await
-            .unwrap(),
-        0
-    );
-    assert_eq!(store.prune_eval_hourly_before(cutoff).await.unwrap(), 1);
-    assert_eq!(store.prune_eval_hourly_before(cutoff).await.unwrap(), 0);
-    let daily: i64 = read_ledger!(store.eval_ledger().unwrap(), |pool| sql::query_scalar(
-        "SELECT n FROM eval_rollups_daily"
-    )
-    .fetch_one(pool)
-    .await)
-    .unwrap();
-    assert_eq!(daily, update.n);
-    let health = store.eval_health_counts(cutoff).await.unwrap();
-    assert_eq!(health.rows, 2);
-    assert_eq!(health.facts, BTreeMap::from([(Family::Turn, 1)]));
-    update.bucket_start_ms = 1;
-    assert!(
-        store
-            .upsert_eval_rollups(EvalRollupGrain::Hourly, &[update])
-            .await
-            .is_err()
+        store.eval_user_turn_text_keys(&session).await.unwrap(),
+        ["fedcba0987654321"]
     );
 }
 
 #[tokio::test]
-async fn sqlite_eval_ledger_prunes_raw_and_hourly_at_cutoff() {
+async fn sqlite_eval_ledger_prunes_only_sent_facts() {
     let (_dir, store) = fixture("sqlite::memory:").await;
     prune_contract(&store).await;
 }
+
 #[tokio::test]
 #[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_eval_ledger_prunes_raw_and_hourly_at_cutoff() {
+async fn postgres_eval_ledger_prunes_only_sent_facts() {
     let (_dir, store) = fixture(&postgres_url()).await;
     prune_contract(&store).await;
 }
@@ -598,490 +586,28 @@ async fn sqlite_eval_ledger_refuses_symlinked_database_and_sidecar() {
     }
 }
 
-fn session_rollup_fact(
-    key: i64,
-    at: i64,
-    session_id: Option<&str>,
-    created_at: Option<i64>,
-    duration: i64,
-) -> EvalFact {
-    let mut fact = EvalFact::new(Family::Turn, EvalLane::Capture, at, &(key,)).unwrap();
-    fact.envelope.session_id = session_id.map(str::to_owned);
-    fact.envelope.session_created_at_ms = created_at;
-    fact.envelope.provider = Some("codex".into());
-    fact.dims.insert("renewed".into(), json!(true));
-    fact.measures.insert("duration_ms".into(), duration);
-    fact
-}
-
-async fn materialize_session_day(store: &Store, family: Family, day: i64) {
-    assert!(
-        store
-            .upsert_eval_session_rollups_for_day(
-                family,
-                day,
-                &mut EvalSessionRollupBudget::default()
-            )
-            .await
-            .unwrap()
-    );
-}
-
-#[allow(clippy::too_many_lines)] // Check one day's rollup through materialization, sealing and expiry.
-async fn check_session_daily_rollups_match_raw_fold(store: &Store) {
-    store.set_evals_mode(EvalsMode::Monitor);
-    let day = EVAL_DAY_MS;
-    let family = Family::Turn;
-    let amount = 5_000_000_001;
-    let facts = [
-        session_rollup_fact(1, day, Some("sess-shared"), Some(100), amount),
-        session_rollup_fact(2, day + EVAL_HOUR_MS, Some("sess-shared"), Some(100), 3),
-        session_rollup_fact(3, day, Some("sess-shared"), Some(200), 8),
-        session_rollup_fact(4, day, Some("sess-missing"), None, 4),
-        session_rollup_fact(5, day, None, Some(300), 5),
-    ];
-    assert_eq!(store.insert_eval_facts(&facts).await.unwrap(), 5);
-    assert_eq!(
-        store
-            .seal_eval_session_rollup_days_before(2 * day + EVAL_HOUR_MS)
-            .await
-            .unwrap(),
-        day,
-        "pending input must survive the raw retention sweep",
-    );
-    materialize_session_day(store, family, day).await;
-    store.recompute_eval_hour(family, day, day).await.unwrap();
-
-    let mut snapshot = store.begin_eval_read_snapshot().await.unwrap();
-    let families = [family];
-    let original = store
-        .eval_session_rollup_rows(&mut snapshot, &families, day, 2 * day, None)
-        .await
-        .unwrap();
-    let hourly = store
-        .eval_rollup_rows(
-            &mut snapshot,
-            EvalRollupGrain::Hourly,
-            &families,
-            day,
-            2 * day,
-            None,
-        )
-        .await
-        .unwrap();
-    let daily = store
-        .eval_rollup_rows(
-            &mut snapshot,
-            EvalRollupGrain::Daily,
-            &families,
-            day,
-            2 * day,
-            None,
-        )
-        .await
-        .unwrap();
-    let coverage = store
-        .eval_session_rollup_days(&mut snapshot, &families, day, 2 * day)
-        .await
-        .unwrap();
-    assert_eq!(original.len(), 2);
-    assert_eq!(
-        coverage,
-        [EvalSessionRollupDay {
-            family,
-            day_start_ms: day,
-            sealed: false,
-            source_facts: 3,
-            excluded_facts: 2,
-        }]
-    );
-    assert_eq!(original[0].session_id, "sess-shared");
-    assert_eq!(original[0].session_created_at_ms, 100);
-    assert_eq!(original[1].session_created_at_ms, 200);
-    assert_eq!(original[0].rollup.n, 2);
-    assert_eq!(original[1].rollup.n, 1);
-    assert_eq!(original[0].rollup.dims_key, hourly[0].dims_key);
-    assert_eq!(original[0].rollup.dims, hourly[0].dims);
-    assert_eq!(daily, hourly);
-    assert_eq!(
-        original[0].rollup.stats["duration_ms"],
-        EvalRollupMeasure {
-            count: 2,
-            sum: i128::from(amount) + 3,
-            sumsq: i128::from(amount).pow(2) + 9,
-            min: 3,
-            max: amount,
-            histogram: [(2, 1), (33, 1)].into(),
-        }
-    );
-    assert_eq!(
-        store
-            .eval_rollup_complete_through_ms(&mut snapshot)
-            .await
-            .unwrap(),
-        day + EVAL_HOUR_MS
-    );
-    snapshot.finish().await.unwrap();
-
-    store.mark_eval_rollup_dirty(family, day).await.unwrap();
-    materialize_session_day(store, family, day).await;
-    assert_eq!(
-        store
-            .seal_eval_session_rollup_days_before(2 * day + EVAL_HOUR_MS)
-            .await
-            .unwrap(),
-        2 * day,
-    );
-    assert_eq!(
-        store
-            .prune_eval_facts_before(family, 2 * day)
-            .await
-            .unwrap(),
-        5
-    );
-
-    let late = session_rollup_fact(6, day, Some("sess-late"), Some(400), 6);
-    assert_eq!(
-        store
-            .insert_eval_facts(&[late.clone(), late])
-            .await
-            .unwrap(),
-        1
-    );
-    store.mark_eval_rollup_dirty(family, day).await.unwrap();
-    assert!(
-        !store
-            .upsert_eval_session_rollups_for_day(
-                family,
-                day,
-                &mut EvalSessionRollupBudget::default()
-            )
-            .await
-            .unwrap()
-    );
-    let mut snapshot = store.begin_eval_read_snapshot().await.unwrap();
-    let sealed = store
-        .eval_session_rollup_days(&mut snapshot, &families, day, 2 * day)
-        .await
-        .unwrap();
-    assert!(sealed[0].sealed);
-    assert_eq!(sealed[0].source_facts, 3);
-    assert_eq!(
-        store
-            .eval_session_rollup_rows(&mut snapshot, &families, day, 2 * day, None)
-            .await
-            .unwrap(),
-        original
-    );
-    assert_eq!(
-        store
-            .eval_session_rollup_late_facts(&mut snapshot)
-            .await
-            .unwrap(),
-        1
-    );
-    snapshot.finish().await.unwrap();
-    assert_eq!(
-        store
-            .eval_health_counts(0)
-            .await
-            .unwrap()
-            .session_daily_late_facts,
-        1
-    );
-
-    assert_eq!(
-        store
-            .prune_eval_session_rollups_before(2 * day)
-            .await
-            .unwrap(),
-        2
-    );
-    let mut snapshot = store.begin_eval_read_snapshot().await.unwrap();
-    assert!(
-        store
-            .eval_session_rollup_coverage(&mut snapshot, &families)
-            .await
-            .unwrap()
-            .is_empty()
-    );
-    assert!(
-        store
-            .eval_session_rollup_rows(&mut snapshot, &families, day, 2 * day, None)
-            .await
-            .unwrap()
-            .is_empty()
-    );
-    snapshot.finish().await.unwrap();
-    assert!(
-        !store
-            .upsert_eval_session_rollups_for_day(
-                family,
-                day,
-                &mut EvalSessionRollupBudget::default()
-            )
-            .await
-            .unwrap()
-    );
-}
-
 #[tokio::test]
-async fn session_daily_rollups_match_raw_fold() {
+async fn writes_get_later_times_when_the_clock_goes_back() {
     let (_dir, store) = fixture("sqlite::memory:").await;
-    check_session_daily_rollups_match_raw_fold(&store).await;
-}
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_session_daily_rollups_match_raw_fold() {
-    let (_dir, store) = fixture(&postgres_url()).await;
-    check_session_daily_rollups_match_raw_fold(&store).await;
-}
-
-async fn reconcile_session_daily(store: &Store) -> Result<()> {
     store.set_evals_mode(EvalsMode::Monitor);
-    let day = 5 * EVAL_DAY_MS;
-    let gap = day - 2 * EVAL_DAY_MS;
-    let facts = [
-        session_rollup_fact(1, day, Some("sess-retained"), Some(100), 5),
-        session_rollup_fact(2, day, Some("sess-removed"), Some(200), 10),
-        session_rollup_fact(3, gap, Some("sess-old"), Some(100), 8),
-    ];
-    store.insert_eval_facts(&facts).await.unwrap();
-    materialize_session_day(store, Family::Turn, day).await;
-    materialize_session_day(store, Family::Turn, gap).await;
-
-    // Simulate a predecessor deleting raw data without updating day metadata.
-    write_ledger!(store, |tx| {
-        sql::query("DELETE FROM eval_facts WHERE fact_id = $1")
-            .bind(&facts[1].fact_id)
-            .execute(&mut *tx)
-            .await?;
-    });
-
-    let mut maintenance = EvalSessionRollupMaintenance::default();
-    maintenance.run(store, day, gap).await.unwrap();
-    let mut snapshot = store.begin_eval_read_snapshot().await.unwrap();
-    let rows = store
-        .eval_session_rollup_rows(&mut snapshot, &[Family::Turn], day, day + EVAL_DAY_MS, None)
-        .await
-        .unwrap();
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].session_id, "sess-retained");
-
-    let days = store
-        .eval_session_rollup_days(&mut snapshot, Family::ALL, day, day + EVAL_DAY_MS)
-        .await
-        .unwrap();
-    assert_eq!(days.len(), 14, "at most 14 pairs are reconciled in a tick");
-    assert_eq!(
-        store
-            .eval_session_rollup_coverage(&mut snapshot, &[Family::Turn])
-            .await
-            .unwrap(),
-        [
-            EvalSessionRollupCoverage {
-                family: Family::Turn,
-                from_day_ms: gap,
-                to_day_ms: gap + EVAL_DAY_MS
-            },
-            EvalSessionRollupCoverage {
-                family: Family::Turn,
-                from_day_ms: day,
-                to_day_ms: day + EVAL_DAY_MS
-            },
-        ]
-    );
-    snapshot.finish().await.unwrap();
-
-    maintenance.run(store, day, gap).await.unwrap();
-    let mut snapshot = store.begin_eval_read_snapshot().await.unwrap();
-    assert_eq!(
-        store
-            .eval_session_rollup_coverage(&mut snapshot, &[Family::Turn])
-            .await
-            .unwrap(),
-        [EvalSessionRollupCoverage {
-            family: Family::Turn,
-            from_day_ms: gap,
-            to_day_ms: day + EVAL_DAY_MS
-        },]
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn session_daily_reconciles_raw_counts_and_backfills_empty_days() {
-    let (_dir, store) = fixture("sqlite::memory:").await;
-    reconcile_session_daily(&store).await.unwrap();
-}
-
-#[tokio::test]
-#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
-async fn postgres_session_daily_reconciles_raw_counts_and_backfills_empty_days() {
-    let (_dir, store) = fixture(&postgres_url()).await;
-    reconcile_session_daily(&store).await.unwrap();
-}
-
-async fn file_eval_store() -> (tempfile::TempDir, Store) {
-    let dir = tempfile::tempdir().unwrap();
-    let url = format!("sqlite://{}", dir.path().join("state.sqlite").display());
-    let store = Store::connect(&url, dir.path().join("artifacts"))
-        .await
-        .unwrap();
-    store.migrate().await.unwrap();
-    store.set_evals_mode(EvalsMode::Monitor);
-    (dir, store)
-}
-
-#[tokio::test]
-async fn session_daily_tick_shares_row_budget_and_cancels_a_blocked_write() {
-    use tokio::time::{Duration, Instant};
-    let (_dir, store) = file_eval_store().await;
-    let first = EVAL_DAY_MS;
-    let second = first + EVAL_DAY_MS;
-    let third = second + EVAL_DAY_MS;
-    let family = Family::Turn;
-    let facts: Vec<_> = (0..6)
-        .map(|key| {
-            let day = if key < 3 { first } else { second };
-            session_rollup_fact(key, day, Some("sess-shared"), Some(100), 5)
-        })
-        .collect();
-    store.insert_eval_facts(&facts).await.unwrap();
-
-    let mut maintenance = EvalSessionRollupMaintenance::default();
-    let mut budget = EvalSessionRollupBudget {
-        rows_left: 5,
-        deadline: Instant::now() + Duration::from_secs(10),
-    };
-    maintenance
-        .run_bounded(&store, second, third, &mut budget)
-        .await
-        .unwrap();
-    assert_eq!(budget.rows_left, 0);
-    let mut snapshot = store.begin_eval_read_snapshot().await.unwrap();
-    let days = store
-        .eval_session_rollup_days(&mut snapshot, &[family], first, third)
-        .await
-        .unwrap();
-    assert_eq!(
-        (days.len(), days[0].day_start_ms, days[0].source_facts),
-        (1, first, 3)
-    );
-    snapshot.finish().await.unwrap();
-
     let EvalLedger::Sqlite(ledger) = store.eval_ledger().unwrap() else {
         unreachable!()
     };
-    let writer = sql::immediate(ledger.writer(), "blocked_session_rollup_test")
+    let facts = ["a", "b"].map(|label| sample(Family::Turn, 1, label));
+    store.insert_eval_facts(&facts[..1]).await.unwrap();
+    let ahead = now_ms() + 3_600_000;
+    sql::query("UPDATE eval_facts SET ingested_at_ms = $1")
+        .bind(ahead)
+        .execute(ledger.writer())
         .await
         .unwrap();
-    let late = session_rollup_fact(6, second, Some("sess-capture"), Some(100), 10);
-    let writer_deadline = Instant::now() + Duration::from_millis(50);
-    let mut budget = EvalSessionRollupBudget {
-        rows_left: 10,
-        deadline: writer_deadline,
-    };
-    let (published, capture) = tokio::join!(
-        store.upsert_eval_session_rollups_for_day(family, second, &mut budget),
-        async {
-            tokio::time::sleep_until(writer_deadline + Duration::from_millis(30)).await;
-            sql::rollback(writer).await.unwrap();
-            store.insert_eval_facts(&[late]).await.unwrap()
-        },
+    store.insert_eval_facts(&facts[1..]).await.unwrap();
+    let all = store
+        .eval_facts_after(&EvalCopyCursor::default(), i64::MAX, 10)
+        .await
+        .unwrap();
+    assert_eq!(
+        all.iter().map(|one| one.ingested_at_ms).collect::<Vec<_>>(),
+        [ahead, ahead + 1]
     );
-    assert!(!published.unwrap());
-    assert_eq!(capture, 1);
-    materialize_session_day(&store, family, second).await;
-    let mut snapshot = store.begin_eval_read_snapshot().await.unwrap();
-    let days = store
-        .eval_session_rollup_days(&mut snapshot, &[family], first, third)
-        .await
-        .unwrap();
-    assert_eq!(days[1].source_facts, 4);
-}
-
-#[tokio::test]
-async fn session_daily_fifty_thousand_facts_and_snapshot_keyset() {
-    use tokio::time::{Duration, Instant};
-    let (_dir, store) = file_eval_store().await;
-    let day = EVAL_DAY_MS;
-    let family = Family::Turn;
-    let EvalLedger::Sqlite(ledger) = store.eval_ledger().unwrap() else {
-        unreachable!()
-    };
-    // The entire fixture shares one timestamp. This exercises the composite
-    // fact keyset and the high-cardinality write path.
-    sql::query(
-        "WITH RECURSIVE fixture(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM fixture WHERE i < 49999)
-         INSERT INTO eval_facts
-            (fact_id, family, schema_version, observed_at_ms, ingested_at_ms, lane,
-             session_id, session_created_at_ms, dims, measures)
-         SELECT printf('%032x', i), 'turn', 1, $1, $1, 'capture',
-             printf('sess-%05d', i), 100, '{}', '{\"duration_ms\":5}' FROM fixture",
-    )
-    .bind(day)
-    .execute(ledger.writer())
-    .await
-    .unwrap();
-    store.mark_eval_rollup_dirty(family, day).await.unwrap();
-
-    let started = Instant::now();
-    let mut budget = EvalSessionRollupBudget::default();
-    let rows_before = budget.rows_left;
-    let (published, captured) = tokio::join!(
-        store.upsert_eval_session_rollups_for_day(family, day, &mut budget),
-        async {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-            let fact = session_rollup_fact(99_998, 2 * day, Some("sess-capture"), Some(100), 8);
-            store.insert_eval_facts(&[fact]).await
-        }
-    );
-    assert!(published.unwrap());
-    assert_eq!(captured.unwrap(), 1);
-    assert_eq!(rows_before - budget.rows_left, 50_000);
-    assert!(Instant::now() < budget.deadline);
-    eprintln!(
-        "50,000-fact SQLite rollup completed in {:?}",
-        started.elapsed()
-    );
-
-    let mut before = store.begin_eval_read_snapshot().await.unwrap();
-    let first = store
-        .eval_session_rollup_rows(&mut before, &[family], day, 2 * day, None)
-        .await
-        .unwrap();
-    assert_eq!(first.len(), EVAL_ROLLUP_PAGE_SIZE);
-    assert_eq!(first.last().unwrap().session_id, "sess-04999");
-
-    // Replacing the day while the reader is pinned cannot change its next
-    // page. An inserted session sorts immediately after the first page.
-    let fact = session_rollup_fact(99_999, day, Some("sess-04999-z"), Some(100), 9);
-    assert_eq!(store.insert_eval_facts(&[fact]).await.unwrap(), 1);
-    materialize_session_day(&store, family, day).await;
-    let next = store
-        .eval_session_rollup_rows(&mut before, &[family], day, 2 * day, first.last())
-        .await
-        .unwrap();
-    assert_eq!(next.len(), EVAL_ROLLUP_PAGE_SIZE);
-    assert_eq!(next[0].session_id, "sess-05000");
-    let days = store
-        .eval_session_rollup_days(&mut before, &[family], day, 2 * day)
-        .await
-        .unwrap();
-    assert_eq!(days[0].source_facts, 50_000);
-    before.finish().await.unwrap();
-
-    let mut after = store.begin_eval_read_snapshot().await.unwrap();
-    let next = store
-        .eval_session_rollup_rows(&mut after, &[family], day, 2 * day, first.last())
-        .await
-        .unwrap();
-    assert_eq!(next[0].session_id, "sess-04999-z");
-    let days = store
-        .eval_session_rollup_days(&mut after, &[family], day, 2 * day)
-        .await
-        .unwrap();
-    assert_eq!(days[0].source_facts, 50_001);
 }

@@ -369,7 +369,7 @@ function checkCrossProviderPresetSwitch(
           onChange={setOverride}
           helperText={
             state.override === undefined && state.inherited
-              ? "Inherited from Suger"
+              ? "Inherited from Acme"
               : "Applied before the first prompt"
           }
         />
@@ -393,7 +393,7 @@ function checkCrossProviderPresetSwitch(
       "directory preset selected initially for Claude",
     );
     check(
-      container.textContent?.includes("Inherited from Suger"),
+      container.textContent?.includes("Inherited from Acme"),
       "inherited helper shown for matching provider",
     );
     flushSync(() => container.querySelector<HTMLButtonElement>("[data-switch-agy]")!.click());
@@ -406,15 +406,15 @@ function checkCrossProviderPresetSwitch(
       "switching to Antigravity does not show incompatible warning",
     );
     check(
-      !container.textContent?.includes("Inherited from Suger"),
-      "switched agent does not claim preset was inherited from Suger",
+      !container.textContent?.includes("Inherited from Acme"),
+      "switched agent does not claim preset was inherited from Acme",
     );
     flushSync(() => container.querySelector<HTMLButtonElement>("[data-submit]")!.click());
     check(submitted === "antigravity/gemini-neon-high", "submits Antigravity recommended preset");
     flushSync(() => container.querySelector<HTMLButtonElement>("[data-switch-claude]")!.click());
     check(
       field().textContent?.includes("Sonnet · XHigh"),
-      "switching back to Claude restores Suger inherited preset",
+      "switching back to Claude restores Acme inherited preset",
     );
   } finally {
     flushSync(() => root.unmount());

@@ -42,13 +42,16 @@ function message(id: string, text: string, image = false): WireQueued {
   };
 }
 
-function machine(connected: boolean): MachineSummary {
+function machine(
+  connected: boolean,
+  lost: "reconnecting" | "offline" = "reconnecting",
+): MachineSummary {
   return {
     id: "ovh",
     display_name: "ovh",
     platform: "linux",
     architecture: "x86_64",
-    status: connected ? "online" : "reconnecting",
+    status: connected ? "online" : lost,
     local: false,
     connected,
     schedulable: true,
@@ -115,11 +118,11 @@ export async function runOutgoingDeliveryBrowserConformance(): Promise<string[]>
     meta = next;
     socket?.publish({ type: "sessions", sessions: [meta] });
   };
-  const publishMachine = (connected: boolean): void => {
+  const publishMachine = (connected: boolean, lost?: "reconnecting" | "offline"): void => {
     socket?.publish({
       type: "machines",
       revision: ++machineRevision,
-      machines: [machine(connected)],
+      machines: [machine(connected, lost)],
     });
   };
   const stageAgent = (staged: boolean): void => {
@@ -671,6 +674,11 @@ export async function runOutgoingDeliveryBrowserConformance(): Promise<string[]>
       [...document.querySelectorAll("[role='alert']")].find((node) =>
         node.textContent?.includes("Session history and drafts remain available"),
       );
+    // A lost Machine redials by itself, so the warning waits until the
+    // Controller gives up on it.
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    check(warning() === undefined, `${surface}: a redialing Machine raises no warning yet`);
+    publishMachine(false, "offline");
     await until(() => warning() !== undefined, `${surface}: disconnected Machine open warning`);
     check(getActiveSessionId() === session.id, `${surface}: disconnected focus retained`);
     check(

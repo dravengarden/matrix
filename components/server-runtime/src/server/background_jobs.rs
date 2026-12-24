@@ -14,15 +14,18 @@ mod wakeup_writes;
 use super::*;
 #[cfg(test)]
 pub use dispatch::retain_failed_dispatch;
-pub use dispatch::{dispatch_preflight, run_dispatcher};
+pub use dispatch::{dispatch_one, dispatch_preflight, run_dispatcher};
 use in_flight_writes::{apply_in_flight_store_write, apply_update_pending_in_flight};
 use provider_reload_writes::{
     retry_mark_reload_stop_attempted_write, retry_reload_provider_with_rollback_write,
     retry_rollback_provider_write,
 };
+pub use store_writer::moved_lane;
 #[cfg(test)]
 pub use store_writer::{apply_store_batch, run_store_writer};
-pub use store_writer::{run_store_writer_with_acks, run_store_writer_with_floors};
+pub use store_writer::{
+    run_store_writer_with_acks, run_store_writer_with_floors, run_store_writer_with_lane,
+};
 
 /// Converge signed automatic components continuously instead of only at a
 /// Machine's welcome. Every dispatch here is the same signed record, the same
@@ -195,17 +198,19 @@ pub async fn run_component_convergence(
 
 pub async fn record_lifecycle_incidents(store: &Store, rows: &[Envelope]) -> anyhow::Result<()> {
     for envelope in rows {
-        record_lifecycle_incident(store, envelope, now_ms()).await?;
+        record_lifecycle_incident(store, envelope, now_ms(), true).await?;
     }
     Ok(())
 }
 
 /// The incident of one row, or the recovery that it shows. Repeating it changes
-/// nothing. `occurred_at_ms` is the time of the event.
+/// nothing. `occurred_at_ms` is the time of the event. Without `tell` the owner
+/// is not notified of it.
 pub async fn record_lifecycle_incident(
     store: &Store,
     envelope: &Envelope,
     occurred_at_ms: i64,
+    tell: bool,
 ) -> anyhow::Result<()> {
     if let Event::TurnEnd { stop_reason, .. } = &envelope.event
         && let Some(raw_summary) = stop_reason.strip_prefix("error: ")
@@ -218,7 +223,7 @@ pub async fn record_lifecycle_incident(
         );
         let incident_id = format!("turn-error:{}:{}", envelope.session_id, envelope.seq);
         store
-            .upsert_runtime_incident(&crate::store::RuntimeIncidentWrite {
+            .note_runtime_incident(&crate::store::RuntimeIncidentWrite {
                 id: incident_id.clone(),
                 occurred_at_ms,
                 source: "controller".to_owned(),
@@ -242,15 +247,11 @@ pub async fn record_lifecycle_incident(
                 }),
             })
             .await?;
-        store
-            .record_occurrence(
-                &crate::task_notifications::Occurrence::incident(
-                    &envelope.session_id,
-                    &incident_id,
-                ),
-                occurred_at_ms,
-            )
-            .await?;
+        if tell {
+            let one =
+                crate::task_notifications::Occurrence::incident(&envelope.session_id, &incident_id);
+            store.record_occurrence(&one, occurred_at_ms).await?;
+        }
         tracing::error!(
             incident_id,
             session_id = %envelope.session_id,
@@ -264,7 +265,7 @@ pub async fn record_lifecycle_incident(
     };
     if let Some(recovery_outcome) = lifecycle_incident_recovery_outcome(*status) {
         let recovered = store
-            .recover_runtime_incident(&envelope.session_id, occurred_at_ms, recovery_outcome)
+            .note_incident_recovery(&envelope.session_id, occurred_at_ms, recovery_outcome)
             .await?;
         if recovered > 0 {
             tracing::info!(
@@ -295,7 +296,7 @@ pub async fn record_lifecycle_incident(
     );
     let incident_id = format!("lifecycle:{}:{}", envelope.session_id, envelope.seq);
     store
-        .upsert_runtime_incident(&crate::store::RuntimeIncidentWrite {
+        .note_runtime_incident(&crate::store::RuntimeIncidentWrite {
             id: incident_id.clone(),
             occurred_at_ms,
             source: "controller".to_owned(),
@@ -328,16 +329,10 @@ pub async fn record_lifecycle_incident(
         })
         .await?;
     // A crash has nobody watching it end; an interruption is recovered.
-    if *status == Status::Crashed {
-        store
-            .record_occurrence(
-                &crate::task_notifications::Occurrence::incident(
-                    &envelope.session_id,
-                    &incident_id,
-                ),
-                occurred_at_ms,
-            )
-            .await?;
+    if tell && *status == Status::Crashed {
+        let one =
+            crate::task_notifications::Occurrence::incident(&envelope.session_id, &incident_id);
+        store.record_occurrence(&one, occurred_at_ms).await?;
     }
     tracing::error!(
         incident_id,
@@ -607,6 +602,7 @@ async fn apply_non_event_write(
     }
     let outcome = retry_store_write_classified(store, write).await;
     let succeeded = outcome == NonEventWriteOutcome::Committed;
+    in_flight_writes::answer_queue_save(write, &outcome);
     if let StoreWrite::UpdatePending {
         ack_id: Some(id), ..
     } = write
@@ -760,7 +756,7 @@ async fn apply_provider_reload_write(store: &Store, write: &StoreWrite) -> anyho
 pub async fn apply_store_write(store: &Store, write: &StoreWrite) -> anyhow::Result<()> {
     match write {
         StoreWrite::InsertSession(meta) => store.insert_session(meta).await,
-        StoreWrite::AppendEvent(_) => Ok(()),
+        StoreWrite::AppendEvent(_) | StoreWrite::Moved { .. } => Ok(()),
         StoreWrite::UpdateStatus { session_id, status } => {
             store.update_status(session_id, *status).await
         }
@@ -776,7 +772,7 @@ pub async fn apply_store_write(store: &Store, write: &StoreWrite) -> anyhow::Res
                 Sha256::digest(format!("{classification}:{message}").as_bytes())
             );
             store
-                .upsert_runtime_incident(&crate::store::RuntimeIncidentWrite {
+                .note_runtime_incident(&crate::store::RuntimeIncidentWrite {
                     id: id.clone(),
                     occurred_at_ms: *occurred_at_ms,
                     source: "controller".to_owned(),
@@ -845,28 +841,7 @@ pub async fn apply_store_write(store: &Store, write: &StoreWrite) -> anyhow::Res
                 .await
         }
         StoreWrite::DeleteSession(id) => store.delete_session(id).await,
-        StoreWrite::UpdatePending {
-            session_id,
-            queue,
-            drafts,
-            settled_notices,
-            released_claims,
-            retired_dispatches,
-            consumed_wakeup,
-            ..
-        } => {
-            store
-                .update_pending_consuming_wakeup(
-                    session_id,
-                    queue,
-                    drafts,
-                    settled_notices,
-                    released_claims,
-                    retired_dispatches,
-                    *consumed_wakeup,
-                )
-                .await
-        }
+        StoreWrite::UpdatePending { .. } => in_flight_writes::save_queue(store, write).await,
         StoreWrite::UpdatePendingInFlight { .. } | StoreWrite::MutateInFlightPrompts { .. } => {
             apply_in_flight_store_write(store, write).await
         }

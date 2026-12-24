@@ -109,7 +109,7 @@ mod tests {
         use crate::execution_environment::ExecutionBinding;
         let mut args = super::super::execution_launch::colocated_worker_args(mode);
         args.mcp_plan = Some(Box::new(serde_json::from_value(json!({
-            "schema":1,"command":"/local/bin/cowboy","bindings":[{"name":"suger","descriptor":"/private/binding.json"}]
+            "schema":1,"command":"/local/bin/cowboy","bindings":[{"name":"acme","descriptor":"/private/binding.json"}]
         })).unwrap()));
         assert!(accepts_mcp(&args, true));
         assert!(!accepts_mcp(&args, false));
@@ -192,7 +192,7 @@ mod tests {
     fn mandatory_plan_is_private_exact_and_frozen_for_the_worker() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("extensions.json");
-        let plan: crate::mcp_binding::NativeLaunchPlan = serde_json::from_value(json!({"schema":1,"command":"/nix/store/fixture/bin/cowboy","bindings":[{"name":"suger","descriptor":"/private/binding.json"}]})).unwrap();
+        let plan: crate::mcp_binding::NativeLaunchPlan = serde_json::from_value(json!({"schema":1,"command":"/nix/store/fixture/bin/cowboy","bindings":[{"name":"acme","descriptor":"/private/binding.json"}]})).unwrap();
         let value = json!({"schema":1,"mcp":plan,"memory":null});
         std::fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();

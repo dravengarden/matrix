@@ -60,7 +60,7 @@ status responses never downgrade to anonymous access. `MATRIX_USER_TOKEN` and
 `--token` remain hidden, migration-only compatibility inputs for existing
 deployments; new configurations must not use them.
 
-Use `matrix serve-acp --provider grok --machine ovh --workspace matrix` to
+Use `matrix serve-acp --provider grok --machine studio --workspace matrix` to
 create sessions on an explicit registered Machine and workspace ID. For remote
 creation, `--workspace` is required and replaces ACP's client-local `cwd` in
 the Controller request. The Controller resolves the ID through the Machine's
@@ -154,9 +154,9 @@ it does not create a replacement session.
 For native Remote execution, select both enrolled Machines explicitly:
 
 ```bash
-matrix serve-acp --provider codex --runtime-machine ovh \
-  --machine hawk --workspace columbus \
-  --daemon-url https://matrix.stormbird.xyz
+matrix serve-acp --provider codex --runtime-machine studio \
+  --machine workshop --workspace columbus \
+  --daemon-url https://matrix.example.com
 ```
 
 The AI runs on `--runtime-machine`; `--machine` owns the registered Project

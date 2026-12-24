@@ -15,10 +15,13 @@ design notes for reference; Living Specs take precedence for requirements.
 Compatibility integrations are intentionally listed last because they are not
 part of the primary phone/desktop product path.
 
+Machine names in these documents are examples: **workshop** runs the Controller
+and executes sessions, **studio** runs Agent runtimes for sessions that execute
+elsewhere, **attic** is a second development Machine and **laptop** a Mac.
+
 ## Reading order
 
 - [Living Specs](../specs/README.md) — canonical English Vasco requirements and verification evidence
-
 
 - [`workspace-documents.md`](workspace-documents.md) — Unified Draft/Session navigation, shared directories, content ownership, migration and Undo
 - [`editor-plugins.md`](editor-plugins.md) — Installable sandboxed editor plugins (manifest, API, lifecycle, isolation) and Desktop editing parity with Obsidian 1.13.7
@@ -28,32 +31,28 @@ part of the primary phone/desktop product path.
 - [`desktop-cockpit-v4-requirements.md`](desktop-cockpit-v4-requirements.md) — Historical Desktop v4 decision-row pointers to the current Living Specs
 - [`configuration.md`](configuration.md) — Unified Service/Device configuration files, `matrix config` CLI, reload classes, rolling-update pre-flight, and how to decide config file vs database vs wiring
 - [`antigravity-provider-plan.md`](antigravity-provider-plan.md) — Proposed Antigravity CLI Provider: consumer-subscription account-risk boundary, feasibility spike and phases; not implemented
-- [`antigravity-real-accounts-design.md`](antigravity-real-accounts-design.md) — Antigravity real accounts on OVH — design (account sandbox identities, split execution, controls)
-- [`antigravity-sudo-host-ipv4-egress-2026-12-06.md`](antigravity-sudo-host-ipv4-egress-2026-12-06.md) — Direct-native Antigravity `sudo` parity on Linux workstations via root-managed `user-<uid>.slice` cgroup v2 eBPF `IPAddressDeny=::/0` firewall and live kernel verification
+- [`antigravity-real-accounts-design.md`](antigravity-real-accounts-design.md) — Antigravity real accounts on Studio — design (account sandbox identities, split execution, controls)
 - [`antigravity-colocated-in-place-non-git-2026-12-06.md`](antigravity-colocated-in-place-non-git-2026-12-06.md) — Protocol 70 support for registered non-Git in-place workspaces in Antigravity `direct-native` colocated mode while preserving Git worktree isolation
 - [`antigravity-native-steering-and-parity-2026-12-06.md`](antigravity-native-steering-and-parity-2026-12-06.md) — Native mid-turn steering (`_session/steering` to concurrent `session/prompt` handoff), `direct-native` `args` fallback, `wrapUpSteering` cleanup, and tool-card parity for Antigravity (`agy 1.5.22`)
 - [`antigravity-parity-round-2.md`](antigravity-parity-round-2.md) — Antigravity parity with Claude Code and Codex, round 2a (implemented): confirmed subagent model labels, the built-in skills note scoped to the recipient's tools and Web provider labels, shipped as a Plugin and a Web release; post-edit diagnostics, steering, user MCP servers and plan mode deferred to round 3 as redesign requirements
 - [`antigravity-steering-r1-design.md`](antigravity-steering-r1-design.md) — Antigravity wrap-up steering (R1) queue-backed design on top of C-auth: provider-identity `wrap_up_steering` gate, existing C-auth front-of-queue Owner delivery, stateless bounded/coalesced target-fenced `WrapUpHint`, turn-bound once-per-turn facade advisory note, shared `COWBOY_WS` compaction alignment, proxy-local root Stop cleanup barrier, and mixed-version/rollback contract
 - [`antigravity-post-edit-r4-design.md`](antigravity-post-edit-r4-design.md) — Antigravity post-edit diagnostics (R4) design (rev 9, implemented): independent authenticated HTTPS pull (`POST /api/machine/post-edit-inspect` with per-connection secret token, zero runtime-Machine primary WS traffic, outer Machine 53 unchanged) over descriptor-gated local `/diagnostics` WS on `/run/cowboy-exec.sock` and `Runtime 9` Broker frames, reusing existing `SessionReadScope` / `code.post_edit` parity (including target-side `AdapterRequest` on loopback/target Machine) without modifying `execution_host` or `zed-adapter`, observation-only diagnostics split with atomic post-lock authorization and sole baseline commit, per-target settlement permits, serialized per-file monotonic baselines, `beforeSend` pre-effect re-auth, BOM-excluded LF-SHA256 parity, terminal-only unambiguous Web diffs, unified single-owner `serveMcp` handoff, canary-only `--canary-trace-file` stdout proof, and populated-ledger fallback verification
 - [`antigravity-user-mcp-r2-design.md`](antigravity-user-mcp-r2-design.md) — Antigravity User MCP Servers (R2) design (Revision 4): owner-approved Option 1 same-UID parity, target-local `~/.claude.json` resolution with neutral external cwd and `envPolicy.inherit="none"`, fail-closed `managerGate` with live-reloadable `[execution]` switches, keeper-authoritative `cowboy/stopUserMcp` under `cowboy-worker-mcp-user-*` prefix, Schema-1 sentinel durability (`>= f2aa86175` floor), registration-timed correlated `cowboyAck` (`15 s` / `MAX_ACK=8`), demand-triggered Phase 2, and zero `components/wire/src` churn
-- [`antigravity-d3-background-commands.md`](antigravity-d3-background-commands.md) — Antigravity D3 cross-turn background commands and `agy` Orchestrator support (Stage 1 design, Revision 9): Controller-owned `background_commands` + `background_command_notices` (guarded `ON DELETE CASCADE`, full `managed_call_notices` parity, synchronous `<= 5 s` `Start` spawn ack + single completion delivery path, 30 s online reconciliation of all `running` rows + 10 m full-manifest sweep) over `matrix_execute`/`matrix_read`/`matrix_receipt` with `PermissionBehavior`, capability-gated `background` schema, and facade subagent policy; standalone Target Machine `background_commands::Manager` (Machine 57, SHA-256 `Namespace`-scoped state, staged `renameat2(RENAME_NOREPLACE)` claims, split control/wait lanes, retryable finite-limit slice self-probe, zero Runtime bump, zero `execution_host` keeper coupling) running each job in true sibling `cowboy-background.slice` (`MemoryHigh=infinity`, hard `MemoryMax=20G`, excluded from `cowboy-agents.slice` headroom, core `cgroup.freeze`/`cgroup.kill` on child `task/` without `subtree_control`, surviving Machine restarts) with minimal PID-1 init supervising PID-2 shell, fresh `/proc`, disk-backed per-job `/tmp` + rw `/tmp/cowboy-gate-slots` parity, and read-only masks over `/sys/fs/cgroup`, `/run/user/<uid>`, `/run/cowboy`, `state_dir`, and Machine sockets; Clear CAS on `session_widget_clears.generation`, async local/bound Close confirmation, full revocation serialization across `BeginRevocation`/`pass.rs:126`/`revocation.rs:54`/`completion.rs`/`provider_account_controls`, 4-step Hawk rollout verifying rev-to-rev `cowboy-execution-runtime.executorDigest`, and M2 Orchestrator conservative quota attribution, turn-bound 429 scoping, plugin-manifest-derived `agy` build with zero-outage legacy handling, and acceptance gate
+- [`antigravity-d3-background-commands.md`](antigravity-d3-background-commands.md) — Antigravity D3 cross-turn background commands and `agy` Orchestrator support (Stage 1 design, Revision 9): Controller-owned `background_commands` + `background_command_notices` (guarded `ON DELETE CASCADE`, full `managed_call_notices` parity, synchronous `<= 5 s` `Start` spawn ack + single completion delivery path, 30 s online reconciliation of all `running` rows + 10 m full-manifest sweep) over `matrix_execute`/`matrix_read`/`matrix_receipt` with `PermissionBehavior`, capability-gated `background` schema, and facade subagent policy; standalone Target Machine `background_commands::Manager` (Machine 57, SHA-256 `Namespace`-scoped state, staged `renameat2(RENAME_NOREPLACE)` claims, split control/wait lanes, retryable finite-limit slice self-probe, zero Runtime bump, zero `execution_host` keeper coupling) running each job in true sibling `cowboy-background.slice` (`MemoryHigh=infinity`, hard `MemoryMax=20G`, excluded from `cowboy-agents.slice` headroom, core `cgroup.freeze`/`cgroup.kill` on child `task/` without `subtree_control`, surviving Machine restarts) with minimal PID-1 init supervising PID-2 shell, fresh `/proc`, disk-backed per-job `/tmp` + rw `/tmp/cowboy-gate-slots` parity, and read-only masks over `/sys/fs/cgroup`, `/run/user/<uid>`, `/run/cowboy`, `state_dir`, and Machine sockets; Clear CAS on `session_widget_clears.generation`, async local/bound Close confirmation, full revocation serialization across `BeginRevocation`/`pass.rs:126`/`revocation.rs:54`/`completion.rs`/`provider_account_controls`, 4-step Workshop rollout verifying rev-to-rev `cowboy-execution-runtime.executorDigest`, and M2 Orchestrator conservative quota attribution, turn-bound 429 scoping, plugin-manifest-derived `agy` build with zero-outage legacy handling, and acceptance gate
 - [`antigravity-m3-complete-subagents.md`](antigravity-m3-complete-subagents.md) — Stage 2 (M3) Complete Antigravity Subagents design (Revision 2): unified 5-tool surface (`Subagent`, `SendSubagentMessage`, `ManageSubagents`, `DefineSubagent`, `StopSubagent`) backed by two cleanly separated tiers — Tier A fast in-turn proxy-hosted reusable subagents with per-channel read-only/MCP enforcement and bounded idle LRU, and Tier B Controller-owned durable cross-turn & isolated-worktree (`share`/`branch` via existing Machine protocol 54+ `PrepareWorkspaceRequest`) subagent sessions with `subagent-notice:` durable wakeup, `SUBAGENT_UPDATE` UI anchors, depth-1 recursion guard, and Clear/Close/Delete/Revocation fences
 - [`antigravity-stage3-swarm-design.md`](antigravity-stage3-swarm-design.md) — Stage 3 Matrix-Hosted Swarm design (Revision 5; its Controller storage and coordinator were replaced by the `swarm` actor): Controller-owned durable multi-agent Message Board (`#seq`, channels, `swarm_read_cursors` UPSERT per-channel `(last_read_seq, delivered_seq, pending_wake_seq)` watermarks with contiguous-only `since` advancement, `@mention`/`@all`, atomic `claim_next` task queue with kill/fail requeue, Overview plan), capacity-gated Owner-Paced Async Wakeup via shared `notice_delivery.rs` + `projection.rs::NOTICE_TABLES` (`parent_session_id`, oldest-first contiguous `covered_cursors_json` advancing `delivered_seq` strictly on `turn_completed`, post-commit `TurnEnd` hook, coordinator budget/cooldown with persisted one-shot alert override), deterministic 180 s Stall Watchdog (including hibernated coordinators), immutable `participant_id` authority & `:member_id` REST routes, depth-2 helper hierarchy, isolated `inherit`/`share`/`branch` worktrees via existing `Action::Prepare` (zero `executorDigest` bump), trusted `StartSession.swarm_policy` (Machine protocol 59, exhaustive `EnsureSession`/`RecoverExecutionSession`/`ReadmitAccountSession` gate), unified `is_orchestrated_child` gate + grep ratchet & shared `child_capacity` global lock order, transactional `write_fence` + durable `held` Stop/Resume (including `starting -> working` fence) vs destructive Kill, compact 2-tool `Swarm`/`SwarmBoard` Antigravity MCP facade, and Desktop/Mobile Swarm UI
 - [`antigravity-stage4-run-workflow-design.md`](antigravity-stage4-run-workflow-design.md) — Stage 4 Target-hosted `run_workflow` design (Revision 4, implemented): Python workflow orchestration on Target Machine inside isolated `cowboy-background.slice` (bwrap + read-only `runtime.py` mount + relative `lease_file` self-fence + authenticated Unix socket bridge), Machine protocol 60 (`Workflow`, `WorkflowResponse`, `WorkflowCapability`, `WorkflowTerminal`, `WorkflowRpc` with `run_incarnation`), Controller-owned durable `workflows`/`workflow_agents`/`workflow_events`/`workflow_rpc_receipts`/`workflow_notices` (strict `sync_wait_reserved` lease handoff, bounded capacity waits, strict draft-07 schema validation, turn-token-authenticated `Finish` with pre-Finish clean-git check and post-commit `TurnEnd` settlement, confirmed cleanup gating account revocation), trusted `WorkflowAgentLaunchPolicy` mutual exclusion, `RunWorkflow`/`StopWorkflow`/`Finish` Antigravity ACP facade tools (`antigravity 0.2.59`, release `3.179.0`), and Desktop/Mobile Workflows UI panel
-- [`phase2-antigravity-direct-tasks-acpv2-plan.md`](phase2-antigravity-direct-tasks-acpv2-plan.md) — Proposed Phase 2 design and phased execution plan (Revision 4, post-Phase 1 commit `10168fd43`, 3-round Astra Max audited): Antigravity Direct Native Mode on Linux (Option 2A vs 2B owner trust-boundary gate, Hawk/Falcon via repeated `--provider-runtime-machine` flags, `agy 1.5.22` two-stage probes & canary acceptance, full `[R3-3]` Landlock/systemd confinement profile per role, single-UUID-safe per-session SQLite/WAL storage & layout-aware purge rollback fence, single-use bound approvals + plan-mode read-only process switch, `ColocatedPendingV1 -> ColocatedBindingV1` CAS, uniform 4-combination Tier A/B confinement + child-launch deadlock guard, start-correlated worker pins), independent 5-gate MacBook Air/Darwin track, Unified Matrix Tasks UI (21-consumer matrix with DB-transactional reversible Trash preservation, per-owner/source `reports_worker_pins` without `.or()` fallback, entity-typed & assignment-scoped identities, durable worker observations + boot-epoch watermark across Controller restart, Target progress subscription + passive `no-store` HTTP/WS + `can_mutate` Stop, 4-caller unified fenced `CancelTurn` with ACP delivery reconciliation), Rust-broker tool provenance & capability-gated MCP demotion, and negotiated ACP v2 driver (`LowerVersion`/`-32022` fresh-v1 downgrade, outward v1 `acp_bridge.rs` normalization, Codex decoupled open run + orthogonal axes + `idempotencyKey`, source-built Claude v2 `_session/steering` delta & waiter-held 0-completion-turn keeper Bash Stop); design, not implemented
+- [`phase2-antigravity-direct-tasks-acpv2-plan.md`](phase2-antigravity-direct-tasks-acpv2-plan.md) — Proposed Phase 2 design and phased execution plan (Revision 4, post-Phase 1 commit `10168fd43`, 3-round Astra Max audited): Antigravity Direct Native Mode on Linux (Option 2A vs 2B owner trust-boundary gate, Workshop/Attic via repeated `--provider-runtime-machine` flags, `agy 1.5.22` two-stage probes & canary acceptance, full `[R3-3]` Landlock/systemd confinement profile per role, single-UUID-safe per-session SQLite/WAL storage & layout-aware purge rollback fence, single-use bound approvals + plan-mode read-only process switch, `ColocatedPendingV1 -> ColocatedBindingV1` CAS, uniform 4-combination Tier A/B confinement + child-launch deadlock guard, start-correlated worker pins), independent 5-gate laptop/Darwin track, Unified Matrix Tasks UI (21-consumer matrix with DB-transactional reversible Trash preservation, per-owner/source `reports_worker_pins` without `.or()` fallback, entity-typed & assignment-scoped identities, durable worker observations + boot-epoch watermark across Controller restart, Target progress subscription + passive `no-store` HTTP/WS + `can_mutate` Stop, 4-caller unified fenced `CancelTurn` with ACP delivery reconciliation), Rust-broker tool provenance & capability-gated MCP demotion, and negotiated ACP v2 driver (`LowerVersion`/`-32022` fresh-v1 downgrade, outward v1 `acp_bridge.rs` normalization, Codex decoupled open run + orthogonal axes + `idempotencyKey`, source-built Claude v2 `_session/steering` delta & waiter-held 0-completion-turn keeper Bash Stop); design, not implemented
 - [`phase2-remaining-execution-plan.md`](phase2-remaining-execution-plan.md) — Retained Phase 2 execution record (all five source tasks integrated at f9d2c9c08); owner-gated supervisor and native acceptance work remains
-- [`antigravity-login-once-plan.md`](antigravity-login-once-plan.md) — Owner-approved plan: vault-backed Antigravity login (sign in once for every Machine), migration of the existing native login, and native agy on Hawk
 - [`antigravity-linux-supervisor-design.md`](antigravity-linux-supervisor-design.md) — Linux restricted-role supervision options, plan-mode and child confinement, and A1/A2 evidence requirements
 - [`antigravity-direct-native-parity-2026-12-06.md`](antigravity-direct-native-parity-2026-12-06.md) — Decision-complete delegation plan for Antigravity direct-native parity (environment forwarding, custom-agent staging, tool cards, pin release, auto mode mapping, colocated MCP bindings, and writable-mode deny-list)
 - [`antigravity-direct-native-post-edit-and-tasks-2026-12-07.md`](antigravity-direct-native-post-edit-and-tasks-2026-12-07.md) — Decision-complete delegation plan for Antigravity direct-native post-edit LSP diagnostics delivery (`code.post_edit`) and fine-grained `DirectNativeObserved` background task reporting with precise worker pin lifecycle cleanup
 - [`legacy-card-retirement.md`](legacy-card-retirement.md) — Retiring the legacy default usage cards (Lynx, Pika, Fox, Mole): removed vs kept code, historical `default` sessions, credential wipes, browser share migration and the Controller startup gate
-- [`execution-environments.md`](execution-environments.md) — Native remote execution, ownership, staged acceptance and OVH egress/context audit
+- [`execution-environments.md`](execution-environments.md) — Native remote execution, ownership, staged acceptance and Studio egress/context audit
 - [`uncertain-effect-recovery.md`](uncertain-effect-recovery.md) — Uncertain target effects across Controller restarts: incident root cause (executor's 30 s closed-process retention), facade settlement by observation, Controller drain, worker receipts and recovery UX
-- [`host-isolation-design.md`](host-isolation-design.md) — Proposed heartbeat stall attribution (L0), deferred worker/adapter split and liveness-lane requirements, and binding requirements for a later control-UID/peer-credential identity boundary on Hawk and OVH; design, not implemented
+- [`host-isolation-design.md`](host-isolation-design.md) — Proposed heartbeat stall attribution (L0), deferred worker/adapter split and liveness-lane requirements, and binding requirements for a later control-UID/peer-credential identity boundary on Workshop and Studio; design, not implemented
 - [`heartbeat-gap-repro.md`](heartbeat-gap-repro.md) — L0-b VM reproduction matrix for worker heartbeat gaps: harness, scaled slice shape, cases and the 2026-11-23 results
 - [`execution-connection-recovery.md`](execution-connection-recovery.md) — Machine heartbeat, native handshake and execution lifetime recovery, including Retry preflight
-- [`remote-session-disaster-recovery.md`](remote-session-disaster-recovery.md) — Proposed recovery contract, October 24 incident audit, durable ACK gaps, per-session reconciliation and fault acceptance matrix; not implemented or activated
-- [`session-start-latency-2026-10-09.md`](session-start-latency-2026-10-09.md) — Remote Claude start stalls: single-flow Machine transport saturated by bulk writes, credit pacing, one-command startup survey and measurements
 - [`agent-api.md`](agent-api.md) — Matrix MCP: dynamic product control catalog, session/history/usage reads, durable receipts, coverage ledger and protocol 30–32 compatibility
 - [`evals.md`](evals.md) — Matrix Evals ledger, capture, projector and retention health
 - [`durable-session-notices.md`](durable-session-notices.md) — Durable session notices design (Step B draft, not implemented; open prerequisites listed): restart-safe `queue.submit`/`sessions.create` `notify:true` watches settled from committed evidence, tracked `session-notice:` notice kind with recovery, bounded approval/question/no-progress reminders, planner/executor policy in skills
@@ -82,7 +81,6 @@ part of the primary phone/desktop product path.
 - [`superagent-patterns.md`](superagent-patterns.md) — Proposed global/workspace/project pattern profiles, Markdown contracts, evidence-based refinement, adoption and supervision boundaries
 - [`examples/superagent-patterns/global.md`](examples/superagent-patterns/global.md) — Inactive example: owner-global pattern selection
 - [`examples/superagent-patterns/observed-columbus.md`](examples/superagent-patterns/observed-columbus.md) — Inactive observed-pattern setup or learning template
-- [`examples/superagent-patterns/observed-suger.md`](examples/superagent-patterns/observed-suger.md) — Inactive observed-pattern setup or learning template
 - [`examples/superagent-patterns/observed-cowboy.md`](examples/superagent-patterns/observed-cowboy.md) — Inactive observed-pattern setup or learning template
 - [`examples/superagent-patterns/learning-candidate-template.md`](examples/superagent-patterns/learning-candidate-template.md) — Inactive observed-pattern setup or learning template
 - [`examples/superagent-patterns/patterns/scope-continuation.md`](examples/superagent-patterns/patterns/scope-continuation.md) — Inactive historical-usage pattern candidate or analysis
@@ -94,12 +92,9 @@ part of the primary phone/desktop product path.
 - [`examples/superagent-patterns/patterns/resource-closeout.md`](examples/superagent-patterns/patterns/resource-closeout.md) — Inactive historical-usage pattern candidate or analysis
 - [`examples/superagent-patterns/observed-global.md`](examples/superagent-patterns/observed-global.md) — Inactive historical-usage pattern candidate or analysis
 - [`examples/superagent-patterns/observed-routing.md`](examples/superagent-patterns/observed-routing.md) — Inactive historical-usage pattern candidate or analysis
-- [`superagent-usage-patterns-2026-11.md`](superagent-usage-patterns-2026-11.md) — Inactive historical-usage pattern candidate or analysis
-- [`examples/superagent-patterns/suger.md`](examples/superagent-patterns/suger.md) — Inactive example: Suger workspace profile
 - [`examples/superagent-patterns/columbus.md`](examples/superagent-patterns/columbus.md) — Inactive example: Columbus workspace profile
 - [`examples/superagent-patterns/cowboy.md`](examples/superagent-patterns/cowboy.md) — Inactive example: Matrix project procedure replacement
 - [`examples/superagent-patterns/patterns/follow-through.md`](examples/superagent-patterns/patterns/follow-through.md) — Inactive example: generic authorized-delivery supervision
-- [`examples/superagent-patterns/patterns/suger-delivery.md`](examples/superagent-patterns/patterns/suger-delivery.md) — Inactive example: Suger company-project delivery ownership
 - [`examples/superagent-patterns/patterns/columbus-delivery.md`](examples/superagent-patterns/patterns/columbus-delivery.md) — Inactive example: Columbus and external-project delivery routing
 - [`examples/superagent-patterns/patterns/cowboy-delivery.md`](examples/superagent-patterns/patterns/cowboy-delivery.md) — Inactive example: Matrix component release evidence
 - [`context-rollover.md`](context-rollover.md) — Renewing an idle session's agent context after the Provider prompt cache expired: measured presets, digest preamble and on-demand history reads
@@ -124,12 +119,6 @@ part of the primary phone/desktop product path.
 - [`review-generation-binding.md`](review-generation-binding.md) — Binding of review preset selection, claim, re-pin, configuration, recovery and reuse to one Provider generation
 - [`review-routing.md`](review-routing.md) — Review tiers (high, routine, verify), cost mode and project risk guidance that choose managed reviewer presets
 - [`managed-native-capabilities.md`](managed-native-capabilities.md) — General Calls extension contract, on-demand image generation/editing, isolated native profiles, verified cross-machine artifacts and token costs
-- [`releases/antigravity-3-113-rollout-2026-11-18.md`](releases/antigravity-3-113-rollout-2026-11-18.md) — Component release 3.113.0 fleet rollout — 2026-11-18
-- [`releases/antigravity-isolation-3-115-rollout-2026-11-18.md`](releases/antigravity-isolation-3-115-rollout-2026-11-18.md) — Component release 3.115.0 rollout (Antigravity account isolation) — 2026-11-18
-- [`releases/antigravity-plan-3-116-rollout-2026-11-19.md`](releases/antigravity-plan-3-116-rollout-2026-11-19.md) — Component release 3.116.0 rollout (Antigravity plan and Gemini cards) — 2026-11-19
-- [`releases/antigravity-facade-rtt-3-135-rollout-2026-11-22.md`](releases/antigravity-facade-rtt-3-135-rollout-2026-11-22.md) — Component release 3.135.0 rollout (Antigravity facade round trips) — 2026-11-22
-- [`releases/antigravity-subagents-3-134-rollout-2026-11-22.md`](releases/antigravity-subagents-3-134-rollout-2026-11-22.md) — Component release 3.134.0 rollout (Antigravity subagents) — 2026-11-22
-- [`releases/native-calls-images-2026-10-18.md`](releases/native-calls-images-2026-10-18.md) — Native image Calls source, signed Plugin closure, exact-artifact validation, worker maintenance and recovery boundaries
 - [`requirements.md`](requirements.md) — Canonical CR and named-section pointer table; historical contract preserved in Git
 - [`secure-connectivity-design.md`](secure-connectivity-design.md) — Option 1 security/reliability priorities and deferred Option 2 roadmap with unresolved PWA bootstrap questions
 - [`plugin-spatiotemporal-design.md`](plugin-spatiotemporal-design.md) — Target architecture: fixed core, typed components and Plugin composition across Service/Machine; first read-only structural slice implemented
@@ -152,30 +141,10 @@ part of the primary phone/desktop product path.
 
 ### Architecture
 
-- [`remote-tools-coverage-audit-2026-10-05.md`](remote-tools-coverage-audit-2026-10-05.md) — Claude/Codex remote capability gaps, native extension candidates and fault-injection acceptance matrix
-- [`releases/core-dependencies-2026-10-11.md`](releases/core-dependencies-2026-10-11.md) — Compatible Cargo and Web dependency updates, the toolchains and majors retained with their reasons, and remote acceptance
-- [`releases/session-extension-plugins-2026-10-16.md`](releases/session-extension-plugins-2026-10-16.md) — matrix and review as session extension Plugins, component release 3.53.0, OVH rollout and the pending Hawk worker pin
-- [`releases/agent-runtimes-2026-10-11.md`](releases/agent-runtimes-2026-10-11.md) — Claude 2.1.296, Codex 0.160.1 with ACP 2.2.2, Gemini 0.63.0 and Grok 1.0.50; component release 3.49.0, native difference table and remote acceptance
-- [`releases/agent-runtimes-2026-10-28.md`](releases/agent-runtimes-2026-10-28.md) — Claude Code 2.1.312, Codex 0.164.0 with ACP 2.3.0 and Grok 1.0.70 upgrades
-- [`releases/agent-runtimes-2026-10-30.md`](releases/agent-runtimes-2026-10-30.md) — Claude Code 2.1.314 with ACP 0.99.1, Codex 0.165.0 with ACP 2.5.0 and dsh rc.5; component release 3.71.0
-- [`releases/agent-runtimes-2026-11-10.md`](releases/agent-runtimes-2026-11-10.md) — Claude Code 2.1.321 (Fable 5.2) with ACP 0.102.0, idle compaction kept off; component release 3.107.0
-- [`releases/agent-runtimes-2026-11-17.md`](releases/agent-runtimes-2026-11-17.md) — Claude Code 2.1.326 with ACP 0.107.3 (v1 path, owner-only cycle naming), Grok 1.0.77, dsh 0.2.2-rc.1; component release 3.109.0, installed on all four Machines
 - [`releases/agent-runtimes-2026-11-22.md`](releases/agent-runtimes-2026-11-22.md) — Claude Code 2.1.330 with ACP 0.109.1, Codex 0.171.0 with ACP 2.9.0 (version delta dropped), Grok 1.0.92, agy 1.5.14 (withdrawn, then re-admitted with a request barrier); component releases 3.137.0, 3.138.0 and 3.139.0
-- [`releases/machine-browser-1.0.7-2026-11-17.md`](releases/machine-browser-1.0.7-2026-11-17.md) — machine-browser 1.0.7 drops Chrome 157 Optimization Guide models (profile 53 → 6.5 MB) and the OVH Machine host update to SDK 1.16.0
-- [`releases/machine-browser-lifecycle-2026-11-24.md`](releases/machine-browser-lifecycle-2026-11-24.md) — Machine browser lifecycle fixes: room for an open on a full Machine, a saved stop ahead of the runtime cap, the real stop time and reason, released to Hawk and the OVH Machine host
 - [`releases/codex-0169-2026-11-18.md`](releases/codex-0169-2026-11-18.md) — Native Codex 0.169.1 (GPT-6.2) ahead of ACP 2.7.0 through the `native-codex-version` delta; component release 3.114.0 and 6.2 Recommended presets
 - [`releases/codex-runtime-2026-11-17.md`](releases/codex-runtime-2026-11-17.md) — Codex 0.166.0 with ACP 2.7.0, rebased adapter patch, 0.169.0 retained until ACP declares it, and Codex remote acceptance
-- [`releases/credential-probe-backoff-2026-10-31.md`](releases/credential-probe-backoff-2026-10-31.md) — failed credential probe backoff, usage after re-login, Ultra badge; Claude Code 3.20.22 and component release 3.73.0
-- [`releases/gemini-retirement-2026-10-30.md`](releases/gemini-retirement-2026-10-30.md) — Gemini retired from source, component release 3.72.0 and its fleet rollout
-- [`releases/acp-subagents-2026-10-31.md`](releases/acp-subagents-2026-10-31.md) — ACP subagents, form previews and countdowns, URL elicitation completion; fleet rollout
-- [`releases/steer-native-cycle-2026-10-29.md`](releases/steer-native-cycle-2026-10-29.md) — Steer joins a cycle Claude starts on its own after a background task
-- [`releases/acp-typed-updates-elicitation-2026-10-29.md`](releases/acp-typed-updates-elicitation-2026-10-29.md) — typed compaction, notices and elicitation; ACP SDK 3.6
-- [`releases/agent-runtimes-send-2026-10-18.md`](releases/agent-runtimes-send-2026-10-18.md) — runtime upgrade candidates, compatibility constraints and explicit send delivery design
-- [`releases/bun-toolchain-2026-10-10.md`](releases/bun-toolchain-2026-10-10.md) — Bun toolchain, component release 3.45.0, six Agent Plugins republished with byte-identical runtimes; Zed 1.20.6 built but not published
-- [`releases/remote-parity-2026-10-05.md`](releases/remote-parity-2026-10-05.md) — OVH Claude 3.4.8 output/cancellation fixes, exact acceptance and retained parity gaps
 
-- [`cowboy-ovh-efficiency-2026-10-04.md`](cowboy-ovh-efficiency-2026-10-04.md) — Current cross-host SSH timings, real-session history, recurring usage preparation and scoped optimization order
-- [`ovh-native-execution-efficiency-2026-10-04.md`](ovh-native-execution-efficiency-2026-10-04.md) — Live Codex Remote/Claude Mods bindings, reproducible RPC amplification and Controller-to-OVH optimization priorities
 - [`claude-target-range-reads.md`](claude-target-range-reads.md) — Target-authoritative range reads, whole-file conflict stamps and safe bounded state cleanup
 - [`remote-file-buffers.md`](remote-file-buffers.md) — Hash-checked splice writes from verified Device copies, with configurable exclusions and cleanup on both sides
 - [`architecture/00-overview.md`](architecture/00-overview.md) — Current system topology and component map
@@ -185,11 +154,10 @@ part of the primary phone/desktop product path.
 - [`architecture/02-core-hub.md`](architecture/02-core-hub.md) — Authoritative session state, ordering, queues, and fan-out
 - [`architecture/03-supervisor.md`](architecture/03-supervisor.md) — Machine routing, detached-worker lifetime, and restart recovery
 - [`architecture/04-providers.md`](architecture/04-providers.md) — Provider packages, launch generations, behavior, and compatibility fallback
-- [`side-questions.md`](side-questions.md) — Ephemeral BTW side-question capability negotiation and DeepSeek source release notes
+- [`side-questions.md`](side-questions.md) — Side questions (BTW): surfaces, failure reasons and log, where they are not offered, and DeepSeek source release notes
 - [`architecture/05-storage.md`](architecture/05-storage.md) — PostgreSQL/SQLite store, write-behind, pagination, and retention
 - [`architecture/session-residency.md`](architecture/session-residency.md) — Canonical session residency requirements and historical phase/acceptance record
 - [`persistence-admission.md`](persistence-admission.md) — Bounded FIFO admission, oversized/control reservations, shutdown drain and explicit loss limits
-- [`releases/persistence-admission-2026-09-16.md`](releases/persistence-admission-2026-09-16.md) — Controller admission repair, healthy new persistence epoch, retained worker/native processes and historical loss limits
 - [`architecture/06-server-api.md`](architecture/06-server-api.md) — REST, WebSocket, runtime SPA files, and session reload
 - [`architecture/08-memory.md`](architecture/08-memory.md) — Canonical Zion integration and native-memory boundary pointers
 - [`architecture/09-frontend.md`](architecture/09-frontend.md) — React state, durable draft delivery, transcript, composer, PWA, and native-shell contracts
@@ -222,77 +190,26 @@ part of the primary phone/desktop product path.
 - [`browser-wireguard-transport.md`](browser-wireguard-transport.md) — Deferred research: browser WASM/WSS runtime evidence and unresolved application integration
 - [`plugin-components.md`](plugin-components.md) — Plugin manifests, shared component ownership, and coordinated versioning
 - [`product-sync-datasets.md`](product-sync-datasets.md) — Immutable Service/user browser datasets, version-fenced outboxes, explicit legacy recovery and Controller/Web rollout
-- [`releases/dataset-bound-maintenance-2026-09-15.md`](releases/dataset-bound-maintenance-2026-09-15.md) — Activated dataset-bound Controller/Web, compatible cold floor, independent Machine maintenance and scoped worker evidence
 - [`plugin-lifecycle-history.md`](plugin-lifecycle-history.md) — Bounded typed core install/uninstall history and independent resolution, with no replay authority
-- [`plugin-session-deletion-journal.md`](plugin-session-deletion-journal.md) — Terminal Session records, component reader floor, bounded recovery and Hawk writer admission
-- [`plugin-activation-authority.md`](plugin-activation-authority.md) — Independent old-tool authority audit and selected trusted-administrator scope; stronger isolation remains unimplemented
-- [`releases/plugin-session-deletion-reader-2026-10-03.md`](releases/plugin-session-deletion-reader-2026-10-03.md) — Initial bounded reader, IPC fixtures and Hawk writer-disabled activation
-- [`releases/plugin-session-deletion-compatibility-2026-10-03.md`](releases/plugin-session-deletion-compatibility-2026-10-03.md) — Immutable reader declarations and component activation/rollback admission
-- [`releases/plugin-session-deletion-floor-2026-10-03.md`](releases/plugin-session-deletion-floor-2026-10-03.md) — Root-owned durable reader floor, live undeclared-artifact refusal and same-generation recovery fixtures
-- [`experiments/plugin-session-deletion-process-2026-10-03.md`](experiments/plugin-session-deletion-process-2026-10-03.md) — Disposable broker SIGKILL/reopen and storage-failure acceptance; production writer stays disabled
-- [`experiments/plugin-session-deletion-releases-2026-10-03.md`](experiments/plugin-session-deletion-releases-2026-10-03.md) — Exact immutable old/new reader releases, 31-process upgrade/rollback/refusal matrix and native ELF digests
-- [`releases/plugin-session-deletion-portable-2026-10-03.md`](releases/plugin-session-deletion-portable-2026-10-03.md) — Portable host/launcher refusal for terminal state and rejected-Welcome restart protection; writer stays disabled
-- [`releases/plugin-bootstrap-guard-2026-10-03.md`](releases/plugin-bootstrap-guard-2026-10-03.md) — Pre-copy bootstrap compatibility probe and exact legacy launcher refresh/old-installer authority controls
-- [`releases/plugin-bootstrap-snapshot-2026-10-03.md`](releases/plugin-bootstrap-snapshot-2026-10-03.md) — Shared bootstrap probe/install bundle and mutable caller-path replacement acceptance
-- [`releases/plugin-machine-repair-2026-10-03.md`](releases/plugin-machine-repair-2026-10-03.md) — Exact failed Machine transaction repair with same-generation reader admission
-- [`releases/plugin-owner-state-2026-10-03.md`](releases/plugin-owner-state-2026-10-03.md) — Bounded regular-file owner state and closed journal/receipt/reader fields
-- [`releases/plugin-transaction-identity-2026-10-03.md`](releases/plugin-transaction-identity-2026-10-03.md) — Durable transaction ID validation and verified owner activation after observation repair and authorized probe retirement
-- [`releases/plugin-journal-phase-2026-10-03.md`](releases/plugin-journal-phase-2026-10-03.md) — Closed journal phase admission and explicit selected-target authority before automatic recovery
-- [`releases/plugin-maintenance-authority-2026-10-04.md`](releases/plugin-maintenance-authority-2026-10-04.md) — Durable maintenance authority validation for journals and receipts before recovery acceptance
-- [`releases/plugin-store-root-2026-10-04.md`](releases/plugin-store-root-2026-10-04.md) — Canonical durable release roots and verified owner activation after authorized terminal-task retirement
-- [`releases/plugin-rollback-predecessor-2026-10-04.md`](releases/plugin-rollback-predecessor-2026-10-04.md) — Same-lane manifest admission before ordinary rollback restoration and verified owner activation
-- [`releases/plugin-installed-owner-2026-10-04.md`](releases/plugin-installed-owner-2026-10-04.md) — Supported dispatch pinned to the installed immutable owner, retired candidate transactions and preserved sudo policy
-- [`releases/plugin-portable-reader-claim-2026-10-04.md`](releases/plugin-portable-reader-claim-2026-10-04.md) — Signed read-only portable reader declaration and preserved legacy transcript; state admission remains closed
-- [`releases/plugin-signed-bootstrap-bundle-2026-10-04.md`](releases/plugin-signed-bootstrap-bundle-2026-10-04.md) — Authenticated three-program portable package before guard execution; floored refresh and recovery remain closed
-- [`releases/plugin-bootstrap-startup-authentication-2026-10-04.md`](releases/plugin-bootstrap-startup-authentication-2026-10-04.md) — Retained signed bootstrap evidence and installer-owned verification before publisher code; floor recovery remains closed
-- [`releases/plugin-floored-signed-refresh-2026-10-04.md`](releases/plugin-floored-signed-refresh-2026-10-04.md) — Signed enrolled refresh preserves authenticated floor, anchor and cache selection; missing-cache recovery remains closed
-- [`releases/plugin-floor-selection-recovery-2026-10-04.md`](releases/plugin-floor-selection-recovery-2026-10-04.md) — Explicit offline repair of missing selection pointers to the intact signed floor anchor; lost-anchor recovery remains closed
-- [`releases/plugin-anchor-package-recovery-2026-10-04.md`](releases/plugin-anchor-package-recovery-2026-10-04.md) — Linux restoration of a completely absent anchor from its original floor-bound signed proof and artifact; damaged generations remain untouched
-- [`releases/plugin-anchor-quarantine-recovery-2026-10-04.md`](releases/plugin-anchor-quarantine-recovery-2026-10-04.md) — Explicit original-proof repair with retained damage outside cache pruning
-- [`releases/plugin-cache-streaming-authentication-2026-10-04.md`](releases/plugin-cache-streaming-authentication-2026-10-04.md) — Stream large cached artifacts at startup while preserving signed proof and floor authentication
-- [`releases/plugin-cache-key-input-2026-10-04.md`](releases/plugin-cache-key-input-2026-10-04.md) — Bounded regular publisher-key startup input and immutable key-link/FIFO refusal acceptance
-- [`releases/plugin-deletion-namespace-path-2026-10-04.md`](releases/plugin-deletion-namespace-path-2026-10-04.md) — Logical deletion namespace identity, linked-directory refusal and exact native controls
-- [`experiments/plugin-deletion-immutable-writer-2026-10-04.md`](experiments/plugin-deletion-immutable-writer-2026-10-04.md) — Independent private writer ELFs, actual reader bridge and nondeployable owner refusal
-- [`releases/plugin-deletion-owner-writer-admission-2026-10-04.md`](releases/plugin-deletion-owner-writer-admission-2026-10-04.md) — Installed host-owner writer declaration admission behind the durable reader floor; production writer remains disabled
-- [`releases/plugin-deletion-production-writer-2026-10-04.md`](releases/plugin-deletion-production-writer-2026-10-04.md) — Exact production writer binaries, 32 private-root IPC/authority groups and retained-generation Hawk activation
-- [`releases/plugin-portable-reader-floor-2026-10-04.md`](releases/plugin-portable-reader-floor-2026-10-04.md) — Portable monotonic reader floor and retained signed anchor; bootstrap/recovery and committed deletion admission stay closed
-- [`releases/plugin-host-startup-integrity-2026-10-04.md`](releases/plugin-host-startup-integrity-2026-10-04.md) — Offline portable cached-host signature, package and selection checks before exec; committed-state admission and writer remain closed
-- [`releases/plugin-host-cache-integrity-2026-10-04.md`](releases/plugin-host-cache-integrity-2026-10-04.md) — Signed staged Machine host bytes checked before probe and pointer publication; cached startup admission remains closed
-- [`releases/plugin-catalog-observer-2026-09-15.md`](releases/plugin-catalog-observer-2026-09-15.md) — Owned Catalog observation and verified Controller activation; actual candidate/predecessor/cold readers agree on 69 signed releases
+- [`plugin-session-deletion-journal.md`](plugin-session-deletion-journal.md) — Terminal Session records, component reader floor, bounded recovery and Workshop writer admission
 - [`plugin-service-sites.md`](plugin-service-sites.md) — Core-established Service identity and final Site checks for finite installation, telemetry and recovery transports
 - [`plugin-code-read-scopes.md`](plugin-code-read-scopes.md) — Session-scoped responses, connection-bound Zed operations, remaining buffer ownership gaps, bounded diff/file continuations and page ETags
 - [`plugin-native-buffer-leases.md`](plugin-native-buffer-leases.md) — Prepared native buffer references and exact Machine runtime retention; HTTP/Web integration and production maintenance remain separate
 - [`plugin-native-buffer-sync.md`](plugin-native-buffer-sync.md) — Installed private conditional synchronization; core authority and Review cutover remain separate
 - [`plugin-buffer-sync-owners.md`](plugin-buffer-sync-owners.md) — Private adapter exclusive ownership, one-use synchronization and retained unknown fences; no core write grant
-- [`releases/zed-native-sync-2026-09-16.md`](releases/zed-native-sync-2026-09-16.md) — Signed Zed 1.7.0 installation and separate Hawk Machine maintenance, exact native gates and bounded worker continuity
-- [`releases/zed-sync-owners-2026-09-16.md`](releases/zed-sync-owners-2026-09-16.md) — Signed Zed 1.8.0 ownership exclusion, Hawk upgrade retaining Code/worker processes, and a verified but unactivated Machine candidate
 - [`plugin-process-cleanup.md`](plugin-process-cleanup.md) — Core-owned process-group signals without PATH helpers, exact worker mapping and permission-failure fences
-- [`releases/plugin-process-cleanup-2026-09-16.md`](releases/plugin-process-cleanup-2026-09-16.md) — Activated Controller cleanup repair and eight-group actual Code installation acceptance; links the subsequent separate Machine activation
 - [`plugin-controller-buffer-owners.md`](plugin-controller-buffer-owners.md) — Product-owned Controller references, bounded admitted continuations and path-free original-owner cleanup; Review/native rollout remains separate
 - [`plugin-owned-buffer-reads.md`](plugin-owned-buffer-reads.md) — Closed original-owner diagnostic/symbol observations; lower-bound versions are not positional authority, with separate native rollout
 - [`plugin-buffer-client-owner.md`](plugin-buffer-client-owner.md) — Typed browser continuation owner, bounded transport and real StrictMode acceptance; ordinary Review cutover remains separate
 - [`plugin-buffer-product-context.md`](plugin-buffer-product-context.md) — Core identity/session-end integration, irreversible owner fencing and final local-outbox drain; no Review or native-generation cutover
-- [`releases/plugin-buffer-product-context-2026-09-16.md`](releases/plugin-buffer-product-context-2026-09-16.md) — Verified Web-only activation of product lifetime integration; 13 workers retained, with Review/native rollout still separate
-- [`releases/plugin-owned-buffer-reads-2026-09-16.md`](releases/plugin-owned-buffer-reads-2026-09-16.md) — Activated Controller observations and verified Zed diagnostic-protocol repair; 13 workers retained, with Machine/Code rollout separate
-- [`releases/plugin-controller-buffer-owners-2026-09-15.md`](releases/plugin-controller-buffer-owners-2026-09-15.md) — Verified Controller candidate and 20 new tests; historical publication blocker and later running-source follow-up
-- [`releases/agent-publication-2026-09-15.md`](releases/agent-publication-2026-09-15.md) — Six independent signed Agent publications, Linux/Mac gates, four actual Catalog readers and automatic adoption without component restart or Plugin installation
-- [`releases/claude-plan-usage-2026-09-16.md`](releases/claude-plan-usage-2026-09-16.md) — Initial native Anthropic usage publication and the subsequent subscriber correction
-- [`releases/agent-operator-upgrade-2026-09-16.md`](releases/agent-operator-upgrade-2026-09-16.md) — Live host Operator CLI, completed Claude Code 3.1.25 upgrade and verified Max plan progress
-- [`releases/plugin-native-buffer-leases-2026-09-15.md`](releases/plugin-native-buffer-leases-2026-09-15.md) — Verified Zed 1.3.0 and Machine candidates, 29 new tests and real signed-install/path-removal drain; no production activation
-- [`releases/plugin-code-read-scopes-2026-09-15.md`](releases/plugin-code-read-scopes-2026-09-15.md) — Verified scoped-code Controller activation with 15 workers retained
-- [`releases/plugin-buffered-code-reads-2026-09-15.md`](releases/plugin-buffered-code-reads-2026-09-15.md) — Verified buffered code-response and closed-request Controller activation with 16 workers retained
-- [`releases/plugin-file-page-scopes-2026-09-15.md`](releases/plugin-file-page-scopes-2026-09-15.md) — Scoped file continuations, page ETags, UTF-8 boundaries and verified Controller activation; remote adapter maintenance remains separate
-- [`releases/plugin-zed-operation-scopes-2026-09-15.md`](releases/plugin-zed-operation-scopes-2026-09-15.md) — Connection-bound Zed operations and verified Controller activation with 12 workers retained; cross-request resource recovery remains separate
-- [`releases/plugin-service-sites-2026-09-15.md`](releases/plugin-service-sites-2026-09-15.md) — Accepted Controller Site isolation, 807 immutable checks and production activation
 - [`plugin-spatiotemporal-design.md`](plugin-spatiotemporal-design.md) — Master target design for components, Plugins, Service/Machine scopes, authority, generations, state, effects, migration and acceptance gates
 - [`history/module-cycle-edges-2026-11.md`](history/module-cycle-edges-2026-11.md) — Phase 5.1 inventory of the former 37-module base-crate cycle: edges classified type, constant or behavioural, the port or move for each behavioural group
 - [`history/plugin-refactor-completion.md`](history/plugin-refactor-completion.md) — Current implementation, production-acceptance and independent-recovery exit checklist
 - [`plugin-domain-executor-binding.md`](plugin-domain-executor-binding.md) — The rule for binding resolved results to domain executors as the telemetry code states it, an inventory of which domains have it, and why no generic mechanism is built
 - [`plugin-state-lease-design.md`](plugin-state-lease-design.md) — Design (unimplemented, deliberately): the contract a state lease must satisfy, and the finding that no dataset has multiple holders so there is no consumer to build it for yet
 - [`plugin-state-dataset-design.md`](plugin-state-dataset-design.md) — Design (unimplemented) for general state-dataset compatibility: inventory, advisory versus safety-critical rule, ten-point contract and factoring of the duplicated namespace and owner code
-- [`releases/durable-state-diagnostics-2026-10-06.md`](releases/durable-state-diagnostics-2026-10-06.md) — Hawk Machine and Controller releases of the durable-state report; first live read matched the files (7 deletions, 7 lineages)
 - [`machine-durable-state-diagnostics.md`](machine-durable-state-diagnostics.md) — Read-only content-free report of a Machine's deletion journal, incarnation and cleanup-continuation state: route, closed schema, limits
-- [`machine-worker-pin-advance-runbook.md`](machine-worker-pin-advance-runbook.md) — What advancing the retained worker pin does to Hawk, when it is required, and the verified acceptance, build, conformance and activation steps
+- [`machine-worker-pin-advance-runbook.md`](machine-worker-pin-advance-runbook.md) — What advancing the retained worker pin does to Workshop, when it is required, and the verified acceptance, build, conformance and activation steps
 - [`plugin-session-incarnation-carriage.md`](plugin-session-incarnation-carriage.md) — Carrying the lineage to the Controller: implemented and tested on a local branch, held off main because the wire change blocks host-only Machine releases until the worker pin advances
 - [`plugin-session-incarnation-writer.md`](plugin-session-incarnation-writer.md) — Incarnation writer source: mint before declaring, rotate before a reset's first effect, end after the deletion commit, floor-gated admission before any namespace opens
 - [`plugin-session-incarnation-reader.md`](plugin-session-incarnation-reader.md) — Schema-1 incarnation namespace reader with the writer disabled: closed record, exclusive ownership and startup refusal
@@ -303,25 +220,6 @@ part of the primary phone/desktop product path.
 - [`plugin-session-cleanup-markers.md`](plugin-session-cleanup-markers.md) — Directory-relative regular-file marker probes, FIFO refusal and 8 KiB tag bounds
 - [`plugin-session-cleanup-continuation.md`](plugin-session-cleanup-continuation.md) — Advisory durable nomination of a deleted Session's original root so a restarted writer-admitted Machine finishes cleanup with a fresh scan
 - [`plugin-session-cleanup-targets.md`](plugin-session-cleanup-targets.md) — Bounded retained target handles, replacement/marker refusal and Linux content anchoring
-- [`releases/plugin-session-cleanup-finalization-2026-10-05.md`](releases/plugin-session-cleanup-finalization-2026-10-05.md) — Hawk retains markers until content success; 1877/551 tests, partial-error retry fixture, 32 native groups and 19 retained worker/keeper processes
-- [`releases/plugin-session-cleanup-retry-2026-10-05.md`](releases/plugin-session-cleanup-retry-2026-10-05.md) — Hawk retains original target observations across I/O retries; 1892/561 tests, 32 native groups and 19 retained worker/keeper processes
-- [`releases/cleanup-pass-budget-2026-10-06.md`](releases/cleanup-pass-budget-2026-10-06.md) — Hawk resident release giving each cleanup pass a scan and removal time budget; 45 native groups, 27 retained units, lineages read back
-- [`releases/incarnation-writer-2026-10-06.md`](releases/incarnation-writer-2026-10-06.md) — Hawk resident release enabling the incarnation writer: 45 native groups, 8 adopted lineages for 8 live workers, 28 retained units, nothing consumes the value yet
-- [`releases/worker-pin-self-throttle-admission-2026-11-05.md`](releases/worker-pin-self-throttle-admission-2026-11-05.md) — Hawk Machine host release advancing the worker pin to the self-throttle admission fix: acceptance matrix, receipts, keepers retained
-- [`releases/worker-pin-incarnation-carriage-2026-10-07.md`](releases/worker-pin-incarnation-carriage-2026-10-07.md) — Hawk Machine and Controller release advancing the worker pin to the incarnation carriage: acceptance, receipts, no worker drained, connected Code failure traced to a test-relay gap
-- [`releases/hibernation-cache-revoke-2026-10-06.md`](releases/hibernation-cache-revoke-2026-10-06.md) — Hawk resident release: hibernation revokes DeepSeek cache keep-alives; incarnation reader floor anchored; 37 native groups; 28 retained units
-- [`hibernation-token-audit-2026-10-06.md`](hibernation-token-audit-2026-10-06.md) — Audit of hibernate and wake token cost: zero model requests on Codex cold resume and packaged ACP wake; end-to-end cost, DeepSeek cache protection and other providers not established
-- [`releases/machine-pool-candidate-2026-10-05.md`](releases/machine-pool-candidate-2026-10-05.md) — Worker-pool candidate `worker-5e009066…`: Codex execution 16, logs 11, session 9 and Codex/Claude (Hawk-installed) coexistence accepted; Claude native execution and connected Code outstanding; not activated
-- [`releases/plugin-session-cleanup-continuation-2026-10-05.md`](releases/plugin-session-cleanup-continuation-2026-10-05.md) — Hawk resumes deleted-Session cleanup after a resident restart; 1905/573 tests, 32 native groups, startup pending=0 and 19 of 20 retained worker/keeper processes
-- [`releases/plugin-session-cleanup-marker-progress-2026-10-05.md`](releases/plugin-session-cleanup-marker-progress-2026-10-05.md) — Hawk resumes owned partial marker finalization; 1894/563 tests, three mount fixtures, 32 native groups and 19 retained worker/keeper processes
-- [`releases/plugin-session-cleanup-leaves-2026-10-05.md`](releases/plugin-session-cleanup-leaves-2026-10-05.md) — Hawk pins leaf identities before unlink; 1876/550 tests, actual file/dir mount fixtures, 32 native groups and 19 retained worker/keeper processes
-- [`releases/plugin-session-cleanup-descendants-2026-10-05.md`](releases/plugin-session-cleanup-descendants-2026-10-05.md) — Hawk recursively retains directory handles/structure; 1874/548 tests, two actual mount fixtures, 32 native groups and 19 retained worker/keeper processes
-- [`releases/plugin-session-cleanup-scan-2026-10-05.md`](releases/plugin-session-cleanup-scan-2026-10-05.md) — Hawk scan opens reject linked ancestors and mounts; 1871/545 tests, actual bind-mount fixture, 32 native groups and 19 retained worker/keeper processes
-- [`releases/plugin-session-cleanup-retained-2026-10-05.md`](releases/plugin-session-cleanup-retained-2026-10-05.md) — Hawk retains empty targets to avoid final pathname unlink; 1870/544 tests, 32 native groups and 19 retained worker/keeper processes
-- [`releases/plugin-session-cleanup-targets-2026-10-05.md`](releases/plugin-session-cleanup-targets-2026-10-05.md) — Hawk target-handle activation, 1868/543 Rust tests, 32 native writer groups and 19 retained worker/keeper processes
-- [`releases/plugin-session-cleanup-markers-2026-10-05.md`](releases/plugin-session-cleanup-markers-2026-10-05.md) — Hawk bounded-marker activation, 1865/540 Rust tests, 32 native writer groups and 18 retained worker/keeper processes
-- [`releases/plugin-session-cleanup-root-2026-10-05.md`](releases/plugin-session-cleanup-root-2026-10-05.md) — Hawk cleanup-root activation, integrated Rust checks, 32 native writer groups and 18 retained worker/keeper processes
-- [`releases/plugin-session-worktree-containment-2026-10-04.md`](releases/plugin-session-worktree-containment-2026-10-04.md) — Hawk writer-host activation, 535 Machine tests, 32 native writer groups and 18 retained worker/keeper processes
 - [`desktop-efficiency-redesign.md`](desktop-efficiency-redesign.md) — Desktop information density and interaction contract
 - [`desktop-code-review.md`](desktop-code-review.md) — Proposal: Desktop Code Review as a keyboard-first work-pane view (`␣V` group, read-only Vim buffer, CodeMirror split diff, MUI composition, device-local view state)
 - [`ux-principles.md`](ux-principles.md) — Core efficiency contract: bottom controls on Mobile, visible keyboard commands on Desktop, state continuity and rendered acceptance
@@ -394,8 +292,8 @@ part of the primary phone/desktop product path.
 ### Telemetry notes
 
 - [`client-opentelemetry.md`](client-opentelemetry.md) — Client OpenTelemetry
-- [`clio-ui-evals.md`](clio-ui-evals.md) — Read-only Clio UI performance plans and deterministic replay checks
-- [`clio-server-evals.md`](clio-server-evals.md) — Server journal signals, local OTLP schema gaps and offline Clio replay
+- [`vela-ui-evals.md`](vela-ui-evals.md) — Read-only Vela UI performance plans and deterministic checks
+- [`vela-server-evals.md`](vela-server-evals.md) — Server journal signals, local OTLP schema gaps and offline Vela replay
 - [`frontend-performance-budgets.md`](frontend-performance-budgets.md) — Canonical frontend performance budget pointers and machine-readable PERF-CI inventory
 - [`machine-telemetry-writer-preflight.md`](machine-telemetry-writer-preflight.md) — Machine telemetry writer-policy preflight
 - [`resolved-telemetry-ports.md`](resolved-telemetry-ports.md) — Finite live telemetry resolution
@@ -429,7 +327,6 @@ part of the primary phone/desktop product path.
 - [`core-security-ownership.md`](core-security-ownership.md) — CoreSecurity namespace ownership
 - [`core-web-plugin-host.md`](core-web-plugin-host.md) — Core-owned Web Plugin presentation
 - [`native-projects.md`](native-projects.md) — Native projects and AI placement
-- [`ovh-machine-maintenance.md`](ovh-machine-maintenance.md) — OVH Machine host maintenance
 - [`owned-component-scopes.md`](owned-component-scopes.md) — Canonical process-local resource ownership and state-sync consumer pointers
 - [`owned-idb-connections.md`](owned-idb-connections.md) — Canonical IndexedDB connection lease and owner-disposal pointers
 - [`pending-disclosure-performance.md`](pending-disclosure-performance.md) — Pending panel disclosure during live updates
@@ -437,16 +334,8 @@ part of the primary phone/desktop product path.
 - [`provider-management-ownership.md`](provider-management-ownership.md) — Core-owned Provider sign-in and confirmation
 - [`provider-ui-ownership.md`](provider-ui-ownership.md) — Provider UI authoring and core-owned execution
 - [`remote-pr-review.md`](remote-pr-review.md) — Session remote pull request review
-- [`remote-session-badge-state.md`](remote-session-badge-state.md) — Remote session badges
 - [`transcript-streaming-turn-boundary.md`](transcript-streaming-turn-boundary.md) — Streaming carets belong to the current turn
 - [`workspace-extensions.md`](workspace-extensions.md) — Workspace extensions
-
-### Experiments and measurements
-
-- [`swipe-and-composer-performance-evidence.md`](swipe-and-composer-performance-evidence.md) — Mobile swipe and typing measurements before and after the fixes
-- [`experiments/claude-execution-integration-2026-10-02.md`](experiments/claude-execution-integration-2026-10-02.md) — Claude execution integration
-- [`experiments/claude-mods-execution-2026-10-02.md`](experiments/claude-mods-execution-2026-10-02.md) — Claude native tools through Mods
-- [Antigravity 1.5.22 native preflight](experiments/antigravity-1.5.22-native-preflight.md) — Offline hook, permission and lifecycle observations
 
 ### Historical records
 
@@ -454,124 +343,16 @@ part of the primary phone/desktop product path.
 
 ### Release records
 
-- [`releases/about-recovery-2026-09-15.md`](releases/about-recovery-2026-09-15.md) — About: compact local recovery and separate telemetry diagnostics
-- [`releases/agent-refresh-2026-10-01.md`](releases/agent-refresh-2026-10-01.md) — Agent runtime and Recommended refresh — 2026-10-01
-- [`releases/agent-settings-usage-2026-09-08.md`](releases/agent-settings-usage-2026-09-08.md) — Agent settings, delivery feedback and usage — 2026-09-08
-- [`releases/agent-upgrades-2026-09-19.md`](releases/agent-upgrades-2026-09-19.md) — Agent publication, Hawk upgrades and Controller activation — 2026-09-19
-- [`releases/atomic-idb-outboxes-2026-09-14.md`](releases/atomic-idb-outboxes-2026-09-14.md) — Atomic browser outbox Web release — 2026-09-14
-- [`releases/browser-buffer-sync-2026-09-17.md`](releases/browser-buffer-sync-2026-09-17.md) — Browser buffer synchronization delivery — 2026-09-17
-- [`releases/browser-destination-candidate-2026-09-18.md`](releases/browser-destination-candidate-2026-09-18.md) — Browser destination handoff candidate — 2026-09-18
-- [`releases/browser-navigation-candidate-2026-09-18.md`](releases/browser-navigation-candidate-2026-09-18.md) — Browser navigation continuation candidate — 2026-09-18
-- [`releases/catalog-null-digest-2026-09-30.md`](releases/catalog-null-digest-2026-09-30.md) — Nullable Catalog digest convergence repair
-- [`releases/claude-mods-execution-2026-10-02.md`](releases/claude-mods-execution-2026-10-02.md) — Claude native tool Mods, 2026-10-02
-- [`releases/claude-native-execution-2026-10-02.md`](releases/claude-native-execution-2026-10-02.md) — Claude native execution rollout, 2026-10-02
-- [`releases/claude-presets-2026-10-02.md`](releases/claude-presets-2026-10-02.md) — Claude recommendations and default, 2026-10-02
-- [`releases/claude-stream-recovery-2026-09-15.md`](releases/claude-stream-recovery-2026-09-15.md) — Claude partial-stream recovery — 2026-09-15
-- [`releases/claude-tool-concurrency-2026-10-02.md`](releases/claude-tool-concurrency-2026-10-02.md) — Claude remote tool scheduling, 2026-10-02
-- [`releases/codex-resume-2026-09-12.md`](releases/codex-resume-2026-09-12.md) — Codex resume transport — 2026-09-12
-- [`releases/cowboy-upgrades-2026-09-30.md`](releases/cowboy-upgrades-2026-09-30.md) — Matrix dependency upgrade — 2026-09-30
-- [`releases/curlseal-lilac-flow-2026-09-19.md`](releases/curlseal-lilac-flow-2026-09-19.md) — Curlseal / Lilac Flow branding release
-- [`releases/device-transport-security-2026-10-03.md`](releases/device-transport-security-2026-10-03.md) — Mandatory device authentication and HTTPS — 2026-10-03
-- [`releases/doc-translation-account-rollout-2026-12-11.md`](releases/doc-translation-account-rollout-2026-12-11.md) — Rollout of document translation on a named Codex account: pin, Codex 3.6.113, Controller, Web and Machine protocol 75 (Falcon workers refused) — 2026-12-11
-- [`releases/execution-binding-readers-2026-10-01.md`](releases/execution-binding-readers-2026-10-01.md) — Execution binding readers, 2026-10-01
-- [`releases/machine-buffer-sync-candidate-2026-09-17.md`](releases/machine-buffer-sync-candidate-2026-09-17.md) — Machine-owned synchronization candidate — 2026-09-17
-- [`releases/machine-installer-refresh-2026-10-03.md`](releases/machine-installer-refresh-2026-10-03.md) — Enrolled Machine installer refresh — 2026-10-03
-- [`releases/machine-navigation-candidate-2026-09-17.md`](releases/machine-navigation-candidate-2026-09-17.md) — Machine navigation continuation candidate — 2026-09-17
-- [`releases/machine-writer-preflight-2026-09-14.md`](releases/machine-writer-preflight-2026-09-14.md) — Machine writer-policy preflight candidate: 2026-09-14
-- [`releases/machine-writer-preflight-activation-2026-09-14.md`](releases/machine-writer-preflight-activation-2026-09-14.md) — Machine writer-policy preflight activation: 2026-09-14
-- [`releases/main-rollout-3-189-0-2026-12-05.md`](releases/main-rollout-3-189-0-2026-12-05.md) — Rollout of main at component release 3.189.0: Controller, Web, seven Plugins, Hawk worker pin and both Machines (protocol 67) — 2026-12-05
-- [`releases/native-acquisition-budgets-candidate-2026-09-18.md`](releases/native-acquisition-budgets-candidate-2026-09-18.md) — Native acquisition lifetime candidate — 2026-09-18
-- [`releases/native-close-confirmation-candidate-2026-09-18.md`](releases/native-close-confirmation-candidate-2026-09-18.md) — Original-peer native close candidate — 2026-09-18
-- [`releases/native-execution-rollout-2026-10-02.md`](releases/native-execution-rollout-2026-10-02.md) — Native execution rollout, 2026-10-02
-- [`releases/native-first-capability-exposure-2026-12-05.md`](releases/native-first-capability-exposure-2026-12-05.md) — Native-first capability exposure: Controller, eight Plugins, Hawk worker pin and both Machines — 2026-12-05
-- [`releases/native-input-bounds-candidate-2026-09-18.md`](releases/native-input-bounds-candidate-2026-09-18.md) — Native input-bounds candidate — 2026-09-18
-- [`releases/native-navigation-budgets-candidate-2026-09-18.md`](releases/native-navigation-budgets-candidate-2026-09-18.md) — Native whole-query navigation candidate — 2026-09-18
-- [`releases/native-open-once-candidate-2026-09-18.md`](releases/native-open-once-candidate-2026-09-18.md) — Single-use native Open candidate — 2026-09-18
-- [`releases/native-reload-bounds-candidate-2026-09-18.md`](releases/native-reload-bounds-candidate-2026-09-18.md) — Native reload input/cleanup candidate — 2026-09-18
-- [`releases/native-remote-edit-budgets-2026-09-19.md`](releases/native-remote-edit-budgets-2026-09-19.md) — Native remote-edit admission release — 2026-09-19
-- [`releases/native-replacement-budgets-candidate-2026-09-18.md`](releases/native-replacement-budgets-candidate-2026-09-18.md) — Native sync/reload replacement candidate — 2026-09-18
-- [`releases/native-snapshot-lifetimes-2026-09-19.md`](releases/native-snapshot-lifetimes-2026-09-19.md) — Native text-snapshot lifetime release — 2026-09-19
-- [`releases/native-text-reads-candidate-2026-09-18.md`](releases/native-text-reads-candidate-2026-09-18.md) — Original native text reader candidate — 2026-09-18
-- [`releases/owned-navigation-candidate-2026-09-17.md`](releases/owned-navigation-candidate-2026-09-17.md) — Owned native navigation candidate — 2026-09-17
-- [`releases/owned-navigation-handoff-2026-09-17.md`](releases/owned-navigation-handoff-2026-09-17.md) — Owned navigation handoff candidate — 2026-09-17
-- [`releases/plugin-buffer-cleanup-surface-2026-09-16.md`](releases/plugin-buffer-cleanup-surface-2026-09-16.md) — Core Code cleanup Web delivery — 2026-09-16
-- [`releases/plugin-buffer-outcome-authority-2026-09-19.md`](releases/plugin-buffer-outcome-authority-2026-09-19.md) — Owned buffer outcome authority — 2026-09-19
-- [`releases/plugin-code-connected-conformance-2026-09-16.md`](releases/plugin-code-connected-conformance-2026-09-16.md) — Connected core Code acceptance — 2026-09-16
-- [`releases/plugin-code-read-authority-2026-09-19.md`](releases/plugin-code-read-authority-2026-09-19.md) — Buffered Code read authority — accepted Controller release
-- [`releases/plugin-cold-reader-floor-2026-09-19.md`](releases/plugin-cold-reader-floor-2026-09-19.md) — Plugin cold-reader recovery floor — 2026-09-19
-- [`releases/plugin-colocated-connected-2026-09-25.md`](releases/plugin-colocated-connected-2026-09-25.md) — Connected coverage of the colocated topology — 2026-09-25
-- [`releases/plugin-colocated-permission-2026-09-24.md`](releases/plugin-colocated-permission-2026-09-24.md) — Colocated execution needs permission, not a claim — 2026-09-24
-- [`releases/plugin-colocated-withdrawal-2026-09-28.md`](releases/plugin-colocated-withdrawal-2026-09-28.md) — Connected colocation permission withdrawal — 2026-09-28
-- [`releases/plugin-completion-2026-09-08.md`](releases/plugin-completion-2026-09-08.md) — Plugin completion and retirement — 2026-09-08
-- [`releases/plugin-content-bound-reads-2026-09-16.md`](releases/plugin-content-bound-reads-2026-09-16.md) — Content-bound Code observations — 2026-09-16
-- [`releases/plugin-continuation-finalization-2026-09-19.md`](releases/plugin-continuation-finalization-2026-09-19.md) — Core Code continuation finalization — 2026-09-19
-- [`releases/plugin-install-continuation-2026-09-14.md`](releases/plugin-install-continuation-2026-09-14.md) — Core Plugin installation continuation release: 2026-09-14
-- [`releases/plugin-install-journal-2026-09-14.md`](releases/plugin-install-journal-2026-09-14.md) — Durable core installation release: 2026-09-14
-- [`releases/plugin-install-receipt-readers-2026-09-14.md`](releases/plugin-install-receipt-readers-2026-09-14.md) — Typed installation receipt readers: 2026-09-14
-- [`releases/plugin-install-writers-2026-09-14.md`](releases/plugin-install-writers-2026-09-14.md) — Durable installation writer activation — 2026-09-14
-- [`releases/plugin-language-read-authority-2026-09-19.md`](releases/plugin-language-read-authority-2026-09-19.md) — Legacy language read authority — 2026-09-19
-- [`releases/plugin-local-root-identity-2026-09-21.md`](releases/plugin-local-root-identity-2026-09-21.md) — Controller-owned identity for locally executed reads — 2026-09-21
-- [`releases/plugin-machine-workspace-identity-2026-09-20.md`](releases/plugin-machine-workspace-identity-2026-09-20.md) — Machine-owned Workspace root identity — 2026-09-20
-- [`releases/plugin-native-coordinates-2026-09-16.md`](releases/plugin-native-coordinates-2026-09-16.md) — Zed native-coordinate candidate — 2026-09-16
-- [`releases/plugin-product-permission-lifetimes-2026-09-19.md`](releases/plugin-product-permission-lifetimes-2026-09-19.md) — Core product permission lifetimes — 2026-09-19
-- [`releases/plugin-publication-2026-09-07.md`](releases/plugin-publication-2026-09-07.md) — Plugin publication — 2026-09-07
-- [`releases/plugin-release-leases-2026-09-15.md`](releases/plugin-release-leases-2026-09-15.md) — Verified release observations — Controller release, 2026-09-15
-- [`releases/plugin-root-identity-adoption-2026-10-03.md`](releases/plugin-root-identity-adoption-2026-10-03.md) — Hawk root-identity adoption observed October 3
-- [`releases/plugin-session-lifecycle-fence-2026-10-03.md`](releases/plugin-session-lifecycle-fence-2026-10-03.md) — Machine Session declaration/deletion fence — 2026-10-03
-- [`releases/plugin-session-read-routes-2026-09-19.md`](releases/plugin-session-read-routes-2026-09-19.md) — Session read routes — accepted Controller release
-- [`releases/plugin-session-root-observations-2026-10-03.md`](releases/plugin-session-root-observations-2026-10-03.md) — Machine-owned Session read roots — October 3
-- [`releases/plugin-session-snapshot-placement-2026-10-03.md`](releases/plugin-session-snapshot-placement-2026-10-03.md) — Session worker snapshot placement fence — 2026-10-03
-- [`releases/plugin-workspace-alias-identity-2026-10-03.md`](releases/plugin-workspace-alias-identity-2026-10-03.md) — Workspace aliases share the Machine root identity — October 3
-- [`releases/plugin-workspace-configuration-identity-2026-09-28.md`](releases/plugin-workspace-configuration-identity-2026-09-28.md) — Workspace configuration identity candidate — 2026-09-28
-- [`releases/plugin-workspace-read-scopes-2026-09-19.md`](releases/plugin-workspace-read-scopes-2026-09-19.md) — Continuous Workspace reads — Controller release, 2026-09-19
-- [`releases/product-datasets-and-lifecycle-2026-09-15.md`](releases/product-datasets-and-lifecycle-2026-09-15.md) — Product dataset bridge and durable lifecycle diagnostics
-- [`releases/provider-auth-sync-2026-09-14.md`](releases/provider-auth-sync-2026-09-14.md) — Controller Provider-auth reconciliation release: 2026-09-14
-- [`releases/remote-pr-review-2026-10-01.md`](releases/remote-pr-review-2026-10-01.md) — Remote PR review implementation — 2026-10-01
-- [`releases/resolved-telemetry-ports-2026-09-14.md`](releases/resolved-telemetry-ports-2026-09-14.md) — Resolved telemetry ports — Controller release, 2026-09-14
-- [`releases/review-destination-reader-2026-09-18.md`](releases/review-destination-reader-2026-09-18.md) — Review-owned destination reader — 2026-09-18
-- [`releases/review-owned-consumer-2026-09-17.md`](releases/review-owned-consumer-2026-09-17.md) — Content-owned Review source delivery — 2026-09-17
-- [`releases/review-owned-diff-2026-09-17.md`](releases/review-owned-diff-2026-09-17.md) — Content-owned working diff delivery — 2026-09-17
-- [`releases/service-buffer-sync-2026-09-17.md`](releases/service-buffer-sync-2026-09-17.md) — Service-owned synchronization — 2026-09-17
-- [`releases/service-navigation-candidate-2026-09-17.md`](releases/service-navigation-candidate-2026-09-17.md) — Service navigation continuation candidate — 2026-09-17
-- [`releases/session-auto-update-2026-10-01.md`](releases/session-auto-update-2026-10-01.md) — Session automatic updates and cached transcript recovery — 2026-10-01
-- [`releases/sdk-1-17-rollout-2026-11-18.md`](releases/sdk-1-17-rollout-2026-11-18.md) — Plugin SDK 1.17 fleet rollout — 2026-11-18
-- [`releases/sync-budget-outcomes-2026-09-19.md`](releases/sync-budget-outcomes-2026-09-19.md) — Original-operation Budget outcomes — 2026-09-19
-- [`releases/telemetry-2026-09-08.md`](releases/telemetry-2026-09-08.md) — Local-first telemetry and OTel rollout — 2026-09-08
-- [`releases/telemetry-background-policy-2026-09-13.md`](releases/telemetry-background-policy-2026-09-13.md) — Managed background policy implementation: 2026-09-13
-- [`releases/telemetry-background-startup-2026-09-13.md`](releases/telemetry-background-startup-2026-09-13.md) — Managed telemetry startup availability: 2026-09-13
-- [`releases/telemetry-binding-resolution-2026-09-12.md`](releases/telemetry-binding-resolution-2026-09-12.md) — Service binding resolution reader-only release — 2026-09-12
-- [`releases/telemetry-binding-surface-2026-09-13.md`](releases/telemetry-binding-surface-2026-09-13.md) — Ordinary telemetry binding surface acceptance — 2026-09-13
-- [`releases/telemetry-binding-wire-2026-09-12.md`](releases/telemetry-binding-wire-2026-09-12.md) — Telemetry binding reader/transport rollout — 2026-09-12
-- [`releases/telemetry-cold-start-floor-2026-09-13.md`](releases/telemetry-cold-start-floor-2026-09-13.md) — Managed telemetry cold-start floor: 2026-09-13
-- [`releases/telemetry-connected-conformance-2026-09-13.md`](releases/telemetry-connected-conformance-2026-09-13.md) — Authenticated immutable telemetry pair acceptance: 2026-09-13
-- [`releases/telemetry-machine-recovery-2026-09-12.md`](releases/telemetry-machine-recovery-2026-09-12.md) — Machine binding recovery reader-only release — 2026-09-12
-- [`releases/telemetry-machine-recovery-surface-2026-09-13.md`](releases/telemetry-machine-recovery-surface-2026-09-13.md) — Machine recovery surface acceptance — 2026-09-13
-- [`releases/telemetry-managed-attempts-2026-09-12.md`](releases/telemetry-managed-attempts-2026-09-12.md) — Managed single-attempt telemetry rollout — 2026-09-12
-- [`releases/telemetry-managed-delivery-conformance-2026-09-13.md`](releases/telemetry-managed-delivery-conformance-2026-09-13.md) — Immutable managed OTLP delivery acceptance: 2026-09-13
-- [`releases/telemetry-policy-preflight-2026-09-14.md`](releases/telemetry-policy-preflight-2026-09-14.md) — Controller telemetry policy preflight release: 2026-09-14
-- [`releases/telemetry-reader-floors-2026-09-13.md`](releases/telemetry-reader-floors-2026-09-13.md) — Populated telemetry reader floors — 2026-09-13
-- [`releases/telemetry-recovery-audit-discovery-2026-09-13.md`](releases/telemetry-recovery-audit-discovery-2026-09-13.md) — Durable recovery audit discovery: Hawk acceptance
-- [`releases/telemetry-resolution-surface-2026-09-13.md`](releases/telemetry-resolution-surface-2026-09-13.md) — Core telemetry resolution surface — 2026-09-13
-- [`releases/telemetry-victoria-conformance-2026-09-14.md`](releases/telemetry-victoria-conformance-2026-09-14.md) — Real Victoria database conformance: 2026-09-14
-- [`releases/telemetry-writer-admission-2026-09-13.md`](releases/telemetry-writer-admission-2026-09-13.md) — Per-target writer admission implementation: 2026-09-13
-- [`releases/telemetry-writer-conformance-2026-09-13.md`](releases/telemetry-writer-conformance-2026-09-13.md) — Immutable telemetry writer-policy acceptance: 2026-09-13
-- [`releases/workspace-extensions-2026-09-29.md`](releases/workspace-extensions-2026-09-29.md) — Workspace extensions — 2026-09-29
-- [`releases/zed-budget-rollout-2026-09-19.md`](releases/zed-budget-rollout-2026-09-19.md) — Zed Budget rollout — 2026-09-19
-- [`releases/zed-remote-edit-install-2026-09-19.md`](releases/zed-remote-edit-install-2026-09-19.md) — Hawk Zed remote-edit admission installation — 2026-09-19
-- [`releases/zed-snapshot-install-2026-09-19.md`](releases/zed-snapshot-install-2026-09-19.md) — Hawk Zed snapshot-lifetime installation — 2026-09-19
-- [`releases/zed-open-target-admission-2026-11-06.md`](releases/zed-open-target-admission-2026-11-06.md) — Zed 1.24.0 open admission confined to the target, publication and Hawk installation
-- [`releases/zed-pulled-versions-2026-11-06.md`](releases/zed-pulled-versions-2026-11-06.md) — Zed 1.25.0 pulled diagnostics attributed to the version pulled, publication and Hawk installation
-- [`releases/zed-initial-version-2026-11-06.md`](releases/zed-initial-version-2026-11-06.md) — Zed 1.26.0 nonzero initial LSP versions, exact native ownership and production document-current evidence
-- [`releases/review-call-failures-2026-11-06.md`](releases/review-call-failures-2026-11-06.md) — Retained review failure audit and exact Fable continuation configuration equivalence
-- [`releases/worker-pin-code-routing-2026-11-06.md`](releases/worker-pin-code-routing-2026-11-06.md) — Worker pin advance to bc6efdbea so idle code worktrees follow new Zed generations; Hawk Machine maintenance
-- [`releases/zed-open-recovery-2026-11-06.md`](releases/zed-open-recovery-2026-11-06.md) — Zed 1.23.0 same-process native open recovery publication and Hawk installation
-- [`releases/zed-analysis-frontier-2026-11-05.md`](releases/zed-analysis-frontier-2026-11-05.md) — Zed 1.22.0 analysis-frontier evidence publication and Hawk installation
-- [`releases/zed-trust-revocation-2026-11-05.md`](releases/zed-trust-revocation-2026-11-05.md) — Zed 1.21.0 native trust revocation publication and Hawk installation
+Release, acceptance and measurement records of a deployment belong to that
+deployment's own repository. These dependency audits stay because the Codex
+Plugin's guide links them.
+
+- [`releases/agent-runtimes-2026-11-22.md`](releases/agent-runtimes-2026-11-22.md) — Claude Code, Codex, Grok and agy runtime upgrades
+- [`releases/codex-0169-2026-11-18.md`](releases/codex-0169-2026-11-18.md) — Native Codex 0.169.1 and the GPT-6.2 presets
+- [`releases/codex-runtime-2026-11-17.md`](releases/codex-runtime-2026-11-17.md) — Codex ACP 2.7.0 with native Codex 0.166.0
 
 ### Integrations
 
-- [Cardea Wave 2 inventory](cardea-wave-2.md) — Matrix caller ownership,
-  protocol boundaries and evidence required before cutover.
 - [`cardea-operations.md`](cardea-operations.md) — Human-reviewed exact Plugin
   installation through the shared Cardea CLI/SDK and Matrix-owned authority
 - [`cardea-device-login.md`](cardea-device-login.md) — Native Cardea broker login,
@@ -579,20 +360,8 @@ part of the primary phone/desktop product path.
 - [`product-cli.md`](product-cli.md) — One-year device login and the `session`,
   `api` and `send` commands that reach every Web UI capability from the CLI
 - [`matrix-memory.md`](matrix-memory.md) — Explicit Zion enrollment, shared recall/capture, and native memory cutover
-- [`releases/matrix-codeact-2026-10-05.md`](releases/matrix-codeact-2026-10-05.md) — TS/JS CodeAct, native and Remote acceptance, signed Claude 3.4.7 on OVH, and feedback limits
-- [`releases/matrix-memory-2026-10-03.md`](releases/matrix-memory-2026-10-03.md) — Matrix 0.1.1 on OVH, signed Codex/Claude installs, cross-Provider learning, and acceptance limits
-- [`releases/usage-execution-2026-10-01.md`](releases/usage-execution-2026-10-01.md) — Account usage placement release, production pins and remaining OVH Anthropic timeout
-- [`releases/anthropic-usage-timeout-2026-10-01.md`](releases/anthropic-usage-timeout-2026-10-01.md) — OVH preparation root cause, host-only repair and three real account queries
-- [`releases/matrix-workspaces-2026-10-01.md`](releases/matrix-workspaces-2026-10-01.md) — Hierarchical picker, mapped remote tasks, latency samples and accepted releases
 
 - [`usage-execution.md`](usage-execution.md) — Shared quota budgets, per-account cache and loading, durable Machine selection, and Provider retirement
 
-- [`releases/message-retry-retention-2026-10-01.md`](releases/message-retry-retention-2026-10-01.md) — Premature delivery confirmation repair, retry retention and OVH Provider diagnostics
-- [`releases/ovh-trusted-ssh-2026-10-01.md`](releases/ovh-trusted-ssh-2026-10-01.md) — Normal-account OVH SSH authority, Luna development tasks and Grok quota blocker
-- [`releases/ovh-hawk-ssh-development-2026-10-01.md`](releases/ovh-hawk-ssh-development-2026-10-01.md) — Earlier isolated development-shell feature and storage acceptance
-- [`releases/ovh-cli-bootstrap-2026-09-29.md`](releases/ovh-cli-bootstrap-2026-09-29.md) — Remote Machine CLI correction and incomplete permanent OVH enrollment
-- [`releases/ovh-luna-acceptance-2026-09-30.md`](releases/ovh-luna-acceptance-2026-09-30.md) — Real OVH Codex/Luna cases, installation receipt and failed network baseline
-- [`releases/ovh-hawk-ssh-repair-2026-09-30.md`](releases/ovh-hawk-ssh-repair-2026-09-30.md) — OVH Luna diagnoses, edits, tests and commits an isolated Hawk project through SSH
-- [`releases/matrix-relay-2026-11-01.md`](releases/matrix-relay-2026-11-01.md) — Matrix on every Machine and Agent over the Machine link, with outage acceptance.
 - [`integrations/zed.md`](integrations/zed.md) — Optional stdio ACP bridge for Zed External Agents
 - [`architecture/14-zed-code-provider.md`](architecture/14-zed-code-provider.md) — Optional isolated Zed-backed code-intelligence adapter

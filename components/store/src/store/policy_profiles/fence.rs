@@ -8,6 +8,8 @@ use super::{
 use crate::store::{StorageBackend, Store, observed_sql as sql};
 use anyhow::{Context as _, Result, ensure};
 
+mod batch;
+
 // Acquire the SQLite writer before reading pins or approval state. A deferred
 // transaction cannot upgrade a stale WAL snapshot after a concurrent commit.
 impl crate::store::SqliteStorage {
@@ -70,6 +72,25 @@ pub(in crate::store) use evidence;
 
 pub(in crate::store) const PENDING_SESSION: &str =
     "SELECT EXISTS(SELECT 1 FROM session_policy_intents i WHERE i.session_id = $1)";
+const PENDING_REGISTERED: &str =
+    "SELECT EXISTS(SELECT 1 FROM session_policy_intents i JOIN sessions s ON s.id=i.session_id)";
+
+/// [`Store::verify_policy_index`] on a connection that the caller holds.
+pub(in crate::store) async fn verify_sqlite_policies(
+    conn: &mut sqlx::SqliteConnection,
+) -> Result<()> {
+    let pending: bool = sql::query_scalar(PENDING_REGISTERED)
+        .fetch_one(&mut *conn)
+        .await?;
+    ensure!(!pending, "pending_policy_intent");
+    let rows: Vec<Evidence> = sql::query_as(evidence!("s.created_at_ms", all))
+        .fetch_all(conn)
+        .await?;
+    for row in rows {
+        row.verify()?;
+    }
+    Ok(())
+}
 /// An exact match is required for cleanup. A stale failure cannot cancel a
 /// replacement or touch an already committed session.
 #[derive(Clone, sqlx::FromRow)]
@@ -152,7 +173,6 @@ impl Store {
         Ok(())
     }
     async fn pending_intent(&self, id: Option<&str>) -> Result<bool> {
-        const PENDING_REGISTERED: &str = "SELECT EXISTS(SELECT 1 FROM session_policy_intents i JOIN sessions s ON s.id=i.session_id)";
         macro_rules! pending {
             ($db:expr) => {
                 match id {
@@ -177,22 +197,19 @@ impl Store {
     }
     pub(in crate::store) async fn verify_policy_index(&self) -> Result<()> {
         // Live Agent advance also reads this index. Leave concurrent registrations intact.
-        ensure!(!self.pending_intent(None).await?, "pending_policy_intent");
-        let rows = match &self.backend {
-            StorageBackend::Postgres(db) => {
-                sql::query_as::<_, Evidence>(evidence!(
-                    "round(extract(epoch FROM s.created_at) * 1000)::bigint",
-                    all
-                ))
-                .fetch_all(&db.pool)
-                .await?
-            }
+        let db = match &self.backend {
             StorageBackend::Sqlite(db) => {
-                sql::query_as::<_, Evidence>(evidence!("s.created_at_ms", all))
-                    .fetch_all(&db.pool)
-                    .await?
+                return verify_sqlite_policies(&mut *sql::acquire(&db.pool).await?).await;
             }
+            StorageBackend::Postgres(db) => db,
         };
+        ensure!(!self.pending_intent(None).await?, "pending_policy_intent");
+        let rows: Vec<Evidence> = sql::query_as(evidence!(
+            "round(extract(epoch FROM s.created_at) * 1000)::bigint",
+            all
+        ))
+        .fetch_all(&db.pool)
+        .await?;
         for row in rows {
             row.verify()?;
         }
@@ -337,6 +354,8 @@ impl Store {
             .await?
             .context("agent_not_found")?;
         let mut admission = Admission::new(agent, definition, inputs)?;
+        // The intent refers to the catalog in the same database.
+        let _copy = self.catalog_copy().await?;
         macro_rules! reserve {($db:expr)=>{{
                 let mut tx = if session.is_some() {
                     $db.policy_write_tx("policy_profiles::policy_bundle").await?

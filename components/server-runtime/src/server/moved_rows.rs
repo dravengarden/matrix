@@ -7,6 +7,7 @@
 //! the next call begins at the same position. Each effect recognizes a repeat.
 
 use crate::agent_model::Event;
+use crate::core::Hub;
 use crate::model::Envelope;
 use crate::store::Store;
 use crate::store::transcripts::{NewRow, NewRows};
@@ -27,6 +28,9 @@ pub enum Seen {
 /// the position is the old one; try again.
 pub async fn apply(store: &Store, session_id: &str, seen: Seen) -> anyhow::Result<()> {
     let Some(new) = store.new_rows(session_id).await? else {
+        if seen == Seen::AtStart && store.restored_behind_ledger(session_id).await? {
+            store.settle_restore(session_id).await?;
+        }
         return Ok(());
     };
     for step in STEPS {
@@ -62,6 +66,12 @@ const STEPS: &[Step] = &[
     Step::Settle,
 ];
 
+/// The main Store forgot in a restore whom it told, so nobody is told of these
+/// rows again. The rows and incidents themselves stay readable.
+async fn restored(store: &Store, session_id: &str, seen: Seen) -> anyhow::Result<bool> {
+    Ok(seen == Seen::AtStart && store.restored_behind_ledger(session_id).await?)
+}
+
 async fn run(
     step: Step,
     store: &Store,
@@ -88,18 +98,22 @@ async fn run(
             Ok(())
         }
         Step::Incidents => {
+            let tell = !restored(store, session_id, seen).await?;
             for row in &new.rows {
-                record_lifecycle_incident(store, &row.envelope, row.at_ms).await?;
+                record_lifecycle_incident(store, &row.envelope, row.at_ms, tell).await?;
             }
             Ok(())
         }
         Step::Settle => {
             let mut occurrences = Vec::new();
-            for NewRow { at_ms, envelope } in new.rows.iter().chain(&new.ended) {
+            let at_start = seen == Seen::AtStart;
+            let silent = restored(store, session_id, seen).await?;
+            for NewRow { at_ms, envelope } in new.rows.iter().chain(&new.ended).filter(|_| !silent)
+            {
                 occurrences.extend(occurrence(envelope).map(|one| (one, *at_ms)));
             }
             store
-                .settle_new_rows(session_id, new, &occurrences, super::now_ms())
+                .settle_new_rows(session_id, new, &occurrences, super::now_ms(), at_start)
                 .await
         }
     }
@@ -114,6 +128,51 @@ fn occurrence(row: &Envelope) -> Option<Occurrence> {
         event.seq = update["terminalSeq"].as_u64()?;
     }
     occurrence_of(&event)
+}
+
+const BEHIND: &str = "The latest output of this session is not stored yet; try again later";
+
+/// Wait until every row of a moved session has its effects in the main Store,
+/// before the session is trashed or copied. A held session is refused, and so is
+/// one whose rows are not applied in time.
+pub(super) async fn settled(hub: &Hub, store: &Store, session_id: &str) -> Result<(), String> {
+    if !hub.output_is_in_ledger(session_id) {
+        return Ok(());
+    }
+    if let Some(reason) = hub.history_unavailable(session_id) {
+        return Err(reason.into());
+    }
+    let barrier = hub.session_store_barrier(session_id).ok_or(BEHIND)?;
+    let limit = std::time::Duration::from_secs(10);
+    let passed = tokio::time::timeout(limit, barrier).await;
+    if !matches!(passed, Ok(Ok(Ok(true)))) {
+        return Err(BEHIND.into());
+    }
+    if !matches!(store.pending_clear(session_id).await, Ok(None)) {
+        return Err(BEHIND.into());
+    }
+    match store.new_rows(session_id).await {
+        Ok(None) => Ok(()),
+        Ok(Some(_)) => Err(BEHIND.into()),
+        Err(error) => {
+            tracing::warn!(session = session_id, error = %format!("{error:#}"), "the rows of a moved session cannot be compared");
+            Err(BEHIND.into())
+        }
+    }
+}
+
+/// A deletion waits in the store queue behind the rows of the session. Those of
+/// a held session never come, so its deletion is refused at once. Those of a
+/// paused one do.
+pub(super) fn may_delete(hub: &Hub, session_id: &str) -> Result<(), String> {
+    match hub.history_unavailable(session_id) {
+        Some(reason)
+            if hub.output_is_in_ledger(session_id) && !hub.output_is_paused(session_id) =>
+        {
+            Err(reason.into())
+        }
+        _ => Ok(()),
+    }
 }
 
 // No release may serve moved sessions before the test in which a notice's echo

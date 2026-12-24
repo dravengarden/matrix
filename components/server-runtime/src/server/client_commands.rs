@@ -3,6 +3,8 @@
 
 mod trace;
 
+pub mod actor;
+
 use super::*;
 use std::ops::ControlFlow;
 
@@ -795,7 +797,7 @@ pub fn request_send_queued(
             // Command results reach every socket: the wait reason stays in
             // the session's own state, which only its viewers receive.
             if let Some(cmid) = cmid {
-                let barrier = state.hub.store_barrier();
+                let barrier = state.hub.store_barrier_for(&[session_id]);
                 let (hub, session, cmid) =
                     (state.hub.clone(), session_id.to_owned(), cmid.to_owned());
                 tokio::spawn(async move {
@@ -937,13 +939,15 @@ pub async fn prehandle_command(
     principal: &ProductPrincipal,
     caller: &crate::prompt_origin::RequestCaller,
     cmd: &Inbound,
-    session_id_for_err: &Option<String>,
+    held: &mut HashMap<String, (String, u64)>,
+    command_trace: Option<&crate::runtime_trace::SpanTimer>,
 ) -> Option<bool> {
     // A client-authored prompt or draft carries its `cmid` from a durable
     // outbox that is replayed after every reconnect. A refusal that can never
     // change must name that id, otherwise the device retries it forever and the
     // user only ever sees an unaddressed toast.
     let authored_cmid: Option<String> = command_authored_cmid(cmd);
+    let session_id_for_err = &command_session_id(cmd);
     if refuse_command(state, principal, cmd, session_id_for_err, &authored_cmid) {
         return Some(false);
     }
@@ -967,10 +971,15 @@ pub async fn prehandle_command(
     {
         return Some(done);
     }
+    if let Some(session) = session_id_for_err
+        && actor::concerns(state, cmd, session)
+    {
+        return actor::handle(state, principal, caller, command_trace, held, cmd, session).await;
+    }
     if let Some(done) = try_commit_recovery_draft_activation(state, caller, cmd).await {
         return Some(done);
     }
-    try_commit_owner_notice_withdrawal(state, cmd, &authored_cmid).await
+    try_commit_owner_notice_withdrawal(state, caller, cmd, &authored_cmid).await
 }
 
 /// Settle a replayed authored submit that the Hub alone cannot: an offline
@@ -1235,9 +1244,11 @@ async fn try_commit_recovery_draft_activation(
 /// path), or `Some(accepted)` once handled.
 pub async fn try_commit_owner_notice_withdrawal(
     state: &Arc<AppState>,
+    caller: &crate::prompt_origin::RequestCaller,
     cmd: &Inbound,
     authored_cmid: &Option<String>,
 ) -> Option<bool> {
+    let by = &crate::prompt_origin::DeliveryOrigin::from_caller(caller);
     let (session_id, op) = match cmd {
         Inbound::RemoveQueued { session_id, id, .. } => (
             session_id.as_str(),
@@ -1251,7 +1262,12 @@ pub async fn try_commit_owner_notice_withdrawal(
             ..
         } => (
             session_id.as_str(),
-            crate::core::OwnerNoticeWithdrawalOp::EditQueued { id, text, content },
+            crate::core::OwnerNoticeWithdrawalOp::EditQueued {
+                id,
+                text,
+                content,
+                by,
+            },
         ),
         Inbound::ClearQueue { session_id } => (
             session_id.as_str(),
@@ -1268,6 +1284,13 @@ pub async fn try_commit_owner_notice_withdrawal(
         _ => return None,
     };
     let _guard = state.hub.pending_commit_lock(session_id).await;
+    if let crate::core::OwnerNoticeWithdrawalOp::EditQueued {
+        id, text, content, ..
+    } = &op
+    {
+        let cmid = authored_cmid.as_deref();
+        state.hub.expect_edit(session_id, id, text, content, cmid);
+    }
     let (mut preview, ack_rx) = match state
         .hub
         .apply_or_preview_owner_notice_withdrawal(session_id, &op)
@@ -1473,6 +1496,9 @@ pub fn retry_turn_command(
 }
 
 #[cfg(test)]
+mod edited_author_tests;
+
+#[cfg(test)]
 mod send_now_expiry_tests {
     use super::send_now_outside_window;
     use crate::core::{HELD_SEND_CLOCK_SKEW_MS, HELD_SEND_REPLAY_HORIZON_MS};
@@ -1672,8 +1698,11 @@ mod residency_trash_tests {
         let cmd = Inbound::ClearQueue {
             session_id: id.into(),
         };
+        let person = &crate::prompt_origin::RequestCaller::Person;
         let cmid = None;
-        let mut handler = Box::pin(try_commit_owner_notice_withdrawal(state, &cmd, &cmid));
+        let mut handler = Box::pin(try_commit_owner_notice_withdrawal(
+            state, person, &cmd, &cmid,
+        ));
         tokio::select! {
             result = &mut handler => panic!("withdrawal bypassed lock: {result:?}"),
             () = tokio::task::yield_now() => {}
@@ -1695,7 +1724,7 @@ mod residency_trash_tests {
             cmid: "queue-cmid".into(),
         };
         assert_eq!(
-            try_commit_owner_notice_withdrawal(state, &cancel, &None).await,
+            try_commit_owner_notice_withdrawal(state, person, &cancel, &None).await,
             Some(true)
         );
         assert!(
@@ -1721,7 +1750,7 @@ mod residency_trash_tests {
         );
 
         assert_eq!(
-            try_commit_owner_notice_withdrawal(state, &cmd, &cmid).await,
+            try_commit_owner_notice_withdrawal(state, person, &cmd, &cmid).await,
             Some(true)
         );
         assert!(

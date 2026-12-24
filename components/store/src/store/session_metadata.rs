@@ -88,6 +88,7 @@ impl SessionRow {
             provider_update: None,
             provider_update_available: None,
             resource_wait: None,
+            resource_wait_kind: None,
             // Derived from restored drafts in `session_list`, not stored here.
             next_schedule_ms: None,
             owner_user_id: self.owner_user_id,
@@ -262,18 +263,23 @@ impl Store {
             .chain(&cleared_worker)
             .map(|(key, value)| (*key, value))
             .collect();
-        match &self.backend {
+        let merged = match &self.backend {
             StorageBackend::Postgres(backend) => {
                 backend
                     .clear_conversation_inner(self, session_id, Some(calls_before_ms), fence, &also)
-                    .await
+                    .await?
             }
             StorageBackend::Sqlite(backend) => {
                 backend
                     .clear_conversation_inner(self, session_id, Some(calls_before_ms), fence, &also)
-                    .await
+                    .await?
             }
-        }
+        };
+        // A cleared session no longer shows what it was forked from. The store
+        // queue must not wait for the ledger here.
+        let (store, fork) = (self.clone(), session_id.to_owned());
+        tokio::spawn(async move { store.release_fork_rows(Some(&fork)).await });
+        Ok(merged)
     }
 }
 
@@ -409,7 +415,7 @@ impl PostgresStorage {
 
 /// Explicit three-state update for nullable session metadata columns:
 /// leave the column untouched, clear it to SQL `NULL`, or set a value.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub enum NullableFieldUpdate<T> {
     #[default]
     Unchanged,

@@ -7,6 +7,7 @@ use super::{
     reader_floor::{Agent, AgentRevision},
 };
 use anyhow::{Context as _, Result, ensure};
+use home::copy::noting;
 
 macro_rules! both {
     ($store:expr, $db:ident, $body:block) => {
@@ -18,6 +19,8 @@ macro_rules! both {
 }
 
 /// A revision narrower than its Agent, for one automation's grant.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PrivateRevision {
     pub number: i64,
     pub definition: AgentRevision,
@@ -35,6 +38,19 @@ pub struct AgentUse {
 pub type AgentUseCheck = std::sync::Arc<
     dyn Fn(String, String) -> futures::future::BoxFuture<'static, Result<AgentUse>> + Send + Sync,
 >;
+
+/// After the library has moved, the folders here are old: nothing may be decided
+/// on them. Before that, a list of the library is not complete.
+macro_rules! ensure_place_of_folders {
+    ($tx:expr, $held:expr) => {
+        let moved: bool =
+            sql::query_scalar("SELECT EXISTS(SELECT 1 FROM library_moved WHERE state='moved')")
+                .fetch_one($tx)
+                .await?;
+        ensure!(!moved || $held.is_some(), "library_moved");
+        ensure!(moved || $held.is_none(), "library_not_moved");
+    };
+}
 
 macro_rules! private_rows {
     ($storage:ty, $db:ty) => {
@@ -61,10 +77,16 @@ macro_rules! private_rows {
                 tx: &mut sqlx::Transaction<'_, $db>,
                 owner: &str,
                 id: &str,
+                held: Option<&replacement::Folders>,
             ) -> Result<()> {
-                let folders:Vec<String>=sql::query_scalar("SELECT defaults_json FROM session_folders WHERE owner_user_id=$1")
-                    .bind(owner).fetch_all(&mut **tx).await?;
-                rules::no_folder_uses(id, folders.iter())?;
+                ensure_place_of_folders!(&mut **tx, held);
+                if let Some(held) = held {
+                    ensure!(held.is_empty(), "agent_in_use");
+                } else {
+                    let folders:Vec<String>=sql::query_scalar("SELECT defaults_json FROM session_folders WHERE owner_user_id=$1")
+                        .bind(owner).fetch_all(&mut **tx).await?;
+                    rules::no_folder_uses(id, folders.iter())?;
+                }
                 let routes:Vec<String>=sql::query_scalar("SELECT agent_ids FROM routes WHERE owner_user_id=$1")
                     .bind(owner).fetch_all(&mut **tx).await?;
                 rules::no_route_uses(id, routes.iter())?;
@@ -76,6 +98,7 @@ macro_rules! private_rows {
 private_rows!(super::PostgresStorage, sqlx::Postgres);
 private_rows!(super::SqliteStorage, sqlx::Sqlite);
 
+pub mod home;
 pub mod replacement;
 pub(super) mod rules;
 #[cfg(any(test, feature = "test-support"))]
@@ -91,6 +114,9 @@ pub struct AgentChange<'a> {
     pub commit: super::portolan::BlueprintCommit<'a>,
     pub fields: &'a serde_json::Value,
     pub defaults: &'a AgentRevision,
+    /// To archive it: the folders that use it, from the library that holds
+    /// them. `None` while they are in the main Store.
+    pub held: Option<&'a replacement::Folders>,
 }
 enum Write<'a> {
     Adopt(i64, &'a [super::policy_profiles::registry::Selection]),
@@ -99,6 +125,7 @@ enum Write<'a> {
     Rename(i64, String),
     Create(Option<&'a str>),
     Edit(i64, bool, &'a [PrivateRevision]),
+    Archive(i64, &'a replacement::Folders),
 }
 
 impl Account {
@@ -122,6 +149,21 @@ struct Prepared<'a> {
     slug: Option<String>,
     blueprint: Option<AgentChange<'a>>,
     selections: Option<&'a [super::policy_profiles::registry::Selection]>,
+    held: Option<&'a replacement::Folders>,
+}
+impl Prepared<'_> {
+    fn change(&self, id: &str, name: &str, definition: &AgentRevision) -> home::change::Change {
+        home::change::Change::Agent(Box::new(home::change::AgentWrite {
+            id: id.into(),
+            name: name.into(),
+            definition: definition.clone(),
+            edit: self.edit,
+            generation_key: self.source.map(String::from),
+            slug: self.slug.clone(),
+            selections: self.selections.map(<[_]>::to_vec),
+            private: self.private.to_vec(),
+        }))
+    }
 }
 impl<'a> Write<'a> {
     fn prepare(self) -> Prepared<'a> {
@@ -129,6 +171,7 @@ impl<'a> Write<'a> {
         let mut selections = None;
         let mut slug = None;
         let mut unbound = false;
+        let mut held = None;
         let mut private: &[PrivateRevision] = &[];
         let (edit, source) = match self {
             Write::Adopt(expected, set) => {
@@ -138,6 +181,7 @@ impl<'a> Write<'a> {
             Write::Blueprint(change) => {
                 let expected = change.expected;
                 let archive = change.fields["delete"] == true;
+                held = change.held;
                 blueprint = Some(change);
                 unbound = true;
                 (Some((expected, archive)), None)
@@ -155,6 +199,10 @@ impl<'a> Write<'a> {
                 private = rows;
                 (Some((expected, archive)), None)
             }
+            Write::Archive(expected, folders) => {
+                held = Some(folders);
+                (Some((expected, true)), None)
+            }
         };
         Prepared {
             edit,
@@ -164,6 +212,7 @@ impl<'a> Write<'a> {
             slug,
             blueprint,
             selections,
+            held,
         }
     }
 }
@@ -236,7 +285,11 @@ impl Store {
 
     /// The number for the next private revision of an Agent.
     pub async fn next_private_revision(&self, owner: &str, id: &str) -> Result<i64> {
-        let lowest = self.catalog().lowest(owner, id, PRIVATE_REVISIONS).await?;
+        let lowest = self
+            .catalog()
+            .await?
+            .lowest(owner, id, PRIVATE_REVISIONS)
+            .await?;
         Ok(lowest.map_or(9_007_199_254_740_991, |number| number - 1))
     }
 
@@ -246,13 +299,23 @@ impl Store {
         id: &str,
         row: &PrivateRevision,
     ) -> Result<()> {
-        both!(self, db, {
-            let mut tx = sql::begin(&db.pool).await?;
-            db.insert_private_tx(&mut tx, owner, id, std::slice::from_ref(row))
-                .await?;
-            sql::commit(tx).await?;
-        });
-        Ok(())
+        let change = home::change::Change::Private {
+            agent: id.into(),
+            rows: vec![row.clone()],
+        };
+        #[cfg(any(test, feature = "test-support"))]
+        home::observed::saw(owner, || change.clone());
+        noting(async {
+            let turn = self.change_catalog().await?;
+            both!(self, db, {
+                let mut tx = db.policy_write_tx("agents::add_private_revision").await?;
+                db.insert_private_tx(&mut tx, owner, id, std::slice::from_ref(row))
+                    .await?;
+                db.commit_catalog(tx, &turn, owner, change, &[]).await?;
+            });
+            Ok(())
+        })
+        .await
     }
 
     pub async fn agent_owners(&self) -> Result<Vec<String>> {
@@ -324,7 +387,7 @@ impl Store {
     }
 
     pub async fn agents(&self, owner: &str) -> Result<Vec<(String, Agent)>> {
-        let ids = self.catalog().ids(owner).await?;
+        let ids = self.catalog().await?.ids(owner).await?;
         let mut agents = Vec::with_capacity(ids.len());
         for id in ids {
             let agent = self.agent(owner, &id).await?.context("missing Agent")?;
@@ -334,11 +397,11 @@ impl Store {
     }
 
     pub async fn generated_agent_ids(&self, owner: &str) -> Result<Vec<String>> {
-        self.catalog().generated(owner).await
+        self.catalog().await?.generated(owner).await
     }
 
     pub async fn generated_agent_id(&self, owner: &str, key: &str) -> Result<Option<String>> {
-        self.catalog().generated_by(owner, key).await
+        self.catalog().await?.generated_by(owner, key).await
     }
 
     pub async fn create_agent(
@@ -394,6 +457,24 @@ impl Store {
         self.write_agent(owner, id, name, definition, write).await
     }
 
+    /// Archive an Agent while the library holds the folders. `held` are those
+    /// that use it, also in the Trash.
+    ///
+    /// # Errors
+    /// `agent_in_use` if there is one, and like `revise_agent`.
+    pub async fn archive_held_agent(
+        &self,
+        owner: &str,
+        id: &str,
+        expected: i64,
+        agent: &Agent,
+        held: &replacement::Folders,
+    ) -> Result<i64> {
+        let write = Write::Archive(expected, held);
+        self.write_agent(owner, id, &agent.name, &agent.definition, write)
+            .await
+    }
+
     pub async fn revise_agent_blueprint(&self, owner: &str, change: AgentChange<'_>) -> Result<()> {
         let current = self
             .agent(owner, change.id)
@@ -447,6 +528,22 @@ impl Store {
         definition: &AgentRevision,
         write: Write<'_>,
     ) -> Result<i64> {
+        let write = self.write_agent_noted(owner, id, name, definition, write);
+        Box::pin(noting(write)).await
+    }
+
+    async fn write_agent_noted(
+        &self,
+        owner: &str,
+        id: &str,
+        name: &str,
+        definition: &AgentRevision,
+        write: Write<'_>,
+    ) -> Result<i64> {
+        let prepared = write.prepare();
+        let change = prepared.change(id, name, definition);
+        #[cfg(any(test, feature = "test-support"))]
+        home::observed::saw(owner, || change.clone());
         let Prepared {
             edit,
             source,
@@ -455,7 +552,8 @@ impl Store {
             slug,
             selections,
             blueprint,
-        } = write.prepare();
+            held,
+        } = prepared;
         rules::validate_name(owner, name)?;
         definition.validate()?;
         let guarded = self.check_edit(owner, id, definition, edit).await?;
@@ -470,25 +568,23 @@ impl Store {
         }
         let archive = edit.is_some_and(|(_, archive)| archive);
         let _hold = self.hold_automations(owner, id, archive, unbound).await?;
+        let turn = self.change_catalog().await?;
         both!(self, db, {
             let mut tx = sql::begin(&db.pool).await?;
             if let Some(request) = &approval {
                 db.confirm_agent_patch(&mut tx, owner, &operation, request, &definition.account_id)
                     .await?;
             }
-            let privileged = approval.is_some()
-                || blueprint
-                    .as_ref()
-                    .is_some_and(|b| b.commit.confirmation.is_some());
-            if let Some(b) = blueprint
+            let confirmed = blueprint
                 .as_ref()
-                .filter(|b| b.commit.confirmation.is_some())
-            {
+                .filter(|b| b.commit.confirmation.is_some());
+            let privileged = approval.is_some() || confirmed.is_some();
+            if let Some(b) = confirmed {
                 db.confirm_step_up(&mut tx, owner, b.operation, b.commit)
                     .await?;
             }
             if edit.is_some_and(|(_, archive)| archive) {
-                db.check_archive_tx(&mut tx, owner, id).await?;
+                db.check_archive_tx(&mut tx, owner, id, held).await?;
             }
             let changed = if let Some((expected, archive)) = edit {
                 sql::query("UPDATE agents SET name=$3,current_revision=$4,archived=$5,model_override=$7,slug=COALESCE($8,slug) WHERE owner_user_id=$1 AND id=$2 AND current_revision=$6 AND archived=FALSE AND alias_of IS NULL AND NOT ($5 AND EXISTS(SELECT 1 FROM agents a WHERE a.owner_user_id=$1 AND a.alias_of=$2))")
@@ -513,6 +609,9 @@ impl Store {
                 };
 
                 let digest = crate::digest::hex_sha256(projection.as_bytes());
+                let planned = blueprint
+                    .as_ref()
+                    .map_or(digest.as_str(), |b| b.commit.digest);
                 db.append_agent_projections(
                     &mut tx,
                     resources,
@@ -521,14 +620,7 @@ impl Store {
                         operation: blueprint
                             .as_ref()
                             .map_or(operation.as_str(), |b| b.operation),
-                        digest: approval.as_ref().map_or_else(
-                            || {
-                                blueprint
-                                    .as_ref()
-                                    .map_or(digest.as_str(), |b| b.commit.digest)
-                            },
-                            |r| r.digest.as_str(),
-                        ),
+                        digest: approval.as_ref().map_or(planned, |r| r.digest.as_str()),
                         agent_session: blueprint.as_ref().and_then(|b| b.session),
                         base: blueprint.as_ref().map(|b| b.commit.base),
                         projection,
@@ -537,7 +629,9 @@ impl Store {
                 )
                 .await?;
             }
-            sql::commit(tx).await?;
+            let operation = blueprint.as_ref().map_or(&*operation, |b| b.operation);
+            db.commit_catalog(tx, &turn, owner, change, &[operation])
+                .await?;
             if barrier.enabled {
                 self.portolan.notify.notify_one();
             }
@@ -693,6 +787,7 @@ impl Store {
             );
             return Ok(());
         }
+        let _copy = self.catalog_copy().await?;
         let changed = both!(self, db, {
             sql::query(
                 "UPDATE session_agents SET agent_id=$3,agent_revision=$4,backend_id=$5

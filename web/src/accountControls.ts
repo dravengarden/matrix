@@ -1,5 +1,6 @@
 import { apiFetchJson, apiFetchStatus } from "./api/httpClient";
 import { productSessionSignal } from "./productSessionEnd";
+import type { ResourceWaitKind } from "./resourceWait";
 import { type ProviderUsage, usageLimits } from "./usageLimits";
 
 /** Account controls of named-only Providers (Antigravity):
@@ -260,6 +261,7 @@ export function controlReasonText(reason: string | null | undefined): string | u
     unknown_login_rejected: "Claude rejected this sign-in · Sign in again, then clear this hold",
     signed_in_again: "Resumed after a new sign-in",
     account_on_hold: "Anthropic put this account on hold",
+    restored_from_backup: "Matrix was restored from a backup · Check this account, then clear this hold",
     owner_block: "Blocked by the owner",
     owner_unblock: "Unblocked by the owner",
     owner_clear: "Cleared by the owner",
@@ -398,15 +400,20 @@ export function uncertainEffectGuidance(method: string): { what: string; check: 
 }
 
 /** Why a session of a governed account cannot send now. `wait` is the
- * session's server-reported resource wait (the parked queue's reason). */
+ * session's server-reported resource wait (the parked queue's reason). A wait
+ * the server says ends by itself is none of the account's business: the
+ * session itself shows it (`resourceWait.ts`). */
 export function sessionParkedReason(
   control: AccountControl | undefined, session: string, wait: string | undefined, now = Date.now(), model?: string,
+  kind?: ResourceWaitKind,
 ): ParkedReason | undefined {
   const uncertain = control?.uncertain_effects.find((effect) => effect.session_id === session);
   if (uncertain) {
     const { what, check } = uncertainEffectGuidance(uncertain.method);
     return { text: `The outcome of ${what} (${uncertain.method}) is unknown. ${check} Then acknowledge it to resume.`, uncertain };
   }
+  // The server gives turns only to an open account; this snapshot may be older.
+  if (wait && kind === "start_turn") return undefined;
   if (control && !control.admitted) return { text: "This account is not admitted for sessions." };
   const limit = control && applicableLimit(control, model, now);
   if (limit) {
@@ -415,7 +422,7 @@ export function sessionParkedReason(
     const detail = (heldLimits(control, now)?.length ?? 0) > 1 ? undefined : badge.detail;
     return { text: detail ? `${badge.label} · ${detail}` : badge.label };
   }
-  if (wait) return { text: wait.startsWith(WAIT_PREFIX) ? wait.slice(WAIT_PREFIX.length) : wait };
+  if (wait && !kind) return { text: wait.startsWith(WAIT_PREFIX) ? wait.slice(WAIT_PREFIX.length) : wait };
   return undefined;
 }
 

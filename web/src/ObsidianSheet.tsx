@@ -16,7 +16,8 @@ import {
   useRef,
   useState,
 } from "react";
-import { Box, Paper, Typography, useTheme } from "@mui/material";
+import { Box, IconButton, Paper, Typography, useTheme } from "@mui/material";
+import { CloseRounded } from "@mui/icons-material";
 
 import { decisionShelfSurface } from "./decisionShelf";
 import { ScrollEdges, markDetentSheetOpen } from "@cowboy/app-shell";
@@ -45,6 +46,10 @@ const FLICK_DISMISS = 0.55;
 const HANDLE_HEIGHT = 18;
 const SAFE_INSIDE =
   "max(8px, calc(env(safe-area-inset-bottom, 0px) - var(--kb-inset, 0px)))";
+// A native shell shrinks the page for the keyboard, so a share of the height
+// that is left can still reach the status bar.
+const BELOW_SAFE_TOP =
+  "calc(100dvh - var(--kb-inset, 0px) - env(safe-area-inset-top, 0px) - 8px)";
 
 function setStatusBarColor(color: string): void {
   const { head } = globalThis.document;
@@ -109,10 +114,56 @@ export interface ObsidianSheetProps {
   /** Pickers keep a stable canvas while filtering their results. */
   readonly fill?: boolean | undefined;
   readonly dismissal?: SheetDismissal | undefined;
+  /** A close button at the end of the title row, for a sheet whose footer is
+   *  its own input rather than a decision. */
+  readonly headerDismiss?: boolean | undefined;
+  /** Icon buttons before that close button. */
+  readonly headerActions?: ReactNode | undefined;
+  /** A stable height for a sheet whose content grows while it is open. The
+   *  sheet's own maximum still applies. */
+  readonly height?: string | undefined;
 }
 
 function ObsidianGrabberPill({ hasTitle }: { readonly hasTitle: boolean }): ReactNode {
   return <Box sx={{ pt: 1, pb: hasTitle ? 0.25 : 0.75, display: "flex", justifyContent: "center" }}><Box aria-hidden data-sheet-grabber-pill="true" sx={(t) => ({ width: 36, height: 4, borderRadius: 999, bgcolor: cssTint(tokenVar("text.primary"), t.palette.mode === "dark" ? 0.24 : 0.18) })} /></Box>;
+}
+
+/** Title row under the grabber. Its buttons keep their pointer, so a tap on
+ *  one never starts the header's drag. */
+function ObsidianTitleRow({ title, actions, onDismiss }: {
+  readonly title: ReactNode;
+  readonly actions?: ReactNode;
+  readonly onDismiss?: (() => void) | undefined;
+}): ReactNode {
+  const heading = (
+    <Typography
+      variant="subtitle1"
+      sx={{ fontWeight: 700, px: 2.25, pb: 0.5, pt: 0.125, ...(onDismiss && { flex: 1, minWidth: 0 }) }}
+    >
+      {title}
+    </Typography>
+  );
+  if (!onDismiss) return heading;
+  return (
+    <Box data-sheet-title-row sx={{ display: "flex", alignItems: "center" }}>
+      {heading}
+      <Box
+        onPointerDown={(event) => event.stopPropagation()}
+        sx={{
+          display: "flex",
+          flexShrink: 0,
+          pr: 1,
+          cursor: "default",
+          "& > .MuiIconButton-root": { width: 44, height: 44, color: "text.secondary" },
+        }}
+      >
+        {actions}
+        <IconButton aria-label="Close" onClick={onDismiss}>
+          <CloseRounded />
+        </IconButton>
+      </Box>
+    </Box>
+  );
 }
 
 export function ObsidianSheet({
@@ -125,6 +176,9 @@ export function ObsidianSheet({
   floatingDismiss = false,
   fill = false,
   dismissal = "animated",
+  headerDismiss = false,
+  headerActions,
+  height,
 }: ObsidianSheetProps): ReactNode {
   const theme = useTheme();
   const sheetRef = useRef<HTMLDivElement | null>(null);
@@ -369,7 +423,7 @@ export function ObsidianSheet({
   // indicator is padded inside. No side gap: a hairline inset around a
   // tall picker reads as an uneven frame.
   const bottom = `calc(${inset} + var(--kb-inset, 0px))`;
-  const maxHeight = `calc(${String(OBSIDIAN_SHEET_MAX_FRACTION * 100)}dvh - ${inset} - var(--kb-inset, 0px))`;
+  const maxHeight = `min(calc(${String(OBSIDIAN_SHEET_MAX_FRACTION * 100)}dvh - ${inset} - var(--kb-inset, 0px)), ${BELOW_SAFE_TOP})`;
 
   return (
     <>
@@ -419,7 +473,7 @@ export function ObsidianSheet({
           right: inset,
           bottom,
           maxHeight,
-          height: fill ? maxHeight : undefined,
+          height: height ?? (fill ? maxHeight : undefined),
           zIndex: z + 1,
           willChange: "transform",
           contain: "layout paint",
@@ -454,14 +508,7 @@ export function ObsidianSheet({
           }}
         >
           <ObsidianGrabberPill hasTitle={title != null} />
-          {title == null ? null : (
-            <Typography
-              variant="subtitle1"
-              sx={{ fontWeight: 700, px: 2.25, pb: 0.5, pt: 0.125 }}
-            >
-              {title}
-            </Typography>
-          )}
+          {title != null && <ObsidianTitleRow title={title} actions={headerActions} onDismiss={headerDismiss ? dismiss : undefined} />}
         </Box>
         <Box
           ref={bodyRef}

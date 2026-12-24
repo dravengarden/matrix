@@ -15,7 +15,10 @@ use crate::agent_model::Event;
 use crate::model::Envelope;
 use crate::prompt_origin::{DeliveryOrigin, PromptDispatchRecord};
 use crate::store::fixtures::{random_notice_echoes, session};
-use crate::store::{NoticeClaimRelease, NoticeEchoEvidence};
+use crate::store::notices::rules::{Answers, Notice, project};
+use crate::store::{
+    ECHO_UNREADABLE, NoticeClaimRelease, NoticeDeliveryState, NoticeEchoEvidence, Store,
+};
 use crate::transcript::import::{Handover, finish};
 
 const TABLES: [&str; 3] = [
@@ -533,5 +536,196 @@ async fn an_actors_echo_needs_its_origin() {
         }
         let all = notices(&old.db, "s");
         assert_eq!(all[0].0, "call-notice:s-a consumed turn_completed 2");
+    }
+}
+
+/// Nobody could read the echo at first. When it turns up it counts, but only for
+/// a session whose actor sends its notices.
+#[tokio::test]
+async fn a_late_echo_settles_an_unreadable_one() {
+    let home = directory();
+    let old = moved(home.path(), &[prompt(0, "call-notice:s-a", "a"), end(1)]).await;
+    let lost = (NoticeDeliveryState::Unknown, ECHO_UNREADABLE);
+    let settled = old
+        .store
+        .settle_told_notice("s", "call-notice:s-a", lost, 5);
+    assert!(settled.await.unwrap());
+    let state = || notices(&old.db, "s")[0].0.clone();
+    old.store.project_moved_notices("s", 0).await.unwrap();
+    assert_eq!(state(), "call-notice:s-a unknown echo_unreadable ");
+    old.store.project_actor_notices("s", 0).await.unwrap();
+    assert_eq!(state(), "call-notice:s-a consumed turn_completed 0");
+}
+
+/// The turn is over. A readable echo settles the notice, an unreadable one leaves
+/// it unconfirmed, and rows that cannot be read decide nothing.
+#[tokio::test]
+async fn after_the_turn_the_rows_decide() {
+    let id = "call-notice:s-a";
+    for (named, state) in [
+        (true, "call-notice:s-a consumed turn_completed 0"),
+        (false, "call-notice:s-a unknown echo_unreadable "),
+    ] {
+        let home = directory();
+        let old = moved(home.path(), &[prompt(0, id, "a"), end(1)]).await;
+        let ledger = Connection::open(home.path().join("home.sqlite3")).unwrap();
+        if !named {
+            // An echo of a kind that this release does not know, without a name.
+            let sql = r#"UPDATE core_transcript_rows SET event_kind='turn_over',
+                             payload='{"kind":"turn_over"}', cmid=NULL WHERE seq=0"#;
+            assert_eq!(ledger.execute(sql, []).unwrap(), 1);
+        }
+        let shown = || notices(&old.db, "s")[0].0.clone();
+        let rename = |from, to| {
+            let sql = format!("ALTER TABLE {from} RENAME TO {to}");
+            ledger.execute_batch(&sql).unwrap();
+        };
+        rename("core_transcript_rows", "hidden");
+        assert!(old.store.settle_after_turn("s", id, 5).await.is_err());
+        assert_eq!(shown(), "call-notice:s-a enqueued  ");
+        rename("hidden", "core_transcript_rows");
+        for _ in 0..2 {
+            old.store.settle_after_turn("s", id, 5).await.unwrap();
+            assert_eq!(shown(), state);
+        }
+    }
+}
+
+/// What the main Store has of the notices, as the rules see them.
+fn standing(db: &Connection, id: &str) -> Vec<Notice> {
+    let mut all = Vec::new();
+    for table in TABLES {
+        let delivery = if table == "peer_notices" {
+            "coalesce(delivery_cmid,completion_id)"
+        } else {
+            "completion_id"
+        };
+        let sql = format!(
+            "SELECT {delivery},state,echo_seq,reason FROM {table} WHERE parent_session_id=?
+             ORDER BY completion_id"
+        );
+        let mut query = db.prepare(&sql).unwrap();
+        let rows = query.query_map([id], |row| {
+            Ok(Notice {
+                delivery: row.get(0)?,
+                state: NoticeDeliveryState::parse(&row.get::<_, String>(1)?).unwrap(),
+                echo_seq: row.get(2)?,
+                reason: row.get(3)?,
+            })
+        });
+        all.extend(rows.unwrap().map(Result::unwrap));
+    }
+    all
+}
+
+/// Follow the rows from `from` on by the rules alone.
+async fn follow(store: &Store, id: &str, from: u64, notices: &mut Vec<Notice>) -> usize {
+    let (mut next, mut asked) = (from, 0);
+    loop {
+        let page = store.notice_steps(id, next).await.unwrap();
+        next = page.next;
+        let mut known = Answers::new();
+        loop {
+            let mut after = notices.clone();
+            let mut open = Vec::new();
+            for step in &page.steps {
+                open.extend(project(&mut after, step, &known));
+            }
+            if open.is_empty() {
+                *notices = after;
+                break;
+            }
+            asked += open.len();
+            known.extend(store.answer_notice_questions(id, &open).await.unwrap());
+        }
+        if page.end {
+            return asked;
+        }
+    }
+}
+
+/// Notices in any state, echoes with and without an origin, and rows that this
+/// release cannot decode: the rules decide what the main Store decides.
+#[tokio::test]
+async fn the_rules_settle_the_notices_as_the_main_store_does() {
+    let old = Old::new().await;
+    let home = directory();
+    let ledger = Ledger::start(open_home(home.path()));
+    let own = json!({"actor": "cowboy", "source": "session_notice"});
+    let (mut reached, mut asked) = (BTreeSet::new(), 0);
+    for seed in 0..120 {
+        let id = format!("s{seed}");
+        old.store.insert_session(&session(&id)).await.unwrap();
+        let cmids = enqueue(&old.db, &id);
+        let mut rng = StdRng::seed_from_u64(seed);
+        let mut events = random_notice_echoes(&mut rng, &id, &cmids);
+        for event in &mut events {
+            if let Event::Update { update } = &mut event.event
+                && rng.gen_bool(0.6)
+            {
+                update["promptOrigin"] = own.clone();
+            }
+        }
+        let next = HashMap::from([(id.clone(), u64::try_from(events.len()).unwrap())]);
+        old.store.upsert_event_batch(&events, &next).await.unwrap();
+        let moved = finish(&old.gate, &old.store, &ledger, &id, Handover::default(), 5).await;
+        assert!(moved.unwrap().is_some());
+        old.db.execute("DELETE FROM events", []).unwrap();
+        if seed == 0 {
+            let located = old.store.locate_transcripts(home.path().to_owned());
+            located.await.unwrap();
+        }
+        // The batch above settled some; begin again, in any state.
+        for table in TABLES {
+            let sql = format!("DELETE FROM {table} WHERE parent_session_id=?");
+            old.db.execute(&sql, [&id]).unwrap();
+        }
+        enqueue(&old.db, &id);
+        for (state, reason) in [
+            ("unknown", "dispatch_unconfirmed"),
+            ("unknown", ECHO_UNREADABLE),
+            ("unknown", "withdrawn"),
+            ("consumed", "result_read"),
+        ] {
+            let table = TABLES[rng.gen_range(0..TABLES.len())];
+            let sql = format!(
+                "UPDATE {table} SET state=?,reason=? WHERE completion_id IN
+                 (SELECT completion_id FROM {table} WHERE parent_session_id=?
+                  ORDER BY random() LIMIT 1)"
+            );
+            if rng.gen_bool(0.3) {
+                old.db.execute(&sql, [state, reason, &id]).unwrap();
+            }
+        }
+        if rng.gen_bool(0.5) {
+            let db = Connection::open(home.path().join("home.sqlite3")).unwrap();
+            let (seq, named) = (rng.gen_range(0..30), rng.gen_bool(0.5));
+            let cmid = named.then(|| cmids[rng.gen_range(0..cmids.len())].clone());
+            let sql = r#"UPDATE core_transcript_rows SET event_kind='later',
+                             payload='{"kind":"later"}', cmid=? WHERE session_id=? AND seq=?"#;
+            db.execute(sql, rusqlite::params![cmid, id, seq]).unwrap();
+        }
+
+        let mut notices = standing(&old.db, &id);
+        let end = old.store.project_actor_notices(&id, 0).await.unwrap();
+        let expected = standing(&old.db, &id);
+        asked += follow(&old.store, &id, 0, &mut notices).await;
+        assert_eq!(notices, expected, "seed {seed}");
+        // A lost position reads rows again and changes nothing.
+        follow(&old.store, &id, rng.gen_range(0..end), &mut notices).await;
+        assert_eq!(notices, expected, "seed {seed}");
+        reached.extend(expected.into_iter().filter_map(|notice| notice.reason));
+    }
+    assert!(asked > 0);
+    for reason in [
+        "turn_completed",
+        "turn_not_completed",
+        "turn_unconfirmed",
+        "worker_stopped",
+        "superseded_by_user_turn",
+        "dispatch_unconfirmed",
+        "withdrawn",
+    ] {
+        assert!(reached.contains(reason), "{reason}: {reached:?}");
     }
 }

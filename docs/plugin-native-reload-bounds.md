@@ -6,7 +6,7 @@ upstream source and third-party dependencies. This candidate extends the
 reload path. It adds no operation, automatic reload, retry, recovery authority
 or production navigation admission.
 
-The [accepted candidate](releases/native-reload-bounds-candidate-2026-09-18.md)
+The accepted candidate
 records exact source/artifacts, the full source gate, 24 native tests, final pair,
 temporary signed lifecycle, 18 connected v5 checks and 24 browser regressions.
 

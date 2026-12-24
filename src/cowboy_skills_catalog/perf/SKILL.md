@@ -53,7 +53,7 @@ overflow and incompatible cohorts as unavailable comparisons. Read
 - Tunnel stall. Follow dispatch and backpressure at the actual execution
   placement. Check heartbeat coverage and clocks before assigning hop delay.
 
-Use Clio's repository skill for generic offline reads and the Victoria tools
+Use Vela for generic offline reads and the Victoria tools
 for exported series. Keep raw local storage for confirmed reader bugs inside
 host authority. Cite exact queries or references, bounds, build, coverage
 and the evidence that supports each cause.

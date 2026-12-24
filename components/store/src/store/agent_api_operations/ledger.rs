@@ -1,4 +1,4 @@
-//! The receipts in the Home ledger, and the way there and back. Not in use.
+//! The receipts in the Home ledger, and the way there and back.
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
@@ -15,7 +15,7 @@ use crate::{
     ledger_format,
     store::{
         StorageBackend, Store,
-        ledger_place::{Domain, Home, Place, main},
+        ledger_place::{Domain, DomainPlace, Home, Place, Return, main},
         observed_sql as sql,
     },
 };
@@ -101,6 +101,54 @@ impl Domain for ReceiptTables {
         })
     }
 
+    fn read(db: &Connection) -> Result<Receipts> {
+        let mut query = db.prepare(
+            "SELECT owner,session,operation,request_hash,result,created_at_ms
+             FROM core_receipts_operations",
+        )?;
+        let mut rows = query
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ))
+            })?
+            .collect::<Result<Vec<Row>, _>>()?;
+        rows.sort_unstable();
+        let left = left(db)?;
+        let left_count =
+            db.query_row("SELECT left_receipts FROM core_receipts_moved", [], |row| {
+                row.get(0)
+            })?;
+        Ok(Receipts {
+            rows,
+            left,
+            left_count,
+        })
+    }
+
+    fn write(tx: &CoreTx<'_, Self>, receipts: &Receipts, at_ms: i64) -> Result<()> {
+        for (owner, session, operation, hash, result, at) in &receipts.rows {
+            tx.prepare_cached("INSERT INTO core_receipts_operations VALUES(?,?,?,?,?,?)")?
+                .execute(params![owner, session, operation, hash, result, at])?;
+        }
+        for session in &receipts.left {
+            tx.prepare_cached("INSERT INTO core_receipts_left VALUES(?)")?
+                .execute([session])?;
+        }
+        tx.execute(
+            "INSERT INTO core_receipts_moved VALUES(1,?,?,?)",
+            params![receipts.rows.len(), receipts.left_count, at_ms],
+        )?;
+        Ok(())
+    }
+}
+
+impl Return for ReceiptTables {
     async fn write_main(store: &Store, receipts: Receipts) -> Result<()> {
         main!(store, db, {
             let mut tx = sql::begin(&db.pool).await?;
@@ -132,55 +180,6 @@ impl Domain for ReceiptTables {
         Ok(())
     }
 
-    fn read(db: &Connection) -> Result<Receipts> {
-        let mut query = db.prepare(
-            "SELECT owner,session,operation,request_hash,result,created_at_ms
-             FROM core_receipts_operations",
-        )?;
-        let mut rows = query
-            .query_map([], |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                ))
-            })?
-            .collect::<Result<Vec<Row>, _>>()?;
-        rows.sort_unstable();
-        let left = db
-            .prepare("SELECT session FROM core_receipts_left")?
-            .query_map([], |row| row.get(0))?
-            .collect::<Result<_, _>>()?;
-        let left_count =
-            db.query_row("SELECT left_receipts FROM core_receipts_moved", [], |row| {
-                row.get(0)
-            })?;
-        Ok(Receipts {
-            rows,
-            left,
-            left_count,
-        })
-    }
-
-    fn write(tx: &CoreTx<'_, Self>, receipts: &Receipts, at_ms: i64) -> Result<()> {
-        for (owner, session, operation, hash, result, at) in &receipts.rows {
-            tx.prepare_cached("INSERT INTO core_receipts_operations VALUES(?,?,?,?,?,?)")?
-                .execute(params![owner, session, operation, hash, result, at])?;
-        }
-        for session in &receipts.left {
-            tx.prepare_cached("INSERT INTO core_receipts_left VALUES(?)")?
-                .execute([session])?;
-        }
-        tx.execute(
-            "INSERT INTO core_receipts_moved VALUES(1,?,?,?)",
-            params![receipts.rows.len(), receipts.left_count, at_ms],
-        )?;
-        Ok(())
-    }
-
     fn clear(tx: &CoreTx<'_, Self>) -> Result<()> {
         tx.execute_batch(
             "DELETE FROM core_receipts_operations;
@@ -189,6 +188,12 @@ impl Domain for ReceiptTables {
         )?;
         Ok(())
     }
+}
+
+fn left(db: &Connection) -> Result<BTreeSet<String>> {
+    let mut query = db.prepare("SELECT session FROM core_receipts_left")?;
+    let sessions = query.query_map([], |row| row.get(0))?;
+    Ok(sessions.collect::<Result<_, _>>()?)
 }
 
 /// Owner, session and operation.
@@ -269,6 +274,11 @@ impl Home {
         .await
     }
 
+    /// The deleted sessions whose receipts stayed in the main Store.
+    pub(super) async fn left_sessions(self: &Arc<Self>) -> Result<BTreeSet<String>> {
+        self.read::<ReceiptTables, _>(left).await
+    }
+
     pub(super) async fn supervisions(
         self: &Arc<Self>,
         owner: String,
@@ -298,6 +308,10 @@ impl Store {
     /// When the main Store cannot be read.
     pub async fn locate_receipts(&self, home: Option<PathBuf>) -> Result<()> {
         self.locate_domain::<ReceiptTables>(home).await
+    }
+
+    pub async fn receipts_place(&self) -> DomainPlace {
+        self.place_of::<ReceiptTables>().await
     }
 
     /// Give receipts that are in the ledger the open Home.

@@ -135,7 +135,8 @@ impl StoreWrite {
             | StoreWrite::MutateInFlightPrompts { session_id, .. }
             | StoreWrite::UpdateMobileReviewState { session_id, .. }
             | StoreWrite::UpsertWakeup { session_id, .. }
-            | StoreWrite::DeleteWakeup { session_id } => Some(session_id),
+            | StoreWrite::DeleteWakeup { session_id }
+            | StoreWrite::Moved { session_id, .. } => Some(session_id),
             StoreWrite::RecordTurnCompletion(row) => Some(&row.session_id),
             StoreWrite::PutSetting { key, .. } => super::settings_keys::session_setting_id(key),
             StoreWrite::Barrier { session_id, .. } => session_id.as_deref(),
@@ -179,6 +180,11 @@ impl StoreWrite {
                 .iter()
                 .any(|prefix| key.starts_with(prefix)) =>
             {
+                None
+            }
+            // It says that the ledger does not take the rows of its session, so it
+            // cannot wait behind them.
+            Self::PutSetting { key, .. } if key.starts_with(keys::SESSION_OUTPUT_PAUSE_PREFIX) => {
                 None
             }
             _ => self.persistence_session_id(),
@@ -359,6 +365,20 @@ impl StoreSink {
             },
             StoreReceiver { shared },
         )
+    }
+
+    /// Whether the queue is far enough from its limits for all rows of an event
+    /// of this size. Who can wait asks first, because a write that does not fit
+    /// is lost.
+    pub(super) fn has_headroom(&self, bytes: usize) -> bool {
+        let state = self.shared.state.lock();
+        let used = state.normal_bytes;
+        let fits = if bytes > NORMAL_BYTES / 4 {
+            used == 0 && !state.oversized
+        } else {
+            used <= NORMAL_BYTES / 2
+        };
+        state.closed || (fits && state.entries.len() <= self.shared.capacity / 2)
     }
 
     pub fn send(&self, write: StoreWrite) -> bool {

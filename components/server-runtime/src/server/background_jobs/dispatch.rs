@@ -1,6 +1,7 @@
 //! Queued prompt dispatcher and dispatch fencing.
 
 use super::super::*;
+use crate::core::{ActorPromptEnd, Of};
 
 /// Drain the Hub→dispatcher channel: each [`DispatchReq`] is a queued prompt the
 /// Hub decided is ready to send. We forward it to the session's agent. On
@@ -9,11 +10,26 @@ use super::super::*;
 /// draining) and surface the error to every client.
 pub async fn run_dispatcher(
     state: Arc<AppState>,
-    mut rx: mpsc::Receiver<DispatchReq>,
-    mut shutdown: watch::Receiver<bool>,
+    rx: mpsc::Receiver<DispatchReq>,
+    shutdown: watch::Receiver<bool>,
 ) {
-    // A slow cold target must not hold up prompts for other sessions. Hub
-    // admission still permits only one outstanding dispatch per session.
+    // Shared with the prompts of session actors.
+    let places = state.hub.dispatch_places();
+    let send = |req| dispatch_one(Arc::clone(&state), req);
+    dispatch_in_places(rx, shutdown, places, send).await;
+    tracing::info!("dispatcher shutting down (channel closed)");
+}
+
+/// Start `send` for each request in order while there is a place, and finish
+/// what was started and what is left when `shutdown` comes.
+async fn dispatch_in_places<T, F>(
+    mut rx: mpsc::Receiver<T>,
+    mut shutdown: watch::Receiver<bool>,
+    places: Arc<tokio::sync::Semaphore>,
+    send: impl Fn(T) -> F,
+) where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
     let mut dispatches = tokio::task::JoinSet::new();
     loop {
         let req = tokio::select! {
@@ -26,17 +42,25 @@ pub async fn run_dispatcher(
                 if let Some(Err(error)) = result { tracing::error!(%error, "dispatch task failed"); }
                 continue;
             }
-            req = rx.recv(), if dispatches.len() < 32 => req,
+            req = rx.recv(), if places.available_permits() > 0 => req,
+            // Only to look again. A place is taken with a prompt in hand.
+            _ = places.acquire(), if places.available_permits() == 0 => continue,
         };
         let Some(req) = req else { break };
-        dispatches.spawn(dispatch_one(Arc::clone(&state), req));
+        // At once, unless a session actor just took the last one. The place
+        // comes back when the task ends, panics or is dropped.
+        let place = Arc::clone(&places).acquire_owned().await;
+        let sending = send(req);
+        dispatches.spawn(async move {
+            let _place = place;
+            sending.await;
+        });
     }
     while let Some(result) = dispatches.join_next().await {
         if let Err(error) = result {
             tracing::error!(%error, "dispatch task failed while draining");
         }
     }
-    tracing::info!("dispatcher shutting down (channel closed)");
 }
 
 pub async fn dispatch_preflight<T>(
@@ -213,7 +237,7 @@ async fn dispatch_admitted(state: Arc<AppState>, req: DispatchReq) {
         .collect();
     let preflight = prepare_dispatch_preflight(&state, &req, &canonical_content).await;
     let DispatchReq {
-        ownership: _ownership,
+        ownership,
         session_id,
         text,
         content,
@@ -263,7 +287,7 @@ async fn dispatch_admitted(state: Arc<AppState>, req: DispatchReq) {
         match managed_calls::before_notice_dispatch(&state, &session_id, cmid.as_deref()).await {
             managed_calls::DispatchGate::Proceed(token) => token,
             managed_calls::DispatchGate::DropDuplicate => {
-                hub.clear_in_flight(&session_id);
+                hub.drop_dispatch(&ownership);
                 return;
             }
             managed_calls::DispatchGate::Requeue(reason) => {
@@ -331,7 +355,7 @@ async fn dispatch_admitted(state: Arc<AppState>, req: DispatchReq) {
     finish_dispatch_outcome(
         &state,
         outcome,
-        _ownership,
+        ownership,
         session_id,
         text,
         content,
@@ -622,6 +646,10 @@ pub(crate) async fn record_dispatch_provenance_in(
     };
     let fresh_cmid = || format!("cowboy-dispatch:{}", uuid::Uuid::new_v4().simple());
     let mut dispatch_cmid = preferred_cmid.unwrap_or_else(fresh_cmid);
+    let renamed = |old: String| {
+        let new = hub.rename_dispatch(session_id, &old, fresh_cmid());
+        new.map_err(|reason| (old, reason))
+    };
     if hub
         .prompt_dispatch_record(session_id, &dispatch_cmid)
         .is_some_and(|existing| existing.origin != dispatch_origin)
@@ -632,7 +660,7 @@ pub(crate) async fn record_dispatch_provenance_in(
                 "conflicting provenance for reserved message id",
             ));
         }
-        dispatch_cmid = fresh_cmid();
+        dispatch_cmid = renamed(dispatch_cmid)?;
     }
     let dispatched_at_ms = chrono::Utc::now().timestamp_millis();
     if let Some(store) = store {
@@ -670,7 +698,7 @@ pub(crate) async fn record_dispatch_provenance_in(
                         "conflicting provenance for reserved message id",
                     ));
                 }
-                dispatch_cmid = fresh_cmid();
+                dispatch_cmid = renamed(dispatch_cmid)?;
                 record.cmid = dispatch_cmid.clone();
                 if let Err(error) = store.record_prompt_dispatch(&record).await {
                     tracing::error!(%error, session = %session_id, "prompt_dispatches write failed");
@@ -992,6 +1020,18 @@ pub fn retain_failed_dispatch(
                 session_maintenance::MACHINE_CONNECTION_WAIT
             })
         });
+    // The Hub's queue and its waits are not for a prompt of a session actor.
+    let returned = cmid.as_deref().is_some_and(|cmid| {
+        let end = ActorPromptEnd::Returned {
+            reason: reason.unwrap_or(error).to_owned(),
+            keeps_request: explicit && reason.is_some(),
+            passes: reason.is_some(),
+        };
+        hub.end_actor_prompt(&session_id, Of::Message(cmid, None), end)
+    });
+    if returned && reason.is_some() {
+        return;
+    }
     if let Some(reason) = reason {
         // A disconnected Machine or missing capacity refused the handoff.
         // Keep the exact automatic row eligible even across a crashed owner.
@@ -1012,7 +1052,9 @@ pub fn retain_failed_dispatch(
         );
         return;
     }
-    hub.requeue_prompt(&session_id, text, content, cmid, origin, initiator);
+    if !returned {
+        hub.requeue_prompt(&session_id, text, content, cmid, origin, initiator);
+    }
     // A refusal that is not a wait ends an earlier retry: the prompt stays
     // queued for explicit intervention instead of failing every two seconds.
     // A Send now held meanwhile for another row keeps the wait it needs.
@@ -1344,5 +1386,137 @@ mod sol_delivery_tests {
         assert_eq!(exp2.held, 0);
         assert_eq!(exp2.uncertain_held, 0);
         assert_eq!(exp2.settled, 0);
+    }
+}
+
+#[cfg(test)]
+mod place_tests {
+    use super::*;
+    use std::time::Duration;
+    use tokio::sync::Semaphore;
+
+    type Started = Arc<parking_lot::Mutex<Vec<usize>>>;
+
+    /// The dispatcher with sends that note their start and then wait for a
+    /// permit of `finish`. Number 100 and above panics instead.
+    struct Fake {
+        tx: mpsc::Sender<usize>,
+        stop: watch::Sender<bool>,
+        places: Arc<Semaphore>,
+        started: Started,
+        finish: Arc<Semaphore>,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    impl Fake {
+        fn start() -> Self {
+            let (tx, rx) = mpsc::channel(100);
+            let (stop, shutdown) = watch::channel(false);
+            let places = Hub::new().dispatch_places();
+            let (started, finish) = (Started::default(), Arc::new(Semaphore::new(0)));
+            let (note, wait) = (Arc::clone(&started), Arc::clone(&finish));
+            let send = move |n: usize| {
+                let (note, wait) = (Arc::clone(&note), Arc::clone(&wait));
+                async move {
+                    note.lock().push(n);
+                    wait.acquire().await.unwrap().forget();
+                    assert!(n < 100, "as a test wants it");
+                }
+            };
+            let task = tokio::spawn(dispatch_in_places(rx, shutdown, Arc::clone(&places), send));
+            Self {
+                tx,
+                stop,
+                places,
+                started,
+                finish,
+                task,
+            }
+        }
+
+        /// Time enough for everything that can happen now.
+        async fn settled(&self) -> Vec<usize> {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            self.started.lock().clone()
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn thirty_two_prompts_are_sent_at_once_and_in_order() {
+        let fake = Fake::start();
+        for n in 0..40 {
+            fake.tx.send(n).await.unwrap();
+        }
+        assert_eq!(fake.settled().await, (0..32).collect::<Vec<_>>());
+        assert_eq!(fake.tx.capacity(), 92, "the others stay in the channel");
+        for more in 33..=40 {
+            fake.finish.add_permits(1);
+            assert_eq!(fake.settled().await, (0..more).collect::<Vec<_>>());
+        }
+        fake.finish.add_permits(32);
+        fake.settled().await;
+        assert_eq!(fake.places.available_permits(), 32);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_panic_or_a_dropped_dispatcher_gives_its_places_back() {
+        let fake = Fake::start();
+        for n in 100..132 {
+            fake.tx.send(n).await.unwrap();
+        }
+        fake.tx.send(1).await.unwrap();
+        assert_eq!(fake.settled().await.len(), 32);
+        fake.finish.add_permits(32);
+        assert_eq!(fake.settled().await.last(), Some(&1), "it goes on");
+        assert_eq!(fake.places.available_permits(), 31);
+        fake.task.abort();
+        fake.settled().await;
+        assert_eq!(fake.places.available_permits(), 32);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_still_hands_over_what_is_in_the_channel() {
+        let fake = Fake::start();
+        for n in 0..40 {
+            fake.tx.send(n).await.unwrap();
+        }
+        assert_eq!(fake.settled().await.len(), 32);
+        fake.stop.send_replace(true);
+        fake.finish.add_permits(40);
+        fake.task.await.unwrap();
+        assert_eq!(fake.started.lock().len(), 40);
+        assert_eq!(fake.places.available_permits(), 32);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_dispatcher_waits_while_others_have_every_place() {
+        let fake = Fake::start();
+        let others = fake.places.acquire_many(32).await.unwrap();
+        fake.tx.send(0).await.unwrap();
+        fake.tx.send(1).await.unwrap();
+        assert_eq!(fake.settled().await, [0; 0]);
+        assert_eq!(fake.tx.capacity(), 98, "taken without a place");
+        drop(others);
+        assert_eq!(fake.settled().await, [0, 1]);
+    }
+
+    #[tokio::test]
+    async fn the_hub_gives_one_prompt_of_a_session_at_a_time() {
+        let hub = Hub::new();
+        let owner = crate::prompt_origin::RequestCaller::Person;
+        let (tx, mut rx) = mpsc::channel(8);
+        hub.set_dispatch_tx(tx);
+        for id in ["a", "b"] {
+            let origin = crate::model::SessionOrigin::Api;
+            let provider = "codex".to_owned();
+            hub.create_local_session(id.into(), provider, "/tmp".into(), id.into(), origin, false);
+            hub.set_status(id, Status::Running, None);
+        }
+        for (session, id) in [("a", "a1"), ("a", "a2"), ("b", "b1")] {
+            hub.submit(session, id.into(), vec![], Some(id.into()), &owner);
+        }
+        let (first, second) = (rx.try_recv().unwrap(), rx.try_recv().unwrap());
+        assert_eq!([&*first.text, &*second.text], ["a1", "b1"]);
+        assert!(rx.try_recv().is_err(), "a2 waits for the turn of a1");
     }
 }

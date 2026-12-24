@@ -226,8 +226,7 @@ and the current named scenarios, not a hard-coded historical check count:
 When contract inspection finds an uncovered behavior change, add a focused
 scenario to this existing runner before accepting it. The source hook tests
 are fast fault isolation; only the real pinned CLI establishes that Claude
-still loads, intercepts and validates the Mod correctly. See the
-[Mods implementation record](../experiments/claude-mods-execution-2026-10-02.md).
+still loads, intercepts and validates the Mod correctly.
 
 ## Keep upgrades efficient
 
@@ -258,8 +257,11 @@ Run the parent's remaining deterministic gates and immutable release lifecycle
 once the candidate passes. Publication, installation and actual installed
 generation remain separate facts. For an authorized installation, use the
 existing canary-first convergence and saved operation identities; preserve
-active session leases and retained generations. A failed canary stops further
-rollout. Do not restart live sessions to make them use the new version.
+retained generations. A failed canary stops further
+rollout. Do not restart live sessions to make them use the new version. With
+`plugins.auto_update_idle_sessions` on, the installation itself makes the
+Controller reload idle sessions one by one, and no session lease prevents it, so
+[installing is a decision about running sessions too](../agent-driven-plugin-release.md#converging-instead-of-typing-digests).
 
 The upgrade report should identify the dated official-doc lookup, old/new
 dependency pins and artifact digests, the tool difference table and its

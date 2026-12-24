@@ -6,9 +6,9 @@ use futures::future::BoxFuture;
 use std::sync::atomic::AtomicBool;
 use tokio::sync::watch;
 
-type Pack = fn(&Value, &Value) -> Result<Value>;
+pub(super) type Pack = fn(&Value, &Value) -> Result<Value>;
 
-struct Scripted(Pack);
+pub(super) struct Scripted(Pack);
 
 impl ActorPackExecutor for Scripted {
     async fn execute(
@@ -39,9 +39,9 @@ impl ActorPackExecutor for Scripted {
     }
 }
 
-type Actors = ActorRuntimeHost<Backend, Scripted>;
+pub(super) type Actors = ActorRuntimeHost<Backend, Scripted>;
 
-async fn actors(path: &Path, pack: Pack) -> Result<Arc<Actors>> {
+pub(super) async fn actors(path: &Path, pack: Pack) -> Result<Arc<Actors>> {
     let writer = HomeWriter::open(path, 10, 1024, Startup::Live, EMPTY)?;
     let admission = TurnAdmission::new(
         "example.com",
@@ -79,7 +79,7 @@ fn input<'a>(host: &Actors, op_id: &'a str, input: Value) -> Turn<'a> {
     }
 }
 
-fn state(host: &Actors, actor: &str) -> Value {
+pub(super) fn state(host: &Actors, actor: &str) -> Value {
     host.actor_state(actor, AUTH.owner_scope)
         .unwrap()
         .unwrap_or_default()
@@ -93,7 +93,7 @@ fn fail(host: &Actors, attempts: i64) -> Result<()> {
 }
 
 /// Keeps every input, and does what a `send` input says.
-fn mailbox(state: &Value, input: &Value) -> Result<Value> {
+pub(super) fn mailbox(state: &Value, input: &Value) -> Result<Value> {
     if input["payload"] == "poison" {
         anyhow::bail!("refused by the Pack");
     }
@@ -308,6 +308,86 @@ async fn an_unverifiable_send_is_never_repeated_after_a_restart() -> Result<()> 
     Ok(())
 }
 
+/// Asks a stop to wait, whether or not it can prompt.
+struct Lasting {
+    prompts: bool,
+    started: Arc<AtomicUsize>,
+}
+
+impl EffectHandler for Lasting {
+    fn sends_prompt(&self) -> bool {
+        self.prompts
+    }
+
+    fn finishes(&self) -> bool {
+        true
+    }
+
+    fn dispatch(&self, _: EffectRequest) -> BoxFuture<'_, Result<EffectReply>> {
+        Box::pin(async {
+            self.started.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            Ok(EffectReply {
+                outcome: EffectOutcome::Applied,
+                actual_minor: 0,
+                result: Value::Null,
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_stop_waits_for_what_finishes_and_never_for_a_prompt() -> Result<()> {
+    for (prompts, class) in [(false, "idempotent"), (true, "unverifiable")] {
+        let dir = tempdir()?;
+        let host = actors(dir.path(), mailbox).await?;
+        let send = json!({"send": {"effects": [
+            {"effectId":"one","class":class,"payload":{"kind":"start"}}
+        ]}});
+        host.turn(&input(&host, "op", send)).await?;
+        let started = Arc::default();
+        let handler = Lasting {
+            prompts,
+            started: Arc::clone(&started),
+        };
+        let handlers = EffectHandlers::default().with("default", "start", handler);
+        let (stop, stopped) = watch::channel(false);
+        let running = tokio::spawn(host.clone().run_effects(handlers, stopped));
+        let begun = async {
+            while started.load(Ordering::SeqCst) == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), begun).await?;
+        stop.send_replace(true);
+        running.await?;
+        let finished = host.effect(AUTH, "one")?.outcome == EffectOutcome::Applied;
+        assert_eq!(finished, !prompts);
+        host.shutdown().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_stop_with_nothing_to_finish_ends_at_once() -> Result<()> {
+    let dir = tempdir()?;
+    let host = actors(dir.path(), mailbox).await?;
+    let (stop, stopped) = watch::channel(false);
+    let handler = Lasting {
+        prompts: false,
+        started: Arc::default(),
+    };
+    let handlers = EffectHandlers::default().with("default", "start", handler);
+    let running = tokio::spawn(host.clone().run_effects(handlers, stopped));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let since = tokio::time::Instant::now();
+    stop.send_replace(true);
+    running.await?;
+    assert!(since.elapsed() < Duration::from_millis(500));
+    host.shutdown().await?;
+    Ok(())
+}
+
 /// Records when each prompt went out, and fails after the send if told to.
 struct Prompts(Arc<Mutex<Vec<(String, tokio::time::Instant)>>>, bool);
 
@@ -460,7 +540,9 @@ async fn core_adds_rows_to_a_turn_and_reaches_an_actor_with_its_own() -> Result<
             })
         })
         .await?;
-    assert!(committed.has_changed()?, "the driver looks at once");
+    // The writer answers first and tells the driver right after it.
+    let told = tokio::time::timeout(Duration::from_secs(10), committed.changed());
+    told.await.expect("the driver is told")?;
     assert_eq!(host.deliver_due().await?, 1);
     assert_eq!(
         state(&host, "actor")[1],

@@ -95,7 +95,7 @@
     "api_session_reload": "sessions.reload",
     "api_session_reload_plan": "sessions.reload_plan",
     "api_session_sidebar_detach": "exception:browser — changes sidebar display grouping only, not delegation, creator authority or lineage.",
-    "api_ui_logs": "exception:streams \u2014 browser UI diagnostic telemetry ingestion remains browser-owned and is queried on disk via Clio.",
+    "api_ui_logs": "exception:streams \u2014 browser UI diagnostic telemetry ingestion remains browser-owned and is queried in Vela.",
     "api_upgrade_overview": "diagnostics.upgrade_overview",
     "api_usage": "usage.list",
     "api_usage_activity": "usage.activity",

@@ -95,6 +95,9 @@ impl Hub {
     /// automatic queue draining).
     #[must_use]
     pub fn is_editing(&self, session_id: &str) -> bool {
+        if let Some((open, _)) = self.actor_editor(session_id) {
+            return open.is_some();
+        }
         self.inner
             .sessions
             .lock()
@@ -105,6 +108,9 @@ impl Hub {
     /// The row id currently held open for editing, if any.
     #[must_use]
     pub fn editing_id(&self, session_id: &str) -> Option<String> {
+        if let Some((open, _)) = self.actor_editor(session_id) {
+            return open;
+        }
         self.inner
             .sessions
             .lock()
@@ -115,6 +121,9 @@ impl Hub {
     /// The lease token for the active edit hold, if any.
     #[must_use]
     pub fn editing_token(&self, session_id: &str) -> Option<String> {
+        if let Some((_, token)) = self.actor_editor(session_id) {
+            return token;
+        }
         self.inner
             .sessions
             .lock()
@@ -166,6 +175,9 @@ impl Hub {
         draft_id: &str,
         editing_token: Option<&str>,
     ) -> Result<(), &'static str> {
+        if self.refuses_actor(session_id, None) {
+            return Err(ACTOR_REFUSAL);
+        }
         if self.is_managed_child(session_id)
             || self.is_orchestrated_child(session_id)
             || self.is_automation_run(session_id)
@@ -213,6 +225,9 @@ impl Hub {
         caller: &crate::prompt_origin::RequestCaller,
         editing_token: Option<&str>,
     ) -> QueuedWrapUpOutcome {
+        if self.refuses_actor(session_id, None) {
+            return QueuedWrapUpOutcome::Blocked(ACTOR_REFUSAL);
+        }
         if !caller.is_person() {
             return QueuedWrapUpOutcome::ForbiddenOrigin;
         }
@@ -302,6 +317,9 @@ impl Hub {
         caller: &crate::prompt_origin::RequestCaller,
         editing_token: Option<&str>,
     ) -> DraftWrapUpOutcome {
+        if self.refuses_actor(session_id, cmid.as_deref()) {
+            return DraftWrapUpOutcome::Refused(ACTOR_REFUSAL);
+        }
         let reject = |msg: &'static str| -> DraftWrapUpOutcome {
             if let Some(op) = cmid.as_deref().filter(|op| !op.is_empty()) {
                 self.command_result(session_id, op, CommandOutcome::Rejected, msg);
@@ -438,7 +456,7 @@ impl Hub {
             .is_some_and(|s| s.active_turn_compacting)
     }
 
-    fn wrap_up_hint_blocked_locked(s: &Session) -> bool {
+    fn wrap_up_hint_blocked_locked(&self, s: &Session) -> bool {
         s.meta.execution_binding.as_ref().is_some_and(|binding| {
             binding.managed().is_some() || binding.automation_run().is_some()
         }) || s.meta.is_orchestrated_child()
@@ -447,7 +465,7 @@ impl Hub {
             || s.editing.is_some()
             || s.active_turn_compacting
             || s.compaction_usage.in_progress()
-            || s.meta.paused
+            || self.waiting(s).paused
             || s.meta.system
             || s.meta.closing
             || s.meta.trashed_at_ms.is_some()
@@ -464,7 +482,7 @@ impl Hub {
         let Some(s) = sessions.get(session_id) else {
             return true;
         };
-        Self::wrap_up_hint_blocked_locked(s)
+        self.wrap_up_hint_blocked_locked(s)
     }
 
     /// Re-verify all wrap-up fences AND (when `follow_up` names a promoted
@@ -478,11 +496,14 @@ impl Hub {
         follow_up: Option<WrapUpFollowUp<'_>>,
         enqueue: impl FnOnce() -> bool,
     ) -> bool {
+        if self.refuses_actor(session_id, None) {
+            return false;
+        }
         let sessions = self.inner.sessions.lock();
         let Some(s) = sessions.get(session_id) else {
             return false;
         };
-        if Self::wrap_up_hint_blocked_locked(s) {
+        if self.wrap_up_hint_blocked_locked(s) {
             return false;
         }
         if let Some(expected) = follow_up {
@@ -519,6 +540,9 @@ impl Hub {
         cmid: Option<String>,
         caller: &crate::prompt_origin::RequestCaller,
     ) -> FrontSubmitOutcome {
+        if self.refuses_actor(session_id, cmid.as_deref()) {
+            return FrontSubmitOutcome::Refused;
+        }
         if self.is_managed_child(session_id)
             || self.is_orchestrated_child(session_id)
             || self.is_automation_run(session_id)
@@ -546,7 +570,7 @@ impl Hub {
             };
             duplicate = cmid
                 .as_deref()
-                .filter(|c| Self::prompt_already_accepted(s, c))
+                .filter(|c| Self::prompt_already_accepted(s, c) || self.was_removed(session_id, c))
                 .map(str::to_owned);
             let row = QueuedMessage {
                 id: self.next_qid(),
@@ -594,6 +618,9 @@ impl Hub {
     }
 
     pub(super) fn send_dispatch_checked(&self, req: DispatchReq) -> bool {
+        let Some(req) = self.wait_until_stored(req) else {
+            return true;
+        };
         let tx = self.inner.dispatch_tx.lock().clone();
         match tx {
             Some(tx) => match tx.try_send(req) {

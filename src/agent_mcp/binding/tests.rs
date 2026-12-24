@@ -2,7 +2,7 @@ use super::*;
 use tokio::io::{AsyncWriteExt as _, BufReader};
 
 fn fixture() -> NativeDescriptor {
-    serde_json::from_value(json!({"schema":1,"binding":{"name":"suger","server":{"plugin_id":"suger","generation_digest":format!("sha256:{}", "a".repeat(64))},"tools":["suger_read"]},"epoch":"a".repeat(32),"server_version":"1.0.0","tools":[{"name":"suger_read","description":"Read fixture","inputSchema":{"type":"object","properties":{}}}]})).unwrap()
+    serde_json::from_value(json!({"schema":1,"binding":{"name":"acme","server":{"plugin_id":"acme","generation_digest":format!("sha256:{}", "a".repeat(64))},"tools":["acme_read"]},"epoch":"a".repeat(32),"server_version":"1.0.0","tools":[{"name":"acme_read","description":"Read fixture","inputSchema":{"type":"object","properties":{}}}]})).unwrap()
 }
 
 fn mock(block: bool) -> (Gateway, Arc<parking_lot::Mutex<Vec<RelayAction>>>) {
@@ -72,7 +72,7 @@ async fn discovery_is_offline_and_first_call_initializes_remote_then_eof_closes(
     .await;
     assert_eq!(
         read(&mut input).await["result"]["tools"][0]["name"],
-        "suger_read"
+        "acme_read"
     );
     assert!(calls.lock().is_empty());
     send(
@@ -82,7 +82,7 @@ async fn discovery_is_offline_and_first_call_initializes_remote_then_eof_closes(
     .await;
     assert!(read(&mut input).await.get("error").is_some());
     assert!(calls.lock().is_empty());
-    send(&mut output, json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"suger_read","arguments":{}}})).await;
+    send(&mut output, json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"acme_read","arguments":{}}})).await;
     assert_eq!(read(&mut input).await["result"]["content"][0]["text"], "ok");
     assert_eq!(calls.lock().len(), 4);
     output.shutdown().await.unwrap();
@@ -114,7 +114,7 @@ async fn cancellation_and_eof_interrupt_an_active_remote_read() {
         read(&mut input).await;
         send(
             &mut output,
-            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"suger_read"}}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"acme_read"}}),
         )
         .await;
         tokio::time::timeout(std::time::Duration::from_secs(2), async {
@@ -189,7 +189,7 @@ async fn oversized_frame_never_executes_its_valid_suffix() {
     let task = tokio::spawn(serve_io(input, output, fixture(), gateway, false));
     let (_input, mut output) = tokio::io::split(client);
     let bytes = format!(
-        "{}\n{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"suger_read\"}}}}\n",
+        "{}\n{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"acme_read\"}}}}\n",
         " ".repeat(LIMIT + 1)
     );
     let _ = tokio::time::timeout(
@@ -254,7 +254,7 @@ async fn pre_dispatch_init_failure_closes_handle_and_recovers_on_next_call() {
     send(&mut output, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}})).await;
     read(&mut input).await;
 
-    send(&mut output, json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"suger_read","arguments":{}}})).await;
+    send(&mut output, json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"acme_read","arguments":{}}})).await;
     let first = read(&mut input).await;
     assert_eq!(first["error"]["code"], -32000);
     assert_eq!(first["error"]["message"], "MCP binding unavailable");
@@ -269,7 +269,7 @@ async fn pre_dispatch_init_failure_closes_handle_and_recovers_on_next_call() {
     );
 
     // Bridge stays alive and reopens cleanly on the next tool call.
-    send(&mut output, json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"suger_read","arguments":{}}})).await;
+    send(&mut output, json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"acme_read","arguments":{}}})).await;
     let second = read(&mut input).await;
     assert_eq!(second["result"]["content"][0]["text"], "recovered");
 
@@ -329,7 +329,7 @@ async fn post_dispatch_failure_closes_handle_reports_uncertain_outcome_and_reope
     send(&mut output, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}})).await;
     read(&mut input).await;
 
-    send(&mut output, json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"suger_read","arguments":{}}})).await;
+    send(&mut output, json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"acme_read","arguments":{}}})).await;
     let first = read(&mut input).await;
     assert_eq!(first["error"]["code"], -32000);
     assert!(
@@ -351,7 +351,7 @@ async fn post_dispatch_failure_closes_handle_reports_uncertain_outcome_and_reope
     );
 
     // Subsequent call opens a fresh handle and succeeds.
-    send(&mut output, json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"suger_read","arguments":{}}})).await;
+    send(&mut output, json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"acme_read","arguments":{}}})).await;
     let second = read(&mut input).await;
     assert_eq!(second["result"]["content"][0]["text"], "after-reconnect");
 
@@ -385,13 +385,13 @@ async fn definitive_authority_end_stops_reopening_without_further_gateway_calls(
     send(&mut output, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}})).await;
     read(&mut input).await;
 
-    send(&mut output, json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"suger_read","arguments":{}}})).await;
+    send(&mut output, json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"acme_read","arguments":{}}})).await;
     let first = read(&mut input).await;
     assert_eq!(first["error"]["message"], "MCP binding authority ended");
     assert_eq!(calls.lock().len(), 1);
 
     // Second call refuses deterministically without touching the gateway again.
-    send(&mut output, json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"suger_read","arguments":{}}})).await;
+    send(&mut output, json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"acme_read","arguments":{}}})).await;
     let second = read(&mut input).await;
     assert_eq!(second["error"]["message"], "MCP binding authority ended");
     assert_eq!(calls.lock().len(), 1);
@@ -437,9 +437,9 @@ async fn ordinary_tool_error_keeps_remote_handle_open_for_subsequent_calls() {
     send(&mut output, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}})).await;
     read(&mut input).await;
 
-    send(&mut output, json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"suger_read","arguments":{}}})).await;
+    send(&mut output, json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"acme_read","arguments":{}}})).await;
     assert_eq!(read(&mut input).await["result"]["isError"], true);
-    send(&mut output, json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"suger_read","arguments":{}}})).await;
+    send(&mut output, json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"acme_read","arguments":{}}})).await;
     assert_eq!(read(&mut input).await["result"]["content"][0]["text"], "ok");
 
     // Only one Open and zero Close calls while the client is still connected.
@@ -514,7 +514,7 @@ async fn call_after_idle_stop(refusals: usize) -> (Value, Vec<RelayAction>) {
         protocol: Some("2025-06-18".into()),
         authority_ended: false,
     };
-    let message = |id: u64| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"suger_read","arguments":{}}});
+    let message = |id: u64| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"acme_read","arguments":{}}});
     assert!(session.call(message(1)).await.is_ok());
     let reply = match session.call(message(2)).await {
         Ok(reply) => reply,

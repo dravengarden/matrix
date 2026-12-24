@@ -7,14 +7,14 @@ change the configured Victoria destination. The initial production configuration
 continues to use its explicitly configured legacy exporter.
 
 Controller implementation release and populated-reader acceptance:
-[2026-09-13 receipt](releases/telemetry-background-policy-2026-09-13.md).
-The subsequent [startup availability release](releases/telemetry-background-startup-2026-09-13.md)
+2026-09-13 receipt.
+The subsequent startup availability release
 fixes stale-policy core startup and records separate candidate/actual-cold
 configuration evidence without enabling production managed export.
-Hawk's subsequent [cold-start floor refresh](releases/telemetry-cold-start-floor-2026-09-13.md)
+Workshop's subsequent cold-start floor refresh
 accepts both gates against its actual active/next-rollback/cold roles before and
 after the host transaction. Full production configuration and cutover remain
-separate; Falcon and production writer policy were not changed.
+separate; Attic and production writer policy were not changed.
 
 ## Authority and restart semantics
 

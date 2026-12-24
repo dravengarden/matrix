@@ -186,51 +186,9 @@ await build({
     emptyOutDir: false,
     // The fixture serves one artifact: the app runtime's wasm rides inline.
     minify: false,
-    // CodeMirror's language loaders otherwise extract shared static chunks.
-    // Keep the isolated runner's one served/hashed artifact, not an open file server.
-    ...(suite === "rename" ||
-    suite === "desktop-palette" ||
-    suite === "desktop-viewport" ||
-    suite === "mobile-session-switch" ||
-    suite === "desktop-perf" ||
-    suite === "review-diff" ||
-    suite === "review-document-refresh" ||
-    suite === "review-destination" ||
-    suite === "review-recovery" ||
-    suite === "workspace-extensions" ||
-    suite === "sheet-keyboard" ||
-    suite === "desktop-composer" ||
-    suite === "option-popups" ||
-    suite === "session-move" ||
-    suite === "session-fold" ||
-    suite === "startup-failed" ||
-    suite === "composer-surfaces" ||
-    suite === "draft-documents" ||
-    suite === "keyboard-acceptance" ||
-    suite === "tool-inspector" ||
-    suite === "transcript-glyphs" ||
-    suite === "managed-calls" ||
-    suite === "dormant-session" ||
-    suite === "outgoing-delivery" ||
-    suite === "info-metrics" ||
-    suite === "about-layout" ||
-    suite === "review-context" ||
-    suite === "delegation" ||
-    suite === "loading-progress" ||
-    suite === "review-compare" ||
-    suite === "desktop-review" ||
-    suite === "client-update" ||
-    suite === "subscriptions" ||
-    suite === "session-context" ||
-    suite === "session-action-wait" ||
-    suite === "elicitation" ||
-    suite === "widgets" ||
-    suite === "widget-gallery" ||
-    suite === "attention" ||
-    suite === "subagents" ||
-    suite === "background-tasks"
-      ? { rolldownOptions: { output: { codeSplitting: false } } }
-      : {}),
+    // The runner serves this one file, so a shared chunk (CodeMirror's language
+    // loaders, a lazily imported database) would be a module it cannot load.
+    rolldownOptions: { output: { codeSplitting: false } },
     lib: {
       entry: fixtureEntryUrl(
         suite === "session-context"

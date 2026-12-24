@@ -34,7 +34,7 @@ both input sets so a later audit can tell whether its inputs are complete. Read
 
 1. **Decide the scope.** Run `scripts/score.ts --audit` (or the unified
    read-only `scripts/periodic-audit.ts --check-upstream`) first from the
-   repository root in the dev shell. On Hawk, `matrix-model-intel-audit.timer`
+   repository root in the dev shell. On the Controller host, `matrix-model-intel-audit.timer`
    runs `periodic-audit.ts` daily and writes the latest digest to
    `/var/lib/cowboy/model-intel/latest.{json,md}` (and logs
    `cowboy.model_intel.audit` to VictoriaLogs). A full refresh is warranted

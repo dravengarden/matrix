@@ -163,7 +163,7 @@ async fn resume_child_disconnected_floor_waits_unless_parent_or_child_revoked() 
         r#"version = 1
 [machines."{}"]
 trusted_tags = ["egress-ovh","ipv4-static","antigravity-runtime"]
-ipv4_egress = "40.160.141.233"
+ipv4_egress = "192.0.2.10"
 floor_file_digest = "{}"
 [machines."{digest}"]
 trusted_tags = ["antigravity-runtime"]

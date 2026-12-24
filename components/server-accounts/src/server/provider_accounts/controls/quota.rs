@@ -290,9 +290,7 @@ impl Controls {
         if !governed(meta) {
             return QuotaHoldCheck::Unknown;
         }
-        if !self.cache.loaded.load(Ordering::Acquire)
-            || self.signal_pending(&meta.provider_account_id)
-        {
+        if !self.cache.loaded.load(Ordering::Acquire) || self.unsettled(meta).is_some() {
             return QuotaHoldCheck::Unknown;
         }
         let account = meta.provider_account_id.as_str();

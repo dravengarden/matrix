@@ -84,6 +84,31 @@ impl StandaloneBrowser {
     pub fn deleting(&self) -> bool {
         self.deleting_ms.is_some()
     }
+
+    /// Rename or move it. It keeps its revision; the caller raises that.
+    pub fn change(&mut self, update: &Update) -> std::result::Result<(), &'static str> {
+        if self.deleting() {
+            return Err("browser_deleting");
+        }
+        if let Some(label) = &update.label {
+            self.label.clone_from(label);
+        }
+        if let Some(folder) = &update.folder_id {
+            self.folder_id.clone_from(folder);
+        }
+        if let Some(position) = update.position {
+            self.position = position;
+        }
+        Ok(())
+    }
+
+    /// A deletion that has begun goes on as it is.
+    pub fn begin_delete(&mut self, owner: &str, now_ms: i64) {
+        if !self.deleting() {
+            self.deleting_ms = Some(now_ms);
+            self.revoke_operation_id = Some(revoke_operation_id(owner, &self.browser_id, now_ms));
+        }
+    }
 }
 
 /// What an owner creates.
@@ -96,6 +121,28 @@ pub struct NewBrowser {
     pub start_url: Option<String>,
     pub folder_id: Option<String>,
     pub position: i64,
+}
+
+impl NewBrowser {
+    pub fn row(&self, now_ms: i64) -> StandaloneBrowser {
+        StandaloneBrowser {
+            browser_id: self.browser_id.clone(),
+            label: self.label.clone(),
+            machine_id: self.machine_id.clone(),
+            instance_id: self.instance_id.clone(),
+            start_url: self.start_url.clone(),
+            start_navigation_ms: None,
+            folder_id: self.folder_id.clone(),
+            position: self.position,
+            profile_revision: 0,
+            pending_reset_request_id: None,
+            pending_reset_expected_revision: None,
+            created_ms: now_ms,
+            revision: 1,
+            deleting_ms: None,
+            revoke_operation_id: None,
+        }
+    }
 }
 
 /// A rename or move. `None` leaves a field unchanged; `Some(None)` clears
@@ -268,23 +315,7 @@ impl Store {
         new: &NewBrowser,
         now_ms: i64,
     ) -> Result<Mutated> {
-        let row = StandaloneBrowser {
-            browser_id: new.browser_id.clone(),
-            label: new.label.clone(),
-            machine_id: new.machine_id.clone(),
-            instance_id: new.instance_id.clone(),
-            start_url: new.start_url.clone(),
-            start_navigation_ms: None,
-            folder_id: new.folder_id.clone(),
-            position: new.position,
-            profile_revision: 0,
-            pending_reset_request_id: None,
-            pending_reset_expected_revision: None,
-            created_ms: now_ms,
-            revision: 1,
-            deleting_ms: None,
-            revoke_operation_id: None,
-        };
+        let row = new.row(now_ms);
         let result = row_value(&row);
         macro_rules! receipt { ($tx:expr) => {{
             sql::query("DELETE FROM standalone_browser_operations WHERE owner_user_id=$1 AND created_ms<$2")
@@ -341,21 +372,7 @@ impl Store {
             (operation_id, request_hash),
             (browser_id, expected_revision),
             now_ms,
-            |row| {
-                if row.deleting() {
-                    return Err("browser_deleting");
-                }
-                if let Some(label) = &update.label {
-                    row.label.clone_from(label);
-                }
-                if let Some(folder) = &update.folder_id {
-                    row.folder_id.clone_from(folder);
-                }
-                if let Some(position) = update.position {
-                    row.position = position;
-                }
-                Ok(())
-            },
+            |row| row.change(update),
         )
         .await
     }
@@ -375,10 +392,7 @@ impl Store {
             (browser_id, expected_revision),
             now_ms,
             |row| {
-                if !row.deleting() {
-                    row.deleting_ms = Some(now_ms);
-                    row.revoke_operation_id = Some(revoke_operation_id(owner, browser_id, now_ms));
-                }
+                row.begin_delete(owner, now_ms);
                 Ok(())
             },
         )

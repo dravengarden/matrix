@@ -4,7 +4,21 @@
 
 [[profile.default.overrides]]
 filter = '''
-  test(signed_provider_installs_exact_runtime_and_uninstalls_as_one_unit)
+  test(claude_safety_tests::hub_runtime::after_an_outage_the_sessions)
+  | test(claude_safety_tests::hub_runtime::prompts_returned_together)
+  | test(claude_safety_tests::hub_runtime::a_lost_hold_sends_nothing_until)
+  | test(claude_safety_tests::hub_runtime::timers_missed_in_the_trash)
+  | test(claude_safety_tests::moved_session::output_lost_with_its_worker)
+  | test(claude_safety_tests::moved_session::a_pause_waits_for_the_history)
+  | test(claude_safety_tests::interrupted::a_session_that_was_stopped)
+  | test(claude_safety_tests::interrupted::a_worker_that_never_starts)
+  | test(claude_safety_tests::automation::a_waiting_run_is_not_sent)
+  | test(claude_safety_tests::automation::a_run_held_at_the_transport)
+  | test(any_split_into_crash_and_resume_stores_the_same_record)
+  | test(the_actor_answers_like_the_tables_over_random_changes)
+  | test(an_imported_session_goes_on_as_the_hub_would)
+  | test(the_largest_and_deepest_draft_fits_a_default_stack)
+  | test(signed_provider_installs_exact_runtime_and_uninstalls_as_one_unit)
   | test(anchor_quarantine_recovery)
   | test(anchor_package_recovery)
   | test(floor_selection_recovery)

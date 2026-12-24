@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     process::{Command as Process, Stdio},
     time::Instant,
@@ -23,7 +24,16 @@ use crate::{
     store::preferences::faults::{KILL_AT, failing_at},
 };
 
+mod agents;
+mod drafts;
+mod fence;
+mod folder_only;
 mod folders;
+mod futures;
+mod import;
+mod purge;
+mod removals;
+mod transfers;
 mod trash;
 
 /// The directory a child process works in.
@@ -33,8 +43,11 @@ const COPY: &str = "MATRIX_TEST_LIBRARY_COPY";
 
 /// What the host records once no older release can be activated.
 pub(in crate::server) fn floor(dir: &Path) -> PathBuf {
+    floor_of(dir, ledger_format::LIBRARY_ORDERS)
+}
+
+fn floor_of(dir: &Path, format: u32) -> PathBuf {
     let path = dir.join("library-floor.json");
-    let format = ledger_format::LIBRARY_ORDERS;
     let floor = json!({"schema": 1, "machine": "test", "readerSchema": format});
     std::fs::write(&path, floor.to_string()).unwrap();
     path
@@ -51,6 +64,13 @@ pub(in crate::server) async fn move_to(
     store
         .move_library_for_test(&ledger, &floor(dir), commands)
         .await
+}
+
+/// Owners with short names. An account of the server needs a longer ID.
+async fn users(store: &Store) {
+    let users = "INSERT INTO users(id,username,password_algo,password_hash)
+        VALUES ('alice','alice','none','none'),('bob','bob','none','none')";
+    store.execute_for_test(users).await.unwrap();
 }
 
 /// A Home can be opened again once the last user of this one has ended.
@@ -301,7 +321,9 @@ async fn nothing_moves_before_older_releases_are_refused() {
     let before = seed(dir).await;
     let server = Server::start(dir).await;
     let ledger = server.home.service.ledger().await.unwrap();
-    for text in ["", r#"{"schema":1,"readerSchema":4}"#] {
+    let older = ledger_format::LIBRARY_ORDERS - 1;
+    let older = json!({"schema": 1, "readerSchema": older}).to_string();
+    for text in ["", older.as_str()] {
         let path = dir.join("other-floor.json");
         std::fs::write(&path, text).unwrap();
         let commands = commands(&server.home.service);

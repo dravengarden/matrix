@@ -4,12 +4,12 @@ Status: planned (2026-12-06). Base Cowboy commit: `50c3be364b126c3e3bcb214aaf28e
 
 ## Goal
 
-Enable Antigravity `direct-native` colocated sessions on Linux Machines (`hawk`, `falcon`) to run in registered **non-Git** workspaces in place (matching Codex native and OVH `split-execution` behaviour for workspaces such as `home` and Open Design `od-*`), while keeping every **Git** repository strictly worktree-isolated.
+Enable Antigravity `direct-native` colocated sessions on Linux Machines (`workshop`, `attic`) to run in registered **non-Git** workspaces in place (matching Codex native and Studio `split-execution` behaviour for workspaces such as `home` and Open Design `od-*`), while keeping every **Git** repository strictly worktree-isolated.
 
 ## Non-goals
 
 - Do **not** relax Git repository isolation: any directory inside a Git repository (`git rev-parse --show-toplevel` returns a root, or a `.git` entry exists) must continue using an isolated session worktree and must never fall back to in-place execution.
-- Do **not** change OVH `split-execution` or `managed-read-only` behaviour.
+- Do **not** change Studio `split-execution` or `managed-read-only` behaviour.
 - Do **not** modify `components/provider-sdk/**`, `components/plugin-sdk/**`, `plugins/**`, `components/registry.json`, or `worker-registry-input.json`.
 - Do **not** advance the accepted worker pin, build/activate releases, push commits, or modify Columbus / Open Design NixOS configuration in this implementation task. (Because `components/wire/src/execution_environment/colocated.rs` is read by `cowboy-worker`, the planner will coordinate the worker-pin maintenance boundary and releases after review.)
 
@@ -160,4 +160,4 @@ executor: codex/sol-6-2-max — multi-crate Rust protocol/store/broker/worker ch
 
 1. Verify `t1` commit and test evidence (`git show --stat`, exit `0` gate confirmation).
 2. Run a cross-vendor code review (Antigravity or Claude Opus; never Sol reviewing Sol) on `t1`.
-3. Integrate into Cowboy `main`, then request owner approval before advancing the accepted worker pin (`docs/machine-worker-pin-advance-runbook.md`), building/activating Controller + Machine + Worker releases on Hawk and Falcon, and updating Open Design's Antigravity profile in Columbus (`machines/hawk/nixos/services/open-design/`).
+3. Integrate into Cowboy `main`, then request owner approval before advancing the accepted worker pin (`docs/machine-worker-pin-advance-runbook.md`), building/activating Controller + Machine + Worker releases on Workshop and Attic, and updating Open Design's Antigravity profile in Columbus (`machines/workshop/nixos/services/open-design/`).

@@ -39,6 +39,7 @@ mod deleted_session_cleanup;
 mod direct_era;
 mod runtime_cleanup;
 mod session_agents;
+mod session_replay;
 pub(crate) use runtime_cleanup::execution_namespace_root;
 mod crashed_drain;
 pub mod deletions;
@@ -46,6 +47,7 @@ mod hibernation;
 mod host_ipv4_only;
 pub use host_ipv4_only::{DEFAULT_HOST_IPV4_ONLY_SYSTEMCTL, HostIpv4OnlyEgressConfig};
 mod auth_generation_pins;
+mod heartbeat_sweep;
 mod incarnations;
 pub mod liveness;
 mod liveness_counters;
@@ -66,10 +68,6 @@ pub(crate) mod wrap_up;
 const CLEANUP_ATTEMPT_LIMIT: usize = 8;
 const WORKER_HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(45);
 const WORKER_MONITOR_INTERVAL: Duration = Duration::from_secs(15);
-/// Bytes still queued on the broker side prove the worker kept writing and the
-/// broker fell behind. Isolating that worker cannot repair the broker, so wait
-/// this much longer before treating the connection as unrecoverable.
-const WORKER_BACKLOG_ISOLATION_LIMIT: Duration = Duration::from_secs(300);
 const CORE_COMMAND_QUEUE_CAPACITY: usize = 64;
 const TRANSIENT_UNIT_COLLECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// A worker that just closed its socket is usually still exiting (flushing
@@ -346,13 +344,6 @@ struct WorkerPeer {
     validated_terminal_detail: Option<(u64, WorkerState, String)>,
 }
 
-/// Outcome of one heartbeat sweep.
-#[derive(Default)]
-struct StaleWorkers {
-    isolated: Vec<(String, WorkerPeer, String)>,
-    lagging: Vec<(String, u64, Duration)>,
-}
-
 struct WorkerRegistration {
     session_id: String,
     epoch: String,
@@ -423,6 +414,8 @@ struct Broker {
     cutover_launches: Arc<tokio::sync::Semaphore>,
     controller: Mutex<Option<Controller>>,
     workers: Mutex<HashMap<String, WorkerPeer>>,
+    /// A leaf lock.
+    session_replays: Mutex<session_replay::Replays>,
     pending_commands: Mutex<HashMap<String, VecDeque<WorkerCommand>>>,
     trace_spans: Mutex<crate::runtime_trace::MachineSpans>,
     sessions: Mutex<HashMap<String, StartSession>>,
@@ -534,6 +527,7 @@ impl Broker {
             browsers: None,
             controller: Mutex::new(None),
             workers: Mutex::new(HashMap::new()),
+            session_replays: Mutex::default(),
             pending_commands: Mutex::new(HashMap::new()),
             trace_spans: Mutex::default(),
             sessions: Mutex::new(HashMap::new()),
@@ -1014,51 +1008,6 @@ impl Broker {
             }
             worker.liveness = observed;
         }
-    }
-
-    fn take_stale_workers(&self, timeout: Duration, backlog_limit: Duration) -> StaleWorkers {
-        let now = Instant::now();
-        let mut workers = self.workers.lock();
-        let mut sweep = StaleWorkers::default();
-        let mut stale = Vec::new();
-        for (session_id, worker) in workers.iter() {
-            let silent = now.duration_since(worker.last_seen);
-            if silent < timeout {
-                continue;
-            }
-            let measured = worker
-                .receive_probe
-                .as_deref()
-                .and_then(|probe| rustix::io::ioctl_fionread(probe).ok());
-            let unread = measured.unwrap_or(0);
-            let detail = if unread == 0 {
-                format!(
-                    "worker heartbeat timed out after {}s; Machine broker stopped the worker",
-                    silent.as_secs()
-                )
-            } else if silent < backlog_limit {
-                if let Some(observed) = &worker.liveness {
-                    observed.deferred(unread, silent);
-                }
-                sweep.lagging.push((session_id.clone(), unread, silent));
-                continue;
-            } else {
-                format!(
-                    "Machine broker read timed out after {}s with {unread} bytes of worker output queued; stopped the worker",
-                    silent.as_secs()
-                )
-            };
-            if let Some(observed) = &worker.liveness {
-                observed.isolated(&detail, measured);
-            }
-            stale.push((session_id.clone(), detail));
-        }
-        for (session_id, detail) in stale {
-            if let Some(worker) = workers.remove(&session_id) {
-                sweep.isolated.push((session_id, worker, detail));
-            }
-        }
-        sweep
     }
 
     fn update_snapshot(&self, mut snapshot: WorkerSnapshot, connection_id: u64) -> bool {
@@ -3647,16 +3596,11 @@ async fn monitor_workers(broker: Arc<Broker>) {
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         interval.tick().await;
-        let sweep =
-            broker.take_stale_workers(WORKER_HEARTBEAT_TIMEOUT, WORKER_BACKLOG_ISOLATION_LIMIT);
-        for (session_id, unread_bytes, silent) in sweep.lagging {
-            tracing::warn!(
-                session = %session_id,
-                unread_bytes,
-                silent_seconds = silent.as_secs(),
-                "Machine broker has not consumed queued worker output; deferring heartbeat isolation"
-            );
-        }
+        let sweep = broker.take_stale_workers(
+            WORKER_HEARTBEAT_TIMEOUT,
+            heartbeat_sweep::DEFERRED_ISOLATION_LIMIT,
+        );
+        sweep.log_deferred();
         for (session_id, peer, detail) in sweep.isolated {
             tracing::error!(
                 session = %session_id,
@@ -3903,6 +3847,18 @@ async fn handle_core(
                         session_id,
                         worker_epoch,
                         runtime_seq,
+                    );
+                }
+                Frame::Replay {
+                    session_id,
+                    worker_epoch,
+                    ..
+                } => {
+                    broker.replay_session_for_controller(
+                        lease,
+                        &session_id,
+                        &worker_epoch,
+                        Instant::now(),
                     );
                 }
                 Frame::Heartbeat => {
@@ -5590,6 +5546,30 @@ mod tests {
         };
         assert_eq!(worker.state, WorkerState::Crashed);
         assert_eq!(worker.exit_detail, Some(detail));
+
+        // A worker held in memory reclaim is alive: it keeps its turn until
+        // the same bound.
+        let hub = liveness::Hub::default();
+        let observed = hub.connect("sess-lagging", 2, "epoch-2", None, None);
+        observed.stall_on_memory();
+        {
+            let mut workers = broker.workers.lock();
+            let worker = workers.get_mut("sess-lagging").expect("kept worker");
+            worker.receive_probe = None;
+            worker.liveness = Some(observed);
+        }
+        let sweep = broker.take_stale_workers(Duration::from_secs(45), Duration::from_secs(300));
+        assert!(sweep.isolated.is_empty() && sweep.lagging.is_empty());
+        assert_eq!(sweep.throttled.len(), 1);
+        assert_eq!(sweep.throttled[0].0, "sess-lagging");
+        broker
+            .workers
+            .lock()
+            .get_mut("sess-lagging")
+            .expect("kept worker")
+            .receive_probe = Some(Arc::new(
+            sockets[1].0.as_fd().try_clone_to_owned().expect("probe"),
+        ));
 
         // A backlog that never drains is still bounded.
         let sweep = broker.take_stale_workers(Duration::from_secs(45), Duration::from_secs(30));
@@ -8320,7 +8300,7 @@ mod tests {
                 }
                 "cwd" => metadata.cwd = "/other-worktree".into(),
                 "system" => metadata.system = true,
-                "mcp" => metadata.mcp_plan = Some(serde_json::from_value(serde_json::json!({"schema":1,"command":"/bin/cowboy","bindings":[{"name":"suger","descriptor":"/private/suger.json"}]})).unwrap()),
+                "mcp" => metadata.mcp_plan = Some(serde_json::from_value(serde_json::json!({"schema":1,"command":"/bin/cowboy","bindings":[{"name":"acme","descriptor":"/private/acme.json"}]})).unwrap()),
                 _ => unreachable!(),
             }
             broker.update_snapshot(changed, 1);
@@ -8343,7 +8323,7 @@ mod tests {
         for keep_declaration in [false, true] {
             for field in ["missing", "plan", "generation"] {
                 let (broker, mut launch, mut rx) = reconnecting_worker_fixture();
-                launch.mcp_plan = Some(serde_json::from_value(serde_json::json!({"schema":1,"command":"/bin/cowboy","bindings":[{"name":"suger","descriptor":"/private/suger.json"}]})).unwrap());
+                launch.mcp_plan = Some(serde_json::from_value(serde_json::json!({"schema":1,"command":"/bin/cowboy","bindings":[{"name":"acme","descriptor":"/private/acme.json"}]})).unwrap());
                 broker
                     .workers
                     .lock()

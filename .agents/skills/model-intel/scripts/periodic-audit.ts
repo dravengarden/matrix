@@ -26,6 +26,7 @@ import {
   type QuotaBurn,
   type QuotaWindow,
   readCacheTelemetryAudit,
+  askCompletedCalls,
   readCompletedCallCounts,
   readDeepSeekGatewayStats,
   readLedgerCalls,
@@ -34,6 +35,7 @@ import {
   type TelemetrySummary,
   writeFileGuarded,
 } from "./field.ts";
+import { askController } from "./cache-telemetry.ts";
 import {
   agentManifests,
   audit,
@@ -112,6 +114,9 @@ export type PeriodicAuditReport = {
 export type PeriodicAuditOptions = {
   repoRoot?: string;
   database?: string;
+  /** The Controller binary and the state directory of its Home. */
+  controller?: string;
+  home?: string;
   usageFile?: string;
   quotaHistoryPath?: string;
   days?: number;
@@ -250,16 +255,27 @@ export async function runPeriodicAudit(
   let fieldTelemetry: PeriodicAuditReport["field_telemetry"];
   const database = options.database;
   const dbExists = Boolean(database && existsSync(database));
+  const ask = askCompletedCalls(options.controller, options.home, database ?? "");
   if (database && dbExists) {
     try {
       const since = nowMs - windowDays * 86_400_000;
-      const calls = readLedgerCalls(database, since, ["review", "design_review", "analysis"]);
+      const calls = readLedgerCalls(
+        database,
+        since,
+        ["review", "design_review", "analysis"],
+        ask,
+      );
       const summary = summarizeTelemetry(calls, routing, {
         minSamples: options.driftMinSamples ?? 5,
         threshold: options.driftThreshold ?? 0.3,
       });
       const deepseekGateway = readDeepSeekGatewayStats(database, since);
-      const cacheTelemetry = readCacheTelemetryAudit(database, windowDays, nowMs);
+      const cacheTelemetry = readCacheTelemetryAudit(
+        database,
+        windowDays,
+        nowMs,
+        askController(options.controller, options.home, database),
+      );
       fieldTelemetry = {
         available: true,
         window_days: windowDays,
@@ -296,7 +312,7 @@ export async function runPeriodicAudit(
         const key = `${sinceMs}:${untilMs}`;
         let counts = callCountCache.get(key);
         if (!counts) {
-          counts = readCompletedCallCounts(database, sinceMs, untilMs);
+          counts = readCompletedCallCounts(database, sinceMs, untilMs, ask);
           callCountCache.set(key, counts);
         }
         return counts[provider] ?? 0;
@@ -522,7 +538,10 @@ export function renderMarkdown(report: PeriodicAuditReport): string {
     const ct = ft.cache_telemetry;
     const state = [
       ct.projection === "incomplete" ? "backfill incomplete" : "",
-      ct.moved_sessions > 0
+      (ct.moved_turns_without_facts ?? 0) > 0
+        ? `${ct.moved_turns_without_facts} turns of moved sessions lack their facts`
+        : "",
+      ct.moved_sessions > 0 && ct.moved_turns_without_facts === null
         ? `completeness unknown for ${ct.moved_sessions} moved sessions`
         : "",
     ]
@@ -662,6 +681,8 @@ if (import.meta.main) {
     ? "/var/lib/matrix/matrix.sqlite3"
     : "/var/lib/cowboy/cowboy.sqlite3";
   const database = option("--database") ?? defaultDatabase;
+  const controller = option("--controller");
+  const home = option("--home");
   const usageFile = option("--usage-file");
   const days = Number(option("--days") ?? "14");
   const asOf = option("--as-of");
@@ -683,6 +704,8 @@ if (import.meta.main) {
   const report = await runPeriodicAudit({
     repoRoot,
     database,
+    controller,
+    home,
     usageFile,
     quotaHistoryPath,
     days,

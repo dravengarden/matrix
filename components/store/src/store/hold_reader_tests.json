@@ -1,0 +1,535 @@
+{
+  "claude-code": {
+    "signals": {
+      "none, signal ok": "true: ok r1 \"signal\" no end []",
+      "none, signal ok, stop": "true: ok r1 \"signal\" no end [(Stop, Pending)]",
+      "none, signal verification_required": "true: verification_required r1 \"signal\" no end []",
+      "none, signal verification_required, stop": "true: verification_required r1 \"signal\" no end [(Stop, Pending)]",
+      "none, signal location_unsupported": "true: location_unsupported r1 \"signal\" no end []",
+      "none, signal location_unsupported, stop": "true: location_unsupported r1 \"signal\" no end [(Stop, Pending)]",
+      "none, signal rate_limited": "true: rate_limited r1 \"signal\" 500 []",
+      "none, signal rate_limited, stop": "true: rate_limited r1 \"signal\" 500 [(Stop, Pending)]",
+      "none, signal suspended": "true: suspended r1 \"signal\" no end [(Stop, Pending)]",
+      "none, signal suspended, stop": "true: suspended r1 \"signal\" no end [(Stop, Pending)]",
+      "none, signal blocked": "true: blocked r1 \"signal\" no end [(Stop, Pending)]",
+      "none, signal blocked, stop": "true: blocked r1 \"signal\" no end [(Stop, Pending)]",
+      "none, signal unknown_refusal": "true: unknown_refusal r1 \"signal\" no end []",
+      "none, signal unknown_refusal, stop": "true: unknown_refusal r1 \"signal\" no end [(Stop, Pending)]",
+      "none, signal needs_attention": "true: needs_attention r1 \"signal\" no end [(Stop, Pending)]",
+      "none, signal needs_attention, stop": "true: needs_attention r1 \"signal\" no end [(Stop, Pending)]",
+      "ok, signal ok": "true: ok r2 \"signal\" no end []",
+      "ok, signal ok, stop": "true: ok r2 \"signal\" no end [(Stop, Pending)]",
+      "ok, signal verification_required": "true: verification_required r2 \"signal\" no end []",
+      "ok, signal verification_required, stop": "true: verification_required r2 \"signal\" no end [(Stop, Pending)]",
+      "ok, signal location_unsupported": "true: location_unsupported r2 \"signal\" no end []",
+      "ok, signal location_unsupported, stop": "true: location_unsupported r2 \"signal\" no end [(Stop, Pending)]",
+      "ok, signal rate_limited": "true: rate_limited r2 \"signal\" 500 []",
+      "ok, signal rate_limited, stop": "true: rate_limited r2 \"signal\" 500 [(Stop, Pending)]",
+      "ok, signal suspended": "true: suspended r2 \"signal\" no end [(Stop, Pending)]",
+      "ok, signal suspended, stop": "true: suspended r2 \"signal\" no end [(Stop, Pending)]",
+      "ok, signal blocked": "true: blocked r2 \"signal\" no end [(Stop, Pending)]",
+      "ok, signal blocked, stop": "true: blocked r2 \"signal\" no end [(Stop, Pending)]",
+      "ok, signal unknown_refusal": "true: unknown_refusal r2 \"signal\" no end []",
+      "ok, signal unknown_refusal, stop": "true: unknown_refusal r2 \"signal\" no end [(Stop, Pending)]",
+      "ok, signal needs_attention": "true: needs_attention r2 \"signal\" no end [(Stop, Pending)]",
+      "ok, signal needs_attention, stop": "true: needs_attention r2 \"signal\" no end [(Stop, Pending)]",
+      "verification_required, signal ok": "false: verification_required r1 \"before\" no end []",
+      "verification_required, signal ok, stop": "true: verification_required r2 \"before\" no end [(Stop, Pending)]",
+      "verification_required, signal verification_required": "true: verification_required r2 \"signal\" no end []",
+      "verification_required, signal verification_required, stop": "true: verification_required r2 \"signal\" no end [(Stop, Pending)]",
+      "verification_required, signal location_unsupported": "true: location_unsupported r2 \"signal\" no end []",
+      "verification_required, signal location_unsupported, stop": "true: location_unsupported r2 \"signal\" no end [(Stop, Pending)]",
+      "verification_required, signal rate_limited": "false: verification_required r1 \"before\" no end []",
+      "verification_required, signal rate_limited, stop": "true: verification_required r2 \"before\" no end [(Stop, Pending)]",
+      "verification_required, signal suspended": "true: suspended r2 \"signal\" no end [(Stop, Pending)]",
+      "verification_required, signal suspended, stop": "true: suspended r2 \"signal\" no end [(Stop, Pending)]",
+      "verification_required, signal blocked": "true: blocked r2 \"signal\" no end [(Stop, Pending)]",
+      "verification_required, signal blocked, stop": "true: blocked r2 \"signal\" no end [(Stop, Pending)]",
+      "verification_required, signal unknown_refusal": "true: unknown_refusal r2 \"signal\" no end []",
+      "verification_required, signal unknown_refusal, stop": "true: unknown_refusal r2 \"signal\" no end [(Stop, Pending)]",
+      "verification_required, signal needs_attention": "true: needs_attention r2 \"signal\" no end [(Stop, Pending)]",
+      "verification_required, signal needs_attention, stop": "true: needs_attention r2 \"signal\" no end [(Stop, Pending)]",
+      "location_unsupported, signal ok": "false: location_unsupported r1 \"before\" no end []",
+      "location_unsupported, signal ok, stop": "true: location_unsupported r2 \"before\" no end [(Stop, Pending)]",
+      "location_unsupported, signal verification_required": "true: verification_required r2 \"signal\" no end []",
+      "location_unsupported, signal verification_required, stop": "true: verification_required r2 \"signal\" no end [(Stop, Pending)]",
+      "location_unsupported, signal location_unsupported": "true: location_unsupported r2 \"signal\" no end []",
+      "location_unsupported, signal location_unsupported, stop": "true: location_unsupported r2 \"signal\" no end [(Stop, Pending)]",
+      "location_unsupported, signal rate_limited": "false: location_unsupported r1 \"before\" no end []",
+      "location_unsupported, signal rate_limited, stop": "true: location_unsupported r2 \"before\" no end [(Stop, Pending)]",
+      "location_unsupported, signal suspended": "true: suspended r2 \"signal\" no end [(Stop, Pending)]",
+      "location_unsupported, signal suspended, stop": "true: suspended r2 \"signal\" no end [(Stop, Pending)]",
+      "location_unsupported, signal blocked": "true: blocked r2 \"signal\" no end [(Stop, Pending)]",
+      "location_unsupported, signal blocked, stop": "true: blocked r2 \"signal\" no end [(Stop, Pending)]",
+      "location_unsupported, signal unknown_refusal": "true: unknown_refusal r2 \"signal\" no end []",
+      "location_unsupported, signal unknown_refusal, stop": "true: unknown_refusal r2 \"signal\" no end [(Stop, Pending)]",
+      "location_unsupported, signal needs_attention": "true: needs_attention r2 \"signal\" no end [(Stop, Pending)]",
+      "location_unsupported, signal needs_attention, stop": "true: needs_attention r2 \"signal\" no end [(Stop, Pending)]",
+      "rate_limited, signal ok": "false: rate_limited r1 \"before\" no end []",
+      "rate_limited, signal ok, stop": "true: rate_limited r2 \"before\" no end [(Stop, Pending)]",
+      "rate_limited, signal verification_required": "true: verification_required r2 \"signal\" no end []",
+      "rate_limited, signal verification_required, stop": "true: verification_required r2 \"signal\" no end [(Stop, Pending)]",
+      "rate_limited, signal location_unsupported": "true: location_unsupported r2 \"signal\" no end []",
+      "rate_limited, signal location_unsupported, stop": "true: location_unsupported r2 \"signal\" no end [(Stop, Pending)]",
+      "rate_limited, signal rate_limited": "true: rate_limited r2 \"rate_limited\" no end []",
+      "rate_limited, signal rate_limited, stop": "true: rate_limited r2 \"rate_limited\" no end [(Stop, Pending)]",
+      "rate_limited, signal suspended": "true: suspended r2 \"signal\" no end [(Stop, Pending)]",
+      "rate_limited, signal suspended, stop": "true: suspended r2 \"signal\" no end [(Stop, Pending)]",
+      "rate_limited, signal blocked": "true: blocked r2 \"signal\" no end [(Stop, Pending)]",
+      "rate_limited, signal blocked, stop": "true: blocked r2 \"signal\" no end [(Stop, Pending)]",
+      "rate_limited, signal unknown_refusal": "true: unknown_refusal r2 \"signal\" no end []",
+      "rate_limited, signal unknown_refusal, stop": "true: unknown_refusal r2 \"signal\" no end [(Stop, Pending)]",
+      "rate_limited, signal needs_attention": "true: needs_attention r2 \"signal\" no end [(Stop, Pending)]",
+      "rate_limited, signal needs_attention, stop": "true: needs_attention r2 \"signal\" no end [(Stop, Pending)]",
+      "suspended, signal ok": "false: suspended r1 \"before\" no end []",
+      "suspended, signal ok, stop": "true: suspended r2 \"before\" no end [(Stop, Pending)]",
+      "suspended, signal verification_required": "false: suspended r1 \"before\" no end []",
+      "suspended, signal verification_required, stop": "true: suspended r2 \"before\" no end [(Stop, Pending)]",
+      "suspended, signal location_unsupported": "false: suspended r1 \"before\" no end []",
+      "suspended, signal location_unsupported, stop": "true: suspended r2 \"before\" no end [(Stop, Pending)]",
+      "suspended, signal rate_limited": "false: suspended r1 \"before\" no end []",
+      "suspended, signal rate_limited, stop": "true: suspended r2 \"before\" no end [(Stop, Pending)]",
+      "suspended, signal suspended": "true: suspended r2 \"signal\" no end [(Stop, Pending)]",
+      "suspended, signal suspended, stop": "true: suspended r2 \"signal\" no end [(Stop, Pending)]",
+      "suspended, signal blocked": "true: blocked r2 \"signal\" no end [(Stop, Pending)]",
+      "suspended, signal blocked, stop": "true: blocked r2 \"signal\" no end [(Stop, Pending)]",
+      "suspended, signal unknown_refusal": "false: suspended r1 \"before\" no end []",
+      "suspended, signal unknown_refusal, stop": "true: suspended r2 \"before\" no end [(Stop, Pending)]",
+      "suspended, signal needs_attention": "false: suspended r1 \"before\" no end []",
+      "suspended, signal needs_attention, stop": "true: suspended r2 \"before\" no end [(Stop, Pending)]",
+      "blocked, signal ok": "false: blocked r1 \"before\" no end []",
+      "blocked, signal ok, stop": "true: blocked r2 \"before\" no end [(Stop, Pending)]",
+      "blocked, signal verification_required": "false: blocked r1 \"before\" no end []",
+      "blocked, signal verification_required, stop": "true: blocked r2 \"before\" no end [(Stop, Pending)]",
+      "blocked, signal location_unsupported": "false: blocked r1 \"before\" no end []",
+      "blocked, signal location_unsupported, stop": "true: blocked r2 \"before\" no end [(Stop, Pending)]",
+      "blocked, signal rate_limited": "false: blocked r1 \"before\" no end []",
+      "blocked, signal rate_limited, stop": "true: blocked r2 \"before\" no end [(Stop, Pending)]",
+      "blocked, signal suspended": "false: blocked r1 \"before\" no end []",
+      "blocked, signal suspended, stop": "true: blocked r2 \"before\" no end [(Stop, Pending)]",
+      "blocked, signal blocked": "false: blocked r1 \"before\" no end []",
+      "blocked, signal blocked, stop": "true: blocked r2 \"before\" no end [(Stop, Pending)]",
+      "blocked, signal unknown_refusal": "false: blocked r1 \"before\" no end []",
+      "blocked, signal unknown_refusal, stop": "true: blocked r2 \"before\" no end [(Stop, Pending)]",
+      "blocked, signal needs_attention": "false: blocked r1 \"before\" no end []",
+      "blocked, signal needs_attention, stop": "true: blocked r2 \"before\" no end [(Stop, Pending)]",
+      "unknown_refusal, signal ok": "false: unknown_refusal r1 \"before\" no end []",
+      "unknown_refusal, signal ok, stop": "true: unknown_refusal r2 \"before\" no end [(Stop, Pending)]",
+      "unknown_refusal, signal verification_required": "false: unknown_refusal r1 \"before\" no end []",
+      "unknown_refusal, signal verification_required, stop": "true: unknown_refusal r2 \"before\" no end [(Stop, Pending)]",
+      "unknown_refusal, signal location_unsupported": "false: unknown_refusal r1 \"before\" no end []",
+      "unknown_refusal, signal location_unsupported, stop": "true: unknown_refusal r2 \"before\" no end [(Stop, Pending)]",
+      "unknown_refusal, signal rate_limited": "false: unknown_refusal r1 \"before\" no end []",
+      "unknown_refusal, signal rate_limited, stop": "true: unknown_refusal r2 \"before\" no end [(Stop, Pending)]",
+      "unknown_refusal, signal suspended": "true: suspended r2 \"signal\" no end [(Stop, Pending)]",
+      "unknown_refusal, signal suspended, stop": "true: suspended r2 \"signal\" no end [(Stop, Pending)]",
+      "unknown_refusal, signal blocked": "true: blocked r2 \"signal\" no end [(Stop, Pending)]",
+      "unknown_refusal, signal blocked, stop": "true: blocked r2 \"signal\" no end [(Stop, Pending)]",
+      "unknown_refusal, signal unknown_refusal": "true: unknown_refusal r2 \"signal\" no end []",
+      "unknown_refusal, signal unknown_refusal, stop": "true: unknown_refusal r2 \"signal\" no end [(Stop, Pending)]",
+      "unknown_refusal, signal needs_attention": "true: needs_attention r2 \"signal\" no end [(Stop, Pending)]",
+      "unknown_refusal, signal needs_attention, stop": "true: needs_attention r2 \"signal\" no end [(Stop, Pending)]",
+      "needs_attention, signal ok": "false: needs_attention r1 \"before\" no end []",
+      "needs_attention, signal ok, stop": "true: needs_attention r2 \"before\" no end [(Stop, Pending)]",
+      "needs_attention, signal verification_required": "false: needs_attention r1 \"before\" no end []",
+      "needs_attention, signal verification_required, stop": "true: needs_attention r2 \"before\" no end [(Stop, Pending)]",
+      "needs_attention, signal location_unsupported": "false: needs_attention r1 \"before\" no end []",
+      "needs_attention, signal location_unsupported, stop": "true: needs_attention r2 \"before\" no end [(Stop, Pending)]",
+      "needs_attention, signal rate_limited": "false: needs_attention r1 \"before\" no end []",
+      "needs_attention, signal rate_limited, stop": "true: needs_attention r2 \"before\" no end [(Stop, Pending)]",
+      "needs_attention, signal suspended": "true: suspended r2 \"signal\" no end [(Stop, Pending)]",
+      "needs_attention, signal suspended, stop": "true: suspended r2 \"signal\" no end [(Stop, Pending)]",
+      "needs_attention, signal blocked": "true: blocked r2 \"signal\" no end [(Stop, Pending)]",
+      "needs_attention, signal blocked, stop": "true: blocked r2 \"signal\" no end [(Stop, Pending)]",
+      "needs_attention, signal unknown_refusal": "false: needs_attention r1 \"before\" no end []",
+      "needs_attention, signal unknown_refusal, stop": "true: needs_attention r2 \"before\" no end [(Stop, Pending)]",
+      "needs_attention, signal needs_attention": "true: needs_attention r2 \"signal\" no end [(Stop, Pending)]",
+      "needs_attention, signal needs_attention, stop": "true: needs_attention r2 \"signal\" no end [(Stop, Pending)]"
+    },
+    "changes": {
+      "none, blocked over None": "true: blocked r1 \"person\" no end [(Stop, Pending)]",
+      "none, ok over None": "true: ok r1 \"person\" no end [(Admit, Pending)]",
+      "none, blocked over Some(0)": "true: blocked r1 \"person\" no end [(Stop, Pending)]",
+      "none, ok over Some(0)": "true: ok r1 \"person\" no end [(Admit, Pending)]",
+      "none, blocked over Some(1)": "false: none []",
+      "none, ok over Some(1)": "false: none []",
+      "none, blocked over Some(2)": "false: none []",
+      "none, ok over Some(2)": "false: none []",
+      "held, blocked over None": "true: blocked r2 \"person\" no end [(Stop, Pending)]",
+      "held, ok over None": "true: ok r2 \"person\" no end [(Admit, Pending)]",
+      "held, blocked over Some(0)": "false: verification_required r1 \"before\" no end []",
+      "held, ok over Some(0)": "false: verification_required r1 \"before\" no end []",
+      "held, blocked over Some(1)": "true: blocked r2 \"person\" no end [(Stop, Pending)]",
+      "held, ok over Some(1)": "true: ok r2 \"person\" no end [(Admit, Pending)]",
+      "held, blocked over Some(2)": "false: verification_required r1 \"before\" no end []",
+      "held, ok over Some(2)": "false: verification_required r1 \"before\" no end []"
+    },
+    "readers": {
+      "nothing stored": {
+        "child": "true",
+        "command": "admitted",
+        "usage": "admitted",
+        "one": "None",
+        "all": "0"
+      },
+      "ok": {
+        "child": "true",
+        "command": "admitted",
+        "usage": "admitted",
+        "one": "Some(Ok)",
+        "all": "1"
+      },
+      "verification_required": {
+        "child": "true",
+        "command": "admitted",
+        "usage": "admitted",
+        "one": "Some(VerificationRequired)",
+        "all": "1"
+      },
+      "location_unsupported": {
+        "child": "true",
+        "command": "admitted",
+        "usage": "admitted",
+        "one": "Some(LocationUnsupported)",
+        "all": "1"
+      },
+      "rate_limited": {
+        "child": "true",
+        "command": "admitted",
+        "usage": "admitted",
+        "one": "Some(RateLimited)",
+        "all": "1"
+      },
+      "suspended": {
+        "child": "false",
+        "command": "account_suspended",
+        "usage": "admitted",
+        "one": "Some(Suspended)",
+        "all": "1"
+      },
+      "blocked": {
+        "child": "false",
+        "command": "account_suspended",
+        "usage": "account_blocked",
+        "one": "Some(Blocked)",
+        "all": "1"
+      },
+      "unknown_refusal": {
+        "child": "true",
+        "command": "admitted",
+        "usage": "admitted",
+        "one": "Some(UnknownRefusal)",
+        "all": "1"
+      },
+      "needs_attention": {
+        "child": "false",
+        "command": "account_suspended",
+        "usage": "admitted",
+        "one": "Some(NeedsAttention)",
+        "all": "1"
+      },
+      "unknown state": {
+        "child": "false",
+        "command": "account_suspended",
+        "usage": "unavailable",
+        "one": "error",
+        "all": "error"
+      },
+      "unreadable": {
+        "child": "error",
+        "command": "error",
+        "usage": "error",
+        "one": "error",
+        "all": "error"
+      },
+      "disabled": {
+        "child": "false",
+        "command": "account_unavailable",
+        "usage": "account_unavailable",
+        "one": "None",
+        "all": "0"
+      },
+      "disabled, blocked": {
+        "child": "false",
+        "command": "account_unavailable",
+        "usage": "account_unavailable",
+        "one": "Some(Blocked)",
+        "all": "1"
+      },
+      "enabled": {
+        "child": "true",
+        "command": "admitted",
+        "usage": "admitted",
+        "one": "None",
+        "all": "0"
+      },
+      "enabled, blocked": {
+        "child": "false",
+        "command": "account_suspended",
+        "usage": "account_blocked",
+        "one": "Some(Blocked)",
+        "all": "1"
+      },
+      "revoking": {
+        "child": "false",
+        "command": "account_unavailable",
+        "usage": "account_unavailable",
+        "one": "None",
+        "all": "0"
+      },
+      "revoking, blocked": {
+        "child": "false",
+        "command": "account_unavailable",
+        "usage": "account_unavailable",
+        "one": "Some(Blocked)",
+        "all": "1"
+      }
+    }
+  },
+  "antigravity": {
+    "readers": {
+      "nothing stored": {
+        "child": "true",
+        "command": "admitted",
+        "usage": "admitted",
+        "one": "None",
+        "all": "0"
+      },
+      "ok": {
+        "child": "true",
+        "command": "admitted",
+        "usage": "admitted",
+        "one": "Some(Ok)",
+        "all": "1"
+      },
+      "verification_required": {
+        "child": "true",
+        "command": "admitted",
+        "usage": "admitted",
+        "one": "Some(VerificationRequired)",
+        "all": "1"
+      },
+      "location_unsupported": {
+        "child": "true",
+        "command": "admitted",
+        "usage": "admitted",
+        "one": "Some(LocationUnsupported)",
+        "all": "1"
+      },
+      "rate_limited": {
+        "child": "true",
+        "command": "admitted",
+        "usage": "admitted",
+        "one": "Some(RateLimited)",
+        "all": "1"
+      },
+      "suspended": {
+        "child": "false",
+        "command": "account_suspended",
+        "usage": "admitted",
+        "one": "Some(Suspended)",
+        "all": "1"
+      },
+      "blocked": {
+        "child": "false",
+        "command": "account_suspended",
+        "usage": "antigravity_account_blocked",
+        "one": "Some(Blocked)",
+        "all": "1"
+      },
+      "unknown_refusal": {
+        "child": "true",
+        "command": "admitted",
+        "usage": "admitted",
+        "one": "Some(UnknownRefusal)",
+        "all": "1"
+      },
+      "needs_attention": {
+        "child": "false",
+        "command": "account_suspended",
+        "usage": "admitted",
+        "one": "Some(NeedsAttention)",
+        "all": "1"
+      },
+      "unknown state": {
+        "child": "false",
+        "command": "account_suspended",
+        "usage": "unavailable",
+        "one": "error",
+        "all": "error"
+      },
+      "unreadable": {
+        "child": "error",
+        "command": "error",
+        "usage": "error",
+        "one": "error",
+        "all": "error"
+      },
+      "disabled": {
+        "child": "false",
+        "command": "account_unavailable",
+        "usage": "account_unavailable",
+        "one": "None",
+        "all": "0"
+      },
+      "disabled, blocked": {
+        "child": "false",
+        "command": "account_unavailable",
+        "usage": "account_unavailable",
+        "one": "Some(Blocked)",
+        "all": "1"
+      },
+      "enabled": {
+        "child": "true",
+        "command": "admitted",
+        "usage": "admitted",
+        "one": "None",
+        "all": "0"
+      },
+      "enabled, blocked": {
+        "child": "false",
+        "command": "account_suspended",
+        "usage": "antigravity_account_blocked",
+        "one": "Some(Blocked)",
+        "all": "1"
+      },
+      "revoking": {
+        "child": "false",
+        "command": "account_unavailable",
+        "usage": "account_unavailable",
+        "one": "None",
+        "all": "0"
+      },
+      "revoking, blocked": {
+        "child": "false",
+        "command": "account_unavailable",
+        "usage": "account_unavailable",
+        "one": "Some(Blocked)",
+        "all": "1"
+      }
+    }
+  },
+  "codex": {
+    "readers": {
+      "nothing stored": {
+        "child": "true",
+        "command": "admitted",
+        "usage": "admitted",
+        "one": "None",
+        "all": "0"
+      },
+      "ok": {
+        "child": "true",
+        "command": "admitted",
+        "usage": "admitted",
+        "one": "Some(Ok)",
+        "all": "1"
+      },
+      "verification_required": {
+        "child": "true",
+        "command": "admitted",
+        "usage": "admitted",
+        "one": "Some(VerificationRequired)",
+        "all": "1"
+      },
+      "location_unsupported": {
+        "child": "true",
+        "command": "admitted",
+        "usage": "admitted",
+        "one": "Some(LocationUnsupported)",
+        "all": "1"
+      },
+      "rate_limited": {
+        "child": "true",
+        "command": "admitted",
+        "usage": "admitted",
+        "one": "Some(RateLimited)",
+        "all": "1"
+      },
+      "suspended": {
+        "child": "false",
+        "command": "account_suspended",
+        "usage": "admitted",
+        "one": "Some(Suspended)",
+        "all": "1"
+      },
+      "blocked": {
+        "child": "false",
+        "command": "account_suspended",
+        "usage": "admitted",
+        "one": "Some(Blocked)",
+        "all": "1"
+      },
+      "unknown_refusal": {
+        "child": "true",
+        "command": "admitted",
+        "usage": "admitted",
+        "one": "Some(UnknownRefusal)",
+        "all": "1"
+      },
+      "needs_attention": {
+        "child": "false",
+        "command": "account_suspended",
+        "usage": "admitted",
+        "one": "Some(NeedsAttention)",
+        "all": "1"
+      },
+      "unknown state": {
+        "child": "false",
+        "command": "account_suspended",
+        "usage": "admitted",
+        "one": "error",
+        "all": "error"
+      },
+      "unreadable": {
+        "child": "error",
+        "command": "error",
+        "usage": "admitted",
+        "one": "error",
+        "all": "error"
+      },
+      "disabled": {
+        "child": "false",
+        "command": "account_unavailable",
+        "usage": "account_unavailable",
+        "one": "None",
+        "all": "0"
+      },
+      "disabled, blocked": {
+        "child": "false",
+        "command": "account_unavailable",
+        "usage": "account_unavailable",
+        "one": "Some(Blocked)",
+        "all": "1"
+      },
+      "enabled": {
+        "child": "true",
+        "command": "admitted",
+        "usage": "admitted",
+        "one": "None",
+        "all": "0"
+      },
+      "enabled, blocked": {
+        "child": "false",
+        "command": "account_suspended",
+        "usage": "admitted",
+        "one": "Some(Blocked)",
+        "all": "1"
+      },
+      "revoking": {
+        "child": "false",
+        "command": "account_unavailable",
+        "usage": "account_unavailable",
+        "one": "None",
+        "all": "0"
+      },
+      "revoking, blocked": {
+        "child": "false",
+        "command": "account_unavailable",
+        "usage": "account_unavailable",
+        "one": "Some(Blocked)",
+        "all": "1"
+      }
+    }
+  }
+}

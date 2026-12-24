@@ -4,7 +4,9 @@ use super::*;
 mod history_recovery;
 mod ledger;
 pub(super) use history_recovery::spawn_history_recovery;
-pub use ledger::locate_domains;
+#[cfg(test)]
+pub(super) use ledger::locate_moved;
+pub use ledger::{home_directory, locate_domains};
 mod residency;
 
 /// Warm the Hub from durable state before any client connects: settings,
@@ -20,6 +22,7 @@ pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<
         ($name:literal) => {{
             let now = std::time::Instant::now();
             timings.push(($name, now.duration_since(phase).as_millis()));
+            super::startup_phases::done($name);
             phase = now;
         }};
     }
@@ -81,6 +84,8 @@ pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<
     // missing worker become Interrupted.
     hub.set_residency_store(store.clone());
     hub.restore_reconciling_runtime_with_cold_tails(restored, &cold_projections);
+    ledger::keep_moved_output(store, hub).await?;
+    super::library::transfers::hold_open(store, hub).await?;
     lap!("hub_restore");
     let dispatches = store
         .recent_prompt_dispatches(crate::store::prompt_dispatches::STARTUP_HYDRATE_PER_SESSION)
@@ -118,6 +123,7 @@ pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<
     }
     hub.set_artifacts(store.artifacts());
     timings.push(("sidebar_and_freeze", phase.elapsed().as_millis()));
+    super::startup_phases::done("sidebar_and_freeze");
     tracing::info!(restored = restored_count, resident = restored_count - cold_count, cold = cold_count, elapsed_ms = started.elapsed().as_millis(), phases_ms = ?timings, "persistence wired");
     Ok(())
 }
@@ -478,9 +484,14 @@ pub async fn open_persistence(
         let store = Store::connect(url, args.data_dir.join("artifacts"))
             .await
             .context("connecting database")?;
+        super::startup_phases::done("database");
         ledger::observe_origin(args, &store).await?;
+        super::startup_phases::done("main_store_origin");
         store.migrate().await.context("running migrations")?;
+        super::startup_phases::done("migrations");
         ledger::locate_transcripts(args, &store).await?;
+        ledger::locate_moved(args, &store).await?;
+        ledger::locate_records(args, &store).await?;
         // Before retiring account rows, validate the credentials and sessions.
         // A previously admitted dataset can settle rejected intake rows here.
         provider_accounts::retirement::admit_store(provider_auth, &store, service_id)
@@ -510,6 +521,7 @@ pub async fn open_persistence(
             Some(policy) => Some(policy.activate(&store).await),
             None => None,
         };
+        super::startup_phases::done("admission_and_fences");
         let health = Arc::new(PersistenceHealth::default());
         let (sink, rx) = StoreSink::channel(STORE_QUEUE_CAPACITY, Arc::clone(&health));
         let hub = Hub::with_store(Some(sink));

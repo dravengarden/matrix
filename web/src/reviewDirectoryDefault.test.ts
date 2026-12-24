@@ -3,6 +3,7 @@ import { assert, assertEquals } from "../../tools/test-assert.ts";
 import {
   inheritedReviewDirectory,
   resolveReviewDirectory,
+  reviewCodeContext,
   worktreeContextId,
 } from "./reviewDirectoryDefault";
 import { validReviewDirectory } from "./reviewDirectoryIdentity";
@@ -160,20 +161,66 @@ test("automatic Zed browsing uses real files Machine, with explicit project and 
 });
 
 test("a worktree context round-trips its path and needs its project", () => {
-  const id = worktreeContextId("hawk", "suger", "/tasks/é/feature");
+  const id = worktreeContextId("hawk", "acme", "/tasks/é/feature");
   const machine = {
     id: "hawk",
     display_name: "Hawk",
     local: true,
-    workspaces: [{ id: "suger", display_name: "Suger", canonical_path: "/p" }],
+    workspaces: [{ id: "acme", display_name: "Acme", canonical_path: "/p" }],
   } as unknown as MachineSummary;
   const owner = { id: "s", cwd: "/x", title: "s", provider: "codex", status: "exited" } as SessionMeta;
   const { context } = resolveReviewDirectory(id, owner, [owner], [machine]);
   assertEquals(context?.cwd, "/tasks/é/feature");
-  assertEquals(context?.title, "Suger · feature");
+  assertEquals(context?.title, "Acme · feature");
   assertEquals(context?.kind, "Worktree");
   assertEquals(context?.sessionId, id);
   assertEquals(resolveReviewDirectory(id, owner, [owner], []).context, undefined);
   const remote = { ...machine, local: false } as MachineSummary;
   assertEquals(resolveReviewDirectory(id, owner, [owner], [remote]).context, undefined);
+});
+
+test("a session's own worktree is its bound workspace, never a project override", () => {
+  const bound = { sessionId: "task", cwd: "/tasks/feature" };
+  const read = (value: string | null | undefined, over: Partial<Parameters<typeof reviewCodeContext>[0]> = {}) =>
+    reviewCodeContext({
+      explicit: undefined,
+      resolved: resolveReviewDirectory(value, session, [session], machines),
+      ownerSessionId: "task",
+      bound,
+      executionUsable: true,
+      ...over,
+    });
+  // Remote PRs and linked sessions are offered only without a project context.
+  for (const value of [undefined, null, "session::task"]) {
+    assertEquals(read(value).project, undefined);
+    assertEquals(read(value).workspace, bound);
+  }
+  const project = read("project");
+  const inherited = resolveReviewDirectory("project", session, [session], machines);
+  assert(inherited.context);
+  assertEquals(project.project?.sessionId, inherited.context?.sessionId);
+  assertEquals(project.workspace, project.project);
+  const explicit = { sessionId: "session::other", cwd: "/tasks/other" };
+  assertEquals(read(undefined, { explicit }).project, explicit);
+  assertEquals(read(undefined, { explicit }).workspace, explicit);
+});
+
+test("Review without a readable directory waits instead of opening an empty workspace", () => {
+  const read = (cwd: string, executionUsable: boolean, error?: string) =>
+    reviewCodeContext({
+      explicit: undefined,
+      resolved: error ? { error } : {},
+      ownerSessionId: "task",
+      bound: { sessionId: "task", cwd },
+      executionUsable,
+    }).workspace?.sessionId ?? null;
+  assertEquals(read("", true), null);
+  assertEquals(read("", false), "task");
+  assertEquals(read("/tasks/feature", true), "task");
+  assertEquals(read("/tasks/feature", true, "Loading directory defaults…"), null);
+});
+
+test("Review takes its code context from the tested rule", async () => {
+  const hook = await Bun.file(new URL("./mobile/review/useReviewWorkspaceBinding.ts", import.meta.url)).text();
+  assert(hook.includes("const { project: projectCodeContext, workspace } = reviewCodeContext({"));
 });

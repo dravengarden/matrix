@@ -225,7 +225,7 @@ macro_rules! journal {
                 }
                 Ok(())
             }
-            async fn baseline(&self,prefs:Vec<(String,String)>,defaults_owner:Option<&str>,reconcile:bool) -> Result<()> {
+            async fn baseline(&self,prefs:Vec<(String,String)>,defaults_owner:Option<&str>,reconcile:bool,shadow:bool) -> Result<()> {
                 let mut tx=sql::begin(&self.pool).await?;
                 let inserted=sql::query("INSERT INTO portolan_watermark(singleton) VALUES(1)
                     ON CONFLICT(singleton) DO NOTHING").execute(&mut *tx).await?;
@@ -281,21 +281,13 @@ macro_rules! journal {
                     documents.push((owner,doc.to_string()));
                 }
                 let settings:Vec<(String,serde_json::Value)>=sql::query_as("SELECT key,value FROM settings WHERE substr(key,1,12)='agent_tools:' OR substr(key,1,20)='agent_review_effort:' OR substr(key,1,18)='agent_turn_budget:'").fetch_all(&mut *tx).await?;
-                if let Some(owner)=defaults_owner {
+                if let Some(owner)=defaults_owner.filter(|_| shadow) {
                     let providers=settings.iter().filter_map(|(key,_)|key.split_once(':').map(|(_,p)|p)).collect::<std::collections::BTreeSet<_>>();
                     for provider in providers{self.shadow_defaults(&mut tx,owner,provider).await?;}
                 }
                 documents.extend(baseline::defaults(settings,defaults_owner)?);
                 let p10_profiles: Vec<(String, String, String, String, String)> = sql::query_as(
-                    "SELECT p.owner_user_id, p.kind, p.slug, p.payload_json, p.dependencies_json \
-                     FROM p10_management_profiles p \
-                     WHERE NOT p.archived \
-                       AND NOT EXISTS ( \
-                         SELECT 1 FROM p10_management_profiles n \
-                         WHERE n.owner_user_id = p.owner_user_id AND n.kind = p.kind \
-                           AND n.slug = p.slug AND n.revision > p.revision \
-                       ) \
-                     ORDER BY p.owner_user_id, p.kind, p.slug",
+                    super::p10_management::CURRENT_PROFILES,
                 )
                 .fetch_all(&mut *tx)
                 .await?;
@@ -369,8 +361,11 @@ impl Store {
         defaults::RESOLVER.get_or_init(|| resolver);
         // No writer runs before this barrier opens.
         let prefs = self.preference_documents(None).await?;
+        // The profiles in the ledger follow the defaults once the Home is open.
+        let shadow = self.catalog_domain_place().await == super::DomainPlace::Main;
         both!(self, db, {
-            db.baseline(prefs, defaults_owner, reconcile).await?;
+            db.baseline(prefs, defaults_owner, reconcile, shadow)
+                .await?;
         });
         guard.defaults_owner = defaults_owner.map(String::from);
         guard.enabled = true;
@@ -557,6 +552,7 @@ impl Store {
     }
 }
 
+mod owed;
 pub mod routes;
 
 pub mod defaults;

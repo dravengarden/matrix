@@ -201,6 +201,7 @@ test("pruneOlderSnapshots removes older dated snapshots and keeps latest and non
 });
 
 import { readdirSync, readFileSync } from "node:fs";
+import { askController } from "./cache-telemetry.ts";
 import { readCacheTelemetryAudit, summarizeCacheTelemetryRows } from "./field.ts";
 
 test("summarizeCacheTelemetryRows detects version-cohort cache & cache-write drops even when an older healthy version dominates", () => {
@@ -521,6 +522,21 @@ test("readCacheTelemetryAudit detects unprojected rollback turns despite stale c
     assertEquals(moved.source, "turn_cache_facts");
     assertEquals([moved.projection, moved.projection_complete, moved.moved_sessions], ["unknown", false, 1]);
     assertEquals(moved.providers[0]?.turns, 2);
+    // The Store can say it, for the same window.
+    for (const [answer, projection] of [
+      [0, "complete"],
+      [2, "incomplete"],
+      [null, "unknown"],
+    ] as const) {
+      const asked: number[] = [];
+      const told = readCacheTelemetryAudit(dbPath, 14, now, (since) => {
+        asked.push(since);
+        return answer;
+      });
+      assertEquals(asked, [now - 14 * 86_400_000]);
+      assertEquals([told.projection, told.moved_turns_without_facts], [projection, answer]);
+      assertEquals(told.source, "turn_cache_facts");
+    }
     db.query("DELETE FROM turn_cache_facts WHERE turn_end_seq = 5").run();
     const missing = readCacheTelemetryAudit(dbPath, 14, now);
     assertEquals([missing.projection, missing.moved_sessions], ["incomplete", 1]);
@@ -593,4 +609,88 @@ test("summarizeCacheTelemetryRows normalizes pre-0070 synthetic zero cache_write
   assertEquals(byProv.get("claude-code")?.cache_write_tokens, 0);
   assertEquals(byProv.get("third-party-acp")?.observed_cache_write_turns, 1);
   assertEquals(byProv.get("third-party-acp")?.cache_write_tokens, 0);
+});
+
+test("askController reports only a number that answers this question", () => {
+  const dir = mkdtempSync(join(tmpdir(), "model-audit-"));
+  try {
+    const binary = join(dir, "controller");
+    const ask = (body: string, home: string | undefined = "/home-ledger") => {
+      writeFileSync(binary, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+      return askController(binary, home, "/main.sqlite3")(1000);
+    };
+    const line = (count: string, since = 1000) =>
+      `echo '{"moved_turns_without_facts":${count},"since_ms":${since},"until_ms":2000}'`;
+    const expected =
+      "model-audit cache-facts --database-url sqlite:///main.sqlite3 --home /home-ledger --since-ms 1000";
+    assertEquals(ask(`[ "$*" = "${expected}" ] || exit 1\n${line("3")}`), 3);
+    assertEquals(ask(line("0")), 0);
+    const unknown = [line("null"), line("-1"), line("0", 999), "echo '{}'", "echo no", "exit 2"];
+    for (const body of [...unknown, `${line("0")}; exit 1`]) assertEquals(ask(body), null);
+    assertEquals(askController(binary, undefined, "/main.sqlite3")(1000), null);
+    assertEquals(askController(undefined, "/home-ledger", "/main.sqlite3")(1000), null);
+    assertEquals(askController(join(dir, "none"), "/home-ledger", "/main.sqlite3")(1000), null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+import { askCompletedCalls, readCompletedCallCounts, readLedgerCalls } from "./field.ts";
+
+test("completed calls come from the Controller by page, or not at all", () => {
+  const dir = mkdtempSync(join(tmpdir(), "model-audit-"));
+  try {
+    const binary = join(dir, "controller");
+    const asks = (body: string) => {
+      writeFileSync(binary, `#!/bin/sh\necho "$*" >> ${dir}/asked\n${body}\n`, { mode: 0o755 });
+      return askCompletedCalls(binary, "/home-ledger", "/main.sqlite3")!;
+    };
+    const entry = (overrides: object) => ({
+      created_at_ms: 1500,
+      provider: "codex",
+      purpose: "review",
+      model: "m",
+      effort: "high",
+      risk: "routine",
+      selection: null,
+      tokens: 5,
+      uncached: 1,
+      ran_ms: 90_000,
+      verdict: "approve",
+      findings: 0,
+      reused: false,
+      ...overrides,
+    });
+    const page = (calls: object[], next: string | null, since = 1000) =>
+      `echo '${JSON.stringify({ since_ms: since, calls, next })}'`;
+    const first = page([entry({}), entry({ reused: true }), entry({ model: null })], "7");
+    const second = page([entry({ created_at_ms: 2500, purpose: "analysis", ran_ms: null })], null);
+    const ask = asks(`case "$*" in *"--after 7") ${second};; *) ${first};; esac`);
+    const { created_at_ms: _, ran_ms: __, reused: ___, ...expected } = entry({});
+    assertEquals(readLedgerCalls("/none", 1000, ["review"], ask), [{ ...expected, minutes: 1.5 }]);
+    assertEquals(readLedgerCalls("/none", 1000, ["analysis"], ask)[0]?.minutes, null);
+    assertEquals(readCompletedCallCounts("/none", 1000, 2000, ask), { codex: 2 });
+    assertEquals(readCompletedCallCounts("/none", 1000, 3000, ask), { codex: 3 });
+    const question =
+      "model-audit completed-calls --database-url sqlite:///main.sqlite3 --home /home-ledger --since-ms 1000";
+    // The window was read once, in two pages.
+    assertEquals(
+      readFileSync(join(dir, "asked"), "utf8"),
+      `${question}\n${question} --after 7\n`,
+    );
+    const fails = (run: () => unknown) => {
+      try {
+        run();
+        return false;
+      } catch {
+        return true;
+      }
+    };
+    const wrong = ["exit 2", "echo no", "echo '{}'", page([], null, 999), page([], "7")];
+    for (const body of wrong) assertEquals(fails(() => asks(body)(1000)), true);
+    assertEquals(askCompletedCalls(undefined, undefined, "/main.sqlite3"), undefined);
+    assertEquals(fails(() => askCompletedCalls(binary, undefined, "/main.sqlite3")), true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

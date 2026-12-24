@@ -1,5 +1,6 @@
 import type { MockMatrixServer } from "../../../storybook/src/runtime/mockMatrixServer";
 import type { Controls } from "./contract";
+import type { SubscriptionSnapshot } from "../../../web/src/subscriptionAccounts";
 import type { CallApproval } from "../../../web/src/callApproval";
 import type {
   ChildPendingInput,
@@ -125,6 +126,66 @@ function permission(id: string): ProtocolEvent {
   } as unknown as ProtocolEvent;
 }
 
+/** The open session's account has controls, and a prompt that waits for them. */
+function accountControls(
+  server: MockMatrixServer,
+  open: () => string,
+): Pick<Controls, "accountWait"> {
+  let state = "ok";
+  let owner = "";
+  const fetchBefore = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const response = await fetchBefore(input, init);
+    const url = input instanceof Request ? input.url : String(input);
+    if (!url.endsWith("/api/provider-accounts")) return response;
+    const snapshot = (await response.json()) as SubscriptionSnapshot;
+    owner = snapshot.dataset.user_id;
+    const accounts = snapshot.registry.accounts
+      .filter((account) => account.provider_id === "claude-code")
+      .map((account) => ({
+        account_id: account.id,
+        provider_id: account.provider_id,
+        admitted: true,
+        requires_admission: false,
+        state,
+        revision: 1,
+        fences: [],
+        stop_confirmed: false,
+        uncertain_effects: [],
+      }));
+    return Response.json({ ...snapshot, account_controls: { accounts, loaded: true } });
+  };
+  return {
+    accountWait: (what) => {
+      state = what === "hold" ? "verification_required" : "ok";
+      server["updateSession"](open(), {
+        owner_user_id: owner,
+        status: "exited",
+        resource_wait: undefined,
+        resource_wait_kind: undefined,
+        ...(what === "start_turn" && {
+          resource_wait: "other sessions of this account start first",
+          resource_wait_kind: what,
+        }),
+        ...(what === "hold" && { resource_wait: "this account requires verification" }),
+      } as Partial<SessionMeta>);
+      const text = "Then check the release notes once more.";
+      server["queueFor"](open()).queue = what
+        ? [
+            {
+              id: "waiting-1",
+              cmid: "waiting-1",
+              text,
+              content: [{ type: "text", text }],
+              origin: { kind: "owner" },
+            } as never,
+          ]
+        : [];
+      server["emitQueuePatch"](open());
+    },
+  };
+}
+
 /** Notes each answer that arrives, and serves the inputs of delegated tasks. */
 function watchServer(server: MockMatrixServer, answers: string[], inputs: ChildPendingInput[]) {
   const handle = server.handleInbound.bind(server);
@@ -227,6 +288,7 @@ export function createControls(server: MockMatrixServer): Controls {
   const open = (): string => server.reviewSessionId() ?? "";
   return {
     ...requestControls(server, open),
+    ...accountControls(server, open),
     disconnect: () => server.setConnection("offline"),
     connect: () => server.setConnection("online"),
     question: async () => {

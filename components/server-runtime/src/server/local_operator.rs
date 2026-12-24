@@ -1,5 +1,6 @@
 //! Private host transport. This router is never merged into the TCP router.
 
+use super::home_domains::{Domain, HomeDomains, Target};
 use super::*;
 use crate::local_operator::{Grant, SOCKET_NAME, directory, private_file, uid};
 use axum::extract::connect_info::Connected;
@@ -269,6 +270,55 @@ async fn project_policy(
     projects::update_policy(State(state), Path(machine), Json(request)).await
 }
 
+/// The parts of the Controller that can be in the Home ledger.
+type Domains = Option<Arc<HomeDomains>>;
+
+const NO_HOME: (StatusCode, &str) = (StatusCode::CONFLICT, "no Home is open");
+
+async fn home_domains(Extension(domains): Extension<Domains>) -> Response {
+    let Some(domains) = domains else {
+        return NO_HOME.into_response();
+    };
+    match domains.status().await {
+        Ok(status) => no_store_json(StatusCode::OK, status),
+        Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, format!("{error:#}")).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DomainMove {
+    to: Target,
+    /// Only after a restore: the choice about what differs, as shown.
+    accept: Option<String>,
+}
+
+/// Move one domain into the Home ledger, or back to its first place. Nothing
+/// else moves one. A repeat after a lost answer is safe.
+async fn move_domain(
+    Extension(domains): Extension<Domains>,
+    Extension(grant): Extension<Arc<Grant>>,
+    Path(domain): Path<Domain>,
+    Json(request): Json<DomainMove>,
+) -> Response {
+    if !grant.current() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(domains) = domains else {
+        return NO_HOME.into_response();
+    };
+    tracing::info!(actor = ?grant.actor(), ?domain, to = ?request.to, "local Operator moves a domain");
+    let moved = match request.accept {
+        Some(accept) => domains.settle(domain, request.to, accept).await,
+        None => domains.move_to(domain, request.to).await,
+    };
+    match moved {
+        Err(_) => (StatusCode::CONFLICT, "another move is running").into_response(),
+        Ok(Err(error)) => (StatusCode::CONFLICT, format!("{error:#}")).into_response(),
+        Ok(Ok(())) => home_domains(Extension(Some(domains))).await,
+    }
+}
+
 async fn reconcile_install(
     State(state): State<Arc<AppState>>,
     Path((machine, plugin, operation)): Path<(String, String, String)>,
@@ -396,7 +446,11 @@ pub struct Server {
     live: Arc<AtomicBool>,
 }
 
-pub fn start(data_dir: &std::path::Path, state: Arc<AppState>) -> anyhow::Result<Server> {
+pub fn start(
+    data_dir: &std::path::Path,
+    state: Arc<AppState>,
+    domains: Domains,
+) -> anyhow::Result<Server> {
     let directory = directory(data_dir)?;
     let live = Arc::new(AtomicBool::new(true));
     let (listener, owner) = bind_socket(&directory, Arc::clone(&live))?;
@@ -405,7 +459,7 @@ pub fn start(data_dir: &std::path::Path, state: Arc<AppState>) -> anyhow::Result
         live: Arc::clone(&live),
     };
     let mut shutdown = state.shutdown.clone();
-    let app = router(state, boundary);
+    let app = router(state, domains, boundary);
     let stopping = Arc::clone(&live);
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let task = tokio::spawn(async move {
@@ -426,7 +480,7 @@ pub fn start(data_dir: &std::path::Path, state: Arc<AppState>) -> anyhow::Result
     })
 }
 
-fn router(state: Arc<AppState>, boundary: Boundary) -> Router {
+fn router(state: Arc<AppState>, domains: Domains, boundary: Boundary) -> Router {
     Router::new()
         .route("/v1/status", get(status))
         .route("/v1/sessions", get(sessions))
@@ -456,6 +510,8 @@ fn router(state: Arc<AppState>, boundary: Boundary) -> Router {
             "/v1/machines/{id}/components/update-npm",
             post(update_npm_component),
         )
+        .route("/v1/home-domains", get(home_domains))
+        .route("/v1/home-domains/{domain}/move", post(move_domain))
         .route("/v1/project-policies", get(projects::policies))
         .route("/v1/project-placements", get(projects::placements))
         .route(
@@ -503,6 +559,7 @@ fn router(state: Arc<AppState>, boundary: Boundary) -> Router {
         )
         .route("/v1/usage/{provider}", post(api_usage_provider_refresh))
         .with_state(state)
+        .layer(Extension(domains))
         .layer(DefaultBodyLimit::max(4096))
         .layer(middleware::from_fn_with_state(boundary, authenticate))
 }
@@ -603,6 +660,7 @@ mod component_endpoint_tests {
         let listener = UnixListener::bind(&socket).unwrap();
         let app = router(
             state.clone(),
+            None,
             Boundary {
                 directory: directory.clone(),
                 live: Arc::new(AtomicBool::new(true)),

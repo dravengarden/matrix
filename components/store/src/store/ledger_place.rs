@@ -1,17 +1,20 @@
 //! Where a part of the main Store is: still there, or in the Home ledger.
-//! Not in use: no start calls this, and no release writes these formats.
 //!
 //! The ledger decides. A mark in the main Store keeps the rows left behind
 //! from answering again. A person starts a move, and nothing else does.
 use std::{
     path::{Path, PathBuf},
+    pin::Pin,
     sync::{Arc, OnceLock},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context as _, Result, bail, ensure};
 use rusqlite::{Connection, OpenFlags};
-use tokio::{sync::RwLock, task::spawn_blocking};
+use tokio::{
+    sync::{Mutex, RwLock, RwLockWriteGuard},
+    task::spawn_blocking,
+};
 
 #[cfg(any(test, feature = "test-support"))]
 use super::preferences::faults;
@@ -20,13 +23,13 @@ use super::{
     observed_sql as sql,
 };
 use crate::{
-    actor_ledger::{CoreTables, CoreTx, Ledger, WriteClass},
+    actor_ledger::{CoreTables, CoreTx, Ledger, LocalCas, ObjectRef, WriteClass},
     ledger_format,
 };
 
 /// The reserved owner of the marks in `agent_api_operations`, one row for each
 /// domain. No user has such an ID.
-const MARKS: &str = "matrix.moved";
+pub(in crate::store) const MARKS: &str = "matrix.moved";
 /// The ledger tells whether the move, or the way back, has happened.
 const MOVING: &str = "moving";
 const MOVED: &str = "moved";
@@ -39,36 +42,149 @@ pub(in crate::store) trait Domain: CoreTables + Sized {
     type Rows: Clone + PartialEq + Send + 'static;
 
     fn place(store: &Store) -> &Place<Self>;
-    /// Every row of the main Store, sorted.
+    /// Every row of the main Store, sorted. The move holds the places of all the
+    /// domains that go with it, so this asks for none of them.
     fn read_main(store: &Store) -> impl Future<Output = Result<Self::Rows>> + Send;
-    /// Make the main Store have exactly these rows again, and compare them,
-    /// in one commit.
-    fn write_main(store: &Store, rows: Self::Rows) -> impl Future<Output = Result<()>> + Send;
     /// Every row of the ledger, sorted.
     fn read(db: &Connection) -> Result<Self::Rows>;
     /// Store the rows and the row in `core_<NAME>_moved`.
     fn write(tx: &CoreTx<'_, Self>, rows: &Self::Rows, at_ms: i64) -> Result<()>;
+}
+
+/// A domain that can also move back.
+pub(in crate::store) trait Return: Domain {
+    /// Make the main Store have exactly these rows again, and compare them,
+    /// in one commit.
+    fn write_main(store: &Store, rows: Self::Rows) -> impl Future<Output = Result<()>> + Send;
     /// Remove every row, and the one in `core_<NAME>_moved`.
     fn clear(tx: &CoreTx<'_, Self>) -> Result<()>;
 }
 
+/// The ledger cannot be read now. Nothing is known about its rows, so nothing
+/// may be taken for new; the same request can succeed later.
+#[derive(Debug)]
+pub struct LedgerUnavailable {
+    domain: &'static str,
+    reason: Arc<str>,
+}
+
+impl LedgerUnavailable {
+    pub(in crate::store) fn new<D: Domain>(reason: &str) -> Self {
+        Self {
+            domain: D::NAME,
+            reason: reason.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for LedgerUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} unavailable, try again: {}", self.domain, self.reason)
+    }
+}
+
+impl std::error::Error for LedgerUnavailable {}
+
+/// Where a domain is, as a person sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DomainPlace {
+    /// Where it always was: the main Store, or a file of the Controller.
+    Main,
+    Home,
+    /// It left the first place, and its ledger is not here.
+    Lost,
+    /// There is a ledger, and it cannot be read now.
+    Unreadable,
+}
+
+/// Name the failures of SQLite itself as such. All others keep their text.
+fn unavailable<D: Domain>(error: anyhow::Error) -> anyhow::Error {
+    let of_sqlite = error.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<rusqlite::Error>(),
+            Some(rusqlite::Error::SqliteFailure(..))
+        )
+    });
+    if !of_sqlite {
+        return error;
+    }
+    LedgerUnavailable {
+        domain: D::NAME,
+        reason: format!("{error:#}").into(),
+    }
+    .into()
+}
+
+/// The open Home, once there is one.
+type Opened = Arc<OnceLock<Ledger>>;
+
 /// The ledger that has the domain.
 pub(in crate::store) struct Home {
     path: PathBuf,
-    /// Set once the Home is open. Until then the rows can only be read.
-    ledger: OnceLock<Ledger>,
+    /// Until it is set, the rows can only be read.
+    ledger: Opened,
 }
+
+/// A ledger that could not be read is tried again at most this often.
+const LOOK_AGAIN: Duration = Duration::from_secs(1);
 
 pub(in crate::store) enum Source {
     Main,
     Home(Arc<Home>),
-    /// It left the main Store, and its ledger is not here.
+    /// It left the main Store, and its ledger is not here. A person has to find
+    /// it, so this stays until the next start.
     Lost(Arc<str>),
+    /// There is a ledger, and it cannot be read. Requests look again.
+    Unreadable {
+        home: PathBuf,
+        reason: Arc<str>,
+    },
+}
+
+/// The commit that several domains share. It has no tables of its own.
+struct Together;
+
+impl CoreTables for Together {
+    const NAME: &'static str = "together";
+    const STEPS: &'static [&'static str] = &[];
+}
+
+/// Write the rows of one domain in the commit of all, and compare them.
+type Write = Box<
+    dyn FnOnce(&CoreTx<'_, Together>, i64, &Path, &'static [u32]) -> Result<()> + Send + 'static,
+>;
+type Read<'a> = Pin<Box<dyn Future<Output = Result<Write>> + Send + 'a>>;
+
+/// A domain on its way into the ledger. Nobody else reads or writes it.
+pub(in crate::store) struct Leaving<'a> {
+    name: &'static str,
+    place: RwLockWriteGuard<'a, Source>,
+    opened: Opened,
+    has: fn(&Connection) -> Result<bool>,
+    rows: fn(&Store) -> Read<'_>,
+}
+
+fn rows_of<D: Domain>(store: &Store) -> Read<'_> {
+    Box::pin(async move {
+        let rows = D::read_main(store).await?;
+        let write = move |tx: &CoreTx<'_, Together>, now, floor: &Path, writes| {
+            let tx = tx.of::<D>();
+            ensure!(!has::<D>(&tx)?, "the ledger already has {}", D::NAME);
+            D::write(&tx, &rows, now)?;
+            ensure!(D::read(&tx)? == rows, "the imported {} differ", D::NAME);
+            ledger_format::mark_as(&tx, floor, D::FORMAT, writes)
+        };
+        Ok(Box::new(write) as Write)
+    })
 }
 
 /// The one place of a process. Every view of its Store shares it.
 pub(in crate::store) struct Place<D> {
     source: RwLock<Source>,
+    ledger: Opened,
+    /// Held while one request looks again, with the time of the next look.
+    next_look: Mutex<Option<Instant>>,
     domain: std::marker::PhantomData<fn() -> D>,
 }
 
@@ -76,8 +192,28 @@ impl<D> Default for Place<D> {
     fn default() -> Self {
         Self {
             source: RwLock::new(Source::Main),
+            ledger: Opened::default(),
+            next_look: Mutex::new(None),
             domain: std::marker::PhantomData,
         }
+    }
+}
+
+impl<D: Domain> Place<D> {
+    /// Store an Object in the open Home. It stays as long as its reference
+    /// lives, also before a row holds it.
+    pub(in crate::store) async fn stage(&self, bytes: Vec<u8>) -> Result<ObjectRef> {
+        let ledger = self.ledger.get().cloned();
+        let ledger = ledger.ok_or_else(|| LedgerUnavailable::new::<D>("the Home is not open"))?;
+        spawn_blocking(move || ledger.cas().stage(&bytes)).await?
+    }
+
+    /// The bytes of an Object that a row of the open Home holds.
+    pub(in crate::store) async fn object(&self, digest: &str) -> Result<Vec<u8>> {
+        let ledger = self.ledger.get().cloned();
+        let ledger = ledger.ok_or_else(|| LedgerUnavailable::new::<D>("the Home is not open"))?;
+        let digest = digest.to_owned();
+        spawn_blocking(move || ledger.cas().read(&digest)).await?
     }
 }
 
@@ -85,18 +221,15 @@ impl<D> Default for Place<D> {
 pub(in crate::store) struct Places {
     pub(super) receipts: Place<ReceiptTables>,
     pub(super) experiments: Place<ExperimentTables>,
-}
-
-impl<D: Domain> Place<D> {
-    /// Hold this while reading or writing, so that a move waits for it. `None`
-    /// is the main Store. An error when the domain is lost.
-    pub(in crate::store) async fn stay(&self) -> Result<Stay<'_>> {
-        let source = self.source.read().await;
-        if let Source::Lost(reason) = &*source {
-            bail!("{} unavailable: {reason}", D::NAME);
-        }
-        Ok(Stay(source))
-    }
+    pub(super) catalog: super::agents::home::place::Catalog,
+    pub(super) pins: super::session_pinned_docs::home::PinPlace,
+    pub(super) notices: super::notices::start::Notices,
+    pub(super) watches: Place<super::notices::watches::WatchTables>,
+    pub(super) tasks: Place<super::tasks::TaskTables>,
+    pub(super) workflows: Place<super::workflows::ledger::WorkflowTables>,
+    pub(super) calls: super::managed_calls::place::Calls,
+    /// Held during the deletion of a user, and while finishing an earlier one.
+    pub(super) deletions: Mutex<()>,
 }
 
 pub(in crate::store) struct Stay<'a>(tokio::sync::RwLockReadGuard<'a, Source>);
@@ -105,7 +238,7 @@ impl Stay<'_> {
     pub(in crate::store) fn home(&self) -> Option<&Arc<Home>> {
         match &*self.0 {
             Source::Home(home) => Some(home),
-            Source::Main | Source::Lost(_) => None,
+            Source::Main | Source::Lost(_) | Source::Unreadable { .. } => None,
         }
     }
 }
@@ -120,8 +253,16 @@ fn open_read_only(home: &Path) -> Result<Option<Connection>> {
     Ok(Some(db))
 }
 
+/// `has` for the ledger under `home`, through the open one if there is one.
+fn look<D: Domain>(home: &Path, ledger: Option<&Ledger>) -> Result<bool> {
+    match ledger {
+        Some(ledger) => ledger.read(has::<D>),
+        None => open_read_only(home)?.map_or(Ok(false), |db| has::<D>(&db)),
+    }
+}
+
 /// Whether this ledger has the domain. False too if the tables are missing.
-fn has<D: Domain>(db: &Connection) -> Result<bool> {
+pub(in crate::store) fn has<D: Domain>(db: &Connection) -> Result<bool> {
     let table = format!("core_{}_moved", D::NAME);
     let installed: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?)",
@@ -133,13 +274,6 @@ fn has<D: Domain>(db: &Connection) -> Result<bool> {
 }
 
 impl Home {
-    fn new(path: PathBuf, ledger: Option<Ledger>) -> Arc<Self> {
-        Arc::new(Self {
-            path,
-            ledger: ledger.map_or_else(OnceLock::new, OnceLock::from),
-        })
-    }
-
     /// Read committed rows.
     pub(in crate::store) async fn read<D: Domain, T: Send + 'static>(
         self: &Arc<Self>,
@@ -159,6 +293,17 @@ impl Home {
             }
         })
         .await?
+        .map_err(unavailable::<D>)
+    }
+
+    /// The bytes of an Object that one of the rows holds.
+    pub(in crate::store) async fn object(self: &Arc<Self>, digest: String) -> Result<Vec<u8>> {
+        let home = Arc::clone(self);
+        spawn_blocking(move || match home.ledger.get() {
+            Some(ledger) => ledger.cas().read(&digest),
+            None => LocalCas::reader(&home.path).read(&digest),
+        })
+        .await?
     }
 
     /// Change rows in one commit.
@@ -166,7 +311,10 @@ impl Home {
         &self,
         write: impl FnOnce(&CoreTx<'_, D>) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        let ledger = self.ledger.get().context("the Home is not open")?;
+        let ledger = self
+            .ledger
+            .get()
+            .ok_or_else(|| LedgerUnavailable::new::<D>("the Home is not open"))?;
         ledger
             .core::<D, T>(WriteClass::Control, move |tx| {
                 ensure!(has::<D>(tx)?, "{} are not in this ledger", D::NAME);
@@ -217,6 +365,10 @@ impl Store {
         &self,
         mark: Option<&str>,
     ) -> Result<()> {
+        self.mark(D::NAME, mark).await
+    }
+
+    async fn mark(&self, domain: &str, mark: Option<&str>) -> Result<()> {
         main!(self, db, {
             if let Some(mark) = mark {
                 sql::query(
@@ -227,7 +379,7 @@ impl Store {
                      DO UPDATE SET request_hash=excluded.request_hash",
                 )
                 .bind(MARKS)
-                .bind(D::NAME)
+                .bind(domain)
                 .bind(mark)
                 .execute(&db.pool)
                 .await?;
@@ -237,11 +389,40 @@ impl Store {
                      WHERE owner_user_id=$1 AND parent_session_id='' AND operation_id=$2",
                 )
                 .bind(MARKS)
-                .bind(D::NAME)
+                .bind(domain)
                 .execute(&db.pool)
                 .await?;
             }
         });
+        Ok(())
+    }
+
+    /// Make the main Store refuse these changes (`INSERT`, `UPDATE`) of `tables`
+    /// for as long as the mark of the domain is there. Without a mark this changes nothing.
+    /// A deleted session still takes its old rows with it.
+    pub(in crate::store) async fn fence_moved<D: Domain>(
+        &self,
+        tables: &[&str],
+        changes: &[&str],
+    ) -> Result<()> {
+        let StorageBackend::Sqlite(db) = &self.backend else {
+            bail!("only a SQLite Store has a ledger")
+        };
+        for table in tables {
+            for change in changes {
+                sql::query(&format!(
+                    "CREATE TRIGGER IF NOT EXISTS {table}_moved_{} BEFORE {change} ON {table} \
+                     WHEN EXISTS(SELECT 1 FROM agent_api_operations \
+                         WHERE owner_user_id='{MARKS}' AND parent_session_id='' \
+                         AND operation_id='{name}') \
+                     BEGIN SELECT RAISE(ABORT,'{name} have moved to the Home ledger'); END",
+                    change.to_lowercase(),
+                    name = D::NAME
+                ))
+                .execute(&db.pool)
+                .await?;
+            }
+        }
         Ok(())
     }
 
@@ -267,35 +448,117 @@ impl Store {
         home: Option<PathBuf>,
     ) -> Result<()> {
         let mut place = D::place(self).source.write().await;
+        *place = self.find_domain::<D>(home).await?;
+        if let Source::Lost(reason) | Source::Unreadable { reason, .. } = &*place {
+            tracing::error!(%reason, domain = D::NAME, "a moved domain is unavailable");
+        }
+        Ok(())
+    }
+
+    async fn find_domain<D: Domain>(&self, home: Option<PathBuf>) -> Result<Source> {
         let mark = self.moved_mark::<D>().await?;
+        let ledger = &D::place(self).ledger;
         let found = match home.clone() {
             Some(home) => {
-                spawn_blocking(move || match open_read_only(&home)? {
-                    Some(db) => has::<D>(&db),
-                    None => Ok(false),
-                })
-                .await?
+                let ledger = ledger.get().cloned();
+                spawn_blocking(move || look::<D>(&home, ledger.as_ref())).await?
             }
             None => Ok(false),
         };
-        *place = match (found, mark.as_deref()) {
-            (Ok(true), mark) => {
+        Ok(match (found, mark.as_deref(), home) {
+            (Ok(true), mark, Some(path)) => {
                 if mark != Some(MOVED) {
                     self.set_moved_mark::<D>(Some(MOVED)).await?;
                 }
-                Source::Home(Home::new(home.context("missing Home")?, None))
+                let ledger = Arc::clone(ledger);
+                Source::Home(Arc::new(Home { path, ledger }))
             }
-            (Ok(false), None) => Source::Main,
-            (Ok(false), Some(MOVING)) if home.is_some() => {
+            (Ok(false), None, _) => Source::Main,
+            (Ok(false), Some(MOVING), Some(_)) => {
                 // The move ended before its commit, or the way back after it.
                 self.set_moved_mark::<D>(None).await?;
                 Source::Main
             }
-            (Ok(false), Some(_)) => Source::Lost("no configured Home ledger has them".into()),
-            (Err(error), _) => Source::Lost(format!("{error:#}").into()),
+            // Also without a mark: the main Store can be an older copy.
+            (Err(error), _, Some(home)) => Source::Unreadable {
+                home,
+                reason: format!("{error:#}").into(),
+            },
+            _ => Source::Lost("no configured Home ledger has them".into()),
+        })
+    }
+
+    /// Where the domain is, without looking again. Waits for a move.
+    pub(in crate::store) async fn place_of<D: Domain>(&self) -> DomainPlace {
+        match &*D::place(self).source.read().await {
+            Source::Main => DomainPlace::Main,
+            Source::Home(_) => DomainPlace::Home,
+            Source::Lost(_) => DomainPlace::Lost,
+            Source::Unreadable { .. } => DomainPlace::Unreadable,
+        }
+    }
+
+    /// Where the domain is. Hold it while reading or writing, so that a move
+    /// waits for it.
+    ///
+    /// # Errors
+    /// When the domain is lost, and `LedgerUnavailable` while its ledger cannot
+    /// be read.
+    pub(in crate::store) async fn stay<D: Domain>(&self) -> Result<Stay<'_>> {
+        let place = &D::place(self).source;
+        let mut source = place.read().await;
+        if matches!(&*source, Source::Unreadable { .. }) {
+            drop(source);
+            self.look_again::<D>().await?;
+            source = place.read().await;
+        }
+        match &*source {
+            Source::Main | Source::Home(_) => Ok(Stay(source)),
+            Source::Lost(reason) => bail!("{} lost: {reason}", D::NAME),
+            Source::Unreadable { reason, .. } => Err(LedgerUnavailable {
+                domain: D::NAME,
+                reason: Arc::clone(reason),
+            }
+            .into()),
+        }
+    }
+
+    /// The main Store, if the domain is there. Unlike `stay` it never asks a
+    /// ledger, so only a move can hold it up.
+    pub(in crate::store) async fn stay_in_main<D: Domain>(&self) -> Option<Stay<'_>> {
+        let source = D::place(self).source.read().await;
+        matches!(&*source, Source::Main).then(|| Stay(source))
+    }
+
+    /// Whether the ledger has the domain and the Home is open.
+    pub(in crate::store) async fn is_open<D: Domain>(&self) -> bool {
+        let place = D::place(self);
+        matches!(&*place.source.read().await, Source::Home(_)) && place.ledger.get().is_some()
+    }
+
+    /// One request at a time looks, and nobody waits for it.
+    async fn look_again<D: Domain>(&self) -> Result<()> {
+        let place = D::place(self);
+        let Ok(mut next) = place.next_look.try_lock() else {
+            return Ok(());
         };
-        if let Source::Lost(reason) = &*place {
-            tracing::error!(%reason, domain = D::NAME, "a moved domain is unavailable");
+        if next.is_some_and(|next| Instant::now() < next) {
+            return Ok(());
+        }
+        let home = match &*place.source.read().await {
+            Source::Unreadable { home, .. } => home.clone(),
+            _ => return Ok(()),
+        };
+        let found = self.find_domain::<D>(Some(home)).await;
+        *next = Some(Instant::now() + LOOK_AGAIN);
+        let found = found?;
+        let mut source = place.source.write().await;
+        // A file that is missing for a moment is not lost.
+        if matches!(&*source, Source::Unreadable { .. }) && !matches!(found, Source::Lost(_)) {
+            if matches!(found, Source::Main | Source::Home(_)) {
+                tracing::info!(domain = D::NAME, "the ledger can be read again");
+            }
+            *source = found;
         }
         Ok(())
     }
@@ -303,12 +566,13 @@ impl Store {
     /// Give a domain that is in the ledger the open Home.
     ///
     /// # Errors
-    /// When its tables cannot be extended.
+    /// When its tables cannot be extended, or the ledger cannot be read.
     pub(in crate::store) async fn connect_domain<D: Domain>(&self, ledger: &Ledger) -> Result<()> {
-        if let Some(home) = D::place(self).stay().await?.home() {
+        // First, so that a ledger that can be read again later is complete.
+        let _ = D::place(self).ledger.set(ledger.clone());
+        if self.stay::<D>().await?.home().is_some() {
             let install = ledger.clone();
             spawn_blocking(move || install.install_core::<D>()).await??;
-            let _ = home.ledger.set(ledger.clone());
         }
         Ok(())
     }
@@ -330,55 +594,122 @@ impl Store {
             writes.contains(&D::FORMAT) && ledger_format::reader_floor(floor) >= D::FORMAT,
             "rollback_release_unverified"
         );
-        // Nothing reads or writes the domain until its place is known.
-        let mut place = D::place(self).source.write().await;
+        match self.leave::<D>(ledger).await? {
+            Some(leaving) => {
+                self.move_together(vec![leaving], home, ledger, floor, writes)
+                    .await
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// Hold the domain for its move. Nothing reads or writes it until its place
+    /// is known. `None` if the ledger has it.
+    pub(in crate::store) async fn leave<D: Domain>(
+        &self,
+        ledger: &Ledger,
+    ) -> Result<Option<Leaving<'_>>> {
+        let place = D::place(self).source.write().await;
         match &*place {
             Source::Main => self.still_in_main::<D>().await?,
-            Source::Home(_) => return Ok(()),
-            Source::Lost(reason) => bail!("{} unavailable: {reason}", D::NAME),
+            Source::Home(_) => return Ok(None),
+            Source::Lost(reason) | Source::Unreadable { reason, .. } => {
+                bail!("{} unavailable: {reason}", D::NAME)
+            }
         }
+        let opened = Arc::clone(&D::place(self).ledger);
+        let _ = opened.set(ledger.clone());
         let install = ledger.clone();
         spawn_blocking(move || install.install_core::<D>()).await??;
-        self.set_moved_mark::<D>(Some(MOVING)).await?;
-        let failure = self.import_domain::<D>(ledger, floor, writes).await.err();
+        Ok(Some(Leaving {
+            name: D::NAME,
+            place,
+            opened,
+            has: has::<D>,
+            rows: rows_of::<D>,
+        }))
+    }
+
+    /// Move all of them in one ledger commit. A failure leaves every one in the
+    /// main Store.
+    pub(in crate::store) async fn move_together(
+        &self,
+        mut all: Vec<Leaving<'_>>,
+        home: &Path,
+        ledger: &Ledger,
+        floor: &Path,
+        writes: &'static [u32],
+    ) -> Result<()> {
+        let failure = self.import(&all, ledger, floor, writes).await.err();
+        let looks: Vec<_> = all.iter().map(|one| one.has).collect();
         let look = ledger.clone();
-        match (spawn_blocking(move || look.read(has::<D>)).await?, failure) {
+        let there = spawn_blocking(move || {
+            look.read(|db| {
+                let there = looks.iter().map(|has| has(db));
+                let there = there.collect::<Result<Vec<_>>>()?;
+                ensure!(there.iter().all(|one| *one == there[0]), "half a move");
+                Ok(there[0])
+            })
+        });
+        match (there.await?, failure) {
             (Ok(true), failure) => {
                 if let Some(error) = failure {
-                    tracing::warn!(%error, "a domain moved, but the answer was lost");
+                    tracing::warn!(%error, "the domains moved, but the answer was lost");
                 }
-                *place = Source::Home(Home::new(home.to_owned(), Some(ledger.clone())));
-                self.set_moved_mark::<D>(Some(MOVED)).await
+                for one in &mut all {
+                    *one.place = Source::Home(Arc::new(Home {
+                        path: home.to_owned(),
+                        ledger: Arc::clone(&one.opened),
+                    }));
+                }
+                for one in &all {
+                    self.mark(one.name, Some(MOVED)).await?;
+                }
+                Ok(())
             }
             (Ok(false), failure) => {
-                self.set_moved_mark::<D>(None).await?;
+                for one in &all {
+                    self.mark(one.name, None).await?;
+                }
                 Err(failure.context("the move left no trace")?)
             }
             (Err(error), _) => {
-                *place = Source::Lost(format!("{error:#}").into());
+                for one in &mut all {
+                    *one.place = Source::Unreadable {
+                        home: home.to_owned(),
+                        reason: format!("{error:#}").into(),
+                    };
+                }
                 Err(error)
             }
         }
     }
 
-    async fn import_domain<D: Domain>(
+    async fn import(
         &self,
+        all: &[Leaving<'_>],
         ledger: &Ledger,
         floor: &Path,
         writes: &'static [u32],
     ) -> Result<()> {
+        // All of them before the first row is read, so that no change of one
+        // that is read later says something about one that was read before.
+        for one in all {
+            self.mark(one.name, Some(MOVING)).await?;
+        }
         #[cfg(any(test, feature = "test-support"))]
         faults::hit("after the mark")?;
-        let rows = D::read_main(self).await?;
+        let mut rows = Vec::new();
+        for one in all {
+            rows.push((one.rows)(self).await?);
+        }
         #[cfg(any(test, feature = "test-support"))]
         faults::hit("before the ledger commit")?;
         let (floor, now) = (floor.to_owned(), chrono::Utc::now().timestamp_millis());
         ledger
-            .core::<D, _>(WriteClass::Control, move |tx| {
-                ensure!(!has::<D>(tx)?, "the ledger already has {}", D::NAME);
-                D::write(tx, &rows, now)?;
-                ensure!(D::read(tx)? == rows, "the imported {} differ", D::NAME);
-                ledger_format::mark_as(tx, &floor, D::FORMAT, writes)
+            .core::<Together, _>(WriteClass::Control, move |tx| {
+                rows.into_iter()
+                    .try_for_each(|write| write(tx, now, &floor, writes))
             })
             .await?;
         #[cfg(any(test, feature = "test-support"))]
@@ -391,13 +722,12 @@ impl Store {
     ///
     /// # Errors
     /// A failure leaves it where the next start finds it.
-    pub(in crate::store) async fn return_domain<D: Domain>(&self, ledger: &Ledger) -> Result<()> {
+    pub(in crate::store) async fn return_domain<D: Return>(&self, ledger: &Ledger) -> Result<()> {
         let mut place = D::place(self).source.write().await;
-        ensure!(
-            matches!(&*place, Source::Home(_)),
-            "{} are not in the ledger",
-            D::NAME
-        );
+        let home = match &*place {
+            Source::Home(home) => home.path.clone(),
+            _ => bail!("{} are not in the ledger", D::NAME),
+        };
         let look = ledger.clone();
         let rows = spawn_blocking(move || look.read(D::read)).await??;
         // The ledger still has them, so a start before its commit stays there.
@@ -415,13 +745,30 @@ impl Store {
                 Err(failure.context("the domain did not leave the ledger")?)
             }
             (Err(error), _) => {
-                *place = Source::Lost(format!("{error:#}").into());
+                *place = Source::Unreadable {
+                    home,
+                    reason: format!("{error:#}").into(),
+                };
                 Err(error)
             }
         }
     }
 
-    async fn export_domain<D: Domain>(&self, ledger: &Ledger, rows: D::Rows) -> Result<()> {
+    /// Go on with the rows of the main Store, although the ledger that took
+    /// them is not here. Only a person may choose this.
+    pub(in crate::store) async fn leave_lost_domain<D: Domain>(&self) -> Result<()> {
+        let mut place = D::place(self).source.write().await;
+        ensure!(
+            matches!(&*place, Source::Lost(_)),
+            "{} are not lost",
+            D::NAME
+        );
+        self.set_moved_mark::<D>(None).await?;
+        *place = Source::Main;
+        Ok(())
+    }
+
+    async fn export_domain<D: Return>(&self, ledger: &Ledger, rows: D::Rows) -> Result<()> {
         D::write_main(self, rows.clone()).await?;
         #[cfg(any(test, feature = "test-support"))]
         faults::hit("before the ledger commit")?;

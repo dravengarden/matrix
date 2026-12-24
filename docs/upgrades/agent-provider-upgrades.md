@@ -341,8 +341,9 @@ values, then refresh the normal Catalog view and check mobile/desktop cards.
 Do not claim browser verification from a JSON response alone. Recommendation
 presentation changes normally need neither a Web/Controller release nor a
 Machine restart. Runtime/default changes become effective through the exact
-installed generation and normal new-session lifecycle; report active leases
-that prevent authorized convergence rather than recycling them.
+installed generation and normal new-session lifecycle. Running sessions do not
+prevent convergence, and idle ones may be
+[reloaded onto the new release](../agent-driven-plugin-release.md#converging-instead-of-typing-digests).
 
 If reversal is needed, restore the prior recommendation/default values in a new
 signed release; do not overwrite or delete Catalog history. Runtime rollback is

@@ -17,7 +17,7 @@ Long waits (stepping away past a Provider's cache window, waiting 1–4 hours on
 
 ### 1.1 Historical Baseline & Post-2026-12-08 Re-Baseline Requirement
 
-30-day Hawk `turn_cache_facts` (`inclusive_input_tokens >= 80k`, non-renewed, non-compacted) established the macro decay shape:
+30-day Workshop `turn_cache_facts` (`inclusive_input_tokens >= 80k`, non-renewed, non-compacted) established the macro decay shape:
 
 | Provider | `<5m` warm baseline (uncached/turn) | `30–60m` | `60–120m` | `2–6h` | `>6h` | Current `session_cache_events` (14d) |
 | --- | --- | --- | --- | --- | --- | --- |

@@ -1,6 +1,6 @@
 # Review routing: tiers, cost and project risk
 
-Status: implemented and active on Hawk (Controller and Web `7a821ea64`,
+Status: implemented and active on Workshop (Controller and Web `7a821ea64`,
 2026-11-21); the read-only Settings table and field costs followed. Revision 1
 was reviewed by Sol Max (`call-e1837ba3d988af644704918d`, 16 findings);
 §Revision 1 findings lists how each was resolved.
@@ -47,7 +47,7 @@ omit `preset` instead of naming a stronger one.
 
 ## Problem
 
-Read-only query of the Hawk Controller ledger, 14 days to 2026-11-21: 538 GPT
+Read-only query of the Workshop Controller ledger, 14 days to 2026-11-21: 538 GPT
 reviews and design reviews. 511 ran `astra-max` (about 1.59B tokens, 93% of
 all GPT managed-call tokens); median 2.3M tokens and 10 minutes per review,
 largest 17M. 98% passed the preset explicitly, typically with the reason
@@ -65,7 +65,7 @@ Causes:
 3. **Nothing tells the caller what a choice costs.** The models help lists
    capability scores, not the per-review cost of each preset.
 4. **Volume and fan-out.** 38 reviews a day; 166 started within ten minutes of
-   the previous review in the same session (fix/re-review loops); Suger
+   the previous review in the same session (fix/re-review loops); Acme
    workflows fan out per aspect and run evidence audits (`speckit.e2e`
    execution auditor, 65 calls) as code reviews.
 
@@ -342,7 +342,7 @@ named preset absent from the generation is refused earlier
 
 The ledger keeps the full record; `models/field/` aggregates it with
 `.agents/skills/model-intel/scripts/field.ts`. VictoriaLogs
-(`http://192.168.0.96:6302`) stores the raw line; unpack it with logfmt:
+stores the raw line; unpack it with logfmt:
 
 ```text
 _time:7d _stream:{_SYSTEMD_UNIT="cowboy.service"} "matrix.review.routed" | unpack_logfmt | stats by (provider, risk, outcome) count() calls
@@ -411,9 +411,9 @@ replaces this estimate.
 | 15 | Fable default without evidence | Opus is the Claude baseline; Fable explicit-only |
 | 16 | Mixed cost populations | Pilot medians with n and source; quota ≠ tokens |
 
-## Appendix: draft Review risk section for Suger
+## Appendix: draft Review risk section for Acme
 
-Suger owns its repository guidance; this is a proposal for its `AGENTS.md`,
+Acme owns its repository guidance; this is a proposal for its `AGENTS.md`,
 not applied from Matrix.
 
 ```markdown

@@ -34,6 +34,7 @@ mod experiments;
 mod mcp_launch;
 mod review_defaults;
 mod rule_inputs;
+pub mod wait_reason;
 pub use review_defaults::LanguageServerTrust;
 use rule_inputs::{rule_now, rule_status};
 mod btw;
@@ -45,9 +46,19 @@ mod session_parent;
 pub use session_fork::{FORK_ORIGIN_UPDATE, ForkPoint, ForkRecord, ForkState};
 pub use session_lineage::{AuthParentEntry, AuthParentStatus, LineageCaptureGuard};
 pub use session_parent::SessionPublication;
+mod hub_actor_evidence;
+mod hub_actor_prompt;
+mod hub_actor_sessions;
 mod hub_config;
 pub use crate::matrix_session_rules::configuration::accepts as config_option_accepts;
 use crate::matrix_session_rules::configuration::reconcile as reconcile_config_preferences;
+pub use hub_actor_evidence::ActorEvidence;
+pub use hub_actor_prompt::{
+    ATTEMPT_TAKEN, ActorPrompt, ActorPromptEnd, ActorPromptWait, Of, attempt_cmid, is_attempt_cmid,
+};
+pub use hub_actor_sessions::{
+    ACTOR_REFUSAL, ActorFacts, ActorReport, ActorRow, ActorRows, ActorView, ActorWay, Late,
+};
 mod hub_dispatch_origin;
 pub use hub_dispatch_origin::RetainedOwnerPrompts;
 mod hub_in_flight;
@@ -83,16 +94,22 @@ pub(crate) use hub_provider_pins::{
     ReloadCommitOutcome, StopAttemptOutcome, UncertainRollbackReconcile,
 };
 mod hub_queue;
-pub use context_rollover::KeepaliveInactiveProof;
+pub use context_rollover::{KeepaliveInactiveProof, status_allows_sleep};
 pub use hub_queue::{
     HELD_SEND_CLOCK_SKEW_MS, HELD_SEND_REPLAY_HORIZON_MS, HoldOutcome, MAX_HELD_COMMAND_BYTES,
-    PROMPT_CANCEL_UNCERTAIN, PROMPT_CANCELLED, SteerSource, SteerSourceKind, TARGET_RETRY_FIELD,
-    TARGET_WAIT_REASON, next_wait, wait_awaits_target,
+    PROMPT_CANCEL_UNCERTAIN, PROMPT_CANCELLED, Retry, SteerSource, SteerSourceKind,
+    TARGET_RETRY_FIELD, TARGET_WAIT_REASON, next_wait, wait_awaits_target,
 };
 mod hub_superagent;
 mod hub_sync;
 mod mobile_review;
+mod moved_output;
+mod output_pause;
+mod stored_queue;
 use mobile_review::*;
+pub use output_pause::{OUTPUT_LOST, OUTPUT_NOT_REPEATED, OUTPUT_NOT_STORED};
+pub(crate) use output_pause::{Offer, Worker as OutputWorker};
+pub use stored_queue::{NOT_STORED, SaveTicket};
 mod session_attention;
 mod session_residency;
 pub use session_attention::SessionAttention;
@@ -407,6 +424,9 @@ pub struct SessionRegistration {
     pub owner_username: Option<String>,
 }
 
+/// How many prompts are on their way to their runtime at once.
+pub const MAX_DISPATCHES: usize = 32;
+
 /// A request from the Hub to the background dispatcher task (in `crate::server`)
 /// to actually send a queued prompt to its agent. The Hub owns the queue +
 /// serialization state but cannot call the `Supervisor` (which holds the Hub),
@@ -577,6 +597,8 @@ struct Session {
     cold_tail: Option<session_residency::ColdTail>,
     /// Held because its history cannot be read; see [`unread_history`].
     history_unavailable: bool,
+    /// Held because its output is not stored; see [`output_pause`].
+    output_pause: Option<&'static str>,
     provider_auth_recovery_attempt: Option<(u64, u64)>,
     restored_context_has_user_message: Option<bool>,
     /// Soft heap estimate for `log`, maintained alongside canonical upserts so
@@ -667,7 +689,7 @@ struct Session {
     committed_parked_cmids: VecDeque<String>,
     reserved_recovery_cmids: HashSet<String>,
     in_flight_dispatch_cmids: HashSet<String>,
-    activating_recovery_drafts: HashSet<String>,
+    activating_recovery_drafts: hub_queue::LockedDrafts,
     /// A worker reports the same completed turn through both `TurnEnded` and a
     /// trailing `Busy` -> `Running` lifecycle edge. The first edge may drain the
     /// next prompt before the second arrives. Latch that completion until the
@@ -1312,6 +1334,32 @@ pub struct HubMemoryStats {
     pub broadcast_last_bytes: usize,
 }
 
+/// One worker event and everything it causes become one step of a moved
+/// session's transcript.
+#[derive(Debug, Clone, Serialize)]
+pub enum MovedMark {
+    /// The following rows come from one worker event.
+    Begin,
+    /// They are complete. With `output` the event itself is finished too, and
+    /// may be acknowledged once they are durable.
+    ///
+    /// An event that needs one more write in the main Store, which may only
+    /// follow its rows, takes two steps: its rows without `output`, and after
+    /// that write an empty step with it. A crash between them repeats the
+    /// event, and never loses it.
+    End {
+        #[serde(skip)]
+        output: Option<crate::transcript::writer::Output>,
+    },
+    /// The projection stopped in the middle. None of it counts.
+    Abort,
+    /// The session was read from the ledger again after it was held.
+    Resume,
+    /// The Clear that somebody waited for is over. `applied` says that the Hub
+    /// has forgotten all rows before this mark.
+    Cleared { applied: bool },
+}
+
 /// Persistence intent sent on the write-behind channel from `Hub` to the
 /// background DB writer task in `crate::server`. Each variant maps 1:1 to a
 /// [`crate::store::Store`] call.
@@ -1322,11 +1370,19 @@ pub enum StoreWrite {
     Barrier {
         #[serde(skip_serializing_if = "Option::is_none")]
         session_id: Option<String>,
+        /// A fence of all writes leaves out those that wait for the ledger.
+        #[serde(skip)]
+        beside_ledger: bool,
         #[serde(skip)]
         ack_id: Option<u64>,
     },
     InsertSession(Box<SessionMeta>),
     AppendEvent(Envelope),
+    /// About the rows of a session whose transcript the ledger keeps.
+    Moved {
+        session_id: String,
+        mark: MovedMark,
+    },
     UpdateStatus {
         session_id: String,
         status: Status,
@@ -1444,6 +1500,9 @@ pub enum StoreWrite {
         /// Delete the wakeup due at this time: this queue holds its prompt.
         #[serde(default)]
         consumed_wakeup: Option<i64>,
+        /// Hears whether these rows are stored.
+        #[serde(skip)]
+        ticket: Option<SaveTicket>,
     },
     /// Atomically commit `sessions.queue`/`drafts` alongside a per-command
     /// in-flight prompt upsert or deduplicated salvage transaction (R5-H1, R5-H2).
@@ -1797,11 +1856,19 @@ struct HubInner {
     /// Optional write-behind channel to the DB writer. `None` ⇒ in-memory
     /// only (no `--database-url` configured).
     store_tx: Option<StoreSink>,
+    /// The sessions whose transcript the ledger keeps.
+    moved: Mutex<HashMap<String, moved_output::Moved>>,
     /// Hand-off to the background dispatcher task that owns the `Supervisor`.
     /// Set once at startup via [`Hub::set_dispatch_tx`]; `None` until then (and
     /// in tests), in which case a drain decision is computed but no prompt is
     /// actually sent. See [`DispatchReq`].
     dispatch_tx: Mutex<Option<mpsc::Sender<DispatchReq>>>,
+    /// See [`Hub::dispatch_places`].
+    dispatch_places: Arc<tokio::sync::Semaphore>,
+    /// The prompt of each session's actor that is on its way. Lock after
+    /// `sessions`.
+    actor_prompts: Mutex<HashMap<String, hub_actor_prompt::Travelling>>,
+    actor_sessions: Mutex<hub_actor_sessions::ActorSessions>,
     /// Hand-off to the background scheduler task that fires agent-armed
     /// `ScheduleWakeup`s. Set once at startup via [`Hub::set_scheduler_tx`];
     /// `None` until then (and in tests) ⇒ wakeups are simply not honored.
@@ -1812,6 +1879,7 @@ struct HubInner {
     /// Active and pending-release completion-notice dispatch stamps. Never held with `sessions`.
     notice_claims: Mutex<hub_managed_calls::NoticeClaims>,
     store_acks: hub_managed_calls::StoreAckSink,
+    stored_queues: Mutex<stored_queue::StoredQueues>,
     /// Serialize read/compare/apply and ordered write-behind snapshots.
     sync_apply_gate: Mutex<()>,
     review_default_receipts: Mutex<review_defaults::Receipts>,
@@ -1934,13 +2002,18 @@ impl Hub {
                 #[cfg(any(test, feature = "test-support"))]
                 full_session_list_snapshots: AtomicU64::new(0),
                 store_tx,
+                moved: Mutex::default(),
                 dispatch_tx: Mutex::new(None),
+                dispatch_places: Arc::new(tokio::sync::Semaphore::new(MAX_DISPATCHES)),
+                actor_prompts: Mutex::default(),
+                actor_sessions: Mutex::default(),
                 scheduler_tx: Mutex::new(None),
                 sync: Mutex::new(HashMap::new()),
                 sync_apply_gate: Mutex::new(()),
                 review_default_receipts: Mutex::new(review_defaults::Receipts::default()),
                 notice_claims: Mutex::new(hub_managed_calls::NoticeClaims::default()),
                 store_acks: hub_managed_calls::StoreAckSink::default(),
+                stored_queues: Mutex::default(),
                 next_qid: AtomicU64::new(1),
                 next_error_id: AtomicU64::new(1),
             }),
@@ -1952,6 +2025,13 @@ impl Hub {
     /// client connects. Until set, drains compute but dispatch nothing.
     pub fn set_dispatch_tx(&self, tx: mpsc::Sender<DispatchReq>) {
         *self.inner.dispatch_tx.lock() = Some(tx);
+    }
+
+    /// A place for each prompt that is being sent. The dispatcher and the
+    /// prompts of session actors take theirs from the same ones.
+    #[must_use]
+    pub fn dispatch_places(&self) -> Arc<tokio::sync::Semaphore> {
+        Arc::clone(&self.inner.dispatch_places)
     }
 
     /// Wire the background scheduler's hand-off channel (mirrors
@@ -2400,6 +2480,7 @@ impl Hub {
                         log,
                         cold_tail: cold.map(session_residency::ColdTail::new),
                         history_unavailable: cold.is_some_and(|cold| cold.history_unavailable),
+                        output_pause: None,
                         provider_auth_recovery_attempt: None,
                         restored_context_has_user_message: cold
                             .map(|projection| projection.context_has_user_message),
@@ -2440,7 +2521,7 @@ impl Hub {
                         committed_parked_cmids: VecDeque::new(),
                         reserved_recovery_cmids: HashSet::new(),
                         in_flight_dispatch_cmids: HashSet::new(),
-                        activating_recovery_drafts: HashSet::new(),
+                        activating_recovery_drafts: hub_queue::LockedDrafts::default(),
                         turn_completion_latched: false,
                         provider_generation_missing: false,
                         lifecycle_epoch: 0,
@@ -2472,6 +2553,7 @@ impl Hub {
         for id in interrupted {
             self.record_restart_interruption(&id);
         }
+        self.take_rows_as_stored();
         // Persist repaired pending lists so a retired continuation cannot return
         // after another restart and healed ids remain globally unique.
         for id in pending_dirty {
@@ -2536,13 +2618,9 @@ impl Hub {
     pub fn managed_turn(&self, session_id: &str, after_seq: u64) -> Option<ManagedTurn> {
         let sessions = self.inner.sessions.lock();
         let s = sessions.get(session_id)?;
-        let queued = s.queue.iter().any(|m| {
-            m.cmid
-                .as_deref()
-                .is_some_and(|c| c.starts_with(MANAGED_CALL_CMID_PREFIX))
-        });
+        let queued = self.has_in_queue(s, |cmid| cmid.starts_with(MANAGED_CALL_CMID_PREFIX));
         let mut turn = ManagedTurn {
-            prompted: s.in_flight || queued,
+            prompted: self.waiting(s).in_flight || queued,
             stop_reason: None,
             final_text: String::new(),
             generated_images: Vec::new(),
@@ -2669,11 +2747,14 @@ impl Hub {
         meta.worker_pinned = s.worker_background.pinned();
         meta.startup_failed = s.startup_failed();
         meta.history_unavailable = s.history_reason();
+        let waits = self.waiting(s);
+        meta.paused = waits.paused;
+        let view = self.actor_view(session_id);
         Some(SessionInfo {
             meta,
             event_count: s.event_count,
-            queue_count: s.queue.len(),
-            drafts_count: s.drafts.len(),
+            queue_count: waits.queued,
+            drafts_count: view.map_or(s.drafts.len(), |view| view.drafts.len()),
         })
     }
 
@@ -3017,6 +3098,7 @@ impl Hub {
             provider_update: None,
             provider_update_available: None,
             resource_wait: None,
+            resource_wait_kind: None,
             next_schedule_ms: None,
             owner_user_id,
             owner_username,
@@ -3074,6 +3156,7 @@ impl Hub {
                     log: Vec::new(),
                     cold_tail: None,
                     history_unavailable: false,
+                    output_pause: None,
                     provider_auth_recovery_attempt: None,
                     restored_context_has_user_message: None,
                     log_bytes: 0,
@@ -3111,7 +3194,7 @@ impl Hub {
                     pending_retired_dispatches: Vec::new(),
                     committed_parked_cmids: VecDeque::new(),
                     reserved_recovery_cmids: HashSet::new(),
-                    activating_recovery_drafts: HashSet::new(),
+                    activating_recovery_drafts: hub_queue::LockedDrafts::default(),
                     in_flight_dispatch_cmids: HashSet::new(),
                     turn_completion_latched: false,
                     provider_generation_missing: false,
@@ -3179,6 +3262,7 @@ impl Hub {
             self.inner.folders.lock().forget_session(session_id);
             drop(order);
             if removed_owner.is_some() {
+                self.forget_actor(session_id);
                 self.inner.history_reducer.lock().clear_session(session_id);
                 self.reproject_sidebar_parents(&mut sessions, before, None);
             }
@@ -3196,6 +3280,7 @@ impl Hub {
                 let mut sync = self.inner.sync.lock();
                 sync.remove(&format!("queue:{session_id}"));
                 sync.remove(&format!("mobile-review:{session_id}"));
+                self.forget_stored_rows(session_id);
             }
             if persist && let Some(tx) = self.inner.store_tx.as_ref() {
                 let _ = tx.send(StoreWrite::DeleteSession(session_id.to_owned()));
@@ -3281,12 +3366,16 @@ impl Hub {
 
     /// One internal setting; JSON null means absent.
     pub fn setting(&self, key: &str) -> Option<serde_json::Value> {
-        self.inner
-            .settings
-            .lock()
-            .get(key)
-            .filter(|value| !value.is_null())
-            .cloned()
+        let [value] = self.settings_at([key]);
+        value.filter(|value| !value.is_null())
+    }
+
+    /// The stored values of `keys` as of one moment, without copying the rest.
+    /// Unlike [`Self::setting`] this returns a stored null as it is.
+    #[must_use]
+    pub fn settings_at<const N: usize>(&self, keys: [&str; N]) -> [Option<serde_json::Value>; N] {
+        let settings = self.inner.settings.lock();
+        keys.map(|key| settings.get(key).cloned())
     }
 
     /// Restore internal auth/admin state before the HTTP server starts.
@@ -3348,7 +3437,7 @@ impl Hub {
         let sessions = self.inner.sessions.lock();
         let session = sessions.get(id).ok_or("Session unavailable")?;
         if self.agent_advance_reserved(id)
-            || session.dispatch_pending.is_some()
+            || self.waiting(session).leaving
             || session.delivery_hold.is_some()
         {
             return Err("Wait for the current submission, or clear the pending context to release queued messages".into());
@@ -3369,12 +3458,8 @@ impl Hub {
     }
 
     pub fn has_queued_cmid(&self, id: &str, cmid: &str) -> bool {
-        self.inner.sessions.lock().get(id).is_some_and(|session| {
-            session
-                .queue
-                .iter()
-                .any(|entry| entry.cmid.as_deref() == Some(cmid))
-        })
+        let sessions = self.inner.sessions.lock();
+        (sessions.get(id)).is_some_and(|s| self.has_in_queue(s, |queued| queued == cmid))
     }
 
     pub fn context_state_changed(&self, id: &str) {
@@ -3387,6 +3472,7 @@ impl Hub {
             if let Some(s) = sessions.get_mut(session_id)
                 && s.meta.resource_wait != reason
             {
+                s.meta.resource_wait_kind = reason.as_deref().and_then(wait_reason::kind);
                 s.meta.resource_wait = reason;
                 true
             } else {
@@ -3405,6 +3491,9 @@ impl Hub {
     /// in-flight turn to end, then advances). Persisted and broadcast so every
     /// terminal and a restarted Controller retain the user's decision.
     pub fn set_paused(&self, session_id: &str, paused: bool) {
+        if self.refuses_actor(session_id, None) {
+            return;
+        }
         let (changed, revive_hibernated) = {
             let mut sessions = self.inner.sessions.lock();
             match sessions.get_mut(session_id) {
@@ -3695,6 +3784,9 @@ impl Hub {
             self.restart_history_cleared(session_id, session);
             session.clear_transcript_tail();
             self.inner.history_reducer.lock().clear_session(session_id);
+            // Under the lock, so that it stands exactly between the rows before
+            // the Clear and those after it.
+            self.end_ledger_clear(session_id, session, true);
         }
         if let Some(ledger) = self.inner.background.lock().get_mut(session_id) {
             ledger.marks.clear();
@@ -3764,6 +3856,11 @@ impl Hub {
             }
             let Some(stop) = Self::stop_after(s, was, status, detail.as_deref()) else {
                 let changed = Self::stopped_after_failure(s);
+                let report = Self::status_report(s, was, status, detail.as_deref());
+                self.tell_actor(session_id, report);
+                if !s.in_flight {
+                    self.tell_actor_over(session_id, s.in_flight_epoch);
+                }
                 drop(sessions);
                 if changed {
                     self.broadcast_session(session_id);
@@ -3771,7 +3868,20 @@ impl Hub {
                 return true;
             };
             let (from, to) = (rule_status(was), rule_status(status));
-            Self::settle_flight(s, flight::Command::StatusChanged { from, to });
+            // Before `s` changes: a report says what the status became.
+            let report = Self::status_report(s, was, status, detail.as_deref());
+            let over = Self::settle_flight(s, flight::Command::StatusChanged { from, to });
+            // Such a repeat comes with every step of a turn, and changes nothing
+            // unless a prompt waits.
+            let steady = from == to
+                && (status == Status::Busy
+                    || (status == Status::Running && self.waiting(s).queued == 0));
+            if !steady {
+                self.tell_actor(session_id, report);
+            }
+            if over.is_some_and(|over| over.freed) {
+                self.tell_actor_over(session_id, s.in_flight_epoch);
+            }
             self.advance_restart_epoch(session_id, s, status, detail.as_deref());
             // Background work belongs to one live worker. A recoverable Crashed
             // hold keeps that worker, so only a restart or exit clears it.
@@ -4148,6 +4258,7 @@ mod compaction_usage_tests;
 #[cfg(all(test, feature = "full"))]
 mod session_meta_wire_tests;
 
+pub use runtime_reconciliation::RESTART_DETAIL;
 pub(crate) use runtime_reconciliation::normal_turn_completion;
 
 #[cfg(test)]

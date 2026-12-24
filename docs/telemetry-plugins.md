@@ -139,55 +139,53 @@ is not duplicated on pagehide. Sign-out clears queued/in-flight identity.
 
 ## Remote activation and diagnosis
 
-### Clio 0.3.0 on the exporting Machine
+### Vela on the exporting Machine
 
-Run `clio serve` on the Machine that performs the HTTP export. In the private
+Run `vela serve` on the Machine that performs the HTTP export. In the private
 Machine policy, use `http://127.0.0.1:4318` as the base URL for each enabled
-signal. A signed telemetry backend for Clio should declare
+signal. A signed telemetry backend for Vela should declare
 `otlp_http_protobuf` with an empty query map and the standard paths
 `/v1/logs`, `/v1/traces`, and `/v1/metrics` for the signals it exposes.
-Set `mode = "full"`
-under `[signals.traces]` in Clio to validate trace storage, since Clio defaults
-to `off`. Check Clio's `/healthz` and `/stats` on loopback.
+Set `mode = "full"` under `[signals.traces]` to keep traces, since Vela defaults
+to `off`. Check Vela's `/healthz` and `/stats` on loopback. The Matrix backend
+policy takes an HTTP(S) base URL and has no Unix socket option.
 
-Matrix sends uncompressed protobuf over TCP. Clio also accepts OTLP JSON
-and gzip from other clients. The Matrix backend policy takes an HTTP(S)
-base URL and has no Unix socket option.
+Vela reports records that it rejects in OTLP partial-success responses, which
+Matrix counts without retrying the batch. Matrix continues to record locally.
 
-Use Clio for Matrix's log and trace lanes. Leave the Matrix metrics endpoint
-unset for this backend. Clio 0.3.0 stores gauges and delta sums and histograms,
-while Matrix exports cumulative client sums and histograms and cumulative
-wait-cache sums. Matrix's metrics allowlist also excludes gauges. Clio reports
-rejected points in OTLP partial-success responses, which Matrix counts without
-retrying the batch. Matrix continues to record metrics locally.
+Vela's signed alert webhooks are a separate protocol from Matrix's External
+Intake dispatch API. Point OTLP traffic at `vela serve`.
 
-A loopback check against Clio 0.3.0 posted the
-[`otel-client.json` fixtures](../tests/fixtures/otel-client.json) with fresh
-timestamps. Clio returned HTTP 200 with empty protobuf success responses and
-counted one log, one span, and two delta metric points. A separate gzipped
-JSON probe accepted a gauge and a delta sum and reported one rejected point
-for a cumulative sum.
+### UI diagnostics
 
-The Controller's UI diagnostics are a separate file stream under
-`<data-dir>/ui-logs`. Clio 0.3.0 reads the legacy rows with
-`clio query --dir <data-dir>/ui-logs` but refuses to maintain the legacy
-`active.jsonl` layout. Matrix falls back to local size and idle-age rotation
-with one uncompressed backup. Read that backup with
-`clio query --file <data-dir>/ui-logs/active.prev.jsonl`. The stream's
-`policy.json` uses Clio's log-stream keys `retain_seconds`, `rotate_seconds`,
-`segment_bytes`, `max_bytes` and `zstd_level`. Fallback rotation uses
-Matrix's writer policy and file modification times.
+The Controller sends the diagnostic records of the browser UI to a Vela
+collector on its own host. This needs no telemetry plugin:
 
-The `cowboy-web-ui` stream includes six content-free diagnostic domains:
-`transcript.*`, `richtext.*`, `draft.*`, `queue.*`, `delivery.*`, and
-`network.*`. Session-scoped records share the trace `s:<sessionId>`;
-anomalies attach an incident ID to recent domain breadcrumbs.
+- `--ui-logs-vela-url` (`MATRIX_UI_LOGS_VELA_URL`) names the collector, for
+  example `http://127.0.0.1:4318`. Only `http` on a loopback address is
+  accepted. Without it Matrix discards the records.
+- `--vela-data-dir` (`MATRIX_VELA_DATA_DIR`) names the `data_dir` of that
+  collector, which has to be readable. The [Evals](evals.md) use the same one.
+  Matrix reads it with the program `--vela-bin` (`MATRIX_VELA_BIN`), by default
+  `vela` from its `PATH`.
 
-- `clio query --dir /var/lib/cowboy/ui-logs --contains sess-123`
-- `clio query --dir /var/lib/cowboy/ui-logs --contains delivery.anomaly`
+The records are the stream `matrix-web-ui`. Its diagnostic domains include
+`transcript.*`, `richtext.*`, `draft.*`, `queue.*`, `delivery.*` and
+`network.*`. They carry no content, and `owner` is a hash. Session-scoped
+records share the trace `s:<sessionId>`; anomalies attach an incident ID to
+recent domain breadcrumbs.
 
-Clio's signed alert webhooks are a separate protocol from Matrix's External
-Intake dispatch API. Point OTLP traffic at `clio serve`.
+Set the age and size of the stream in the configuration of Vela, and
+`sync_interval = "0s"`: Matrix tells the browser that a batch is stored when
+Vela accepts it. When Vela does not accept it, Matrix answers 503, and the
+browser keeps the batch and tries again. Matrix itself has no queue.
+
+```sh
+vela sql --data-dir /var/lib/vela "SELECT event_name, count(*) AS n
+  FROM logs WHERE service = 'matrix-web-ui' AND event_name LIKE 'delivery.%'
+  GROUP BY 1"
+vela query --data-dir /var/lib/vela --service matrix-web-ui --contains sess-123
+```
 
 ### Plugin selection
 
@@ -234,7 +232,9 @@ including Catalog refresh semantics and why disconnect does not undo emission.
 `observability_failed_log_batches`, `observability_failed_metric_batches`,
 `observability_failed_trace_batches` and `observability_rejected_export_items`.
 The loopback-authorized Prometheus endpoint exposes the corresponding
-`cowboy_observability_*` gauges and `_total` counters. Monitor file and ledger
+`cowboy_observability_*` gauges and `_total` counters. `incident_writes_lost`, on
+Prometheus `matrix_incident_writes_lost_total`, counts the incidents of sessions
+that the Home ledger did not take. Monitor file and ledger
 failures separately from remote lane failures and backpressure. Missing
 installed generation/policy/connection appears as failed remote delivery;
 there is no fallback to an arbitrary Catalog version or localhost destination.

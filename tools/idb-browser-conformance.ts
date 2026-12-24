@@ -59,7 +59,7 @@ const ENTRIES: Readonly<Record<string, [string, number, string?]>> = {
   "managed-calls": ["runManagedCallsBrowserConformance", 16],
   "background-line": ["runBackgroundLineBrowserConformance", 6, "background-tasks"],
   "background-tasks": ["runBackgroundTasksBrowserConformance", 12],
-  "session-maintenance": ["runSessionMaintenanceBrowserConformance", 8],
+  "session-maintenance": ["runSessionMaintenanceBrowserConformance", 9],
   "dormant-session": ["runDormantSessionBrowserConformance", 32],
   "outgoing-delivery": ["runOutgoingDeliveryBrowserConformance", 10],
   "about-layout": ["runAboutLayoutBrowserConformance", 15],

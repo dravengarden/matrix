@@ -288,6 +288,8 @@ or a caller from outside. Scope codes are those of the S1 table.
 
 | Source | Counted edge | Scope | What it gathers | Retirement at shared executor |
 | --- | --- | --- | --- | --- |
+| `components/store/src/store/eval_sources/pre_delete.rs` | `call:settle_deleted_status` (0 → 1), `sql:update:sessions` (0 → 1) | S | the purge sweep ends the status of deleted rows that still say they work | goes with the deletion journal: a deleted session has no status |
+| `components/server-runtime/src/server/managed_calls/runner/refused_child.rs` | `call:set_status_if_revision` (0 → 1), `call:delete_session` (0 → 1, moved from `runner.rs`, 3 → 2) | L | a child that still starts when its call ends without a prompt is exited: its Machine reports nothing more | typed lifecycle receipt projection |
 | `src/core/startup_failure.rs` | `call:settle_startup` (0 → 3) | S | startup checkpoint, cleanup intent and restored mark | startup rule transition |
 | `src/core/context_rollover.rs` | `call:settle_context_usage` (0 → 2) | L | usage report and compaction; `store_write:UpdateSessionUsage` falls from 2 to 1 | context rule transition |
 | `src/core/session_fork.rs` | `call:settle_fork` (0 → 4) | S | replaces `call:set_fork_state` (4 → 0) | fork rule transition |
@@ -1314,7 +1316,7 @@ capability or enable active 2b. This preserves the existing completion ACK
 meaning rather than weakening it to free memory. Resolve and accept this
 worker-side contract before selecting the new retained worker generation.
 
-Release preflight also found a separate active-writer constraint. Hawk's
+Release preflight also found a separate active-writer constraint. Workshop's
 actual Machine receipt `1796901630716762702-33ac0f07d560` selects
 `33ac0f07d560fa8cb4fa01c46235bb8b86734263`, writer schema 1 for both deletion
 and incarnation, retained worker `worker-47219ad1e6b9cace9e1a` at `082f4dd0`.
@@ -1325,7 +1327,7 @@ is not retaining an accepted worker bundle. `nix eval --raw
 .#matrix-machine-writer-host-release.drvPath` already refuses current main
 with `retained-worker-interface-compatible` false: the Cargo dependencies,
 SDK and wire have changed independently of this task. The ordinary full
-Machine release is reader-only, so substituting it would retire Hawk's
+Machine release is reader-only, so substituting it would retire Workshop's
 existing writer. Do not bypass the assertion, change the root writer floor,
 or substitute a reader-only artifact. After the additional worker contract
 is accepted, build and verify that exact new worker bundle, advance the

@@ -72,9 +72,10 @@ struct LineageHistoryResponse {
 }
 
 /// Wait for all previously queued FIFO store writes (such as `InsertSession`
-/// and `PutSetting`) to become durable before marking a receipt ready.
-pub(super) async fn flush_store_barrier(state: &AppState) -> Result<(), String> {
-    let Some(rx) = state.hub.store_barrier() else {
+/// and `PutSetting`) to become durable before marking a receipt ready. Rows
+/// that wait for the ledger count only if one of `sessions` has moved there.
+pub(super) async fn flush_store_barrier(state: &AppState, sessions: &[&str]) -> Result<(), String> {
+    let Some(rx) = state.hub.store_barrier_for(sessions) else {
         return Ok(());
     };
     match tokio::time::timeout(std::time::Duration::from_secs(10), rx).await {
@@ -111,6 +112,9 @@ pub(super) async fn pin_and_freeze_source(
                 return Err("Timed out waiting for durable lineage prefix freeze".into());
             }
         }
+    }
+    if let Some(store) = &state.store {
+        super::super::moved_rows::settled(&state.hub, store, source_id).await?;
     }
     Ok((before_seq, guard))
 }
@@ -370,10 +374,7 @@ pub async fn get(
         } else if parent_state != "purged" {
             "live"
         } else if let Some(store) = state.store.as_ref()
-            && store
-                .session_has_live_events_before(&edge.parent_session_id, edge.before_seq)
-                .await
-                .unwrap_or(false)
+            && store.lineage_is_readable(&edge).await.unwrap_or(false)
         {
             // Logically deleted in Trash during the 3-day purge grace window:
             // events are still durably readable through the child-scoped route.

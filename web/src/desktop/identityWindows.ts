@@ -35,7 +35,7 @@ export function visibleIdentities(
     if (values.usage_top_bar_hidden.includes(id)) continue;
     let provider = usageWidgetForAccount(account.usage, !!account.identity);
     if (!provider) continue;
-    const pref = identityWindows(values, id, account.identity?.name ?? account.title);
+    const pref = identityWindows(values, id);
     if (pref.meter !== "auto" && (usageWidgetHasBalance(provider) || !provider.groups)) continue;
     if (!usageWidgetHasBalance(provider)) {
       if (provider.groups) {

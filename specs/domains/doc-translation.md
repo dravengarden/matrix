@@ -105,12 +105,16 @@ not share entries.
   reservation.
 - Cache writes preserve the first entry for a key. Hit timestamps are
   debounced for 24 hours; an LRU trim after every 32 writes targets 256 MiB
-  and 500,000 rows. Clear supports one route or all entries.
+  and 500,000 rows. A trim measures the cache without a write lock and evicts
+  in short transactions of at most 100 rows; Controller shutdown ends it
+  between two of them. Clear supports one route or all entries.
 
 - Verified-by: `test:components/server-runtime/src/server/doc_translation/tests.rs::route_hash_isolates_same_model_across_endpoints`
 - Verified-by: `test:components/server-runtime/src/server/doc_translation/tests.rs::unverified_blocks_are_not_cached_and_single_flight_dedupes`
 
 - Verified-by: `test:components/store/src/store/doc_translation_cache.rs::sqlite_doc_translation_cache_contract`
+- Verified-by: `test:components/store/src/store/doc_translation_cache.rs::a_trim_within_the_caps_and_a_lookup_take_no_write_lock`
+- Verified-by: `test:components/server-runtime/src/server/doc_translation/tests.rs::a_trim_stops_on_shutdown_and_does_not_start_after_it`
 - Verified-by: `check:test-postgres`
 
 ### req-9d4t6e: Translation is opt-in and refresh-free
@@ -189,10 +193,13 @@ The owner chooses the Codex account and, optionally, the Machine.
   serialized account admission and host runtime policy. A pinned Machine is
   the only candidate and never fails over (`machine_unavailable`,
   `machine_update_required`, `machine_not_allowed`). Automatic placement
-  orders by the Service list `doc_translation.machine_order` (default
-  `["ovh"]`), then Machine ID, and moves a batch to the next Machine at most
-  once, only on an offline, busy or replica-pending refusal; authentication
-  failures never fail over.
+  orders by the Service setting `doc_translation.machine_order`, which has a
+  built-in default, then Machine ID, and moves a batch to the next Machine at most
+  once, only on an offline, busy or replica-pending refusal of a turn that
+  certainly did not start (nothing was sent, or the Machine answered
+  `started: false`). A turn that may have run, such as after a lost or late
+  reply, is never run again automatically: it fails with an explicit retry.
+  Authentication failures never fail over.
 - On a Machine one translation runs per account at a time (a second is
   refused `account_busy`); the account's credential guard is held only while
   staging the private copy and rechecking the generation, at most 2 s each.
@@ -208,6 +215,9 @@ The owner chooses the Codex account and, optionally, the Machine.
 - Verified-by: `test:components/server-accounts/src/server/provider_accounts/translation.rs::a_pinned_machine_never_fails_over_and_names_its_refusal`
 - Verified-by: `test:components/server-accounts/src/server/provider_accounts/translation.rs::only_local_retryable_refusals_fail_over_and_authentication_degrades`
 - Verified-by: `test:components/server-runtime/src/server/doc_translation/tests.rs::a_pinned_machine_never_fails_over_and_automatic_moves_once`
+- Verified-by: `test:components/server-runtime/src/server/doc_translation/tests.rs::a_turn_that_may_have_run_never_moves_to_another_machine`
+- Verified-by: `test:src/usage/portable.rs::a_translation_failure_keeps_whether_the_turn_may_have_run`
+- Verified-by: `test:src/usage/portable.rs::a_translation_that_is_not_answered_in_time_may_have_run`
 - Verified-by: `test:components/server-runtime/src/server/doc_translation/tests.rs::in_flight_sharing_never_crosses_owner_or_account`
 - Verified-by: `test:components/server-runtime/src/server/doc_translation/tests.rs::an_unresolved_account_fails_uncached_blocks_and_still_serves_the_cache`
 - Verified-by: `test:components/machine/src/machine_plugins/native_usage/portable/translation/tests.rs::one_translation_per_account_and_the_guard_is_free_during_the_turn`

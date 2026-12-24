@@ -365,7 +365,7 @@ require_network = "ipv4_only_v1"
         );
         let lan = format!("{header}[vendor.google]\nrequire_network = \"ipv4_only_v1\"\n");
         let policy = parse(&lan).unwrap();
-        for address in ["192.168.0.96", "192.168.0.57"] {
+        for address in ["192.168.1.10", "192.168.1.11"] {
             let ip = address.parse().unwrap();
             assert!(policy.allows(Vendor::Google, ip));
             assert!(!policy.allows(Vendor::Anthropic, ip));
@@ -390,7 +390,7 @@ require_network = "ipv4_only_v1"
         let pinned = parse(&(ovh + "ipv4_egress = \"192.0.2.42\"\n")).unwrap();
         for vendor in [Vendor::Anthropic, Vendor::Google] {
             assert!(pinned.allows(vendor, "192.0.2.42".parse().unwrap()));
-            assert!(!pinned.allows(vendor, "192.168.0.96".parse().unwrap()));
+            assert!(!pinned.allows(vendor, "192.168.1.10".parse().unwrap()));
         }
     }
 

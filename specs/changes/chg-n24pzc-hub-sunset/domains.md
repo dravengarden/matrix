@@ -1,7 +1,7 @@
 # Moving plugins, projects, subagents, Agent API receipts and experiments
 
-Projects, receipts and experiments are [built and not in use](#built-and-not-in-use).
-The rest is design. Part of [the plan](spec.md). Lines are those of `d824c4b9f`, rows are from the live main
+Projects, receipts and experiments are [built](#built-and-what-a-release-does). The
+rest is design. Part of [the plan](spec.md). Lines are those of `d824c4b9f`, rows are from the live main
 Store of 2026-12-23. `store/` means `components/store/src/store/`, `rt/` means
 `components/server-runtime/src/server/`, `sp/` means
 `components/server-plugins/src/server/`. Other short paths are unique file names.
@@ -9,11 +9,16 @@ Store of 2026-12-23. `store/` means `components/store/src/store/`, `rt/` means
 | Domain | Goes to | When | Ledger format |
 | --- | --- | --- | --- |
 | Plugins | Rust slot `plugin:<machine>/<plugin>` with rows; desired set stays Core | Stage 10, after Stage 8. The Machine registry first, then the plugins as a move of their own | Own number |
-| Projects | One Core record. No `project` actor | Not before Stage 8. Needs no common commit with the Machine registry | 11 |
-| Observed subagents (`subagent_events`) | A second timeline in the transcript of the parent | With the parent's transcript: Stage 6, Claude in Stage 8 | Own number, unless the reader of format 3 knows it before anyone writes it |
+| Projects | One Core record. No `project` actor | Not before Stage 8. Needs no common commit with the Machine registry | 3 |
+| Observed subagents (`subagent_events`) | A second timeline in the transcript of the parent | With the parent's transcript: Stage 6, Claude in Stage 8 | Own number, unless the reader of the transcripts knows it before anyone writes it |
 | Managed subagents (four empty tables) | `task`, parent `session` | Stage 9, with calls | That of calls |
-| Agent API receipts | Core rows with the key owner, session, operation | As a whole, apart from the sessions | 12 |
-| Experiments | Definitions: Core rows. Assignment: with its `session` | Definitions as a whole, apart from the sessions; assignments with each session | 13 for the definitions |
+| Agent API receipts | Core rows with the key owner, session, operation | As a whole, apart from the sessions | 4 |
+| Automations (owner: the accounts track) | Moved already: `automation:<id>`, Pack `automation`. Left are the import of old rows, the browser preferences and the engine | Old rows any time; preferences with the push subscriptions; the engine with the sessions it starts, Claude in Stage 8 | None of its own so far |
+| Experiments | Definitions: Core rows. Assignment: with its `session` | Definitions as a whole, apart from the sessions; assignments with each session | 5 for the definitions |
+
+Transcripts move one session at a time and by provider, not as a domain. The plan is
+in [transcript-reads.md](transcript-reads.md#plan). The observed subagents stay in the
+main Store until the second timeline exists.
 
 Common to all, and as for preferences: a mark in the main Store closes the old
 tables, all rows are read, one ledger commit stores and compares them, and that
@@ -69,7 +74,7 @@ They are not open. None holds a slot or a fence, and none waits for anything.
   open-slot index excludes them.
 - **6 are `authentication_pending`**, which is final. The package is installed and
   only the later copy of the sign-in failed. For Codex this is the newest
-  operation on OVH (2026-12-22).
+  operation on Studio (2026-12-22).
 
 By plugin: Codex 6, Claude Code 6, Grok 3, machine-browser 2, Antigravity 2,
 deepseek-harness 2, Zed 1, matrix-pi-anthropic 1. They still have three effects:
@@ -88,7 +93,7 @@ resolution and times. It resolves nothing, and it does not mark anything as
 interrupted. The three effects stay.
 
 **One operation is really open**: the uninstall of deepseek-harness on
-macbook-air, `needs_attention` since 2026-11-23. It fences that slot and blocks a
+laptop, `needs_attention` since 2026-11-23. It fences that slot and blocks a
 new install there and the purge of one deleted session. It is copied as open.
 
 ### Why the move changes no Claude package
@@ -150,7 +155,7 @@ lifted. Neither sends a command.
 **The journal filled up.** Every install ever made counted against a limit of
 4,096, which would have been reached at about the end of March 2027. The refusal
 left a fence that held back all prompts of that Provider on that Machine, also for
-Claude on OVH. This is fixed apart from the move, on `matrix/plugin-journal-limit`:
+Claude on Studio. This is fixed apart from the move, on `matrix/plugin-journal-limit`:
 only open operations count, and a refusal leaves no fence. No row is deleted. The
 slot keeps both rules. The journal of uninstalls counts the same way now.
 
@@ -194,9 +199,9 @@ reading a snapshot in memory that is replaced after the commit.
   a lost ledger would allow a Provider on a Machine that the rule excludes.
 - **The revision is evidence.** It seeds the egress evidence of each Machine
   connection. A new text with the same content would invalidate that evidence
-  for all Machines, OVH included. The record is copied as bytes.
+  for all Machines, Studio included. The record is copied as bytes.
 
-The pin of Claude to OVH (`--provider-runtime-machine`, runtime restrictions, the
+The pin of Claude to Studio (`--provider-runtime-machine`, runtime restrictions, the
 floor on the host) is separate. It does not move and stays in force if this fails.
 
 **Spanning**: only the check against enrolled Machines, which needs no common commit. **Crash points**: before the commit the file counts, after
@@ -393,40 +398,81 @@ goes on (`agent_api/actions.rs:675`, `experiments_runtime.rs:56`). It stays so
 until the owner decides. The move keeps this one read as it is: an error does not
 refuse the call.
 
-## Built and not in use
+## Built, and what a release does
 
-No start calls this code, and no release reads or writes formats 11 to 13. A
-switch needs, in this order: the reader in a release, the floor of the host, the
-format in `WRITES` of a later release, the calls at the start (`locate` before
-anything reads, `connect` once the Home is open), and a person who starts the move.
+A release serves each of the three domains, formats 3 to 5, and the catalog, whose
+format is provisional, from where it is (`rt/home_domains.rs`). A start only looks: `locate` before anything reads,
+`connect` once the Home is open. It never moves one. A person does that through the
+local operator endpoint of the running Controller, or takes one back:
+
+    matrix operator home-domains
+    matrix operator home-domains --domain placement --to home
+    matrix operator home-domains --domain placement --to main
+
+The first line only shows where each domain is and whether it may move. A move there
+is refused with `rollback_release_unverified` until the release has the format in
+`WRITES` and the host's floor covers it. The way back needs neither, so it needs no
+release. A move runs in a task of its own: a caller who goes away does not cut it in
+two, a second move is refused meanwhile, and a repeat after a lost answer does nothing
+if the domain is there. The way back does not lower the mark of the ledger: releases
+that cannot read the format stay refused.
+
+If the process ends during a move, the next start settles it: the ledger commit
+decides, and the domain is served from the place that commit left it in. A regular
+stop refuses new requests of the operator and waits for a move that runs, up to the
+seven seconds that `StopDeadline` has for serving. After that it is cut like a crash.
+
+The acknowledgements and the incidents use the same common code.
+They are not among the four: their own `locate` and `connect` find them in the main
+Store.
+
+- Verified-by: `test:components/server-runtime/src/server/home_domains/tests.rs::every_mix_of_places_is_served_over_restarts`
+- Verified-by: `test:components/server-runtime/src/server/home_domains/tests.rs::only_what_this_release_writes_can_move`
+- Verified-by: `test:components/server-runtime/src/server/home_domains/tests.rs::a_caller_who_goes_away_does_not_cut_a_move`
+- Verified-by: `test:components/server-runtime/src/server/home_domains/tests.rs::a_stop_during_a_move_is_settled_by_the_next_start`
+- Verified-by: `test:components/server-runtime/src/server/local_operator/tests.rs::a_domain_is_shown_and_moved_only_with_a_grant`
 
 **Common** (`store/ledger_place.rs`, for the placement
 `src/project_placement/home.rs`): a mark, then one ledger commit that stores and
 compares all rows, then the final mark. The way back is the same in the other
-direction and takes along what was written meanwhile. The marks are rows of the
+direction and takes along what was written meanwhile; a domain has it only if it
+implements `Return`. The marks are rows of the
 reserved owner `matrix.moved` in `agent_api_operations`; for the placement a file
 beside it. Tests: the same random requests in both places, exact equality of all
 reads before and after each move, a failure at every step, a restart after it,
 and a ledger that is missing, damaged or not configured.
 
-**Projects** (format 11). The record is the text of the file, byte for byte, with
+**Lost and unreadable are two things.** Lost: the domain has moved, and no
+configured ledger file has it. That stays until a person has found the ledger
+and restarts. Unreadable: there is a ledger, and it cannot be read. Then each
+request gets "unavailable, try again" (`LedgerUnavailable`, HTTP 503), nothing is
+taken for new, and at most once a second one request looks again. The process
+goes on by itself once the ledger can be read. This also holds without a mark,
+because the main Store can be an older copy. A start does not need the ledger: the
+experiment assignments that it loads then come from the main Store, whose copy has
+every fence up to the last change, and each later use asks the ledger.
+
+**Projects** (format 3). The record is the text of the file, byte for byte, with
 its revision. Lost allows nothing. An edit compares the revision in the ledger
 commit. Admission reads a snapshot and never waits for an edit. The old file stays,
 because a release that reads only the file takes a missing one for "allow
 everything". If the ledger cannot be read right after the move, the snapshot
-stays in use, since both places have the same text, and edits are refused until
-the next start. An edit waits for a ledger commit, so its handler has to leave
-the async thread before the switch. Nothing else of this domain moves here: the
+stays in use, since both places have the same text, and an edit first looks where
+the placement is. While the ledger cannot be read at a start, nothing is allowed.
+A reader never waits: it starts a thread that looks again. The egress evidence is
+not asked for anew after that, since the placement itself has not changed. The
+handler of an edit runs on a blocking thread, with the notice to the egress
+tracker, so a client that goes away does not cut an edit in two. Nothing else of this domain moves here: the
 folder defaults belong to `library`, and `workspace_preparations` is only in
 memory and becomes an effect of the session.
 
-**Receipts** (format 12). All receipts of sessions that still have a row move,
+**Receipts** (format 4). All receipts of sessions that still have a row move,
 also those in the Trash. The others are counted, reported and stay in the main
 Store. Their sessions are listed in the ledger, and an operation of theirs is
-refused, so it never looks new. Until the Home is open, receipts can be read and
+refused, so it never looks new. The list of supervisions still shows theirs. Until the Home is open, receipts can be read and
 nothing is admitted.
 
-**Experiments** (format 13). The definitions, revisions, proposals, audit log and
+**Experiments** (format 5). The definitions, revisions, proposals, audit log and
 snapshots move. The assignments stay in the main Store, because the transaction
 that creates a session writes them, also in the native sign-in of Claude
 (`provider_accounts/logins/native_admission.rs`). That transaction reads the
@@ -447,8 +493,389 @@ definitions as rows.
 - Creating a session does not need the ledger. If the ledger is lost, a new session
   can still join an experiment, and its use then fails or, where the fence is not
   read today either, goes on as today.
-- Open before the switch: the deletion of a user removes his definitions only from
-  the main Store. The ledger needs the same step.
+- **Deleting a user** takes three commits: the ledger notes the deletion, the main
+  Store deletes the user, the ledger removes his definitions, revisions, proposals
+  and audit log. After a crash the note tells the next start what to do: a user who
+  is still there keeps everything, and otherwise the removal is finished. If the
+  ledger cannot be written, the deletion is refused before anything is gone. The
+  decision snapshots name no user and stay, as in the main Store. The ID of an
+  audit entry is never used again, because the Evals read the log by ID.
+
+**The end of the orphan receipts.** They stay in the main Store as long as it
+exists. The last step before it goes is a second import: the rows of the listed
+sessions go into the same ledger table, unchanged, and the list is emptied in the
+same commit. Then an old operation gets its old answer again, and no special rule
+is left. They are about 1 MB. Nothing is deleted; an age limit for receipts would be
+a decision of its own, for all receipts and not only for these. This step is not
+built. It belongs to the release that removes the main Store, and that release must
+refuse to start while the list is not empty.
+
+## Switching the placement
+
+First of the three. Receipts and experiments follow later, each in a release of its
+own that adds one format to `WRITES`, with the same steps. The order is: the reader
+release is accepted, a release with the format in `WRITES` raises the floor of the
+host, then a person starts the move.
+
+### Raising the floor
+
+Only the activator raises it, never a person: it does so while it activates a release
+whose `writer` is above the floor. So this step is the activation of the release with
+`WRITES` 2 and 3 (`writer` 3). As user `operator` on Workshop, first read:
+
+    D=$(dirname "$(systemctl show matrix -p Environment --value | tr ' ' '\n' |
+      sed -n 's/^MATRIX_LEDGER_READER_FLOOR=//p')")
+    jq '{revision,activeRelease,outcome}' $D/current.json
+    jq .actorLedger "$(jq -r .activeRelease $D/current.json)"/etc/*-release/source.json
+    jq .readerSchema $D/actor-ledger-reader-floor.json
+
+Expected: `outcome` is `succeeded` and `revision` that of the reader release,
+`readerSchema` 5 with `writerSchema` 2, and floor 2. If the release that serves reads
+less than 3, stop: the activator refuses too, with `first activate a release that only
+reads the format`.
+
+The Controller bootstrap release of the host must read 3 as well, and be installed
+before this step. NixOS selects it only when the component profile is lost. If it is
+older, the host then refuses to start it and Matrix stays down until a person activates
+a newer release:
+
+    B=$(grep -o '/nix/store/[a-z0-9]*-[a-z]*-controller-release' /run/current-system/activate | sort -u)
+    jq '{revision,actorLedger}' $B/etc/*-release/source.json
+
+Expected: one release, with `readerSchema` 3 or higher. `null` means that it reads none.
+
+Then, in a clean checkout of the revision to release:
+
+    nix build .#matrix-controller-release --out-link result-controller
+    jq .actorLedger result-controller/etc/*-release/source.json
+    nix develop ~/columbus/infra/machines -c \
+      just --justfile ~/columbus/infra/machines/justfile \
+      matrix-controller-activate "$(readlink -f result-controller)"
+
+The new release must show `readerSchema` 5 and `writerSchema` 3 before the last
+command. Give no recovery release: the activator would then compare with that one too.
+Afterwards repeat the first reads. Expected: the new revision, `succeeded`,
+`writerSchema` 3 and floor 3, with the reader release as `anchorRelease` in the floor
+file. Nothing has moved yet.
+
+**What can no longer be undone.** The activator writes the floor after its checks and
+before it starts the new release. From that moment, also if the new release then fails
+and the host returns to the reader release, and also if nothing ever moves:
+
+- No Controller release that reads less than 3 can be activated or started on this
+  host again. That includes every release before the reader release, their retained
+  recovery releases, and the bootstrap release of NixOS as long as its pin is older.
+- The floor is never lowered. Never write or delete its file by hand.
+- The way back is the reader release or a later one. A fault that needs an older
+  state needs a new release with `reader` 3 or higher.
+- Once the new release is accepted, the activator refuses the reader release itself,
+  because its revision is an ancestor of the active one. To return by hand, commit a
+  revert of the faulty change on top of the active revision and activate that. It
+  keeps `writer` 3: `ledger-format-check` refuses a lower one. Only a failed
+  activation or a crash loop returns to the old release itself.
+
+What stays possible: to move the placement back at any time. Before the activation everything can be undone.
+
+### The move
+
+**Preconditions**
+
+1. The floor is 3, as above, and the release with `WRITES` 2 and 3 serves.
+2. The newest backup set is complete and younger than a day
+   (`sudo ls -l /var/backup/matrix`: `complete-*.json` and its `home-*.tar.zst`). It does not hold
+   `project-placement.json`, so keep a private copy of that file.
+3. Nobody edits the Machine policies meanwhile. An edit would wait and then succeed.
+
+`matrix` is the binary of the running release, as user `operator` on Workshop:
+`M="$(readlink -f /proc/$(systemctl show matrix -p MainPID --value)/exe) operator --data-dir /var/lib/matrix"`.
+
+**Before**
+
+| Read | Expected |
+| --- | --- |
+| `$M home-domains` | `floor` 3, `writes` `[2, 3]`, placement `main` with `may_move` true, the other two `main` and false |
+| `$M project-policies`, keep the output | The policies and `revision` |
+| `sha256sum /var/lib/matrix/project-placement.json` | Keep it |
+| `/var/lib/matrix/project-placement.place` | Does not exist |
+
+**Command**
+
+    $M home-domains --domain placement --to home
+
+It took at most 91 ms on a copy of the live data. Admission goes on with the snapshot
+and does not wait. The answer is the new status. No restart is needed.
+
+**After**
+
+| Read | Expected |
+| --- | --- |
+| `$M home-domains` | placement `home`, the others unchanged |
+| `$M project-policies` | Equal to the output before, with the same `revision` |
+| `SELECT revision, text FROM core_placement_record` in the ledger, read-only | The same `revision`; the SHA-256 of `text` is that of the file |
+| `SELECT reader FROM ledger_use` | 3 |
+| `project-placement.place` | `"moved"`. The file `project-placement.json` stays, unchanged |
+| Journal of `matrix.service` | `a domain was moved`, with `took_ms`; no `the project placement is lost` or `cannot be read` |
+
+Then look once more after the next ordinary restart. No restart only for this.
+
+**The way back**, at any time, with this release or the reader:
+
+    $M home-domains --domain placement --to main
+
+It took 5 ms. It writes the current text, with every edit since, into the file and
+removes the mark. Read the same things; `ledger_use` and the floor stay at 3. The
+reader release serves the placement in both places, so it needs no way back first. A
+release below reader 3 stays refused.
+
+**If it stops halfway.** Never edit or delete the file, the mark or a row by hand, and
+do not restart in order to repair.
+
+| Seen | Meaning | Do |
+| --- | --- | --- |
+| HTTP 409 `rollback_release_unverified` | The release or the floor does not allow it. Nothing changed | Check the preconditions |
+| HTTP 409 `another move is running` | The first one goes on | Read the status, which waits for it |
+| Another HTTP 409, placement still `main` | The move failed and took itself back. Admission is unchanged | Read the reason in the journal. Repeat once at most |
+| No answer, or the connection ended | The move goes on without its caller | Read the status, then repeat the same command: it does nothing if the placement is there |
+| The Controller ended meanwhile | The start settles it: with the ledger commit it is `home`, without it `main` | Read the status. Repeat only if it is `main` |
+| `unreadable` | The ledger cannot be read now. After a move the last placement stays in use; after a start nothing is allowed until it can be read | Wait and read `project-policies` again, which looks once a second. If it stays, report the error of the journal |
+| `lost` | The mark says moved, and the ledger has no placement. No new session is placed anywhere | Stop. A person finds the ledger: a wrong `state_dir` or a restored old copy |
+
+## Switching the receipts
+
+The second of the three, in a release of its own with `WRITES` 2, 3 and 4 (`writer` 4).
+The steps are those of [the placement](#switching-the-placement). This section holds
+only what differs.
+
+**Before the release.** The placement is in the ledger, was seen there after a restart,
+and the release that put it there is accepted. That release and the bootstrap release
+must read 4. The activation raises the floor from 3 to 4, with that release as the
+anchor. From then on no release that reads less than 4 can start on the host.
+
+**What moves.** The receipts of all sessions that still have a row. On 2026-12-23 these
+were 2,379 of 104 sessions. Another 2,674 of 171 deleted sessions stay in the main
+Store. The newest of those is ten days old, and nothing can ask for them.
+
+**While it runs**, requests that need a receipt wait, and none is refused. On a copy of
+the live data it took 40 to 160 ms there and 95 to 330 ms back. An effect that was
+admitted before the move gets its answer in the ledger.
+
+| Read | Before | After |
+| --- | --- | --- |
+| `$M home-domains` | `floor` 4, `writes` `[2, 3, 4]`, receipts `main` with `may_move` true | receipts `home`, the others unchanged |
+| `core_receipts_moved` in the ledger, read-only | No such table | One row: the receipts that moved, and those that stayed |
+| Mark in the main Store: `agent_api_operations` with owner `matrix.moved` and operation `receipts` | No row | `request_hash` is `moved` |
+| `SELECT reader FROM ledger_use` | 3 | 4 |
+| Journal | | `the receipts are in the Home ledger` with the counts, `a domain was moved` |
+
+**Command**, and the way back at any time:
+
+    $M home-domains --domain receipts --to home
+    $M home-domains --domain receipts --to main
+
+The way back takes along every receipt written since. The old rows stay in the main
+Store after the move, but the mark closes them.
+
+**If the ledger cannot be read** after the move, a request that needs a receipt is
+refused before its effect: no message, no delegation, no wake-up. Nothing is taken for
+new, so nothing is sent twice. If only the answer cannot be stored, the operation stays
+"unknown", as before the move.
+
+**Restoring a backup.** Take the main Store and the Home from the same complete set. A
+main Store with the mark and a Home from before the move is `lost`: every request that
+needs a receipt is refused until the right ledger is back.
+
+## Switching the catalog
+
+Later than the three, and not possible yet: no release has `CATALOG` in `WRITES`. How
+the catalog is served is in `spec.md`, "Moving the catalog".
+
+### Before `WRITES` may have the format
+
+1. **A reader release.** It serves the catalog completely, and only then gives
+   `CATALOG` the number after `READER` and raises `READER` to it
+   (see "Rollback floor" in `spec.md`). The other provisional formats do not have to
+   be ready for that. The release must have the repair that waits for the owner's
+   actor (`a_change_whose_caller_has_gone_reaches_the_copy`), because it is also the
+   release that a rollback selects.
+2. **Claude.** The catalog moves as a whole, with the Agents of Claude, and is not
+   split. Its move waits for Stage 8.
+3. **A restore.** The reader release must have the refusal of
+   [After a restore](#after-a-restore), because a rollback selects it too.
+4. **An alarm.** A copy that cannot be repaired, and a profile that does not follow its
+   defaults, are only lines in the journal. A signal needs the approval of the owner.
+5. **PostgreSQL.** The tests with a moved catalog have to pass there too.
+6. **A new trial** of all rows on a private copy with the release that will move them
+   (`real_rows_move_unchanged`). The number of rows changes with each release that
+   brings Skills.
+
+Then, as for the placement: the reader release is activated and accepted, and only a
+later one adds 10 to `WRITES`.
+
+### Raising the floor
+
+The steps and commands are those of the placement. The reader release must show
+`readerSchema` 10 or more. The release to activate must show the same and `writerSchema`
+10, and the floor is 10 afterwards. From then on no release that reads less than 10 can
+run on this host, also if nothing ever moves.
+
+### The move
+
+**Preconditions**
+
+1. The floor is 10, and the release with 10 in `WRITES` serves.
+2. The newest backup set is complete and younger than a day, with the main Store and
+   the ledger in it.
+3. Nobody edits Agents, routes, resources or defaults meanwhile, and no Agent is being
+   replaced. An edit would wait and then succeed.
+4. The last trial of item 6 above was equal in all rows and answers.
+
+**Before**, with `$M` as for the placement:
+
+| Read | Expected |
+| --- | --- |
+| `$M home-domains` | `floor` 10, 10 in `writes`, catalog `main` with `may_move` true |
+| The Agents in the app, one of each Provider | Keep name, model, tools and Skills |
+| Journal of `matrix.service` since its start | No error that names the catalog |
+
+**Command**
+
+    $M home-domains --domain catalog --to home
+
+On a copy of the live rows it took 10 ms. Whatever reads the catalog waits that long,
+also the check before a prompt. No prompt is sent because of the move, and no session
+starts. No restart is needed.
+
+**After**
+
+| Read | Expected |
+| --- | --- |
+| `$M home-domains` | catalog `home`, the others unchanged |
+| `SELECT rows FROM core_catalog_moved` in the ledger, read-only | The number of all rows at the move |
+| `SELECT count(*) FROM core_catalog_owed` | 0. During a change it can be 1 for a moment |
+| `SELECT reader FROM ledger_use` | At least 10 |
+| The comparison below | For each table two equal numbers, then `0` and `0` |
+| The Agents in the app | As before |
+| Journal of `matrix.service` | `a domain was moved`, with `took_ms`; no `the copy of the catalog is not up to date` |
+
+The comparison only reads, and prints numbers but no contents. `S` is the file of the
+main Store and `L` is `home.sqlite3` in the state directory of the Home:
+
+    same() {  # main table, its columns, ledger table, its columns, filter
+      sqlite3 -readonly "$S" "
+        ATTACH 'file:$L?mode=ro' AS home; BEGIN;
+        CREATE TEMP VIEW a AS SELECT $2 FROM main.$1;
+        CREATE TEMP VIEW b AS SELECT $4 FROM home.$3 WHERE ${5:-1};
+        SELECT '$1', (SELECT count(*) FROM a), (SELECT count(*) FROM b),
+          (SELECT count(*) FROM (SELECT * FROM a EXCEPT SELECT * FROM b)),
+          (SELECT count(*) FROM (SELECT * FROM b EXCEPT SELECT * FROM a));"
+    }
+    same agents owner_user_id,id,name,current_revision,archived,generation_key,slug,alias_of,model_override \
+      core_catalog_agents owner,id,name,current_revision,archived,generation_key,slug,alias_of,model_override
+    same agent_revisions owner_user_id,agent_id,revision,schema_version,payload \
+      core_catalog_revisions owner,agent,revision,schema_version,payload
+    for k in policy_profiles skills mcp_servers; do
+      same $k owner_user_id,id,revision,schema_version,payload,digest,archived \
+        core_catalog_resources owner,id,revision,schema_version,payload,digest,archived "kind='$k'"
+      same agent_$k owner_user_id,agent_id,agent_revision,resource_id,resource_revision,constraints \
+        core_catalog_links owner,agent,agent_revision,resource,resource_revision,constraints "kind='$k'"
+    done
+    same routes owner_user_id,id,role,class,schema_version,agent_ids,revision,pinned_revisions,overlay \
+      core_catalog_routes owner,id,role,class,schema_version,agent_ids,revision,pinned_revisions,overlay
+    same agent_replacements owner_user_id,operation_id,digest,receipt \
+      core_catalog_replacements owner,operation,digest,receipt
+
+Then change the name of an Agent that no session of Claude uses, change it back, and
+compare again. Look once more after the next ordinary restart. No restart only for this.
+
+**The way back**, at any time, with this release or the reader:
+
+    $M home-domains --domain catalog --to main
+
+It took 8 ms. It first settles what the ledger owes, then makes the tables equal to the
+ledger, clears the ledger's rows and removes the mark. Expected: catalog `main`, no row
+in `core_catalog_moved` and in the other `core_catalog_*` tables, and the Agents as they
+were last. `ledger_use` and the floor stay at 10.
+
+**If it stops halfway.** Never edit a row, the mark or the copy by hand, and do not
+restart in order to repair. The table of the placement holds for the answers of the
+command. In addition:
+
+| Seen | Meaning | Do |
+| --- | --- | --- |
+| `a change of the catalog is not finished; try again` on the way back | A change whose caller has gone was still running. Nothing changed | Repeat the command |
+| `the main Store and the ledger make different catalogs` for one change | The copy differed. Nothing was written, and the next use repairs it | Repeat the change once. If it comes again, report it and take the catalog back |
+| `the copy of the catalog is not up to date` in the journal | The repair failed. Each use tries again and is refused until it succeeds | Report the error beside it. Do not go back: that needs the repair too |
+| `Session policy unavailable` at a prompt | The catalog could not be read. The prompt stays in the queue and is not sent by itself | Find the cause first. Then a person sends it |
+| `unreadable` | The ledger cannot be read now. Everything that needs the catalog is refused | Wait and read the status again. If it stays, report the error of the journal |
+| `lost` | The mark says moved, and the ledger has no catalog. The copy never answers for it | Stop. A person finds the ledger, see [After a restore](#after-a-restore) |
+| `catalog_differs_after_restore` | The main Store and the ledger are from different times | See [After a restore](#after-a-restore) |
+
+### After a restore
+
+The main Store and the ledger can come from different times, even in one backup, which
+copies the main Store first. The ledger commits every change first. In the same commit
+it remembers the ID of the write and a digest of all rows of the owner after it, for the
+last 256 writes of each owner (`core_catalog_past`). The main Store has the ID of the
+last write it knows, in a row beside the mark of the move.
+
+**The main Store is only older** if the ledger remembers that write with the digest of
+the rows in the main Store. Then nothing in the catalog is lost by following the ledger,
+and the start does so without a person. The digest alone would not do: rows can be equal
+to an earlier state and still be newer. No session may be bound to an Agent that is
+missing in the ledger or means something else there.
+
+**Anything else is refused**: the ledger is older, a copy is older than all remembered
+writes or from before the move, or one of them was changed by hand. Then there is no
+Agent, no new session, no prompt and no edit, and nothing is repaired
+(`home/restored.rs`). A prompt shows `catalog_differs_after_restore` and stays in the
+queue. No later start and no choice sends it.
+
+**What a restore of the main Store loses, as today.** Journal rows and approvals of
+Portolan and the folder defaults of a replacement are in the main Store. The ledger has
+them only until the main Store has committed them. An older main Store lacks those of
+all later changes, although it gets the Agents back. They are gone with the restore.
+
+`file_origin.rs` tells which file was restored, and from which backup. It does not
+decide: it sees the ledger only once the Home opens, which is after the sessions are
+restored, and it cannot see a copy that is put back before the next start.
+
+If it was refused, `$M home-domains` shows a `difference` for the catalog:
+
+| Field | Meaning |
+| --- | --- |
+| `files` | What `file_origin` found: `restored`, its cause, the backup and its time |
+| `home.loses`, `main.loses` | What is gone if this side goes on: `agents` by name, `newer_revisions_of` an Agent, the number of `rows`, and `bound_sessions` whose Agent this side lacks or defines differently |
+| `accept` | Stands for exactly these rows. The choice has to repeat it |
+
+What to do:
+
+1. If both sides lose something, restore both files from the same backup set and start
+   again. That is always the safest choice.
+2. If one side loses nothing, go on with it:
+   `$M home-domains --domain catalog --to home --accept <accept>`, or `--to main`. With
+   `main` the catalog is in the main Store afterwards and can move again later.
+3. A side with `bound_sessions` above 0 is refused. Otherwise a session could start
+   with another Agent or with other rights than it had.
+4. Afterwards read the Agents, and send the waiting prompts by hand.
+
+If the ledger is from before the move, the catalog is `lost`. The difference then only
+has the number of rows in the main Store. First look for the right ledger. `--to main`
+goes on with the copy, which can lack the very last change.
+
+In a debug build the first of these tests needs more than 1.5 MB of stack; a test
+thread has 2 MB. It is a deep call, not a recursion. A stack overflow there means
+that a large future came back: `Box::pin` it.
+
+- Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored.rs::an_older_ledger_takes_no_agent_away`
+- Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored.rs::an_older_main_store_gets_the_newer_agents_back`
+- Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored.rs::an_edit_between_the_two_copies_of_a_backup_needs_no_person`
+- Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored.rs::a_copy_older_than_all_remembered_writes_asks_a_person`
+- Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored.rs::the_same_rows_at_a_later_time_are_not_taken_for_older`
+- Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored.rs::a_main_store_from_before_the_move_asks_a_person`
+- Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored.rs::an_agent_without_sessions_is_lost_only_by_choice`
+- Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored.rs::a_ledger_from_before_the_move_is_lost_until_a_person_chooses`
+- Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored.rs::both_files_from_one_backup_belong_together`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/launch.rs::a_session_whose_agent_the_restored_ledger_lacks_sends_nothing`
 
 ## Slices
 
@@ -496,6 +923,6 @@ launch. Each records the answers of the old code first.
 
 ## Open points for the owner
 
-1. The open uninstall on macbook-air needs the owner to resolve it.
+1. The open uninstall on laptop needs the owner to resolve it.
 2. Should a tool call be refused when the safety fence of an experiment cannot be
    read? Today it goes on.

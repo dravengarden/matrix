@@ -53,7 +53,7 @@ pub struct DraftTrashRestoreRecord {
 
 /// Recorded permanent-deletion tombstone (optionally carrying a winning
 /// session-restore receipt for idempotent replay after a lost response).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct DraftTombstone {
     pub revision: i64,
     pub purged_at_ms: i64,
@@ -77,7 +77,7 @@ pub struct RestoreReceiptRef<'a> {
 /// True when `raw_content_json` contains non-text ACP blocks (such as
 /// `resource_link`) that are not represented in the standalone document's
 /// `attachments`, so converting to a standalone draft via Restore would drop them.
-pub(super) fn has_unrepresented_acp_blocks(
+pub(in crate::store) fn has_unrepresented_acp_blocks(
     raw_content_json: Option<&str>,
     body: &str,
     attachments: &[serde_json::Value],
@@ -1132,7 +1132,7 @@ macro_rules! resolve_tx_folders {
 }
 pub(super) use resolve_tx_folders;
 
-pub(super) fn resolve_live_restore_parent(
+pub(in crate::store) fn resolve_live_restore_parent(
     parent_id: Option<String>,
     db_folder_map: &std::collections::HashMap<String, (Option<String>, Option<i64>)>,
     effective_shared: &[crate::session_folders::SessionFolder],

@@ -8,6 +8,7 @@ import {
   usageCardBrowserManageLink,
   usageCardManageUrl,
   usageCardResetSchedule,
+  usageResetNotice,
   usageResetTarget,
   usageResetUnavailableMessage,
 } from "../../usageAccounts";
@@ -92,6 +93,7 @@ export function useUsageQuotaAccountActions({
     schedule,
     canReset: resetTarget !== undefined && nearestId !== undefined,
     resetUnavailable: usageResetUnavailableMessage(account),
+    resetNotice: usageResetNotice(account),
     manageUrl,
     openManagePage: () => {
       if (manageUrl) window.open(manageUrl, "_blank", "noopener,noreferrer");

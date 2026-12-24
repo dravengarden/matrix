@@ -37,6 +37,22 @@ pub(super) async fn update_worker_snapshots(
     snapshot::reconcile_recoverable_live_workers(shared);
 }
 
+/// Remember that the Machine still has the worker of a cleared conversation, or
+/// that it has another one.
+pub(super) fn note_cleared_worker(shared: &Shared, worker: &WorkerSnapshot, current: bool) {
+    let replaced = shared
+        .workers
+        .lock()
+        .get(&worker.session_id)
+        .is_some_and(|cached| cached.worker_epoch != worker.worker_epoch);
+    let mut cleared = shared.cleared_workers.lock();
+    if !current && !replaced && shared.hub.needs_new_worker(worker) {
+        cleared.insert(worker.session_id.clone());
+    } else {
+        cleared.remove(&worker.session_id);
+    }
+}
+
 /// Never wait on cold history inside the transport pump. The pending map
 /// contains the latest inventory observation, and the hydration task only
 /// admits the tail; projection is serialized by the pump.
@@ -57,6 +73,8 @@ pub(super) fn defer_or_skip_snapshot(
         && matches!(worker.state, WorkerState::Exited | WorkerState::Crashed)
         && !worker.owns_in_flight_turn()
         && worker.uncertain_effect.is_none()
+        // Its pause ends or tells a loss by what the Machine says of the worker.
+        && !shared.hub.output_is_paused(&worker.session_id)
         && shared
             .hub
             .cold_terminal_matches(worker, worker_status(worker.state))
@@ -94,6 +112,9 @@ pub(super) fn command_admitted(shared: &Arc<Shared>, id: &str) -> bool {
     if shared.pending_inventory.lock().contains_key(id)
         || shared.pending_worker_events.lock().contains_key(id)
     {
+        return false;
+    }
+    if shared.hub.output_is_held(id) {
         return false;
     }
     if shared.hub.session_is_cold(id) {
@@ -160,6 +181,10 @@ pub(super) fn defer_worker_event(
     if !shared.hub.matches_runtime_agent(session_id, *agent_no) {
         return Ok(None);
     }
+    // Neither kept nor acknowledged: the worker has them for the next start.
+    if shared.hub.output_is_held(session_id) {
+        return Ok(None);
+    }
     // A replay of an already consumed event needs only its ACK, not history.
     if shared
         .highwaters
@@ -168,6 +193,14 @@ pub(super) fn defer_worker_event(
         .is_some_and(|seen| *runtime_seq <= seen)
     {
         return Ok(Some(frame));
+    }
+    // It is requested again later, without a new connection for all sessions.
+    if shared.hub.session_is_cold(session_id)
+        && shared
+            .hub
+            .leave_output(session_id, worker_epoch, *runtime_seq)
+    {
+        return Ok(None);
     }
     let id = session_id.clone();
     if !shared.hub.session_is_cold(&id)

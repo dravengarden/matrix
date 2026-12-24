@@ -294,8 +294,8 @@ async fn applies_large_signed_netmap_above_24kib_and_rejects_oversize() -> Resul
                     "signature_der": vec![0x30u8; 72]
                 },
                 "hints": {
-                    "lan_ips": ["192.168.0.96"],
-                    "tailnet_ip": "100.64.0.4",
+                    "lan_ips": ["192.168.1.10"],
+                    "tailnet_ip": "100.64.0.1",
                     "edge_hostname": format!("node-{i:02}.stormbird.xyz"),
                     "sealing_pubkey_hint": vec![0x11u8; 32],
                     "issued_at_ms": 1_700_000_000_000i64
@@ -455,7 +455,7 @@ fn interrupted_first_initialization_recovers_only_lease_and_regular_temps() {
 #[test]
 fn floor_store_refuses_symlinks() {
     use std::os::unix::fs::symlink;
-    for name in [LOCK, SNAPSHOT, ".netmap-stale.tmp"] {
+    for name in [LOCK, SNAPSHOT, ".netmap-stale.tmp", file_origin::WITNESS] {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("state");
         fs::create_dir(&dir).unwrap();
@@ -718,6 +718,121 @@ async fn the_diagnostics_show_a_restored_ledger() -> Result<()> {
     Ok(())
 }
 
+/// A Controller start in its order: the main Store is observed and migrated,
+/// then the Home opens.
+struct NewHome {
+    tmp: tempfile::TempDir,
+    config: Vec<u8>,
+}
+
+impl NewHome {
+    fn new() -> Result<Self> {
+        let tmp = tempfile::tempdir()?;
+        fs::create_dir(tmp.path().join("state"))?;
+        let config = serde_json::to_vec(&config(tmp.path()))?;
+        Ok(Self { tmp, config })
+    }
+
+    fn state(&self) -> PathBuf {
+        self.tmp.path().join("state")
+    }
+
+    /// Up to the point where the Home opens.
+    async fn observe(&self) -> Result<Store> {
+        let main = self.tmp.path().join("main.sqlite3");
+        let url = format!("sqlite://{}", main.display());
+        let store = Store::connect(&url, self.tmp.path().join("artifacts")).await?;
+        store.observe_origin(self.state()).await?;
+        store.migrate().await?;
+        Ok(store)
+    }
+
+    async fn start(&self) -> Result<OpenedHomeAdmission> {
+        let store = Box::pin(self.observe()).await?;
+        Box::pin(open_config(
+            &self.config,
+            Arc::new(|_| Ok(())),
+            None,
+            None,
+            cardea_auth(None),
+            Some(store.origins().clone()),
+        ))
+        .await
+    }
+
+    async fn refused(&self, case: &str) {
+        let error = self.start().await.err().expect(case);
+        assert!(
+            format!("{error:#}").contains("missing Home floors"),
+            "{case}: {error:#}"
+        );
+        assert!(!self.state().join(SNAPSHOT).exists(), "{case}");
+    }
+}
+
+#[tokio::test]
+async fn a_new_home_starts_in_an_empty_directory() -> Result<()> {
+    let home = NewHome::new()?;
+    assert_eq!(fs::read_dir(home.state())?.count(), 0);
+    for epoch in 1..=2 {
+        let opened = home.start().await?;
+        assert_eq!(epoch_of(&opened)?, epoch);
+        opened.shutdown().await?;
+    }
+    // Starts that ended before the Home opened, one while writing the witness.
+    let home = NewHome::new()?;
+    let partial = home.state().join(".file-witness-stale.tmp");
+    drop(home.observe().await?);
+    drop(home.observe().await?);
+    fs::write(&partial, b"partial")?;
+    assert_eq!(epoch_of(&home.start().await?)?, 1);
+    assert!(!partial.exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_home_that_lost_its_floors_is_refused_whatever_else_it_lost() -> Result<()> {
+    let state = [
+        SNAPSHOT,
+        "home.sqlite3",
+        "home-epoch.json",
+        file_origin::WITNESS,
+    ];
+    // Bit by bit which of the other files are lost with the floors.
+    for lost in 0..8 {
+        let home = NewHome::new()?;
+        home.start().await?.shutdown().await?;
+        fs::remove_file(home.state().join(SNAPSHOT))?;
+        for (bit, name) in state[1..].iter().enumerate() {
+            if lost & (1 << bit) != 0 {
+                fs::remove_file(home.state().join(name))?;
+            }
+        }
+        home.refused(&format!("lost {lost:03b}")).await;
+        home.refused(&format!("lost {lost:03b}, again")).await;
+    }
+    // Nothing is left: the main Store knows that it had a Home.
+    let home = NewHome::new()?;
+    home.start().await?.shutdown().await?;
+    fs::remove_dir_all(home.state())?;
+    fs::create_dir(home.state())?;
+    home.refused("emptied").await;
+    home.refused("emptied, again").await;
+    // The witness alone, which still knows the ledger.
+    let home = NewHome::new()?;
+    home.start().await?.shutdown().await?;
+    let witness = fs::read(home.state().join(file_origin::WITNESS))?;
+    fs::remove_dir_all(home.state())?;
+    fs::create_dir(home.state())?;
+    fs::write(home.state().join(file_origin::WITNESS), witness)?;
+    home.refused("only the witness").await;
+    // One that cannot be read says nothing about a Home.
+    let home = NewHome::new()?;
+    fs::write(home.state().join(file_origin::WITNESS), b"{")?;
+    home.refused("damaged witness").await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn maintenance_checkpoints_the_serving_ledger_until_shutdown() -> Result<()> {
     let tmp = tempfile::tempdir()?;
@@ -882,5 +997,73 @@ async fn invalid_home_pins_never_execute_workerd() -> Result<()> {
     assert!(!attempted_auth);
     assert!(!marker.exists());
     assert!(!tmp.path().join("state").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_stop_waits_for_effects_but_not_without_a_bound() -> Result<()> {
+    use std::time::{Duration, Instant};
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("config");
+    fs::write(&path, serde_json::to_vec(&config(tmp.path()))?)?;
+    let service = open(&path).await?;
+    let (ended, end) = tokio::sync::oneshot::channel();
+    let (_signal, stopping) = tokio::sync::watch::channel(true);
+    let late = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let _ = ended.send(());
+    });
+    *service.effects.lock() = Some((late, stopping.clone()));
+    service.shutdown().await?;
+    end.await?;
+    // One that ignores the signal is given up.
+    *service.effects.lock() = Some((tokio::spawn(std::future::pending()), stopping));
+    let began = Instant::now();
+    service.shutdown().await?;
+    let bound = crate::actor_runtime::STOP_WAIT + Duration::from_secs(3);
+    assert!(began.elapsed() < bound, "{:?}", began.elapsed());
+    Ok(())
+}
+
+/// systemd kills the Controller 30 seconds after it asked it to stop
+/// (`TimeoutStopSec`). One prompt of a session actor hangs, and the Hub's
+/// dispatcher needs all the time after which it is reported as late.
+#[tokio::test]
+async fn a_late_lane_and_a_late_dispatcher_leave_half_the_time_to_stop() -> Result<()> {
+    use crate::server::stop_deadline::{SERVING, TASKS};
+    use std::time::{Duration, Instant};
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("config");
+    fs::write(&path, serde_json::to_vec(&config(tmp.path()))?)?;
+    let service = open(&path).await?;
+    let fixture = crate::server::peer_notices::tests::fixture().await;
+    let state = &fixture.state;
+    let (signal, stopping, stop) = crate::server::stop_deadline::channel();
+    signal.send_replace(true);
+    *service.effects.lock() = Some((tokio::spawn(std::future::pending()), stopping));
+    let idle = || tokio::spawn(std::future::pending::<()>());
+    // In the order of `serve`.
+    let began = Instant::now();
+    let served = stop.within(SERVING, "serving", service.shutdown()).await;
+    served.context("the lane kept its own bound")??;
+    let tasks = crate::server::startup_tasks::ControllerTasks {
+        hub: state.hub.clone(),
+        scheduler_task: idle(),
+        automations_task: idle(),
+        reset_task: idle(),
+        runtime_reconciliation_task: idle(),
+        web_push_task: idle(),
+        dispatcher_task: tokio::spawn(tokio::time::sleep(Duration::from_millis(5_500))),
+        machine_presence_task: Some(idle()),
+        telemetry_shutdown: state.observability.clone(),
+    };
+    tasks.shutdown(&stop).await;
+    let took = began.elapsed();
+    // Both were late, and the shared deadline cut the dispatcher.
+    assert!(
+        took > TASKS - Duration::from_millis(100),
+        "nothing was late: {took:?}"
+    );
+    assert!(took < Duration::from_secs(15), "{took:?}");
     Ok(())
 }

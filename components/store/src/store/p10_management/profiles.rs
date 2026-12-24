@@ -83,6 +83,17 @@ impl BindingRow {
     }
 }
 
+/// The newest revision of each profile that is not archived, for the Portolan baseline.
+pub(in crate::store) const CURRENT_PROFILES: &str = "SELECT p.owner_user_id, p.kind, p.slug, p.payload_json, p.dependencies_json \
+                     FROM p10_management_profiles p \
+                     WHERE NOT p.archived \
+                       AND NOT EXISTS ( \
+                         SELECT 1 FROM p10_management_profiles n \
+                         WHERE n.owner_user_id = p.owner_user_id AND n.kind = p.kind \
+                           AND n.slug = p.slug AND n.revision > p.revision \
+                       ) \
+                     ORDER BY p.owner_user_id, p.kind, p.slug";
+
 macro_rules! read_backend {
     ($store:expr, $db:ident, $body:expr) => {
         match &$store.backend {
@@ -629,6 +640,19 @@ WHERE b.owner_user_id = $1 \
 ORDER BY b.target_kind ASC, b.target_id ASC, b.profile_kind ASC";
 
 impl Store {
+    /// Bounded counts for P10-C Card facet admission pinning.
+    pub async fn card_p10_facet_counts(&self, owner: &str) -> Result<(i64, i64)> {
+        Ok(read_backend!(self, db, {
+            sql::query_as(
+                "SELECT (SELECT COUNT(*) FROM (SELECT slug FROM p10_management_profiles WHERE owner_user_id=$1 LIMIT 301) AS p), \
+                        (SELECT COUNT(*) FROM (SELECT pool FROM p10_reservation_ledger WHERE owner_user_id=$1 LIMIT 301) AS r)",
+            )
+            .bind(owner)
+            .fetch_one(&db.pool)
+            .await?
+        }))
+    }
+
     /// Append a new immutable revision of a Portolan B P10 management profile
     /// (`placement_profile`, `call_policy`, `environment_profile`) with expected
     /// head revision CAS, dependency revision rechecks, idempotent operation
@@ -875,6 +899,8 @@ impl Store {
         );
         let guard = self.portolan.admit().await?;
         let capture = guard.enabled;
+        // The target is one of the catalog.
+        let _copy = self.catalog_copy().await?;
         let row: BindingRow = match &self.backend {
             StorageBackend::Postgres(db) => {
                 let mut tx = sql::begin(&db.pool).await?;
@@ -1014,6 +1040,7 @@ impl Store {
         owner_user_id: &str,
     ) -> Result<Vec<P10CurrentTargetBinding>> {
         ensure!(valid_id(owner_user_id), "invalid_owner");
+        let _copy = self.catalog_copy().await?;
         let rows: Vec<JoinedBindingRow> = read_backend!(
             self,
             db,

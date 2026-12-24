@@ -2,8 +2,14 @@
 use super::*;
 use crate::{
     actor_ledger::{Ledger, Receipt},
-    actor_runtime::{CoreRows, EffectHandlers, TurnOutcome},
+    actor_runtime::{CoreRows, EffectHandlers, STOP_WAIT, TurnOutcome},
 };
+
+/// The task that runs the effects, and the signal that ends it.
+pub(super) type Effects = (
+    tokio::task::JoinHandle<()>,
+    tokio::sync::watch::Receiver<bool>,
+);
 
 impl HomeAdmissionHttpService {
     /// The first component whose Packs this Home deploys, if it runs any.
@@ -121,7 +127,30 @@ impl HomeAdmissionHttpService {
     ) {
         let (service, _) = self.local().await;
         tokio::spawn(service.run_driver(shutdown.clone()));
-        tokio::spawn(service.run_effects(handlers, shutdown));
+        let effects = tokio::spawn(service.run_effects(handlers, shutdown.clone()));
+        *self.effects.lock() = Some((effects, shutdown));
+    }
+
+    /// Wait for effects that an orderly stop lets finish, so that the ledger
+    /// still takes their outcome: those of Packs and the prompts of sessions.
+    /// The scheduler limits both together to [`STOP_WAIT`]; the second more is
+    /// for a ledger that does not answer. Without the signal they do not end,
+    /// so nothing waits.
+    pub(super) async fn effects_ended(&self) {
+        let effects = self.effects.lock().take();
+        if let Some((mut task, stop)) = effects
+            && *stop.borrow()
+        {
+            let bound = STOP_WAIT + std::time::Duration::from_secs(1);
+            match tokio::time::timeout(bound, &mut task).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => tracing::error!(%error, "the effect scheduler failed"),
+                Err(error) => {
+                    tracing::warn!(%error, "the effect scheduler did not end in time");
+                    task.abort();
+                }
+            }
+        }
     }
 
     async fn local(&self) -> (Arc<dyn backend::HomeAdmissionBackend>, String) {

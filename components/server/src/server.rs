@@ -31,22 +31,20 @@ fn start_frontend_performance_store(
     .ok()
 }
 
-fn start_ui_logs(data_dir: &std::path::Path) -> crate::ui_logs::UiLogWriter {
-    match crate::ui_logs::UiLogWriter::start(
-        data_dir.join("ui-logs"),
-        crate::ui_logs::UiLogPolicy::default(),
-    ) {
-        Ok(writer) => writer,
-        Err(error) => {
-            tracing::warn!(%error, "UI diagnostic log store unavailable; continuing disabled");
-            crate::ui_logs::UiLogWriter::disabled()
-        }
+fn start_ui_logs(
+    url: Option<&str>,
+    vela: Option<crate::vela::sql::Reader>,
+) -> anyhow::Result<crate::ui_logs::UiLogs> {
+    match (url, vela) {
+        (Some(url), Some(vela)) => crate::ui_logs::UiLogs::new(url, vela),
+        _ => Ok(crate::ui_logs::UiLogs::disabled()),
     }
 }
 
 fn service_configuration(
     data_dir: &std::path::Path,
 ) -> anyhow::Result<(PathBuf, crate::config::Handle, tokio::task::JoinHandle<()>)> {
+    startup_phases::done("controller_hosts");
     // An invalid Service configuration refuses startup before any state is
     // touched, so a rolling update keeps the previous instance serving.
     let scope = crate::config::Scope::Service;
@@ -60,6 +58,7 @@ fn start_controller_logging(
     args: &ServeArgs,
     log_guard: &mut Option<crate::logs::Guard>,
 ) -> anyhow::Result<PathBuf> {
+    startup_phases::done("catalog_and_identity");
     init_tracing();
     let log_directory = crate::logs::directory(&args.data_dir);
     *log_guard = Some(
@@ -78,6 +77,7 @@ fn start_controller_logging(
         );
     }
     log_runtime_configuration();
+    startup_phases::done("logging");
     Ok(log_directory)
 }
 
@@ -149,7 +149,7 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
             Arc::clone(&plugin_catalog),
         )?);
         let provider_auth = provider_accounts::retirement::open_provider_auth(&args.data_dir)?;
-        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let (shutdown_tx, shutdown_rx, stop) = stop_deadline::channel();
         let runtime_health = Arc::new(RuntimeHealth::default());
         // Durable admission fences are restored before any writer, sweeper,
         // Plugin host or runtime starts (see open_persistence).
@@ -173,6 +173,7 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
         .await?;
         let mut store = automation_store(store, Arc::clone(&runtime_restrictions));
         startup_restore::locate_domains(&args, store.as_ref()).await?;
+        let (project_placement, home_files) = home_domains::open_placement(&args)?;
         let (mirror, portolan) = start_portolan(&args, &store, &shutdown_rx).await?;
         let plugin_storage = match store.as_ref() {
             Some(store) => store.plugin_storage(plugin_dir.clone()),
@@ -230,8 +231,7 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
         let machine_presence_task =
             spawn_machine_presence_sweeper(store.as_ref(), &machine_snapshots, &shutdown_rx);
         restore_provider_reset_schedules(&usage, store.as_ref()).await?;
-        let reset_task =
-            spawn_provider_reset_timer(usage.clone(), store.clone(), shutdown_rx.clone());
+        let reset_task = start_provider_reset_timer(&usage, store.as_ref(), &shutdown_rx);
         let supervisor = Arc::new(
             Supervisor::new(
                 hub.clone(),
@@ -270,8 +270,8 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
             start_frontend_performance_store(&args.data_dir),
         );
         let telemetry_shutdown = observability.clone();
-        let ui_logs = start_ui_logs(&args.data_dir);
-        let ui_logs_shutdown = ui_logs.clone();
+        let vela = args.vela_reader();
+        let ui_logs = start_ui_logs(args.ui_logs_vela_url.as_deref(), vela.clone())?;
 
         // Background dispatcher: the Hub owns each session's send-queue but can't
         // call the Supervisor (which holds the Hub) — that cycle is why the queue
@@ -335,10 +335,7 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
             code_cache,
             code_navigation_admission: args.code_navigation_admission
                 == crate::serve_args::CodeNavigationAdmission::Candidate,
-            project_placement: crate::project_placement::Store::new(
-                &args.data_dir,
-                args.execution_runtime_machine,
-            )?,
+            project_placement,
             colocated_machines: args.colocated_machines.iter().cloned().collect(),
             allow_colocated_trusted_unattended: args.allow_colocated_trusted_unattended,
             zed_adapter_socket: args.zed_adapter_socket,
@@ -349,7 +346,8 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
             product_authentication,
             agent_api: Arc::new(agent_api::Bridge),
         });
-        capture_task = evals::install(&state, lifetime.store_shutdown())?;
+        let url = args.evals_vela_url.as_deref();
+        capture_task = evals::install(&state, lifetime.store_shutdown(), url, vela)?;
         crate::register_active_app_state(&state);
         let web_push_task = spawn_notifications(&state);
         let automations_task = automations::engine::spawn(&state);
@@ -357,32 +355,25 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
         let code_holdings_task = tokio::spawn(agent_api::maintain_holdings(Arc::clone(&state)));
 
         let (runtime_router, hub) = (Arc::clone(&state.runtime_router), state.hub.clone());
-        let result = serve_axum(
-            (args.bind, args.home_admission_config),
+        let serving = serve_axum(
+            (args.bind, args.home_admission_config, home_files),
             args.data_dir.clone(),
             state,
             shutdown_tx,
             mirror,
             intake_config,
             &mut lifetime,
-        )
-        .await;
+        );
+        let served = stop.within(stop_deadline::SERVING, "serving", serving);
+        let result = served.await.unwrap_or(Ok(()));
         if result
             .as_ref()
             .is_err_and(|error| error.is::<FatalPersistenceTeardown>())
         {
             return result;
         }
-        finish_portolan(portolan, result.is_err()).await;
-        code_holdings_task.abort();
-        let _ = code_holdings_task.await;
-        // Persistence closes below; events consumed after this point would be
-        // acknowledged but never stored.
-        runtime_router.disconnect_all();
-        if let Err(error) = catalog_watcher.shutdown().await {
-            tracing::error!(%error, "Catalog observer failed during shutdown");
-        }
-        ControllerTasks {
+        let exported = finish_portolan(portolan, result.is_err());
+        let tasks = ControllerTasks {
             hub,
             scheduler_task,
             automations_task,
@@ -392,9 +383,15 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
             dispatcher_task,
             machine_presence_task,
             telemetry_shutdown,
-            ui_logs_shutdown,
-        }
-        .shutdown()
+        };
+        stop_tasks(
+            &stop,
+            exported,
+            code_holdings_task,
+            &runtime_router,
+            catalog_watcher,
+            tasks,
+        )
         .await;
         result
     }
@@ -404,7 +401,7 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
         .as_ref()
         .is_err_and(|error| error.is::<FatalPersistenceTeardown>())
     {
-        evals::join_capture(capture_task).await;
+        finish_capture(capture_task).await;
     }
     match log_guard {
         Some(guard) => guard.finish(result),
@@ -939,10 +936,17 @@ fn start_session_recovery(state: &Arc<AppState>) {
 async fn start_home_actors(
     home: Option<&home_admission_http::startup::OpenedHomeAdmission>,
     state: &Arc<AppState>,
-) {
+    files: home_domains::Files,
+) -> Option<Arc<home_domains::HomeDomains>> {
+    startup_phases::done("home");
+    let mut domains = None;
     // Before anything that edits them once they are in the Home.
     if let Some(home) = home {
+        let (store, placement) = (state.store.as_ref(), &state.project_placement);
+        domains = home_domains::connect(store, placement, files, &home.service).await;
         principal::start(state.store.as_ref(), &home.service).await;
+        matrix_server_runtime::server::doc_translation::start(state.store.as_ref(), &home.service)
+            .await;
         library::start(state.store.as_ref(), &home.service).await;
     }
     matrix_server_runtime::server::session_supervisor::start(
@@ -950,10 +954,13 @@ async fn start_home_actors(
         home.map(|opened| &opened.service),
     )
     .await;
-    notifications::connect(state, home.map(|opened| &opened.service)).await;
-    let Some(home) = home else {
-        return;
-    };
+    let service = home.map(|opened| &opened.service);
+    principal::connect_acknowledgements(state.store.as_ref(), service).await;
+    connect_incidents(state.store.as_ref(), service).await;
+    notifications::connect(state, service).await;
+    // The Home has opened the ledger, or there is none.
+    provider_accounts::controls::files_observed(&state.accounts);
+    let home = home?;
     quota_actor::start(&state.accounts, &home.service).await;
     let mut effects = swarms::install(state, &home.service).await;
     effects.extend(automations::install(state, &home.service).await);
@@ -961,10 +968,27 @@ async fn start_home_actors(
     home.service
         .start_actors(effects, state.shutdown.clone())
         .await;
+    domains
+}
+
+/// Give the incidents the open Home, if it has them.
+async fn connect_incidents(
+    store: Option<&crate::store::Store>,
+    home: Option<&Arc<home_admission_http::HomeAdmissionHttpService>>,
+) {
+    let (Some(store), Some(home)) = (store, home) else {
+        return;
+    };
+    let Some(ledger) = home.ledger().await else {
+        return;
+    };
+    if let Err(error) = store.connect_incidents(&ledger).await {
+        tracing::error!(error = format!("{error:#}"), "incidents are unavailable");
+    }
 }
 
 async fn serve_axum(
-    (bind, home_config): (SocketAddr, Option<PathBuf>),
+    (bind, home_config, home_files): (SocketAddr, Option<PathBuf>, home_domains::Files),
     data_dir: PathBuf,
     state: Arc<AppState>,
     shutdown_tx: watch::Sender<bool>,
@@ -972,8 +996,10 @@ async fn serve_axum(
     intake_config: external_intake::Config,
     lifetime: &mut PersistenceLifetime,
 ) -> anyhow::Result<()> {
+    startup_phases::done("runtime");
     let home = open_home_service(home_config.as_deref(), &state).await?;
-    start_home_actors(home.as_deref(), &state).await;
+    lifetime.connect_ledger(home.as_deref(), &state).await;
+    let home_domains = start_home_actors(home.as_deref(), &state, home_files).await;
     agents::policy::install(&state);
     agents::startup(&state).await;
     provider_accounts::browser::install_observer(&state.accounts);
@@ -1054,9 +1080,10 @@ async fn serve_axum(
         .with_context(|| format!("binding {bind}"))?;
     lifetime.check_writer_ready()?;
     tracing::info!(addr = %bind, "WS/HTTP listening");
+    startup_phases::finish("routes");
 
     #[cfg(unix)]
-    let local_operator = local_operator::start(&data_dir, Arc::clone(&state))?;
+    let local_operator = local_operator::start(&data_dir, Arc::clone(&state), home_domains)?;
 
     lifetime.spawn_native_gc(&state)?;
     // Start retention only once the HTTP/WS listener exists. Its first sweep
@@ -1133,9 +1160,7 @@ fn spawn_background_tasks(
         tokio::spawn(run_usage_broadcast(Arc::clone(state))),
         tokio::spawn(superagent::run(Arc::clone(state))),
         tokio::spawn(provider_accounts::usage::run(Arc::clone(&state.accounts))),
-        tokio::spawn(provider_accounts::usage::reset::schedule::run(Arc::clone(
-            &state.accounts,
-        ))),
+        tokio::spawn(run_account_resets(Arc::clone(&state.accounts))),
         tokio::spawn(session_context::rollover::observe(Arc::clone(state))),
         tokio::spawn(session_context::settlement::run(Arc::clone(state))),
         tokio::spawn(background_commands::reconcile::run_reconciler(
@@ -1250,6 +1275,37 @@ async fn start_portolan(
     };
     Ok(portolan.unzip())
 }
+/// Stop what still runs beside the requests, all of it before the deadline.
+async fn stop_tasks(
+    stop: &stop_deadline::StopDeadline,
+    exported: impl Future<Output = ()>,
+    code_holdings_task: tokio::task::JoinHandle<()>,
+    runtime_router: &RuntimeRouter,
+    catalog_watcher: crate::plugin_catalog::CatalogWatcher,
+    tasks: ControllerTasks,
+) {
+    stop.within(stop_deadline::SERVING, "portolan", exported)
+        .await;
+    code_holdings_task.abort();
+    let _ = code_holdings_task.await;
+    // Persistence closes after this; events consumed later would be
+    // acknowledged but never stored.
+    runtime_router.disconnect_all();
+    let watcher = catalog_watcher.shutdown();
+    let watched = stop.within(stop_deadline::TASKS, "Catalog observer", watcher);
+    if let Some(Err(error)) = watched.await {
+        tracing::error!(%error, "Catalog observer failed during shutdown");
+    }
+    tasks.shutdown(stop).await;
+}
+
+async fn finish_capture(task: Option<tokio::task::JoinHandle<()>>) {
+    let captured = evals::join_capture(task);
+    if (tokio::time::timeout(stop_deadline::CAPTURE, captured).await).is_err() {
+        tracing::warn!("eval capture collector was cut at the stop");
+    }
+}
+
 async fn finish_portolan(portolan: Option<ExportTask>, failed: bool) {
     if let Some(task) = portolan {
         if !task.is_finished() && failed {

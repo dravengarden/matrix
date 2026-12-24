@@ -122,6 +122,7 @@ impl Controls {
         let account = meta.provider_account_id.as_str().to_owned();
         if !meta.provider_account_id.is_default() {
             let owner = meta.owner_user_id.clone().unwrap_or_default();
+            let stops_usage = transition.state.stops_usage();
             let transition = self.scope_rate_limit(meta, transition, turn_model).await;
             while let Err(error) = self
                 .raise(&account, &owner, &meta.provider, &transition)
@@ -134,6 +135,9 @@ impl Controls {
                     "recording an account's backend signal failed; retrying"
                 );
                 tokio::time::sleep(TICK).await;
+            }
+            if stops_usage {
+                self.env.account_changed(&owner);
             }
         }
         self.end_signal(&account);
@@ -191,8 +195,17 @@ impl Controls {
 
     /// One reconciliation pass: deliver fences and logouts.
     pub async fn tick(&self) {
+        self.hold_restored().await;
         if self.refresh().await.is_err() {
             return;
+        }
+        if self.cache.rows_lost.load(Ordering::Acquire) {
+            let _write = self.cache.writes.lock().await;
+            // If this fails the known records still count, and the stops below
+            // must go out all the same. The next pass tries again.
+            if self.put_back(None).await.is_ok() {
+                let _ = self.refresh().await;
+            }
         }
         self.release_renewed_logins().await;
         self.close_stop_fences().await;

@@ -993,7 +993,7 @@ pub(super) fn prompt_admission_refusal(
     None
 }
 
-fn arm_worker_replay(worker: &mut super::WorkerPeer) {
+pub(super) fn arm_worker_replay(worker: &mut super::WorkerPeer) {
     let floor = worker
         .earliest_unacked_seq
         .unwrap_or(worker.acked_runtime_seq.saturating_add(1))
@@ -3293,7 +3293,7 @@ mod tests {
             launch.session_id = "s-r11-h6".into();
             if incomplete {
                 launch.mcp_plan = Some(serde_json::from_value(serde_json::json!({
-                    "schema":1,"command":"/bin/cowboy","bindings":[{"name":"suger","descriptor":"/private/suger.json"}]
+                    "schema":1,"command":"/bin/cowboy","bindings":[{"name":"acme","descriptor":"/private/acme.json"}]
                 })).unwrap());
                 launch.extensions = None;
             } else if busy {

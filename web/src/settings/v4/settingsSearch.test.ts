@@ -41,7 +41,7 @@ test("observability search routes logs and evidence to the canonical dashboard t
   assert.deepEqual(matchingSettingsRows(7, ""), ["p", "b", "o", "s"]);
   assert.deepEqual(matchingSettingsRows(7, "p95"), ["p"]);
   assert.deepEqual(matchingSettingsRows(7, "trace ID"), ["b"]);
-  assert.deepEqual(matchingSettingsRows(7, "Clio rotation"), ["s"]);
+  assert.deepEqual(matchingSettingsRows(7, "Capacity rotation"), ["s"]);
   assert.deepEqual(matchingSettingsRows(6, "usage logs", false, []), []);
   assert.deepEqual(matchingSettingsSections("usage logs", false, []), [7]);
   assert.deepEqual(matchingSettingsRows(SETTINGS_V4_INDEX.account, "telemetry binding"), ["t"]);

@@ -210,8 +210,8 @@ The lower-level installer remains:
 cowboy-machine-install \
   --controller-url https://matrix.example \
   --service-id svc-0123456789abcdef0123456789abcdef \
-  --machine-id macbook-air \
-  --display-name 'MacBook Air' \
+  --machine-id laptop \
+  --display-name 'laptop' \
   --workspace cowboy=/path/to/cowboy \
   --workspace columbus=/path/to/columbus \
   --max-sessions 8 \
@@ -266,8 +266,8 @@ The remaining host options are:
 
 ```text
 MATRIX_MACHINE_CONTROLLER_URL=https://matrix.example
-MATRIX_MACHINE_ID=macbook-air
-MATRIX_MACHINE_DISPLAY_NAME=MacBook Air
+MATRIX_MACHINE_ID=laptop
+MATRIX_MACHINE_DISPLAY_NAME=laptop
 MATRIX_MACHINE_STATE_DIR=/absolute/private/state/root
 MATRIX_MACHINE_WORKSPACES=cowboy=/path/to/cowboy,columbus=/path/to/columbus
 MATRIX_MACHINE_ARTIFACT_PUBLIC_KEY=/path/to/component-publisher.pub
@@ -402,7 +402,7 @@ while its worker, and the Provider runtime under it, can stay alive. The
 Controller never reuses that worker: the next prompt or Retry replaces it.
 Until then nothing stops it, not a worker generation rollout and not a
 credential roll or wipe, so it keeps holding memory, a slot and the
-credentials it started with (on 2026-11-22 five such workers had run on OVH
+credentials it started with (on 2026-11-22 five such workers had run on Studio
 for up to eleven days).
 
 On capable Machines (Machine protocol 55+, worker runtime protocol 10+), the
@@ -425,6 +425,14 @@ requeue, and emit a broker-only `CrashedWorkerDrained` notice to capable
 Controllers—retiring the worker slot while preserving `Status::Crashed`, the
 crash detail, any held queued prompts, any unpersisted `uncertain_effect`, and
 any newer replacement epoch.
+
+A recoverable failure (an error rule with `keep_worker_alive`) is different: the
+session is crashed, but its worker still reports itself running, so this sweep
+does not see it. For Antigravity such a worker is put to sleep by the idle
+hibernation pass, under the same idle time, context limit and checks as any
+idle worker. The session stays crashed with its error, and only a new prompt or
+Retry starts a worker again. Workers of every other Provider, Claude included,
+are left as they are.
 
 Older Machines or workers that do not support cooperative drain, or any crashed
 worker that refuses or fails to exit, keep the operator fallback: a crashed
@@ -474,8 +482,8 @@ PID: a replacement runs as another process, so the old PID is already gone
 2. Take the row's `worker_pid` and `generation` from
    `GET /api/session-maintenance` (`crashed_workers`), and the Machine
    service's broker socket (`<state-dir>/run/m`, for example
-   `$OVH_HOME/.local/state/cowboy-machine/services/<service-id>/run/m` on
-   OVH; it is the worker's `--socket` argument).
+   `$STUDIO_HOME/.local/state/cowboy-machine/services/<service-id>/run/m` on
+   Studio; it is the worker's `--socket` argument).
 3. Run the read-only verifier for the Machine's OS, as the Machine's service
    user, immediately before signalling. Signal only when it prints
    `verified`, and only that PID (or, on macOS, that PID's group).
@@ -488,7 +496,7 @@ worker of the same session, generation and socket, every check passes. Keep
 the verify-and-signal as one command (below) so no time passes between them,
 and do not use this procedure while anything may relaunch the session.
 
-Linux (user-systemd workers; on OVH run both commands as `ubuntu` with
+Linux (user-systemd workers; on Studio run both commands as `ubuntu` with
 `sudo -u ubuntu XDG_RUNTIME_DIR=/run/user/$(id -u ubuntu)`). Save as
 `verify-worker.sh`:
 

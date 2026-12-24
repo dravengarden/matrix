@@ -12,7 +12,7 @@ Owner decisions incorporated:
 - Authoring contract (v1): per-automation context directory with strict declarative **`automation.jsonc`** (`cowboy.automation/v1` JSON IR) + explicit `check` / `stage` / `apply` + human browser approval; preserves a clean path to layer an optional TS DSL compiler (`defineAutomation(...) -> JSON`) in Phase 3 without changing Matrix core.
 - Separate-product **Desktop** and **Mobile** UX.
 - **Pragmatic Phase 1A baseline**:
-  - **Hawk topology**: Keep Hawk's existing single-user (`draven`) deployment without splitting NixOS system accounts; explicitly opt into colocated `trusted_unattended` via host startup flag `--allow-colocated-trusted-unattended` with permanent UI disclosure.
+  - **Workshop topology**: Keep Workshop's existing single-user (`operator`) deployment without splitting NixOS system accounts; explicitly opt into colocated `trusted_unattended` via host startup flag `--allow-colocated-trusted-unattended` with permanent UI disclosure.
   - **Phasing**: Ship Step 0 (reader floor) and Phase 1A MVP first (`automation.jsonc` + browser approval ceremony + SQL scheduler/fences/recovery + `read_only_offline` & `trusted_unattended` + `Continue in Session` + CLI/MCP + Desktop `SA` & Mobile Rail/Inbox); defer `cowboy-automation-sandbox.service` system preflight helper, `interactive_approval`, `allow_calls` subtree delegation, and live `Take Over` to Phase 1B.
 
 ---
@@ -81,7 +81,7 @@ Parsed in Rust by stripping JSONC comments while preserving line/column coordina
     "overlap": "skip"
   },
   "target": {
-    "machine": "hawk",
+    "machine": "workshop",
     "workspace": { "mode": "read_only_snapshot", "project": "cowboy", "branch": "main" }
   },
   "agent": {
@@ -171,7 +171,8 @@ Every unlisted combination is rejected. `read_only_snapshot` is read-only at bot
 - `server/automations/ledger.rs` is the only caller. It checks what the Pack cannot see: grants, the runs of other automations, and the owner's quotas. One Controller lock makes these decisions one at a time. It is always taken before the Store and never held while a prompt or a network call is sent.
 - An automation keeps its newest 100 ended runs (those nobody has seen are dropped last) and 100 receipts. An older run can still be read by its ID. The text of one revision is at most 1,000,000 bytes as JSON.
 - A host offers Automations only if its Home runs the Pack (`pack_runtime.components`). Without it, lists are empty and every other call answers `503`.
-- **Import**: at start, rows of earlier releases (`automations` and its child tables) are copied one way. The rows stay untouched, and an automation that has an actor is never imported again. To go back to an earlier release, remove the component first; that release continues with the old rows and does not know later changes.
+- **Rows of earlier releases** (`automations` and its child tables) are not read or imported any more; only their IDs are compared at start. If one of them has no actor, automations do not open: nothing runs, nothing is changed, and each request says why (`automations_not_moved`). The rest of the Controller starts normally. A release that still imports can move them. To go back to an earlier release, remove the component first; that release continues with the old rows and does not know later changes.
+- **After a restore** of the ledger from a backup, the start pauses every active automation before anything runs. Runs that waited are settled as `skipped` ("Not run: restored from a backup"), and runs that may still live are stopped. The owner gets one notice for all, and each automation shows `pause_reason: "restored from a backup"` until he resumes it. Automations made later run normally. If nobody could observe the ledger file at start, it counts as restored at every start.
 - `automation_notification_prefs`, `web_push_subscriptions` and `web_push_subscription_capabilities` stay in SQL, because they belong to a browser and not to an automation.
 
 ### 5.2 Agents

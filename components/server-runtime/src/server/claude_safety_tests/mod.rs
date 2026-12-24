@@ -6,12 +6,20 @@
 //! and one `suite!` line (specs/changes/chg-zvd8v2-actor-abi-v1, req-ev1a11).
 //! Nothing here starts a Provider or opens a network connection.
 
+mod actor;
+mod automation;
 mod cases;
+mod cleared;
 mod hub;
+mod interrupted;
 mod launch;
 mod library;
 mod login;
 mod machine;
+mod moved_session;
+mod notice_replay;
+mod restored;
+mod turn;
 
 use std::path::Path;
 
@@ -22,6 +30,8 @@ enum End {
     Crash,
     /// Stopped the way a release stops it.
     Release,
+    /// Stopped like that, but its dispatcher hung until the deadline.
+    Cut,
 }
 
 /// One Controller process over the durable state in a directory.
@@ -62,6 +72,8 @@ trait Controller: Sized {
     fn start_without_gap(&self);
     /// The owner releases the account's hold.
     async fn release_account(&self);
+    /// The store loses the records of all holds.
+    async fn lose_holds(&self);
     /// Lose the Machine connection and connect again.
     async fn reconnect(&mut self, machine: &machine::Machine);
     /// How many messages only the owner can send.
@@ -112,6 +124,10 @@ macro_rules! suite {
                 cases::a_rejected_sign_in_holds_the_account_until_the_next_one::<Subject>().await;
             }
             #[tokio::test]
+            async fn a_lost_hold_sends_nothing_until_it_is_really_released() {
+                cases::a_lost_hold_sends_nothing_until_it_is_really_released::<Subject>().await;
+            }
+            #[tokio::test]
             async fn a_requested_verification_holds_until_a_person_releases_it() {
                 cases::a_requested_verification_holds_until_a_person_releases_it::<Subject>().await;
             }
@@ -145,8 +161,22 @@ macro_rules! suite {
                 cases::released_sessions_start_in_turn_whatever_they_wait_for::<Subject>().await;
             }
             #[tokio::test]
-            async fn after_an_outage_the_sessions_of_an_account_start_in_turn() {
-                cases::after_an_outage_the_sessions_of_an_account_start_in_turn::<Subject>().await;
+            async fn after_an_outage_the_sessions_of_an_account_start_in_turn_crash() {
+                let how = Some(super::End::Crash);
+                cases::after_an_outage_the_sessions_of_an_account_start_in_turn::<Subject>(how)
+                    .await;
+            }
+            #[tokio::test]
+            async fn after_an_outage_the_sessions_of_an_account_start_in_turn_release() {
+                let how = Some(super::End::Release);
+                cases::after_an_outage_the_sessions_of_an_account_start_in_turn::<Subject>(how)
+                    .await;
+            }
+            #[tokio::test]
+            async fn after_an_outage_the_sessions_of_an_account_start_in_turn_connection() {
+                let how = None;
+                cases::after_an_outage_the_sessions_of_an_account_start_in_turn::<Subject>(how)
+                    .await;
             }
             #[tokio::test]
             async fn a_prompt_returned_after_the_gate_goes_out_when_released() {

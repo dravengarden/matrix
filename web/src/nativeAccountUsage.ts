@@ -32,6 +32,8 @@ export interface NativeAccountUsage {
   reset_unavailable_message?: string;
   /** The owner's scheduled banked reset of this account. */
   reset_schedule?: { fire_at_ms: number };
+  /** Why scheduled resets do not run now, or why the last one is gone. */
+  reset_notice?: { kind: "paused" | "withdrawn"; message: string };
 }
 
 const empty: { accounts: NativeAccountUsage[]; error: string; issue: ClientFailure | undefined } = {

@@ -109,7 +109,7 @@ What failed is delivery to a client that holds a cached row:
   `[(5, "running"), (400, "idle")]`; more than 4,096 children produced
   `[(1, "running"), (9000, "idle")]` — the duplicate-anchor paths.
 - T18, live: a real Controller binary on a disposable SQLite stack served the
-  real Web bundle to a disposable hawk Chrome context; three subagents
+  real Web bundle to a disposable workshop Chrome context; three subagents
   followed by 300 later events were cached as Working, the tab went offline,
   the three finished across a Controller restart, and the tab came back
   online. Because the reconnect tail overlapped the cached window, nothing
@@ -462,7 +462,7 @@ the pre-fix commit and from this branch; for each, start the Controller on a
 fresh SQLite database behind a loopback TLS proxy (Option 1 requires an HTTPS
 origin), create the only user through the product's setup and login routes,
 seed one session with three `running` `cowboy_subagent` rows followed by 300
-events, open it with `?session=` in a disposable hawk Chrome context and read
+events, open it with `?session=` in a disposable workshop Chrome context and read
 back to the start (the device caches the whole window), take the tab offline
 (CDP network emulation), stop the Controller, write the three terminal
 snapshots in place at their anchors (the durable state the writer produces)

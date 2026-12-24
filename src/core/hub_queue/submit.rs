@@ -155,6 +155,9 @@ impl Hub {
         content_origin: Option<crate::prompt_origin::DeliveryOrigin>,
         initiator: crate::prompt_origin::DeliveryOrigin,
     ) -> PromptAdmission {
+        if self.refuses_actor(session_id, cmid.as_deref()) {
+            return PromptAdmission::Rejected;
+        }
         if self.is_managed_child(session_id)
             || self.is_automation_run(session_id)
             || self.reject_reserved_notice_cmid(session_id, cmid.as_deref())
@@ -185,7 +188,7 @@ impl Hub {
             let context_allows = self.context_allows_dispatch(session_id, cmid.as_deref());
             duplicate = cmid
                 .as_deref()
-                .filter(|c| Self::prompt_already_accepted(s, c))
+                .filter(|c| Self::prompt_already_accepted(s, c) || self.was_removed(session_id, c))
                 .map(str::to_owned);
             let row = QueuedMessage {
                 id: self.next_qid(),
@@ -343,7 +346,9 @@ impl Hub {
         initiator: crate::prompt_origin::DeliveryOrigin,
         wakeup: Option<hub_wakeup::FiredWakeup>,
     ) -> PromptAdmission {
-        if !managed && self.refuse_controlled_session(session_id) {
+        if self.refuses_actor(session_id, cmid.as_deref())
+            || !managed && self.refuse_controlled_session(session_id)
+        {
             return PromptAdmission::Rejected;
         }
 
@@ -355,6 +360,10 @@ impl Hub {
         // automation, delegated agents, legacy rows, and internal notices stay
         // in the unattended streak.
         let owner_turn = dispatch_origin.is_owner();
+        let own = matches!(
+            initiator,
+            crate::prompt_origin::DeliveryOrigin::Cowboy { .. }
+        );
         let wired = self.inner.dispatch_tx.lock().is_some();
         let mut dispatch = None;
         let mut tell_hold = false;
@@ -372,11 +381,7 @@ impl Hub {
                 tracing::error!(session_id, "prompt ingress requires resident admission");
                 return PromptAdmission::Rejected;
             }
-            if !matches!(
-                &initiator,
-                crate::prompt_origin::DeliveryOrigin::Cowboy { .. }
-            ) && self.reject_reserved_trash_mutation(s, cmid.as_deref())
-            {
+            if !own && self.reject_reserved_trash_mutation(s, cmid.as_deref()) {
                 return PromptAdmission::Rejected;
             }
             if wakeup.is_some_and(|fired| !fired.is_current(s)) {
@@ -389,6 +394,7 @@ impl Hub {
                 .as_deref()
                 .filter(|c| {
                     Self::prompt_already_accepted(s, c)
+                        || self.was_removed(session_id, c)
                         || (wakeup.is_some() && self.wakeup_already_dispatched(session_id, s, c))
                 })
                 .map(str::to_owned);
@@ -429,11 +435,7 @@ impl Hub {
                 // Never an owner send (account gates); a prompt Cowboy
                 // submitted by itself (a wakeup, a notice) is no user
                 // request either and never gains a Pause bypass.
-                let explicit = !managed
-                    && !matches!(
-                        initiator,
-                        crate::prompt_origin::DeliveryOrigin::Cowboy { .. }
-                    );
+                let explicit = !managed && !own;
                 dispatch =
                     Some(self.begin_direct_dispatch(session_id, s, row, explicit, initiator));
                 if managed {
@@ -486,6 +488,9 @@ impl Hub {
     /// interleaved removal or reorder can never wake the worker for another
     /// prompt.
     pub fn wake_queued_call_notice(&self, session_id: &str, completion_id: &str) -> bool {
+        if self.refuses_actor(session_id, None) {
+            return false;
+        }
         if self.inner.dispatch_tx.lock().is_none() {
             return false;
         }
@@ -546,25 +551,27 @@ impl Hub {
     /// the queue update so startup recovery does not replay it. A row being
     /// steered into the running turn stays: it may already be delivered.
     pub fn withdraw_queued_by_cmid(&self, session_id: &str, cmid: &str) -> bool {
+        if self.refuses_actor(session_id, None) {
+            return false;
+        }
         let (removed, settled) = {
             let mut sessions = self.inner.sessions.lock();
             let Some(s) = sessions.get_mut(session_id) else {
                 return false;
             };
-            let before = s.queue.len();
             let mut settled = Vec::new();
             let steered = &s.steer_reservations;
-            s.queue.retain(|m| {
-                if m.cmid.as_deref() == Some(cmid) && !steered.values().any(|r| r.row_id == m.id) {
-                    if crate::agent_model::is_runtime_ledger_notice_cmid(cmid) {
-                        settled.push((cmid.to_owned(), "owner_withdrawn".to_owned()));
-                    }
-                    false
-                } else {
-                    true
-                }
-            });
-            (before != s.queue.len(), settled)
+            let withdrawn: Vec<_> = s
+                .queue
+                .extract_if(.., |m| {
+                    m.cmid.as_deref() == Some(cmid) && !steered.values().any(|r| r.row_id == m.id)
+                })
+                .collect();
+            if !withdrawn.is_empty() && crate::agent_model::is_runtime_ledger_notice_cmid(cmid) {
+                settled.push((cmid.to_owned(), "owner_withdrawn".to_owned()));
+            }
+            self.note_removed(session_id, &withdrawn);
+            (!withdrawn.is_empty(), settled)
         };
         if removed {
             self.emit_pending_with_notice_ops(session_id, settled, Vec::new());
@@ -688,53 +695,14 @@ impl Hub {
     /// changing or re-persisting the queue. Confirmations are monotonic facts the
     /// sync client accepts from any patch, so the resending device retires its
     /// outbox entry instead of waiting out an acknowledgement timeout.
-    /// Capture `(queue, drafts, editing)` and assign the monotonic `queue:<sid>`
-    /// sync version under one `sync -> sessions` lock acquisition (matching
-    /// `sync_resync`'s lock order), so concurrent queue mutations and hold
-    /// changes can never publish older rows under a newer version.
-    pub(in crate::core) fn publish_pending_snapshot(
-        &self,
-        session_id: &str,
-        extra_confirmed: &[String],
-    ) {
-        let state = format!("queue:{session_id}");
-        let (version, value, confirmed) = {
-            let mut reg = self.inner.sync.lock();
-            let sessions = self.inner.sessions.lock();
-            let Some(s) = sessions.get(session_id) else {
-                return;
-            };
-            let entry = reg.entry(state.clone()).or_default();
-            entry.version += 1;
-            let version = entry.version;
-            let mut confirmed = Self::cmids_of(&s.queue, &s.drafts);
-            for cmid in extra_confirmed {
-                if !confirmed.iter().any(|existing| existing == cmid) {
-                    confirmed.push(cmid.clone());
-                }
-            }
-            let value = serde_json::json!({
-                "queue": &s.queue,
-                "drafts": &s.drafts,
-                "editing": &s.editing,
-                "editing_token": &s.editing_token,
-            });
-            (version, value, confirmed)
-        };
-        tracing::info!(target: "cowboy::oplog", op = "change", %state, version, confirmed = ?confirmed);
-        self.fanout(Outbound::SyncPatch {
-            state,
-            version,
-            value,
-            confirmed,
-            resync: false,
-        });
-    }
-
     pub(in crate::core) fn confirm_delivered(&self, session_id: &str, cmid: &str) {
         if self.is_delivery_proven_in_hub(session_id, cmid) {
             self.confirm_proven_delivery(session_id, cmid);
         }
+    }
+
+    pub(in crate::core) fn log_queue_change(state: &str, version: u64, confirmed: &[String]) {
+        tracing::info!(target: "cowboy::oplog", op = "change", %state, version, confirmed = ?confirmed);
     }
 
     /// Confirm a `cmid` whose delivery the caller has proven, from this Hub or
@@ -754,7 +722,8 @@ impl Hub {
         // Dispatch admission deduplicates execution but does not prove
         // delivery. Until a queue row or user echo owns the prompt, the
         // browser must retain its durable outbox (including attachments).
-        s.committed_parked_cmids.iter().any(|c| c == cmid)
+        self.was_removed(session_id, cmid)
+            || s.committed_parked_cmids.iter().any(|c| c == cmid)
             || s.dispatched_origins
                 .get(cmid)
                 .is_some_and(|rec| rec.undelivered_retired)
@@ -762,6 +731,8 @@ impl Hub {
                 .iter()
                 .chain(&s.drafts)
                 .any(|m| m.cmid.as_deref() == Some(cmid))
+            || self.actor_queues(s, cmid)
+            || self.actor_parks(s, cmid)
             || s.dispatched_cmids
                 .iter()
                 .any(|seen| seen.cmid == cmid && seen.echoed)

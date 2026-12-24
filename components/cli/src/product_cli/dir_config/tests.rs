@@ -2,7 +2,7 @@ use super::*;
 
 const FILE: &str = r#"// Research directory
 {
-  "project": "suger", /* stable source */
+  "project": "acme", /* stable source */
   "preset": "codex/review",
   "language_servers": "off",
   "review_directory": null,
@@ -30,7 +30,7 @@ fn jsonc_compiles_to_the_stored_strict_form() {
     let printed = canonical(&value);
     assert_eq!(
         printed,
-        r#"{"language_servers":"off","mcp_bindings":"[{\"name\":\"tg\",\"plugin_id\":\"telegram\",\"sources\":[\"work\"],\"tools\":[\"tg_status\",\"tg_read\"]}]","preset":"codex/review","project":"suger","review_directory":null}"#
+        r#"{"language_servers":"off","mcp_bindings":"[{\"name\":\"tg\",\"plugin_id\":\"telegram\",\"sources\":[\"work\"],\"tools\":[\"tg_status\",\"tg_read\"]}]","preset":"codex/review","project":"acme","review_directory":null}"#
     );
     // The printed form is strict JSON the store accepts and `dir new` takes.
     let reread = closed_json(printed.as_bytes()).unwrap();
@@ -39,7 +39,7 @@ fn jsonc_compiles_to_the_stored_strict_form() {
     let bindings = parsed[&defaults::DefaultKey::McpBindings].clone().unwrap();
     assert_eq!(defaults::mcp_bindings(&bindings).unwrap()[0].name, "tg");
     // Layout and comments do not reach the canonical bytes.
-    let plain = r#"{"review_directory":null,"language_servers":"off","preset":"codex/review","project":"suger","mcp_bindings":[{"tools":["tg_status","tg_read"],"sources":["work"],"plugin_id":"telegram","name":"tg"}]}"#;
+    let plain = r#"{"review_directory":null,"language_servers":"off","preset":"codex/review","project":"acme","mcp_bindings":[{"tools":["tg_status","tg_read"],"sources":["work"],"plugin_id":"telegram","name":"tg"}]}"#;
     assert_eq!(canonical(&compile(plain).unwrap()), printed);
 }
 
@@ -69,7 +69,7 @@ fn preprocessing_keeps_offsets_text_and_other_errors() {
 fn every_unknown_or_unenforced_field_is_refused_where_it_stands() {
     let found = messages(
         r#"{
-  "projct": "suger",
+  "projct": "acme",
   "git_remote": "git@example.test:x",
   "default_agent_id": "a",
   "_agent_epoch": "1",

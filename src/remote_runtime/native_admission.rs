@@ -1698,7 +1698,7 @@ mod tests {
         let stale: StartSession = serde_json::from_value(serde_json::json!({
             "session_id":"s", "provider":"codex", "cwd":"/tmp", "generation":"",
             "mcp_plan":{"schema":1,"command":"/bin/cowboy",
-                "bindings":[{"name":"suger","descriptor":"/old.json"}]}
+                "bindings":[{"name":"acme","descriptor":"/old.json"}]}
         }))
         .unwrap();
         declaration_denied(&runtime.shared, &stale);
@@ -2837,6 +2837,7 @@ mod tests {
                     crate::core::StoreWrite::Barrier {
                         session_id: None,
                         ack_id: Some(id),
+                        ..
                     } => {
                         acks.complete(id, Ok(true));
                     }

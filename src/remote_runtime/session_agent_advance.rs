@@ -64,10 +64,10 @@ fn wire(reference: &AgentRef) -> Result<session_agents::AgentRef> {
     })
 }
 
-async fn flush(hub: &Hub) -> Result<()> {
+async fn flush(hub: &Hub, session: &str) -> Result<()> {
     if hub.has_store_writer() {
         let rx = hub
-            .store_barrier()
+            .store_barrier_for(&[session])
             .context("advance store barrier unavailable")?;
         let ack = tokio::time::timeout(std::time::Duration::from_secs(10), rx)
             .await??
@@ -271,7 +271,7 @@ impl AgentAdvanceDriver<'_> {
                 );
                 self.prepare_target(&meta, &mut target, execution_jsonrpc)
                     .await?;
-                flush(self.hub).await?;
+                flush(self.hub, session).await?;
                 let from = reference(&meta);
                 let key = SessionAgentKey::new(session, from.agent_no);
                 self.store
@@ -405,7 +405,7 @@ impl AgentAdvanceDriver<'_> {
                     }
                 }
                 "machine_advanced" => {
-                    flush(self.hub).await?;
+                    flush(self.hub, session).await?;
                     self.store
                         .commit_agent_advance(&key, operation, &record.target)
                         .await?;

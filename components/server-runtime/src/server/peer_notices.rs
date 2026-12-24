@@ -1912,6 +1912,7 @@ pub(super) mod tests {
                         StoreWrite::Barrier {
                             session_id: Some(session_id),
                             ack_id: Some(id),
+                            ..
                         } => {
                             assert_eq!(session_id, "peer");
                             if !pending.is_empty() {

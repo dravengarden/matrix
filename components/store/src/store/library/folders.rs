@@ -6,7 +6,7 @@ use anyhow::{Result, ensure};
 use rusqlite::{OptionalExtension as _, params};
 use serde::{Deserialize, Serialize};
 
-use super::{StorageBackend, Store, rows::LibraryTables, sql};
+use super::{StorageBackend, Store, documents, rows::LibraryTables, sql};
 use crate::{
     actor_ledger::{Connection, CoreTx},
     session_folders::{FolderActor, FolderEffects, SessionFolder, SessionFolders, defaults},
@@ -14,7 +14,7 @@ use crate::{
 };
 
 /// One change of a user, as the client sends it.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Change {
     pub user: Option<String>,
@@ -22,6 +22,15 @@ pub struct Change {
     pub mutation: String,
     /// The Hub leaves out sessions that do not exist: only it knows them.
     pub args: serde_json::Value,
+}
+
+impl Change {
+    pub(super) fn actor(&self) -> FolderActor {
+        FolderActor {
+            user_id: self.user.clone(),
+            sees_all: self.sees_all,
+        }
+    }
 }
 
 /// Why a user cannot make a change. Nothing is stored, and the same operation
@@ -209,10 +218,7 @@ pub struct Written {
 /// # Errors
 /// [`Refused`] with the reason for the user.
 pub fn decide(mut tree: SessionFolders, change: &Change) -> Result<Written> {
-    let actor = FolderActor {
-        user_id: change.user.clone(),
-        sees_all: change.sees_all,
-    };
+    let actor = change.actor();
     let before = by_owner(&tree);
     let FolderEffects {
         replaced_owner,
@@ -322,11 +328,12 @@ fn replace(
     folders: &[SessionFolder],
     now_ms: i64,
 ) -> Result<()> {
-    let stored: Vec<String> = tx
-        .prepare("SELECT id FROM core_library_folders WHERE owner IS ?")?
-        .query_map([owner], |row| row.get(0))?
+    let stored: Vec<(String, Option<String>, Option<i64>)> = tx
+        .prepare("SELECT id,parent,trashed_at_ms FROM core_library_folders WHERE owner IS ?")?
+        .query_map([owner], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
         .collect::<Result<_, _>>()?;
-    for id in &stored {
+    documents::leave_removed(tx, owner, &stored, folders)?;
+    for (id, ..) in &stored {
         if !folders.iter().any(|folder| folder.id == *id) {
             tx.execute("DELETE FROM core_library_folders WHERE id=?", [id])?;
         }
@@ -337,7 +344,11 @@ fn replace(
     Ok(())
 }
 
-fn upsert(tx: &CoreTx<'_, LibraryTables>, folder: &SessionFolder, now_ms: i64) -> Result<()> {
+pub(super) fn upsert(
+    tx: &CoreTx<'_, LibraryTables>,
+    folder: &SessionFolder,
+    now_ms: i64,
+) -> Result<()> {
     let previous: Option<String> = tx
         .query_row(
             "SELECT defaults FROM core_library_folders WHERE id=? AND owner IS ?",

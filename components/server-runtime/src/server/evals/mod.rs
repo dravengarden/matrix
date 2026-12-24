@@ -11,8 +11,9 @@ pub mod projectors;
 mod query;
 pub mod registry;
 pub mod registry_read;
+mod vela;
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use anyhow::{Context as _, Result};
 use tokio::{sync::watch, task::JoinHandle};
@@ -23,11 +24,35 @@ use crate::store::eval_facts::{
     EvalsMode,
     capture::{EvalCapture, take_dirty_sessions},
 };
+use crate::vela::sql::Reader;
+
+/// The connection of the Evals reads to Vela. Without one they answer with an
+/// error, and capture and projection go on.
+#[derive(Default)]
+pub struct Evals(OnceLock<Reader>);
+
+impl Evals {
+    fn reader(&self) -> Option<&Reader> {
+        self.0.get()
+    }
+
+    pub fn connect(&self, reader: Reader) {
+        if self.0.set(reader).is_err() {
+            tracing::error!("evals are connected to Vela already");
+        }
+    }
+}
 
 pub fn install(
     state: &AppState,
     shutdown: watch::Receiver<bool>,
+    collector: Option<&str>,
+    reader: Option<Reader>,
 ) -> Result<Option<JoinHandle<()>>> {
+    let copy = collector.map(vela::Copy::new).transpose()?;
+    if let Some(reader) = reader {
+        state.evals.connect(reader);
+    }
     let Some(store) = &state.store else {
         return Ok(None);
     };
@@ -35,6 +60,9 @@ pub fn install(
         EvalsMode::parse(&state.service_config.get(&EVALS_MODE)).context("invalid evals mode")?;
     store.set_evals_mode(mode);
     let capture = EvalCapture::install(store.clone(), mode)?;
+    if let Some(copy) = copy.filter(|_| mode.enabled()) {
+        tokio::spawn(copy.run(store.clone(), state.shutdown.clone()));
+    }
     Ok(Some(tokio::spawn(
         async move { capture.run(shutdown).await },
     )))
@@ -59,7 +87,6 @@ pub fn start(state: &Arc<AppState>) -> Vec<JoinHandle<()>> {
     }
     vec![
         tokio::spawn(projectors::run(Arc::clone(state), take_dirty_sessions())),
-        tokio::spawn(maintenance::run(Arc::clone(state))),
         tokio::spawn(health::run(Arc::clone(state))),
     ]
 }

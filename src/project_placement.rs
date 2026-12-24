@@ -5,6 +5,8 @@ mod floor;
 mod home;
 #[cfg(test)]
 mod home_tests;
+#[cfg(test)]
+mod rehearsal_tests;
 mod source;
 // The resident release excludes Controller placement sources. Both releases
 // include these two resident contracts, independent of the retained wire.
@@ -19,6 +21,7 @@ pub use floor::EgressConnection;
 pub(crate) use floor::test_host;
 pub(crate) use floor::{Operation, validate_signed_floor};
 use floor::{PlacementFloor, Refusal, Vendor};
+pub use home::Places;
 pub use source::{Configuration, File, Found, Mode, Policy, Source, Store};
 use std::{
     collections::{BTreeMap, BTreeSet},
