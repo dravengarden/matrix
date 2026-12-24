@@ -6,7 +6,7 @@ State of 2026-12-24, on top of `19ffec329`. The rules are in "Moving a transcrip
 and "Worker output of a moved session" of [spec.md](spec.md). This section says what
 exists, what is missing and in which order it is built.
 
-**Nothing here is in effect.** `READER` is 5 and `WRITES` does not name format 11,
+**Nothing here is in effect.** `READER` is 5 and `WRITES` does not name `TRANSCRIPTS`,
 so every way into the ledger refuses. No release raises either in this slice.
 
 ### What exists

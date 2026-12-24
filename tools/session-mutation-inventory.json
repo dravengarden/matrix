@@ -686,7 +686,7 @@
     "ordering:folders": 2
   },
   "components/server-runtime/src/server/library/transfers.rs": {
-    "call:commit_durable_draft_transfer": 1,
+    "call:commit_durable_draft_transfer": 2,
     "call:release_restored_draft": 1,
     "call:reserve_draft_for_transfer": 1,
     "call:stage_atomic_draft_removal": 1,
@@ -768,6 +768,10 @@
     "call:mark_call_notice_unknown_if": 1,
     "call:remove_queued_by_cmid": 1,
     "ordering:pending_commit_lock": 1
+  },
+  "components/server-runtime/src/server/managed_calls/notice_delivery/moved.rs": {
+    "call:remove_queued_by_cmid": 1,
+    "call:remove_trusted_queued_by_cmid": 1
   },
   "components/server-runtime/src/server/managed_calls/notice_delivery/s3.rs": {
     "call:begin_call_notice_dispatch": 1,
@@ -1223,6 +1227,12 @@
     "call:delete_provider_reset": 1,
     "call:upsert_provider_reset": 1
   },
+  "components/server-runtime/src/server/workflow_actor.rs": {
+    "call:admit_agent": 1,
+    "call:admit_turn": 1,
+    "call:cancel_rpc": 1,
+    "call:release_lost": 1
+  },
   "components/server-runtime/src/server/workflows.rs": {
     "call:admit_workflow": 1,
     "call:mark_call_notice_unknown": 1,
@@ -1333,8 +1343,8 @@
     "setting:SESSION_SWARM_IDENTITY_PREFIX": 3,
     "setting:SESSION_SWARM_POLICY_PREFIX": 3,
     "setting:SESSION_TOOLS_PREFIX": 3,
-    "setting:SESSION_TRASH_KEPT_PREFIX": 3,
     "setting:SESSION_TRASHED_WITH_PREFIX": 3,
+    "setting:SESSION_TRASH_KEPT_PREFIX": 3,
     "setting:SESSION_TRIGGER_PREFIX": 3,
     "setting:SESSION_TURN_BUDGET_PREFIX": 3,
     "setting:SESSION_TURN_GRANTS_PREFIX": 3,
@@ -1401,7 +1411,7 @@
     "call:commit_catalog": 2,
     "call:insert_private_tx": 2,
     "call:project_additions": 1,
-    "call:write_agent": 6,
+    "call:write_agent": 7,
     "call:write_agent_noted": 1,
     "sql:update:session_agents": 1,
     "sql:update:session_folders": 1
@@ -1533,17 +1543,18 @@
     "ordering:folders": 1
   },
   "components/store/src/store/draft_documents/trash.rs": {
+    "call:purge_trashed_drafts_with_restore_receipt": 1,
     "sql:delete_from:draft_document_history": 2,
     "sql:delete_from:draft_document_tombstones": 1,
     "sql:delete_from:draft_document_trash_meta": 3,
     "sql:delete_from:draft_documents": 2,
-    "sql:insert_into:draft_document_owners": 4,
+    "sql:insert_into:draft_document_owners": 6,
     "sql:insert_into:draft_document_purged_ops": 2,
     "sql:insert_into:draft_document_tombstones": 2,
     "sql:insert_into:draft_document_trash_meta": 2,
     "sql:insert_into:draft_workspace_folder_imports": 1,
     "sql:update:draft_document_trash_meta": 1,
-    "sql:update:draft_documents": 1
+    "sql:update:draft_documents": 3
   },
   "components/store/src/store/eval_facts/capture.rs": {
     "call:insert_eval_facts": 2,
@@ -1621,7 +1632,8 @@
     "sql:insert_into:settings": 1
   },
   "components/store/src/store/ledger_place.rs": {
-    "call:set_mark": 1,
+    "call:move_together": 1,
+    "call:set_mark": 4,
     "call:set_moved_mark": 9,
     "call:write_main": 1
   },
@@ -1704,9 +1716,6 @@
     "call:release_sessions": 1,
     "ordering:folders": 2
   },
-  "components/store/src/store/managed_calls.rs": {
-    "call:admit_managed_call_in_turn": 1
-  },
   "components/store/src/store/managed_calls/approvals.rs": {
     "call:bump_revision": 5,
     "call:insert_approval_notice": 2,
@@ -1737,6 +1746,9 @@
     "call:commit_peer_notice_and_retire_watches": 2,
     "sql:update:sessions": 2
   },
+  "components/store/src/store/managed_calls/place.rs": {
+    "call:admit_managed_call_in_turn": 1
+  },
   "components/store/src/store/memory_settings_migration.rs": {
     "setting:SESSION_TOOLS_PREFIX": 2,
     "setting:SESSION_TURN_BUDGET_PREFIX": 2,
@@ -1756,13 +1768,9 @@
     "sql:insert_into:settings": 4,
     "sql:update:session_agents": 2
   },
-  "components/store/src/store/notices/ledger.rs": {
-    "call:move_domain": 1,
-    "call:move_notices_as": 2
-  },
-  "components/store/src/store/notices/watches.rs": {
-    "call:move_domain": 1,
-    "call:move_watches_as": 2
+  "components/store/src/store/notices/moving.rs": {
+    "call:move_notices_as": 2,
+    "call:move_together": 1
   },
   "components/store/src/store/observed_sql.rs": {
     "call:begin_with": 2
@@ -2096,8 +2104,8 @@
     "call:trash_idle_sessions_checked": 1,
     "call:trash_idle_sessions_with_cascade": 1,
     "call:write_trash_state": 2,
-    "setting:SESSION_TRASH_KEPT_PREFIX": 1,
     "setting:SESSION_TRASHED_WITH_PREFIX": 1,
+    "setting:SESSION_TRASH_KEPT_PREFIX": 1,
     "sql:delete_from:settings": 2,
     "sql:insert_into:settings": 1,
     "sql:update:session_folders": 1,
@@ -2105,8 +2113,8 @@
   },
   "components/store/src/store/session_trash/marks.rs": {
     "call:write_trash_state": 1,
-    "setting:SESSION_TRASH_KEPT_PREFIX": 1,
     "setting:SESSION_TRASHED_WITH_PREFIX": 1,
+    "setting:SESSION_TRASH_KEPT_PREFIX": 1,
     "sql:delete_from:settings": 1,
     "sql:insert_into:settings": 1
   },
@@ -2195,10 +2203,6 @@
     "sql:delete_from:settings": 1,
     "sql:insert_into:settings": 1
   },
-  "components/store/src/store/tasks.rs": {
-    "call:move_domain": 1,
-    "call:move_tasks_as": 2
-  },
   "components/store/src/store/transcript_anchors.rs": {
     "sql:update:events": 1
   },
@@ -2252,6 +2256,9 @@
   },
   "components/store/src/store/workflows/queries.rs": {
     "call:insert_terminal_notice_tx": 1
+  },
+  "components/store/src/store/workflows/rules.rs": {
+    "call:stop_agents": 2
   },
   "components/store/src/store/workspace_documents.rs": {
     "sql:insert_into:draft_document_trash_meta": 1,
@@ -2740,8 +2747,8 @@
     "setting:SESSION_SIDEBAR_DETACHED_PREFIX": 1,
     "setting:SESSION_SPAWNED_FROM_PREFIX": 1,
     "setting:SESSION_SUBAGENT_PARENT_PREFIX": 1,
-    "setting:SESSION_TRASH_KEPT_PREFIX": 1,
     "setting:SESSION_TRASHED_WITH_PREFIX": 1,
+    "setting:SESSION_TRASH_KEPT_PREFIX": 1,
     "store_write:AppendEvent": 3,
     "store_write:Barrier": 1,
     "store_write:ClearAgentSession": 1,
@@ -2865,8 +2872,8 @@
     "setting:SESSION_CREATED_BY_PREFIX": 1,
     "setting:SESSION_SIDEBAR_DETACHED_PREFIX": 2,
     "setting:SESSION_SPAWNED_FROM_PREFIX": 1,
-    "setting:SESSION_TRASH_KEPT_PREFIX": 1,
-    "setting:SESSION_TRASHED_WITH_PREFIX": 1
+    "setting:SESSION_TRASHED_WITH_PREFIX": 1,
+    "setting:SESSION_TRASH_KEPT_PREFIX": 1
   },
   "src/core/session_residency.rs": {
     "call:arm_restored_dispatches": 1,
@@ -2897,8 +2904,8 @@
     "ordering:folders": 15,
     "ordering:sessions": 12,
     "ordering:settings": 2,
-    "setting:SESSION_TRASH_KEPT_PREFIX": 1,
     "setting:SESSION_TRASHED_WITH_PREFIX": 2,
+    "setting:SESSION_TRASH_KEPT_PREFIX": 1,
     "store_write:ReplaceSessionFolders": 1,
     "store_write:SetSessionsTrashed": 1,
     "store_write:UpdateSessionPlacement": 1

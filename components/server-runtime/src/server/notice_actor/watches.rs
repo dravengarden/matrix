@@ -7,7 +7,6 @@ use std::collections::HashMap;
 use crate::matrix_session_rules::work::{Command as ToSession, NoticeSource, Role, Work, WorkKind};
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest as _, Sha256};
 
 use super::{Because, Change, Entry, PREFIX, Reply, Turn, Wake, wave};
 use crate::actor_ledger::Connection;
@@ -59,6 +58,9 @@ pub enum Command {
     /// The user wrote to this session, or another target needs the user: no
     /// result waits any longer.
     Flush,
+    /// Matrix has restarted. Nobody waits for the others any more, and each watch
+    /// ends a day after it began, wherever its row comes from.
+    Resume,
     /// Another session took over the work of this one.
     Move {
         target: String,
@@ -128,7 +130,7 @@ impl Event {
             )
             | Self::Expire { target, prompt } => Some((target, prompt)),
             Self::Moved(watch) | Self::Back(watch) => Some((&watch.target, &watch.prompt)),
-            Self::Command(Command::Flush) | Self::Wave => None,
+            Self::Command(Command::Flush | Command::Resume) | Self::Wave => None,
         }
     }
 }
@@ -148,10 +150,9 @@ fn is(watch: &Watch, key: (&str, &str)) -> bool {
 /// The lease that both sessions of a watch hold.
 #[must_use]
 pub fn work(sender: &str, target: &str, prompt: &str) -> Work {
-    let key = serde_json::to_vec(&(sender, target, prompt)).expect("watch keys serialize");
     Work {
         kind: WorkKind::Watch,
-        id: format!("{:x}", Sha256::digest(key)),
+        id: rows::work_id(sender, target, prompt),
     }
 }
 
@@ -232,6 +233,12 @@ impl Turn<'_> {
                 return Ok(());
             }
             Event::Command(Command::Flush) => return self.release(&mut facts),
+            Event::Command(Command::Resume) => {
+                for watch in facts.all.iter().filter(|watch| watch.result.is_none()) {
+                    self.expire(watch)?;
+                }
+                return self.release(&mut facts);
+            }
             Event::Wave => {
                 let first = facts
                     .all

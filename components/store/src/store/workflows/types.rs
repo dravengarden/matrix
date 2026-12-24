@@ -437,7 +437,7 @@ pub struct WorkflowNoticeRecord {
     pub updated_at_ms: i64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdmitWorkflow {
     pub workflow_id: String,
     pub run_incarnation: String,
@@ -473,7 +473,7 @@ pub enum AdmitWorkflowOutcome {
     MachineConcurrencyLimit,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecordWorkflowEvent {
     pub workflow_id: String,
     pub rpc_id: String,
@@ -494,7 +494,7 @@ pub enum RecordWorkflowEventOutcome {
     WorkflowNotRunning,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SettleWorkflowTerminal {
     pub workflow_id: String,
     pub terminal_state: WorkflowState,
@@ -528,7 +528,7 @@ pub enum RpcReserveOutcome {
     WorkflowNotRunning,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdmitWorkflowAgentRun {
     pub agent_id: String,
     pub workflow_id: String,
@@ -556,7 +556,7 @@ pub struct AdmitWorkflowAgentRun {
     pub now_ms: i64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdmitWorkflowAgentTurn {
     pub workflow_id: String,
     pub agent_id: String,
@@ -586,7 +586,7 @@ pub enum AdmitWorkflowAgentOutcome {
     PermanentCapacityExhausted,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecordWorkflowAgentFinish {
     pub agent_id: String,
     pub turn_seq: i32,
@@ -605,7 +605,7 @@ pub enum RecordWorkflowAgentFinishOutcome {
     AgentNotRunning,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SettleWorkflowAgentTurnEnd {
     pub agent_id: String,
     pub expected_turn_seq: i32,

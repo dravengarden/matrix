@@ -541,3 +541,162 @@ pub(crate) fn random_notice_echoes(
         })
         .collect()
 }
+
+use crate::managed_calls::{
+    Request,
+    lifecycle::{CallError, Placement, Record, State},
+};
+
+/// A review that nobody has started yet. `parent`, `call`, `child` and `request`
+/// are IDs.
+///
+/// # Panics
+/// When these make no valid request.
+#[must_use]
+pub fn managed_call(
+    [parent, call, child, request]: [&str; 4],
+    instruction: &str,
+    notify: bool,
+    now_ms: i64,
+) -> (Record, Request) {
+    let mut labels = serde_json::json!({});
+    if notify {
+        labels["notify"] = "parent".into();
+    }
+    let request = serde_json::json!({
+        "schema": 1, "request_id": request, "purpose": "review", "instruction": instruction,
+        "context": {"scope": "current-worktree"}, "access": "read-only",
+        "conversation": {"mode": "fresh"}, "labels": labels,
+    });
+    let request = Request::parse(request.to_string().as_bytes()).expect("a valid request");
+    let record = Record {
+        schema: 1,
+        call_id: call.into(),
+        request_id: request.request_id.clone(),
+        request_digest: request.digest(),
+        provider: "codex".into(),
+        purpose: request.purpose,
+        access: request.access,
+        labels: request.labels.clone(),
+        placement: Placement {
+            service_id: "svc-1".into(),
+            parent_session_id: parent.into(),
+            parent_revision: "r1".into(),
+            machine_id: session(parent).machine_id,
+            workspace_id: "project".into(),
+            cwd: "/workspace".into(),
+        },
+        child_session_id: child.into(),
+        state: State::Queued,
+        revision: 1,
+        created_at_ms: now_ms,
+        updated_at_ms: now_ms,
+        started_at_ms: None,
+        finished_at_ms: None,
+        configuration: None,
+        provider_account_id: None,
+        input_revision: None,
+        result: None,
+        runtime_machine_id: None,
+        provider_version: None,
+        provider_generation_digest: None,
+        child_cursor: None,
+        input_files: Vec::new(),
+        cancel_requested_at_ms: None,
+        error: None,
+        preset: None,
+        selection: None,
+    };
+    (record, request)
+}
+
+/// The same call one step later. Whether it may go there is not checked.
+#[must_use]
+pub fn managed_call_in(record: &Record, state: State, now_ms: i64) -> Record {
+    let mut next = record.clone();
+    next.state = state;
+    next.revision += 1;
+    next.updated_at_ms = now_ms.max(record.updated_at_ms);
+    if state.terminal() {
+        next.finished_at_ms = Some(next.updated_at_ms);
+    }
+    match state {
+        State::Running => {
+            next.started_at_ms = next.started_at_ms.or(Some(next.updated_at_ms));
+        }
+        State::Completed => {
+            next.input_revision = Some(format!("sha256:{}", "a".repeat(64)));
+            next.result = Some(serde_json::json!({
+                "text": "done",
+                "structured": {"review_complete": now_ms % 2 == 0, "verdict": "approve", "findings": []},
+            }));
+        }
+        State::Failed => next.error = Some(CallError::new("provider_error", None)),
+        _ => {}
+    }
+    next
+}
+
+/// A script of this session on `host-b` whose agents run on `host-a`.
+#[must_use]
+pub fn workflow(id: &str, parent: &str, now_ms: i64) -> super::workflows::types::AdmitWorkflow {
+    super::workflows::types::AdmitWorkflow {
+        workflow_id: id.into(),
+        run_incarnation: format!("run-{id}"),
+        parent_session_id: parent.into(),
+        owner_user_id: String::new(),
+        provider_account_id: String::new(),
+        runtime_machine_id: "host-a".into(),
+        target_machine_id: "host-b".into(),
+        operation_id: format!("op-{id}"),
+        args_hash: "hash".into(),
+        description: "what it does".into(),
+        cwd: "/tmp".into(),
+        script_path: None,
+        admitted_mode_rev: 2,
+        parent_cutoff_seq: 3,
+        trajectory_snapshot_json: "[1]".into(),
+        definitions_json: "{\"a\":1}".into(),
+        sync_wait_reserved: false,
+        sync_wait_owner: None,
+        sync_wait_lease_until_ms: None,
+        deadline_ms: now_ms + 99,
+        now_ms,
+    }
+}
+
+/// An agent of [`workflow`] whose first turn answers `rpc`.
+#[must_use]
+pub fn workflow_agent(
+    id: &str,
+    of: &super::workflows::types::AdmitWorkflow,
+    rpc: &str,
+    now_ms: i64,
+) -> super::workflows::types::AdmitWorkflowAgentRun {
+    super::workflows::types::AdmitWorkflowAgentRun {
+        agent_id: id.into(),
+        workflow_id: of.workflow_id.clone(),
+        parent_session_id: of.parent_session_id.clone(),
+        session_id: format!("child-{id}"),
+        owner_user_id: String::new(),
+        provider_account_id: String::new(),
+        runtime_machine_id: of.runtime_machine_id.clone(),
+        target_machine_id: of.target_machine_id.clone(),
+        create_rpc_id: format!("create-{id}"),
+        rpc_id: rpc.into(),
+        phase_name: None,
+        role: Some("reader".into()),
+        type_name: "t".into(),
+        workspace_mode: super::workflows::types::WorkflowAgentWorkspaceMode::Inherit,
+        workspace_path: "/w".into(),
+        branch_name: None,
+        model: "m".into(),
+        enable_write_tools: false,
+        enable_mcp_tools: false,
+        system_prompt: None,
+        single_shot: false,
+        turn_token: format!("token-{id}"),
+        schema_json: None,
+        now_ms,
+    }
+}

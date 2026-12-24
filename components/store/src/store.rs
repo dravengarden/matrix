@@ -81,7 +81,7 @@ pub use in_flight_prompts::{
 pub use ledger_place::{DomainPlace, LedgerUnavailable};
 pub mod colocated_binding;
 pub mod colocated_recovery;
-mod managed_calls;
+pub mod managed_calls;
 mod memory_settings_migration;
 pub mod notices;
 mod passkey_step_up;
