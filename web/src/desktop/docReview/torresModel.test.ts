@@ -1,9 +1,9 @@
 import { test } from "bun:test";
 import assert from "node:assert/strict";
-import type { UnitState } from "../../vendor/targum/api";
-import type { Row } from "../../vendor/targum/client";
+import type { UnitState } from "../../vendor/torres/api";
+import type { Row } from "../../vendor/torres/client";
 import { segmentDocument } from "./blockSegmenter";
-import { assignUnits, partResult, partsOf, TargumQueue } from "./targumModel";
+import { assignUnits, partResult, partsOf, TorresQueue } from "./torresModel";
 import type { TranslationView } from "./translationModel";
 
 const SOURCE =
@@ -100,7 +100,7 @@ async function opened(
   onRefused = () => {},
 ) {
   const views: TranslationView[] = [];
-  const queue = new TargumQueue(
+  const queue = new TorresQueue(
     { library: "doc:1", path: "a.md", text: SOURCE, frontmatter: true },
     blocks,
     (view) => views.push(view),

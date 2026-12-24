@@ -260,17 +260,18 @@ Its releases use release schema 10, which older readers skip.
   Controller's data directory, with the service's `address` and a `token`. It
   must be a regular file of the Service account with mode 0600, and the address
   loopback, because the token travels over plain HTTP. The Controller follows
-  no redirect and uses no proxy. It reads the file for every request, so replacing the token or
-  removing the file needs no restart; a reader that is refused asks for the
-  state again and falls back to the block route. Neither reaches a log, an API or a
-  Plugin package.
+  no redirect and uses no proxy. It reads the file for every request, so
+  replacing the token or removing the file needs no restart; a reader that is
+  refused asks for the state again and falls back to the block route. Neither
+  reaches a log, an API or a Plugin package.
 - The Controller names the signed-in user on every request and forwards only
   the five document operations, for a user who enabled translation. Leaving a
   document is forwarded for everyone.
 - The service's address, headers and refusals of the Controller never reach
   the browser. Any answer but a stream must be complete within 20 seconds, or
-  the browser gets a 502. Events pass as they arrive; a stream ends after 15 minutes or
-  with the Controller, and the reader's next one is authorized again.
+  the browser gets a 502. Events pass as they arrive; a stream ends after
+  15 minutes or with the Controller, and the reader's next one is authorized
+  again.
 - Text that is still arriving is shown as a draft only beside its source.
   Chinese-only mode keeps the English until the translation is verified.
 - After an edit, the previous translation stays, marked as updating, until the
@@ -288,7 +289,8 @@ Its releases use release schema 10, which older readers skip.
 - Verified-by: `test:components/server-runtime/src/server/doc_translation/translator/tests.rs::an_answer_that_never_finishes_is_unavailable`
 - Verified-by: `test:components/server-runtime/src/server/doc_translation/translator/tests.rs::an_unreachable_service_is_unavailable_without_its_address`
 - Verified-by: `test:components/server-runtime/src/server/doc_translation/translator/tests.rs::events_pass_as_they_come_and_end_with_the_controller`
-- Verified-by: `test:web/src/desktop/docReview/targumModel.test.ts::a block or cell is put together from the translator's finer units`
-- Verified-by: `test:web/src/desktop/docReview/targumModel.test.ts::a unit across the edge of a block leaves that block in English`
-- Verified-by: `test:web/src/desktop/docReview/targumModel.test.ts::the reader opens with the exact source, focuses its screen and streams results`
-- Verified-by: `test:web/src/desktop/docReview/targumModel.test.ts::a lost connection is reported only when it lasts, a refusal at once`
+- Verified-by: `test:web/src/desktop/docReview/torresModel.test.ts::a block or cell is put together from the translator's finer units`
+- Verified-by: `test:web/src/desktop/docReview/torresModel.test.ts::a unit across the edge of a block leaves that block in English`
+- Verified-by: `test:web/src/desktop/docReview/torresModel.test.ts::the reader opens with the exact source, focuses its screen and streams results`
+- Verified-by: `test:web/src/desktop/docReview/torresModel.test.ts::a lost connection is reported only when it lasts, a refusal at once`
+- Verified-by: `manual:Run the spec-review browser conformance suite (web/src/desktop/docReview/specReviewBrowserConformance.isolated.ts) in pinned Firefox and Chromium: a translator disconnected mid-document hands over to the block route.`

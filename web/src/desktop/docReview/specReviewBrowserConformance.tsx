@@ -702,7 +702,7 @@ async function checkStreamingTranslator(render: (child: ReactNode) => void) {
     const { pathname } = new URL(String(input), location.origin);
     if (/\/doc-translation\/(blocks|cached)$/.test(pathname)) blockRoute++;
     if (pathname.endsWith("/doc-translation/translator"))
-      return Response.json({ plugin: { id: "targum", version: "1.0.0" }, connected: true });
+      return Response.json({ plugin: { id: "torres", version: "1.0.0" }, connected: true });
     if (!pathname.includes("/doc-translation/documents")) return prior(input, init);
     if (pathname.endsWith("/documents"))
       return Response.json({ id: "fixture", units, states: [], degraded: null });
@@ -768,6 +768,84 @@ async function checkStreamingTranslator(render: (child: ReactNode) => void) {
   }
 }
 
+/** A translator that is disconnected while a document is open: the reader asks
+ * for its state once more and the Controller's own route takes over. */
+async function checkDisconnectedTranslator(render: (child: ReactNode) => void) {
+  const prior = globalThis.fetch;
+  const source = "The only paragraph.";
+  const units = [{ index: 0, kind: "prose", from: 0, to: source.length, linePrefix: "", key: "a" }];
+  let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
+  let connected = true;
+  let statusReads = 0;
+  let refused = 0;
+  let blockRoute = 0;
+  globalThis.fetch = async (input, init) => {
+    const { pathname } = new URL(String(input), location.origin);
+    if (pathname.endsWith("/doc-translation/translator")) {
+      statusReads++;
+      return Response.json({ plugin: { id: "torres", version: "1.0.0" }, connected });
+    }
+    if (/\/doc-translation\/(blocks|cached)$/.test(pathname)) {
+      const { blocks } = JSON.parse(String(init?.body)) as { blocks: TranslationBlock[] };
+      const translated = pathname.endsWith("/blocks");
+      if (translated) blockRoute++;
+      return Response.json({
+        provider_model: "fixture",
+        results: translated
+          ? blocks.map(({ id, block_hash }) => ({
+              id,
+              block_hash,
+              status: "verified",
+              translated_md: "唯一的一段。",
+            }))
+          : [],
+      });
+    }
+    if (!pathname.includes("/doc-translation/documents")) return prior(input, init);
+    if (!connected) {
+      refused++;
+      return Response.json({ error: { code: "translator_not_connected" } }, { status: 409 });
+    }
+    if (pathname.endsWith("/documents"))
+      return Response.json({ id: "fixture", units, states: [], degraded: null });
+    if (!pathname.endsWith("/events")) return new Response(null, { status: 204 });
+    return new Response(new ReadableStream<Uint8Array>({ start: (own) => void (stream = own) }), {
+      headers: { "Content-Type": "text/event-stream" },
+    });
+  };
+  const reader = () => document.querySelector("[data-ui-doc-review]")?.textContent ?? "";
+  try {
+    render(
+      <DesktopDocReview
+        key="disconnected"
+        kind="message_ref"
+        docPath="reply:fixture-disconnected"
+        title="Session reply"
+        revision="sha256:disconnected"
+        text={source}
+        sessionId={SESSION}
+        initialReadingMode="bilingual"
+        focused
+      />,
+    );
+    await until(() => stream !== undefined, "The reader did not open the translator");
+    check(blockRoute === 0, "A connected translator also used the block route");
+    const before = statusReads;
+    connected = false;
+    stream!.close();
+    await until(
+      () => reader().includes("唯一的一段。"),
+      "The block route did not take over from a disconnected translator",
+    );
+    check(reader().includes(source), "The source was lost with the translator");
+    check(refused > 0, "The reader never saw the refusal");
+    check(statusReads === before + 1, "The reader did not read the state exactly once more");
+    return "A translator disconnected mid-document hands over to the block route after one more state read";
+  } finally {
+    globalThis.fetch = prior;
+  }
+}
+
 export async function runSpecReviewBrowserConformance(
   onlyPinnedDocs = false,
   capture?: () => Promise<void>,
@@ -827,12 +905,14 @@ export async function runSpecReviewBrowserConformance(
     if (onlyPinnedDocs) return await runPinnedDocsBrowserConformance(render, capture);
     // First, while the page has not yet learned that no translator is connected.
     const streaming = await checkStreamingTranslator(render);
+    const disconnected = await checkDisconnectedTranslator(render);
     // Independent of the artifact browser's state: runs before it.
     const degraded = await checkDegradedNotice(render);
     render(<DesktopArtifactBrowser sessionId={SESSION} root="" focused />);
     const results = [
       degraded,
       streaming,
+      disconnected,
       ...(await checkReader(transport, host)),
       ...(await checkSnapshot(transport)),
     ];

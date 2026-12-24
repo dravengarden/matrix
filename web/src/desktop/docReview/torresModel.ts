@@ -1,6 +1,6 @@
 import type { TranslationResult } from "../../api/docTranslationApi";
-import { type ReaderStatus, type Row, TranslationReader } from "../../vendor/targum/client";
-import { assembleRange } from "../../vendor/targum/compose";
+import { type ReaderStatus, type Row, TranslationReader } from "../../vendor/torres/client";
+import { assembleRange } from "../../vendor/torres/compose";
 import { type DocumentBlock, estimatedTokens } from "./blockSegmenter";
 import {
   blockId,
@@ -11,7 +11,7 @@ import {
   type VisibleTranslationRows,
 } from "./translationModel";
 
-/** The document as Targum names it. Its text must be what `blocks` came from. */
+/** The document as Torres names it. Its text must be what `blocks` came from. */
 export interface TranslatedDocument {
   library: string;
   path: string;
@@ -19,7 +19,7 @@ export interface TranslatedDocument {
   frontmatter: boolean;
 }
 
-/** A translatable part of the reader: a block or a table cell. Targum cuts
+/** A translatable part of the reader: a block or a table cell. Torres cuts
  * documents finer, so a part can hold several of its units. */
 export interface Part {
   id: string;
@@ -137,7 +137,7 @@ const WHOLE_DOCUMENT_TOKENS = 27_000;
 /** A short loss of the connection is repaired without a notice. */
 const OFFLINE_NOTICE_MS = 5_000;
 
-export interface TargumOptions {
+export interface TorresOptions {
   fetch: typeof fetch;
   schedule?: (run: () => void) => void;
   url?: string;
@@ -146,8 +146,8 @@ export interface TargumOptions {
   onRefused?: () => void;
 }
 
-/** The reader's connection to Targum, with the interface of TranslationQueue. */
-export class TargumQueue {
+/** The reader's connection to Torres, with the interface of TranslationQueue. */
+export class TorresQueue {
   private readonly reader: TranslationReader;
   private readonly parts: readonly Part[];
   private assigned: Part[] = [];
@@ -165,7 +165,7 @@ export class TargumQueue {
     private readonly document: TranslatedDocument,
     blocks: readonly DocumentBlock[],
     private readonly publish: (view: TranslationView) => void,
-    private readonly options: TargumOptions,
+    private readonly options: TorresOptions,
   ) {
     this.parts = partsOf(blocks);
     this.reader = new TranslationReader({

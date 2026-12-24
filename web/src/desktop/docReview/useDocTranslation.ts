@@ -9,7 +9,7 @@ import { classifyReadFailure } from "../../networkRecovery";
 import { reportClientLog } from "../../observability";
 import type { ReadingMode } from "./annotations";
 import type { DocumentBlock } from "./blockSegmenter";
-import { type TranslatedDocument, TargumQueue } from "./targumModel";
+import { type TranslatedDocument, TorresQueue } from "./torresModel";
 import type { useDocViewport } from "./useDocViewport";
 import {
   admitResults,
@@ -75,7 +75,7 @@ export function useDocTranslation(
   const { streaming, checkAgain } = useStreamingTranslator(mode !== "en");
   const units = useMemo(() => translationUnits(blocks), [blocks]);
   const [state, setState] = useState<{ units: typeof units; view: TranslationView }>();
-  const queue = useRef<TranslationQueue | TargumQueue | null>(null);
+  const queue = useRef<TranslationQueue | TorresQueue | null>(null);
   const view = state?.units === units ? state.view : EMPTY;
   const { capture, mayChange, whenSettled } = viewport;
   useEffect(() => {
@@ -109,7 +109,7 @@ export function useDocTranslation(
       show();
     };
     const owner = streaming
-      ? new TargumQueue({ library, path, text, frontmatter }, blocks, publish, {
+      ? new TorresQueue({ library, path, text, frontmatter }, blocks, publish, {
           fetch: apiFetch,
           schedule: requestAnimationFrame,
           onRefused: checkAgain,
