@@ -51,6 +51,13 @@ async fn a_controller_start_reads_the_library_where_it_is() {
     assert_eq!(main.execute(trashed, []).unwrap(), 1);
     drop(main);
 
+    // A real start refuses a format that it does not read. The library has only
+    // a provisional number yet, so give the ledger one of this release.
+    let ledger = Connection::open(state(dir).join("home.sqlite3")).unwrap();
+    let lower = "UPDATE ledger_use SET reader=min(reader,?)";
+    assert_eq!(ledger.execute(lower, [ledger_format::READER]).unwrap(), 1);
+    drop(ledger);
+
     let args = args(dir);
     std::fs::create_dir_all(&args.data_dir).unwrap();
     let plugins = PluginDir::open(&args.data_dir).unwrap();

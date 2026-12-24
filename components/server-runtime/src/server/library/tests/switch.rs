@@ -43,7 +43,19 @@ async fn start(dir: &Path) -> Controller {
     Box::pin(LATER_RELEASE.scope((), started(dir))).await
 }
 
+/// A real start refuses a format that it does not read. The library has only a
+/// provisional number yet, so give the ledger one of this release.
+fn readable(dir: &Path) {
+    let ledger = state(dir).join("home.sqlite3");
+    if ledger.exists() {
+        let lower = "UPDATE ledger_use SET reader=min(reader,?)";
+        let ledger = Connection::open(ledger).unwrap();
+        ledger.execute(lower, [ledger_format::READER]).unwrap();
+    }
+}
+
 async fn started(dir: &Path) -> Controller {
+    readable(dir);
     let mut args = args(dir);
     args.ledger_reader_floor = Some(dir.join("library-floor.json"));
     std::fs::create_dir_all(&args.data_dir).unwrap();
@@ -156,6 +168,8 @@ async fn seeded(dir: &Path) {
     trash_today(&server, &[], &sessions, 7).await.unwrap();
     server.flushed().await;
     server.stop().await;
+    // A real start refuses running sessions without an account.
+    main_store(dir, "UPDATE sessions SET status='exited'");
     floor_of(dir, ledger_format::LIBRARY);
     let first = start(dir).await;
     first.draft("d1", new_draft("one"), 0).await;
