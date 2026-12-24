@@ -1,9 +1,7 @@
 //! Bound to one broker connection. No declaration, recovery or replay.
 use super::{CoreCommand, Ordering, RemoteRuntime, Shared, WorkerSnapshot, WorkerState, mpsc};
 use crate::acp::AgentCommand;
-use crate::runtime_wire::{
-    BTW_PROTOCOL_VERSION, BtwCapabilities, BtwEventPayload, MAX_BTW_CAUSE_CHARS,
-};
+use crate::runtime_wire::{BTW_PROTOCOL_VERSION, BtwCapabilities, BtwEventPayload};
 use parking_lot::Mutex;
 use std::collections::HashMap;
 
@@ -42,7 +40,6 @@ impl Channel {
                 conversation,
                 BtwEventPayload::Error {
                     message: NOT_RUNNING.into(),
-                    cause: None,
                 },
             );
         }
@@ -178,17 +175,8 @@ pub(super) fn deliver(
     epoch: &str,
     request: String,
     conversation: String,
-    mut event: BtwEventPayload,
+    event: BtwEventPayload,
 ) {
-    if let BtwEventPayload::Error {
-        cause: Some(cause), ..
-    } = &mut event
-    {
-        cause.detail = crate::observability::redact_message(&cause.detail)
-            .chars()
-            .take(MAX_BTW_CAUSE_CHARS)
-            .collect();
-    }
     if super::foreign_session(shared, session) || shared.shutdown.load(Ordering::Acquire) {
         return;
     }

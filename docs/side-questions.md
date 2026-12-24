@@ -14,12 +14,22 @@ with a plain reason and a Retry button that only a person presses.
 ## Failures
 
 The worker turns an ACP error into a plain reason (not available here, sign-in,
-usage limit, session not running) or "The provider could not answer." It
-attaches the ACP code and at most 200 characters of the provider's message, with
-the question and earlier answers replaced by `[text]`. The Controller redacts
-credentials, logs `side question failed` with `session`, `provider`, `acp_code`,
-`cause` and `reason`, and sends clients only the reason. A worker from an older
-release sends no cause, so its log line has only the reason.
+usage limit, session not running) or "The provider could not answer." Clients
+and the Controller get only that reason; the wire carries nothing else.
+
+There are two log lines, joined by the session:
+
+- The worker logs `side question refused by the provider` with `session`,
+  `acp_code`, `reason` and `detail`. `detail` is at most 200 characters of the
+  provider's message: credentials are redacted, the question and earlier answers
+  become `[text]`, and the whole detail is withheld when it still repeats a
+  longer part of them.
+- The Controller logs `side question failed` with `session`, `provider` and
+  `reason`. This line also covers failures without a provider error, such as a
+  timeout or a session that is not running.
+
+A worker from an older release writes no line of its own and reports only
+"Side question failed".
 
 ## Execution-bound Claude Code sessions
 

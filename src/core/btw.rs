@@ -8,11 +8,10 @@ impl Hub {
         session_id: &str,
         request_id: String,
         conversation_id: String,
-        mut event: BtwEventPayload,
+        event: BtwEventPayload,
     ) {
-        if let BtwEventPayload::Error { message, cause } = &mut event {
-            // The cause stays here: a client gets only the plain reason.
-            let cause = cause.take();
+        if let BtwEventPayload::Error { message } = &event {
+            // The worker's own log has the provider's error for this session.
             let provider = self
                 .session_info(session_id)
                 .map(|info| info.meta.provider)
@@ -20,8 +19,6 @@ impl Hub {
             tracing::warn!(
                 session = %session_id,
                 provider = %provider,
-                acp_code = cause.as_ref().map(|c| c.code),
-                cause = cause.as_ref().map_or("", |c| c.detail.as_str()),
                 reason = %message,
                 "side question failed"
             );
@@ -52,7 +49,7 @@ mod tests {
     }
 
     #[test]
-    fn btw_failure_logs_its_cause_and_sends_only_the_reason() {
+    fn btw_failure_logs_session_provider_and_reason() {
         let hub = Hub::new();
         hub.create_local_session(
             "s".into(),
@@ -76,10 +73,6 @@ mod tests {
                 "c".into(),
                 BtwEventPayload::Error {
                     message: "The provider could not answer.".into(),
-                    cause: Some(crate::runtime_wire::BtwErrorCause {
-                        code: -32603,
-                        detail: "bridge closed".into(),
-                    }),
                 },
             );
         });
@@ -88,15 +81,13 @@ mod tests {
             "side question failed",
             "session=s",
             "provider=fixture",
-            "acp_code=-32603",
-            "bridge closed",
+            "The provider could not answer.",
         ] {
             assert!(log.contains(part), "{part} missing in {log}");
         }
         let frame = live.try_recv().unwrap();
         let sent = serde_json::to_string(frame.outbound()).unwrap();
         assert!(sent.contains("The provider could not answer."));
-        assert!(!sent.contains("cause") && !sent.contains("bridge closed"));
     }
 
     #[test]
