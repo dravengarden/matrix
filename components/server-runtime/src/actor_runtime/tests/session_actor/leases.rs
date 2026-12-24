@@ -60,7 +60,10 @@ async fn an_ended_lease_is_a_row_and_no_caller_can_open_it_again() -> Result<()>
     assert!(!state(&host).has_leases());
     // Nor can it say that new work has ended.
     let new = lease("b", grant(), LeaseState::Ended);
-    assert_eq!(answer(give(&host, "new", &new).await?), LeaseState::Granted);
+    assert_eq!(
+        answer(give(&host, "new", &new).await?),
+        LeaseState::Granted
+    );
     drop(host);
 
     let host = sessions(dir.path()).await?;

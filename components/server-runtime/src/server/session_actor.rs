@@ -18,8 +18,8 @@ use crate::home_admission::AdmissionOrigin;
 use crate::matrix_session_rules::{
     Now, Rules as _, Status,
     session::{
-        Ask, Command as Rule, Context, Effect, Event, Facts, Identity, Input, Item, Kind, New,
-        Origin, Refusal, Sent, Session, Stage, State, Text as Given,
+        Ask, Command as Rule, Context, Effect, Event, Facts, Identity, Input, Item, Kind, New, Origin,
+        Refusal, Sent, Session, Stage, State, Text as Given,
     },
     snapshot,
     work::{LeaseState, Work},
