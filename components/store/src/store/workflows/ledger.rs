@@ -479,11 +479,9 @@ fn fits(whole: &Whole) -> Result<()> {
     );
     let own = |agent: &Agent| agent.parent_session_id == record.parent_session_id;
     ensure!(run.agents.iter().all(own), "an agent of another session");
-    let mut seqs = whole.events.iter().map(|event| event.seq);
-    ensure!(
-        (1..=run.event_count).all(|seq| seqs.next() == Some(seq)),
-        "an event is missing"
-    );
+    for (seq, event) in (1..).zip(&whole.events) {
+        ensure!(event.seq == seq, "event {seq} is missing");
+    }
     Ok(())
 }
 
@@ -499,7 +497,7 @@ impl Domain for WorkflowTables {
         let StorageBackend::Sqlite(db) = &store.backend else {
             bail!("only the workflows of a SQLite Store move")
         };
-        let mut rows = Vec::new();
+        let (mut rows, mut refused) = (Vec::new(), Vec::new());
         for record in db.all_workflows().await? {
             let id = record.workflow_id.clone();
             let receipts = db.workflow_rpc_receipts(&id).await?;
@@ -538,9 +536,14 @@ impl Domain for WorkflowTables {
                 },
                 events,
             };
-            fits(&whole).with_context(|| format!("the workflow {id} cannot move"))?;
+            if let Err(why) = fits(&whole) {
+                let session = &whole.entry.run.record.parent_session_id;
+                refused.push(format!("the workflow {id} of session {session}: {why:#}"));
+            }
             rows.push(whole);
         }
+        // All of them, so that nobody has to try again to find the next one.
+        ensure!(refused.is_empty(), "cannot move: {}", refused.join("; "));
         Ok(rows)
     }
 

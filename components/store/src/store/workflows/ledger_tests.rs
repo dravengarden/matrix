@@ -175,36 +175,44 @@ async fn workflows_move_as_they_are() {
 #[tokio::test]
 async fn what_does_not_fit_is_refused() {
     for (change, why) in [
-        ("", "may still take the result"),
+        ("", "its caller may still take the result"),
         (
             "UPDATE workflow_agents SET parent_session_id='b'",
             "an agent of another session",
         ),
-        ("UPDATE workflow_events SET seq=2", "an event is missing"),
+        ("UPDATE workflow_events SET seq=2", "event 1 is missing"),
         (
             "INSERT INTO workflow_notices(completion_id,workflow_id,parent_session_id,
                  clear_generation,state,notice_text,created_at_ms,updated_at_ms)
              VALUES ('workflow-notice:w','w','a',0,'enqueued','x',1,1)",
-            "but it is not over",
+            "its session has a notice, but it is not over",
         ),
     ] {
         let main = Main::new().await;
         main.running("w", "a", true).await;
-        assert_eq!(main.rows().await.unwrap().len(), 1);
+        main.running("v", "a", true).await;
+        assert_eq!(main.rows().await.unwrap().len(), 2);
         if change.is_empty() {
             main.end("w").await;
+            main.end("v").await;
         } else {
             main.sql(change);
         }
         let refused = format!("{:#}", main.rows().await.unwrap_err());
         assert!(
-            refused.contains("the workflow w") && refused.contains(why),
+            refused.contains(&format!("the workflow w of session a: {why}")),
             "{refused}"
         );
+        // Every one that keeps the others back is named.
+        let both = !change.starts_with("INSERT");
+        assert_eq!(refused.contains("the workflow v"), both, "{refused}");
         if change.is_empty() {
-            let told = main.store.release_sync_wait_and_enqueue("w", "boot", 21);
-            assert!(told.await.unwrap());
-            assert!(main.rows().await.unwrap()[0].entry.told);
+            for id in ["w", "v"] {
+                let told = main.store.release_sync_wait_and_enqueue(id, "boot", 21);
+                assert!(told.await.unwrap());
+            }
+            let rows = main.rows().await.unwrap();
+            assert!(rows.iter().all(|whole| whole.entry.told));
         }
     }
 }

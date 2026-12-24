@@ -3022,7 +3022,8 @@ receipts of requests, and events. Open ones move in the state that they have, an
 import sends and starts nothing. Whether the last Controller had asked the Machine to
 start one is not known, so each counts as asked. The move is refused if a caller may
 still take a result, a workflow has a notice but is not over, an agent belongs to
-another session, or an event is missing.
+another session, or an event is missing. The error names every such workflow, its
+session and the reason, so the next attempt needs no guess.
 
 Before it is switched on:
 
@@ -3034,8 +3035,9 @@ Before it is switched on:
 3. The account is checked in the commit of the caller (Stage 10). Until then the host
    checks it before.
 4. Subagents and swarms stay in the main Store until Stage 10. The room on a Machine
-   is then counted over both places, and two starts at the same moment could go past
-   the limit by one. Their admissions need one lock in the Controller until then.
+   is then counted over both places. Without more, two starts at the same moment could
+   go past the limit. So the switch has one condition: all admissions of children, in
+   both places, take one lock in the Controller. It is built with the switch.
 5. The end of an account revocation, Clear, purge and Trash read or change the old
    tables.
 6. The agents are sessions, and move with the sessions.
