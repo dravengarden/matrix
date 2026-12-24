@@ -5,8 +5,10 @@ use super::{StorageBackend, Store};
 use crate::store::observed_sql as sql;
 
 pub mod clears;
+pub mod home;
 pub mod interactions;
 pub mod order;
+pub mod rules;
 #[cfg(any(test, feature = "test-support"))]
 #[allow(clippy::unwrap_used)]
 pub mod sequence;
