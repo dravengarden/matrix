@@ -8,6 +8,8 @@ use serde_json::Value;
 use super::eval_sources::read_source;
 use super::{StorageBackend, Store, observed_sql as sql};
 
+#[cfg(test)]
+mod contract_tests;
 mod postgres;
 mod sqlite;
 
