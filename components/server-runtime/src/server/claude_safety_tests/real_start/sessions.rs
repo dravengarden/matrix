@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use super::*;
 use crate::core::{NamedReleaseCarry, PromptAdmission};
 use crate::matrix_session_rules::session::{Command as Rule, Release};
+use crate::model::Delivery;
 use crate::prompt_origin::RequestCaller;
 use crate::server::actor_commands::{ActorCommand, Answer};
 use crate::server::claude_safety_tests::moved_session::owner;
@@ -586,6 +587,86 @@ fn one_free_connection_is_enough_for_a_move_a_command_and_the_way_back() {
     gone(dir);
 }
 
+/// A draft comes due while the session is in the Trash. Nothing leaves then, after
+/// a crash, after the restore or after the return, until a person sends it.
+#[test]
+fn a_session_in_the_trash_moves_restarts_and_comes_back_without_a_send() {
+    let directory = tempfile::tempdir().unwrap();
+    let (dir, machine) = (directory.path(), Machine::default());
+    process(seeded(dir, &machine));
+    process(prepared(dir, &machine, false));
+    let kept = [Vec::new(), vec!["draft".to_owned(), "later".to_owned()]];
+    let scheduled = |controller: &HubController| {
+        let hub = controller.hub();
+        let (_, drafts) = hub.queue_and_drafts(MOVED, |_| true).unwrap();
+        drafts.iter().any(|draft| draft.schedule.is_some())
+    };
+    process(async {
+        let controller = runs(dir, &machine).await;
+        let hub = controller.hub();
+        let due = crate::server::automations::now_ms() + 5_000;
+        hub.schedule_draft(
+            MOVED,
+            None,
+            Some("later".into()),
+            "later".into(),
+            Vec::new(),
+            due,
+            Delivery::Back,
+            &RequestCaller::Person,
+        );
+        let gone = [MOVED.to_owned()];
+        session_trash::trash(controller.state(), &owner(), &[], &gone)
+            .await
+            .unwrap();
+        shifts(&controller, dir, "home").await;
+        assert!(hub.is_actor_session(MOVED) && hub.session_is_trashed(MOVED));
+        assert!(scheduled(&controller));
+        controller.end(End::Crash).await;
+        // It comes due while no Controller runs.
+        let left = u64::try_from(due - crate::server::automations::now_ms()).unwrap_or(0);
+        tokio::time::sleep(Duration::from_millis(left)).await;
+    });
+    for restored in [false, true] {
+        gone(dir);
+        process(async {
+            let controller = runs(dir, &machine).await;
+            let hub = controller.hub();
+            assert!(hub.is_actor_session(MOVED) && hub.session_is_trashed(MOVED));
+            until("it is kept", async || !scheduled(&controller)).await;
+            assert_eq!(items(&controller), kept);
+            nothing_leaves(&machine, 0).await;
+            if restored {
+                let back = [MOVED.to_owned()];
+                session_trash::restore(controller.state(), &owner(), &[], &back).unwrap();
+                assert!(!hub.session_is_trashed(MOVED));
+                assert!(hub.store_barrier().unwrap().await.unwrap().unwrap());
+                nothing_leaves(&machine, 0).await;
+            }
+            controller.end(End::Crash).await;
+        });
+    }
+    gone(dir);
+    process(async {
+        let controller = runs(dir, &machine).await;
+        let hub = controller.hub();
+        assert!(hub.is_actor_session(MOVED) && !hub.session_is_trashed(MOVED));
+        nothing_leaves(&machine, 0).await;
+        // The way back in the Trash as well.
+        let gone = [MOVED.to_owned()];
+        session_trash::trash(controller.state(), &owner(), &[], &gone)
+            .await
+            .unwrap();
+        shifts(&controller, dir, "main").await;
+        assert!(!hub.is_actor_session(MOVED) && hub.session_is_trashed(MOVED));
+        assert_eq!(items(&controller), kept);
+        assert!(!scheduled(&controller));
+        nothing_leaves(&machine, 0).await;
+        controller.end(End::Release).await;
+    });
+    gone(dir);
+}
+
 /// A session that cannot come back is deleted on neither side, and a later round
 /// of the Trash deletes it after its return.
 #[test]
@@ -598,11 +679,13 @@ fn a_deletion_waits_until_the_session_is_back() {
         let controller = runs(dir, &machine).await;
         let (state, hub) = (controller.state(), controller.hub());
         shifts(&controller, dir, "home").await;
-        let edit = Rule::Edit {
-            id: Some(first_draft(&controller)),
-            token: Some("somebody".to_owned()),
-        };
-        give(&controller, edit).await;
+        // The message that holds the queue is still on its way.
+        let store = controller.store();
+        let sender = owner().user_id;
+        let sent = store.admit_agent_operation(&sender, MOVED, "send:hold", "hash");
+        sent.await.unwrap();
+        let operation = "hold".to_owned();
+        give(&controller, Rule::HoldDelivery { operation }).await;
         let gone = [MOVED.to_owned()];
         let trashed = session_trash::trash(state, &owner(), &[], &gone).await;
         trashed.unwrap();
@@ -613,7 +696,7 @@ fn a_deletion_waits_until_the_session_is_back() {
         })
         .await;
         let (_, waits) = deleting::waiting(state).remove(0);
-        assert!(waits.reason.unwrap().contains("editing"));
+        assert!(waits.reason.unwrap().contains("delivery_hold"));
         assert!(hub.is_actor_session(MOVED) && hub.session_info(MOVED).is_some());
         assert!(hub.store_barrier().unwrap().await.unwrap().unwrap());
         controller.end(End::Crash).await;
@@ -626,7 +709,10 @@ fn a_deletion_waits_until_the_session_is_back() {
         assert!(hub.is_actor_session(MOVED));
         assert_eq!(deleting::waiting(state).len(), 1);
         // Its time in the Trash is not over, but somebody asked for it.
-        // The editor is gone with the process.
+        let answer = serde_json::json!({"status": "unknown"});
+        let (store, sender) = (controller.store(), owner().user_id);
+        let over = store.finish_agent_operation(&sender, MOVED, "send:hold", &answer);
+        over.await.unwrap();
         until("it is deleted", async || {
             session_trash::retention_pass(state, 0).await;
             hub.session_info(MOVED).is_none()

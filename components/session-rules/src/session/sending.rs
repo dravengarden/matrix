@@ -221,6 +221,7 @@ impl Turn<'_> {
     /// An owner acted: automatic prompts may start a worker again.
     pub(super) fn owner_turn(&mut self) {
         self.lift_hold();
+        self.s.unattended = 0;
         self.events.push(Event::OwnerTurn);
     }
 
@@ -242,6 +243,7 @@ impl Turn<'_> {
             (at_ms <= now).then_some(Effect::Wake { id, at_ms })
         });
         self.effects.extend(due);
+        self.wakeup_is_due_again();
     }
 
     /// Only a stop of something that runs, or was cut off, means anything.
@@ -697,6 +699,18 @@ impl Turn<'_> {
         }
         if over {
             self.awaits_target(false);
+        }
+        // The Trash came while a timer's prompt was about to leave. It is one that
+        // came due there, so a restore does not send it.
+        if self.s.trash.refuses_work() && sent.item.kind == Kind::Timer {
+            self.s.drafts.push(Item {
+                kind: Kind::Prompt,
+                by: None,
+                request: None,
+                ..sent.item
+            });
+            self.events.push(Event::TimersMissed);
+            return Ok(());
         }
         let at = queue::return_position(head_requested).min(self.s.queue.len());
         let request = self.request(request::Command::Returned {

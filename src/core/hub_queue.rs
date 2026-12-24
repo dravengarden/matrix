@@ -1367,7 +1367,10 @@ impl Hub {
             let Some(s) = sessions.get_mut(session_id) else {
                 return false;
             };
-            if s.editing_epoch != epoch || s.editing.as_deref() != Some(id) {
+            // A session that was an actor's in between names a recovery draft in
+            // two ways.
+            let row = |open: &str| open == id || open.strip_prefix("recovery-") == Some(id);
+            if s.editing_epoch != epoch || !s.editing.as_deref().is_some_and(row) {
                 return false;
             }
             s.editing = None;

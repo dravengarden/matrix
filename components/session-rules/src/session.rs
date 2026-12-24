@@ -15,6 +15,7 @@ mod notices;
 mod sending;
 mod transfers;
 mod trashing;
+mod wakeups;
 mod wrapping;
 
 use serde::{Deserialize, Serialize};
@@ -29,6 +30,7 @@ pub use items::{CameBack, Delivery, Editor, Item, Kind, Origin, Schedule, Steere
 pub use leases::{Ask as LeaseAsk, Lease, Stage as LeaseStage};
 pub use notices::{Row as NoticeRow, Told};
 pub use transfers::{Ask, HeldDraft};
+pub use wakeups::Wakeup;
 pub use wrapping::Refusal as WrapUpRefusal;
 
 /// What does not change while the session exists.
@@ -99,6 +101,10 @@ pub struct State {
     pub requests: request::State,
     pub paused: bool,
     pub trash: trash::State,
+    /// It left the Trash, and what came due there is not settled yet. See
+    /// [`Command::KeepMissed`].
+    #[serde(default)]
+    pub restored: bool,
     /// The operation that reserved the session.
     #[serde(default)]
     pub reserved_by: Option<String>,
@@ -142,11 +148,24 @@ pub struct State {
     /// Counts the Clears. A notice of an earlier conversation is not sent.
     #[serde(default)]
     pub clear_generation: u64,
+    /// The wakeup that the agent asked for.
+    #[serde(default)]
+    pub wakeup: Option<Wakeup>,
+    /// The wakeups since the owner's last turn. See [`super::schedule::unattended`].
+    #[serde(default)]
+    pub unattended: u32,
     /// The session that supervises this one. Always empty for now.
     pub supervisor: Option<String>,
 }
 
 impl State {
+    /// What the Hub, which keeps the Trash, says of the session now. The state may
+    /// be older, so a restore that nobody told it of is seen here.
+    pub fn in_trash(&mut self, now: trash::State) {
+        self.restored |= self.trash.trashed.is_some() && now.trashed.is_none();
+        self.trash = now;
+    }
+
     #[must_use]
     pub fn new(identity: Identity, status: Status) -> Self {
         Self {
@@ -158,6 +177,7 @@ impl State {
             requests: request::State::default(),
             paused: false,
             trash: trash::State::default(),
+            restored: false,
             reserved_by: None,
             clear: None,
             moving: false,
@@ -178,6 +198,8 @@ impl State {
             leases: Vec::new(),
             notices: Vec::new(),
             clear_generation: 0,
+            wakeup: None,
+            unattended: 0,
             supervisor: None,
         }
     }
@@ -602,6 +624,22 @@ pub enum Command {
     Cleared {
         generation: u64,
     },
+    /// The agent asks to be woken. The text comes with it.
+    ArmWakeup {
+        id: String,
+        at_ms: i64,
+    },
+    /// `cmid` is the message ID that its prompt gets.
+    WakeupDue {
+        id: String,
+        at_ms: i64,
+        cmid: String,
+    },
+    /// The owner took part in the running turn, without a prompt of its own.
+    HumanTurn,
+    /// A timer came due in the Trash, or the session was just restored. What is
+    /// due by now is not sent any more.
+    KeepMissed,
     /// The session is being deleted, or that was given up.
     Close {
         on: bool,
@@ -677,6 +715,11 @@ pub enum Effect {
     /// makes the wake stale, so nothing has to be cancelled.
     Wake {
         id: String,
+        at_ms: i64,
+    },
+    /// Wake the session at this time for its wakeup. A later one makes this
+    /// wake stale.
+    WakeUp {
         at_ms: i64,
     },
     /// Store the new state of this lease. The row stays until the session is
@@ -935,6 +978,7 @@ impl Turn<'_> {
                 Ok(())
             }
             Command::Supervise { new, by, pair } => self.supervise(new, by, pair),
+            Command::KeepMissed => self.library(Command::KeepMissed),
             command @ (Command::Reserve { .. } | Command::Release { .. }) => self.library(command),
             Command::Lease { work, ask, stored } => self.lease(work, ask, stored),
             command @ (Command::Tell { .. }
@@ -942,6 +986,9 @@ impl Turn<'_> {
             | Command::Round { .. }
             | Command::Drop { .. }
             | Command::Cleared { .. }) => self.notices(command),
+            command @ (Command::ArmWakeup { .. }
+            | Command::WakeupDue { .. }
+            | Command::HumanTurn) => self.wakes_up(command),
             Command::Close { on } => {
                 self.s.trash.closing = on;
                 Ok(())

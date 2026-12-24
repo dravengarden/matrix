@@ -102,11 +102,14 @@ impl SessionActor {
     fn takes(&self, id: &str, now_ms: i64, import: Import) -> Result<Decision<Value, Reply>> {
         let Import {
             generation,
-            state,
+            mut state,
             texts,
             ids,
             transfers,
         } = import;
+        if let Some(trash) = self.hub.as_ref().and_then(|hub| hub.trash_facts(id)) {
+            state.in_trash(trash);
+        }
         let bodies = texts.iter().map(|(item, text)| {
             let json = serde_json::to_string(text)?;
             Ok((item.clone(), Body::stage(&self.cas, json)?))
