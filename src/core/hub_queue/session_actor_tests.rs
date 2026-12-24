@@ -158,6 +158,7 @@ impl Pair {
     /// the worker, its turns and a stop.
     fn reported(provider: &str) -> Self {
         let mut pair = Self::new(provider);
+        pair.hub.keep_rows_beside_actor();
         pair.reports = Some(pair.hub.listen_for_actors());
         pair.show();
         pair
@@ -383,7 +384,7 @@ impl Pair {
 
     /// One random step on both sides.
     fn step(&mut self, dice: &mut Dice) -> String {
-        let choice = dice.roll(31);
+        let choice = dice.roll(33);
         let (caller, by) = Self::caller(dice);
         let queued = dice.pick(&Self::ids(&self.state.queue));
         let draft = dice.pick(&Self::ids(&self.state.drafts));
@@ -491,11 +492,33 @@ impl Pair {
                 self.heard(Command::StopOver)
             }
             28 | 29 => self.maintain(),
+            30 | 31 => self.first(dice, &caller, by),
             _ => self.hold_or_clear(dice, &caller, by),
         };
         self.check(sent, &name);
         self.show();
         name
+    }
+
+    /// Before everything that waits, and `now` as `submit_command` does it.
+    fn first(&mut self, dice: &mut Dice, caller: &RequestCaller, by: Origin) -> Option<String> {
+        let (_, text, new) = self.new_text();
+        let now = dice.roll(2) == 0;
+        let (given, cmid) = (text.clone(), new.cmid.clone());
+        let taken = (self.hub).force_submit_admission(S, given, vec![], cmid, now, caller);
+        if now {
+            let runs = matches!(self.state.status, RuleStatus::Busy | RuleStatus::Starting);
+            if !(runs && taken == PromptAdmission::Accepted { interrupt: true }) {
+                self.hub.drain_now(S, caller);
+            }
+        }
+        let command = Command::SubmitFirst {
+            new,
+            origin: Some(by.clone()),
+            by,
+            now,
+        };
+        self.actor(command, Some(&text))
     }
 
     fn edit_queued(

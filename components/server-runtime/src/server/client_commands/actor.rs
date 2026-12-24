@@ -729,3 +729,7 @@ impl Client<'_> {
         done
     }
 }
+
+#[cfg(test)]
+#[path = "actor_tests.rs"]
+mod tests;

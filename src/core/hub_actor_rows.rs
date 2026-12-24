@@ -314,3 +314,7 @@ impl ShownRows {
         Self { value, confirmed }
     }
 }
+
+#[cfg(test)]
+#[path = "hub_actor_rows_tests.rs"]
+mod tests;
