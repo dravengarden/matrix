@@ -208,6 +208,7 @@ fn found(session: Option<ProductUserSession>, now: i64) -> Option<(String, bool,
     })
 }
 
+#[allow(clippy::too_many_lines)] // one recorded sequence of steps
 async fn sessions(b: &mut Book) {
     let (s, now) = (b.store.clone(), b.now);
     let (a, z) = (id("a"), id("b"));
@@ -353,7 +354,7 @@ async fn admission(b: &mut Book) {
         ("no limit", 0, true, false),
     ] {
         let mut row = b.session(name, "a", HOUR);
-        row.last_seen_at_ms += b.steps.len() as i64;
+        row.last_seen_at_ms += i64::try_from(b.steps.len()).unwrap();
         b.step(
             &format!("admit {name}"),
             s.admit_user_session(&row, limit, enforce, newest),
@@ -493,6 +494,7 @@ async fn tokens(b: &mut Book) {
     .await;
 }
 
+#[allow(clippy::too_many_lines)] // one recorded sequence of steps
 async fn devices(b: &mut Book) {
     let s = b.store.clone();
     let now = b.now;
@@ -618,6 +620,7 @@ async fn devices(b: &mut Book) {
     }
 }
 
+#[allow(clippy::too_many_lines)] // one recorded sequence of steps
 async fn passkeys(b: &mut Book) {
     let s = b.store.clone();
     let now = b.now;
