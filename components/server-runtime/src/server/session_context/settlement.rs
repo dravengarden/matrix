@@ -62,6 +62,7 @@ async fn pass(state: &Arc<AppState>, known: &mut HashSet<String>) {
     for id in known.difference(&current) {
         state.hub.resume_handoff_held_work(id);
     }
+    passing::follow_all(state).await;
     *known = current;
 }
 
@@ -119,6 +120,7 @@ async fn settle(state: &Arc<AppState>, id: &str) {
             false
         }
     };
+    let relayed = passing::follow(state, id).await && relayed;
     let woken = state.hub.move_wakeup(id, &successor);
     let Ok(context) = crate::session_context::read(&state.hub, id) else {
         return;
@@ -244,4 +246,4 @@ pub(super) async fn return_work(state: &Arc<AppState>, id: &str) -> Option<Strin
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

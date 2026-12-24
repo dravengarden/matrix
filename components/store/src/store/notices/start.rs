@@ -5,6 +5,7 @@ use anyhow::{Context as _, Result, ensure};
 use tokio::sync::watch;
 
 use super::{
+    handoffs::Handoff,
     ledger::{self as rows, NoticeTables, Open},
     rules::{Answers, Notice, Question, Step},
     watches,
@@ -62,6 +63,9 @@ pub trait NoticeCommands: Send + Sync {
     fn follow<'a>(&'a self, session: &'a str, page: Page) -> Said<'a, Followed>;
     /// Say something about a watch of this session.
     fn watch<'a>(&'a self, session: &'a str, command: watches::Command) -> Said<'a, ()>;
+    /// Another session took over, or this one is to be purged. False while something
+    /// is still on its way: ask again.
+    fn handoff<'a>(&'a self, session: &'a str, handoff: Handoff) -> Said<'a, bool>;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -4,7 +4,7 @@ use crate::prompt_origin::RequestCaller;
 use crate::server::capability_exposure::test_support::{Fixture, OWNER_ID};
 use crate::server::peer_notices::{handoff::start_watch_for_test, tests as peer_tests};
 
-struct Harness {
+pub(in crate::server::session_context) struct Harness {
     fixture: Fixture,
     stop: tokio::sync::watch::Sender<bool>,
     writer: tokio::task::JoinHandle<()>,
@@ -12,7 +12,7 @@ struct Harness {
 }
 
 impl Harness {
-    async fn new(ids: &[&str]) -> Self {
+    pub(in crate::server::session_context) async fn new(ids: &[&str]) -> Self {
         let mut fixture = peer_tests::fixture().await;
         for id in ids {
             fixture.add(id, "codex", false).await;
@@ -29,7 +29,7 @@ impl Harness {
         }
     }
 
-    fn state(&self) -> &Arc<AppState> {
+    pub(in crate::server::session_context) fn state(&self) -> &Arc<AppState> {
         &self.fixture.state
     }
 
@@ -44,7 +44,12 @@ impl Harness {
         );
     }
 
-    async fn accept(&self, source: &str, destination: &str, kept: Option<&str>) {
+    pub(in crate::server::session_context) async fn accept(
+        &self,
+        source: &str,
+        destination: &str,
+        kept: Option<&str>,
+    ) {
         let state = self.state();
         let delivery = Delivery {
             operation: format!("op-{destination}"),
@@ -67,13 +72,13 @@ impl Harness {
         state.hub.refresh_handoffs(Some(source));
     }
 
-    async fn settle_source(&self, source: &str) {
+    pub(in crate::server::session_context) async fn settle_source(&self, source: &str) {
         let lock = write_lock(source);
         let _guard = lock.lock().await;
         settle_promptly(self.state(), source).await;
     }
 
-    async fn pass(&mut self) {
+    pub(in crate::server::session_context) async fn pass(&mut self) {
         let mut known = std::mem::take(&mut self.known);
         pass(self.state(), &mut known).await;
         self.known = known;
@@ -113,7 +118,7 @@ impl Harness {
             .unwrap()
     }
 
-    async fn finish(self) {
+    pub(in crate::server::session_context) async fn finish(self) {
         self.stop.send(true).unwrap();
         self.writer.await.unwrap();
     }

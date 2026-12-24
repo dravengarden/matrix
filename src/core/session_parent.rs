@@ -182,6 +182,29 @@ impl<'a> SidebarHandoffs<'a> {
     }
 }
 
+impl Hub {
+    /// For each of these sessions that is still there: the one that its notices go
+    /// to next, as if none of `gone` were there any more. See
+    /// [`Continuations::next_hop`].
+    #[must_use]
+    pub fn next_hops(&self, sessions: &[String], gone: &[String]) -> Vec<(String, Option<String>)> {
+        let all = self.inner.sessions.lock();
+        let settings = self.inner.settings.lock();
+        let purged = self.inner.purged_sidebar_continuations.lock();
+        let view = SidebarHandoffs {
+            sessions: &all,
+            settings: &settings,
+            purged: &purged,
+        };
+        let continuations = view.continuations();
+        let hop = |id: &String| {
+            let next = continuations.next_hop((&view).row(id)?, gone);
+            Some((id.clone(), next.map(str::to_owned)))
+        };
+        sessions.iter().filter_map(hop).collect()
+    }
+}
+
 /// Walk the ancestors a reader sees, nearest first, returning the root.
 fn walk_parents<'a>(
     sessions: &'a HashMap<String, Session>,
