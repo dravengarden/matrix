@@ -24,6 +24,16 @@ pub struct Output {
     pub skipped: Option<SkipReason>,
 }
 
+/// What the Controller does to the rows without an event. A repeated one has no
+/// effect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Change {
+    /// The rows below never change again, because a fork is about to show them.
+    Freeze { before_seq: u64 },
+    /// The conversation was cleared, and a new one begins at `from`.
+    Clear { from: u64 },
+}
+
 /// One step of a session's history: a worker event with everything that it
 /// caused, or one change by the Controller.
 #[derive(Debug, Clone, Default)]
@@ -33,6 +43,8 @@ pub struct Decided {
     /// Sequences whose event must not be kept, although it counts.
     pub without_row: BTreeSet<u64>,
     pub output: Option<Output>,
+    /// Alone in its step.
+    pub change: Option<Change>,
 }
 
 /// Why a step does not fit the record.
@@ -103,6 +115,28 @@ impl SessionWriter {
         self.next_seq = envelope.seq + 1;
     }
 
+    fn change(&mut self, change: Change, now_ms: i64) -> Result<bool, Refusal> {
+        let (Change::Freeze { before_seq: at } | Change::Clear { from: at }) = change;
+        let expected = self.next_seq;
+        match change {
+            Change::Freeze { .. } if at <= self.blocks.freeze_floor() => return Ok(false),
+            Change::Clear { .. } if at <= self.starts_at => return Ok(false),
+            Change::Freeze { .. } if at <= expected => {
+                let step = self.blocks.step(Input::Freeze { before_seq: at });
+                self.apply(step, None, 0, now_ms);
+            }
+            Change::Clear { .. } if at == expected => self.clear(now_ms),
+            _ => {
+                return Err(Refusal::Gap {
+                    expected,
+                    found: at,
+                });
+            }
+        }
+        self.due_by(now_ms);
+        Ok(true)
+    }
+
     fn append(&mut self, envelope: Envelope, admitted: Option<&Admitted>, now_ms: i64) {
         let seq = envelope.seq;
         self.note(&envelope);
@@ -149,6 +183,12 @@ impl TranscriptWriter {
         let checkpoint = now_ms.saturating_add(self.policy.checkpoint_ms);
         let limit = self.policy.commit_bytes;
         let session = self.sessions.get_mut(session_id).ok_or(Refusal::NotKept)?;
+        if let Some(change) = step.change {
+            if !step.events.is_empty() || step.output.is_some() {
+                return Err(Refusal::Mixed);
+            }
+            return session.change(change, now_ms);
+        }
         let (mut expected, mut repeated, mut new) = (session.next_seq, false, false);
         for envelope in &mut step.events {
             if envelope.session_id != session_id {

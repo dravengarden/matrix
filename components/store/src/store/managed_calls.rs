@@ -4,6 +4,7 @@ mod approvals;
 mod history;
 pub mod ledger;
 mod notice_delivery;
+pub(in crate::store) use notice_delivery::joined_a_turn;
 mod peer_approval_notices;
 pub mod rules;
 mod wait_observation;

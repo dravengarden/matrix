@@ -2450,19 +2450,21 @@ impl PostgresStorage {
         session_id: &str,
         queue: &[QueuedMessage],
         drafts: &[QueuedMessage],
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let mut queue_json = serde_json::to_value(queue).context("serialize queue")?;
         let mut drafts_json = serde_json::to_value(drafts).context("serialize drafts")?;
         strip_nul(&mut queue_json);
         strip_nul(&mut drafts_json);
-        sql::query("UPDATE sessions SET queue = $1, drafts = $2, updated_at = now() WHERE id = $3")
-            .bind(&queue_json)
-            .bind(&drafts_json)
-            .bind(session_id)
-            .execute(&self.pool)
-            .await
-            .with_context(|| format!("UPDATE session pending {session_id}"))?;
-        Ok(())
+        let updated = sql::query(
+            "UPDATE sessions SET queue = $1, drafts = $2, updated_at = now() WHERE id = $3",
+        )
+        .bind(&queue_json)
+        .bind(&drafts_json)
+        .bind(session_id)
+        .execute(&self.pool)
+        .await
+        .with_context(|| format!("UPDATE session pending {session_id}"))?;
+        Ok(updated.rows_affected() > 0)
     }
 
     /// Drop a session's persisted wakeup (it fired, or was dropped).
@@ -3614,5 +3616,7 @@ pub use fixtures::TestPool;
 
 #[cfg(test)]
 mod auth_decisions_tests;
+#[cfg(test)]
+mod hold_reader_tests;
 #[cfg(test)]
 mod storage_contract_tests;

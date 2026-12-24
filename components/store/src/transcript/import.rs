@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use rusqlite::{Connection, OptionalExtension as _, params};
 use sha2::{Digest as _, Sha256};
 
@@ -27,15 +27,11 @@ use crate::ledger_format::{self, TRANSCRIPTS};
 use crate::persistence::blocks::OpenKind;
 use crate::persistence::take_persisted_cmid;
 use crate::store::Store;
-use crate::store::transcript_source::{OldRow, TranscriptHead};
+use crate::store::transcript_source::{MOVABLE, OldRow, TranscriptHead, staying};
 use crate::transcript_anchors::anchor_key;
 
 /// How much of the old rows one step reads, compares and writes.
 const STEP_BYTES: usize = 1024 * 1024;
-
-/// Sessions of this Provider do not move in this release, whatever else the
-/// session used. They come last, in a release of their own.
-const STAYS: &str = "claude-code";
 
 type Tx<'a> = CoreTx<'a, TranscriptTables>;
 
@@ -45,6 +41,8 @@ type Tx<'a> = CoreTx<'a, TranscriptTables>;
 pub struct Gate {
     floor: PathBuf,
     writes: &'static [u32],
+    /// The Providers whose sessions may move.
+    providers: &'static [&'static str],
 }
 
 impl Gate {
@@ -54,6 +52,7 @@ impl Gate {
         Self {
             floor,
             writes: ledger_format::WRITES,
+            providers: MOVABLE,
         }
     }
 
@@ -63,7 +62,14 @@ impl Gate {
         Self {
             floor,
             writes: &[TRANSCRIPTS],
+            providers: MOVABLE,
         }
+    }
+
+    /// The gate of a later release with a longer list.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn moving(self, providers: &'static [&'static str]) -> Self {
+        Self { providers, ..self }
     }
 
     fn check(&self) -> Result<()> {
@@ -147,19 +153,19 @@ pub async fn copy(gate: &Gate, store: &Store, ledger: &Ledger, session_id: &str)
         .transcript_head(session_id)
         .await?
         .context("no such session")?;
-    copy_rows(store, ledger, session_id, &head).await
+    copy_rows(gate, store, ledger, session_id, &head).await
 }
 
 async fn copy_rows(
+    gate: &Gate,
     store: &Store,
     ledger: &Ledger,
     session_id: &str,
     head: &TranscriptHead,
 ) -> Result<Copied> {
-    ensure!(
-        head.providers.iter().all(|provider| provider != STAYS),
-        "transcript_stays: a session that used {STAYS} does not move"
-    );
+    if let Some(provider) = staying(&head.providers, gate.providers) {
+        bail!("transcript_stays: a session that used {provider} does not move");
+    }
     let id = session_id.to_owned();
     let begin = move |tx: &Tx<'_>| begin(tx, &id);
     ledger.core(WriteClass::Command, begin).await?;
@@ -193,6 +199,43 @@ async fn copy_rows(
     }
     (copied.rows, copied.digest) = digest.finish();
     Ok(copied)
+}
+
+/// Read every old row as an import would, and write nothing.
+///
+/// # Errors
+/// With the first row that no import could take over.
+pub async fn check_rows(store: &Store, session_id: &str) -> Result<()> {
+    let head = store
+        .transcript_head(session_id)
+        .await?
+        .context("no such session")?;
+    let mut from = 0;
+    loop {
+        let rows = store.transcript_rows(session_id, from, STEP_BYTES).await?;
+        let Some(last) = rows.last() else {
+            return Ok(());
+        };
+        ensure!(
+            last.seq < head.next_seq,
+            "a row has a sequence that was never given out"
+        );
+        from = last.seq + 1;
+        let anchors = head.anchors.clone();
+        tokio::task::spawn_blocking(move || {
+            for row in Step::of(rows, &anchors)?.0 {
+                event(row.old.seq, row.content)?;
+            }
+            anyhow::Ok(())
+        })
+        .await??;
+    }
+}
+
+/// The event of a stored row.
+fn event(seq: u64, mut content: serde_json::Value) -> Result<Event> {
+    take_persisted_cmid(&mut content);
+    serde_json::from_value(content).with_context(|| format!("event of row {seq}"))
 }
 
 /// Move the session. Call it under the session's advance gate, with the Hub's
@@ -242,7 +285,8 @@ pub(super) async fn finish_noted(
         .await?
         .context("no such session")?;
     ensure!(!head.forking, "a fork of the session is being made");
-    let copied = copy_rows(store, ledger, session_id, &head).await?;
+    ensure!(!head.advancing, "the session is changing its agent");
+    let copied = copy_rows(gate, store, ledger, session_id, &head).await?;
     let (id, reader) = (session_id.to_owned(), ledger.clone());
     let read = move || reader.read(|db| read_back(db, reader.cas(), &id));
     let stored = tokio::task::spawn_blocking(read).await??;
@@ -524,11 +568,7 @@ fn read_back(db: &Connection, cas: &LocalCas, session_id: &str) -> Result<ReadBa
         };
         digest.add(at, row.get(1)?, &content)?;
         next_seq = at + 1;
-        let mut payload = serde_json::from_slice(&content)?;
-        take_persisted_cmid(&mut payload);
-        let event: Event =
-            serde_json::from_value(payload).with_context(|| format!("event of row {at}"))?;
-        projection.applied(&event, true);
+        projection.applied(&event(at, serde_json::from_slice(&content)?)?, true);
     }
     let (rows, digest) = digest.finish();
     Ok(ReadBack {

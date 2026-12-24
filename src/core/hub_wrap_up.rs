@@ -546,7 +546,7 @@ impl Hub {
             };
             duplicate = cmid
                 .as_deref()
-                .filter(|c| Self::prompt_already_accepted(s, c))
+                .filter(|c| Self::prompt_already_accepted(s, c) || self.was_removed(session_id, c))
                 .map(str::to_owned);
             let row = QueuedMessage {
                 id: self.next_qid(),
@@ -594,6 +594,9 @@ impl Hub {
     }
 
     pub(super) fn send_dispatch_checked(&self, req: DispatchReq) -> bool {
+        let Some(req) = self.wait_until_stored(req) else {
+            return true;
+        };
         let tx = self.inner.dispatch_tx.lock().clone();
         match tx {
             Some(tx) => match tx.try_send(req) {

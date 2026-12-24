@@ -392,27 +392,33 @@ by one release before another writes it; the startup check also opens the ledger
 the NixOS bootstrap release is moved past the floor first.
 
 Each format number says what the ledger holds. A release reads a number before
-another release writes it.
+another release writes it. The numbers are in `components/store/src/ledger_format.rs`.
 
-| Format | Means | Stage |
-| --- | --- | --- |
-| 2 | Preferences are in the ledger | 10 |
-| 3 | Project placement | 10 |
-| 4 | Receipts of the Agent API | 10 |
-| 5 | Definitions of the experiments. Their assignments stay with the sessions | 10 |
-| 6 | Task acknowledgements | 9 |
-| 7 | Library: order of sessions | 7 |
-| 8 | Notification deliveries | 10 |
-| 9 | Incidents | 10 |
-| 10 | Catalog | 10 |
-| 11 | Transcripts | 6 |
-| 12 | Library: folders, places, draft documents, Trash | 7 |
-| 13 | Sessions are actors | 7 |
-| 14 | Notices of calls, commands, workflows, watches and approvals | 9 |
-| 15 | Watches | 9 |
-| 16 | Reserved: background commands and browsers | 9 |
-| 17 | Reserved: calls and their approvals | 9 |
-| 18 | Reserved: workflows | 9 |
+| Format | Constant | Means | Stage |
+| --- | --- | --- | --- |
+| 2 | `PREFERENCES` | Preferences are in the ledger | 10 |
+| 3 | `PLACEMENT` | Project placement | 10 |
+| 4 | `RECEIPTS` | Receipts of the Agent API | 10 |
+| 5 | `EXPERIMENTS` | Definitions of the experiments. Their assignments stay with the sessions | 10 |
+| Provisional | `ACKNOWLEDGEMENTS` | Task acknowledgements | 9 |
+| Provisional | `LIBRARY_ORDERS` | Library: order of sessions | 7 |
+| Provisional | `NOTIFICATIONS` | Notification deliveries | 10 |
+| Provisional | `INCIDENTS` | Incidents | 10 |
+| Provisional | `CATALOG` | Catalog | 10 |
+| Provisional | `TRANSCRIPTS` | Transcripts | 6 |
+| Provisional | `LIBRARY` | Library: folders, places, draft documents, Trash | 7 |
+| Provisional | `SESSIONS` | Sessions are actors | 7 |
+| Provisional | `NOTICES` | Notices of calls, commands, workflows, watches and approvals | 9 |
+| Provisional | `WATCHES` | Watches | 9 |
+| Provisional | `TASKS` | Background commands and browsers | 9 |
+| Provisional | `CALLS` | Calls and their approvals | 9 |
+| Provisional | `WORKFLOWS` | Workflows | 9 |
+
+Reader N reads every format up to N, so a kind gets its number only when its reader
+ships: the one after `READER`, which rises with it. Until then it has a provisional
+number from `ledger_format::PROVISIONAL` up, which no release reads or writes. So no
+kind has to wait for another one. The compiler refuses a release with a provisional
+number or a gap.
 
 | Situation | Way back |
 | --- | --- |
@@ -628,7 +634,9 @@ Controller crashes after a pause ended and before the mark is removed, and the
 worker is gone by the next start. The mark goes only after a
 barrier of the session, so the line or the missing rows are stored first; after
 that the queue goes on. After a crash in between the line is not written again.
-The mark is in the main Store. When that fails together with the ledger, or the
+While the history cannot be read, the events stay with the Machine as well, and
+they are requested once it is there. No connection is closed for them.
+The mark is in the main Store and goes past the waiting rows. When that fails together with the ledger, or the
 Controller crashes before the mark is committed, a loss is not told.
 
 A burst may hold up the connection for about two seconds before its session is
@@ -672,6 +680,32 @@ refused when that fails. The write of a Clear, and the freeze of a prefix that a
 fork reads, wait in the lane behind the rows and are refused after 10 seconds. A
 deletion waits there without a limit; that of a held session is refused. A
 barrier for other sessions does not wait for the ledger (`store_barrier_for`).
+
+**A new fork** needs its rows in both databases. The ledger freezes them before
+the freeze is answered, and holds them for the fork before the main Store records
+it. When a fork ends, the main Store forgets it first and then the ledger lets the
+rows go. So a crash can leave only a hold without a fork. Each start removes those,
+and so does the daily purge; a hold with a recorded fork stays. A fork of a fork
+gets a hold of its own on every session above it. The old copy of the rows is
+never archived.
+
+**A Clear** commits in the main Store, which notes in the same commit where the new
+conversation begins (`transcript_ledger:clear:<id>` in `settings`). Then the ledger
+clears, the note goes, and only then is the Clear answered. From the note on, no
+reader sees a row from before it. Until the answer the session waits as in any
+Clear: no prompt leaves, and fork, copy and Trash are refused, also after a restart,
+which finishes the Clear first. Repeating a step changes nothing. What the old
+worker says until the Hub has cleared its own copy counts as taken, but gets no row.
+After a restart its worker epoch is recognized, so what it left unread at the
+Machine does not come back. If the Controller stopped before that worker was
+replaced, the next prompt that leaves the queue replaces it, in the main Store as
+well, with the admission of any start; nothing else starts one. What the owner
+wrote since the Clear goes out by the usual rules.
+
+If the Hub and the ledger disagree about a Clear, or its outcome is unknown, the
+session is held. After a restore of the main Store alone to a time before a Clear,
+the transcript stays cleared, although the main Store again names the old native
+conversation.
 
 **A notice that comes back** is given back to the queue only if no echo of it is
 known. The release waits in the lane behind all earlier rows, so an echo before
@@ -724,6 +758,71 @@ with its history.
 - Verified-by: `test:components/server-runtime/src/server/background_jobs/store_writer/moved_lane_tests.rs::a_notice_is_given_back_only_after_the_rows_before_it`
 - Verified-by: `test:components/server-runtime/src/server/background_jobs/store_writer/moved_lane_tests.rs::a_row_waits_for_the_release_before_it`
 - Verified-by: `test:components/server-runtime/src/server/moved_rows_tests.rs::after_a_restore_the_missing_rows_notify_nobody`
+- Verified-by: `test:components/store/src/transcript/tests/forks.rs::a_fork_and_a_fork_of_it_keep_their_rows_over_a_clear_and_a_deletion`
+- Verified-by: `test:components/store/src/transcript/tests/forks.rs::a_crash_before_the_fork_is_recorded_leaves_nothing`
+- Verified-by: `test:components/store/src/transcript/tests/forks.rs::a_crash_after_a_fork_is_forgotten_leaves_nothing`
+- Verified-by: `test:components/store/src/transcript/tests/forks.rs::a_fork_needs_frozen_rows_and_no_clear_on_its_way`
+- Verified-by: `test:components/store/src/transcript/tests/forks.rs::a_clear_hides_the_rows_at_once_and_can_be_repeated`
+- Verified-by: `test:components/store/src/transcript/tests/forks.rs::whatever_ends_a_fork_gives_its_rows_up`
+- Verified-by: `test:components/server-runtime/src/server/background_jobs/store_writer/moved_lane_tests.rs::a_fork_waits_until_the_ledger_has_frozen_its_rows`
+- Verified-by: `test:components/server-runtime/src/server/background_jobs/store_writer/moved_lane_tests.rs::a_clear_is_answered_when_the_ledger_has_cleared_too`
+- Verified-by: `test:components/server-runtime/src/server/background_jobs/store_writer/moved_lane_tests.rs::a_start_finishes_a_clear_that_the_main_store_noted`
+- Verified-by: `test:components/server-runtime/src/server/background_jobs/store_writer/moved_lane_tests.rs::a_clear_that_the_main_store_refused_changes_nothing`
+- Verified-by: `test:components/server-runtime/src/server/background_jobs/store_writer/moved_lane_tests.rs::a_clear_that_the_hub_did_not_follow_holds_the_session`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::a_clear_waits_for_the_ledger_and_shows_nothing_old`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::a_clear_goes_on_after_restarts`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::a_worker_of_a_cleared_conversation_adds_nothing_after_a_restart`
+
+#### A message is queued when it is stored
+
+The Hub changes its queue first and saves it then. Until the save is stored, the
+app and the API see the rows that are stored, without a receipt for the new
+message, edit or removal. The queue value has `"saving": true` in that time. The
+app shows the message as "sending" from the moment it is sent, and while it reads
+`saving` it does not call the message unconfirmed after 60 seconds. An app that
+does not know the field keeps that deadline and may put the text into a draft in a
+long outage. A Controller that does not send the field gives the old behavior.
+This holds for sessions in the main Store and in the ledger.
+
+| What the store writer says of a save | What the Hub does |
+| --- | --- |
+| Stored | It shows the rows, sends the receipts, and lets the prompts leave that waited |
+| Refused for good | It takes the new messages out of the queue and saves the rest. The person gets the text back as unsent, with the reason. An edited row gets its stored text back, and the person is told and keeps the edit |
+| Nothing, or an attempt ended without an answer | Not a failure. It saves the same rows again after 250 ms, and later up to every 15 seconds |
+
+A message is called unsent only when no save that has it can be in the Store: a
+restart must not send what was called unsent. The Controller never sends a refused
+message by itself. The person sends it again under the same ID.
+
+A prompt goes to the dispatcher only after its own row or its handoff copy is
+stored. The same ID again gets the state of the first one, also when that one was
+sent, or when the person removed it: `session_removed_prompts:<id>` in `settings`
+keeps the last 64 removed IDs of a session.
+
+A crash before the save is stored loses the message in the Controller. The app has
+no receipt for it, so it still has the text and sends it again when it connects,
+as it does today. During a pending Clear or a pause of the ledger, saves of a moved
+session wait behind its rows, so its messages are "sending" for that long.
+
+A batch of the store writer that holds such a save takes only the writes that are
+there already. Before, output of other sessions could hold a batch open for up to
+256 writes.
+
+The Session actor needs none of this: one turn commits its rows and the effect that
+sends the prompt, and a repeated request is answered from the stored state.
+
+- Verified-by: `test:src/core/stored_queue_tests.rs::a_message_shows_as_queued_when_it_is_stored`
+- Verified-by: `test:src/core/stored_queue_tests.rs::no_prompt_leaves_before_it_is_stored`
+- Verified-by: `test:src/core/stored_queue_tests.rs::an_unknown_result_is_no_failure_and_the_rows_are_saved_again`
+- Verified-by: `test:src/core/stored_queue_tests.rs::a_message_is_not_told_as_unsent_while_a_restart_could_send_it`
+- Verified-by: `test:src/core/stored_queue_tests.rs::the_same_id_again_gets_the_state_of_the_first`
+- Verified-by: `test:src/core/stored_queue_tests.rs::a_refused_edit_is_told_and_the_message_stays`
+- Verified-by: `test:src/core/stored_queue_tests.rs::a_message_that_the_app_removed_is_not_queued_again`
+- Verified-by: `test:src/core/stored_queue_tests.rs::edits_and_removals_show_when_they_are_stored`
+- Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests/stored_rows.rs::a_message_that_the_store_refuses_is_told_as_unsent_and_never_leaves`
+- Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests/stored_rows.rs::a_message_does_not_wait_for_a_gap_in_the_output_of_others`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::a_crash_during_a_pending_clear_neither_hides_nor_repeats_a_message`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/session_actor.rs::a_repeated_request_is_answered_and_not_done_again`
 
 ### The Session actor
 
@@ -847,7 +946,7 @@ with its experiment assignment and the row that other tables refer to. It moves
 before its first prompt. So new and old sessions use the same import. If the
 Controller stops in between, it is an ordinary Hub session.
 
-1. Its transcript is in the ledger already (format 11).
+1. Its transcript is in the ledger already (`TRANSCRIPTS`).
 2. No turn, no open effect, no unconfirmed prompt, no open operation and no
    reservation. No row in `session_work` either, which also lists watches and
    unsettled notices: work that began under the Hub ends under the Hub. Only
@@ -866,7 +965,7 @@ back as a draft with its dispatch row, so the Hub refuses its `cmid` as a
 repeat. The actor stays behind as "returned" and refuses every command; a later
 import replaces its state under a higher generation.
 
-**Rollback of a release:** ledger format 13 means "sessions are actors". A
+**Rollback of a release:** ledger format `SESSIONS` means "sessions are actors". A
 release reads it before another one writes it, and the floor excludes older ones.
 
 #### Clear, fork, Trash and purge
@@ -1222,7 +1321,7 @@ and refuses every release that cannot read format 2; without that floor the move
 is refused. From the move on, the way back is a release that reads format 2. A
 release from before that would show the old rows, so the host does not
 activate it. If one must run, a person has to export the rows first. No such
-export is built. The transcripts have a format of their own, 11. Reader 1 and 2 are
+export is built. The transcripts have a format of their own. Reader 1 and 2 are
 claimed by releases that cannot read transcripts.
 
 **Known gap.** The host's floor file must stay. If it is deleted after the move,
@@ -1270,10 +1369,10 @@ come before the first session becomes an actor.
 
 | Switch | Moves | Needs | Format |
 | --- | --- | --- | --- |
-| **A. Orders** | The mixed sidebar order (`workspace_item_order`) and the session order (`sessions.position`) | Nothing else | 7 |
-| **B. Folders and Trash** | Folders, places, draft documents, Trash operations and their receipts | The Hub as a member that can reserve (below) | 12 |
+| **A. Orders** | The mixed sidebar order (`workspace_item_order`) and the session order (`sessions.position`) | Nothing else | `LIBRARY_ORDERS` |
+| **B. Folders and Trash** | Folders, places, draft documents, Trash operations and their receipts | The Hub as a member that can reserve (below) | `LIBRARY` |
 
-The table under [Rollback floor](#rollback-floor) has all numbers.
+The table under [Rollback floor](#rollback-floor) has all formats.
 
 **Why folders cannot go with the orders.** Four transactions of the main Store
 write folders together with something else. Splitting one of them without an
@@ -1381,9 +1480,16 @@ of its session or an owner's Clear does.
 
 **The import** copies folders, places, drafts with their history and receipts, and
 the folder receipts in one commit, compares them with their source, and marks the
-ledger with format 12 in the same commit. It is refused while a session is
+ledger with format `LIBRARY` in the same commit. It is refused while a session is
 reserved or a draft transfer is open. It only copies: the switch, which is not
 built, stops every writer of the main Store first and leaves a mark there.
+
+The import checks for reserved sessions and open transfers before it reads, not
+inside its commit. So the switch checks both again once every writer of the main
+Store has stopped, and gives up if one is there. Then nothing can start one before
+the commit. At each start, before the first permanent deletion, it ends the
+reservations and draft transfers that an earlier process left open. Open removals of folders are resumed at each start, those recorded
+before the process started, and from time to time after that.
 
 **Members in the Hub.** While a session is still in the main Store, the Hub
 answers for it, for all members of one operation at once:
@@ -1473,9 +1579,16 @@ transaction of the agent decides a replacement, and the folder part is a step of
 request can be dropped or time out while that transaction still runs and commits
 later. Ending the operation then would replace the agent and leave its folders
 behind. So steps 2 and 3 run in a task of their own that a dropped request does
-not stop. The question for the receipt also takes the row lock that the agent
-transaction takes first, and so waits for one that still runs, also after a lost
-connection or a restart. Until the answer is there the operation stays open.
+not stop. The question for the receipt also waits for a transaction that still
+runs: it takes the turn of the catalog, begins a write transaction, locks the row
+of the owner in `provider_account_registries`, and only then reads the receipt.
+On SQLite the write transaction is the wait, on PostgreSQL that row. Until the
+answer is there the operation stays open.
+
+No lock covers the time between step 1 and the begin of that transaction. So
+step 3 of an operation never runs while its steps 1 and 2 are live in this
+process, also not from a sweep. After a restart none is live. The same holds for
+archiving, which has no receipt.
 
 A trigger raises `folder_revision` on every update of a folder row, also for a
 replacement. The rows of one owner are always written together, so each folder
@@ -1509,16 +1622,40 @@ is refused when it is sent again.
 The agent side provides the question for the receipt, and takes the two lists as
 input. When agents move later, only the place of the decision changes.
 
-These tests do not exist yet; they come with the folders in `library`:
+While `library` has the folders, a change of the catalog owes the main Store no
+folder: it must not read or repair that table. What an earlier change still owes
+is repaired before the folders are imported. The preview of a replacement and the
+list that is published afterwards come from `library` too.
 
-- An operation ID that comes back with another digest gets `agent_conflict`, before
-  and after the first one has ended, and changes no folder.
-- After a second try with a new agent ID the folders name the agent of the receipt.
-- A request dropped while the agent transaction is held open, which then commits:
-  the operation stays open until then, and the folders get the new agent. If the
-  transaction rolls back, the operation ends and no folder changes.
-- A kill after each of the three steps, and between the commit of the agent and
-  step 3: after the start, agent and folders agree.
+The step is `store/library/agents.rs` and `server/library/agent_folders.rs`.
+Nothing calls it yet. One operation is open at a time in a Home. An operation
+that ended without a receipt does not use up its ID, so the user can try again.
+While the main Store has the mark "moved", replacing or archiving without the
+list of `library` is refused with `library_moved`: the old rows never decide.
+Without the mark a list is refused with `library_not_moved`, because `library`
+does not have all folders yet.
+
+Step 1 refuses a chosen folder that does not use the agent at the named revision,
+because the main Store does not see that choice. If a folder differs in step 3
+all the same, it keeps its agent, the error is logged, and the operation ends:
+the agent is decided, and an error would hold all folders for ever. A receipt is
+looked for when no other change is open any more, so the second of two equal
+requests gets the answer of the first. The question for the receipt also locks
+the row of the agent, which every archiving takes.
+
+`fence_library` takes the turn of the catalog before it sets the mark. That
+writes the folders which a replacement still owes, and none is owed again
+afterwards. A later repair of the catalog would otherwise meet the trigger and
+fail. The turn needs the catalog connected, so the switch, and the end of open
+operations at a start, come after `connect_catalog`.
+
+What still uses the old folder rows for agents, and changes with the switch:
+
+- `server/agents/replace.rs` loads and publishes the folders after a replacement.
+- `server/agents/migration.rs` reads them as references of old agents, writes
+  them with `translate_agent_folder`, and **gives all of them to the Hub at each
+  start**. With the old rows that would undo the state of `library` in the Hub.
+- Archiving with `revise_agent` or `revise_agent_blueprint` has to pass the list.
 
 **What B needs from the session side.** One interface, answered by the Hub now
 and by the session actors later:
@@ -1620,10 +1757,40 @@ is therefore never replaced by one that started empty.
 
 **Both moves** work like the preferences: a mark closes the old tables, the
 rows are read, and one ledger commit stores and compares them, records counts
-and digest, and marks the format. That commit decides. `position` and
-`folder_id` are columns of `sessions`, which stays open. One function writes
-each of them, and it refuses when the mark is set. A test names the files that
-may contain such SQL.
+and digest, and marks the format. That commit decides. `position` is a column of
+`sessions`, which stays open. One function writes it, and it refuses when the
+mark is set. A test names the files that may contain such SQL.
+
+**The fence of switch B.** Folders, places and drafts have more than thirty
+statements that write them. So triggers in the main Store refuse them all while
+`library_moved` has a row with the state `moved`: every insert, update and
+deletion in the ten tables, and in `sessions` only a real change of `folder_id`
+or a new row that has one. Any other write of a session stays possible, also
+Trash, restore and permanent deletion. The triggers also bind a release that does
+not know the move. Without the row nothing changes.
+
+- The migration runs live for at least one release before the switch.
+- The switch first repairs drafts of an earlier release, because a read cannot
+  do that later. Then it sets the mark and imports. In PostgreSQL the mark waits
+  for changes that have passed their trigger; SQLite has one writer anyway.
+- If the import did not happen, the mark is removed. That is only allowed while
+  the ledger has no library.
+- **The way back** needs stopped writers and no open transfer, Trash operation or
+  removal. One transaction of the main Store sets the state `returned`, replaces
+  the rows of nine tables with those of the ledger and sets the places. Owners
+  keep their row, and the times of the sessions stay. Then both are compared. If
+  they differ, the state goes back to `moved` and the ledger counts. Otherwise one
+  ledger commit removes the library there, and then the mark goes. It can end
+  anywhere and is called again. A place whose session no longer exists is counted
+  and left out.
+- After the way back the ledger keeps its format, so an older release still does
+  not start. The IDs of ended operations stay used.
+- A library in the ledger without a mark is an error, for example after a restore
+  of the main Store. Nothing then clears the ledger.
+- `store-copy` refuses a main Store with a mark.
+
+A write to a folder row pays one lookup of an empty table. The test
+`the_cost_of_the_triggers` measures it.
 
 **Claude.** Both orders and the places name Claude sessions, so the whole list
 moves at once. Nothing of the session itself moves: no transcript, prompt,
@@ -1664,6 +1831,21 @@ Claude session sends the same single stop to its idle worker as today.
 - Verified-by: `test:components/server-runtime/src/server/library/tests/removals.rs::a_folder_that_changes_meanwhile_stays`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/import.rs::the_library_is_imported_once_as_a_whole_and_an_undo_still_works`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/import.rs::a_killed_import_stores_nothing_and_can_be_repeated`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/fence.rs::only_the_mark_refuses_changes_and_only_of_the_library`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/fence.rs::the_way_back_returns_every_row`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/fence.rs::a_killed_way_back_loses_nothing_and_can_be_repeated`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/fence.rs::a_difference_leaves_the_library_in_the_ledger`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/agents.rs::a_replacement_changes_the_same_folders_as_today`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/agents.rs::an_operation_id_stands_for_one_request`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/agents.rs::a_refused_replacement_changes_no_folder_and_can_be_tried_again`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/agents.rs::a_live_replacement_is_never_ended_by_another`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/agents.rs::nothing_changes_a_folder_while_it_is_held`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/agents.rs::only_an_agent_without_folders_is_archived`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/agents.rs::an_early_folder_gets_its_agent_once`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/agents.rs::a_list_of_the_library_counts_only_after_the_mark`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/agents.rs::the_mark_waits_for_folders_that_a_replacement_owes`
+- Verified-by: `test:components/store/src/store/library/agents.rs::a_folder_that_differs_never_keeps_the_hold`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/agents.rs::a_kill_leaves_agent_and_folders_in_agreement`
 - Verified-by: `test:components/store/src/store/storage_contract_tests/session_reservations.rs::sqlite_a_hold_writes_todays_marks_and_an_abort_removes_them`
 - Verified-by: `test:components/store/src/store/storage_contract_tests/session_reservations.rs::sqlite_two_operations_never_hold_one_session`
 - Verified-by: `test:components/store/src/store/storage_contract_tests/session_reservations.rs::sqlite_work_refuses_a_hold`
@@ -1698,8 +1880,7 @@ effects. Delivery starts once the Home is open.
 
 **The move** copies the pending deliveries, with their attempts, in one ledger
 commit. That commit decides. The old rows are not read again and end with their
-retention. The move needs format 8, `NOTIFICATIONS`. `READER` rises to 8 only
-after the readers of 3 to 7 have landed. An older release would not send what the
+retention. The move needs the format `NOTIFICATIONS`. An older release would not send what the
 ledger holds, therefore the host has to refuse it.
 
 - Verified-by: `test:components/server-runtime/src/server/notifications_delivery_tests.rs::a_push_is_repeated_until_it_is_accepted`
@@ -1715,16 +1896,15 @@ ledger holds, therefore the host has to refuse it.
 
 #### Switching notification deliveries
 
-The code is in place and does nothing until a release writes format 8.
+The code is in place and does nothing until a release writes `NOTIFICATIONS`.
 
-1. **Reader.** A release with `READER` of at least 8, and `WRITES` without 8. It
-   may come only after the readers of 3 to 7, because a reader of 8 has to read
-   them as well. It must be accepted, and so must the release the host would fall back
+1. **Reader.** A release that gives `NOTIFICATIONS` the number after `READER`,
+   raises `READER` to it, and does not name it in `WRITES`. It must be accepted, and so must the release the host would fall back
    to. Otherwise the host does not raise its floor and step 2 changes nothing.
 2. **Writer.** The next release adds `NOTIFICATIONS` to `WRITES` and sets
-   `writer` to 8 in `ledger_format.json`. A lower format that is not switched on
-   yet stays out of `WRITES`; the number 8 only says what a reader must know. The
-   activation raises the floor to 8 before it starts the release, so the first
+   `writer` to its number in `ledger_format.json`. A lower format that is not
+   switched on yet stays out of `WRITES`; the number only says what a reader must
+   know. The activation raises the floor to it before it starts the release, so the first
    start moves the deliveries, before the first pass.
 
 A move that fails is logged and leaves delivery in the main Store. The next start
@@ -1784,7 +1964,7 @@ What a user has seen of a session's tasks moves from `task_acknowledgements` to
 API, the session bootstrap and the check before each push ask the same three
 methods of the Store as before.
 
-- **Format 6**, `ACKNOWLEDGEMENTS`. A release that does not know it would report
+- **Format** `ACKNOWLEDGEMENTS`. A release that does not know it would report
   seen failures as new and push them again, so the host has to refuse it. Built, and neither read nor written by a release yet:
   `READER` and `WRITES` are unchanged.
 - **The move** has the common steps of `store/ledger_place.rs`
@@ -1809,7 +1989,7 @@ overview, the digest, the performance query, the diagnostic log and Evals, and
 none of them acts. The push about a crash comes from the event itself, not from
 the row. The triage is in the digest's own file.
 
-- **Format 9**, `INCIDENTS`. An older release would show old incidents as if they
+- **Format** `INCIDENTS`. An older release would show old incidents as if they
   were all. Built, and neither read nor written by a release yet.
 - **The move** has the same steps as that of the acknowledgements, and no way
   back either. It takes 7,700 rows with 2.5 MB of detail. It refuses PostgreSQL,
@@ -1826,7 +2006,7 @@ the row. The triage is in the digest's own file.
   Store has the incidents, a failed write is repeated with the batch, as before.
 - **Moved sessions: a condition for this move.** Each start applies the last rows
   of moved sessions (`moved_rows::catch_up`) before the Home is open, and would
-  pass over their incidents for good. So with formats 9 and 11 both in use, the
+  pass over their incidents for good. So with `INCIDENTS` and `TRANSCRIPTS` both in use, the
   ledger commit of a row also stores its incident. Not built. Whichever of the two
   formats is switched on second needs a release that does this:
   - Recoveries go into the same commit, in the order of the rows.
@@ -2113,11 +2293,11 @@ that commit decides. It can be repeated until then. The old rows stay. A person
 starts it; no release or restart does. The way back first
 settles what the ledger owes and then does the same in the other direction.
 
-**Ledger format 10** means "the catalog is in the ledger". The number is reserved
-as `ledger_format::CATALOG`, see the table under "Rollback floor".
+**Ledger format** `CATALOG` means "the catalog is in the ledger". Its number is
+provisional, see the table under "Rollback floor".
 The move records it in its commit. It is not in `WRITES`, and `READER` stays
 below it, so the move refuses with `rollback_release_unverified`. It also
-refuses until the host's rollback floor reaches 10.
+refuses until the host's rollback floor reaches it.
 
 **Order.**
 
@@ -2550,8 +2730,8 @@ queue a notice that the actor has sent.
 
 ##### The actor `notices:<session>`
 
-Built, and not in use: no Home has it, and no release reads or writes formats 14
-and 15 yet. The code is `components/server-runtime/src/server/notice_actor.rs`
+Built, and not in use: no Home has it, and no release reads or writes `NOTICES`
+and `WATCHES` yet. The code is `components/server-runtime/src/server/notice_actor.rs`
 with `notice_actor/`, and the rows are `components/store/src/store/notices/`.
 
 It is an actor of its own and not a part of `session:<id>`. The session decides
@@ -2580,11 +2760,11 @@ What moves:
 
 | Format | Moves | Refused while | Afterwards the main Store |
 | --- | --- | --- | --- |
-| 14 | All notices of the five kinds, with every column, each as it is | One cannot be taken over as it is | Takes no new row and no change |
-| 15 | All watches, open ones and results that wait for others | One has a state that the ledger has no place for | Takes no new row and no change |
+| `NOTICES` | All notices of the five kinds, with every column, each as it is | One cannot be taken over as it is | Takes no new row and no change |
+| `WATCHES` | All watches, open ones and results that wait for others | One has a state that the ledger has no place for | Takes no new row and no change |
 
-**One commit for all.** Formats 14 to 18 move together, in one ledger commit
-(`components/store/src/store/notices/moving.rs`). Either all of them move, or none
+**One commit for all.** `NOTICES`, `WATCHES`, `TASKS`, `CALLS` and
+`WORKFLOWS` move together, in one ledger commit (`components/store/src/store/notices/moving.rs`). Either all of them move, or none
 does and the old tables stay in charge. Once the notices are gone, no row of the main
 Store could commit its end any more, because its notice is written in the same commit.
 Nothing is handed over from the main Store to an actor later. Each kind keeps its own
@@ -2659,7 +2839,7 @@ Before either is switched on:
    ledger.
 5. Notices that a replaced session never got go to the new one. Today
    `peer_notices/handoff.rs::relay_notices` does this. The actor does not yet.
-6. For format 14, a private read-only proof on the live Store that no ID occurs
+6. For `NOTICES`, a private read-only proof on the live Store that no ID occurs
    twice, with counts only. In the ledger one key spans the five old tables: the
    notice ID everywhere, and the delivery ID within a session. A duplicate would
    fail the import, which leaves the notices in the main Store.
@@ -2822,7 +3002,7 @@ handoff than the withdrawal. Every other `Tell` stays a repeat.
 
 ##### The actor `task:<id>`
 
-Built, and not in use: no Home has it, and no release reads or writes format 16
+Built, and not in use: no Home has it, and no release reads or writes `TASKS`
 yet. The code is `components/server-runtime/src/server/task_actor.rs` with
 `task_actor/`, and the rows are `components/store/src/store/tasks.rs` with `tasks/`.
 The ID is that of a background command or of a standalone browser.
@@ -2861,7 +3041,7 @@ The ID is that of a background command or of a standalone browser.
   Machine has confirmed them. The host drives them under the lifecycle lock, as
   today. The start page is claimed once.
 
-What moves with format 16, in the one commit with the notices: all commands, browsers
+What moves with `TASKS`, in the one commit with the notices: all commands, browsers
 and receipts, open ones too, each as it is. Nothing is started, stopped or asked by
 the move. Afterwards the main Store takes no new row and no change. Rows are still
 deleted with their session.
@@ -2878,7 +3058,7 @@ deleted with their session.
 
 Before it is switched on:
 
-1. Formats 13 (sessions) and 14 (notices). The session takes `Cleanup` and `End` as
+1. Formats `SESSIONS` and `NOTICES`. The session takes `Cleanup` and `End` as
    messages. This needs Slice 3 of the session actor.
 2. The handler of `command.start`. It checks the account again right before it
    sends. The account registry stays in the main Store, so a revocation that began
@@ -2906,7 +3086,7 @@ Before it is switched on:
 
 ##### The actor `call:<id>`
 
-Built, and not in use: no Home has it, and no release reads or writes format 17
+Built, and not in use: no Home has it, and no release reads or writes `CALLS`
 yet. The code is `components/server-runtime/src/server/call_actor.rs`, the rows are
 `components/store/src/store/managed_calls/ledger.rs`, and the decisions that today's
 code shares are in `managed_calls/rules.rs`.
@@ -2935,7 +3115,7 @@ code shares are in `managed_calls/rules.rs`.
   the revision, readers need no second lookup, and all calls together have about
   13 MB. A result of 1 MiB was tested.
 
-What moves with format 17, in the one commit with the notices: calls, review inputs
+What moves with `CALLS`, in the one commit with the notices: calls, review inputs
 and their sources, with the bytes of their documents, and all approvals with the prompt
 revision of each parent. Afterwards the main Store takes no new row and no change.
 
@@ -2961,7 +3141,7 @@ question goes to the one place that has the calls.
 
 Before it is switched on:
 
-1. Formats 13 (sessions) and 14 (notices), and the leases of both sessions (Slice 3).
+1. `SESSIONS` and `NOTICES`, and the leases of both sessions (Slice 3).
    The import of the sessions has to give parent and child of every open call their
    lease, because the import of the calls sends nothing. It leaves out the queued copy
    of a notice only if the ledger has that notice. Otherwise it refuses the session.
@@ -2992,7 +3172,7 @@ Before it is switched on:
 
 ##### The actor `workflow:<id>`
 
-Built, and not in use: no Home has it, and no release reads or writes format 18
+Built, and not in use: no Home has it, and no release reads or writes `WORKFLOWS`
 yet. The code is `components/server-runtime/src/server/workflow_actor.rs`, the rows
 are `components/store/src/store/workflows/ledger.rs`, and the decisions of today's SQL
 are in `workflows/rules.rs`. It is a Rust slot and not a Pack, because the rules
@@ -3017,7 +3197,7 @@ already work in Rust and a test can compare them with the statements of today.
 - **Large bodies stay in rows,** not in Objects. The trajectory and the definitions
   have columns of their own that a change does not write again.
 
-What moves with format 18, in the one commit with the notices: workflows, agents,
+What moves with `WORKFLOWS`, in the one commit with the notices: workflows, agents,
 receipts of requests, and events. Open ones move in the state that they have, and the
 import sends and starts nothing. Whether the last Controller had asked the Machine to
 start one is not known, so each counts as asked. The move is refused if a caller may
@@ -3080,8 +3260,7 @@ and new ones start all the time. So its owner is decided **when it is created an
 never changes**:
 
 1. One release can read and write calls, tasks and watches in the ledger. The
-   floor is set. The ledger gets a new format number, the next free one when this
-   is built.
+   floor is set. The format `CALLS` gets its number with that reader.
 2. One ledger commit records "new calls are actors". Before it, a mark in the
    main Store closes the old tables for inserts. The mark is taken under the
    admission lock, so no old admission is under way.
@@ -3748,10 +3927,10 @@ decision in the commit of its turn.
   session goes through `finish` as well, before its first output: that commit is
   the record that the ledger keeps its transcript.
 
-**Ledger format 11** means "transcripts are in the ledger". `finish` records it in
+**Ledger format** `TRANSCRIPTS` means "transcripts are in the ledger". `finish` records it in
 the commit that moves the first session, and `copy` and `finish` refuse until the
-release lists 11 in `WRITES` and the host's floor is 11. `READER` stays below 11
-until a release can serve a moved session completely, because the host allows a
+release lists it in `WRITES` and the host's floor covers it. Its number stays
+provisional until a release can serve a moved session completely, because the host allows a
 rollback to every release that claims it. That release, with nothing moved yet:
 
 - opens a moved session at start from the ledger and stores its new output there;
@@ -3760,7 +3939,7 @@ rollback to every release that claims it. That release, with nothing moved yet:
   answers from the old rows;
 - connects the image collector.
 
-Both the running and the rollback release must read format 11 before the first
+Both the running and the rollback release must read this format before the first
 session moves.
 
 **Condition for the first move:** the model audit gets the answer of
@@ -3780,6 +3959,7 @@ queries that still go to `events` directly. A session that uses or used
 - Verified-by: `test:components/store/src/transcript/tests/import.rs::no_session_moves_before_older_releases_are_refused`
 - Verified-by: `test:components/store/src/transcript/tests/reads.rs::a_moved_session_is_never_read_from_its_old_rows`
 - Verified-by: `test:components/store/src/transcript/tests/reads.rs::a_failed_move_keeps_the_session_readable`
+- Verified-by: `test:components/store/src/transcript/tests/lineage.rs::a_fork_of_a_moved_session_shows_the_same_beginning`
 - Verified-by: `test:components/store/src/transcript/tests/reads.rs::a_session_that_used_claude_code_does_not_move`
 
 **Still open in this track:**
@@ -3790,7 +3970,15 @@ queries that still go to `events` directly. A session that uses or used
 - The same Machines answer a request for a worker that they do not have with the
   session's current snapshot (same branch). Without that, a worker whose process
   dies during a pause keeps its session paused until the Machine connects again.
-- Clear, fork and paging over the lineage in the ledger.
+- A message whose save may have been stored, in a session of which the Store takes
+  no more writes, stays "sending" until a restart.
+- A fork that the main Store records without a hold in the ledger is not repaired:
+  its beginning cannot be read, and a fork of it is refused.
+- A Clear while the Controller does not know the worker of the session cannot name
+  its epoch. After a restart only its native ID keeps such a worker out.
+- The rows of a purged session stay in the ledger.
+- A session that moves while the Controller runs. Today the queue, the Hub and the
+  holds for forks learn of it at the next start.
 - No session moves with a Controller from before the pause (batch 18 and older):
   there a large replay can overrun the store queue, and the lost row holds the
   session.

@@ -239,6 +239,8 @@ impl Store {
         };
         self.purge_orphaned_prompt_dispatches(crate::store::prompt_dispatches::ORPHAN_GRACE_MS)
             .await?;
+        // Also when nothing was purged now: an earlier release can have failed.
+        self.release_fork_rows(None).await;
         Ok(purged)
     }
 

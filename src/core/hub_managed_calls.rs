@@ -157,6 +157,7 @@ impl Hub {
                 require_claim_release: false,
                 ack_id: None,
                 consumed_wakeup: deferred.consumed_wakeup,
+                ticket: self.save_ticket(session_id, s),
             });
             claims.note_pending_save(session_id, sent);
         }
@@ -857,6 +858,7 @@ impl Hub {
             require_claim_release,
             ack_id: Some(ack_id),
             consumed_wakeup: None,
+            ticket: None,
         });
         if !sent {
             self.inner.store_acks.cancel(ack_id);

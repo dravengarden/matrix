@@ -37,6 +37,7 @@ const SERVICE: &str = "svc-c1a0de5afe00000000000000000000c1";
 /// A ledger that has transcripts, and the store writer's way to it.
 pub(super) struct Transcripts {
     pub(super) home: std::path::PathBuf,
+    pub(super) ledger: crate::actor_ledger::Ledger,
     pub(super) record: Arc<dyn moved_lane::Record>,
 }
 
@@ -141,11 +142,20 @@ impl HubController {
         let state = &fixture.state;
         let store = state.store.clone().unwrap();
         let mut lane = None;
-        if let Some(Transcripts { home, record }) = &gate.transcripts {
+        if let Some(Transcripts {
+            home,
+            ledger,
+            record,
+        }) = &gate.transcripts
+        {
             store.locate_transcripts(home.clone()).await.unwrap();
             // As the real start, which goes on without the ledger.
             if let Err(error) = store.settle_transcript_marks().await {
                 tracing::error!(error = %format!("{error:#}"), "the marks are not settled");
+            }
+            store.hold_fork_rows_in(ledger.clone());
+            if let Err(error) = store.settle_fork_holds(None).await {
+                tracing::error!(error = %format!("{error:#}"), "the holds are not settled");
             }
             let (reports, told) = mpsc::unbounded_channel();
             lane = Some(moved_lane::LaneConfig {
@@ -156,6 +166,7 @@ impl HubController {
             let machines = Arc::clone(&state.runtime_router);
             tokio::spawn(moved_output::tell_hub(told, hub.clone(), machines));
         }
+        tokio::spawn(hub.show_stored_rows_only());
         let writer = tokio::spawn(background_jobs::run_store_writer_with_lane(
             store.clone(),
             writes,

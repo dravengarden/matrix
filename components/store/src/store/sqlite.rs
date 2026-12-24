@@ -1381,20 +1381,22 @@ impl SqliteStorage {
         session_id: &str,
         queue: &[QueuedMessage],
         drafts: &[QueuedMessage],
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let mut queue_json = serde_json::to_value(queue).context("serialize SQLite queue")?;
         let mut drafts_json = serde_json::to_value(drafts).context("serialize SQLite drafts")?;
         strip_nul(&mut queue_json);
         strip_nul(&mut drafts_json);
-        sql::query("UPDATE sessions SET queue = ?1, drafts = ?2, updated_at_ms = ?3 WHERE id = ?4")
-            .bind(&queue_json)
-            .bind(&drafts_json)
-            .bind(now_ms())
-            .bind(session_id)
-            .execute(&self.pool)
-            .await
-            .with_context(|| format!("UPDATE SQLite session pending {session_id}"))?;
-        Ok(())
+        let updated = sql::query(
+            "UPDATE sessions SET queue = ?1, drafts = ?2, updated_at_ms = ?3 WHERE id = ?4",
+        )
+        .bind(&queue_json)
+        .bind(&drafts_json)
+        .bind(now_ms())
+        .bind(session_id)
+        .execute(&self.pool)
+        .await
+        .with_context(|| format!("UPDATE SQLite session pending {session_id}"))?;
+        Ok(updated.rows_affected() > 0)
     }
 
     pub(super) async fn delete_wakeup(&self, session_id: &str) -> Result<()> {

@@ -143,6 +143,12 @@ fn event_relevant_for_notices(envelope: &Envelope) -> bool {
     }
 }
 
+/// Whether a prompt went into a turn that ran, and began none.
+pub(in crate::store) fn joined_a_turn(update: &serde_json::Value) -> bool {
+    let delivery = update.pointer("/_meta/cowboyDelivery");
+    delivery.and_then(serde_json::Value::as_str) == Some("current_turn")
+}
+
 macro_rules! project_events_fn {
     (
         $fn_name:ident,
@@ -173,11 +179,7 @@ macro_rules! project_events_fn {
         ) -> Result<()> {
             // Steering injected into the current turn shares the active turn
             // boundary and must not supersede an accepted notice.
-            let is_current_turn = update
-                .pointer("/_meta/cowboyDelivery")
-                .and_then(serde_json::Value::as_str)
-                == Some("current_turn");
-            if is_current_turn {
+            if joined_a_turn(update) {
                 return Ok(());
             }
             if let Some(cmid) = envelope
