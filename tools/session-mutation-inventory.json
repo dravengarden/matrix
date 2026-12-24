@@ -514,9 +514,9 @@
     "store_write:AppendEvent": 2,
     "store_write:Barrier": 2,
     "store_write:ClearEvents": 4,
-    "store_write:DeleteSession": 2,
+    "store_write:DeleteSession": 3,
     "store_write:FreezeLineagePrefix": 2,
-    "store_write:Moved": 4,
+    "store_write:Moved": 5,
     "store_write:UpdateSessionUsage": 2
   },
   "components/server-runtime/src/server/background_jobs/store_writer/moved_lane/hand_over.rs": {
@@ -535,6 +535,9 @@
     "call:push_sequenced": 1,
     "call:put_setting": 1,
     "ordering:order_widget_write": 1
+  },
+  "components/server-runtime/src/server/broken_session.rs": {
+    "call:note_abandoned": 1
   },
   "components/server-runtime/src/server/capability_exposure.rs": {
     "call:commit_setting_locked": 1,
@@ -1151,7 +1154,8 @@
     "call:observe_origin": 1,
     "call:restore_clear": 1,
     "call:restore_pause": 1,
-    "call:settle_transcript_marks": 1
+    "call:settle_transcript_marks": 1,
+    "call:take_held_notes": 1
   },
   "components/server-runtime/src/server/startup_restore/residency.rs": {
     "setting:SESSION_CANCELLED_PROMPTS_PREFIX": 1,
@@ -1524,11 +1528,11 @@
     "call:finish_ready": 1,
     "call:record_cache_events": 2
   },
-  "components/store/src/store/cache_events/place.rs": {
-    "sql:insert_into:session_cache_events": 1
-  },
   "components/store/src/store/cache_events/model.rs": {
     "call:write_retention_ms": 1
+  },
+  "components/store/src/store/cache_events/place.rs": {
+    "sql:insert_into:session_cache_events": 1
   },
   "components/store/src/store/child_capacity.rs": {
     "sql:update:provider_account_registries": 2
@@ -2244,6 +2248,10 @@
     "sql:delete_from:settings": 2,
     "sql:insert_into:settings": 1
   },
+  "components/store/src/store/transcripts/abandoned.rs": {
+    "sql:delete_from:settings": 2,
+    "sql:insert_into:settings": 1
+  },
   "components/store/src/store/transcripts/clears.rs": {
     "sql:delete_from:settings": 1,
     "sql:insert_into:settings": 1
@@ -2256,6 +2264,10 @@
     "call:note_restore": 2,
     "sql:insert_into:settings": 1,
     "sql:update:sessions": 1
+  },
+  "components/store/src/store/transcripts/purges.rs": {
+    "ordering:sessions": 2,
+    "sql:delete_from:settings": 1
   },
   "components/store/src/store/transcripts/returns.rs": {
     "sql:delete_from:events": 1,
@@ -2353,6 +2365,7 @@
     "call:create_session": 1,
     "call:drain_head": 2,
     "call:emit_pending": 1,
+    "call:mark_output": 1,
     "call:observe_provider_auth_recovery_transition": 1,
     "call:persist_restored_config_preferences": 1,
     "call:project_new_session": 2,
@@ -2787,6 +2800,8 @@
   "src/core/moved_output.rs": {
     "call:begin_output": 1,
     "call:mark_output": 3,
+    "call:note_held": 1,
+    "call:note_hold": 2,
     "ordering:sessions": 2,
     "store_write:Moved": 2
   },
