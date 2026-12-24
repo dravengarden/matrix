@@ -18,10 +18,11 @@ use crate::home_admission::AdmissionOrigin;
 use crate::matrix_session_rules::{
     Now, Rules as _, Status,
     session::{
-        Command as Rule, Context, Effect, Event, Facts, Identity, Input, Item, Kind, New, Origin,
+        Ask, Command as Rule, Context, Effect, Event, Facts, Identity, Input, Item, Kind, New, Origin,
         Refusal, Sent, Session, Stage, State, Text as Given,
     },
     snapshot,
+    work::{LeaseState, Work},
 };
 use crate::session_rows::{self as rows, Body, ClientId, PromptKey, SessionTables, Use};
 use crate::superagent::DispatchContext;
@@ -111,6 +112,8 @@ pub struct Known {
     request: Option<bool>,
     /// For [`Rule::CameBack`], see [`rows::ended`].
     ended: bool,
+    /// Of the work that [`Rule::Lease`] is about.
+    lease: LeaseState,
 }
 
 pub struct SessionActor {
@@ -259,6 +262,7 @@ impl RustActor for SessionActor {
             messages: Vec::new(),
             request: None,
             ended: false,
+            lease: LeaseState::Unknown,
         };
         if let ActorInput::Command(Command::Supervise { cmid, .. }) = input {
             let taken = rows::command(db, id, ClientId::Message(cmid))?.is_some()
@@ -278,6 +282,11 @@ impl RustActor for SessionActor {
             known.request = rows::command(db, id, ClientId::Request(request))?;
         }
         match rule {
+            Rule::Lease { work, .. } => {
+                let row = rows::lease(db, id, work.kind.name(), &work.id)?;
+                let state = LeaseState::of_row(row.as_deref());
+                known.lease = state.context("an unknown state of a lease")?;
+            }
             Rule::Submit { new, .. } => {
                 if let Some(cmid) = &new.cmid {
                     let taken = if *again {
@@ -344,7 +353,7 @@ impl RustActor for SessionActor {
                 self.supervise(id, call.now_ms, state, command, known)
             }
             ActorInput::Command(Command::Decide {
-                rule,
+                mut rule,
                 open,
                 unread,
                 context,
@@ -367,6 +376,10 @@ impl RustActor for SessionActor {
                     before: load(state)?,
                 };
                 turn.may_be(&rule)?;
+                // The row says it, and not the caller.
+                if let Rule::Lease { stored, .. } = &mut rule {
+                    *stored = known.lease;
+                }
                 let old = matches!(rule, Rule::CameBack { .. }) && !known.ended;
                 ensure!(!old, Refused(Refusal::NotCurrent));
                 let message = match &rule {
@@ -388,9 +401,10 @@ impl RustActor for SessionActor {
                 turn.decide(input, text, message, request)
             }
             ActorInput::Delivered(Delivered::Wake { payload, .. }) => {
-                let due = Due::deserialize(&payload)?;
+                let due = Woken::deserialize(&payload)?;
                 // The session went back to the Hub, and its timers with it.
-                let Some(generation) = known.generation.filter(|now| *now == due.generation) else {
+                let Some(generation) = known.generation.filter(|now| *now == due.generation())
+                else {
                     return Ok(Decision::keep(done()));
                 };
                 let turn = Turn {
@@ -410,10 +424,7 @@ impl RustActor for SessionActor {
                         context: Context::Open,
                         known: Vec::new(),
                     },
-                    command: Rule::DraftDue {
-                        id: due.draft,
-                        at_ms: Some(due.at_ms),
-                    },
+                    command: due.rule(),
                 };
                 match turn.decide(input, None, None, None) {
                     // A refused wake is over; the draft keeps its time.
@@ -512,6 +523,44 @@ struct Due {
     generation: u64,
 }
 
+#[derive(Serialize, Deserialize)]
+struct LeaseDue {
+    work: Work,
+    generation: u64,
+}
+
+/// Every payload of a wake.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Woken {
+    Draft(Due),
+    Lease(LeaseDue),
+}
+
+impl Woken {
+    const fn generation(&self) -> u64 {
+        match self {
+            Self::Draft(due) => due.generation,
+            Self::Lease(due) => due.generation,
+        }
+    }
+
+    fn rule(self) -> Rule {
+        match self {
+            Self::Draft(due) => Rule::DraftDue {
+                id: due.draft,
+                at_ms: Some(due.at_ms),
+            },
+            // Only one that is still open can be due.
+            Self::Lease(due) => Rule::Lease {
+                work: due.work,
+                ask: Ask::Due,
+                stored: LeaseState::Unknown,
+            },
+        }
+    }
+}
+
 /// Give a command of the Controller to the actor of `session`. `op` follows the
 /// session's prefix; the same one again does nothing new.
 async fn give<B: PoolBackend, E: ActorPackExecutor>(
@@ -577,6 +626,10 @@ enum Change {
     Request {
         id: String,
         waiting: bool,
+    },
+    Lease {
+        work: Work,
+        state: LeaseState,
     },
 }
 
@@ -704,6 +757,12 @@ impl Turn<'_> {
                     };
                     wakes.push((at_ms, serde_json::to_value(due)?));
                 }
+                Effect::WakeLease { work, at_ms } => {
+                    let generation = self.generation;
+                    let due = LeaseDue { work, generation };
+                    wakes.push((at_ms, serde_json::to_value(due)?));
+                }
+                Effect::Lease { work, state } => changes.push(Change::Lease { work, state }),
                 Effect::CommandEnded { command } => changes.push(Change::Request {
                     id: command,
                     waiting: false,
@@ -832,6 +891,11 @@ impl Turn<'_> {
                         } => {
                             let request = ClientId::Request(&request);
                             rows::set_command(tx, &id, request, waiting, at_ms)?;
+                        }
+                        Change::Lease { work, state } => {
+                            let state = state.name().context("a lease without a state")?;
+                            let work = (work.kind.name(), work.id.as_str());
+                            rows::set_lease(tx, &id, work, state, at_ms)?;
                         }
                     }
                 }

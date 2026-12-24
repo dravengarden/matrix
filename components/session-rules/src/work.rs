@@ -27,7 +27,8 @@ pub enum WorkKind {
 }
 
 impl WorkKind {
-    const fn name(self) -> &'static str {
+    #[must_use]
+    pub const fn name(self) -> &'static str {
         match self {
             Self::Call => "call",
             Self::Command => "command",
@@ -184,6 +185,33 @@ pub enum LeaseState {
     Ended,
     /// The session never took the command.
     Unknown,
+}
+
+impl LeaseState {
+    /// As a row spells it. None: there is no row.
+    #[must_use]
+    pub const fn name(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Granted => "granted",
+            Self::Kept => "kept",
+            Self::Cleanup => "cleanup",
+            Self::Ended => "ended",
+            Self::Unknown => return None,
+        })
+    }
+
+    /// None for a name that no state has.
+    #[must_use]
+    pub fn of_row(name: Option<&str>) -> Option<Self> {
+        let all = [
+            Self::Granted,
+            Self::Kept,
+            Self::Cleanup,
+            Self::Ended,
+            Self::Unknown,
+        ];
+        all.into_iter().find(|state| state.name() == name)
+    }
 }
 
 /// Echo, answer, usage and the end of the turn are in the transcript.

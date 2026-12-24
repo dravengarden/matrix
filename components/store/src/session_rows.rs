@@ -75,6 +75,18 @@ impl CoreTables for SessionTables {
         CREATE INDEX core_session_transfers_open
             ON core_session_transfers(session_id) WHERE ended=0;
     ",
+        "
+        -- What works for the session, for as long as the session exists. The
+        -- actor's state has the open ones too.
+        CREATE TABLE core_session_leases(
+            session_id TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            work_id TEXT NOT NULL,
+            state TEXT NOT NULL CHECK(state IN ('granted','kept','cleanup','ended')),
+            changed_at_ms INTEGER NOT NULL,
+            PRIMARY KEY(session_id, kind, work_id)
+        ) STRICT;
+    ",
     ];
 }
 
@@ -423,6 +435,41 @@ pub fn set_command(
          ON CONFLICT(session_id, kind, id) DO UPDATE SET state=excluded.state",
         params![session, kind, id, state, at_ms],
     )?;
+    Ok(())
+}
+
+/// What the session remembers of this work: the state of its lease.
+///
+/// # Errors
+/// When the ledger cannot be read.
+pub fn lease(db: &Connection, session: &str, kind: &str, work: &str) -> Result<Option<String>> {
+    Ok(db
+        .query_row(
+            "SELECT state FROM core_session_leases
+             WHERE session_id=? AND kind=? AND work_id=?",
+            [session, kind, work],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+/// # Errors
+/// When the lease has ended already, or the row cannot be written.
+pub fn set_lease(
+    tx: &Tx<'_>,
+    session: &str,
+    (kind, work): (&str, &str),
+    state: &str,
+    at_ms: i64,
+) -> Result<()> {
+    let changed = tx.execute(
+        "INSERT INTO core_session_leases VALUES(?,?,?,?,?)
+         ON CONFLICT(session_id, kind, work_id)
+         DO UPDATE SET state=excluded.state, changed_at_ms=excluded.changed_at_ms
+         WHERE state<>'ended'",
+        params![session, kind, work, state, at_ms],
+    )?;
+    ensure!(changed == 1, "the lease has ended");
     Ok(())
 }
 

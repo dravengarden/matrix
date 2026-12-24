@@ -1,5 +1,6 @@
 //! The Session actor over a real ledger. No prompt leaves here: its effects
 //! have no handler.
+mod leases;
 mod reports;
 
 use super::*;

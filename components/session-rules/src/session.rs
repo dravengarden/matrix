@@ -6,14 +6,17 @@
 //! that the caller stores in the same commit ([`Effect::Put`], [`Effect::Drop`]).
 
 mod items;
+mod leases;
 mod lists;
 mod sending;
 mod trashing;
 
 use serde::{Deserialize, Serialize};
 
+use super::work::{self, LeaseState, Work};
 use super::{Now, Outcome, Rules, Status, flight, queue, request, restart, stop, trash};
 pub use items::{CameBack, Delivery, Editor, Item, Kind, Origin, Schedule, Steered, Text};
+pub use leases::{Ask, Lease, Stage as LeaseStage};
 
 /// What does not change while the session exists.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,6 +112,9 @@ pub struct State {
     /// Somebody asked to stop the turn, and its end is not reported yet.
     #[serde(default)]
     pub stop_asked: bool,
+    /// Open leases only.
+    #[serde(default)]
+    pub leases: Vec<Lease>,
     /// The session that supervises this one. Always empty for now.
     pub supervisor: Option<String>,
 }
@@ -140,6 +146,7 @@ impl State {
             came_back: None,
             interrupted: None,
             stop_asked: false,
+            leases: Vec::new(),
             supervisor: None,
         }
     }
@@ -434,6 +441,13 @@ pub enum Command {
         operation: String,
         to: Release,
     },
+    /// Work asks for a lease, or says what becomes of it.
+    Lease {
+        work: Work,
+        ask: Ask,
+        /// What the row of this work says.
+        stored: LeaseState,
+    },
     /// The session is being deleted, or that was given up.
     Close {
         on: bool,
@@ -462,6 +476,8 @@ pub enum Event {
     Parked { id: String },
     /// Scheduled drafts came due in the Trash. They are ordinary drafts now.
     TimersMissed,
+    /// The answer about a lease, also when nothing changed.
+    Lease { work: Work, state: LeaseState },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -487,6 +503,17 @@ pub enum Effect {
     /// makes the wake stale, so nothing has to be cancelled.
     Wake {
         id: String,
+        at_ms: i64,
+    },
+    /// Store the new state of this lease. The row stays until the session is
+    /// purged.
+    Lease {
+        work: Work,
+        state: LeaseState,
+    },
+    /// Wake the session at this time: the lease ends then, unless it was kept.
+    WakeLease {
+        work: Work,
         at_ms: i64,
     },
     /// Remember that a held command ended, or that it waits again.
@@ -522,6 +549,7 @@ pub enum Refusal {
     NotIdle,
     /// It cannot go into the Trash, or out of it, now.
     Stays(trash::Refusal),
+    Work(work::Refusal),
 }
 
 /// A command while it is decided.
@@ -699,11 +727,12 @@ impl Turn<'_> {
                     orchestrated,
                     system,
                     in_flight: !self.s.gate(false).free,
-                    background,
+                    background: background || self.s.has_work(),
                 };
                 self.reserve(operation, standing)
             }
             Command::Release { operation, to } => self.release(&operation, to),
+            Command::Lease { work, ask, stored } => self.lease(work, ask, stored),
             Command::Close { on } => {
                 self.s.trash.closing = on;
                 Ok(())
