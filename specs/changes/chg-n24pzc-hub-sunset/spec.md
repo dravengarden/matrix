@@ -1145,6 +1145,25 @@ Slice 4 exists and Slice 5 does not:
   and neither does a second one. After the return the Hub has it. One test has a ledger
   that cannot be read, and one has each kind of disagreement; other sessions work in
   both. Tests that call the restore themselves do not count.
+- A person settles a held session with `matrix operator held-session --session ID`. It
+  shows the counts of both sides and the time and ID of the last message, and no text.
+  `--keep hub` or `--keep actor` settles it. The decision is written down with what was
+  shown. No row of the other side is deleted, and nothing is sent: with `hub`, what the
+  actor may have sent stays unknown, and the queue of the main Store waits until a
+  person resumes it. The session comes back at the next start.
+- A main Store that was restored alone can lack every mark. With a readable ledger the
+  rule above holds these sessions. Without one, only the floor file of the host tells
+  it: it is `SESSIONS` or higher. When then no session has a mark, every session is
+  held. The start goes on, and all of them can be read. No queue, wakeup, schedule,
+  resume or automation sends anything, no session is made, and commands are refused
+  with the reason. If there was no ledger at all, an empty one that the Home makes
+  later does not end this. A ledger with sessions does, or a person with
+  `matrix operator session-hold --keep hub`, which counts until the next move.
+- **Runbook: restore the main Store and the ledger together.** Before a Controller
+  starts with a restored main Store, the ledger of the same Home must be there and
+  readable. Never move the floor file away to get past a hold. If the ledger is lost for
+  good, look at the last messages with `matrix operator session-hold` first: from the
+  release on, an actor's prompt from after the backup is no longer known here.
 - The way back is proven before the first move: a crash at every step, and every
   eligible session in and out again on a private copy of the live database.
 
@@ -1391,6 +1410,7 @@ Where the actor checks it:
 | H43 | The account closes, or its turn is not there, when the frame is written | `account_gate::admits` | Handler | The same function. The command waits in the transport as today | `a_command_that_waits_while_the_account_closes_is_never_written` |
 | H44 | The prompt cannot be stored before it is sent | `admit_and_track_prompt` | Handler | The effect is stored in the turn, before the handler runs | `a_prompt_its_text_and_its_effect_are_one_commit` |
 | H45 | The session was interrupted by more than a restart, and an automatic prompt came back | `retry_waiting_sessions`, `returned_dispatch_head`, `cut_off_by_restart` | Rules | `State::waits_for_a_person`; maintenance shows the reason. See "After an interruption" | `a_session_that_was_stopped_waits_for_a_person`, `a_stop_is_over_when_its_turn_ends_or_the_session_starts_anew`, `an_interrupted_actor_goes_on_only_after_a_restart`, `an_interrupted_session_retries_as_in_the_hub`, `random_commands_decide_the_same_as_in_the_hub` |
+| H46 | The start left the session out: its actor is not there, or no ledger says who has any session | `context_allows_dispatch`, `refuse_trashed`, `check_launch_gate` | Handler | The same functions. The actor takes no command either | `nothing_leaves_while_nobody_knows_which_sessions_moved` |
 
 **After an interruption** (H45). An automatic prompt that certainly did not
 leave starts an interrupted session again only when nothing but a restart ended

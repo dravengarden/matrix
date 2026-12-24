@@ -169,3 +169,52 @@ fn code_routes_keep_workspace_contexts_for_their_own_authority() {
         Ok(())
     );
 }
+
+/// A command for a session that the start left out gets 503 and the reason. A
+/// person who may not see the session does not learn that it is there.
+#[tokio::test]
+async fn a_command_for_a_session_that_was_left_out_is_unavailable_with_the_reason() {
+    use crate::core::SessionMark;
+    let who = |id| principal(id, crate::admin::AdminRole::Operator);
+    let answer = |hub: &Hub, who: &ProductPrincipal, method: Method| {
+        let path = "/api/sessions/sess-5/prompt";
+        let refused = authorize_session_route(hub, who, &method, path).err();
+        refused.map(|status| session_refusal(hub, status, path))
+    };
+    let text = async |refused: Option<Response>| {
+        let refused = refused.unwrap();
+        let status = refused.status();
+        let body = axum::body::to_bytes(refused.into_body(), 4096).await;
+        (status, String::from_utf8(body.unwrap().to_vec()).unwrap())
+    };
+    let unavailable = (StatusCode::SERVICE_UNAVAILABLE, "no ledger".to_owned());
+    let unknown = (StatusCode::NOT_FOUND, String::new());
+
+    // The Hub has nothing of it, so it cannot be read either.
+    let hub = Hub::new();
+    let mut meta = crate::store::fixtures::session("sess-5");
+    meta.owner_user_id = Some("owner".into());
+    let mark = SessionMark::Unavailable("no ledger".into());
+    hub.leave_out("sess-5", Some(meta), mark);
+    for method in [Method::GET, Method::POST] {
+        assert_eq!(
+            text(answer(&hub, &who("owner"), method.clone())).await,
+            unavailable
+        );
+        assert_eq!(text(answer(&hub, &who("other"), method)).await, unknown);
+    }
+
+    // Every session is held, and can be read.
+    let hub = hub_with_owned_session();
+    assert!(answer(&hub, &who("owner"), Method::POST).is_none());
+    hub.hold_every_session("no ledger".into());
+    assert!(answer(&hub, &who("owner"), Method::GET).is_none());
+    assert_eq!(
+        text(answer(&hub, &who("owner"), Method::POST)).await,
+        unavailable
+    );
+    assert_eq!(
+        text(answer(&hub, &who("other"), Method::POST)).await,
+        unknown
+    );
+}

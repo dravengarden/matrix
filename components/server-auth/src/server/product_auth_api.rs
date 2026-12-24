@@ -658,9 +658,14 @@ pub async fn enforce_product_api_with_state(
         {
             return StatusCode::FORBIDDEN.into_response();
         }
+        RouteAuth::ProductOperator if creates_session(&method, &path) => {
+            if let Some(reason) = state.hub.every_session_held() {
+                return (StatusCode::SERVICE_UNAVAILABLE, reason).into_response();
+            }
+        }
         RouteAuth::ProductSessionSee | RouteAuth::ProductSessionMutate => {
             if let Err(status) = authorize_session_route(state.hub, &principal, &method, &path) {
-                return status.into_response();
+                return session_refusal(state.hub, status, &path);
             }
             if matches!(
                 classify_route(&method, &path),

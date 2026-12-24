@@ -10,6 +10,7 @@ use super::*;
 use std::ops::ControlFlow;
 
 mod clear;
+mod left_out;
 mod open;
 mod residency;
 use clear::clear_conversation;
@@ -76,14 +77,7 @@ pub fn refuse_command(
     if let (Some(sid), Some(cmid)) = (&session_id_for_err, &authored_cmid)
         && state.hub.session_info(sid).is_none()
     {
-        let (outcome, reason) = match state.hub.left_out_reason(sid) {
-            Some(reason) => (CommandOutcome::Rejected, reason),
-            None => (
-                CommandOutcome::NotFound,
-                "this session no longer exists".to_owned(),
-            ),
-        };
-        state.hub.command_result(sid, cmid, outcome, &reason);
+        left_out::refuse_unknown(&state.hub, sid, cmid);
         return true;
     }
     if let Some(sid) = &session_id_for_err {
@@ -106,6 +100,9 @@ pub fn refuse_command(
             }
             return true;
         }
+    }
+    if left_out::refuse(state, cmd, session_id_for_err, authored_cmid) {
+        return true;
     }
     // A view-only system session rejects user-driven turns; only the backend
     // wake endpoint (POST /api/sessions/{id}/prompt) drives it.
@@ -1498,6 +1495,8 @@ pub fn retry_turn_command(
 
 #[cfg(test)]
 mod edited_author_tests;
+#[cfg(test)]
+mod left_out_tests;
 
 #[cfg(test)]
 mod send_now_expiry_tests {

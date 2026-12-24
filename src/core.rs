@@ -3462,6 +3462,7 @@ impl Hub {
 
     fn context_allows_dispatch(&self, id: &str, cmid: Option<&str>) -> bool {
         !self.agent_advance_reserved(id)
+            && !self.is_left_out(id)
             && !self.inner.context_edits.lock().contains(id)
             && crate::session_context::allows_dispatch(self, id, cmid)
     }
@@ -3731,11 +3732,7 @@ impl Hub {
             sessions.get_mut(session_id).is_some_and(|s| {
                 discarded = s.meta.agent_session_id.take();
                 s.runtime_epochs.advance();
-                let ran = s.in_flight;
-                Self::settle_flight(s, flight::Command::ContextDiscarded);
-                if ran && !s.in_flight {
-                    self.tell_actor_over(session_id, s.in_flight_epoch);
-                }
+                self.discard_flight(session_id, s);
                 let background_changed = s.reset_worker_background(false);
                 let changed = s.meta.context_used != 0
                     || s.meta.context_size != 0

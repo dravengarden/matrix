@@ -27,6 +27,15 @@ pub(super) fn project(s: &mut Session, before: Option<&Settings>, now: &Settings
 }
 
 impl Hub {
+    /// The context goes, and the turn with it. An actor hears that it is over.
+    pub(in crate::core) fn discard_flight(&self, session_id: &str, s: &mut Session) {
+        let ran = s.in_flight;
+        Self::settle_flight(s, flight::Command::ContextDiscarded);
+        if ran && !s.in_flight {
+            self.tell_actor_over(session_id, s.in_flight_epoch);
+        }
+    }
+
     /// Give a new title to the actor, if the session has one. With `only`, just
     /// while that is still the title.
     pub(in crate::core) fn actor_renames(

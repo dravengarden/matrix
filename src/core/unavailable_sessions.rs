@@ -27,11 +27,18 @@ pub(super) struct Marks {
     marks: super::HashMap<String, SessionMark>,
     /// Sorted, so that every list has them in the same order.
     left_out: std::collections::BTreeMap<String, LeftOut>,
+    /// No session may act, for this reason, also one that is made later.
+    every: Option<String>,
 }
 
 impl ActorSessions {
     fn left_out(&self, session_id: &str) -> Option<&LeftOut> {
         self.moved.left_out.get(session_id)
+    }
+
+    fn refusal(&self, session_id: &str) -> Option<&String> {
+        let own = self.left_out(session_id).map(|left_out| &left_out.reason);
+        self.moved.every.as_ref().or(own)
     }
 }
 
@@ -54,7 +61,11 @@ impl Hub {
     /// # Errors
     /// Why the actor may not act.
     pub fn actor_may_act(&self, session_id: &str) -> Result<(), String> {
-        match self.inner.actor_sessions.lock().moved.marks.get(session_id) {
+        let moved = &self.inner.actor_sessions.lock().moved;
+        if let Some(reason) = &moved.every {
+            return Err(reason.clone());
+        }
+        match moved.marks.get(session_id) {
             Some(SessionMark::Moved) => Ok(()),
             Some(SessionMark::Moving) => Err("the move of this session is not finished".to_owned()),
             Some(SessionMark::Unavailable(reason)) => Err(reason.clone()),
@@ -86,10 +97,32 @@ impl Hub {
         views.entry(session_id.to_owned()).or_default();
     }
 
+    /// Any session may have an actor in a ledger that nobody can read. Until the
+    /// next start all of them are only shown, like one whose actor is not there.
+    pub fn hold_every_session(&self, reason: String) {
+        self.inner.actor_sessions.lock().moved.every = Some(reason);
+    }
+
+    /// The start restores this session while every one is held. Its queue stays
+    /// in the main Store, as it is.
+    pub fn show_held(&self, session_id: &str) {
+        let views = &mut self.inner.actor_sessions.lock().views;
+        views.entry(session_id.to_owned()).or_default();
+    }
+
+    /// Why no session may act, whichever it is.
+    #[must_use]
+    pub fn every_session_held(&self) -> Option<String> {
+        self.inner.actor_sessions.lock().moved.every.clone()
+    }
+
     /// The sessions that wait for their actors, and whether each can be shown.
     #[must_use]
     pub fn awaited_actors(&self) -> Vec<(String, bool)> {
         let actors = self.inner.actor_sessions.lock();
+        if actors.moved.every.is_some() {
+            return Vec::new();
+        }
         let waiting = |(id, view): (&String, &Option<super::ActorView>)| {
             let there = view.is_some() && actors.rows.contains_key(id);
             actors.left_out(id).map(|_| (id.clone(), there))
@@ -117,7 +150,7 @@ impl Hub {
     #[must_use]
     pub fn is_left_out(&self, session_id: &str) -> bool {
         let actors = self.inner.actor_sessions.lock();
-        actors.left_out(session_id).is_some()
+        actors.refusal(session_id).is_some()
     }
 
     /// Nobody has this session any more: it is not only left out.
@@ -130,7 +163,7 @@ impl Hub {
     #[must_use]
     pub fn left_out_reason(&self, session_id: &str) -> Option<String> {
         let actors = self.inner.actor_sessions.lock();
-        Some(actors.left_out(session_id)?.reason.clone())
+        actors.refusal(session_id).cloned()
     }
 
     /// The row that a list shows for a session that the start left out.

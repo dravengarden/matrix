@@ -4,6 +4,7 @@ use super::home_domains::{Domain, HomeDomains, Target};
 use super::transcript_moves::{Request as TranscriptRequest, TranscriptMoves};
 use super::*;
 use crate::local_operator::{Grant, SOCKET_NAME, directory, private_file, uid};
+use crate::store::session_marks::Side;
 use axum::extract::connect_info::Connected;
 use std::fs::File;
 use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _, PermissionsExt as _};
@@ -344,6 +345,90 @@ async fn delete_broken_session(
     }
 }
 
+/// What a person keeps. Nothing is settled without it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Keep {
+    keep: Side,
+}
+
+fn shown(shown: anyhow::Result<serde_json::Value>) -> Response {
+    match shown {
+        Ok(value) => no_store_json(StatusCode::OK, value),
+        Err(error) => (StatusCode::CONFLICT, format!("{error:#}")).into_response(),
+    }
+}
+
+/// The two sides of a session that the start left out.
+async fn held_session(
+    State(state): State<Arc<AppState>>,
+    Extension(domains): Extension<Domains>,
+    Path(session_id): Path<String>,
+) -> Response {
+    let (Some(store), Some(domains)) = (&state.store, domains) else {
+        return NO_HOME.into_response();
+    };
+    shown(
+        store
+            .show_held_session(&domains.ledger().0, &session_id)
+            .await,
+    )
+}
+
+async fn settle_held_session(
+    State(state): State<Arc<AppState>>,
+    Extension(domains): Extension<Domains>,
+    Extension(grant): Extension<Arc<Grant>>,
+    Path(session_id): Path<String>,
+    Json(request): Json<Keep>,
+) -> Response {
+    if !grant.current() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let (Some(store), Some(domains)) = (&state.store, domains) else {
+        return NO_HOME.into_response();
+    };
+    let (ledger, by) = (domains.ledger().0, serde_json::json!(grant.actor()));
+    let settled = store.settle_held_session(&ledger, &session_id, request.keep, &by);
+    let settled = settled.await.map(|()| {
+        serde_json::json!({
+            "session_id": session_id, "kept": request.keep, "from": "the next start",
+        })
+    });
+    shown(settled)
+}
+
+/// Why no session at all may send anything. This needs no Home.
+async fn session_hold(State(state): State<Arc<AppState>>) -> Response {
+    match &state.store {
+        Some(store) => shown(store.show_hold().await),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn release_sessions(
+    State(state): State<Arc<AppState>>,
+    Extension(grant): Extension<Arc<Grant>>,
+    Json(request): Json<Keep>,
+) -> Response {
+    if !grant.current() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(store) = &state.store else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if request.keep != Side::Hub {
+        let refusal = "to keep the actors, bring their ledger back and restart";
+        return (StatusCode::CONFLICT, refusal).into_response();
+    }
+    let by = serde_json::json!(grant.actor());
+    tracing::warn!(%by, "local Operator releases every session");
+    if let Err(error) = store.release_every_session(&by).await {
+        return (StatusCode::CONFLICT, format!("{error:#}")).into_response();
+    }
+    session_hold(State(state)).await
+}
+
 /// `None` without a Home.
 type Transcripts = Option<Arc<TranscriptMoves>>;
 
@@ -568,6 +653,11 @@ fn router(
             "/v1/sessions/{id}/delete-broken",
             post(delete_broken_session),
         )
+        .route(
+            "/v1/sessions/{id}/held",
+            get(held_session).post(settle_held_session),
+        )
+        .route("/v1/session-hold", get(session_hold).post(release_sessions))
         .route("/v1/execution-sessions", get(execution::recovery::list))
         .route(
             "/v1/execution-sessions/{id}/recover",

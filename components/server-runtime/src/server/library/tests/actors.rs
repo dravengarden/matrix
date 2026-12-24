@@ -155,6 +155,7 @@ impl Actors {
                 },
             },
             origin: Some(Origin::default()),
+            folders: Vec::new(),
         };
         let (named, _kept) = self.server.home.service.drafts.put(draft).unwrap();
         let begin = Command::ArchiveDraft {
