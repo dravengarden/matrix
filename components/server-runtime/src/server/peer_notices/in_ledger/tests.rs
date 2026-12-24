@@ -101,6 +101,9 @@ async fn play(moves: bool) -> Vec<Vec<(String, String)>> {
     let state = &fixture.state;
     let store = state.store.as_ref().unwrap();
     let days = Duration::from_secs(2 * 24 * 60 * 60);
+    let mut gone = state.hub.session_list().remove(0);
+    gone.id = "gone".into();
+    store.insert_session(&gone).await.unwrap();
     for (target, age) in [
         ("done", Duration::ZERO),
         ("runs", Duration::ZERO),
@@ -112,6 +115,7 @@ async fn play(moves: bool) -> Vec<Vec<(String, String)>> {
         let watch = old_watch(target, age).record;
         store.insert_peer_watch(&watch).await.unwrap();
     }
+    store.delete_session("gone").await.unwrap();
     // This one was for another session with the same ID.
     let other = "UPDATE peer_watches SET target_created_at_ms=5 WHERE target='other'";
     store.execute_for_test(other).await.unwrap();

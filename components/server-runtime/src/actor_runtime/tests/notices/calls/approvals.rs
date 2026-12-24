@@ -126,17 +126,19 @@ async fn does(store: &Store, rng: &mut StdRng, step: usize, known: &Known) -> Re
     })
 }
 
-/// Where the notices are actors, only the session keeps the text of one.
+/// Where the notices are actors, only the session keeps the text of one, and a settled
+/// one stays when its approval is pruned. Nobody can ask for it then.
 async fn shown(store: &Store, known: &Known, now: i64) -> Result<Vec<String>> {
     let mut all = Vec::new();
     for parent in ["a", "b", "gone"] {
         all.push(format!("{}", store.approval_prompt_revision(parent).await?));
     }
     for (id, parent, _) in known {
-        all.push(format!(
-            "{:?}",
-            store.managed_call_approval(parent, id).await?
-        ));
+        let approval = store.managed_call_approval(parent, id).await?;
+        all.push(format!("{approval:?}"));
+        if approval.is_none() {
+            continue;
+        }
         for outcome in [
             ApprovalNoticeOutcome::Declined,
             ApprovalNoticeOutcome::Failed,
@@ -213,8 +215,11 @@ async fn moved_approvals_answer_as_they_did() -> Result<()> {
         let mut texts = 0;
         for parent in PARENTS {
             for (id, text) in session(&host, &format!("session:{parent}")).told {
-                let today = main.approval_notice(parent, &id).await?;
-                assert_eq!(today.map(|one| one.ledger.notice_text), Some(text), "{id}");
+                // Its approval may be pruned.
+                let Some(today) = main.approval_notice(parent, &id).await? else {
+                    continue;
+                };
+                assert_eq!(today.ledger.notice_text, text, "{id}");
                 texts += 1;
             }
         }

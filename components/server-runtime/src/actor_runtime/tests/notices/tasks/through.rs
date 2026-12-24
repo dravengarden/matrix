@@ -127,11 +127,10 @@ async fn browser(store: &Store, rng: &mut StdRng, step: usize) -> Result<String>
                 folder_id: None,
                 position: 1,
             };
-            mutated(
-                store
-                    .create_standalone_browser(owner, by, &new, now)
-                    .await?,
-            )
+            // Two owners never have the same ID. A second one of the same owner is an
+            // error, wherever the browsers are.
+            let created = store.create_standalone_browser("owner", by, &new, now);
+            created.await.map_or_else(|_| "taken".into(), mutated)
         }
         3 => {
             let update = Update {
@@ -255,6 +254,7 @@ async fn a_moved_store_answers_as_it_did() -> Result<()> {
         "ended",
         "unknown",
         "gone",
+        "taken",
         "settled",
         "profile",
         "claimed",
