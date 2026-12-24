@@ -16,6 +16,7 @@ use super::peer_approval_notices::{ApprovalNoticeOutcome, approval_notice_comple
 use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
 use crate::store::ledger_place::from_place;
 use crate::store::observed_sql as sql;
+use crate::store::session_fence::HAS_LEFT;
 use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
@@ -123,6 +124,8 @@ pub enum RecordApprovalOutcome {
     Conflict(ManagedCallApproval),
     /// The parent is missing, trashed or soft-deleted.
     ParentUnavailable,
+    /// The parent's actor cannot ask for an approval yet.
+    ParentHasMoved,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -723,6 +726,14 @@ macro_rules! approvals_impl {
                     } else {
                         RecordApprovalOutcome::Conflict(existing)
                     });
+                }
+                let left: bool = sql::query_scalar(HAS_LEFT)
+                    .bind(parent)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                if left {
+                    sql::commit(tx).await?;
+                    return Ok(RecordApprovalOutcome::ParentHasMoved);
                 }
                 let sql = format!(
                     "INSERT INTO managed_call_approvals \

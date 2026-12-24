@@ -1076,11 +1076,23 @@ follows the rules for a timer found late.
 | A changed queue, draft list, title or option in `sessions` | Status, folder, Trash, workspace, usage, Provider release of the session |
 | The deletion of its row | Transcript, and the evidence of prompts in `prompt_dispatches` |
 | A new or changed row in `session_draft_transfers` and `scheduled_wakeups` | Their deletion: all were settled before the move |
+| New work: a call, approval, command, subagent, swarm, workflow, workflow agent or watch that names the session in any part | What is there: it can change, end, be told and go |
 | | Settings. The Hub still notes how a worker stopped; the way back writes them from the actor's state |
 
 - Only the transaction that writes the rows anew, or removes the session, passes. It
   takes the mark away and puts it back before it commits, so nobody else sees the
   session without one.
+- The refusal of new work holds until calls, notices, watches, tasks and workflows are
+  written to the ledger. Until then they are in the main Store, and at their end the
+  Hub's queue would refuse to tell a session that is with an actor. So nothing begins.
+  Whoever asks hears `session_has_moved` before anything has started. A watch is
+  refused after its prompt was queued, and the answer says that no notice will come. A
+  handoff leaves an open watch where it is and tries again. A lease for a swarm or for
+  the run of an automation is refused by the function that takes it; the table itself
+  is not fenced, because its owner writes it anew at a start for work that did start.
+- The move writes its mark first and reads the open work after that. So it sees what
+  came before, and refuses to move; what comes later finds the mark. The mark refuses
+  while the session moves, has moved, is held or goes back.
 - The writer of the Hub drops a refused write, logs it as an error and tells whoever
   waits for it. It does not try again, and the transcript of the session, its evidence
   and all other sessions go on.
@@ -1091,6 +1103,10 @@ follows the rules for a timer found late.
 - Verified-by: `test:components/store/src/store/session_fence_tests.rs::only_what_the_owner_of_the_queue_decides_is_fenced`
 - Verified-by: `test:components/store/src/store/session_fence_tests.rs::nothing_new_waits_in_the_rows_that_a_session_left`
 - Verified-by: `test:components/store/src/store/session_fence_tests.rs::only_the_transaction_that_opens_a_fence_passes_it`
+- Verified-by: `test:components/store/src/store/session_fence_tests.rs::new_work_is_fenced_wherever_a_session_has_a_part_in_it`
+- Verified-by: `test:components/store/src/store/session_fence_tests.rs::whoever_asks_for_new_work_hears_that_the_session_has_moved`
+- Verified-by: `test:components/server-runtime/src/server/work_commands/tests/new_work.rs::a_session_that_left_begins_nothing_in_the_main_store`
+- Verified-by: `test:components/server/src/server/session_marks_tests.rs::a_session_begins_no_work_from_its_mark_until_it_is_back`
 - Verified-by: `test:components/server-runtime/src/server/background_jobs/fenced_writes_tests.rs::a_write_for_the_old_queue_of_a_moved_session_is_dropped_and_holds_up_nothing`
 - Verified-by: `test:components/server-runtime/src/server/background_jobs/fenced_writes_tests.rs::every_kind_of_write_is_known_to_the_fence`
 
@@ -3860,6 +3876,7 @@ Before either is switched on:
 - Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/moved_tests.rs::imported_peer_notices_are_recovered_as_recorded`
 - Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/moved_tests.rs::unsent_notices_keep_their_order_and_uncertain_ones_are_never_told`
 - Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/moved_tests.rs::only_the_copies_of_moved_notices_leave_a_queue`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/moved_tests.rs::a_copy_that_is_held_goes_with_a_later_recovery`
 - Verified-by: `test:components/store/src/store/notices/moving_tests.rs::a_queued_copy_without_its_row_keeps_everything_where_it_is`
 - Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/moved_tests.rs::a_notice_read_before_the_recovery_is_not_told`
 - Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/moved_tests.rs::a_home_that_opens_slowly_gets_the_notices_first`

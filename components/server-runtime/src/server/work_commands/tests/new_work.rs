@@ -9,6 +9,7 @@ use crate::{
             PeerWatch, PeerWatchAdmission, PeerWatchAdmissionMode,
         },
         background_commands::{AdmitBackgroundCommandOutcome, BackgroundCommandState},
+        session_fence::HAS_MOVED,
         workflows::{AdmitWorkflowOutcome, WorkflowState},
     },
 };
@@ -31,6 +32,8 @@ enum Got {
     New,
     Before,
     No,
+    /// Its session is with an actor.
+    Left,
 }
 
 const KINDS: [&str; 4] = ["bg", "w", "c", "p"];
@@ -57,6 +60,9 @@ async fn ask(store: &Store, kind: &str, n: usize, time: usize) -> Result<Got> {
             match store.admit_background_command(new).await? {
                 AdmitBackgroundCommandOutcome::Admitted(_) => Got::New,
                 AdmitBackgroundCommandOutcome::Replayed(_) => Got::Before,
+                AdmitBackgroundCommandOutcome::Refused {
+                    code: HAS_MOVED, ..
+                } => Got::Left,
                 AdmitBackgroundCommandOutcome::Refused { code, .. } => {
                     assert_eq!(code, "session_unavailable");
                     Got::No
@@ -70,6 +76,7 @@ async fn ask(store: &Store, kind: &str, n: usize, time: usize) -> Result<Got> {
                 AdmitWorkflowOutcome::Admitted(_) => Got::New,
                 AdmitWorkflowOutcome::IdempotentReplay(_) => Got::Before,
                 AdmitWorkflowOutcome::ParentMissingOrTrashed => Got::No,
+                AdmitWorkflowOutcome::ParentHasMoved => Got::Left,
                 other => panic!("{other:?}"),
             }
         }
@@ -80,6 +87,7 @@ async fn ask(store: &Store, kind: &str, n: usize, time: usize) -> Result<Got> {
                 Ok(first) if first.call_id == id => Got::New,
                 Ok(_) => Got::Before,
                 Err(error) if error.to_string().contains("Trash") => Got::No,
+                Err(error) if error.to_string() == HAS_MOVED => Got::Left,
                 Err(error) => return Err(error),
             }
         }
@@ -100,7 +108,8 @@ async fn ask(store: &Store, kind: &str, n: usize, time: usize) -> Result<Got> {
             let mode = PeerWatchAdmissionMode::Live;
             match store.admit_peer_watch(&new, mode).await? {
                 PeerWatchAdmission::Admitted => Got::New,
-                _ => Got::No,
+                PeerWatchAdmission::SenderUnavailable => Got::Left,
+                PeerWatchAdmission::TargetUnavailable => Got::No,
             }
         }
     })
@@ -256,4 +265,58 @@ async fn end(store: &Store, id: &str) {
         notice_text: None,
     };
     store.settle_background_command(end).await.unwrap();
+}
+
+/// While the domains are still in the main Store. Nothing begins for a session that
+/// is with an actor, and what began before can end and be told.
+#[tokio::test]
+async fn a_session_that_left_begins_nothing_in_the_main_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open_store(dir.path()).await;
+    for id in SESSIONS {
+        store.insert_session(&session(id)).await.unwrap();
+    }
+    for kind in KINDS {
+        assert_eq!(ask(&store, kind, 0, 0).await.unwrap(), Got::New, "{kind}");
+    }
+    store.fence_session_for_test("a").await.unwrap();
+    for kind in KINDS {
+        assert_eq!(ask(&store, kind, 1, 0).await.unwrap(), Got::Left, "{kind}");
+    }
+    assert!(store.managed_call("a", "a-c-1-0").await.unwrap().is_none());
+    let begun = store.background_command_by_id("a-bg-1-0").await.unwrap();
+    assert!(begun.is_none());
+    assert!(store.get_workflow_by_id("a-w-1-0").await.unwrap().is_none());
+    // A repeat finds the first one.
+    for kind in ["bg", "w"] {
+        assert_eq!(
+            ask(&store, kind, 0, 1).await.unwrap(),
+            Got::Before,
+            "{kind}"
+        );
+    }
+    let end = SettleBackgroundCommand {
+        command_id: "a-bg-0-0".into(),
+        state: Ended::Completed,
+        cleanup_state: Cleanup::Confirmed,
+        exit_code: Some(0),
+        reason: None,
+        output_preview: None,
+        output_total_bytes: 0,
+        output_truncated: false,
+        finished_at_ms: 40,
+        now_ms: 40,
+        enqueue_notice: true,
+        notice_text: Some("done".into()),
+    };
+    store.settle_background_command(end).await.unwrap();
+    let told = "bg-command-notice:a-bg-0-0";
+    let told = store.background_command_notice("a", told).await.unwrap();
+    assert!(told.is_some());
+
+    let back = "DELETE FROM settings WHERE key='session_ledger:session:a'";
+    store.execute_for_test(back).await.unwrap();
+    for kind in KINDS {
+        assert_eq!(ask(&store, kind, 1, 1).await.unwrap(), Got::New, "{kind}");
+    }
 }

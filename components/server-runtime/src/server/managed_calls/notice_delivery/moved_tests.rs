@@ -422,6 +422,44 @@ async fn only_the_copies_of_moved_notices_leave_a_queue() -> Result<()> {
     Ok(())
 }
 
+/// The Hub is about to give the row back, so it may not take it away. The recovery
+/// comes again, and only then the copy goes.
+#[tokio::test]
+async fn a_copy_that_is_held_goes_with_a_later_recovery() -> Result<()> {
+    let (store, root) = setup_store("moved-held").await;
+    insert_parent(&store, "p", "exited").await;
+    admit_and_complete_call(&store, "p", "lost", 1_000).await;
+    let lost = "call-notice:lost";
+    store
+        .begin_call_notice_dispatch("p", lost, "cmd", 2_000)
+        .await?;
+    let copy = [queue_row(lost, &own("managed_call"))];
+    store.update_pending("p", &copy, &[]).await?;
+    let hold = store.hold_notices()?;
+    let mut ctrl = TestController::start(&store).await;
+    ctrl.hub.set_paused("p", true);
+    let home = Home::open(&store).await?;
+    home.import(&store, &hold).await?;
+    drop(hold);
+
+    let (_, _, held) = ctrl.hub.begin_cancel_handoff("p", lost).unwrap();
+    for _ in 0..2 {
+        assert!(recover_in(&ctrl.hub, &store).await, "it has to come again");
+        settle(&home.host).await?;
+        assert_eq!(in_hub(&ctrl.hub).0, rows(&copy));
+    }
+    drop(held);
+    assert!(!recover_in(&ctrl.hub, &store).await);
+    settle(&home.host).await?;
+    assert_eq!(in_hub(&ctrl.hub).0, rows(&[]));
+    hub_is_quiet(&mut ctrl);
+    assert!(home.told("p").is_empty());
+    assert_eq!(home.stored("p", lost), "Unknown/dispatch_unconfirmed@-");
+    ctrl.stop().await;
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
 /// A result that is read between the import and the recovery.
 #[tokio::test]
 async fn a_notice_read_before_the_recovery_is_not_told() -> Result<()> {
