@@ -2632,8 +2632,8 @@ names it. Every write already takes a lock on the owner.
 refusal and a change of nothing never reach the ledger. It stages the text as an
 Object and sends the actor only its digest and length. The actor decides again,
 over all documents of the user, and its commit stores the rows and holds the
-Object. The ledger format `PINS` means "pinned documents are in the ledger". No release reads or writes it yet, so the move answers
-`rollback_release_unverified`. `home_domains` moves the documents and brings them
+Object. The ledger format `PINS` (10) means "pinned documents are in the
+ledger". Only a command moves them, never a start. `home_domains` moves the documents and brings them
 back like the catalog; the way back refuses a document whose session was purged
 meanwhile and can be repeated.
 
