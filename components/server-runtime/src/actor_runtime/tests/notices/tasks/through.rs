@@ -259,7 +259,7 @@ async fn a_moved_store_answers_as_it_did() -> Result<()> {
         "profile",
         "claimed",
         "conflict",
-        "browser_busy",
+        "Err(\"browser_busy\")",
         "browser_deleting",
         "browser_not_found",
         "operation_reused",
