@@ -69,7 +69,10 @@ fn step(
             held.get(3)?
         };
         seen.push(at);
-        if known.get(&at).is_some_and(|(at, known)| *at == at_ms && *known == digest) {
+        if known
+            .get(&at)
+            .is_some_and(|(at, known)| *at == at_ms && *known == digest)
+        {
             continue;
         }
         let payload = if let Some(payload) = inline {
@@ -282,7 +285,8 @@ fn check(db: &Connection, session_id: &str, next: u64, known: u64) -> Result<()>
             Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
         })
         .optional()?;
-    let (end, rows, cleared, waiting) = stored.context("the ledger does not keep this transcript")?;
+    let (end, rows, cleared, waiting) =
+        stored.context("the ledger does not keep this transcript")?;
     ensure!(
         seq(end)? == next,
         "the ledger ends at {end}, but the main Store has applied the events before {next}"

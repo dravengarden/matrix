@@ -65,6 +65,10 @@ impl MovedOutput {
         (own, lane)
     }
 
+    pub(super) fn needed(&self) -> bool {
+        self.needed
+    }
+
     pub(super) fn connect(
         &mut self,
         ledger: Option<Ledger>,

@@ -71,7 +71,11 @@ async fn a_session_moves_between_two_turns_of_its_worker() {
     let hub = scene.controller.hub();
     assert!(hub.output_is_in_ledger(MOVED) && !hub.output_is_in_ledger(OTHER));
     assert_eq!(scene.machine.commands().len(), commands, "nothing is sent");
-    let again = scene.mover().to_ledger(MOVED, &Pace::default()).await.unwrap();
+    let again = scene
+        .mover()
+        .to_ledger(MOVED, &Pace::default())
+        .await
+        .unwrap();
     assert_eq!(again, Outcome::Already);
 
     // The same worker goes on, and the ledger alone decides what it has.
@@ -221,7 +225,11 @@ async fn a_session_that_works_or_whose_machine_is_away_stays() {
     scene.controller.submit(MOVED, "second", "second").await;
     assert!(scene.machine.wait_for(3).await);
     let hub = scene.controller.hub();
-    let outcome = scene.mover().to_ledger(MOVED, &Pace::default()).await.unwrap();
+    let outcome = scene
+        .mover()
+        .to_ledger(MOVED, &Pace::default())
+        .await
+        .unwrap();
     assert_eq!(outcome, Outcome::Waits("busy"));
     scene.machine.finish(MOVED);
     scene.taken(MOVED).await;
@@ -230,7 +238,11 @@ async fn a_session_that_works_or_whose_machine_is_away_stays() {
     })
     .await;
     scene.controller.disconnect();
-    let outcome = scene.mover().to_ledger(MOVED, &Pace::default()).await.unwrap();
+    let outcome = scene
+        .mover()
+        .to_ledger(MOVED, &Pace::default())
+        .await
+        .unwrap();
     assert!(matches!(outcome, Outcome::Waits(_)), "{outcome:?}");
     assert!(!hub.output_is_in_ledger(MOVED) && !hub.output_is_held(MOVED));
     scene.controller.reconnect(&scene.machine).await;
@@ -288,7 +300,10 @@ async fn a_session_comes_back_between_two_turns_of_its_worker() {
 /// ledger gives the session up.
 #[tokio::test]
 async fn a_return_that_stops_half_way_is_decided_at_the_next_start() {
-    for (cut, back) in [("transcript::returning", false), ("transcript::returned", true)] {
+    for (cut, back) in [
+        ("transcript::returning", false),
+        ("transcript::returned", true),
+    ] {
         let scene = Scene::with(true).await;
         let latch = SqliteWriteLatch::new(cut);
         latch.panic_on_release();
@@ -322,7 +337,7 @@ async fn a_return_that_stops_half_way_is_decided_at_the_next_start() {
     }
 }
 
-async fn ended(moves: &TranscriptMoves) -> serde_json::Value {
+pub(super) async fn ended(moves: &TranscriptMoves) -> serde_json::Value {
     until("the run ends", async || {
         moves.status().await.unwrap()["running"] == false
     })
@@ -337,7 +352,10 @@ async fn a_run_moves_as_many_as_asked_and_takes_them_back() {
     let moves = TranscriptMoves::with(scene.mover(), None);
     let ask = |request| serde_json::from_value(request).unwrap();
     let status = ended(&moves).await;
-    assert_eq!((&status["may_move"], &status["run"]), (&true.into(), &().into()));
+    assert_eq!(
+        (&status["may_move"], &status["run"]),
+        (&true.into(), &().into())
+    );
     for wrong in [
         serde_json::json!({"to": "home"}),
         serde_json::json!({"to": "home", "count": 1, "sessions": [MOVED]}),
@@ -351,7 +369,11 @@ async fn a_run_moves_as_many_as_asked_and_takes_them_back() {
     assert!(moves.start(second).await.is_err(), "one run at a time");
     let status = ended(&moves).await;
     assert_eq!(status["run"]["ended"], "done", "{status}");
-    assert_eq!((&status["run"]["moved"], &status["in_home"]), (&1.into(), &1.into()), "{status}");
+    assert_eq!(
+        (&status["run"]["moved"], &status["in_home"]),
+        (&1.into(), &1.into()),
+        "{status}"
+    );
     assert!(status["run"]["gated_ms"]["max"].is_number());
     let there = [MOVED, OTHER].map(|id| hub.output_is_in_ledger(id));
     assert_eq!(there.iter().filter(|there| **there).count(), 1);
@@ -359,7 +381,11 @@ async fn a_run_moves_as_many_as_asked_and_takes_them_back() {
     let all = ask(serde_json::json!({"to": "home", "sessions": [MOVED, OTHER]}));
     moves.start(all).await.unwrap();
     let status = ended(&moves).await;
-    assert_eq!((&status["run"]["moved"], &status["run"]["already"]), (&1.into(), &1.into()), "{status}");
+    assert_eq!(
+        (&status["run"]["moved"], &status["run"]["already"]),
+        (&1.into(), &1.into()),
+        "{status}"
+    );
 
     // A session that works stays, and is no failure.
     scene.controller.submit(OTHER, "works", "works").await;
@@ -368,7 +394,11 @@ async fn a_run_moves_as_many_as_asked_and_takes_them_back() {
     moves.start(back).await.unwrap();
     let status = ended(&moves).await;
     assert_eq!(status["run"]["waits"]["busy"], 1, "{status}");
-    assert_eq!((&status["run"]["moved"], &status["in_home"]), (&1.into(), &1.into()), "{status}");
+    assert_eq!(
+        (&status["run"]["moved"], &status["in_home"]),
+        (&1.into(), &1.into()),
+        "{status}"
+    );
     let copies = scene.home.ledger.read(crate::transcript::import::copies);
     assert_eq!(copies.unwrap(), Vec::<String>::new());
 
@@ -413,7 +443,10 @@ async fn one_long_pause(decide: Duration, ended_as: &str) {
     if ended_as == "slow_gate" {
         // A person goes on with it.
         let ask = serde_json::json!({"to": "home", "count": 1});
-        moves.start(serde_json::from_value(ask).unwrap()).await.unwrap();
+        moves
+            .start(serde_json::from_value(ask).unwrap())
+            .await
+            .unwrap();
         assert_eq!(ended(&moves).await["run"]["moved"], 1);
         assert!(hub.output_is_in_ledger(OTHER));
     }
@@ -447,13 +480,17 @@ async fn the_time_at_the_gate() {
         };
         assert!(rows > 17_000);
         there.push(gated);
-        scene.turn(&format!("in the ledger {round}"), 4 + 2 * round).await;
+        scene
+            .turn(&format!("in the ledger {round}"), 4 + 2 * round)
+            .await;
         let outcome = scene.mover().to_main(MOVED, &pace).await.unwrap();
         let Outcome::Moved { gated, .. } = outcome else {
             panic!("{outcome:?}");
         };
         back.push(gated);
-        scene.turn(&format!("in the main Store {round}"), 5 + 2 * round).await;
+        scene
+            .turn(&format!("in the main Store {round}"), 5 + 2 * round)
+            .await;
     }
     for (name, mut times) in [("to the ledger", there), ("back", back)] {
         times.sort_unstable();

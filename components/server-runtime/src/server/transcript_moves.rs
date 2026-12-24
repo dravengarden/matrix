@@ -136,7 +136,13 @@ impl Mover {
             return Ok(Outcome::Waits(reason));
         }
         self.store.backfill_subagent_anchors(id).await?;
-        let moving = Moving::begin(&self.gate.clone().paced(pace.clone()), &self.store, &self.ledger, id).await?;
+        let moving = Moving::begin(
+            &self.gate.clone().paced(pace.clone()),
+            &self.store,
+            &self.ledger,
+            id,
+        )
+        .await?;
         let Some(mut moving) = moving else {
             return Ok(Outcome::Already);
         };

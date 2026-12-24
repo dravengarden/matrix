@@ -29,7 +29,7 @@ const FAILS_POSITIONS: u8 = 2;
 const FAILS_CLEARS: u8 = 3;
 
 /// Its default account is not retired, as those of the large providers are.
-const PROVIDER: &str = "matrix-pi-openai";
+pub(super) const PROVIDER: &str = "matrix-pi-openai";
 pub(super) const MOVED: &str = "moved";
 pub(super) const OTHER: &str = "other";
 
@@ -66,6 +66,28 @@ pub(super) async fn until(what: &str, mut done: impl AsyncFnMut() -> bool) {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     panic!("never: {what}");
+}
+
+/// The texts of one kind in the stored transcript of `moved`.
+pub(super) async fn texts(store: &crate::store::Store, kind: &str) -> Vec<String> {
+    let (mut texts, mut before) = (Vec::new(), u64::MAX);
+    loop {
+        let page = store.history_page(MOVED, before, 200).await.unwrap();
+        for row in page.0.iter().rev() {
+            if let Event::Update { update } = &row.event
+                && update["sessionUpdate"] == kind
+                && let Some(text) = update["content"]["text"].as_str()
+            {
+                texts.push(text.to_owned());
+            }
+        }
+        match page.0.first() {
+            Some(first) if first.seq < before && !page.2 => before = first.seq,
+            _ => break,
+        }
+    }
+    texts.reverse();
+    texts
 }
 
 pub(super) struct Scene {
@@ -189,25 +211,7 @@ impl Scene {
     }
 
     async fn texts(&self, kind: &str) -> Vec<String> {
-        let store = self.controller.store();
-        let (mut texts, mut before) = (Vec::new(), u64::MAX);
-        loop {
-            let page = store.history_page(MOVED, before, 200).await.unwrap();
-            for row in page.0.iter().rev() {
-                if let Event::Update { update } = &row.event
-                    && update["sessionUpdate"] == kind
-                    && let Some(text) = update["content"]["text"].as_str()
-                {
-                    texts.push(text.to_owned());
-                }
-            }
-            match page.0.first() {
-                Some(first) if first.seq < before && !page.2 => before = first.seq,
-                _ => break,
-            }
-        }
-        texts.reverse();
-        texts
+        texts(&self.controller.store(), kind).await
     }
 
     /// How often the stored transcript says that output was lost.

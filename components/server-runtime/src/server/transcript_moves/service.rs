@@ -170,10 +170,9 @@ impl TranscriptMoves {
         let refused = shared.mover.gate.check().err();
         let floor = shared.floor.as_deref().map(ledger_format::reader_floor);
         let run = shared.run.lock().as_ref().map(Run::shown);
-        let running = self
-            .task
-            .try_lock()
-            .map_or(true, |task| task.as_ref().is_some_and(|task| !task.is_finished()));
+        let running = self.task.try_lock().map_or(true, |task| {
+            task.as_ref().is_some_and(|task| !task.is_finished())
+        });
         Ok(json!({
             "format": ledger_format::TRANSCRIPTS,
             "reader": ledger_format::READER,

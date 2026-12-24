@@ -84,7 +84,8 @@ impl World {
     }
 
     async fn begin(&self) -> Returning {
-        let returning = Returning::begin(&Pace::default(), self.store(), &self.home.ledger, PARENT).await;
+        let returning =
+            Returning::begin(&Pace::default(), self.store(), &self.home.ledger, PARENT).await;
         returning.unwrap().unwrap()
     }
 
@@ -121,7 +122,10 @@ async fn a_transcript_comes_back_with_the_rows_that_came_later() {
     world.append(vec![turn_end()]).await;
     assert!(!returning.catch_up(Some(1_000)).await.unwrap());
     assert!(returning.catch_up(None).await.unwrap());
-    assert!(returning.catch_up(Some(0)).await.unwrap(), "nothing is left");
+    assert!(
+        returning.catch_up(Some(0)).await.unwrap(),
+        "nothing is left"
+    );
     let (before, end) = (world.shown().await, world.end().await);
     let anchor = {
         let Event::Update { update } = child("running") else {
@@ -139,7 +143,11 @@ async fn a_transcript_comes_back_with_the_rows_that_came_later() {
     assert_eq!(world.shown().await, before);
     assert_eq!(world.end().await, end);
     assert_eq!(
-        world.store().transcript_anchor(PARENT, &anchor).await.unwrap(),
+        world
+            .store()
+            .transcript_anchor(PARENT, &anchor)
+            .await
+            .unwrap(),
         anchored
     );
     assert_eq!(world.marks().await, [RETURNED]);
@@ -152,8 +160,14 @@ async fn a_transcript_comes_back_with_the_rows_that_came_later() {
     assert!(ledger.read(sqlite::images).is_err());
     for _ in 0..2 {
         drop_copy(&Pace::default(), ledger, PARENT).await.unwrap();
-        for table in ["core_transcript_sessions", "core_transcript_rows", "core_objects"] {
-            let rows = world.home.pairs(&format!("SELECT '', count(*)||'' FROM {table}"));
+        for table in [
+            "core_transcript_sessions",
+            "core_transcript_rows",
+            "core_objects",
+        ] {
+            let rows = world
+                .home
+                .pairs(&format!("SELECT '', count(*)||'' FROM {table}"));
             assert_eq!(rows[0].1, "0", "{table}");
         }
     }
@@ -167,7 +181,11 @@ async fn a_transcript_comes_back_with_the_rows_that_came_later() {
         cmid: None,
     };
     let next = HashMap::from([(PARENT.to_owned(), end + 1)]);
-    world.store().upsert_event_batch(&[row], &next).await.unwrap();
+    world
+        .store()
+        .upsert_event_batch(&[row], &next)
+        .await
+        .unwrap();
     let before = world.shown().await;
     assert_eq!(before.len(), usize::try_from(returned.rows).unwrap() + 1);
     world.home.take(world.store(), PARENT, &[]).await;
@@ -182,7 +200,10 @@ async fn a_transcript_comes_back_with_the_rows_that_came_later() {
 /// The process stops at both sides of the commit that decides.
 #[tokio::test]
 async fn a_stop_during_the_return_leaves_the_transcript_with_one() {
-    for (cut, back) in [("transcript::returning", false), ("transcript::returned", true)] {
+    for (cut, back) in [
+        ("transcript::returning", false),
+        ("transcript::returned", true),
+    ] {
         let world = World::new().await;
         world.append(vec![text("later"), turn_end()]).await;
         let before = world.shown().await;
@@ -195,7 +216,9 @@ async fn a_stop_during_the_return_leaves_the_transcript_with_one() {
         latch.reached().await;
         // Readers find it, and nobody clears it or makes a fork of it.
         assert_eq!(world.shown().await, before, "{cut}");
-        let clear = world.store().clear_conversation(PARENT, 0, None, None, None);
+        let clear = world
+            .store()
+            .clear_conversation(PARENT, 0, None, None, None);
         assert!(clear.await.is_err(), "{cut}");
         task.abort();
         assert!(task.await.is_err());
@@ -264,13 +287,17 @@ async fn forks_show_the_same_rows_after_a_return() {
     store.upsert_lineage_edge(&edge("fork", 9)).await.unwrap();
     let shown = async || {
         let above = store.child_display_lineage("fork").await.unwrap();
-        let page = store.lineage_history_page(&above.hops[0], u64::MAX, 100).await;
+        let page = store
+            .lineage_history_page(&above.hops[0], u64::MAX, 100)
+            .await;
         serde_json::to_string(&page.unwrap().events).unwrap()
     };
     let before = shown().await;
     assert_eq!(world.give_back().await.unwrap().freeze_floor, 9);
     assert_eq!(shown().await, before);
-    drop_copy(&Pace::default(), &world.home.ledger, PARENT).await.unwrap();
+    drop_copy(&Pace::default(), &world.home.ledger, PARENT)
+        .await
+        .unwrap();
     assert_eq!(shown().await, before);
 
     // The fork comes back alone: its parent keeps the rows for it.
@@ -281,7 +308,9 @@ async fn forks_show_the_same_rows_after_a_return() {
     store.upsert_lineage_edge(&edge("fork", 9)).await.unwrap();
     world.home.take(store, "fork", &[]).await;
     let ledger = &world.home.ledger;
-    let returning = Returning::begin(&Pace::default(), store, ledger, "fork").await.unwrap();
+    let returning = Returning::begin(&Pace::default(), store, ledger, "fork")
+        .await
+        .unwrap();
     returning.unwrap().settle().await.unwrap();
     drop_copy(&Pace::default(), ledger, "fork").await.unwrap();
     let holds = "SELECT session_id, fork_id FROM core_transcript_forks";
@@ -299,7 +328,12 @@ async fn a_clear_comes_first_and_its_rows_stay_with_their_fork() {
     let pending = Returning::begin(&Pace::default(), store, &world.home.ledger, PARENT).await;
     let pending = pending.err().unwrap();
     assert!(format!("{pending:#}").contains("being cleared"));
-    assert!(world.home.change(PARENT, Change::Clear { from: NEXT }).await);
+    assert!(
+        world
+            .home
+            .change(PARENT, Change::Clear { from: NEXT })
+            .await
+    );
     store.finish_clear(PARENT, NEXT).await.unwrap();
     world.append(vec![text("after"), turn_end()]).await;
     let before = world.shown().await;
@@ -315,7 +349,12 @@ async fn a_clear_comes_first_and_its_rows_stay_with_their_fork() {
     store.upsert_lineage_edge(&edge("fork", 9)).await.unwrap();
     let clear = store.clear_conversation(PARENT, 0, None, None, None);
     clear.await.unwrap();
-    assert!(world.home.change(PARENT, Change::Clear { from: NEXT }).await);
+    assert!(
+        world
+            .home
+            .change(PARENT, Change::Clear { from: NEXT })
+            .await
+    );
     store.finish_clear(PARENT, NEXT).await.unwrap();
     let refused = world.give_back().await.unwrap_err();
     assert!(refused.to_string().contains("before a Clear"), "{refused}");

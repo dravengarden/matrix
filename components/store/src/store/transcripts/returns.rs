@@ -61,12 +61,13 @@ impl Store {
         }
         let db = self.transcript_source()?;
         let mut tx = sql::immediate(&db.pool, "events::renew_old_rows").await?;
-        let hidden: bool =
-            sql::query_scalar("SELECT EXISTS(SELECT 1 FROM settings WHERE key = $1 AND value = $2)")
-                .bind(mark_key(session_id))
-                .bind(MOVED)
-                .fetch_one(&mut *tx)
-                .await?;
+        let hidden: bool = sql::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM settings WHERE key = $1 AND value = $2)",
+        )
+        .bind(mark_key(session_id))
+        .bind(MOVED)
+        .fetch_one(&mut *tx)
+        .await?;
         ensure!(hidden, "the main Store has the transcript of {session_id}");
         for seq in &gone {
             sql::query("DELETE FROM events WHERE session_id = $1 AND seq = $2")
@@ -146,15 +147,16 @@ impl Store {
             .await
             .context("return an anchor")?;
         }
-        let marked =
-            sql::query("UPDATE settings SET value = $1, updated_at_ms = $2 WHERE key = $3 AND value = $4")
-                .bind(RETURNING)
-                .bind(now_ms)
-                .bind(mark_key(session_id))
-                .bind(MOVED)
-                .execute(&mut *tx)
-                .await
-                .context("mark a transcript that comes back")?;
+        let marked = sql::query(
+            "UPDATE settings SET value = $1, updated_at_ms = $2 WHERE key = $3 AND value = $4",
+        )
+        .bind(RETURNING)
+        .bind(now_ms)
+        .bind(mark_key(session_id))
+        .bind(MOVED)
+        .execute(&mut *tx)
+        .await
+        .context("mark a transcript that comes back")?;
         ensure!(marked.rows_affected() == 1, "{session_id} has not moved");
         sql::commit(tx).await.context("begin a return")
     }
@@ -166,7 +168,11 @@ impl Store {
             tried += 1;
             match self.unmark_returned(session_id).await {
                 Err(error) if tried < TRIES => {
-                    tracing::warn!(session_id, error = format!("{error:#}"), "return not marked");
+                    tracing::warn!(
+                        session_id,
+                        error = format!("{error:#}"),
+                        "return not marked"
+                    );
                     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                 }
                 done => return done,

@@ -2,6 +2,7 @@
 use super::native_conversation_gc::{NativeGc, STARTUP_DELAY};
 use super::*;
 use crate::core_security::ControllerLock;
+use crate::transcript::sqlite::TranscriptTables;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 use tokio::task::JoinHandle;
@@ -130,10 +131,22 @@ impl PersistenceLifetime {
         state: &AppState,
     ) {
         if let Some(moved) = &mut self.moved_output {
-            let ledger = match home {
+            let mut ledger = match home {
                 Some(home) => home.service.ledger().await,
                 None => None,
             };
+            // The release that moved them may have had fewer tables.
+            if let Some(opened) = ledger.clone().filter(|_| moved.needed()) {
+                let install = move || opened.install_core::<TranscriptTables>();
+                let installed = tokio::task::spawn_blocking(install).await;
+                if let Err(error) = installed.map_err(Into::into).flatten() {
+                    tracing::error!(
+                        error = format!("{error:#}"),
+                        "the transcript tables cannot be used"
+                    );
+                    ledger = None;
+                }
+            }
             if let (Some(store), Some(ledger)) = (&state.store, &ledger) {
                 store.hold_fork_rows_in(ledger.clone());
                 // What a crash left between the two databases.

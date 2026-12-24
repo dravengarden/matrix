@@ -987,7 +987,10 @@ async fn connect_incidents(
     }
 }
 
-fn product_auth_state(state: &AppState, setup: Arc<crate::admin::AdminSetupState>) -> ProductAuthState {
+fn product_auth_state(
+    state: &AppState,
+    setup: Arc<crate::admin::AdminSetupState>,
+) -> ProductAuthState {
     ProductAuthState {
         service_config: state.service_config.clone(),
         hub: state.hub.clone(),
