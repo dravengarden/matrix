@@ -322,11 +322,14 @@ can leave one and a restored main Store can lack one.
 Moving folders without their sessions, and undoing that, changes only `library`:
 it owns the place of sessions and drafts. It is one commit.
 
-**Moving a draft.** The source hides the row and stops its timer. The target
-stores a hidden copy or refuses. The source then gives the row away in one
-commit; this is the decision. The target shows it and starts the timer with a
-new generation. A refusal, a deleted target or the deadline returns the row to
-the source. The two copies are never visible or due at the same time.
+**Moving a draft.** The source hides the row, and its timer waits. The target
+stores the row together with its answer, or refuses; this is the decision, as in
+a transfer with the Trash. Then the source gives its row away or shows it again,
+and only after that the target lets its copy go: until then nobody can change or
+send it, and its timer waits too. A target that is gone counts as a refusal. The
+two copies are never visible together, and never free or due together. A step
+that fails is repeated. After a crash a start asks the target; a draft that it
+did not take returns to the source (`ActorCommands::settle_moves`).
 
 **Managed calls** use fixed operation IDs from the call ID for creating the
 child, sending the prompt and telling the parent.
@@ -1176,7 +1179,7 @@ Where the actor checks it:
 | H16 | A second automatic restart after a failure (`claude-code`) | `automatic_restart::start_unasked` | Rules | The same rule | `random_commands_hold_automatic_restarts_as_in_the_hub` |
 | H17 | The session closes | `wake_queued_call_notice`, `dispatch_superagent_once` | Rules | `Gate::trashed` is true from `Reserve` on, in the Trash, and while the session is deleted (`Close`) | `a_session_reserved_for_the_trash_sends_nothing`, `a_session_that_works_cannot_be_reserved` |
 | H18 | A scheduled draft is edited, steered or came due in the Trash | `fire_scheduled_draft_at` | Rules | The same rules. A timer that comes due in the Trash is refused; a restore makes it an ordinary draft, and a move that was given up wakes it | `random_commands_decide_the_same_as_in_the_hub`, `a_timer_missed_in_the_trash_sends_nothing` |
-| H19 | A draft of a transfer that has not ended | Being built for the Hub | Rules | `transfer::touch_held` | Slice 5 `a_restored_draft_waits_for_the_end_of_its_transfer` |
+| H19 | A draft of a transfer that has not ended | `activating_recovery_drafts` | Rules | `State::held_drafts`, as `transfer::touch_held` says | `a_restored_draft_waits_for_the_end_of_its_transfer`, `a_timer_waits_for_the_move_and_then_goes_off_in_one_session` |
 | H20 | A super-agent prompt: the two sessions must be idle, unpaused and of one owner | `dispatch_superagent_once` | Rules | `Supervise` leaves in its own turn or is refused. The Hub says whether the other session takes part, and asks both again next to the frame. A prompt that comes back is gone | `a_supervised_prompt_is_refused_unless_both_sessions_are_idle`, `a_supervised_prompt_leaves_only_while_its_peer_takes_part`, `a_supervised_prompt_that_is_refused_on_its_way_is_gone` |
 | H21 | The dispatcher is not running yet, or stops | `drain_head_inner`, `dispatch_preflight` | Controller | `Facts::open` | `nothing_leaves_while_the_controller_sees_no_way`, `the_queue_goes_on_only_when_the_controller_sees_a_way` |
 | H22 | 32 prompts are being prepared | `run_dispatcher` | Controller | `Hub::dispatch_places`: the dispatcher and the lane take their places from the same 32 | `sessions_share_the_places_and_each_sends_one_prompt_at_a_time`, `the_dispatcher_waits_while_others_have_every_place`, `many_sessions_of_one_account_leave_as_through_the_hub` |
@@ -1417,7 +1420,9 @@ Conditions for the tests and for the lane, decided on 2026-12-23:
     | `wrap_up_queued_row`, `activate_draft_wrap_up`, `front_submit_with_outcome`, `try_enqueue_wrap_up_hint`, `validate_recovery_draft_for_wrap_up` | Refused | The actor cannot fence a hint to a turn yet. Only Antigravity has wrap-up, so none of its sessions moves before that |
     | `reserve_steer_source`, `commit_steer_reservation` | `Steer`, then `Steered` | The row is held under the ID of the operation until the worker has answered |
     | `publish_delivery_hold`, `dispatch_interrupt_once` | `HoldDelivery`, `ReplaceTurn`, `ReleaseDelivery` | The hold and the prompt that ends it are commits of the actor |
-    | `move_draft`, `with_restored_draft`, `reserve_draft_for_transfer`, `stage_atomic_draft_removal`, `stage_atomic_draft_restore`, `snapshot_for_staged_transfer`, `commit_durable_draft_transfer`, `remove_draft_if_unchanged` | Refused | Two owners take part: another session or `library` (Slice 5) |
+    | `move_draft` | `OfferDraft`, `Transfer`, `OfferEnded` | Two actors take part ("Moving a draft"). Between an actor and a session of the Hub it is refused |
+    | `with_restored_draft`, `reserve_draft_for_transfer`, `stage_atomic_draft_removal`, `stage_atomic_draft_restore`, `snapshot_for_staged_transfer`, `commit_durable_draft_transfer` | `Transfer` | `library::sessions` asks the actor or the Hub. Today's SQL transactions between a session and the Trash refuse an actor's session until `library` moves these drafts |
+    | `remove_draft_if_unchanged` | Refused | It belongs to those SQL transactions |
     | `submit_context`, managed prompts, `submit_plain`, wakeups and notices through `submit_inner`, `remove_queued_by_cmid` | Refused | They move with the leases (Slice 5) |
     | `requeue_dispatch_inner`, `retry_held_for_editing`, `end_explicit_intent`, `explicit_head` | None | A returned prompt goes to the actor by `end_actor_prompt`; maintenance has the actor's own heads |
     | `queue_facts`, `drain_decision`, `drain_head_inner`, `only_unasked_rows`, `queue_row`, `head_command`, `restore_dispatch_intent`, `prompt_already_accepted_excluding_draft`, `settle_restored_cancels`, `drop` (two) | None | Parts of the functions above, or no rows are left to find |
@@ -1451,6 +1456,15 @@ Conditions for the tests and for the lane, decided on 2026-12-23:
     - A second operation is refused while one holds the session.
     - If the ledger does not store the first of these commits, the worker hears
       nothing.
+
+    **A draft on its way.** `core_session_transfers` keeps the answers to the
+    library and to other sessions, and `State::held_drafts` the drafts that wait
+    for the end. The import, the way back and the purge of a session
+    must look at both: a session with an open transfer or an offered draft
+    neither moves nor is purged. An answer that cannot be read stays open, and
+    its draft stays held; the other drafts of the session go on, because the
+    state says which one it is. Before the first move of a session, a start calls
+    `settle_moves` before it arms timers and lets clients write.
 
     **Known differences from the Hub:**
 

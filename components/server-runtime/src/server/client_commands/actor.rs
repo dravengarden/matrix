@@ -9,7 +9,7 @@ use crate::{
     },
     model::Delivery,
     prompt_origin::{DeliveryOrigin, RequestCaller},
-    server::actor_commands::{self, ActorCommand, Answer},
+    server::actor_commands::{self, ActorCommand, Answer, Moved},
 };
 
 type Held = HashMap<String, (String, u64)>;
@@ -529,9 +529,10 @@ pub(super) async fn handle(
         return Some(client.refuse(refusal));
     }
     Some(match cmd.clone() {
-        Inbound::Submit { wrap_up: true, .. }
-        | Inbound::ActivateDraft { wrap_up: true, .. }
-        | Inbound::MoveDraft { .. } => client.refuse(ACTOR_REFUSAL),
+        Inbound::Submit { wrap_up: true, .. } | Inbound::ActivateDraft { wrap_up: true, .. } => {
+            client.refuse(ACTOR_REFUSAL)
+        }
+        Inbound::MoveDraft { id, to_session, .. } => client.move_draft(&id, to_session).await,
         Inbound::Submit {
             text,
             content,
@@ -701,6 +702,30 @@ impl Client<'_> {
             _ => return None,
         };
         Some(self.done(answer))
+    }
+
+    /// Two actors can move a draft. Between an actor and the Hub nobody can.
+    async fn move_draft(&self, id: &str, to: String) -> bool {
+        let hub = &self.state.hub;
+        if self.session == to {
+            return true;
+        }
+        if !hub.is_actor_session(self.session) || !hub.is_actor_session(&to) {
+            return self.refuse(ACTOR_REFUSAL);
+        }
+        let Some(actors) = self.state.session_maintenance.commands.actors() else {
+            return self.refuse(actor_commands::NOT_STORED);
+        };
+        let draft = Moved {
+            from: self.session.to_owned(),
+            draft: self.known_item(id),
+            to,
+            by: actor_commands::by(self.caller),
+        };
+        match Arc::clone(actors).move_draft(draft).await {
+            Ok(answer) => self.done(answer),
+            Err(reason) => self.refuse(actor_commands::not_moved(reason)),
+        }
     }
 
     async fn add_draft(&self, text: String, content: Content) -> bool {

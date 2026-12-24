@@ -27,6 +27,7 @@ use crate::store::library::{
 };
 
 pub mod removals;
+pub mod sessions;
 pub mod transfers;
 
 const LIBRARY: &str = "library";

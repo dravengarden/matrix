@@ -1,6 +1,6 @@
 //! Drafts between the Trash and a session that is still in the Hub.
 use super::{
-    super::transfers::{ask, certain, end, give, moving, settle, take, *},
+    super::transfers::{ask, certain, end, give, moving, take, *},
     drafts::import_drafts,
     folders::import,
     *,
@@ -473,7 +473,7 @@ async fn a_kill_leaves_a_draft_in_exactly_one_place() {
             assert!(!server.hub.remove_draft("s", &held.id), "{case}");
         }
         for _ in 0..2 {
-            settle(&server.hub, &server.store, &server.home.service)
+            settle_drafts(&server.hub, &server.store, &server.home.service)
                 .await
                 .unwrap();
         }
@@ -635,7 +635,7 @@ async fn an_unreadable_answer_holds_all_drafts_of_its_session_and_no_other() {
     let held = drafts(&server, "t").remove(0);
     assert!(!hub.remove_draft("t", &held.id));
     // A start would end this one, and leaves those of `s` open.
-    settle(hub, store, home).await.unwrap();
+    settle_drafts(hub, store, home).await.unwrap();
     assert!(hub.remove_draft("t", &held.id));
     let left = store.open_draft_transfers().await.unwrap();
     let left: Vec<_> = left.iter().map(|it| it.transfer.as_str()).collect();

@@ -57,8 +57,8 @@ async fn ledger(path: &std::path::Path, hub: &Hub) -> Arc<Host> {
     Arc::new(host)
 }
 
-fn state_of(host: &Host) -> State {
-    let state = host.actor_state(&format!("session:{ACTOR}"), SCOPE);
+fn state_of(host: &Host, session: &str) -> State {
+    let state = host.actor_state(&format!("session:{session}"), SCOPE);
     let state = state.unwrap().unwrap().to_string();
     snapshot::decode::<Session>(state.as_bytes()).unwrap()
 }
@@ -78,6 +78,17 @@ async fn add(fixture: &Fixture, id: &str, provider: &str, account: &str) -> Sess
     meta
 }
 
+fn begin(session: &str, provider: &str) -> Command {
+    Command::Begin {
+        identity: Identity {
+            counts_restarts: provider == "claude-code",
+            timer_prefix: format!("{}{session}-", crate::agent_model::SCHED_PREFIX),
+            ..Identity::default()
+        },
+        status: RuleStatus::Running,
+    }
+}
+
 fn from_the_worker(rule: Rule) -> Command {
     Command::Decide {
         rule,
@@ -91,8 +102,12 @@ fn from_the_worker(rule: Rule) -> Command {
 }
 
 async fn tell(host: &Host, op: &str, command: &Command) {
-    let op = format!("session/{ACTOR}/test/{op}");
-    let scope = format!("session:{ACTOR}");
+    tell_to(host, ACTOR, op, command).await;
+}
+
+async fn tell_to(host: &Host, session: &str, op: &str, command: &Command) {
+    let op = format!("session/{session}/test/{op}");
+    let scope = format!("session:{session}");
     let turn = Turn {
         component: Some("session"),
         input: serde_json::to_value(command).unwrap(),
@@ -150,15 +165,7 @@ impl Desk {
             commands,
             left,
         };
-        let begin = Command::Begin {
-            identity: Identity {
-                counts_restarts: provider == "claude-code",
-                timer_prefix: format!("{}{ACTOR}-", crate::agent_model::SCHED_PREFIX),
-                ..Identity::default()
-            },
-            status: RuleStatus::Running,
-        };
-        desk.tell(&begin).await;
+        desk.tell(&begin(ACTOR, provider)).await;
         desk
     }
 
@@ -290,7 +297,7 @@ impl Desk {
     }
 
     pub(in crate::server) fn state(&self) -> State {
-        state_of(&self.host)
+        state_of(&self.host, ACTOR)
     }
 
     /// The answers that name a client's message ID, since the last call.
@@ -655,12 +662,12 @@ async fn a_new_process_shows_the_same_rows() {
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let run = tokio::spawn(reports.run(stopped));
     for _ in 0..200 {
-        if state_of(&host).editing.is_none() {
+        if state_of(&host, ACTOR).editing.is_none() {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
-    assert!(state_of(&host).editing.is_none());
+    assert!(state_of(&host, ACTOR).editing.is_none());
     assert_eq!(hub.editing_id(ACTOR), None);
     stop.send_replace(true);
     run.await.unwrap();
@@ -921,7 +928,7 @@ async fn what_an_actor_does_not_offer_is_refused_with_a_reason() {
         assert_eq!(results[0].1, CommandOutcome::Rejected);
         assert_eq!(results[0].2, ACTOR_REFUSAL);
     }
-    // Neither from an actor nor to one.
+    // Neither from an actor to the Hub nor back.
     let hubs = desk.ids(HUB, "drafts")[0].clone();
     for (from, to, id) in [(ACTOR, HUB, id), (HUB, ACTOR, hubs)] {
         let command = json!({"type": "move_draft", "id": id, "to_session": to});
@@ -1002,3 +1009,6 @@ async fn submit_prompt(state: &Arc<AppState>, caller: &RequestCaller) -> Admissi
     let cmid = Some("a".to_owned());
     super::submit(state, caller, ACTOR, text, cmid, Place::Back).await
 }
+
+#[path = "moved_draft_tests.rs"]
+mod moved_drafts;

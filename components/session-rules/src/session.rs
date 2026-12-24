@@ -9,12 +9,14 @@ mod delivery;
 mod items;
 mod lists;
 mod sending;
+mod transfers;
 mod trashing;
 
 use serde::{Deserialize, Serialize};
 
-use super::{Now, Outcome, Rules, Status, flight, queue, request, restart, stop, trash};
+use super::{Now, Outcome, Rules, Status, flight, queue, request, restart, stop, transfer, trash};
 pub use items::{CameBack, Delivery, Editor, Item, Kind, Origin, Schedule, Steered, Text};
+pub use transfers::{Ask, HeldDraft};
 
 /// What does not change while the session exists.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,6 +101,9 @@ pub struct State {
     /// it is known whether the agent has them.
     #[serde(default)]
     pub steered: Vec<Steered>,
+    /// Drafts whose move from or to another owner has not ended.
+    #[serde(default)]
+    pub held_drafts: Vec<HeldDraft>,
     pub editing: Option<Editor>,
     pub editing_epoch: u64,
     pub sent: Option<Sent>,
@@ -135,6 +140,7 @@ impl State {
             drafts: Vec::new(),
             deferred: Vec::new(),
             steered: Vec::new(),
+            held_drafts: Vec::new(),
             editing: None,
             editing_epoch: 0,
             sent: None,
@@ -333,6 +339,25 @@ pub enum Command {
         operation: String,
         delivered: bool,
     },
+    /// The other owner of a draft asks, under the ID of the transfer.
+    Transfer {
+        transfer: String,
+        ask: Ask,
+        /// What the session answered before.
+        #[serde(default)]
+        known: transfer::State,
+    },
+    /// Hide the draft while another session is asked to take it.
+    OfferDraft {
+        id: String,
+        transfer: String,
+        to: String,
+    },
+    /// It took the draft, or certainly never will.
+    OfferEnded {
+        transfer: String,
+        moved: bool,
+    },
     /// Something the head may have waited for has changed. Only for this row,
     /// if one is named.
     Drain {
@@ -483,6 +508,11 @@ pub enum Event {
     Parked { id: String },
     /// Scheduled drafts came due in the Trash. They are ordinary drafts now.
     TimersMissed,
+    /// What the session says about a transfer, now and for ever.
+    TransferAnswered {
+        transfer: String,
+        record: transfer::Record,
+    },
     /// Whoever holds an item for editing gives it back with this number.
     Editing { epoch: u64 },
 }
@@ -519,6 +549,11 @@ pub enum Effect {
     CommandReopened {
         command: String,
     },
+    /// Store what the session answered to this transfer.
+    Remember {
+        transfer: String,
+        record: transfer::Record,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -533,6 +568,8 @@ pub enum Refusal {
     IdInUse,
     /// It is being steered into the running turn.
     Steered,
+    /// The draft is on its way from or to another owner.
+    Held,
     /// The prompt may have reached the agent already.
     TooLate,
     /// A late report about another prompt or turn.
@@ -641,21 +678,14 @@ impl Turn<'_> {
                 self.pause(on);
                 Ok(())
             }
-            Command::HoldDelivery { operation } => self.hold_delivery(operation),
-            Command::ReleaseDelivery { operation } => self.release_delivery(&operation),
-            Command::ReplaceTurn { new, by } => self.replace_turn(new, by),
-            Command::Steer {
-                id: Some(id),
-                operation,
-            } => self.steer_item(&id, operation),
-            Command::Steer {
-                id: None,
-                operation,
-            } => self.steer_new(&operation),
-            Command::Steered {
-                operation,
-                delivered,
-            } => self.steer_ended(&operation, delivered),
+            command @ (Command::HoldDelivery { .. }
+            | Command::ReleaseDelivery { .. }
+            | Command::ReplaceTurn { .. }
+            | Command::Steer { .. }
+            | Command::Steered { .. }) => self.joins_the_turn(command),
+            command @ (Command::Transfer { .. }
+            | Command::OfferDraft { .. }
+            | Command::OfferEnded { .. }) => self.draft_moves(command),
             Command::Drain { by, row, revive } => {
                 self.drain(by, revive, row.as_deref(), None, None);
                 Ok(())

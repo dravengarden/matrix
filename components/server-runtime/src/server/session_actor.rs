@@ -22,6 +22,7 @@ use crate::matrix_session_rules::{
         Refusal, Sent, Session, Stage, State, Text as Given,
     },
     snapshot,
+    transfer::Record,
 };
 use crate::session_rows::{self as rows, Body, ClientId, PromptKey, SessionTables, Use};
 use crate::superagent::DispatchContext;
@@ -32,6 +33,7 @@ pub mod evidence;
 pub mod queue;
 pub mod reports;
 mod shown;
+pub mod transfers;
 
 const PREFIX: &str = "session:";
 /// A client that could not deliver a prompt saves it as a draft, whose message
@@ -120,6 +122,8 @@ pub struct Known {
     texts: shown::Texts,
     /// For [`Rule::CameBack`], see [`rows::ended`].
     ended: bool,
+    /// For [`Rule::Transfer`].
+    transfer: transfers::Known,
 }
 
 pub struct SessionActor {
@@ -239,7 +243,13 @@ pub(crate) fn view(session: &str, generation: Option<u64>, state: &State) -> Act
             stage: sent.stage,
         })
     };
-    let due = |draft: &Item| draft.schedule.as_ref().map(|at| at.at_ms);
+    let due = |draft: &Item| {
+        let shown = draft
+            .schedule
+            .as_ref()
+            .filter(|_| !state.is_offered(&draft.id));
+        shown.map(|at| at.at_ms)
+    };
     let cmids = |items: &[Item]| items.iter().map(|item| item.cmid.clone()).collect();
     ActorView {
         queue: cmids(&state.queue),
@@ -283,6 +293,7 @@ impl RustActor for SessionActor {
             request: None,
             texts: shown::Texts::new(),
             ended: false,
+            transfer: transfers::Known::default(),
         };
         if let ActorInput::Command(Command::Show) = input {
             known.texts = shown::texts(db, &self.cas, id)?;
@@ -294,6 +305,7 @@ impl RustActor for SessionActor {
         }
         let ActorInput::Command(Command::Decide {
             rule,
+            text,
             request,
             again,
             ..
@@ -354,6 +366,10 @@ impl RustActor for SessionActor {
                     let again = rows::used(db, id, cmid, Use::Now)?;
                     known.messages.extend(again.then(|| cmid.clone()));
                 }
+            }
+            Rule::Transfer { transfer, ask, .. } => {
+                let cas = &self.cas;
+                known.transfer = transfers::Known::read(db, cas, id, (transfer, ask), text)?;
             }
             _ => {}
         }
@@ -417,6 +433,7 @@ impl RustActor for SessionActor {
                 turn.may_be(&rule)?;
                 let old = matches!(rule, Rule::CameBack { .. }) && !known.ended;
                 ensure!(!old, Refused(Refusal::NotCurrent));
+                let rule = known.transfer.tell(rule)?;
                 if let Some(cmid) = turn.kept(&rule, &known.messages) {
                     let events = vec![Event::Duplicate { cmid }];
                     return Ok(Decision::keep(Reply::Done { events, sent: None }));
@@ -688,10 +705,25 @@ enum Change {
     Message {
         id: String,
     },
+    Transfer {
+        id: String,
+        record: String,
+        ended: bool,
+    },
     Request {
         id: String,
         waiting: bool,
     },
+}
+
+impl Change {
+    fn answered(id: String, record: &Record) -> Result<Self> {
+        Ok(Self::Transfer {
+            id,
+            ended: record.ended,
+            record: serde_json::to_string(record)?,
+        })
+    }
 }
 
 struct Turn<'a> {
@@ -714,6 +746,7 @@ impl Turn<'_> {
             | Rule::AddDraft { new, .. }
             | Rule::ScheduleDraft { new, .. } => new.cmid.as_deref(),
             Rule::SendDraft { cmid, .. } => cmid.as_deref(),
+            Rule::Transfer { ask, .. } => transfers::named(ask),
             Rule::Steer { operation, .. } | Rule::HoldDelivery { operation } => {
                 Some(operation.as_str())
             }
@@ -839,6 +872,9 @@ impl Turn<'_> {
                         generation: self.generation,
                     };
                     wakes.push((at_ms, serde_json::to_value(due)?));
+                }
+                Effect::Remember { transfer, record } => {
+                    changes.push(Change::answered(transfer, &record)?);
                 }
                 Effect::CommandEnded { command } => changes.push(Change::Request {
                     id: command,
@@ -969,6 +1005,11 @@ impl Turn<'_> {
                         Change::Message { id: message } => {
                             rows::set_command(tx, &id, ClientId::Message(&message), false, at_ms)?;
                         }
+                        Change::Transfer {
+                            id: transfer,
+                            record,
+                            ended,
+                        } => rows::set_transfer(tx, &id, &transfer, &record, ended)?,
                         Change::Request {
                             id: request,
                             waiting,

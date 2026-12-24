@@ -25,6 +25,9 @@ pub struct ActorRows {
     pub drafts: Vec<ActorRow>,
     /// The prompt on its way. No client sees it, but it may come back.
     pub sent: Option<ActorRow>,
+    /// Drafts that another session is asked to take. No client sees them
+    /// either, and they may come back.
+    pub offered: Vec<ActorRow>,
     pub editing: Option<String>,
     pub editing_token: Option<String>,
 }
@@ -49,13 +52,15 @@ impl ActorRow {
 
 impl ActorRows {
     fn all(&self) -> impl Iterator<Item = &ActorRow> {
-        self.queue.iter().chain(&self.drafts).chain(&self.sent)
+        let shown = self.queue.iter().chain(&self.drafts);
+        shown.chain(&self.sent).chain(&self.offered)
     }
 
     pub fn all_mut(&mut self) -> impl Iterator<Item = &mut ActorRow> {
         (self.queue.iter_mut())
             .chain(&mut self.drafts)
             .chain(&mut self.sent)
+            .chain(&mut self.offered)
     }
 
     fn complete(&self) -> bool {
@@ -177,6 +182,7 @@ impl Hub {
                 | session::Event::CancelNoted { .. }
                 | session::Event::Parked { .. }
                 | session::Event::TimersMissed
+                | session::Event::TransferAnswered { .. }
                 | session::Event::Editing { .. } => {}
             }
         }
@@ -193,6 +199,7 @@ impl Hub {
             let mut texts: HashMap<_, _> = (before.queue.into_iter())
                 .chain(before.drafts)
                 .chain(before.sent)
+                .chain(before.offered)
                 .filter(|row| row.text)
                 .map(|row| (row.item, (row.row.text, row.row.content)))
                 .collect();

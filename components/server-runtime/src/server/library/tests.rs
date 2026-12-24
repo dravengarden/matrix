@@ -9,12 +9,13 @@ use rand::{Rng as _, SeedableRng as _, rngs::StdRng, seq::SliceRandom as _};
 use serde_json::{Value, json};
 use tokio::{sync::watch, task::JoinHandle};
 
-use super::*;
+use super::{sessions::Sessions, *};
 use crate::{
     core::{PersistenceHealth, SessionOrigin, StoreSink},
     digest::hex_sha256,
     ledger_format::{self, LedgerState},
     server::{
+        actor_commands::Source,
         background_jobs,
         home_admission_http::startup::OpenedHomeAdmission,
         principal::tests::{open, rows, state, store},
@@ -24,6 +25,7 @@ use crate::{
     store::preferences::faults::{KILL_AT, failing_at},
 };
 
+mod actors;
 mod drafts;
 mod fence;
 mod folder_only;
@@ -34,6 +36,17 @@ mod purge;
 mod removals;
 mod transfers;
 mod trash;
+
+/// Settle the sessions of a Hub that has all of them.
+async fn settle_drafts(
+    hub: &Hub,
+    store: &Store,
+    home: &Arc<HomeAdmissionHttpService>,
+) -> Result<()> {
+    let actors = &Source::default();
+    let sessions = Sessions { hub, store, actors };
+    sessions.settle(home).await
+}
 
 /// The directory a child process works in.
 const DIR: &str = "MATRIX_TEST_LIBRARY_DIR";

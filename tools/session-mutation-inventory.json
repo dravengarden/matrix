@@ -555,6 +555,7 @@
   },
   "components/server-runtime/src/server/client_commands/actor.rs": {
     "call:add_draft": 1,
+    "call:move_draft": 2,
     "call:release_actor_edit": 1
   },
   "components/server-runtime/src/server/client_commands/clear.rs": {
