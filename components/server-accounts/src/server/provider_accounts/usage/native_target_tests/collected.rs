@@ -13,6 +13,9 @@ const FILE: &str = concat!(
 const RECORDED: &str = include_str!("collected.json");
 /// Times are recorded in steps of this, so that a slow host changes nothing.
 const STEP_MS: i64 = 30_000;
+/// Two Machines of the world, recorded as "home" and "remote".
+const HOME: &str = MACHINES[1];
+const REMOTE: &str = MACHINES[2];
 
 /// What happens once the Machine has the command.
 enum Then {
@@ -52,6 +55,8 @@ fn recorded(value: &mut Value, account: &str, start: i64) {
             }
         }
         Value::String(text) if text == account => *text = "account".into(),
+        Value::String(text) if text == HOME => *text = "home".into(),
+        Value::String(text) if text == REMOTE => *text = "remote".into(),
         Value::Number(number) => {
             if let Some(at) = number.as_i64().filter(|at| *at > start - 600_000) {
                 let after = (at - start).div_euclid(STEP_MS) * STEP_MS / 1_000;
@@ -196,8 +201,8 @@ async fn collections() -> serde_json::Map<String, Value> {
     let refusals = refusals.map(|code| (code, Then::Answers(Err(code))));
     let mut all = serde_json::Map::new();
     for (name, then) in answers.into_iter().chain(refusals) {
-        let mut world = World::signed_in("remote", current, &["remote"]).await;
-        let collected = world.collected("remote", then).await;
+        let mut world = World::signed_in(REMOTE, current, &[REMOTE]).await;
+        let collected = world.collected(REMOTE, then).await;
         // Without a command there is no answer, and nothing would be compared.
         assert!(
             collected["first"]["sent"].is_object(),
@@ -206,35 +211,35 @@ async fn collections() -> serde_json::Map<String, Value> {
         all.insert(name.into(), collected);
     }
     let unasked = [
-        ("offline", None, "remote"),
-        ("an old Machine", Some(1), "remote"),
+        ("offline", None, REMOTE),
+        ("an old Machine", Some(1), REMOTE),
         (
             "no reset spacing",
             Some(NATIVE_RESET_SPACING_PROTOCOL_VERSION - 1),
-            "remote",
+            REMOTE,
         ),
-        ("refused by the host", current, "home"),
+        ("refused by the host", current, HOME),
     ];
     for (name, protocol, pin) in unasked {
-        let mut world = World::signed_in("remote", protocol, &[pin]).await;
+        let mut world = World::signed_in(REMOTE, protocol, &[pin]).await;
         all.insert(
             name.into(),
-            world.collected("remote", available(&limits)).await,
+            world.collected(REMOTE, available(&limits)).await,
         );
     }
     // Of two signed-in Machines one is asked.
-    let mut world = World::signed_in("home", current, &["remote"]).await;
-    world.sign_in("remote", 0, 3).await.unwrap();
-    world.connect_admitting("remote", MACHINE_PROTOCOL_VERSION);
+    let mut world = World::signed_in(HOME, current, &[REMOTE]).await;
+    world.sign_in(REMOTE, 0, 3).await.unwrap();
+    world.connect_admitting(REMOTE, MACHINE_PROTOCOL_VERSION);
     all.insert(
         "two Machines".into(),
-        world.collected("remote", available(&limits)).await,
+        world.collected(REMOTE, available(&limits)).await,
     );
-    let mut world = World::signed_in("remote", current, &["remote"]).await;
+    let mut world = World::signed_in(REMOTE, current, &[REMOTE]).await;
     world.enable(false).await;
     all.insert(
         "a disabled account".into(),
-        world.collected("remote", available(&limits)).await,
+        world.collected(REMOTE, available(&limits)).await,
     );
     all
 }
@@ -256,12 +261,12 @@ async fn a_collection_sends_and_shows_what_was_recorded() {
 
 #[tokio::test]
 async fn a_pass_of_the_collector_asks_once_for_an_account() {
-    let mut world = World::signed_in("remote", Some(MACHINE_PROTOCOL_VERSION), &["remote"]).await;
+    let mut world = World::signed_in(REMOTE, Some(MACHINE_PROTOCOL_VERSION), &[REMOTE]).await;
     add_account(&world.store, "second", PROVIDER, "Not signed in").await;
     let collector = tokio::spawn(run(world.state.clone()));
     let command = world.next(Duration::from_secs(20)).await.unwrap();
     let limits = json!({"five_hour": null});
-    world.answer("remote", &command, available(&limits)).await;
+    world.answer(REMOTE, &command, available(&limits)).await;
     assert!(world.next(Duration::from_secs(2)).await.is_none());
     let read = read_one(&world.state, OWNER, &world.account).await.unwrap();
     assert_eq!(read["usage"]["rate_limits"], limits, "{read}");
