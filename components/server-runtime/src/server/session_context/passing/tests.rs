@@ -45,7 +45,8 @@ fn state(host: &Host, session: &str, n: usize) -> Option<String> {
 }
 
 async fn give(host: &Arc<Host>, n: usize) {
-    let commands = Decides(Arc::clone(host), n.into());
+    // The Store counts its own commands from zero.
+    let commands = Decides(Arc::clone(host), (1_000 + n).into());
     commands.give("s", &tell(n, 0)).await.unwrap();
 }
 

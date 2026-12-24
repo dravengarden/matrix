@@ -819,11 +819,16 @@ async fn a_session_with_a_running_turn_stays_until_that_is_over() {
         from_seq: None,
     };
     desk.give(delivered, None).await.unwrap();
+    let turn = "turn-1".to_owned();
+    let started = Rule::TurnStarted { turn: turn.clone() };
+    desk.give(started, None).await.unwrap();
     let error = desk.moves().to_hub(S).await.unwrap_err();
     assert!(reasons(&error).contains(&"turn"), "{error:?}");
     assert_eq!(desk.owned(), Some(1));
-    let over = Rule::Over { epoch: Some(epoch) };
-    desk.give(over, None).await.unwrap();
+    let (turn, normal) = (Some(turn), true);
+    desk.give(Rule::TurnEnded { turn, normal }, None)
+        .await
+        .unwrap();
     desk.moves().to_hub(S).await.unwrap();
     assert_eq!(desk.owned(), None);
     desk.nothing_left();
