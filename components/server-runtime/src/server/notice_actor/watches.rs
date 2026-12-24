@@ -8,7 +8,7 @@ use crate::matrix_session_rules::work::{Command as ToSession, NoticeSource, Role
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
-use super::{Because, Change, Entry, PREFIX, Reply, Turn, Wake, wave};
+use super::{Because, Change, Entry, PREFIX, Reply, Turn, Wake, replaced::Relay, wave};
 use crate::actor_ledger::Connection;
 use crate::actor_runtime::{ActorInput, Delivered};
 use crate::store::notices::{
@@ -53,20 +53,20 @@ impl Event {
                 Some(Self::Command(command.clone()))
             }
             ActorInput::Delivered(Delivered::Message { from, payload })
-                if from.starts_with(PREFIX) =>
+                if from.starts_with(PREFIX) && !Relay::is(payload) =>
             {
                 Some(Self::Moved(Moved::deserialize(payload)?.moved))
             }
             ActorInput::Delivered(Delivered::Undelivered {
                 recipient, payload, ..
-            }) if recipient.starts_with(PREFIX) => {
+            }) if recipient.starts_with(PREFIX) && !Relay::is(payload) => {
                 let Moved { mut moved, born_ms } = Moved::deserialize(payload)?;
                 moved.sender_born_ms = born_ms;
                 Some(Self::Back(moved))
             }
             ActorInput::Delivered(Delivered::Wake { payload, .. }) => {
                 match Wake::deserialize(payload)? {
-                    Wake::Again { .. } => None,
+                    Wake::Again { .. } | Wake::Owed => None,
                     Wake::Wave => Some(Self::Wave),
                     Wake::Expire { target, prompt } => Some(Self::Expire { target, prompt }),
                 }
@@ -438,7 +438,14 @@ impl Turn<'_> {
         }
         self.changes.push(Change::PutWatch(watch.clone()));
         match text {
-            Some(text) => self.tell_about(notice, text, None, facts),
+            Some(text) => {
+                self.tell_about(notice, text, None, facts)?;
+                // It is not passed on: the watch moves, and reminds again.
+                if let Some(Change::Insert(entry)) = self.changes.last_mut() {
+                    entry.kept = None;
+                }
+                Ok(())
+            }
             None => Ok(()),
         }
     }

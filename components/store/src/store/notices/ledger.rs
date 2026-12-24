@@ -3,6 +3,7 @@
 
 use anyhow::{Context as _, Result, bail, ensure};
 use rusqlite::{OptionalExtension as _, Row, params};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
 use super::rules::Notice;
@@ -24,7 +25,7 @@ impl CoreTables for NoticeTables {
     const NAME: &'static str = "notices";
     const STEPS: &'static [&'static str] = &["
         CREATE TABLE core_notices_rows(
-            notice TEXT PRIMARY KEY,
+            notice TEXT NOT NULL,
             -- The session that is told.
             session TEXT NOT NULL,
             -- The call, command, workflow or watch it is about.
@@ -48,8 +49,15 @@ impl CoreTables for NoticeTables {
             -- How the last Controller left an open row that was imported, until
             -- the recovery has decided about it.
             left_as TEXT CHECK(left_as IN ('unsent','handed_out','arrived')),
+            -- JSON: what the next session needs to be told the same. Only until the
+            -- row is settled, and never of a reminder.
+            kept TEXT,
+            -- JSON: how far it is on its way to the session that took over.
+            moving TEXT,
             created_at_ms INTEGER NOT NULL,
             updated_at_ms INTEGER NOT NULL,
+            -- One that a session never got has a row in the next session too.
+            PRIMARY KEY(session, notice),
             UNIQUE(session, delivery)
         ) STRICT;
         CREATE INDEX core_notices_open ON core_notices_rows(session)
@@ -111,10 +119,37 @@ pub struct Entry {
     pub revision: u64,
     /// Only of an imported one that nobody has decided about yet.
     pub left: Option<Left>,
+    pub kept: Option<Kept>,
+    pub moving: Option<Moving>,
+}
+
+/// What a session needs to be told a notice that another one never got.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Kept {
+    pub text: String,
+    /// Who the agent hears it from, as the rules of a session write it.
+    pub source: Value,
+    /// The sessions that had it before.
+    pub had: Vec<String>,
+}
+
+/// How far a notice is on its way to another session.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Moving {
+    /// The session was asked for it.
+    Asked,
+    /// The session gave it back, and there is nobody who may have it. It was
+    /// certainly not sent.
+    Held,
+    /// It belongs to that session now, for good.
+    To(String),
 }
 
 const COLUMNS: &str =
-    "notice,subject,delivery,state,echo_seq,reason,tell,withdraw,turn_over,revision,left_as";
+    "notice,subject,delivery,state,echo_seq,reason,tell,withdraw,turn_over,revision,left_as,
+     kept,moving";
 
 fn state(code: &str) -> rusqlite::Result<State> {
     State::parse(code).map_err(|error| {
@@ -137,25 +172,29 @@ fn entry(row: &Row<'_>) -> rusqlite::Result<Entry> {
         turn_over: row.get(8)?,
         revision: row.get(9)?,
         left: row.get(10)?,
+        kept: json(row, 11)?,
+        moving: json(row, 12)?,
     })
 }
 
+fn json<T: DeserializeOwned>(row: &Row<'_>, at: usize) -> rusqlite::Result<Option<T>> {
+    let text: Option<String> = row.get(at)?;
+    let value = text.as_deref().map(serde_json::from_str).transpose();
+    value.map_err(|error| {
+        let kind = rusqlite::types::Type::Text;
+        rusqlite::Error::FromSqlConversionFailure(at, kind, error.into())
+    })
+}
+
+fn text(value: Option<&impl Serialize>) -> Result<Option<String>> {
+    Ok(value.map(serde_json::to_string).transpose()?)
+}
+
 /// # Errors
-/// When the ledger cannot be read, or the notice belongs to another session.
+/// When the ledger cannot be read.
 pub fn one(db: &Connection, session: &str, notice: &str) -> Result<Option<Entry>> {
-    let found = db
-        .query_row(
-            &format!("SELECT {COLUMNS},session FROM core_notices_rows WHERE notice=?"),
-            [notice],
-            |row| Ok((entry(row)?, row.get::<_, String>(11)?)),
-        )
-        .optional()?;
-    found
-        .map(|(entry, owner)| {
-            ensure!(owner == session, "a notice of another session");
-            Ok(entry)
-        })
-        .transpose()
+    let sql = format!("SELECT {COLUMNS} FROM core_notices_rows WHERE session=? AND notice=?");
+    Ok(db.query_row(&sql, [session, notice], entry).optional()?)
 }
 
 /// The notices of a session that a row of its transcript can still change.
@@ -200,7 +239,7 @@ pub fn insert(tx: &Tx<'_>, session: &str, entry: &Entry, at_ms: i64) -> Result<(
         reason,
     } = &entry.notice;
     tx.execute(
-        "INSERT INTO core_notices_rows VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?12,NULL,NULL,?11,?11)",
+        "INSERT INTO core_notices_rows VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?12,NULL,NULL,?13,?14,?11,?11)",
         params![
             entry.id,
             session,
@@ -213,7 +252,9 @@ pub fn insert(tx: &Tx<'_>, session: &str, entry: &Entry, at_ms: i64) -> Result<(
             entry.withdraw,
             entry.turn_over,
             at_ms,
-            seq(Some(entry.revision))?
+            seq(Some(entry.revision))?,
+            text(entry.kept.as_ref())?,
+            text(entry.moving.as_ref())?
         ],
     )?;
     Ok(())
@@ -224,7 +265,8 @@ pub fn insert(tx: &Tx<'_>, session: &str, entry: &Entry, at_ms: i64) -> Result<(
 pub fn update(tx: &Tx<'_>, session: &str, entry: &Entry, at_ms: i64) -> Result<()> {
     let changed = tx.execute(
         "UPDATE core_notices_rows SET state=?3, echo_seq=?4, reason=?5, tell=?6, withdraw=?7,
-             turn_over=?8, revision=?10, left_as=?11, updated_at_ms=max(updated_at_ms+1,?9)
+             turn_over=?8, revision=?10, left_as=?11, kept=?12, moving=?13,
+             updated_at_ms=max(updated_at_ms+1,?9)
          WHERE notice=?1 AND session=?2",
         params![
             entry.id,
@@ -237,7 +279,9 @@ pub fn update(tx: &Tx<'_>, session: &str, entry: &Entry, at_ms: i64) -> Result<(
             entry.turn_over,
             at_ms,
             seq(Some(entry.revision))?,
-            entry.left.map(Left::code)
+            entry.left.map(Left::code),
+            text(entry.kept.as_ref())?,
+            text(entry.moving.as_ref())?
         ],
     )?;
     ensure!(changed == 1, "unknown notice");
@@ -282,9 +326,9 @@ pub fn left(db: &Connection) -> Result<Vec<Open>> {
     let rows = query.query_map([], |row| {
         Ok((
             entry(row)?,
-            row.get::<_, String>(11)?,
-            row.get(12)?,
             row.get::<_, String>(13)?,
+            row.get(14)?,
+            row.get::<_, String>(15)?,
         ))
     })?;
     rows.map(|row| {
@@ -461,7 +505,7 @@ impl Domain for NoticeTables {
     fn write(tx: &Tx<'_>, rows: &Vec<Imported>, at_ms: i64) -> Result<()> {
         for row in rows {
             tx.prepare_cached(
-                "INSERT INTO core_notices_rows VALUES(?,?,?,?,?,?,?,NULL,NULL,0,0,?,?,?,?)",
+                "INSERT INTO core_notices_rows VALUES(?,?,?,?,?,?,?,NULL,NULL,0,0,?,?,NULL,NULL,?,?)",
             )?
             .execute(params![
                 row.notice,
