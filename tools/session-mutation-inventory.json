@@ -383,6 +383,11 @@
     "ordering:order_session_clear": 1,
     "ordering:pending_commit_lock": 2
   },
+  "components/server-runtime/src/server/background_commands/leased.rs": {
+    "call:admit_background_command": 1,
+    "call:admit_leased_background_command": 1,
+    "call:settle_background_command": 1
+  },
   "components/server-runtime/src/server/background_commands/reconcile.rs": {
     "call:mark_background_command_running": 1,
     "call:mark_call_notice_consumed": 1,

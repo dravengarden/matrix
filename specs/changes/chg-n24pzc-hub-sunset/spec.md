@@ -3670,9 +3670,32 @@ the work is new, and every step can be repeated:
   that the session has withdrawn would otherwise be sent again by the Hub.
 - **The mark lets no other row in.** Only the transaction that records leased work
   passes the fence, and only while the mark says `moved`.
+- **The wait for the way back ends.** The refusal is `work` or `notice`, shown like all
+  others. The command ends by itself or is stopped; the notice ends with its turn, when
+  the agent reads the result, or when a person takes it out of the queue.
+- **A deletion for good** first asks whether the session can come back. Only if nothing
+  but its work and notices keeps it, its commands are stopped and its notices taken
+  back. So a deletion that is refused for another reason stops nothing. After a crash
+  the next round of the Trash does the rest.
+
+Built for commands:
+
+- Verified-by: `test:components/server-runtime/src/server/background_commands/leased/tests.rs::a_command_starts_with_a_lease_and_its_end_is_told_once`
+- Verified-by: `test:components/server-runtime/src/server/background_commands/leased/tests.rs::a_crash_at_any_step_of_a_start_starts_nothing_and_leaves_no_lease`
+- Verified-by: `test:components/server-runtime/src/server/background_commands/leased/tests.rs::a_start_without_an_answer_is_found_and_not_given_again`
+- Verified-by: `test:components/server-runtime/src/server/background_commands/leased/tests.rs::a_crash_while_an_end_is_told_tells_it_once`
+- Verified-by: `test:components/server-runtime/src/server/background_commands/leased/tests.rs::an_end_waits_while_the_session_is_held_or_moves`
+- Verified-by: `test:components/server-runtime/src/server/background_commands/leased/tests.rs::a_result_that_was_read_takes_the_notice_back`
+- Verified-by: `test:components/server-runtime/src/server/background_commands/leased/tests.rs::a_stop_ends_the_lease_and_tells_nobody`
+- Verified-by: `test:components/server-runtime/src/server/background_commands/leased/tests.rs::the_lease_lasts_until_the_command_is_cleaned_up`
+- Verified-by: `test:components/server-runtime/src/server/background_commands/leased/tests.rs::a_deletion_ends_the_commands_and_drops_their_notices`
+- Verified-by: `test:components/server-runtime/src/server/background_commands/leased/tests.rs::a_session_of_the_hub_has_no_lease`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/commands.rs::a_session_goes_home_and_back_between_two_commands`
 
 **The five formats after that.** The move at a start by itself goes away. Each domain
-gets an explicit command, which is refused while any session is in the Hub. Two
+gets an explicit command, which is refused while any session is in the Hub. It has to
+check that itself: new work asks the actor of its session for a lease, so a session of
+the Hub could begin nothing any more. Two
 things are open, and have to be decided before each writer:
 
 - **The way back is not built** for any of `NOTICES`, `WATCHES`, `TASKS`, `CALLS` and
