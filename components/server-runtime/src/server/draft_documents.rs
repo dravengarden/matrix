@@ -1,6 +1,9 @@
 //! Product writing routes deliberately have no session/Machine extractor.
 use super::*;
-use crate::store::draft_documents::{DraftArchiveOptions, DraftChange, DraftMutation, DraftResult};
+use crate::store::{
+    draft_documents::{DraftArchiveOptions, DraftChange, DraftMutation, DraftResult},
+    library::{folders::Refused, side::LibraryUnavailable},
+};
 
 mod folder_trash_routes;
 mod trash_routes;
@@ -12,6 +15,24 @@ pub use trash_routes::{purge, read_literal_purge, restore_to_session, trash_sess
 
 fn error(status: StatusCode, message: &str) -> Response {
     (status, Json(serde_json::json!({"error": message}))).into_response()
+}
+
+/// Why a request failed. The library says for itself why it takes no change now;
+/// anything else is only logged, and the caller has the words for it.
+fn failed(e: &anyhow::Error, doing: &str, message: &str) -> (StatusCode, String) {
+    if e.is::<LibraryUnavailable>() {
+        return (StatusCode::SERVICE_UNAVAILABLE, e.to_string());
+    }
+    if e.is::<Refused>() {
+        return (StatusCode::CONFLICT, e.to_string());
+    }
+    tracing::error!(error = %e, "{doing}");
+    (StatusCode::INTERNAL_SERVER_ERROR, message.to_owned())
+}
+
+fn failure(e: &anyhow::Error, doing: &str, message: &str) -> Response {
+    let (status, message) = failed(e, doing, message);
+    error(status, &message)
 }
 
 /// A document without its authored content: what the library lists and the
@@ -43,10 +64,7 @@ pub async fn list(
             )
                 .into_response()
         }
-        Err(e) => {
-            tracing::error!(error = %e, "read draft library");
-            error(StatusCode::INTERNAL_SERVER_ERROR, "Could not load drafts")
-        }
+        Err(e) => failure(&e, "read draft library", "Could not load drafts"),
     }
 }
 
@@ -64,10 +82,7 @@ pub async fn read(
     match store.draft_document(&auth.principal.user_id, &id).await {
         Ok(Some(d)) => ([(header::CACHE_CONTROL, "no-store")], Json(d)).into_response(),
         Ok(None) => error(StatusCode::NOT_FOUND, "Draft not found"),
-        Err(e) => {
-            tracing::error!(error = %e, "read draft");
-            error(StatusCode::INTERNAL_SERVER_ERROR, "Could not load draft")
-        }
+        Err(e) => failure(&e, "read draft", "Could not load draft"),
     }
 }
 
@@ -84,13 +99,7 @@ pub async fn history(
     };
     match store.draft_history(&auth.principal.user_id, &id).await {
         Ok(history) => ([(header::CACHE_CONTROL, "no-store")], Json(history)).into_response(),
-        Err(e) => {
-            tracing::error!(error = %e, "read draft recovery");
-            error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Could not load recovery history",
-            )
-        }
+        Err(e) => failure(&e, "read draft recovery", "Could not load recovery history"),
     }
 }
 
@@ -112,13 +121,11 @@ pub async fn history_index(
         .await
     {
         Ok(index) => ([(header::CACHE_CONTROL, "no-store")], Json(index)).into_response(),
-        Err(e) => {
-            tracing::error!(error = %e, "read draft recovery index");
-            error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Could not load recovery history",
-            )
-        }
+        Err(e) => failure(
+            &e,
+            "read draft recovery index",
+            "Could not load recovery history",
+        ),
     }
 }
 
@@ -147,13 +154,11 @@ pub async fn history_snapshot(
         )
             .into_response(),
         Ok(None) => error(StatusCode::NOT_FOUND, "This version is no longer kept"),
-        Err(e) => {
-            tracing::error!(error = %e, "read draft recovery snapshot");
-            error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Could not load this version",
-            )
-        }
+        Err(e) => failure(
+            &e,
+            "read draft recovery snapshot",
+            "Could not load this version",
+        ),
     }
 }
 
@@ -227,7 +232,7 @@ pub async fn mutate(
             )
                 .into_response(),
         },
-        Err(e) => { tracing::error!(error = %e, "persist draft"); error(StatusCode::INTERNAL_SERVER_ERROR, "Could not save draft; retry with the same operation") }
+        Err(e) => failure(&e, "persist draft", "Could not save draft; retry with the same operation"),
     }
 }
 

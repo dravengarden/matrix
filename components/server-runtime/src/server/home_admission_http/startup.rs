@@ -11,6 +11,7 @@ use std::{
 use crate::{
     actor_ledger::{DEFAULT_WAL_CAP_FRAMES, HomeWriter},
     actor_runtime::{ActorPackExecutor, ActorRuntimeHost, ProposalExecutor, TurnAdmission},
+    core::Hub,
     file_origin::{self, Origins},
 };
 use crate::{
@@ -42,6 +43,7 @@ use crate::server::{
     library::LibraryActor,
     notice_actor::NoticeActor,
     principal::PrincipalActor,
+    session_actor::{SessionActor, service::Service},
     task_actor::TaskActor,
     workflow_actor::WorkflowActor,
 };
@@ -209,6 +211,18 @@ struct HomeAdmissionStartupConfig {
     /// Records whether the ledger was restored; not a setting.
     #[serde(skip)]
     origins: Option<Arc<Origins>>,
+    /// See [`Beside::sessions`].
+    #[serde(skip)]
+    sessions: Option<Hub>,
+}
+
+/// What a Home gets that is not in its configuration.
+#[derive(Default)]
+pub struct Beside {
+    /// Records whether the ledger was restored.
+    pub origins: Option<Arc<Origins>>,
+    /// The Hub, if the Home runs the actors of its sessions.
+    pub sessions: Option<Hub>,
 }
 
 #[derive(Deserialize)]
@@ -693,6 +707,39 @@ struct HomeParts {
     admission: TurnAdmission,
     settings: HomeAdmissionConfig,
     host: Arc<PinnedHomeAdmissionHost>,
+    sessions: Option<Hub>,
+}
+
+/// Add the actors that every Home has, and offer all of them to the Controller.
+fn with_own_actors<B: PoolBackend, E: ActorPackExecutor + 'static>(
+    runtime: ActorRuntimeHost<B, E>,
+    settings: HomeAdmissionConfig,
+    host: Arc<PinnedHomeAdmissionHost>,
+    sessions: Option<Hub>,
+) -> Result<(Arc<ActorRuntimeHost<B, E>>, HomeAdmissionHttpService)> {
+    let library = LibraryActor::default();
+    let drafts = library.0.clone();
+    let mut runtime = runtime
+        .with_rust_actor(PrincipalActor)
+        .with_rust_actor(CatalogActor)
+        .with_rust_actor(library)
+        .with_rust_actor(NoticeActor)
+        .with_rust_actor(CallActor)
+        .with_rust_actor(ApprovalActor)
+        .with_rust_actor(TaskActor)
+        .with_rust_actor(WorkflowActor);
+    let runs_sessions = sessions.is_some();
+    if let Some(hub) = sessions {
+        let actor = SessionActor::new(runtime.cas().clone()).shown_in(hub);
+        runtime = runtime.with_rust_actor(actor);
+    }
+    let (runtime, scope) = (Arc::new(runtime), settings.home_id.clone());
+    let mut service = HomeAdmissionHttpService::from_actor_host(runtime.clone(), settings, host)?;
+    service.drafts = drafts;
+    if runs_sessions {
+        service.sessions = Some(Arc::new(Service::new(runtime.clone(), scope)));
+    }
+    Ok((runtime, service))
 }
 
 fn open_parts(
@@ -743,6 +790,7 @@ fn open_parts(
         admission,
         settings,
         host,
+        sessions: config.sessions,
     })
 }
 
@@ -763,24 +811,12 @@ fn open_fixed<B: PoolBackend, E: ActorPackExecutor + 'static>(
         admission,
         settings,
         host,
+        sessions,
     } = open_parts(config, pins, on_disconnect)?;
     #[cfg(all(test, target_os = "linux"))]
     let checkpoints = writer.checkpoints().clone();
-    let library = LibraryActor::default();
-    let drafts = library.0.clone();
-    let runtime = Arc::new(
-        ActorRuntimeHost::new(writer, admission, backend, max_memory_mb, executor)
-            .with_rust_actor(PrincipalActor)
-            .with_rust_actor(CatalogActor)
-            .with_rust_actor(library)
-            .with_rust_actor(NoticeActor)
-            .with_rust_actor(CallActor)
-            .with_rust_actor(ApprovalActor)
-            .with_rust_actor(TaskActor)
-            .with_rust_actor(WorkflowActor),
-    );
-    let mut service = HomeAdmissionHttpService::from_actor_host(runtime.clone(), settings, host)?;
-    service.drafts = drafts;
+    let runtime = ActorRuntimeHost::new(writer, admission, backend, max_memory_mb, executor);
+    let (runtime, service) = with_own_actors(runtime, settings, host, sessions)?;
     Ok(OpenedHomeAdmission {
         runtime: Some(Arc::downgrade(&runtime)),
         #[cfg(all(test, target_os = "linux"))]
@@ -821,25 +857,25 @@ pub async fn open_from_config_file(
     path: &Path,
     on_disconnect: Disconnect,
 ) -> Result<OpenedHomeAdmission> {
-    open_from_config_file_with_cardea(path, on_disconnect, None, None).await
+    open_from_config_file_with_cardea(path, on_disconnect, None, Beside::default()).await
 }
 
 pub async fn open_from_config_file_with_cardea(
     path: &Path,
     on_disconnect: Disconnect,
     cardea: Option<(Arc<OidcProvider>, Store)>,
-    origins: Option<Arc<Origins>>,
+    beside: Beside,
 ) -> Result<OpenedHomeAdmission> {
     let path = path.to_owned();
     let bytes = tokio::task::spawn_blocking(move || read_trusted_config(&path, Some(0))).await??;
     let provider = cardea.as_ref().map(|(provider, _)| provider.clone());
-    open_config(
+    open_config_beside(
         &bytes,
         on_disconnect,
         Some(0),
         provider.as_deref().and_then(OidcProvider::v4),
         cardea_auth(cardea),
-        origins,
+        beside,
     )
     .await
 }
@@ -865,6 +901,20 @@ pub async fn open_from_config_json(
     open_config(bytes, on_disconnect, None, None, cardea_auth(None), None).await
 }
 
+/// As in a release that runs the actors of sessions.
+#[cfg(any(test, feature = "test-support"))]
+pub async fn open_with_sessions(
+    bytes: &[u8],
+    on_disconnect: Disconnect,
+    hub: Hub,
+) -> Result<OpenedHomeAdmission> {
+    let beside = Beside {
+        sessions: Some(hub),
+        ..Beside::default()
+    };
+    open_config_beside(bytes, on_disconnect, None, None, cardea_auth(None), beside).await
+}
+
 #[cfg(any(test, feature = "test-support"))]
 pub async fn open_from_config_json_with_deploy<C: DeployConsumeClient + 'static>(
     bytes: &[u8],
@@ -874,6 +924,7 @@ pub async fn open_from_config_json_with_deploy<C: DeployConsumeClient + 'static>
     open_config(bytes, on_disconnect, None, None, auth, None).await
 }
 
+#[cfg(any(test, feature = "test-support"))]
 async fn open_config<C: DeployConsumeClient + 'static>(
     bytes: &[u8],
     on_disconnect: Disconnect,
@@ -882,8 +933,32 @@ async fn open_config<C: DeployConsumeClient + 'static>(
     auth: impl FnOnce(&str) -> Result<(ReceiptProfile, C)>,
     origins: Option<Arc<Origins>>,
 ) -> Result<OpenedHomeAdmission> {
+    let beside = Beside {
+        origins,
+        sessions: None,
+    };
+    open_config_beside(
+        bytes,
+        on_disconnect,
+        expected_owner_uid,
+        profile,
+        auth,
+        beside,
+    )
+    .await
+}
+
+async fn open_config_beside<C: DeployConsumeClient + 'static>(
+    bytes: &[u8],
+    on_disconnect: Disconnect,
+    expected_owner_uid: Option<u32>,
+    profile: Option<&Profile>,
+    auth: impl FnOnce(&str) -> Result<(ReceiptProfile, C)>,
+    beside: Beside,
+) -> Result<OpenedHomeAdmission> {
     let mut config: HomeAdmissionStartupConfig = serde_json::from_slice(bytes)?;
-    config.origins = origins;
+    config.origins = beside.origins;
+    config.sessions = beside.sessions;
     let pins = config.pins()?;
     if let Some(profile) = profile {
         check_cardea_pins(&pins.keys, profile)?;
@@ -1072,6 +1147,7 @@ impl PackRuntimeStartupConfig {
             admission,
             settings,
             host,
+            sessions,
         } = parts;
         #[cfg(test)]
         let checkpoints = writer.checkpoints().clone();
@@ -1104,26 +1180,13 @@ impl PackRuntimeStartupConfig {
             pool: pools[0].1.clone(),
             spawner: spawner.clone(),
         });
-        let library = LibraryActor::default();
-        let drafts = library.0.clone();
-        let runtime = Arc::new(
-            ActorRuntimeHost::with_deploy_pools(
-                writer,
-                admission,
-                pools.iter().map(|(name, pool)| (*name, pool.as_ref())),
-                WorkerdActorPackExecutor::new(spawner),
-            )
-            .with_rust_actor(PrincipalActor)
-            .with_rust_actor(CatalogActor)
-            .with_rust_actor(library)
-            .with_rust_actor(NoticeActor)
-            .with_rust_actor(CallActor)
-            .with_rust_actor(ApprovalActor)
-            .with_rust_actor(TaskActor)
-            .with_rust_actor(WorkflowActor),
+        let runtime = ActorRuntimeHost::with_deploy_pools(
+            writer,
+            admission,
+            pools.iter().map(|(name, pool)| (*name, pool.as_ref())),
+            WorkerdActorPackExecutor::new(spawner),
         );
-        let mut service = HomeAdmissionHttpService::from_actor_host(runtime, settings, host)?;
-        service.drafts = drafts;
+        let (_, service) = with_own_actors(runtime, settings, host, sessions)?;
         let deployers = pools
             .into_iter()
             .map(|(name, pool)| LiveDeployer {

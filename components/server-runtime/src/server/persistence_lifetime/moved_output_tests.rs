@@ -118,20 +118,26 @@ async fn rows_wait_for_the_home_and_the_hub_hears_of_them() {
     owner.finish(Ok(())).await.unwrap();
 }
 
-/// Nothing changes for a Controller without moved sessions.
+/// A release that moves nothing needs no lane before a session has moved. This one
+/// has it from the start, because the first session can move at any time.
 #[tokio::test]
-async fn without_moved_sessions_there_is_no_lane() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = wal_store(&dir).await;
-    let health = Arc::new(PersistenceHealth::default());
-    let (sink, receiver) = StoreSink::channel(64, health.clone());
-    let hub = Hub::with_store(Some(sink));
-    let mut owner = lifetime(&dir);
-    let runtime = Arc::new(RuntimeHealth::default());
-    owner
-        .start_writer(store, receiver, &hub, runtime, health)
-        .await
-        .unwrap();
-    assert!(owner.moved_output.is_none());
-    owner.finish(Ok(())).await.unwrap();
+async fn without_moved_sessions_only_a_release_that_moves_them_has_a_lane() {
+    for moves in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = wal_store(&dir).await;
+        let health = Arc::new(PersistenceHealth::default());
+        let (sink, receiver) = StoreSink::channel(64, health.clone());
+        let hub = Hub::with_store(Some(sink));
+        let mut owner = lifetime(&dir);
+        if !moves {
+            owner.move_nothing();
+        }
+        let runtime = Arc::new(RuntimeHealth::default());
+        owner
+            .start_writer(store, receiver, &hub, runtime, health)
+            .await
+            .unwrap();
+        assert_eq!(owner.moved_output.is_some(), moves);
+        owner.finish(Ok(())).await.unwrap();
+    }
 }

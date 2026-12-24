@@ -26,21 +26,35 @@ pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<
             phase = now;
         }};
     }
+    // Before the marks and what belongs to them are read.
+    if let Err(error) = store.check_trash_marks().await {
+        // Sessions of a move show as in the Trash and take no work.
+        let error = format!("{error:#}");
+        tracing::error!(%error, "nothing in the Trash is deleted until the next start");
+        hub.refuse_trash_deletion(error.into());
+    }
     let settings = store
         .load_settings()
         .await
         .context("loading persisted auth settings")?;
     hub.load_settings(settings);
-    store
-        .integrate_draft_folders()
-        .await
-        .context("integrating Draft directories")?;
+    let lost = store.library_lost().await;
+    if lost.is_none() {
+        store
+            .integrate_draft_folders()
+            .await
+            .context("integrating Draft directories")?;
+    }
     hub.restore_workspace_orders(store.load_workspace_orders().await?);
-    let folders = store
-        .load_session_folders()
-        .await
-        .context("loading session folders")?;
-    hub.restore_session_folders(folders);
+    if let Some(reason) = lost {
+        hub.lose_folders(reason);
+    } else {
+        let folders = store
+            .load_session_folders()
+            .await
+            .context("loading session folders")?;
+        hub.restore_session_folders(folders);
+    }
     // Restore the identity index before admitting any client or Machine.
     hub.remember_session_ids(
         store
@@ -48,9 +62,15 @@ pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<
             .await
             .context("loading retained session identities")?,
     );
-    hub.restore_agent_advance_reservations(store.pending_agent_advances().await?)?;
+    // Before anything reads or changes a session.
+    let mut left_out = residency::left_out_sessions(store).await?;
+    let mut advances = store.pending_agent_advances().await?;
+    advances.retain(|(session, _)| !left_out.contains_key(session));
+    hub.restore_agent_advance_reservations(advances)?;
+    residency::await_actors(store, hub, &mut left_out);
     lap!("settings");
-    let (mut restored, cold_projections) = residency::load_restored_sessions(store, hub).await?;
+    let (mut restored, cold_projections) =
+        residency::load_restored_sessions(store, hub, left_out).await?;
     lap!("index_and_live_tails");
     let cold_count = cold_projections.len();
     managed_calls::prune_settled_restored_notices(store, &mut restored).await;
@@ -74,7 +94,10 @@ pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<
         .recent_subagent_snapshots(crate::transcript_anchors::WARM_SNAPSHOT_MARKS)
         .await
     {
-        Ok(snapshots) => hub.warm_subagent_marks(snapshots),
+        Ok(mut snapshots) => {
+            snapshots.retain(|(session, _)| !hub.is_absent(session));
+            hub.warm_subagent_marks(snapshots);
+        }
         Err(error) => tracing::warn!(%error, "warming subagent marks failed"),
     }
     lap!("subagent_marks");
@@ -278,6 +301,9 @@ async fn hydrate_session_experiment_overrides(store: &Store, hub: &Hub) -> anyho
         Vec<crate::store::experiments::SessionExperimentAssignmentRecord>,
     > = std::collections::BTreeMap::new();
     for assignment in assignments {
+        if hub.is_absent(&assignment.session_id) {
+            continue;
+        }
         by_session
             .entry(assignment.session_id.clone())
             .or_default()
@@ -479,17 +505,21 @@ pub async fn open_persistence(
     runtime_health: &Arc<RuntimeHealth>,
     lifetime: &mut super::persistence_lifetime::PersistenceLifetime,
 ) -> anyhow::Result<Persistence> {
-    ledger::refuse_newer(args)?;
+    ledger::refuse_newer(args, lifetime.ledger_reader())?;
     if let Some(url) = args.database_url() {
         let store = Store::connect(url, args.data_dir.join("artifacts"))
             .await
             .context("connecting database")?;
+        if lifetime.runs_session_actors() {
+            store.runs_session_actors();
+        }
         super::startup_phases::done("database");
         ledger::observe_origin(args, &store).await?;
         super::startup_phases::done("main_store_origin");
         store.migrate().await.context("running migrations")?;
         super::startup_phases::done("migrations");
         ledger::locate_transcripts(args, &store).await?;
+        ledger::settle_session_marks(args, &store).await?;
         ledger::locate_moved(args, &store).await?;
         ledger::locate_records(args, &store).await?;
         // Before retiring account rows, validate the credentials and sessions.

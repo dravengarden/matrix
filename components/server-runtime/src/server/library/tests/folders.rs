@@ -99,6 +99,10 @@ pub(super) struct Today {
 }
 
 impl Today {
+    pub(super) async fn tree_of(store: &Store) -> SessionFolders {
+        store.main_folders().await.unwrap().tree().unwrap()
+    }
+
     pub(super) async fn change(&mut self, change: &Change) -> Result<(), String> {
         let actor = FolderActor {
             user_id: change.user.clone(),
@@ -170,7 +174,7 @@ pub(super) async fn seed(store: &Store) {
     }
 }
 
-fn random_change(random: &mut StdRng, tree: &SessionFolders, n: usize) -> Change {
+pub(super) fn random_change(random: &mut StdRng, tree: &SessionFolders, n: usize) -> Change {
     let mut ids: Vec<String> = tree.folders().iter().map(|f| f.id.clone()).collect();
     ids.push("unknown".into());
     ids.sort();
@@ -325,7 +329,7 @@ async fn folders_are_imported_once_or_not_at_all() {
     home.shutdown().await.unwrap();
 }
 
-fn as_admin(mutation: &str, args: Value) -> Change {
+pub(super) fn as_admin(mutation: &str, args: Value) -> Change {
     Change {
         user: Some("alice".into()),
         sees_all: true,

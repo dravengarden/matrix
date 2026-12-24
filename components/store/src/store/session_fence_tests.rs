@@ -125,3 +125,28 @@ async fn only_the_transaction_that_opens_a_fence_passes_it() {
     assert!(open(&mut tx, "stays").await.is_err(), "it has no fence");
     assert!(close(&mut tx, "moved", "{}").await.is_err(), "it has one");
 }
+
+/// Whatever the actor gets is closed to the Hub, or named here with its reason.
+#[test]
+fn everything_that_moves_is_fenced() {
+    use crate::session_import::{COLUMNS as KNOWN, Column};
+    use crate::store::session_export::{Rows, TABLES as FOUND};
+    let still_the_hubs = [
+        // The Hub shows it from what the worker says.
+        "status",
+        // Nobody changes it.
+        "created_at_ms",
+    ];
+    let columns = KNOWN.iter().filter(|(_, is)| matches!(is, Column::Moves));
+    let moves: BTreeSet<_> = columns.map(|(name, _)| *name).collect();
+    let fenced: BTreeSet<_> = COLUMNS.into_iter().chain(still_the_hubs).collect();
+    assert_eq!(moves, fenced);
+
+    let tables = FOUND.iter().filter(|(_, _, is)| *is == Rows::Moves);
+    let moves: BTreeSet<_> = tables.map(|(name, _, _)| *name).collect();
+    // The Hub goes on writing the evidence of prompts. An open wakeup refuses
+    // the move, and a new one must not come behind it.
+    let mut closed = moves.clone();
+    assert!(closed.remove("prompt_dispatches") && closed.insert("scheduled_wakeups"));
+    assert_eq!(closed, BTreeSet::from(TABLES));
+}

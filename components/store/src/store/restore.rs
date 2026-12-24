@@ -145,34 +145,53 @@ impl Store {
     /// Read session metadata independently of any transcript payload. This
     /// startup API assumes the Controller's normal quiescent restore window.
     pub async fn load_restore_index(&self) -> Result<Vec<RestoreIndexRow>> {
-        self.verify_policy_index().await?;
-        let mut index = match &self.backend {
-            StorageBackend::Postgres(backend) => backend.load_restore_index().await?,
-            StorageBackend::Sqlite(backend) => backend.load_restore_index().await?,
-        };
+        let mut index = self.read_index().await?;
         self.complete_index(&mut index).await?;
         Ok(index)
+    }
+
+    async fn read_index(&self) -> Result<Vec<RestoreIndexRow>> {
+        self.verify_policy_index().await?;
+        match &self.backend {
+            StorageBackend::Postgres(backend) => backend.load_restore_index().await,
+            StorageBackend::Sqlite(backend) => backend.load_restore_index().await,
+        }
     }
 
     /// The same index for Controller startup, where the disk is cold and
     /// nothing is served yet: SQLite reads its parts and the policy check side
     /// by side. A failed read fails startup, whichever it is.
-    async fn load_startup_index(&self) -> Result<Vec<RestoreIndexRow>> {
+    ///
+    /// The second list has the rows of the sessions in `left_out`. Nothing else
+    /// is read for them.
+    async fn load_startup_index(
+        &self,
+        left_out: &HashSet<String>,
+    ) -> Result<(Vec<RestoreIndexRow>, Vec<SessionMeta>)> {
+        let index = self.read_startup_index().await?;
+        let (old, mut index): (Vec<_>, Vec<_>) = index
+            .into_iter()
+            .partition(|row| left_out.contains(&row.meta.id));
+        self.complete_index(&mut index).await?;
+        Ok((index, old.into_iter().map(|row| row.meta).collect()))
+    }
+
+    async fn read_startup_index(&self) -> Result<Vec<RestoreIndexRow>> {
         if let StorageBackend::Sqlite(backend) = &self.backend {
             let policies =
                 async |mut conn: PoolConnection<Sqlite>| verify_sqlite_policies(&mut conn).await;
-            if let Some(mut index) = backend.load_restore_index_beside(policies).await? {
-                self.complete_index(&mut index).await?;
+            if let Some(index) = backend.load_restore_index_beside(policies).await? {
                 return Ok(index);
             }
             tracing::info!("reading the restore index in sequence");
         }
-        self.load_restore_index().await
+        self.read_index().await
     }
 
     async fn complete_index(&self, index: &mut [RestoreIndexRow]) -> Result<()> {
         self.index_moved_transcripts(index).await?;
         self.arrange_sessions(index).await;
+        self.place_restored(index).await?;
         Ok(())
     }
 
@@ -195,9 +214,20 @@ impl Store {
         &self,
         pinned: &HashSet<String>,
     ) -> Result<Vec<StartupSession>> {
-        let index = self.load_startup_index().await?;
-        self.load_tails(index, |index| index.requires_tail(pinned))
-            .await
+        let all = self.load_startup_beside(pinned, &HashSet::new()).await?;
+        Ok(all.0)
+    }
+
+    /// The same without the sessions in `left_out`. Of these the caller gets
+    /// only what a list shows.
+    pub async fn load_startup_beside(
+        &self,
+        pinned: &HashSet<String>,
+        left_out: &HashSet<String>,
+    ) -> Result<(Vec<StartupSession>, Vec<SessionMeta>)> {
+        let (index, old) = self.load_startup_index(left_out).await?;
+        let loaded = self.load_tails(index, |index| index.requires_tail(pinned));
+        Ok((loaded.await?, old))
     }
 
     /// Compatibility API for callers that require all retained tails.

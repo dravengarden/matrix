@@ -1137,14 +1137,10 @@ async fn deliver(
     let lock = write_lock(&id);
     let _guard = lock.lock().await;
     current_authority(&state, &auth)?;
-    let info = owned(&state, &auth.principal, &id)?;
+    let mut info = owned(&state, &auth.principal, &id)?;
     let mut context = crate::session_context::read(&state.hub, &id)?;
     if let Some(previous) = replay(&context, &request)? {
         return Ok(previous);
-    }
-    if context.next_agent.is_some() && state.hub.is_actor_session(&id) {
-        // Its queue would have to move to the new session, which is the Hub's.
-        return Err(crate::core::ACTOR_REFUSAL.into());
     }
     let (text, content, _json_blocks, admitted_consumed) =
         resolve_send_payload(&state, &id, &context, &request)?;
@@ -1171,6 +1167,13 @@ async fn deliver(
             return Err(
                 "Wait for this agent to finish, or stop it before starting the new agent".into(),
             );
+        }
+        if state.hub.is_actor_session(&id) {
+            // Its queue goes to the new session, which is the Hub's.
+            let returns = state.session_maintenance.returns.get();
+            let returns = returns.ok_or(crate::core::ACTOR_REFUSAL)?;
+            returns.bring_back(&state, &id).await?;
+            info = owned(&state, &auth.principal, &id)?;
         }
     } else if info.queue_count > 0 {
         return Err("Wait for this agent to finish, or stop it and resolve its queue before starting the new context".into());

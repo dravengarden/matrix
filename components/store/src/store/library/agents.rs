@@ -1,5 +1,5 @@
 //! The folders of an Agent that is replaced or archived. The Agent is decided in
-//! the main Store, the folders follow in the Home ledger. Nothing uses it yet.
+//! the main Store, the folders follow in the Home ledger.
 //!
 //! 1. `Hold` records the operation and answers which folders use the Agent. No
 //!    folder changes until the end.

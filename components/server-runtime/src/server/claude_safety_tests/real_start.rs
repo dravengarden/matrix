@@ -17,6 +17,7 @@ use super::machine::Machine;
 use super::moved_session::{MOVED, OTHER, PROVIDER, texts, until};
 use super::{Controller as _, End};
 use crate::actor_ledger::Connection;
+use crate::actor_runtime::EffectHandlers;
 use crate::core::{Envelope, Event};
 use crate::core_security::ControllerLock;
 use crate::plugin_dir::PluginDir;
@@ -24,11 +25,14 @@ use crate::serve_args::ServeArgs;
 use crate::server::capability_exposure::test_support::Fixture;
 use crate::server::home_admission_http::startup::OpenedHomeAdmission;
 use crate::server::persistence_lifetime::PersistenceLifetime;
-use crate::server::principal::tests::{open, state};
+use crate::server::principal::tests::{open_with, state};
+use crate::server::session_actor::returning::Returns;
 use crate::server::startup_restore::locate_domains;
 use crate::server::transcript_moves::{Mover, TranscriptMoves};
 use crate::server::{RuntimeHealth, open_persistence, peer_notices, provider_accounts};
 use crate::store::fixtures::transcript_gate;
+
+mod sessions;
 
 /// What `serve` stops at its end.
 pub(super) struct Served {
@@ -58,14 +62,22 @@ fn args(dir: &Path) -> ServeArgs {
 /// Start as `serve` does. `moves` is a release that moves transcripts; one that
 /// only reads them has to serve what the other one left.
 async fn serve(dir: &Path, machine: &Machine, moves: bool) -> HubController {
+    serve_as(dir, machine, moves, false).await
+}
+
+/// The same, and with `actors` a release that runs the actors of sessions.
+async fn serve_as(dir: &Path, machine: &Machine, moves: bool, actors: bool) -> HubController {
     let args = args(dir);
     std::fs::create_dir_all(&args.data_dir).unwrap();
     std::fs::write(args.data_dir.join("service-id"), SERVICE).unwrap();
     let plugins = PluginDir::open(&args.data_dir).unwrap();
     let mut lifetime = PersistenceLifetime::default();
     lifetime.install_lock(ControllerLock::acquire(&plugins).unwrap());
-    if moves {
-        lifetime.move_transcripts();
+    if !moves {
+        lifetime.move_nothing();
+    }
+    if actors {
+        lifetime.run_session_actors();
     }
     let auth = provider_accounts::retirement::open_provider_auth(&args.data_dir).unwrap();
     let health = Arc::new(RuntimeHealth::default());
@@ -93,8 +105,20 @@ async fn serve(dir: &Path, machine: &Machine, moves: bool) -> HubController {
         Some(dir),
     )
     .await;
-    let home = open(dir).await;
+    let sessions = actors.then(|| fixture.state.hub.clone());
+    let home = open_with(dir, sessions).await;
     lifetime.connect_ledger(Some(&home), &fixture.state).await;
+    if let Some(sessions) = &home.service.sessions {
+        let effects = sessions.begin(&fixture.state, EffectHandlers::default());
+        let effects = effects.await;
+        home.service.start_actors(effects, shutdown.clone()).await;
+        let (state, gate) = (
+            &fixture.state,
+            crate::session_rows::Gate::new(Default::default()),
+        );
+        let returns = Returns::begin(state, Arc::clone(sessions), gate).await;
+        returns.unwrap();
+    }
     let stops = (stop, shutdown, watch::channel(false).0);
     let writer = tokio::spawn(async {});
     let gate = Gate::default();
@@ -149,6 +173,10 @@ async fn turn(controller: &HubController, machine: &Machine, id: &str) {
 
 /// Move the session as the operator does.
 async fn shift(controller: &HubController, dir: &Path, to: &str) {
+    shift_of(controller, dir, to, MOVED).await;
+}
+
+async fn shift_of(controller: &HubController, dir: &Path, to: &str, session: &str) {
     let home = &controller.served.as_ref().unwrap().home;
     let mover = Mover {
         store: controller.store(),
@@ -161,7 +189,7 @@ async fn shift(controller: &HubController, dir: &Path, to: &str) {
     };
     let moves = TranscriptMoves::with(mover, None);
     ended(&moves).await;
-    let request = serde_json::json!({"to": to, "sessions": [MOVED]});
+    let request = serde_json::json!({"to": to, "sessions": [session]});
     let request = serde_json::from_value(request).unwrap();
     moves.start(request).await.unwrap();
     let status = ended(&moves).await;

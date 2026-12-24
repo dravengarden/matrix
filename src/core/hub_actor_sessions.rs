@@ -23,6 +23,9 @@ mod settings;
 mod timers;
 pub(in crate::core) use rows::ShownRows;
 pub use rows::{ACTOR_REFUSAL, ActorRow, ActorRows};
+#[path = "unavailable_sessions.rs"]
+mod unavailable_sessions;
+pub use unavailable_sessions::SessionMark;
 
 /// What the Hub knows of an actor's session.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -119,6 +122,7 @@ pub(super) struct ActorSessions {
     /// Returned prompts that their actors have not stored yet, by session and
     /// command.
     pub(super) returns: HashMap<(String, String), oneshot::Receiver<()>>,
+    moved: unavailable_sessions::Marks,
 }
 
 /// What the Controller sees when an actor decides.
@@ -184,6 +188,7 @@ impl Hub {
     pub(super) fn forget_actor(&self, session_id: &str) {
         let mut actors = self.inner.actor_sessions.lock();
         actors.views.remove(session_id);
+        actors.rows.remove(session_id);
         actors.slots.remove(session_id);
         actors.last.remove(session_id);
         actors.clears.remove(session_id);

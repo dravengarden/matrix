@@ -104,6 +104,8 @@ pub struct HomeAdmissionHttpService {
     effects: parking_lot::Mutex<Option<local_actor::Effects>>,
     /// The texts of draft changes on their way to the library of this Home.
     pub(in crate::server) drafts: crate::store::library::documents::Beside,
+    /// None while no session belongs to an actor of this Home.
+    pub sessions: Option<Arc<dyn super::session_actor::service::SessionActors>>,
 }
 
 impl HomeAdmissionHttpService {
@@ -193,6 +195,7 @@ impl HomeAdmissionHttpService {
             })),
             effects: parking_lot::Mutex::default(),
             drafts: Default::default(),
+            sessions: None,
         }
     }
 

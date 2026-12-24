@@ -42,6 +42,12 @@ pub const SESSION_HELD_SENDS_PREFIX: &str = "session_held_sends:";
 /// Somebody asked to stop the running turn, and its end is not reported yet: a
 /// restart meanwhile did not cut the turn off. The session id follows.
 pub const SESSION_STOP_ASKED_PREFIX: &str = "session_stop_asked:";
+/// Drafts that move to or from another session as soon as this one is back from
+/// its actor. The session id follows.
+pub const SESSION_WAITING_MOVES_PREFIX: &str = "session_waiting_moves:";
+/// The session is to be deleted for good as soon as it is back from its actor.
+/// The session id follows.
+pub const SESSION_WAITING_DELETION_PREFIX: &str = "session_waiting_deletion:";
 /// Explicit queue pause must survive a Controller restart.
 pub const SESSION_QUEUE_PAUSED_PREFIX: &str = "session_queue_paused:";
 /// Durable hibernation marker surviving Clear and Controller restarts; the session id follows.
@@ -96,6 +102,9 @@ pub const SESSION_SIDEBAR_DETACHED_PREFIX: &str = "session_sidebar_detached:";
 /// Explicit cascade Trash membership for a trashed ordinary descendant; the
 /// child id follows. The value names its root and Trash epoch.
 pub const SESSION_TRASHED_WITH_PREFIX: &str = "session_trashed_with:";
+/// Only one side had this session in the Trash after a restore from backups, so
+/// nothing deletes it; its id follows. The value names the Trash epoch.
+pub const SESSION_TRASH_KEPT_PREFIX: &str = "session_trash_kept:";
 /// Exclusive event sequence through which a failed launch observed no turn.
 pub const SESSION_STARTUP_HISTORY_PREFIX: &str = "session_startup_history:";
 /// Initial peer failure notice to check before retiring an unused child.
@@ -223,6 +232,7 @@ pub const SESSION_STATE_PREFIXES: &[&str] = &[
     DELEGATION_TASK_PREFIX,
     SESSION_SIDEBAR_DETACHED_PREFIX,
     SESSION_TRASHED_WITH_PREFIX,
+    SESSION_TRASH_KEPT_PREFIX,
     SESSION_STARTUP_HISTORY_PREFIX,
     SESSION_STARTUP_CLEANUP_PREFIX,
     SESSION_TURN_GRANTS_PREFIX,
@@ -244,6 +254,8 @@ pub const SESSION_STATE_PREFIXES: &[&str] = &[
     SESSION_WORKFLOW_AGENT_POLICY_PREFIX,
     SESSION_FAILURE_HOLD_PREFIX,
     SESSION_STOP_ASKED_PREFIX,
+    SESSION_WAITING_MOVES_PREFIX,
+    SESSION_WAITING_DELETION_PREFIX,
     SESSION_AUTOMATIC_RESTART_PREFIX,
     SESSION_CANCELLED_PROMPTS_PREFIX,
     SESSION_REMOVED_PROMPTS_PREFIX,
@@ -285,6 +297,7 @@ pub fn is_persisted_setting_key(key: &str) -> bool {
             DELEGATION_TASK_PREFIX,
             SESSION_SIDEBAR_DETACHED_PREFIX,
             SESSION_TRASHED_WITH_PREFIX,
+            SESSION_TRASH_KEPT_PREFIX,
             SESSION_STARTUP_HISTORY_PREFIX,
             SESSION_STARTUP_CLEANUP_PREFIX,
             SESSION_TURN_GRANTS_PREFIX,
@@ -313,6 +326,8 @@ pub fn is_persisted_setting_key(key: &str) -> bool {
             SESSION_WORKFLOW_AGENT_POLICY_PREFIX,
             SESSION_FAILURE_HOLD_PREFIX,
             SESSION_STOP_ASKED_PREFIX,
+            SESSION_WAITING_MOVES_PREFIX,
+            SESSION_WAITING_DELETION_PREFIX,
             SESSION_AUTOMATIC_RESTART_PREFIX,
             SESSION_CANCELLED_PROMPTS_PREFIX,
             SESSION_REMOVED_PROMPTS_PREFIX,
@@ -361,6 +376,7 @@ pub fn examples() -> Vec<String> {
         format!("{DELEGATION_TASK_PREFIX}sess-1"),
         format!("{SESSION_SIDEBAR_DETACHED_PREFIX}sess-1"),
         format!("{SESSION_TRASHED_WITH_PREFIX}sess-1"),
+        format!("{SESSION_TRASH_KEPT_PREFIX}sess-1"),
         format!("{SESSION_STARTUP_HISTORY_PREFIX}sess-1"),
         format!("{SESSION_STARTUP_CLEANUP_PREFIX}sess-1"),
         format!("{SESSION_TURN_GRANTS_PREFIX}sess-1"),
@@ -389,6 +405,8 @@ pub fn examples() -> Vec<String> {
         format!("{SESSION_WORKFLOW_AGENT_POLICY_PREFIX}sess-1"),
         format!("{SESSION_FAILURE_HOLD_PREFIX}sess-1"),
         format!("{SESSION_STOP_ASKED_PREFIX}sess-1"),
+        format!("{SESSION_WAITING_MOVES_PREFIX}sess-1"),
+        format!("{SESSION_WAITING_DELETION_PREFIX}sess-1"),
         format!("{SESSION_AUTOMATIC_RESTART_PREFIX}sess-1"),
         format!("{SESSION_CANCELLED_PROMPTS_PREFIX}sess-1"),
         format!("{SESSION_REMOVED_PROMPTS_PREFIX}sess-1"),
@@ -414,6 +432,7 @@ mod tests {
             DELEGATION_TASK_PREFIX,
             SESSION_SIDEBAR_DETACHED_PREFIX,
             SESSION_TRASHED_WITH_PREFIX,
+            SESSION_TRASH_KEPT_PREFIX,
             SESSION_STARTUP_HISTORY_PREFIX,
             SESSION_STARTUP_CLEANUP_PREFIX,
             SESSION_TURN_GRANTS_PREFIX,
@@ -439,6 +458,8 @@ mod tests {
             SESSION_TRIGGER_PREFIX,
             SESSION_FAILURE_HOLD_PREFIX,
             SESSION_STOP_ASKED_PREFIX,
+            SESSION_WAITING_MOVES_PREFIX,
+            SESSION_WAITING_DELETION_PREFIX,
             SESSION_AUTOMATIC_RESTART_PREFIX,
             SESSION_CANCELLED_PROMPTS_PREFIX,
             SESSION_REMOVED_PROMPTS_PREFIX,

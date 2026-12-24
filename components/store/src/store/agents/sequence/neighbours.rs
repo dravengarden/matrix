@@ -266,7 +266,6 @@ async fn staged(store: &Store) -> Vec<String> {
             definition: if adopt { &d } else { &fresh },
             private: &private,
             staged: &ids[..private.len()],
-            held: None,
         };
         let work = store.replace_agent(replacement);
         let (result, _) = approved(Purpose::Agent, operation, usize::MAX, work).await;

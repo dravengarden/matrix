@@ -34,6 +34,12 @@ pub const EXPERIMENTS: u32 = 5;
 /// Transcripts of sessions are in the ledger, no longer in the main Store. Its
 /// reader shows, continues and forks such a session.
 pub const TRANSCRIPTS: u32 = 6;
+/// Folders, places, drafts and Trash of the library are in the ledger, no longer
+/// in the main Store. Its reader keeps the hold of restored drafts and serves
+/// all of it from there.
+pub const LIBRARY: u32 = 7;
+/// The orders of the sidebar are in the ledger, no longer in the main Store.
+pub const LIBRARY_ORDERS: u32 = 8;
 /// Formats from here on have no reader in any release, so their numbers mean
 /// nothing outside this source and may change. A release that reads one of
 /// these kinds completely gives it the number `READER + 1`, and raises `READER`
@@ -41,8 +47,6 @@ pub const TRANSCRIPTS: u32 = 6;
 pub const PROVISIONAL: u32 = 1001;
 /// What users have seen of their sessions' tasks is in the ledger.
 pub const ACKNOWLEDGEMENTS: u32 = 1001;
-/// The orders of the sidebar are in the ledger, no longer in the main Store.
-pub const LIBRARY_ORDERS: u32 = 1002;
 /// The deliveries of notifications are in the ledger.
 pub const NOTIFICATIONS: u32 = 1003;
 /// The incidents are in the ledger.
@@ -50,10 +54,6 @@ pub const INCIDENTS: u32 = 1004;
 /// Agents, what they may use, and routes are in the ledger. Its reader starts
 /// sessions from there.
 pub const CATALOG: u32 = 1005;
-/// Folders, places, drafts and Trash of the library are in the ledger, no longer
-/// in the main Store. Its reader keeps the hold of restored drafts and serves
-/// all of it from there.
-pub const LIBRARY: u32 = 1007;
 /// Sessions are actors.
 pub const SESSIONS: u32 = 1008;
 /// The notices of calls, commands, workflows, watches and approvals are in the
@@ -84,12 +84,12 @@ const KINDS: &[u32] = &[
     RECEIPTS,
     EXPERIMENTS,
     TRANSCRIPTS,
-    ACKNOWLEDGEMENTS,
+    LIBRARY,
     LIBRARY_ORDERS,
+    ACKNOWLEDGEMENTS,
     NOTIFICATIONS,
     INCIDENTS,
     CATALOG,
-    LIBRARY,
     SESSIONS,
     NOTICES,
     WATCHES,
@@ -100,9 +100,9 @@ const KINDS: &[u32] = &[
 ];
 
 /// The newest format this release reads.
-pub const READER: u32 = TRANSCRIPTS;
+pub const READER: u32 = LIBRARY_ORDERS;
 /// The formats this release puts in use. A newer one does not imply an older.
-pub const WRITES: &[u32] = &[PREFERENCES, PLACEMENT, RECEIPTS];
+pub const WRITES: &[u32] = &[PREFERENCES, PLACEMENT, RECEIPTS, TRANSCRIPTS];
 /// The newest of `WRITES`; 0 while there is none.
 pub const WRITER: u32 = newest(WRITES);
 const _: () = assert!(WRITER <= READER, "a release reads every format it writes");
@@ -175,7 +175,9 @@ pub fn inspect(home: &Path) -> LedgerState {
     inspect_as(home, READER)
 }
 
-fn inspect_as(home: &Path, reader: u32) -> LedgerState {
+/// `inspect` for a release that reads every format up to `reader`.
+#[must_use]
+pub fn inspect_as(home: &Path, reader: u32) -> LedgerState {
     let path = home.join("home.sqlite3");
     match path.try_exists() {
         Ok(true) => {}

@@ -2,7 +2,10 @@
 //! Each domain retains its own durable identity and recovery contract.
 use super::*;
 use crate::managed_calls::Request;
-use crate::store::draft_documents::{DraftArchiveOptions, DraftChange, DraftMutation, DraftResult};
+use crate::store::{
+    draft_documents::{DraftArchiveOptions, DraftChange, DraftMutation, DraftResult},
+    library::{folders::Refused, side::LibraryUnavailable},
+};
 use serde::Deserialize;
 
 // Serialize this small, infrequent configuration surface across its two
@@ -1235,6 +1238,16 @@ async fn cancel_call(
     ))
 }
 
+/// If the library takes no change, nothing has happened. `other` says what any
+/// other error means.
+fn library_error(error: &anyhow::Error, other: &'static str) -> ActionError {
+    if error.is::<LibraryUnavailable>() || error.is::<Refused>() {
+        ActionError::with_detail("unavailable", error.to_string())
+    } else {
+        other.into()
+    }
+}
+
 async fn documents_mutate(
     state: &Arc<AppState>,
     meta: &SessionMeta,
@@ -1281,7 +1294,7 @@ async fn documents_mutate(
             &DraftArchiveOptions::default(),
         )
         .await
-        .map_err(|_| "outcome_unknown")?;
+        .map_err(|error| library_error(&error, "outcome_unknown"))?;
     match outcome.result {
         DraftResult::Applied(document) => {
             if let Some(folder) = outcome.imported_folder {
@@ -1454,7 +1467,7 @@ async fn receipt(
                 .ok_or("unavailable")?
                 .draft_operation_document(&owner, &document_operation(&meta.id, &input.operation))
                 .await
-                .map_err(|_| "unavailable")?;
+                .map_err(|error| library_error(&error, "unavailable"))?;
             Ok(success(match id {
                 Some(id) => json!({"status":"committed","document_id":id}),
                 None => json!({"status":"unknown"}),

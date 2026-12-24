@@ -12,7 +12,7 @@ use super::{
 use crate::model::short_id;
 use crate::store::{
     PostgresStorage, SqliteStorage, Store,
-    session_presence::{hold_live_pg, hold_live_sqlite},
+    session_presence::{LOOK, Missing, hold_live_pg, hold_live_sqlite},
 };
 
 /// Owner, digest, length, whether it was cut, and its time.
@@ -361,7 +361,13 @@ macro_rules! implementation {
                     Self::save_placement_tx(&mut tx, doc).await?;
                 }
                 let stored = PinRows::of_main(Self::all_pins_tx(&mut tx).await?);
-                rows.check_returned(store, &stored).await?;
+                // On this connection: another one may have to wait for this one.
+                let mut missing = Missing::default();
+                for session in rows.session_ids() {
+                    let found = sql::query_as(LOOK).bind(&session).fetch_one(&mut *tx).await?;
+                    missing.note(session, found);
+                }
+                rows.check_returned(&stored, &missing)?;
                 sql::commit(tx).await?;
                 Ok(())
             }

@@ -58,6 +58,7 @@ pub use hub_actor_prompt::{
 };
 pub use hub_actor_sessions::{
     ACTOR_REFUSAL, ActorFacts, ActorReport, ActorRow, ActorRows, ActorView, ActorWay, Late,
+    SessionMark,
 };
 mod hub_dispatch_origin;
 pub use hub_dispatch_origin::RetainedOwnerPrompts;
@@ -114,8 +115,7 @@ pub(crate) use output_pause::{Offer, Worker as OutputWorker};
 pub use stored_queue::{NOT_STORED, SaveTicket};
 mod session_attention;
 mod session_residency;
-pub use session_attention::SessionAttention;
-pub use session_residency::ColdRestoreProjection;
+pub use {session_attention::SessionAttention, session_residency::ColdRestoreProjection};
 mod clear_conversation;
 mod lost_execution;
 mod lost_handoffs;
@@ -123,10 +123,11 @@ pub use lost_handoffs::{HandoffOwner, LostHandoff};
 mod owner_turn_loss;
 mod runtime_epoch_fence;
 mod session_agent_advance;
-pub use session_agent_advance::ExecutionMaintenanceGuard;
 mod session_broadcast;
+mod session_leaving;
 pub use clear_conversation::{ClearCommit, ClearEpoch};
-pub use runtime_epoch_fence::RuntimeEpoch;
+pub use session_leaving::{Leaving, Returning};
+pub use {runtime_epoch_fence::RuntimeEpoch, session_agent_advance::ExecutionMaintenanceGuard};
 mod runtime_reconciliation;
 mod session_trash;
 mod startup_failure;
@@ -1845,6 +1846,7 @@ struct HubInner {
     draft_announcements: Mutex<HashMap<String, serde_json::Map<String, serde_json::Value>>>,
     purging_draft_folders: Mutex<HashMap<String, usize>>,
     folder_tx_in_flight: Mutex<bool>,
+    until_restart: session_trash::UntilRestart,
     subagent_start_leases: Mutex<HashMap<String, usize>>,
     folder_tx_lock: Arc<tokio::sync::Mutex<()>>,
     draft_transfer_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
@@ -1995,6 +1997,7 @@ impl Hub {
                 draft_announcements: Mutex::new(HashMap::new()),
                 purging_draft_folders: Mutex::new(HashMap::new()),
                 folder_tx_in_flight: Mutex::new(false),
+                until_restart: session_trash::UntilRestart::default(),
                 subagent_start_leases: Mutex::new(HashMap::new()),
                 folder_tx_lock: Arc::new(tokio::sync::Mutex::new(())),
                 draft_transfer_locks: Mutex::new(HashMap::new()),
@@ -3053,6 +3056,7 @@ impl Hub {
             parent_session_id: None,
             sidebar_parent_id: None,
             trashed_with: None,
+            trash_kept: false,
             parent_relation: None,
             delegation_task_id: None,
             startup_failed: false,
@@ -3245,7 +3249,7 @@ impl Hub {
     /// agent thread will linger uselessly until its rx is dropped on
     /// process shutdown).
     pub fn delete_session(&self, session_id: &str) -> bool {
-        self.remove_session(session_id, true)
+        !self.is_actor_session(session_id) && self.remove_session(session_id, true)
     }
 
     /// Remove a session after a caller-owned durable transaction has already
@@ -3282,14 +3286,7 @@ impl Hub {
                 .provider_reload_rollbacks
                 .lock()
                 .remove(session_id);
-            // The per-session sync states die with the session. Their dedupe
-            // sets must not keep growing for ids no client can replay any more.
-            {
-                let mut sync = self.inner.sync.lock();
-                sync.remove(&format!("queue:{session_id}"));
-                sync.remove(&format!("mobile-review:{session_id}"));
-                self.forget_stored_rows(session_id);
-            }
+            self.forget_sync_states(session_id);
             if persist && let Some(tx) = self.inner.store_tx.as_ref() {
                 if self.output_is_abandoned(session_id) {
                     self.mark_output(session_id, MovedMark::Abandon);
@@ -3734,11 +3731,7 @@ impl Hub {
             sessions.get_mut(session_id).is_some_and(|s| {
                 discarded = s.meta.agent_session_id.take();
                 s.runtime_epochs.advance();
-                let ran = s.in_flight;
-                Self::settle_flight(s, flight::Command::ContextDiscarded);
-                if ran && !s.in_flight {
-                    self.tell_actor_over(session_id, s.in_flight_epoch);
-                }
+                self.discard_flight(session_id, s);
                 let background_changed = s.reset_worker_background(false);
                 let changed = s.meta.context_used != 0
                     || s.meta.context_size != 0

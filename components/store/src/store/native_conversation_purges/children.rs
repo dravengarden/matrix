@@ -19,6 +19,7 @@ const ROWS: Find<'static> = Find {
     order: crate::store::transcripts::Order::Oldest,
     limit: usize::MAX,
     bytes: usize::MAX,
+    row_bytes: 0,
 };
 const ANCHORS: usize = 256;
 
