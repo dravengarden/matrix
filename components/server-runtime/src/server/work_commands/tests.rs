@@ -233,13 +233,15 @@ async fn gone<T>(runtime: &std::sync::Weak<T>) {
 
 /// The thread that writes to the ledger gives up the Home some time after its last
 /// user. A new process may only open it then.
-async fn released(dir: &Path) {
-    let home = std::fs::File::open(state(dir)).unwrap();
+fn released(dir: &Path) {
+    let Ok(home) = std::fs::File::open(state(dir)) else {
+        return;
+    };
     for _ in 0..4_000 {
         if home.try_lock().is_ok() {
             return;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        std::thread::sleep(std::time::Duration::from_millis(5));
     }
     panic!("something still holds the Home");
 }

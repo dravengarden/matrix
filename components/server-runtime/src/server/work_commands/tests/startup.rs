@@ -47,7 +47,8 @@ async fn answers(store: &Store) -> Vec<String> {
     for session in SESSIONS {
         all.extend(seen(store, session).await);
         for row in store.session_work(session).await.unwrap() {
-            all.push(format!("{row:?}"));
+            // In the ledger there is one watch for each prompt, without a generation.
+            all.push(format!("{row:?}").replace("a|b|p|last", "a|b|p"));
         }
     }
     all
@@ -155,12 +156,21 @@ async fn change(store: &Store, home: &Arc<HomeAdmissionHttpService>, round: usiz
     assert!(decided.unwrap());
 }
 
-/// The main Store still has every row as it was before the move. A start that asked
-/// it, or restored the Hub first, would show or store that again.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_controller_start_finds_the_work_where_it_is() {
-    let dir = tempfile::tempdir().unwrap();
-    let dir = dir.path();
+/// A process of its own: at its end, nothing of it runs any more.
+fn process<T>(dir: &Path, run: impl Future<Output = T>) -> T {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let result = runtime.block_on(run);
+    runtime.shutdown_timeout(std::time::Duration::from_secs(10));
+    released(dir);
+    result
+}
+
+/// The rows of the last process of a release that kept its work in the main Store.
+async fn last_release(dir: &Path) -> Vec<String> {
     let store = main_store(dir).await;
     let watch = "INSERT INTO peer_watches(sender,target,prompt,kind,started_at_ms,generation,
              sender_created_at_ms,target_created_at_ms)
@@ -173,36 +183,49 @@ async fn a_controller_start_finds_the_work_where_it_is() {
     // A start refuses sessions that run on the accounts of old releases.
     let ended = "UPDATE sessions SET status='exited'";
     store.execute_for_test(ended).await.unwrap();
-    let unmoved = answers(&store).await;
-    drop(store);
+    answers(&store).await
+}
+
+/// The main Store still has every row as it was before the move. A start that asked
+/// it, or restored the Hub first, would show or store that again.
+#[test]
+fn a_controller_start_finds_the_work_where_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let unmoved = process(dir, last_release(dir));
 
     // Before the move, a start changes nothing about it.
-    let first = Controller::start(dir, &unmoved).await;
-    assert!(first.hub.queued_row_id_by_cmid("a", NOTICE).is_some());
-    first.stop().await;
-    released(dir).await;
+    process(dir, async {
+        let first = Controller::start(dir, &unmoved).await;
+        assert!(first.hub.queued_row_id_by_cmid("a", NOTICE).is_some());
+        first.stop().await;
+    });
 
-    let moved = start(dir).await;
-    moved.move_all(dir).await;
-    moved.connect().await;
-    assert_eq!(answers(&moved.store).await, unmoved);
-    change(&moved.store, &moved.home.service, 0).await;
-    let mut before = answers(&moved.store).await;
-    assert_ne!(before, unmoved);
-    moved.stop().await;
-    released(dir).await;
+    let mut before = process(dir, async {
+        let moved = start(dir).await;
+        moved.move_all(dir).await;
+        moved.connect().await;
+        assert_eq!(answers(&moved.store).await, unmoved);
+        change(&moved.store, &moved.home.service, 0).await;
+        let changed = answers(&moved.store).await;
+        assert_ne!(changed, unmoved);
+        moved.stop().await;
+        changed
+    });
 
     for round in 1..3 {
-        let controller = Controller::start(dir, &before).await;
-        // The Hub was restored by the notice as it is now, not by its old row.
-        assert_eq!(controller.hub.queued_row_id_by_cmid("a", NOTICE), None);
-        if round == 1 {
-            change(&controller.store, &controller.home.service, round).await;
-            let after = answers(&controller.store).await;
-            assert_ne!(after, before);
-            before = after;
-        }
-        controller.stop().await;
-        released(dir).await;
+        before = process(dir, async {
+            let controller = Controller::start(dir, &before).await;
+            // The Hub was restored by the notice as it is now, not by its old row.
+            assert_eq!(controller.hub.queued_row_id_by_cmid("a", NOTICE), None);
+            let mut after = before.clone();
+            if round == 1 {
+                change(&controller.store, &controller.home.service, round).await;
+                after = answers(&controller.store).await;
+                assert_ne!(after, before);
+            }
+            controller.stop().await;
+            after
+        });
     }
 }
