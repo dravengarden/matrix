@@ -25,7 +25,8 @@ pub mod give_back;
 pub enum Refusal {
     NoSession,
     Deleted,
-    InTrash,
+    /// It is in the Trash, and its deletion was asked for.
+    WaitingDeletion,
     /// A session of Matrix itself.
     System,
     /// It uses, or used, a Provider that may not move.
@@ -76,7 +77,7 @@ impl Refusal {
         match self {
             Self::NoSession => "no_session",
             Self::Deleted => "deleted",
-            Self::InTrash => "in_trash",
+            Self::WaitingDeletion => "waiting_deletion",
             Self::System => "system",
             Self::Provider => "provider",
             Self::Transcript => "transcript",

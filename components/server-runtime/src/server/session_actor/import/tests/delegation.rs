@@ -6,7 +6,7 @@ const GUIDANCE: &str = "<system-reminder>\nold guidance\n</system-reminder>";
 
 fn guided() -> Seed {
     let mut seed = full();
-    seed.sent.push(("lost", false));
+    seed.sent.insert(0, ("lost", false));
     let marker = json!({"schema": 1, "revision": 1, "enabled": true});
     let claim = json!({"cmid": "lost", "target": true, "text": GUIDANCE});
     let delivery = json!({"delivered": null, "epoch": 3, "claimed": claim});

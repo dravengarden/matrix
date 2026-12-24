@@ -290,6 +290,14 @@ impl Hub {
             .is_some_and(|session| session.trash_state().refuses_work())
     }
 
+    /// What the actor of the session has to go by in this turn. The Hub keeps the
+    /// marks, whoever has the queue. None: there is no such session here.
+    #[must_use]
+    pub fn trash_facts(&self, session_id: &str) -> Option<trash::State> {
+        let sessions = self.inner.sessions.lock();
+        sessions.get(session_id).map(Session::trash_state)
+    }
+
     /// Close the last ingress race: a caller may have passed the server's
     /// Trash admission right before we reserved the row. Its new explicit
     /// mutation must not land behind the SQL check for unused child work.
@@ -550,6 +558,13 @@ impl Hub {
                 .expect("one committed Trash projection");
             self.reproject_sidebar_parents(&mut sessions, before, None);
         }
+        // An actor that has seen it in the Trash knows a restore when it sees one.
+        for id in &pending.result.sessions {
+            self.tell_actor(
+                id,
+                crate::matrix_session_rules::session::Command::KeepMissed,
+            );
+        }
         if durable {
             self.broadcast_trash(&pending.result.sessions);
         } else {
@@ -697,6 +712,11 @@ impl Hub {
         self.persist_trash(&restored.sessions, None, pins, folders_by_owner, Vec::new());
         for (id, timers) in timers {
             self.settle_timers(&id, timers);
+            // Its actor has the timers, and one may still wait its turn.
+            self.tell_actor(
+                &id,
+                crate::matrix_session_rules::session::Command::KeepMissed,
+            );
         }
         Ok(restored)
     }

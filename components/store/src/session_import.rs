@@ -112,17 +112,16 @@ pub const SETTINGS: &[(&str, Setting)] = {
         // through its dispatcher.
         (keys::SESSION_SOL_DELEGATION_PREFIX, Stays),
         (keys::SESSION_SOL_DELEGATION_DELIVERY_PREFIX, Stays),
-        (
-            keys::SESSION_TRASHED_WITH_PREFIX,
-            Settled(|value| open(value, Refusal::InTrash)),
-        ),
+        // The Hub has the Trash, also for the session of an actor.
+        (keys::SESSION_TRASHED_WITH_PREFIX, Stays),
         (
             keys::SESSION_WAITING_MOVES_PREFIX,
             Settled(|value| open(value, Refusal::DraftTransfer)),
         ),
+        // Somebody wants it deleted, and that ends here.
         (
             keys::SESSION_WAITING_DELETION_PREFIX,
-            Settled(|value| open(value, Refusal::InTrash)),
+            Settled(|value| open(value, Refusal::WaitingDeletion)),
         ),
         // Only a mark for one time in the Trash. After its return it says nothing.
         (keys::SESSION_TRASH_KEPT_PREFIX, Stays),
@@ -197,8 +196,8 @@ pub const COLUMNS: &[(&str, Column)] = &[
     ("created_at_ms", Column::Moves),
     ("provider", Column::Checked),
     ("deleted_at_ms", Column::Checked),
-    ("trashed_at_ms", Column::Checked),
-    ("purge_after_at_ms", Column::Checked),
+    ("trashed_at_ms", Column::Stays),
+    ("purge_after_at_ms", Column::Stays),
     ("system", Column::Checked),
     ("machine_id", Column::Stays),
     ("workspace_id", Column::Stays),
@@ -337,9 +336,6 @@ pub fn refusals(stored: &StoredSession) -> Vec<Refusal> {
     }
     if !column("deleted_at_ms").is_null() {
         found.insert(Refusal::Deleted);
-    }
-    if !column("trashed_at_ms").is_null() || !column("purge_after_at_ms").is_null() {
-        found.insert(Refusal::InTrash);
     }
     if column("system").as_i64() != Some(0) {
         found.insert(Refusal::System);

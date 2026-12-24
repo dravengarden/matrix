@@ -124,8 +124,7 @@
   },
   "components/server-accounts/src/server/provider_accounts/usage.rs": {
     "call:clear_native_login_renewal": 1,
-    "call:record_native_login_renewal": 2,
-    "call:reset_notice": 1
+    "call:record_native_login_renewal": 2
   },
   "components/server-accounts/src/server/provider_accounts/usage/pools.rs": {
     "call:record_verified_pool": 1
@@ -977,6 +976,9 @@
     "call:settle_actor_steer": 1,
     "setting:SESSION_DELIVERY_HOLD_PREFIX": 1
   },
+  "components/server-runtime/src/server/session_actor.rs": {
+    "call:trash_facts": 1
+  },
   "components/server-runtime/src/server/session_actor/deleting.rs": {
     "call:set_setting": 2,
     "setting:SESSION_WAITING_DELETION_PREFIX": 1
@@ -988,6 +990,9 @@
     "call:park_actor_handoff": 1,
     "call:retire_lost_handoff": 2,
     "call:settle_actor_prompt": 1
+  },
+  "components/server-runtime/src/server/session_actor/import.rs": {
+    "call:trash_facts": 1
   },
   "components/server-runtime/src/server/session_actor/import/back.rs": {
     "setting:SESSION_AUTOMATIC_RESTART_PREFIX": 1,
@@ -1012,6 +1017,7 @@
   "components/server-runtime/src/server/session_actor/import/moves.rs": {
     "call:mark_session": 3,
     "call:move_session": 1,
+    "call:trash_facts": 1,
     "setting:SESSION_DELIVERY_HOLD_PREFIX": 1
   },
   "components/server-runtime/src/server/session_actor/reports.rs": {
@@ -1500,7 +1506,7 @@
     "setting:SESSION_RESOURCE_WAIT_PREFIX": 1,
     "setting:SESSION_REVIEW_EFFORT_PREFIX": 1,
     "setting:SESSION_SIDEBAR_DETACHED_PREFIX": 1,
-    "setting:SESSION_SOL_DELEGATION_DELIVERY_PREFIX": 1,
+    "setting:SESSION_SOL_DELEGATION_DELIVERY_PREFIX": 2,
     "setting:SESSION_SOL_DELEGATION_PREFIX": 1,
     "setting:SESSION_SOL_DELEGATION_REFUSALS_PREFIX": 1,
     "setting:SESSION_SPAWNED_FROM_PREFIX": 1,
@@ -1943,6 +1949,11 @@
     "sql:insert_into:session_native_conversations": 6,
     "sql:insert_into:settings": 4,
     "sql:update:session_agents": 2
+  },
+  "components/store/src/store/notices/conversation.rs": {
+    "call:finish_work_clears": 1,
+    "sql:delete_from:settings": 1,
+    "sql:insert_into:settings": 1
   },
   "components/store/src/store/notices/moving.rs": {
     "call:move_notices_as": 2,
@@ -2596,7 +2607,7 @@
     "call:sync_worker_background_for_status": 1,
     "call:take_rows_as_stored": 1,
     "ordering:folders": 2,
-    "ordering:sessions": 40,
+    "ordering:sessions": 39,
     "ordering:settings": 4,
     "setting:SESSION_DELIVERY_HOLD_PREFIX": 1,
     "setting:SESSION_PROVIDER_UPDATE_WHEN_IDLE_PREFIX": 2,
@@ -2990,7 +3001,7 @@
     "call:release_failed_pending_wakeup": 1,
     "call:schedule_wakeup_at": 1,
     "call:submit_automatic_firing": 1,
-    "ordering:sessions": 12,
+    "ordering:sessions": 13,
     "store_write:DeleteWakeup": 2,
     "store_write:UpsertWakeup": 1
   },
@@ -3219,7 +3230,7 @@
     "call:trash_standing": 1,
     "call:trash_state": 6,
     "ordering:folders": 15,
-    "ordering:sessions": 12,
+    "ordering:sessions": 13,
     "ordering:settings": 2,
     "setting:SESSION_TRASH_KEPT_PREFIX": 1,
     "setting:SESSION_TRASHED_WITH_PREFIX": 2,
@@ -3482,10 +3493,5 @@
   },
   "src/worker/remote_sink.rs": {
     "call:finish_turn": 1
-  },
-  "components/store/src/store/notices/conversation.rs": {
-    "call:finish_work_clears": 1,
-    "sql:delete_from:settings": 1,
-    "sql:insert_into:settings": 1
   }
 }

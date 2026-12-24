@@ -5,8 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
-    Command, Known, Refused, Reply, SessionActor, Text, Turn, dispatch, done, load, prompt_effect,
-    timers,
+    Command, Known, Refused, Reply, SessionActor, Text, Turn, dispatch, done, prompt_effect, timers,
 };
 use crate::{
     actor_ledger::{Connection, CoreTx},
@@ -71,6 +70,41 @@ enum Woken {
     Draft(timers::Due),
     Wakeup(timers::WakeupDue),
     Lease(LeaseDue),
+}
+
+/// What becomes of a timer that comes due while the Trash has the session, or
+/// before the actor has heard of the restore.
+enum InTrash {
+    /// The move there is only reserved, so nobody knows yet.
+    Later(Box<Decision<Value, Reply>>),
+    Kept,
+}
+
+/// How long a timer waits for the end of a move into the Trash.
+const RESERVED_MS: i64 = 2_000;
+
+impl SessionActor {
+    fn in_trash(
+        &self,
+        due: &Woken,
+        payload: &Value,
+        now_ms: i64,
+        state: &State,
+    ) -> Option<InTrash> {
+        // Without a Hub the end of the reservation arms the timers again.
+        let trash = &state.trash;
+        if self.hub.is_none() || trash.closing || matches!(due, Woken::Lease(_)) {
+            return None;
+        }
+        if trash.trashed.is_some() || state.restored {
+            return Some(InTrash::Kept);
+        }
+        trash.moving.then(|| {
+            let mut later = Decision::keep(done());
+            later.wakes = vec![(now_ms + RESERVED_MS, payload.clone())];
+            InTrash::Later(Box::new(later))
+        })
+    }
 }
 
 impl Woken {
@@ -380,7 +414,7 @@ impl SessionActor {
                 id,
                 generation,
                 now_ms,
-                before: load(state)?,
+                before: self.before(id, state)?,
             })
         };
         let (turn, command, text) = match delivered {
@@ -392,6 +426,19 @@ impl SessionActor {
                     return Ok(Decision::keep(done()));
                 };
                 let turn = turn(generation, None)?;
+                match self.in_trash(&due, &payload, now_ms, &turn.before) {
+                    Some(InTrash::Later(later)) => return Ok(*later),
+                    // As in the Hub: it is kept, and only a person sends it.
+                    Some(InTrash::Kept) => {
+                        let hub = self.hub.as_ref();
+                        if hub.is_some_and(|hub| hub.handoff_successor(id).is_some()) {
+                            facts.context = Context::TakenOver;
+                        }
+                        let command = Rule::KeepMissed;
+                        return turn.decide(Input { facts, command }, None, None, None);
+                    }
+                    None => {}
+                }
                 if let Woken::Draft(due) = &due
                     && let Some(later) = self.waits_its_turn(id, now_ms, due, &turn.before)?
                 {

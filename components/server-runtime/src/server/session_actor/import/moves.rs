@@ -255,6 +255,7 @@ impl<B: PoolBackend, E: ActorPackExecutor> Moves<'_, B, E> {
     pub async fn export(&self, session: &str) -> Result<(State, Back)> {
         let state = self.state(session)?;
         Stays::check(back::refusals(&state))?;
+        let trash = self.hub.trash_facts(session);
         self.nothing_replaces(session, state.delivery_hold.as_deref())
             .await?;
         Stays::check(self.hub.holds_slot(session).then_some(Refusal::Hub("turn")))?;
@@ -266,6 +267,7 @@ impl<B: PoolBackend, E: ActorPackExecutor> Moves<'_, B, E> {
         let sides = back::Sides {
             generation: held.generation,
             state: &state,
+            trash: trash.context("the Hub does not know this session")?,
             texts: &held.texts,
             records: &held.records,
             stored: &stored,

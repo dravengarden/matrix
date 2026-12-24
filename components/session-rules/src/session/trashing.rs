@@ -35,6 +35,11 @@ impl Turn<'_> {
                 self.reserve(operation, standing)
             }
             Command::Release { operation, to } => self.release(&operation, to),
+            Command::KeepMissed => {
+                self.s.restored = false;
+                self.keep_missed();
+                Ok(())
+            }
             _ => Ok(()),
         }
     }

@@ -48,6 +48,7 @@ mod account;
 mod delegation;
 mod editing;
 mod holds;
+mod trash;
 mod wakeups;
 
 const S: &str = "sess-1";

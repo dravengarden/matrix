@@ -4,6 +4,8 @@ use super::*;
 #[tokio::test]
 async fn the_proof_of_an_account_stop_stays_where_it_is() {
     let mut desk = Desk::new(full()).await;
+    desk.sql("INSERT INTO provider_account_operations VALUES('u','revoke','h','{}')")
+        .await;
     for (table, columns, values) in [
         ("provider_account_stops", "", ""),
         ("provider_account_agent_stops", "agent_no,", "1,"),

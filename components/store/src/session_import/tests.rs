@@ -232,7 +232,11 @@ async fn each_open_setting_refuses_by_its_name() {
             json!({"w": 1}),
             "output_paused",
         ),
-        (keys::SESSION_TRASHED_WITH_PREFIX, json!("root"), "in_trash"),
+        (
+            keys::SESSION_WAITING_DELETION_PREFIX,
+            json!({"trashed_at_ms": 1, "reason": null}),
+            "waiting_deletion",
+        ),
         (
             keys::SESSION_FORK_PREFIX,
             json!({"state": "staging"}),
@@ -319,7 +323,6 @@ async fn each_open_row_refuses_by_its_name() {
     let update = |what: &str| format!("UPDATE sessions SET {what}");
     let cases = [
         (update("deleted_at_ms=1"), "deleted"),
-        (update("trashed_at_ms=1"), "in_trash"),
         (update("system=1"), "system"),
         (update("provider='claude-code'"), "provider"),
         (update("provider='claude-deepseek'"), "provider"),

@@ -6,7 +6,7 @@ use matrix_session_rules::session::{
     Command, Context, Effect, Event, Facts, Identity, Input, Kind, Origin, Refusal, Release,
     Session, State, Text,
 };
-use matrix_session_rules::{Now, Outcome, Rules, Status};
+use matrix_session_rules::{Now, Outcome, Rules, Status, trash};
 
 const AT: i64 = 2_000;
 
@@ -147,6 +147,60 @@ fn a_session_in_the_trash_is_not_woken_and_a_missed_wakeup_becomes_a_draft() {
     let draft = &back.state.drafts[0];
     assert_eq!((draft.id.as_str(), draft.kind), ("w", Kind::Prompt));
     assert_eq!((draft.cmid.as_ref(), draft.schedule.as_ref()), (None, None));
+}
+
+/// The Hub keeps the mark, and the state of the actor may be older than a restore.
+#[test]
+fn what_came_due_in_the_trash_waits_for_a_person_also_after_an_unseen_restore() {
+    let there = trash::State {
+        trashed: Some(trash::Trashed {
+            at_ms: 1,
+            with: None,
+        }),
+        ..trash::State::default()
+    };
+    let mut held = session(Identity::default());
+    held.in_trash(trash::State::default());
+    assert!(!held.restored);
+    held.in_trash(there);
+    assert!(!held.restored);
+    held.in_trash(trash::State::default());
+    held.in_trash(trash::State::default());
+    assert!(held.restored);
+    let kept = decide(&held, Command::KeepMissed);
+    assert_eq!(kept.events, [Event::TimersMissed]);
+    assert!(kept.effects.is_empty() && !kept.state.restored);
+    assert_eq!(
+        (kept.state.wakeup.as_ref(), kept.state.drafts.len()),
+        (None, 1)
+    );
+    let again = decide(&kept.state, Command::KeepMissed);
+    assert_eq!((again.state, again.events.len()), (kept.state, 0));
+    // One that is still ahead stays.
+    let ahead = decide(&held, arm("x", AT + 60_000)).state;
+    let kept = decide(&ahead, Command::KeepMissed);
+    assert!(kept.state.wakeup.is_some() && kept.state.drafts.is_empty());
+}
+
+/// The mark came after the decision, and before the prompt left.
+#[test]
+fn a_prompt_of_a_timer_that_comes_back_in_the_trash_becomes_a_draft() {
+    let returned = Command::Returned {
+        epoch: 1,
+        keeps_request: false,
+        passes: false,
+        reason: None,
+    };
+    let mut fired = decide(&session(Identity::default()), due("w", AT)).state;
+    fired.trash.trashed = Some(trash::Trashed {
+        at_ms: 1,
+        with: None,
+    });
+    let back = decide(&fired, returned);
+    assert!(back.effects.is_empty() && back.state.queue.is_empty());
+    assert!(back.events.contains(&Event::TimersMissed));
+    let draft = &back.state.drafts[0];
+    assert_eq!((draft.id.as_str(), draft.kind), ("w", Kind::Prompt));
 }
 
 /// The author changes, and the message ID does not.

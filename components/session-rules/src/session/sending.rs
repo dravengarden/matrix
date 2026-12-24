@@ -686,6 +686,18 @@ impl Turn<'_> {
         if over {
             self.awaits_target(false);
         }
+        // The Trash came while a timer's prompt was about to leave. It is one that
+        // came due there, so a restore does not send it.
+        if self.s.trash.refuses_work() && sent.item.kind == Kind::Timer {
+            self.s.drafts.push(Item {
+                kind: Kind::Prompt,
+                by: None,
+                request: None,
+                ..sent.item
+            });
+            self.events.push(Event::TimersMissed);
+            return Ok(());
+        }
         let at = queue::return_position(head_requested).min(self.s.queue.len());
         let request = self.request(request::Command::Returned {
             cmid: Some(sent.item.id.clone()),

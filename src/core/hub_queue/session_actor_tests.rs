@@ -122,6 +122,8 @@ struct Pair {
     timers: TimersForTest,
     /// The actor asked for a wake that has not come.
     armed: bool,
+    /// What the Hub says of the Trash in every turn, if the session stays there.
+    trash: Option<crate::matrix_session_rules::trash::State>,
 }
 
 impl Pair {
@@ -162,6 +164,7 @@ impl Pair {
             reports: None,
             timers,
             armed: false,
+            trash: None,
         }
     }
 
@@ -248,6 +251,9 @@ impl Pair {
             },
             command,
         };
+        if let Some(trash) = &self.trash {
+            self.state.trash = trash.clone();
+        }
         let out = actor::Session::decide(&self.state, input, rule_now()).ok()?;
         self.state = out.state;
         let mut sent = None;
@@ -398,6 +404,9 @@ impl Pair {
     ) -> Option<String> {
         let cmid = (dice.roll(2) == 0).then(|| self.fresh("wrap-"));
         let (id, cmid) = match (queued, draft) {
+            // On its way to the Trash the Hub still moves the row to the front.
+            // The actor refuses, and nothing leaves on either side.
+            (Some(_), _) if self.trash.as_ref().is_some_and(|it| it.moving) => return None,
             (Some(id), _) if dice.roll(2) == 0 => {
                 self.hub
                     .wrap_up_queued_row(S, &self.hub_id(&id), caller, None);
@@ -692,6 +701,9 @@ impl Pair {
         let at_ms = item.schedule.as_ref().map(|it| it.at_ms);
         let row = self.hub_id(&id);
         self.hub.fire_scheduled_draft_at(S, &row, at_ms);
+        if self.stays_in_trash() {
+            return self.actor(Command::KeepMissed, None);
+        }
         self.actor(Command::DraftDue { id, at_ms }, None)
     }
 
@@ -711,6 +723,9 @@ impl Pair {
         if !std::mem::take(&mut self.armed) {
             return None;
         }
+        if self.stays_in_trash() {
+            return self.actor(Command::KeepMissed, None);
+        }
         let held = self.state.wakeup.clone()?;
         let cmid = format!("{WAKEUP_PREFIX}{S}-{}", held.at_ms);
         let due = Command::WakeupDue {
@@ -729,8 +744,15 @@ impl Pair {
         self.actor(Command::HumanTurn, None)
     }
 
+    fn stays_in_trash(&self) -> bool {
+        self.trash.as_ref().is_some_and(|it| it.trashed.is_some())
+    }
+
     /// Into the Trash and out of it, or only almost.
     fn trash(&mut self, dice: &mut Dice) -> Option<String> {
+        if self.trash.is_some() {
+            return None;
+        }
         use crate::matrix_session_rules::trash;
         let gate = {
             let sessions = self.hub.inner.sessions.lock();
@@ -1053,6 +1075,8 @@ impl Pair {
                 sessions.get_mut(S).unwrap().history_unavailable = self.unread;
                 None
             }
+            // The Hub's caller looks for the Trash before this.
+            5 if self.trash.is_some() => None,
             5 => {
                 let operation = "interrupt".to_owned();
                 self.hub.publish_delivery_hold(S, Some(operation.clone()));
@@ -1107,6 +1131,39 @@ fn random_commands_decide_the_same_as_in_the_hub() {
 #[test]
 fn random_commands_hold_automatic_restarts_as_in_the_hub() {
     compare(|| Pair::new("claude-code"));
+}
+
+/// What a session in the Trash, on its way there or to its deletion still does.
+#[test]
+fn random_commands_in_the_trash_do_the_same_as_in_the_hub() {
+    use crate::matrix_session_rules::trash;
+    let trashed = trash::Trashed {
+        at_ms: 1,
+        with: None,
+    };
+    let [mut moving, mut there, mut closing] = [(); 3].map(|()| trash::State::default());
+    moving.moving = true;
+    there.trashed = Some(trashed);
+    closing.closing = true;
+    for (name, state) in [("moving", moving), ("there", there), ("closing", closing)] {
+        eprintln!("{name}");
+        compare(|| {
+            let mut pair = Pair::new("codex");
+            let mut dice = Dice(7);
+            // Something is there already.
+            for _ in 0..40 {
+                pair.step(&mut dice);
+            }
+            {
+                let mut sessions = pair.hub.inner.sessions.lock();
+                let s = sessions.get_mut(S).unwrap();
+                (s.trash_pending, s.meta.closing) = (state.moving, state.closing);
+                s.meta.trashed_at_ms = state.trashed.as_ref().map(|it| it.at_ms);
+            }
+            pair.trash = Some(state.clone());
+            pair
+        });
+    }
 }
 
 /// The Hub's reports alone keep the actor in step.

@@ -101,6 +101,10 @@ pub struct State {
     pub requests: request::State,
     pub paused: bool,
     pub trash: trash::State,
+    /// It left the Trash, and what came due there is not settled yet. See
+    /// [`Command::KeepMissed`].
+    #[serde(default)]
+    pub restored: bool,
     /// The operation that reserved the session.
     #[serde(default)]
     pub reserved_by: Option<String>,
@@ -155,6 +159,13 @@ pub struct State {
 }
 
 impl State {
+    /// What the Hub, which keeps the Trash, says of the session now. The state may
+    /// be older, so a restore that nobody told it of is seen here.
+    pub fn in_trash(&mut self, now: trash::State) {
+        self.restored |= self.trash.trashed.is_some() && now.trashed.is_none();
+        self.trash = now;
+    }
+
     #[must_use]
     pub fn new(identity: Identity, status: Status) -> Self {
         Self {
@@ -166,6 +177,7 @@ impl State {
             requests: request::State::default(),
             paused: false,
             trash: trash::State::default(),
+            restored: false,
             reserved_by: None,
             clear: None,
             moving: false,
@@ -621,6 +633,9 @@ pub enum Command {
     },
     /// The owner took part in the running turn, without a prompt of its own.
     HumanTurn,
+    /// A timer came due in the Trash, or the session was just restored. What is
+    /// due by now is not sent any more.
+    KeepMissed,
     /// The session is being deleted, or that was given up.
     Close {
         on: bool,
@@ -955,6 +970,7 @@ impl Turn<'_> {
                 Ok(())
             }
             Command::Supervise { new, by, pair } => self.supervise(new, by, pair),
+            Command::KeepMissed => self.library(Command::KeepMissed),
             command @ (Command::Reserve { .. } | Command::Release { .. }) => self.library(command),
             Command::Lease { work, ask, stored } => self.lease(work, ask, stored),
             command @ (Command::Tell { .. }

@@ -2168,47 +2168,6 @@ impl Hub {
         });
     }
 
-    /// Re-arm a persisted wakeup on startup (absolute `fire_at_ms`, no re-persist
-    /// — it's already in the DB). Already-overdue ones fire one at a time per account
-    /// (catch-up for time the daemon was down).
-    pub fn rearm_wakeup(&self, session_id: &str, fire_at_ms: i64, prompt: String) {
-        // The actor has its own; that of the main Store is from before the move.
-        if self.is_actor_session(session_id) {
-            return;
-        }
-        let mut sessions = self.inner.sessions.lock();
-        let generation = if let Some(session) = sessions.get_mut(session_id) {
-            let generation = session.wakeup_generation;
-            session.committed_wakeup = Some((generation, fire_at_ms, prompt.clone()));
-            generation
-        } else {
-            0
-        };
-        if let Some(tx) = self.inner.scheduler_tx.lock().as_ref() {
-            let _ = tx.try_send(crate::scheduler::ScheduleCmd::Arm {
-                session_id: session_id.to_owned(),
-                generation,
-                fire_at_ms,
-                prompt,
-            });
-        }
-    }
-
-    /// Tell the scheduler a human turn arrived for a session, resetting its
-    /// consecutive-wakeup runaway guard. No-op if the scheduler isn't wired.
-    pub fn notify_human_turn(&self, session_id: &str) {
-        self.lift_automatic_hold(session_id);
-        self.tell_actor(
-            session_id,
-            crate::matrix_session_rules::session::Command::HumanTurn,
-        );
-        if let Some(tx) = self.inner.scheduler_tx.lock().as_ref() {
-            let _ = tx.try_send(crate::scheduler::ScheduleCmd::HumanTurn {
-                session_id: session_id.to_owned(),
-            });
-        }
-    }
-
     /// Arm (or replace) a scheduled DRAFT's timer at absolute `fire_at_ms`. The
     /// draft itself (with its `schedule`) is the persisted record — this only
     /// drives the in-memory timer, so it's used both for a fresh schedule and
