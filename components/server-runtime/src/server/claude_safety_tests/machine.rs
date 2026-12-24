@@ -259,6 +259,16 @@ impl Machine {
         self.0.lock().holds_events = hold;
     }
 
+    /// Hold no more events, and send those of `session` over this connection.
+    pub(super) fn send_held(&self, session: &str) {
+        let mut state = self.0.lock();
+        state.holds_events = false;
+        let worker = &state.workers[session];
+        for (seq, event) in &worker.unread {
+            state.send(event_frame(session, worker, *seq, event.clone()));
+        }
+    }
+
     /// The Controller hears that its commands arrived, also while it hears of
     /// no event.
     pub(super) fn answer_commands(&self, answer: bool) {
