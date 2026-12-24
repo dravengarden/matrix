@@ -84,6 +84,11 @@ export function register(on) {
     await observe($, "queued", { text: typeof event.text === "string" ? event.text : null });
     return next(event);
   });
+  on("agent.spawn", async ($, event, next) => {
+    if (!event.resume) return next(event);
+    await observe($, "resume", { keys: fields(event), by_call: event.tool_use_id !== "" });
+    return { deny: "RESUME_DECLINED" };
+  });
   on("tool.call", async ($, event, next) => {
     await flush($);
     // tool.call events carry the tool input at the top level.
@@ -182,7 +187,8 @@ def scenario(name, clock=time.monotonic):
             state["ping_at"] = clock()
             return [{"type": "text", "text": "PONG"}]
         marker = {"background_idle": "CHILD_FAST", "background_busy": "CHILD_FAST", "taskstop_held": "CHILD_HOLD",
-                  "pending_fetch": "CHILD_STEPS", "pending_fetch_parent": "CHILD_SLOW"}[name]
+                  "pending_fetch": "CHILD_STEPS", "pending_fetch_parent": "CHILD_SLOW",
+                  "resume_declined": "CHILD_FAST", "resume_background_declined": "CHILD_BACKGROUND"}[name]
         if child(request, marker):
             steps = sum(1 for message in request["messages"] if results(message))
             if marker == "CHILD_HOLD":
@@ -190,9 +196,18 @@ def scenario(name, clock=time.monotonic):
             if marker == "CHILD_STEPS":
                 return [{"type": "text", "text": "CHILD_DONE"}] if steps >= 4 else \
                     tool("Bash", {"command": f"echo step{steps}; sleep 0.5"})
+            if marker == "CHILD_BACKGROUND":
+                return [{"type": "text", "text": "CHILD_WAITS"}] if steps else \
+                    tool("Bash", {"command": "sleep 2; echo child", "run_in_background": True})
             if marker == "CHILD_SLOW":
                 return [{"type": "text", "text": "CHILD_DONE"}] if steps else tool("Bash", {"command": "echo SLOWOBS"})
             return [{"type": "text", "text": "CHILD_DONE"}] if steps else tool("Bash", {"command": "echo child"})
+        if name == "resume_declined" and "<task-notification>" in history and "SendMessage" not in \
+                json.dumps([m for m in request["messages"] if m["role"] == "assistant"]):
+            return tool("SendMessage", {"to": re.search(r"agentId: ([a-z0-9]+)", history)[1],
+                                        "summary": "continue", "message": "CONTINUE"})
+        if name == "resume_declined" and "RESUME_DECLINED" in json.dumps(last):
+            state["declined"] = last
         if "<task-notification>" in json.dumps(last):
             return [{"type": "text", "text": "NOTED"}]
         launched = re.search(r"agentId: ([a-z0-9]+)", history)
@@ -269,7 +284,7 @@ def run_scenario(claude, root, name):
 
         def spawn(argv, *args, **kwargs):
             argv = list(argv)
-            argv[argv.index("--tools") + 1] = "Agent,Bash,TaskStop"
+            argv[argv.index("--tools") + 1] = "Agent,Bash,TaskStop,SendMessage"
             argv[argv.index("--disallowedTools") + 1] = "Skill"
             return original(argv, *args, **kwargs)
         client = None
@@ -294,7 +309,7 @@ def run_scenario(claude, root, name):
                     pass
             notified = [request for request in api.requests if "<task-notification>" in json.dumps(
                 request["messages"][-1:])]
-            return {"events": server.events, "api_requests": len(api.requests), "ping_at": router.state["ping_at"],
+            return {"events": server.events, "api_requests": len(api.requests), "ping_at": router.state["ping_at"], "declined": router.state.get("declined"),
                     "notification_messages": [request["messages"][-1] for request in notified]}
         finally:
             if client:
@@ -320,6 +335,13 @@ def summarize(name, observed):
     summary["turns"] = [json.loads(item) for item in summary["turns"]]
     if name in ACCESS:
         return {"mod_active": bool(kinds("call"))}
+    if name in ("resume_declined", "resume_background_declined"):
+        # What a declined resume tells the parent: a SendMessage reads the reason, a
+        # wake by the agent's own background work reaches nobody.
+        return {"resumes": [{key: event[key] for key in ("keys", "by_call")} for event in kinds("resume")],
+                "parent_read_reason": observed["declined"] is not None,
+                "agent_turns": sum(event["agent"] for event in kinds("turn")),
+                "notifications": len(observed["notification_messages"])}
     if name == "taskstop_held":
         # The child's held call has a pending fetch ("wait", answered after 10 s).
         stop = [event["at"] for event in kinds("call") if event["tool"] == "TaskStop"]
@@ -348,7 +370,7 @@ def summarize(name, observed):
 
 
 SCENARIOS = ["background_idle", "background_busy", "taskstop_held", "plugin_background", "pending_fetch",
-             "pending_fetch_parent",
+             "pending_fetch_parent", "resume_declined", "resume_background_declined",
              "start_api_access", "receive_access", "async_classic", "factory_handler"]
 
 

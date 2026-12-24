@@ -1,7 +1,7 @@
 {
   "authoring_schema": 2,
   "id": "claude-code",
-  "version": "3.20.190",
+  "version": "3.20.191",
   "publisher": "cowboy-first-party",
   "sdk_version": "3.11.0",
   "display": {
