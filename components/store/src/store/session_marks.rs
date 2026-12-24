@@ -233,9 +233,12 @@ async fn write_mark(
         None => sql::query("DELETE FROM settings WHERE key=$1").bind(key),
     };
     query
-        .execute(db)
+        .execute(&mut *db)
         .await
         .context("write the mark of a moved session")?;
+    if mark.is_none() {
+        settle::forget_pause(db, session_id).await?;
+    }
     Ok(())
 }
 

@@ -1165,7 +1165,10 @@ Slice 4 exists and Slice 5 does not:
 - With `--keep actor`, the actor starts paused. The setting
   `session_ledger:pause_actor:<session>` is written with the mark. The start gives the
   pause to the actor before the actor does anything else, and removes the setting when
-  the ledger has it.
+  the ledger has it. The value is the time of the decision, so an answer to an earlier
+  decision removes nothing. The setting also goes with the mark, so a session
+  that went back or was purged does not start paused after a later move. A return that
+  fails keeps it.
 - **Runbook: restore the main Store and the ledger together.** Before a Controller
   starts with a restored main Store, the ledger of the same Home must be there and
   readable. Never move the floor file away to get past a hold. If the ledger is lost for

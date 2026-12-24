@@ -30,7 +30,8 @@ use crate::{
 const DECISION: &str = "session_ledger:decision:";
 
 /// The key in `settings` of a session that a person left to its actor. The
-/// session ID follows. The actor pauses before it does anything else.
+/// session ID follows, and the value is the time of the decision. The actor
+/// pauses before it does anything else.
 const PAUSE: &str = "session_ledger:pause_actor:";
 
 /// Whose rows are the right ones.
@@ -104,6 +105,17 @@ async fn give_to_hub(ledger: &Ledger, session: &str) -> Result<()> {
         .context("make the Hub the owner of the session")
 }
 
+/// The Hub has the session again, or it is purged, so a later move does not start
+/// paused. A return that fails keeps the request: the actor may have the session
+/// after all.
+pub(super) async fn forget_pause(db: &mut sqlx::SqliteConnection, session: &str) -> Result<()> {
+    sql::query("DELETE FROM settings WHERE key = $1")
+        .bind(format!("{PAUSE}{session}"))
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
 impl Store {
     async fn in_main_store(&self, session: &str) -> Result<Value> {
         let db = &self.marks_in()?.pool;
@@ -147,27 +159,30 @@ impl Store {
     }
 
     /// The sessions whose actors must pause before they do anything else, because
-    /// a person has just left them to their actors.
+    /// a person has just left them to their actors. With each session comes its
+    /// request, for [`Self::actor_has_paused`].
     ///
     /// # Errors
     /// When the main Store cannot be read. Then no actor may act.
-    pub async fn actors_to_pause(&self) -> Result<Vec<String>> {
+    pub async fn actors_to_pause(&self) -> Result<Vec<(String, String)>> {
         let StorageBackend::Sqlite(db) = &self.backend else {
             return Ok(Vec::new());
         };
-        let query = "SELECT substr(key, length($1) + 1) FROM settings \
+        let query = "SELECT substr(key, length($1) + 1), value FROM settings \
                      WHERE substr(key, 1, length($1)) = $1 ORDER BY key";
-        let ids = sql::query_scalar(query).bind(PAUSE).fetch_all(&db.pool);
+        let ids = sql::query_as(query).bind(PAUSE).fetch_all(&db.pool);
         Ok(ids.await?)
     }
 
-    /// The ledger has the pause now. From here on a person may resume.
+    /// The ledger has the pause of this request now. From here on a person may
+    /// resume. To say it again changes nothing, and a newer request stays.
     ///
     /// # Errors
     /// When the main Store cannot be written. The next start pauses it again.
-    pub async fn actor_has_paused(&self, session: &str) -> Result<()> {
-        sql::query("DELETE FROM settings WHERE key = $1")
+    pub async fn actor_has_paused(&self, session: &str, request: &str) -> Result<()> {
+        sql::query("DELETE FROM settings WHERE key = $1 AND value = $2")
             .bind(format!("{PAUSE}{session}"))
+            .bind(request)
             .execute(&self.marks_in()?.pool)
             .await?;
         Ok(())
@@ -263,7 +278,7 @@ impl Store {
             let paused = format!("{SESSION_QUEUE_PAUSED_PREFIX}{session}");
             settings.push((paused, "true".to_owned()));
         } else {
-            settings.push((format!("{PAUSE}{session}"), "true".to_owned()));
+            settings.push((format!("{PAUSE}{session}"), at_ms.to_string()));
         }
         for (key, value) in settings {
             debug_assert!(!key.starts_with(MARK));

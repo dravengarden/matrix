@@ -582,16 +582,23 @@ async fn a_failed_move_leaves_one_owner() {
         .unwrap();
     assert_eq!(mark_state(dir).as_deref(), Some("moved"));
 
+    // Its actor has still to pause, as long as it is the one that has it.
+    let ask = "INSERT INTO settings(key,value) VALUES('session_ledger:pause_actor:'||?,'7')";
+    main_db(dir).execute(ask, [S]).unwrap();
+    let asked = [(S.to_owned(), "7".to_owned())];
     for point in ["after the session export", "after the return mark"] {
         let failed = faults::failing_at(point, give_back(store, &ledger, dir));
         assert!(failed.await.is_err(), "{point}");
         assert_eq!(mark_state(dir).as_deref(), Some("moved"), "{point}");
+        let still = store.actors_to_pause().await.unwrap();
+        assert_eq!(still, asked, "{point}");
     }
     let point = "after the return commit";
     faults::failing_at(point, give_back(store, &ledger, dir))
         .await
         .unwrap();
     assert_eq!(mark(dir), None);
+    assert!(store.actors_to_pause().await.unwrap().is_empty());
     running.stop().await;
 }
 
@@ -952,15 +959,22 @@ async fn a_person_leaves_a_held_session_to_its_actor() {
     assert_eq!(mark(dir), Some(json!({"state": "moved", "generation": 1})));
     assert_eq!(in_ledger(&ledger, OWNER), ["actor 1"]);
     let paused = setting(dir, "session_ledger:pause_actor:sess-moves");
-    assert_eq!(paused.as_deref(), Some("true"));
+    let paused = paused.expect("the actor has to pause");
     assert_eq!(in_ledger(&ledger, PROMPTS), ["may-have-left leaving"]);
     let mut running = start(dir).await;
     running.left_out(OTHERS[1]).await;
     assert_eq!(running.hub.actor_may_act(S), Ok(()));
     // Its queue waits for a person, until the ledger says so itself.
-    assert_eq!(running.store.actors_to_pause().await.unwrap(), [S]);
-    running.store.actor_has_paused(S).await.unwrap();
-    assert!(running.store.actors_to_pause().await.unwrap().is_empty());
+    let asked = [(S.to_owned(), paused.clone())];
+    let store = &running.store;
+    assert_eq!(store.actors_to_pause().await.unwrap(), asked);
+    // An answer to an earlier request does not end this one.
+    store.actor_has_paused(S, "1").await.unwrap();
+    assert_eq!(store.actors_to_pause().await.unwrap(), asked);
+    for _ in 0..2 {
+        store.actor_has_paused(S, &paused).await.unwrap();
+        assert!(store.actors_to_pause().await.unwrap().is_empty());
+    }
     // Nothing contradicts any more.
     let again = running
         .store
