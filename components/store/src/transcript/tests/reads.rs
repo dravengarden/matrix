@@ -350,6 +350,8 @@ async fn settling_the_marks_keeps_nobody_from_the_ledger() {
     old.store.mark_transcript("s", false).await.unwrap();
     let located = old.store.locate_transcripts(home.path().to_owned());
     located.await.unwrap();
+    // Opening a connection could wait for the writer below, so open them now.
+    drop(crate::store::fixtures::leave_one_connection(&old.store).await);
     // The main Store takes no write now.
     old.db.execute_batch("BEGIN IMMEDIATE").unwrap();
     let store = old.store.clone();
