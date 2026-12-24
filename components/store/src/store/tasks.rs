@@ -6,6 +6,7 @@ use rusqlite::params;
 use super::{
     StorageBackend, Store,
     ledger_place::{Domain, Place},
+    notices::start::Said,
     observed_sql as sql,
 };
 use crate::{
@@ -70,6 +71,12 @@ impl CoreTables for TaskTables {
     "];
 }
 
+/// The actors `task:<id>` in the open Home.
+pub trait TaskCommands: Send + Sync {
+    /// Somebody wants this command to stop, or its conversation was cleared.
+    fn stop<'a>(&'a self, command: &'a str) -> Said<'a, ()>;
+}
+
 type Tx<'a> = CoreTx<'a, TaskTables>;
 
 /// Every row, sorted.
@@ -115,7 +122,7 @@ impl Domain for TaskTables {
                 .await?;
         let mut browsers = Vec::new();
         for owner in owners {
-            let all = store.standalone_browsers(&owner).await?;
+            let all = store.browsers_in_main(&owner).await?;
             browsers.extend(all.into_iter().map(|browser| (owner.clone(), browser)));
         }
         browsers.sort_by(|a, b| a.1.browser_id.cmp(&b.1.browser_id));

@@ -1,6 +1,11 @@
 //! Projection-only access. Event bodies never enter the Card reader.
 use super::transcripts::{Find, Order};
-use super::{StorageBackend, Store, observed_sql as sql};
+use super::{
+    StorageBackend, Store,
+    ledger_place::from_place,
+    managed_calls::ledger::{CallTables, reads},
+    observed_sql as sql,
+};
 use anyhow::Result;
 macro_rules! both {
     ($store:expr,$db:ident,$body:block) => {
@@ -138,6 +143,16 @@ impl Store {
         Ok(rows)
     }
     pub async fn card_call_index(&self, parent: &str) -> Result<Vec<(String, String)>> {
+        let of = parent.to_owned();
+        from_place!(
+            self,
+            CallTables,
+            self.card_call_index_in_main(parent).await,
+            move |db| reads::card_index(db, &of)
+        )
+    }
+
+    async fn card_call_index_in_main(&self, parent: &str) -> Result<Vec<(String, String)>> {
         Ok(match &self.backend {
             StorageBackend::Postgres(db)=>sql::query_as("SELECT call_id,document::jsonb->>'provider' FROM managed_agent_calls WHERE parent_session_id=$1 AND dismissed=FALSE ORDER BY admission_order LIMIT 4097")
                 .bind(parent).fetch_all(&db.pool).await?,

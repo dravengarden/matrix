@@ -5,7 +5,11 @@ use rusqlite::{OptionalExtension as _, Params, params};
 use super::{COLUMNS, Entry, Record, Stored};
 use crate::{
     actor_ledger::Connection,
-    store::{managed_calls::history::CompletedCall, task_notifications::Intent},
+    managed_calls::review::NOTIFY,
+    store::{
+        managed_calls::history::{CompletedCall, EndedCall},
+        task_notifications::Intent,
+    },
     task_notifications::Category,
 };
 
@@ -37,6 +41,19 @@ fn count(db: &Connection, rest: &str, values: impl Params) -> Result<u64> {
 /// When the ledger cannot be read, as for everything below.
 pub fn one(db: &Connection, call: &str) -> Result<Option<Entry>> {
     first(db, "call=?", [call])
+}
+
+/// The calls of this parent that a Clear at `before_ms` changes.
+///
+/// # Errors
+/// See [`one`].
+pub fn to_clear(db: &Connection, parent: &str, before_ms: i64) -> Result<Vec<String>> {
+    let calls = all(db, "parent=? AND (active OR NOT dismissed)", [parent])?;
+    let calls = calls.into_iter().map(|entry| entry.record);
+    Ok(calls
+        .filter(|call| !call.state.terminal() || call.created_at_ms < before_ms)
+        .map(|call| call.call_id)
+        .collect())
 }
 
 /// # Errors
@@ -156,6 +173,170 @@ pub fn completed(db: &Connection, after: i64, limit: i64) -> Result<Vec<Complete
             request_document: row.request_document,
         })
         .collect())
+}
+
+/// The number of the last call that was admitted.
+///
+/// # Errors
+/// See [`one`].
+pub fn last_admission(db: &Connection) -> Result<i64> {
+    let sql = "SELECT coalesce(max(admission_order),0) FROM core_calls_records";
+    Ok(db.query_row(sql, [], |row| row.get(0))?)
+}
+
+/// Calls that are over, in the order of their admission.
+///
+/// # Errors
+/// See [`one`].
+pub fn ended_between(
+    db: &Connection,
+    after: i64,
+    through: i64,
+    limit: i64,
+) -> Result<Vec<EndedCall>> {
+    let rest = "admission_order>? AND admission_order<=? AND NOT active
+                ORDER BY admission_order LIMIT ?";
+    let rows = stored(db, rest, [after, through, limit])?;
+    Ok(rows
+        .into_iter()
+        .map(|row| EndedCall {
+            admission_order: row.admission_order,
+            document: row.document,
+        })
+        .collect())
+}
+
+/// Parent and ID of each call that ended between these times and whose parent
+/// wanted to be told, as `rules::notice_finished_at` says.
+///
+/// # Errors
+/// See [`one`].
+pub fn told_between(
+    db: &Connection,
+    from_ms: i64,
+    to_ms: i64,
+    limit: i64,
+) -> Result<Vec<(String, String)>> {
+    let mut query = db.prepare_cached(
+        "SELECT parent,call FROM (
+             SELECT parent,call,CAST(coalesce(json_extract(document,'$.finished_at_ms'),
+                 json_extract(document,'$.updated_at_ms')) AS INTEGER) AS ended
+             FROM core_calls_records
+             WHERE NOT active AND json_extract(document,'$.labels.notify')='parent')
+         WHERE ended>=? AND ended<? ORDER BY ended,call LIMIT ?",
+    )?;
+    let all = query.query_map([from_ms, to_ms, limit], |row| {
+        Ok((row.get(0)?, row.get(1)?))
+    })?;
+    Ok(all.collect::<Result<_, _>>()?)
+}
+
+fn column<T: rusqlite::types::FromSql>(
+    db: &Connection,
+    sql: &str,
+    values: impl Params,
+) -> Result<Vec<T>> {
+    let mut query = db.prepare_cached(sql)?;
+    let rows = query.query_map(values, |row| row.get(0))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// Whether a call created this session.
+///
+/// # Errors
+/// See [`one`].
+pub fn is_child(db: &Connection, session: &str) -> Result<bool> {
+    Ok(count(db, "child=?", [session])? > 0)
+}
+
+/// The sessions that calls created.
+///
+/// # Errors
+/// See [`one`].
+pub fn children(db: &Connection) -> Result<Vec<String>> {
+    column(db, "SELECT DISTINCT child FROM core_calls_records", [])
+}
+
+/// The sessions with a call that is not over.
+///
+/// # Errors
+/// See [`one`].
+pub fn busy_parents(db: &Connection) -> Result<Vec<String>> {
+    column(
+        db,
+        "SELECT DISTINCT parent FROM core_calls_records WHERE active",
+        [],
+    )
+}
+
+/// Whether a call that is not over belongs to this session, on either side.
+///
+/// # Errors
+/// See [`one`].
+pub fn engages(db: &Connection, session: &str) -> Result<bool> {
+    Ok(count(db, "active AND (parent=?1 OR child=?1)", [session])? > 0)
+}
+
+/// Whether this session waits to be told of a call.
+///
+/// # Errors
+/// See [`one`].
+pub fn expects_notice(db: &Connection, parent: &str) -> Result<bool> {
+    let open = all(db, "parent=? AND active AND NOT dismissed", [parent])?;
+    let labels = open.iter().map(|entry| &entry.request.labels);
+    Ok(labels
+        .filter_map(|labels| labels.get(NOTIFY))
+        .any(|value| value == "parent"))
+}
+
+/// The calls of a session that nobody dismissed, each with its provider.
+///
+/// # Errors
+/// See [`one`].
+pub fn card_index(db: &Connection, parent: &str) -> Result<Vec<(String, String)>> {
+    let mut query = db.prepare_cached(
+        "SELECT call,json_extract(document,'$.provider') FROM core_calls_records
+         WHERE parent=? AND NOT dismissed ORDER BY admission_order LIMIT 4097",
+    )?;
+    let rows = query.query_map([parent], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// The images in the results of all calls.
+///
+/// # Errors
+/// See [`one`].
+pub fn images(db: &Connection) -> Result<Vec<String>> {
+    column(
+        db,
+        "SELECT json_extract(image.value,'$.url')
+         FROM core_calls_records, json_each(document,'$.result.artifacts') AS image
+         WHERE json_type(image.value,'$.url')='text'",
+        [],
+    )
+}
+
+/// Calls whose row in the transcript of their parent somebody should look for: not
+/// dismissed, and admitted after `since` or not over. With the number of each.
+///
+/// # Errors
+/// See [`one`].
+pub fn to_anchor(
+    db: &Connection,
+    since: i64,
+    after: i64,
+    limit: usize,
+) -> Result<Vec<(i64, String, String)>> {
+    let mut query = db.prepare_cached(
+        "SELECT admission_order,parent,call FROM core_calls_records
+         WHERE NOT dismissed AND admission_order>?2 AND (admission_order>?1 OR active)
+         ORDER BY admission_order LIMIT ?3",
+    )?;
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    let rows = query.query_map([since, after, limit], |row| {
+        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }
 
 /// The call that gives this review its result, once that is decided.

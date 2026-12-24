@@ -56,6 +56,14 @@ pub(in crate::store) struct Catalog {
     pub(super) unfinished: parking_lot::Mutex<BTreeSet<String>>,
 }
 
+#[cfg(any(test, feature = "test-support"))]
+impl Catalog {
+    /// Whoever asked until now was right to use the main Store.
+    pub(in crate::store) fn forget_early(&self) {
+        self.place.order.forget();
+    }
+}
+
 impl ledger_place::Domain for CatalogTables {
     const FORMAT: u32 = ledger_format::CATALOG;
     type Rows = Domain;

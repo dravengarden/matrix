@@ -10,6 +10,11 @@
 use super::{PostgresStorage, Result, SqliteStorage, StorageBackend, Store};
 use crate::agent_model::{CALL_NOTICE_PREFIX, is_tracked_notice_cmid};
 use crate::model::QueuedMessage;
+use crate::store::ledger_place::from_place;
+use crate::store::notices::{
+    ledger::{NoticeTables, moves},
+    reads as rows,
+};
 use crate::store::observed_sql as sql;
 use crate::store::transcript_steps::Claim;
 use crate::store::transcripts::Within;
@@ -256,7 +261,13 @@ impl Store {
         parent: &str,
         call_id: &str,
     ) -> Result<Option<CallNoticeDelivery>> {
-        dispatch!(self, call_notice_delivery(parent, call_id))
+        let of = (parent.to_owned(), completion_id_for_call(call_id));
+        from_place!(
+            self,
+            NoticeTables,
+            dispatch!(self, call_notice_delivery(parent, call_id)),
+            move |db| rows::delivery(db, &of.0, &of.1)
+        )
     }
 
     pub async fn call_notice_by_parent_completion_id(
@@ -264,6 +275,15 @@ impl Store {
         parent: &str,
         completion_id: &str,
     ) -> Result<Option<CallNoticeDelivery>> {
+        // Those of the other kinds stay in the main Store.
+        if moves(notice_kind_or_call(completion_id)) {
+            let stay = self.stay::<NoticeTables>().await?;
+            if let Some(home) = stay.home() {
+                let of = (parent.to_owned(), completion_id.to_owned());
+                let read = move |db: &_| rows::delivery(db, &of.0, &of.1);
+                return home.read::<NoticeTables, _>(read).await;
+            }
+        }
         dispatch!(
             self,
             call_notice_by_parent_completion_id(parent, completion_id)
@@ -288,6 +308,7 @@ impl Store {
         command_id: &str,
         now_ms: i64,
     ) -> Result<LegacyAdoptionOutcome> {
+        let _here = self.change_in_main::<NoticeTables>().await?;
         ensure!(
             completion_id.starts_with(CALL_NOTICE_PREFIX),
             "invalid call notice completion_id"
@@ -335,7 +356,13 @@ impl Store {
         if call_ids.is_empty() {
             return Ok(HashMap::new());
         }
-        dispatch!(self, call_notice_deliveries_for_parent(parent, call_ids))
+        let of = (parent.to_owned(), call_ids.to_vec());
+        from_place!(
+            self,
+            NoticeTables,
+            dispatch!(self, call_notice_deliveries_for_parent(parent, call_ids)),
+            move |db| rows::of_calls(db, &of.0, &of.1)
+        )
     }
 
     pub async fn unsettled_call_notices_page(
@@ -343,6 +370,7 @@ impl Store {
         after: Option<(i64, &str)>,
         limit: i64,
     ) -> Result<Vec<CallNoticeDelivery>> {
+        let _here = self.change_in_main::<NoticeTables>().await?;
         ensure!(
             limit > 0 && limit <= 1000,
             "invalid unsettled notice page limit"
@@ -357,6 +385,9 @@ impl Store {
         command_id: &str,
         now_ms: i64,
     ) -> Result<DispatchClaim> {
+        let _here = self
+            .change_notice_in_main(notice_kind_or_call(completion_id))
+            .await?;
         ensure!(
             is_tracked_notice_cmid(completion_id),
             "invalid tracked notice completion_id"
@@ -377,6 +408,9 @@ impl Store {
         command_id: &str,
         worker_epoch: &str,
     ) -> Result<bool> {
+        let _here = self
+            .change_notice_in_main(notice_kind_or_call(completion_id))
+            .await?;
         dispatch!(
             self,
             record_call_notice_dispatch_worker_epoch(
@@ -396,6 +430,9 @@ impl Store {
         expected_command_id: Option<&str>,
         now_ms: i64,
     ) -> Result<bool> {
+        let _here = self
+            .change_notice_in_main(notice_kind_or_call(completion_id))
+            .await?;
         dispatch!(
             self,
             clear_call_notice_dispatching(
@@ -419,6 +456,9 @@ impl Store {
         echo_seq: u64,
         now_ms: i64,
     ) -> Result<bool> {
+        let _here = self
+            .change_notice_in_main(notice_kind_or_call(completion_id))
+            .await?;
         let expected_echo_seq = expected_echo_seq.map(i64::try_from).transpose()?;
         dispatch!(
             self,
@@ -441,6 +481,9 @@ impl Store {
         echo_seq: u64,
         now_ms: i64,
     ) -> Result<bool> {
+        let _here = self
+            .change_notice_in_main(notice_kind_or_call(completion_id))
+            .await?;
         dispatch!(
             self,
             mark_call_notice_accepted(parent, completion_id, i64::try_from(echo_seq)?, now_ms)
@@ -455,6 +498,9 @@ impl Store {
         echo_seq: Option<u64>,
         now_ms: i64,
     ) -> Result<bool> {
+        let _here = self
+            .change_notice_in_main(notice_kind_or_call(completion_id))
+            .await?;
         let echo_seq = echo_seq.map(i64::try_from).transpose()?;
         dispatch!(
             self,
@@ -476,6 +522,11 @@ impl Store {
             completion_id.starts_with(CALL_NOTICE_PREFIX),
             "invalid call notice completion_id"
         );
+        let stay = self.stay::<NoticeTables>().await?;
+        if stay.home().is_some() {
+            // The actor of the call tells the notices of its parent.
+            return self.moved.calls.commands()?.read(call_id).await;
+        }
         dispatch!(
             self,
             mark_call_notice_consumed_for_result_read(parent, call_id, completion_id, now_ms)
@@ -490,6 +541,9 @@ impl Store {
         echo_seq: Option<u64>,
         now_ms: i64,
     ) -> Result<bool> {
+        let _here = self
+            .change_notice_in_main(notice_kind_or_call(completion_id))
+            .await?;
         let echo_seq = echo_seq.map(i64::try_from).transpose()?;
         dispatch!(
             self,
@@ -509,6 +563,9 @@ impl Store {
         new_echo_seq: Option<u64>,
         now_ms: i64,
     ) -> Result<bool> {
+        let _here = self
+            .change_notice_in_main(notice_kind_or_call(completion_id))
+            .await?;
         let expected_echo_seq = expected_echo_seq.map(i64::try_from).transpose()?;
         let new_echo_seq = new_echo_seq.map(i64::try_from).transpose()?;
         dispatch!(
@@ -604,6 +661,9 @@ impl Store {
                 StorageBackend::Sqlite(db) => db.update_pending(session_id, queue, drafts).await,
             };
         }
+        let _here = self
+            .change_notices_in_main(settled_notices, released_claims)
+            .await?;
         let now = chrono::Utc::now().timestamp_millis();
         let moved = self.moved_echoes(session_id, released_claims).await?;
         dispatch!(
@@ -638,6 +698,7 @@ impl Store {
         if released_claims.is_empty() {
             return Ok(false);
         }
+        let _here = self.change_notices_in_main(&[], released_claims).await?;
         let now = chrono::Utc::now().timestamp_millis();
         let moved = self.moved_echoes(session_id, released_claims).await?;
         dispatch!(

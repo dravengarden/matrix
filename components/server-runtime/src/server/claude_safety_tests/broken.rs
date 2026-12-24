@@ -30,7 +30,7 @@ impl Scene {
 
     /// It is gone from both databases after the retention, and nothing was sent
     /// or started for it since `before`.
-    async fn goes_for_good(self, before: (usize, usize)) {
+    pub(super) async fn goes_for_good(self, before: (usize, usize)) {
         until("it is deleted", async || self.deleted().await == [MOVED]).await;
         // Also for a Controller that starts now.
         let scene = self.crash().await;
@@ -40,6 +40,9 @@ impl Scene {
         assert_eq!(kept, 0, "the retention still holds");
         let path = store.texts("SELECT file FROM pragma_database_list").await;
         let main = Connection::open(&path[0]).unwrap();
+        // The Controller of a loaded host can hold the write lock for seconds.
+        main.busy_timeout(std::time::Duration::from_secs(60))
+            .unwrap();
         let long_ago = "UPDATE sessions SET deleted_at_ms=1 WHERE id='moved'";
         assert_eq!(main.execute(long_ago, []).unwrap(), 1);
         assert_eq!(store.purge_deleted(3).await.unwrap(), 1);
@@ -56,7 +59,7 @@ impl Scene {
         assert_eq!(machine.settled().await.len(), before.0 + 1);
     }
 
-    async fn sent(&self) -> (usize, usize) {
+    pub(super) async fn sent(&self) -> (usize, usize) {
         (self.machine.settled().await.len(), self.machine.launches())
     }
 }

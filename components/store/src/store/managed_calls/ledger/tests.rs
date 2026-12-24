@@ -10,9 +10,8 @@ use crate::{
     managed_calls::lifecycle::State,
     store::{
         fixtures::{managed_call, managed_call_in, session},
-        notices::{ledger::NoticeTables, start::NoticeHold, watches::WatchTables},
+        notices::start::NoticeHold,
         preferences::faults::{KILL_AT, failing_at},
-        tasks::TaskTables,
     },
 };
 
@@ -396,21 +395,8 @@ async fn child() {
     let store = store(&dir).await;
     let (path, floor) = (dir.join("home"), dir.join("floor"));
     reads_format(&floor, ledger_format::WORKFLOWS);
-    let at = Some(path.clone());
-    store
-        .locate_domain::<NoticeTables>(at.clone())
-        .await
-        .unwrap();
-    store
-        .locate_domain::<WatchTables>(at.clone())
-        .await
-        .unwrap();
-    store.locate_domain::<TaskTables>(at.clone()).await.unwrap();
-    store
-        .locate_domain::<crate::store::workflows::ledger::WorkflowTables>(at.clone())
-        .await
-        .unwrap();
-    store.locate_domain::<CallTables>(at).await.unwrap();
+    let located = store.locate_notices(Some(&path), Some(&floor));
+    located.await.unwrap();
     let ledger = home(&dir);
     let hold = store.hold_notices().unwrap();
     let moved = store.move_notices_for_test(&hold, &path, &ledger, &floor);

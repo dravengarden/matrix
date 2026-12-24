@@ -375,10 +375,7 @@ async fn an_interrupted_move_leaves_all_rows_or_none() {
         assert_eq!(moved(dir), record, "{point}");
         assert_eq!(
             ledger_format::inspect(&state(dir)),
-            LedgerState::TooNew(format!(
-                "the ledger needs format reader {FORMAT}, this release has {}",
-                ledger_format::READER
-            ))
+            LedgerState::InUse(FORMAT)
         );
     }
 }

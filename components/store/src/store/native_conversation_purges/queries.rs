@@ -411,7 +411,8 @@ pub(super) async fn check_references_sqlite_tx(
     .fetch_one(&mut **tx)
     .await
     .context("check SQLite active managed call references")?;
-    if active_call != 0 {
+    // The old rows of moved calls do not end any more.
+    if moved.called.unwrap_or(active_call != 0) {
         return Ok(NativeConversationReferenceState::ActiveManagedCall);
     }
 
@@ -597,7 +598,14 @@ pub(super) async fn claim_with_ledger(
     let Some(target) = target else {
         return Ok(NativeConversationPurgeClaim::AlreadyClaimedOrSettled);
     };
-    let ask = async || match store.moved_references(&target).await {
+    let source: String = sql::query_scalar(
+        "SELECT source_session_id FROM native_conversation_purges WHERE operation_id = $1",
+    )
+    .bind(operation_id)
+    .fetch_one(&db.pool)
+    .await
+    .with_context(|| format!("read native purge source {operation_id}"))?;
+    let ask = async || match store.moved_references(&target, &source).await {
         Ok(moved) => Some(moved),
         Err(error) => {
             tracing::warn!(
@@ -615,10 +623,14 @@ pub(super) async fn claim_with_ledger(
     };
     #[cfg(any(test, feature = "test-support"))]
     crate::store::fixtures::SqliteWriteLatch::pause("native_conversation_purges::committed").await;
-    let state = NativeConversationReferenceState::RetainedByLiveSession;
+    let mut state = NativeConversationReferenceState::RetainedByLiveSession;
     let detail = match ask().await {
-        Some(moved) if !moved.named => return Ok(claim),
-        Some(_) => deferred_detail(state),
+        Some(moved) if moved.named => deferred_detail(state),
+        Some(moved) if moved.called == Some(true) => {
+            state = NativeConversationReferenceState::ActiveManagedCall;
+            deferred_detail(state)
+        }
+        Some(_) => return Ok(claim),
         None => UNREADABLE,
     };
     // An earlier attempt may have reached the Machine, so its claim stays and is

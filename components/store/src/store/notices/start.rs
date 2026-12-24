@@ -1,8 +1,5 @@
 //! What a start does about the notices before anything may settle or send one.
-use std::{
-    pin::Pin,
-    sync::{Arc, PoisonError, RwLock},
-};
+use std::{pin::Pin, sync::Arc};
 
 use anyhow::{Context as _, Result, ensure};
 use tokio::sync::watch;
@@ -15,11 +12,11 @@ use crate::{
     actor_ledger::Ledger,
     store::{
         Store,
-        ledger_place::{Place, Places},
+        ledger_place::{Commands, Place, Places},
     },
 };
 
-type Said<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
+pub type Said<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 
 /// What the recovery has decided about an open notice.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -35,6 +32,8 @@ pub enum Verdict {
 pub trait NoticeCommands: Send + Sync {
     /// False if the notice is not as `open` says any more. Nothing changes then.
     fn decide<'a>(&'a self, open: &'a Open, verdict: Verdict) -> Said<'a, bool>;
+    /// The conversation was cleared, and has this generation now.
+    fn clear<'a>(&'a self, session: &'a str, generation: u64) -> Said<'a, ()>;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,8 +48,7 @@ enum Start {
 pub(in crate::store) struct Notices {
     pub(super) place: Place<NoticeTables>,
     start: watch::Sender<Start>,
-    /// Set at each opening of a Home.
-    commands: RwLock<Option<Arc<dyn NoticeCommands>>>,
+    commands: Commands<dyn NoticeCommands>,
 }
 
 impl Default for Notices {
@@ -58,12 +56,16 @@ impl Default for Notices {
         Self {
             place: Place::default(),
             start: watch::Sender::new(Start::New),
-            commands: RwLock::default(),
+            commands: Commands::default(),
         }
     }
 }
 
 impl Notices {
+    pub(super) fn connect(&self, commands: Arc<dyn NoticeCommands>) {
+        self.commands.set(commands);
+    }
+
     /// Whether they may go on. From the first yes on, nothing holds them.
     fn go_on(&self) -> bool {
         self.start.send_if_modified(|start| {
@@ -143,17 +145,14 @@ impl Store {
         ledger: &Ledger,
         commands: Arc<dyn NoticeCommands>,
     ) -> Result<()> {
-        *(self.moved.notices.commands.write()).unwrap_or_else(PoisonError::into_inner) =
-            Some(commands);
+        self.moved.notices.connect(commands);
         self.connect_domain::<NoticeTables>(ledger).await
     }
 
     /// # Errors
     /// When the Home is not open.
     pub fn notice_commands(&self) -> Result<Arc<dyn NoticeCommands>> {
-        let commands = self.moved.notices.commands.read();
-        let commands = commands.unwrap_or_else(PoisonError::into_inner).clone();
-        commands.context("the Home is not open")
+        self.moved.notices.commands.get()
     }
 
     /// The open notices of the last Controller that nobody has decided about.
