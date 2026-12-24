@@ -111,7 +111,7 @@ async fn a_notice_waits_while_the_notices_move() {
     hub.add_session_of(PROVIDER, "s").await;
     begin(&host, "s").await;
     let request = told(&host, "s", NOTICE).await;
-    let hold = hub.store().hold_notices().unwrap();
+    let hold = hub.store().hold_notices_late();
     let prompts = handler(&hub, &host);
     let reply = ask(&prompts, copy(&request)).await;
     assert_eq!(reply.outcome, EffectOutcome::NotApplied, "{reply:?}");

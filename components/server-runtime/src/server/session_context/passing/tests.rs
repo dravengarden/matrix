@@ -49,6 +49,12 @@ async fn give(host: &Arc<Host>, n: usize) {
     commands.give("s", &tell(n, 0)).await.unwrap();
 }
 
+/// The session was asked and did not take the notice. That comes again later, so
+/// [`settle`], which waits for no time, would never end.
+async fn offered(host: &Host) {
+    while host.deliver_due().await.unwrap() > 0 {}
+}
+
 async fn told(state: &AppState, session: &str) -> Option<(Option<String>, u64)> {
     let all = state.store.as_ref().unwrap().told_handoffs().await.unwrap();
     let mut all = all.unwrap().into_iter();
@@ -103,7 +109,7 @@ async fn a_session_back_in_the_hub_passes_on_what_it_never_got() {
 
     // It came while the Hub had the session, which takes none.
     give(&host, 2).await;
-    settle(&host).await.unwrap();
+    offered(&host).await;
     assert_eq!(state(&host, "s", 2), None);
     test.pass().await;
     assert_eq!(told(app, "s").await, None, "nobody took over");
@@ -171,7 +177,7 @@ async fn a_purge_waits_for_what_is_on_its_way() {
     let state_of_app = Arc::clone(test.state());
     let app = &state_of_app;
     give(&host, 2).await;
-    settle(&host).await.unwrap();
+    offered(&host).await;
     test.accept("s", "next", None).await;
     let on = Arc::new(AtomicBool::new(false));
     let delivers = deliver(&host, &on);

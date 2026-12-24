@@ -198,7 +198,7 @@ impl Hub {
         };
         let continuations = view.continuations();
         let hop = |id: &String| {
-            let next = continuations.next_hop((&view).row(id)?, gone);
+            let next = continuations.next_hop(view.row(id)?, gone);
             Some((id.clone(), next.map(str::to_owned)))
         };
         sessions.iter().filter_map(hop).collect()

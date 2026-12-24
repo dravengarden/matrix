@@ -27,7 +27,7 @@ use crate::{
         Status as RuleStatus,
         configuration::Selection,
         session::{Command as Rule, Context as Ctx, Event, Kind, New, Origin, Text as Given},
-        work::NoticeSource,
+        work::{Command as ToSession, NoticeSource},
     },
     model::{QueuedMessage, settings_keys as keys},
     prompt_origin::{DeliveryOrigin, PromptDispatchRecord, RequestCaller},
@@ -341,9 +341,18 @@ impl Desk {
         ledger.read(|db| rows::generation(db, S)).unwrap()
     }
 
+    /// What work wants of the session.
+    async fn ask(&mut self, command: ToSession) {
+        let command = Command::Work {
+            command,
+            open: true,
+            unread: false,
+            context: Ctx::Open,
+        };
+        self.turn(command).await.unwrap();
+    }
+
     async fn give(&mut self, rule: Rule, text: Option<&str>) -> Result<Option<Reply>> {
-        self.ops += 1;
-        let op = format!("session/{S}/test/{}", self.ops);
         let command = Command::Decide {
             rule,
             open: true,
@@ -356,6 +365,12 @@ impl Desk {
             request: None,
             again: false,
         };
+        self.turn(command).await
+    }
+
+    async fn turn(&mut self, command: Command) -> Result<Option<Reply>> {
+        self.ops += 1;
+        let op = format!("session/{S}/test/{}", self.ops);
         let turn = Turn {
             component: Some("session"),
             input: serde_json::to_value(command)?,
@@ -794,6 +809,7 @@ async fn a_return_that_stops_half_way_leaves_the_actor_with_the_session() {
 async fn a_session_with_a_running_turn_stays_until_that_is_over() {
     let mut desk = Desk::new(Seed::default()).await;
     desk.moves().to_actor(S).await.unwrap();
+    assert!(!desk.repeats("running").await);
     let epoch = desk.state().sent.unwrap().epoch;
     let delivered = Rule::Delivered {
         epoch,
@@ -817,25 +833,22 @@ async fn a_session_with_a_running_turn_stays_until_that_is_over() {
 async fn a_session_with_a_waiting_notice_stays_until_that_is_taken_back() {
     let mut desk = Desk::new(full()).await;
     desk.moves().to_actor(S).await.unwrap();
-    let tell = Rule::Tell {
+    let tell = ToSession::Tell {
         notice: "a-notice".into(),
+        text: "it is done".into(),
         source: NoticeSource::ManagedCall,
         clear_generation: None,
         ends: None,
-        reports: true,
-        stored: None,
     };
-    desk.give(tell, Some("it is done")).await.unwrap();
+    desk.ask(tell).await;
     assert_eq!(desk.state().notices.len(), 1);
     let error = desk.moves().to_hub(S).await.unwrap_err();
     assert_eq!(reasons(&error), ["notice"]);
     assert_eq!(desk.owned(), Some(1));
-    let untell = Rule::Untell {
+    let untell = ToSession::Untell {
         notice: "a-notice".into(),
-        reports: true,
-        stored: None,
     };
-    desk.give(untell, None).await.unwrap();
+    desk.ask(untell).await;
     desk.moves().to_hub(S).await.unwrap();
     assert_eq!(desk.owned(), None);
     desk.nothing_left();

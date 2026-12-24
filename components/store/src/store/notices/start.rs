@@ -148,6 +148,14 @@ impl Store {
         Ok(NoticeHold(Arc::clone(&self.moved)))
     }
 
+    /// The hold of a start, in a test whose Controller runs already.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn hold_notices_late(&self) -> NoticeHold {
+        self.moved.notices.start.send_replace(Start::Held);
+        NoticeHold(Arc::clone(&self.moved))
+    }
+
     /// The hold for a start that moves the notices, or finds them in a Home that is
     /// not open yet. `None`, and nothing waits, as long as this release must not write
     /// them. `floor` is the host's record of its ledger reader floor.
