@@ -107,6 +107,25 @@ impl Report {
     }
 }
 
+/// The step that failed. Only its name goes into the report.
+struct Failed {
+    step: &'static str,
+    cause: Option<anyhow::Error>,
+}
+
+impl From<&'static str> for Failed {
+    fn from(step: &'static str) -> Self {
+        Self { step, cause: None }
+    }
+}
+
+fn at<E: Into<anyhow::Error>>(step: &'static str) -> impl FnOnce(E) -> Failed {
+    move |cause| Failed {
+        step,
+        cause: Some(cause.into()),
+    }
+}
+
 /// Only letters, so that the script knows the form of every line.
 fn plain(provider: &str) -> String {
     let letter = |c: char| if c.is_ascii_lowercase() { c } else { '_' };
@@ -159,16 +178,16 @@ fn compare(before: &StoredSession, after: &StoredSession, report: &mut Report) {
 
 /// Give the ledger of this test the message IDs of a transcript, from the copy
 /// of the ledger that has it, or from the main Store.
-async fn echoes(desk: &Desk, session: &str, moved: bool) -> Result<(), &'static str> {
+async fn echoes(desk: &Desk, session: &str, moved: bool) -> Result<(), Failed> {
     let ids = match &desk.ledger_copy {
         Some(copy) if moved => {
-            let db = Connection::open(copy.join("home.sqlite3")).map_err(|_| "ledger")?;
+            let db = Connection::open(copy.join("home.sqlite3")).map_err(at("ledger"))?;
             let has = "SELECT EXISTS(SELECT 1 FROM core_transcript_sessions WHERE session_id=?)";
             let has = db.query_row(has, [session], |row| row.get::<_, bool>(0));
-            if !has.map_err(|_| "ledger")? {
-                return Err("transcript_not_in_ledger");
+            if !has.map_err(at("ledger"))? {
+                return Err("transcript_not_in_ledger".into());
             }
-            let echoes = session_import::echoes(&db, session).map_err(|_| "ledger")?;
+            let echoes = session_import::echoes(&db, session).map_err(at("ledger"))?;
             let ids = echoes.into_iter().map(|echo| (echo.cmid, echo.at_ms));
             ids.collect()
         }
@@ -197,7 +216,7 @@ async fn echoes(desk: &Desk, session: &str, moved: bool) -> Result<(), &'static 
     Ok(())
 }
 
-async fn one(desk: &Desk, session: &str, report: &mut Report) -> Result<(), &'static str> {
+async fn one(desk: &Desk, session: &str, report: &mut Report) -> Result<(), Failed> {
     let stored = desk.main_of(session).await;
     let provider = stored.providers.first().map_or("none", String::as_str);
     let mut provider = report
@@ -217,7 +236,7 @@ async fn tried(
     stored: &StoredSession,
     provider: &mut Provider,
     report: &mut Report,
-) -> Result<(), &'static str> {
+) -> Result<(), Failed> {
     let in_ledger = stored.settings.contains_key(TRANSCRIPT);
     if in_ledger {
         report.transcript_in_ledger += 1;
@@ -238,8 +257,8 @@ async fn tried(
         return Ok(());
     }
     let resident = desk.hub.ensure_resident(session, "rehearsal").await;
-    if !resident.map_err(|_| "load")? {
-        return Err("not_resident");
+    if !resident.map_err(at("load"))? {
+        return Err("not_resident".into());
     }
     echoes(desk, session, in_ledger).await?;
     desk.setting_of(session, TRANSCRIPT, &serde_json::json!("moved"))
@@ -273,11 +292,11 @@ async fn tried(
         UNION SELECT id FROM core_session_commands WHERE session_id=?1)";
     let ids: usize = (desk.host.ledger())
         .read(|db| Ok(db.query_row(ids, [session], |row| row.get(0))?))
-        .map_err(|_| "count")?;
+        .map_err(at("count"))?;
     report.message_ids += ids;
 
     let clock = Instant::now();
-    desk.moves().to_hub(session).await.map_err(|_| "return")?;
+    desk.moves().to_hub(session).await.map_err(at("return"))?;
     report.took[1].push(clock.elapsed().as_micros());
     compare(&before, &desk.main_of(session).await, report);
     report.moved_and_returned += 1;
@@ -316,8 +335,12 @@ async fn rehearse(desk: &mut Desk, copy: &Path) -> Report {
     report.start_with_the_hub = desk.start(copy).await;
     for session in desk.store.session_ids().await.unwrap() {
         report.sessions += 1;
-        if let Err(step) = one(desk, &session, &mut report).await {
+        if let Err(Failed { step, cause }) = one(desk, &session, &mut report).await {
             count(&mut report.failed, step);
+            // Of real data the cause might say too much.
+            if std::env::var_os(COPY).is_none() {
+                eprintln!("{step}: {cause:?}");
+            }
         }
     }
     all_at_once(desk, copy, &mut report).await;
