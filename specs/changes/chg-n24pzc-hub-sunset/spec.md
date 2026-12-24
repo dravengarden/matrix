@@ -3557,7 +3557,8 @@ the main Store has the work.
     repeat of the request finds the row.
 - **The start of a command** (`background_commands/start.rs`) is an effect of its actor.
   The caller waits as long as today. An answer that got lost is never followed by a
-  second start. What sends it to the Machine is not in the release yet.
+  second start. The effect's handler (`start_effect.rs`) takes the whole start from
+  memory, asks once more whether the account may start one, and sends it once.
 
 Before either is switched on:
 
@@ -3590,6 +3591,7 @@ Before either is switched on:
 - Verified-by: `test:components/server-runtime/src/server/peer_notices/in_ledger/tests.rs::a_start_tells_the_same_from_the_ledger`
 - Verified-by: `test:components/server-runtime/src/server/work_commands/tests/new_work.rs::new_work_needs_the_word_of_its_session`
 - Verified-by: `test:components/server-runtime/src/server/work_commands/tests/new_work.rs::a_lost_answer_records_nothing_twice`
+- Verified-by: `test:components/server-runtime/src/server/background_commands/start_effect.rs::only_a_clear_answer_is_an_outcome`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/follow.rs::rows_of_the_main_store_settle_moved_notices`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/tasks/through.rs::a_moved_store_answers_as_it_did`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/calls/approvals.rs::moved_approvals_answer_as_they_did`
