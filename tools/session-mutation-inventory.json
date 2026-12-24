@@ -1499,6 +1499,9 @@
   "components/store/src/store/auth/admin.rs": {
     "sql:update:settings": 1
   },
+  "components/store/src/store/auth/drill.rs": {
+    "call:observe_origin": 1
+  },
   "components/store/src/store/auth/file.rs": {
     "call:write_auth_mark": 4
   },

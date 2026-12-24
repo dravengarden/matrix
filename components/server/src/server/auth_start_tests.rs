@@ -7,7 +7,9 @@ use matrix_cli::cli::{Cli, Command};
 use sqlx::ConnectOptions as _;
 
 use super::*;
-use crate::admin::{ADMIN_IDENTITIES_SETTING, AdminIdentities};
+use crate::admin::{
+    ADMIN_IDENTITIES_SETTING, AdminIdentities, REGISTRATION_SETTING, RegistrationPolicy,
+};
 use crate::core_security::ControllerLock;
 use crate::store::preferences::faults::KILL_AT;
 use crate::store::{ProductUser, ProductUserSession, Store, auth_file::AuthFile};
@@ -141,6 +143,14 @@ impl Host {
             .put_setting(ADMIN_IDENTITIES_SETTING, &admin)
             .await
             .unwrap();
+        let invitations = serde_json::json!({"enabled": true, "mode": "token", "tokens": [{
+            "id": "used", "name": "used", "token_prefix": "made", "token_hash": "made up",
+            "uses_allowed": 1, "uses_count": 0, "expires_at_ms": null, "created_at_ms": 1, "disabled": false,
+        }]});
+        store
+            .put_setting(REGISTRATION_SETTING, &invitations)
+            .await
+            .unwrap();
         started.stop().await;
 
         let origins = Origins::default();
@@ -195,6 +205,10 @@ impl Started {
         assert_eq!(admin.accounts.len(), 1, "an account is no sign-in");
         let known = admin.principal("made up", now_ms()).is_some();
         assert_eq!(admin.setup_token_hash.is_some(), known);
+        let setting = self.persistence.hub.setting(REGISTRATION_SETTING);
+        let policy = RegistrationPolicy::from_setting(setting.as_ref());
+        assert!(policy.accepts_registration(), "the rule stays");
+        assert_eq!(!policy.tokens.is_empty(), known, "invitations");
         (user.unwrap().is_some(), known)
     }
 

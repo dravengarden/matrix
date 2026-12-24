@@ -1,5 +1,5 @@
-//! The sign-ins of administrators. They are in the settings of the main Store and
-//! do not move with the others, but a restore ends them as well. The main Store
+//! The sign-ins of administrators and the invitations. They are in the settings of
+//! the main Store and do not move with the others, but a restore ends them as well. The main Store
 //! remembers which restores of both files they have survived, in the commit that
 //! ends them, so a crash in between changes nothing.
 
@@ -8,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehav
 use serde_json::Value;
 
 use crate::file_origin::{DataFile, Origins};
-use crate::model::settings_keys::ADMIN_IDENTITIES_SETTING;
+use crate::model::settings_keys::{ADMIN_IDENTITIES_SETTING, REGISTRATION_SETTING};
 use crate::store::ledger_place::MARKS;
 
 /// Beside the mark of the sign-ins.
@@ -73,42 +73,57 @@ pub(super) fn end_after_a_restore(main: &mut Connection, origins: &Origins) -> R
     if now_main == known_main && now_auth == known_auth && now_main != UNKNOWN {
         return Ok(());
     }
-    let ended = end(&tx)?;
+    let (sessions, invitations) = end(&tx)?;
     remember(&tx, &now_main, &now_auth)?;
     tx.commit()?;
-    tracing::warn!(ended, "A file was restored: administrators sign in again");
+    tracing::warn!(
+        sessions,
+        invitations,
+        "A file was restored: administrators sign in again, and invitations are void"
+    );
     Ok(())
 }
 
-/// The sessions and the token of the first setup go. The accounts stay.
-fn end(tx: &Transaction<'_>) -> Result<usize> {
+/// The sessions of administrators, the token of the first setup and the
+/// invitations go: one that was used up would work again. The accounts and the rule
+/// who may register stay.
+fn end(tx: &Transaction<'_>) -> Result<(usize, usize)> {
+    let sessions = empty(
+        tx,
+        ADMIN_IDENTITIES_SETTING,
+        "sessions",
+        &["setup_token_hash"],
+    )?;
+    let invitations = empty(tx, REGISTRATION_SETTING, "tokens", &[])?;
+    Ok((sessions, invitations))
+}
+
+/// Empty the list in a setting and remove other fields. Returns how many it had.
+fn empty(tx: &Transaction<'_>, key: &str, list: &str, others: &[&str]) -> Result<usize> {
     let stored: Option<String> = tx
-        .query_row(
-            "SELECT value FROM settings WHERE key=?1",
-            [ADMIN_IDENTITIES_SETTING],
-            |row| row.get(0),
-        )
+        .query_row("SELECT value FROM settings WHERE key=?1", [key], |row| {
+            row.get(0)
+        })
         .optional()?;
     let Some(stored) = stored else {
         return Ok(0);
     };
-    let mut identities: Value =
-        serde_json::from_str(&stored).context("reading the administrators")?;
-    // Anything else has no sign-in for `AdminIdentities::from_setting` either.
-    let Some(fields) = identities.as_object_mut() else {
+    let mut value: Value =
+        serde_json::from_str(&stored).with_context(|| format!("reading {key}"))?;
+    // Anything else is read as none at all by `from_setting` as well.
+    let Some(fields) = value.as_object_mut() else {
         return Ok(0);
     };
-    let sessions = fields.insert("sessions".into(), Value::Array(Vec::new()));
-    fields.remove("setup_token_hash");
+    let had = fields.insert(list.into(), Value::Array(Vec::new()));
+    for other in others {
+        fields.remove(*other);
+    }
+    let now = chrono::Utc::now().timestamp_millis();
     tx.execute(
         "UPDATE settings SET value=?2, revision=revision+1, updated_at_ms=?3 WHERE key=?1",
-        (
-            ADMIN_IDENTITIES_SETTING,
-            identities.to_string(),
-            chrono::Utc::now().timestamp_millis(),
-        ),
+        (key, value.to_string(), now),
     )?;
-    Ok(sessions
-        .and_then(|sessions| sessions.as_array().map(Vec::len))
+    Ok(had
+        .and_then(|had| had.as_array().map(Vec::len))
         .unwrap_or(0))
 }

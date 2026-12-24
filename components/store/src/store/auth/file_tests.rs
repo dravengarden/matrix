@@ -2,12 +2,12 @@
 //! must never be shown.
 use super::*;
 use crate::file_origin::SNAPSHOT_ID;
-use crate::model::settings_keys::ADMIN_IDENTITIES_SETTING;
+use crate::model::settings_keys::{ADMIN_IDENTITIES_SETTING, REGISTRATION_SETTING};
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt as _;
 
-const SECRET: &str = "made-up-secret";
+pub(in crate::store::auth) const SECRET: &str = "made-up-secret";
 
 /// At least one row in every table that moves.
 const ROWS: &str = "
@@ -58,6 +58,11 @@ INSERT INTO automation_notification_prefs(endpoint_sha256,owner_user_id,updated_
     VALUES('e1','aa',1);
 ";
 
+/// Used up, and one that is not.
+const INVITATIONS: &str = r#"{"enabled":true,"mode":"token","tokens":[
+    {"token_hash":"made-up-secret-30","uses_allowed":1,"uses_count":1},
+    {"token_hash":"made-up-secret-31","uses_allowed":null,"uses_count":0}]}"#;
+
 /// What the settings have about administrators.
 const ADMIN: &str = r#"{"accounts":[{"account":"ann","password_hash":"made-up-secret-27"}],
     "sessions":[{"token_hash":"made-up-secret-28"}],"setup_token_hash":"made-up-secret-29"}"#;
@@ -70,6 +75,13 @@ struct Host {
 }
 
 type Prints = BTreeMap<&'static str, (u64, [u8; 32])>;
+
+/// A private main Store with these rows and the mark of a backup.
+pub(in crate::store::auth) async fn marked_copy(to: &Path) {
+    let host = Host::new().await;
+    std::fs::rename(host.backup(&host.main(), false), to).unwrap();
+    std::fs::set_permissions(to, PermissionsExt::from_mode(0o600)).unwrap();
+}
 
 fn sql(path: &Path, sql: &str) {
     let db = Connection::open(path).unwrap();
@@ -149,7 +161,7 @@ impl Host {
         sql(
             &host.main(),
             &format!(
-                "INSERT INTO settings(key,value) VALUES('{ADMIN_IDENTITIES_SETTING}','{ADMIN}')"
+                "INSERT INTO settings(key,value) VALUES('{ADMIN_IDENTITIES_SETTING}','{ADMIN}'),('{REGISTRATION_SETTING}','{INVITATIONS}')"
             ),
         );
         host
@@ -595,6 +607,21 @@ async fn a_start_and_a_move_say_what_they_found() {
     says(locate, "cannot be read");
 }
 
+/// All invitations or none. The rule about them always stays.
+fn invited(host: &Host) -> bool {
+    let of = |what: &str| {
+        let query = format!("SELECT {what} FROM settings WHERE key='{REGISTRATION_SETTING}'");
+        count(&host.main(), &query)
+    };
+    assert_eq!(
+        of("value->>'$.enabled'='1' AND value->>'$.mode'='token'"),
+        1
+    );
+    let left = of("json_array_length(value,'$.tokens')");
+    assert!([0, 2].contains(&left), "{left}");
+    left == 2
+}
+
 /// How many sign-ins administrators have, and whether the setup is still open.
 fn administrators(host: &Host) -> (i64, bool) {
     let of = |what: &str| {
@@ -620,6 +647,7 @@ async fn a_restore_of_either_file_ends_the_sign_ins_of_administrators_once() {
         host.relocate().unwrap();
         assert_eq!(host.locate(), Place::File { voided: None });
         assert_eq!(administrators(&host), (1, true), "the move ends none");
+        assert!(invited(&host));
         for (restored, path) in [(main, host.main()), (auth, host.file())] {
             let copy = host.backup(&path, false);
             if restored {
@@ -628,6 +656,7 @@ async fn a_restore_of_either_file_ends_the_sign_ins_of_administrators_once() {
         }
         assert!(matches!(host.locate(), Place::File { .. }));
         assert_eq!(administrators(&host), (0, false), "{main} {auth}");
+        assert!(!invited(&host));
         // Who signs in now stays signed in.
         sql(&host.main(), SIGN_IN);
         host.locate();
@@ -644,6 +673,7 @@ async fn a_restore_before_the_move_ends_nothing() {
     put_back(&copy, &host.main());
     assert_eq!(host.locate(), Place::Main);
     assert_eq!(administrators(&host), (1, true));
+    assert!(invited(&host));
 }
 
 /// The sign-ins of others are unknown then, those of administrators are not.

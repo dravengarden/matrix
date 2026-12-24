@@ -4259,9 +4259,10 @@ preferences. The journal learns at the same start that these preferences are gon
 also those that are younger than the backup. What stays, and so is as old as the backup: users with password and
 "disabled", passkeys, the audit, the list of used sign-in receipts.
 
-The sign-ins of administrators and the token of the first setup are in the settings
-of the main Store, so a restore of either file ends them. The accounts stay. The main
-Store keeps the restore epochs of both files that they have survived (`auth.admin`
+The sign-ins of administrators, the token of the first setup and the invitations for
+registration are in the settings of the main Store, so a restore of either file ends
+them. An invitation that was used up would work again. The accounts and the rule who
+may register stay. The main Store keeps the restore epochs of both files that they have survived (`auth.admin`
 beside the mark), in the commit that ends them. A crash after the commit in the file
 is made good at the next start, and if this fails, the start does not go on. Before
 the move, a restored main Store keeps them, as today.
@@ -4279,8 +4280,13 @@ revocation, removed passkey and disabled user since then would be undone. If the
 is damaged, the way is its backup.
 
 **A restored `auth.sqlite3`** has the same fault in small: what was revoked after the
-backup is valid again. So all of them are void after a
-restore, see the first answer below.
+backup is valid again. So all of them are void after a restore, see the first answer
+below.
+
+**The drill** uses `matrix auth-move-drill --database <copy> --home <copy>`, which does
+only the move, on a private copy. It refuses the directories of a Service (by path and
+by inode), a copy that a Controller holds, one without the mark of a backup, and one
+that has an `auth.sqlite3`. It prints the number of rows per table.
 
 **What has to be proven:** both recordings give the same answers from the file; the
 same requests against a file that is gone, locked, of another move or of a newer

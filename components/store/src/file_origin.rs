@@ -20,8 +20,8 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use anyhow::{Context as _, Result, ensure};
-use rusqlite::{Connection, OptionalExtension as _, params};
+use anyhow::{Context as _, Result, anyhow, ensure};
+use rusqlite::{Connection, OpenFlags, OptionalExtension as _, params};
 use serde::{Deserialize, Serialize};
 
 /// Backups set this SQLite `application_id` in their copies.
@@ -510,6 +510,22 @@ fn unobserved(file: DataFile, error: &anyhow::Error) {
 
 fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
+}
+
+/// Whether the file at `path` is a copy that no Controller has opened yet. Writes
+/// nothing. An unread log beside it counts as a use.
+pub(crate) fn is_backup(path: &Path) -> Result<bool> {
+    let mut log = path.as_os_str().to_owned();
+    log.push("-wal");
+    if std::fs::metadata(log).is_ok_and(|log| log.len() > 0) {
+        return Ok(false);
+    }
+    // Without a log there is nothing to share, and no file is created beside it.
+    let mut uri = url::Url::from_file_path(path).map_err(|()| anyhow!("no path of a file"))?;
+    uri.set_query(Some("mode=ro&immutable=1"));
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI;
+    let db = Connection::open_with_flags(uri.as_str(), flags)?;
+    is_marked(&db)
 }
 
 fn is_marked(db: &Connection) -> Result<bool> {

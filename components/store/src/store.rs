@@ -1053,6 +1053,7 @@ pub struct ProductDeviceRefreshToken {
 }
 
 mod auth;
+pub use auth::drill::move_a_copy;
 pub use auth::file as auth_file;
 pub use auth::place::AuthUnavailable;
 pub mod cardea_v4;

@@ -13,6 +13,7 @@ use super::{
 };
 
 mod admin;
+pub mod drill;
 pub mod file;
 pub mod place;
 pub(super) mod postgres;
