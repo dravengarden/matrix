@@ -95,7 +95,7 @@ pub const fn reason(refusal: Refusal) -> &'static str {
         Refusal::Missing => "this message no longer exists",
         Refusal::IdInUse => "This message id is already in use, or it needs a new one.",
         Refusal::StartsFail => {
-            "The session failed, and this scheduled prompt cannot start it again by itself. The draft is kept; send it yourself or retry the session."
+            "The session failed, and this automatic prompt cannot start it again by itself. It is kept; send it yourself or retry the session."
         }
         Refusal::Steered => {
             "this message is currently being delivered; try again once delivery settles"
