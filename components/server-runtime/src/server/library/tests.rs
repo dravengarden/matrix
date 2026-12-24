@@ -27,6 +27,7 @@ use crate::{
 mod drafts;
 mod folder_only;
 mod folders;
+mod futures;
 mod import;
 mod purge;
 mod transfers;
