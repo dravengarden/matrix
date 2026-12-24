@@ -3725,7 +3725,11 @@ impl Hub {
             sessions.get_mut(session_id).is_some_and(|s| {
                 discarded = s.meta.agent_session_id.take();
                 s.runtime_epochs.advance();
+                let ran = s.in_flight;
                 Self::settle_flight(s, flight::Command::ContextDiscarded);
+                if ran && !s.in_flight {
+                    self.tell_actor_over(session_id, s.in_flight_epoch);
+                }
                 let background_changed = s.reset_worker_background(false);
                 let changed = s.meta.context_used != 0
                     || s.meta.context_size != 0

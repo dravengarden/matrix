@@ -17,7 +17,7 @@ impl State {
             free: self.flight.free() && !self.unconfirmed(),
             trashed: self.trash.refuses_work() || self.trash.closing,
             delivery_hold: self.delivery_hold.is_some(),
-            clearing: self.clearing,
+            clearing: self.clear.is_some(),
             moving: self.moving,
             fork_staging: self.fork_staging,
             unread,

@@ -13,6 +13,8 @@ use crate::{
     prompt_origin::DeliveryOrigin,
 };
 
+#[path = "hub_actor_clears.rs"]
+mod clears;
 #[path = "hub_actor_rows.rs"]
 mod rows;
 #[path = "hub_actor_settings.rs"]
@@ -43,6 +45,8 @@ pub struct ActorView {
     pub status: Option<RuleStatus>,
     pub stop_asked: bool,
     pub settings: Settings,
+    /// The Clear that holds its queue.
+    pub clear: Option<String>,
 }
 
 /// A prompt that an actor sent.
@@ -99,6 +103,8 @@ pub(super) struct ActorSessions {
     #[cfg(test)]
     beside: bool,
     reports: Option<mpsc::UnboundedSender<ActorReport>>,
+    /// The Clears of this process that are not over.
+    clears: HashMap<String, String>,
     /// The Hub's number of what holds a session's slot, and the actor's number
     /// of the same prompt. None: the worker had it before this process.
     pub(super) slots: HashMap<String, (u64, Option<u64>)>,
@@ -174,6 +180,7 @@ impl Hub {
         actors.views.remove(session_id);
         actors.slots.remove(session_id);
         actors.last.remove(session_id);
+        actors.clears.remove(session_id);
         actors
             .returns
             .retain(|(session, _), _| session != session_id);

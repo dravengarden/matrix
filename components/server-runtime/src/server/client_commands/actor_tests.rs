@@ -139,7 +139,10 @@ impl Desk {
     }
 
     pub(in crate::server) async fn on(account: &str, provider: &str) -> Self {
-        let fixture = document_fixture().await;
+        Self::with(document_fixture().await, account, provider).await
+    }
+
+    async fn with(fixture: Fixture, account: &str, provider: &str) -> Self {
         let mut owner = None;
         for id in [HUB, ACTOR] {
             owner = add(&fixture, id, provider, account).await.owner_user_id;
@@ -1014,6 +1017,8 @@ async fn submit_prompt(state: &Arc<AppState>, caller: &RequestCaller) -> Admissi
     super::submit(state, caller, ACTOR, text, cmid, Place::Back).await
 }
 
+#[path = "clear_tests.rs"]
+mod clears;
 #[path = "moved_draft_tests.rs"]
 mod moved_drafts;
 #[path = "settings_tests.rs"]

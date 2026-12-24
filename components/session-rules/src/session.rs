@@ -5,6 +5,7 @@
 //! The state keeps no text. An item is named by its ID, and its text is a row
 //! that the caller stores in the same commit ([`Effect::Put`], [`Effect::Drop`]).
 
+mod clearing;
 mod configuring;
 mod delivery;
 mod items;
@@ -16,8 +17,8 @@ mod trashing;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Now, Outcome, Rules, Status, configuration, flight, queue, request, restart, stop, transfer,
-    trash,
+    Now, Outcome, Rules, Status, clear, configuration, flight, queue, request, restart, stop,
+    transfer, trash,
 };
 pub use configuring::{Correction, Settings, corrections};
 pub use items::{CameBack, Delivery, Editor, Item, Kind, Origin, Schedule, Steered, Text};
@@ -92,7 +93,8 @@ pub struct State {
     /// The operation that reserved the session.
     #[serde(default)]
     pub reserved_by: Option<String>,
-    pub clearing: bool,
+    /// The Clear that empties the transcript now.
+    pub clear: Option<String>,
     /// The conversation moves to another session.
     pub moving: bool,
     pub fork_staging: bool,
@@ -139,7 +141,7 @@ impl State {
             paused: false,
             trash: trash::State::default(),
             reserved_by: None,
-            clearing: false,
+            clear: None,
             moving: false,
             fork_staging: false,
             delivery_hold: None,
@@ -385,6 +387,14 @@ pub enum Command {
     Corrected {
         corrections: Vec<Correction>,
     },
+    /// Hold every prompt until the transcript is empty.
+    Clear {
+        operation: String,
+    },
+    /// It is empty and the worker is replaced, or the Clear failed.
+    ClearOver {
+        operation: String,
+    },
     /// Something the head may have waited for has changed. Only for this row,
     /// if one is named.
     Drain {
@@ -607,6 +617,7 @@ pub enum Refusal {
     NotSought,
     /// One of the two sessions is busy, paused or has something waiting.
     NotIdle,
+    Clear(clear::Refusal),
     /// The option cannot get this value.
     Setting(configuration::Refusal),
     /// More than a session keeps of its title and options.
@@ -709,6 +720,7 @@ impl Turn<'_> {
                 self.pause(on);
                 Ok(())
             }
+            command @ (Command::Clear { .. } | Command::ClearOver { .. }) => self.clears(command),
             command @ (Command::Rename { .. }
             | Command::Configure { .. }
             | Command::Corrected { .. }) => self.sets(command),

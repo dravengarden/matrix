@@ -272,6 +272,7 @@ pub(crate) fn view(session: &str, generation: Option<u64>, state: &State) -> Act
         status: Some(state.status),
         stop_asked: state.stop_asked,
         settings: state.settings.clone(),
+        clear: state.clear.clone(),
     }
 }
 

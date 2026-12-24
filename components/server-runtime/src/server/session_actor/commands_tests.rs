@@ -52,6 +52,8 @@ fn agent_operations() -> impl Iterator<Item = String> {
 /// Commands of Slice 5 that work on the actor, moved here from
 /// [`RUNS_IN_THE_HUB`].
 const ON_THE_ACTOR: &[&str] = &[
+    "reset_session",
+    "sessions.reset",
     "rename_session",
     "sessions.rename",
     "set_config_option",

@@ -344,6 +344,18 @@ following stay where they are: the working directory, the last options that the
 worker reported, the record for "Back", and the settings of a session for tools,
 updates and a new context, which are settings of the Hub and no rows of it.
 
+**Clear.** The transcript is emptied as before, by the main Store and the
+transcript ledger. Before that the actor holds its queue under the ID of the
+operation (`Clear`), and refuses it while it moves, is captured or is on its way
+to the Trash. When the worker is replaced, or the Clear failed, the Hub says so
+(`ClearOver`), and the queue goes on. The turn that the Clear discards ends in the
+actor as it does in the Hub. If the actor cannot store the hold, nothing is
+cleared. If nobody knows whether it did, nothing is cleared either, and the hold
+is taken back. A start calls `Hub::settle_actor_clears` after it has restored the
+Clears that the main Store committed: those end the hold when the ledger is empty,
+and any other hold of an earlier process ends at once. One difference is intended:
+a second Clear during the first is refused, where the Hub clears twice.
+
 **Managed calls** use fixed operation IDs from the call ID for creating the
 child, sending the prompt and telling the parent.
 

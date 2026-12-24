@@ -1054,7 +1054,7 @@ pub async fn options(State(state): State<Arc<AppState>>, Path(session): Path<Str
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::capability_exposure::test_support::Fixture;
     use super::super::peer_notices::tests::{fixture, worker};
     use super::*;
@@ -1065,7 +1065,7 @@ mod tests {
     };
     use serde_json::json;
 
-    pub(super) async fn connect_workers(
+    pub(in crate::server) async fn connect_workers(
         fixture: &Fixture,
         workers: Vec<WorkerSnapshot>,
     ) -> (Arc<RemoteRuntime>, tokio::net::UnixStream) {

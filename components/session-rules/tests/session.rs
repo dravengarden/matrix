@@ -506,7 +506,7 @@ fn every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner() {
         |state, _| state.status = Status::Starting,
         |state, _| state.trash.moving = true,
         |state, _| state.delivery_hold = Some("interrupt".to_owned()),
-        |state, _| state.clearing = true,
+        |state, _| state.clear = Some("clear".to_owned()),
         |state, _| state.moving = true,
         |state, _| state.fork_staging = true,
         |_, facts| facts.unread = true,
