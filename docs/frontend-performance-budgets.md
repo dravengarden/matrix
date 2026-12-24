@@ -56,6 +56,8 @@ The [frontend measurement and acceptance budgets](../specs/ui/web/performance-bu
 | `PERF-CI-15` | [req-30a54c](../specs/ui/web/shell-continuity-and-perf.md#req-30a54c-telemetry-callbacks-are-explicitly-bounded) | `web/src/uiResponseCapture.test.ts` |
 | `PERF-CI-16` | [req-fmj463](../specs/ui/web/shell-continuity-and-perf.md#req-fmj463-scroll-and-streaming-avoid-speculative-work) | `web/src/sharedEditorThemes.test.ts` |
 | `PERF-CI-17` | [req-fmj463](../specs/ui/web/shell-continuity-and-perf.md#req-fmj463-scroll-and-streaming-avoid-speculative-work) | `web/src/appendOnlyStyles.test.tsx`, `web/src/desktop/desktopLayerFocusStore.test.ts` |
+| `PERF-CI-18` | [req-fmj463](../specs/ui/web/shell-continuity-and-perf.md#req-fmj463-scroll-and-streaming-avoid-speculative-work) | `web/src/asciiScripts.test.ts` |
+| `PERF-CI-19` | [req-wb8a11](../specs/ui/web/shell-continuity-and-perf.md#req-wb8a11-sidebar-selection-and-row-memoization-isolate-updates) | `web/src/sessionRowReconnect.test.ts` |
 
 ### 2.3 Static anti-pattern ratchet (`ci-static` — Phase 2)
 
