@@ -556,6 +556,21 @@ async fn in_ledger(server: &Controller) -> (Library, BTreeMap<String, Mark>) {
     )
 }
 
+/// The last connection removes the WAL when it closes, a moment after its owner.
+async fn closed(dir: &Path) {
+    let files = [
+        dir.join("main.sqlite-wal"),
+        state(dir).join("home.sqlite3-wal"),
+    ];
+    let closed = async {
+        while files.iter().any(|file| file.exists()) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let closed = tokio::time::timeout(Duration::from_secs(20), closed).await;
+    assert!(closed.is_ok(), "a database is still open");
+}
+
 fn copy_files(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
     // A start refuses directories that others can read.
@@ -635,6 +650,7 @@ async fn rehearse(copy: &str, root: &Path, rounds: usize) {
         assert!(folders == source.folders.folders.len(), "a folder is lost");
     };
     let asked_back = root.join("back");
+    closed(&asked_there).await;
     for n in 0..rounds {
         let dir = root.join(format!("round-{n}"));
         copy_files(&asked_there, &dir);
@@ -655,6 +671,7 @@ async fn rehearse(copy: &str, root: &Path, rounds: usize) {
             }
             server.stop().await;
             if to == Home && n == 0 {
+                closed(&dir).await;
                 copy_files(&dir, &asked_back);
             }
         }
