@@ -188,6 +188,16 @@ test("New session is a cover sheet on the mobile navbar so Title clears the PWA 
   const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
   assertEquals(html.includes("--vv-height"), true);
   assertEquals(html.includes("[data-obsidian-sheet]"), true);
+  // Only a cover is pinned to the visible viewport: any other sheet stretched
+  // to the top would hide its header, and its close button, under the status bar.
+  const pinned = html.split("}").filter((rule) => rule.includes("var(--vv-height"));
+  assertEquals(pinned.length, 1);
+  assertEquals(pinned[0]?.includes('[data-detent-cover="true"]'), true);
+  const detent = await readFile(
+    new URL("../../components/app-shell/detent-sheet.tsx", import.meta.url),
+    "utf8",
+  );
+  assertEquals(detent.includes('data-detent-cover={isCover ? "true" : undefined}'), true);
   assertEquals(
     html.includes(
       '[aria-hidden="true"]:not([data-obsidian-sheet-scrim="true"])[style*="opacity: 0;"]',

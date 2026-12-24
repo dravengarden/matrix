@@ -1,4 +1,37 @@
-# Side questions in DeepSeek releases
+# Side questions
+
+A side question is a temporary conversation beside a session. It has no prompt,
+turn, transcript or queue entry, and a page refresh forgets it.
+
+## Surfaces
+
+The phone shows a compact card sheet and the desktop a floating panel; both use
+the same content. The card closes by its Close button, the scrim, a drag or
+Escape, and closing keeps the conversation. Clear ends it. A question appears as
+a message when it is sent, with a pending row below it. A failed question stays,
+with a plain reason and a Retry button that only a person presses.
+
+## Failures
+
+The worker turns an ACP error into a plain reason (not available here, sign-in,
+usage limit, session not running) or "The provider could not answer." It
+attaches the ACP code and at most 200 characters of the provider's message, with
+the question and earlier answers replaced by `[text]`. The Controller redacts
+credentials, logs `side question failed` with `session`, `provider`, `acp_code`,
+`cause` and `reason`, and sends clients only the reason. A worker from an older
+release sends no cause, so its log line has only the reason.
+
+## Execution-bound Claude Code sessions
+
+The Claude Code adapter advertises side questions, but in an execution-bound
+session the launcher (`allowedControl` in `plugins/claude-code/runtime/launch.mjs`)
+answers the `side_question` control with "Execution configuration is owned by
+Matrix". Every question would fail before it reaches the provider, so the
+Controller does not offer the feature there (`offered` in
+`src/remote_runtime/btw.rs`). Colocated and unbound sessions keep it. Remove the
+exception when the launcher admits the control or withdraws the capability.
+
+## DeepSeek releases
 
 Matrix negotiates BTW through `agentCapabilities._meta["cowboy/sideQuestion"]`
 on ACP v1. Keep the feature unavailable when the adapter omits that capability.

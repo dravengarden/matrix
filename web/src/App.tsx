@@ -410,7 +410,7 @@ export function App({
                     </Box>
                 </Stack>
             </Box>
-            {nav.active?.btw?.supported === true && <MobileBtwSheet key={nav.active.id} id={nav.active.id} />}
+            {nav.active && <MobileBtwSheet key={nav.active.id} id={nav.active.id} />}
             <MobilePinnedDocSheetHost />
             {dialogs}
             </>

@@ -3,7 +3,10 @@ use super::{
     Agent, AgentCommand, Arc, ClientState, Error, ErrorCode, HashMap, JsonRpcNotification,
     JsonRpcRequest, JsonRpcResponse, Meta, SessionId, SessionProtocol, WireConnection,
 };
-use crate::runtime_wire::{BtwCapabilities as Caps, BtwEventPayload as Event, BtwExchange};
+use crate::runtime_wire::{
+    BtwCapabilities as Caps, BtwErrorCause, BtwEventPayload as Event, BtwExchange,
+    MAX_BTW_CAUSE_CHARS,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::time::Duration;
@@ -169,6 +172,94 @@ fn emit(state: &ClientState, key: &(String, String), event: Event) {
 fn failure(message: &str) -> Event {
     Event::Error {
         message: message.into(),
+        cause: None,
+    }
+}
+
+const UNSUPPORTED: &str = "Side questions do not work in this session.";
+const CANNOT_STOP: &str = "This provider cannot stop a side question.";
+const STOP_UNCONFIRMED: &str = "The provider did not confirm the stop.";
+
+/// A plain reason where the provider's error names one.
+fn reason(code: ErrorCode, detail: &str) -> &'static str {
+    let detail = detail.to_ascii_lowercase();
+    let says = |words: &[&str]| words.iter().any(|word| detail.contains(word));
+    if code == ErrorCode::METHOD_NOT_FOUND || says(&["owned by matrix"]) {
+        UNSUPPORTED
+    } else if code == ErrorCode::AUTH_REQUIRED
+        || says(&["authentication", "unauthorized", "log in", "/login"])
+    {
+        "This provider needs you to sign in again."
+    } else if says(&[
+        "usage limit",
+        "rate limit",
+        "rate_limit",
+        "too many requests",
+    ]) {
+        "The usage limit is reached. Try again later."
+    } else if code == ErrorCode::RESOURCE_NOT_FOUND
+        || says(&["session not found", "open session", "no active session"])
+    {
+        "This session is not running now."
+    } else {
+        "The provider could not answer."
+    }
+}
+
+/// The provider's own words without the asker's: an adapter may echo the
+/// question or an earlier answer in its error.
+fn scrub(error: &str, private: &[String]) -> String {
+    let mut lines: Vec<&str> = private
+        .iter()
+        .flat_map(|text| text.lines())
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    lines.sort_unstable_by_key(|line| std::cmp::Reverse(line.len()));
+    let mut text = error.to_owned();
+    for line in lines {
+        let mut kept = String::with_capacity(text.len());
+        let mut rest = text.as_str();
+        while let Some(at) = rest.find(line) {
+            let end = at + line.len();
+            // "hi" is private as a word, not inside "this".
+            let inside = rest[..at]
+                .chars()
+                .next_back()
+                .or_else(|| kept.chars().next_back())
+                .is_some_and(char::is_alphanumeric)
+                || rest[end..]
+                    .chars()
+                    .next()
+                    .is_some_and(char::is_alphanumeric);
+            kept.push_str(&rest[..at]);
+            kept.push_str(if inside { line } else { "[text]" });
+            rest = &rest[end..];
+        }
+        kept.push_str(rest);
+        text = kept;
+    }
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(MAX_BTW_CAUSE_CHARS)
+        .collect()
+}
+
+fn refusal(error: &Error, private: &[String]) -> Event {
+    let details = error
+        .data
+        .as_ref()
+        .and_then(|data| data.get("details").unwrap_or(data).as_str())
+        .unwrap_or_default();
+    let detail = scrub(&format!("{} {details}", error.message), private);
+    Event::Error {
+        message: reason(error.code, &detail).into(),
+        cause: Some(BtwErrorCause {
+            code: error.code.into(),
+            detail,
+        }),
     }
 }
 
@@ -191,7 +282,7 @@ async fn ask(cx: &WireConnection<Agent>, backend: Backend, request: Ask) -> Resu
             let expected = (request.request_id.clone(), request.conversation_id.clone());
             let reply = cx.send_request(request).block_task().await?;
             if (reply.request_id, reply.conversation_id) != expected {
-                return Ok(failure("Mismatched side question response"));
+                return Ok(failure("The answer did not match the question."));
             }
             Ok(Event::Completed {
                 answer: reply.answer,
@@ -214,7 +305,7 @@ async fn ask(cx: &WireConnection<Agent>, backend: Backend, request: Ask) -> Resu
                     .filter(|s| !s.trim().is_empty())
             });
             Ok(answer.map_or_else(
-                || failure("Grok returned no side answer"),
+                || failure("The provider returned no answer."),
                 |s| Event::Completed {
                     answer: s.into(),
                     synthetic: false,
@@ -234,7 +325,7 @@ fn start_ask(
     let key = (request.conversation_id.clone(), request.request_id.clone());
     let Some(backend) = backend.filter(|b| request.history.is_empty() || b.caps().multi_turn)
     else {
-        emit(&state, &key, failure("Side question unsupported"));
+        emit(&state, &key, failure(UNSUPPORTED));
         return Ok(());
     };
     let token = Arc::new(());
@@ -244,12 +335,24 @@ fn start_ask(
             return Ok(());
         }
         if live.active.len() >= 8 {
-            emit(&state, &key, failure("Too many active side questions"));
+            emit(
+                &state,
+                &key,
+                failure("Too many side questions are running."),
+            );
             return Ok(());
         }
         live.active.insert(key.clone(), token.clone());
     }
     emit(&state, &key, Event::Started);
+    let private: Vec<String> = std::iter::once(request.question.clone())
+        .chain(
+            request
+                .history
+                .iter()
+                .flat_map(|item| [item.question.clone(), item.answer.clone()]),
+        )
+        .collect();
     cx.spawn(async move {
         let result =
             tokio::time::timeout(Duration::from_mins(5), ask(&connection, backend, request)).await;
@@ -262,13 +365,15 @@ fn start_ask(
             live.active.remove(&key);
             let event = match result {
                 Ok(Ok(event)) => event,
-                Ok(Err(e)) if e.code == ErrorCode::METHOD_NOT_FOUND => {
-                    live.backend = None;
-                    state.sink.btw_capabilities(&state.session_id, None);
-                    failure("Side question unsupported")
+                Ok(Err(error)) => {
+                    let event = refusal(&error, &private);
+                    if matches!(&event, Event::Error { message, .. } if message == UNSUPPORTED) {
+                        live.backend = None;
+                        state.sink.btw_capabilities(&state.session_id, None);
+                    }
+                    event
                 }
-                Ok(Err(_)) => failure("Side question failed"),
-                Err(_) => failure("Side question timed out"),
+                Err(_) => failure("No answer came within five minutes."),
             };
             emit(&state, &key, event);
         }
@@ -317,7 +422,7 @@ pub(super) fn dispatch(
                 return Ok(());
             };
             if !backend.is_some_and(|b| b.caps().cancel) {
-                emit(&state, &key, failure("Side cancellation unsupported"));
+                emit(&state, &key, failure(CANNOT_STOP));
                 return Ok(());
             }
             cx.spawn(async move {
@@ -341,7 +446,7 @@ pub(super) fn dispatch(
                         live.active.remove(&key);
                         emit(&state, &key, Event::Cancelled);
                     } else {
-                        emit(&state, &key, failure("Side cancellation was not confirmed"));
+                        emit(&state, &key, failure(STOP_UNCONFIRMED));
                     }
                 }
                 Ok(())
@@ -386,6 +491,48 @@ pub(super) fn dispatch(
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn btw_refusal_names_the_reason_and_keeps_the_question_private() {
+        let refuse = |code: i32, data: &str, question: &str| {
+            let error: Error = serde_json::from_value(
+                json!({"code": code, "message": "Internal error", "data": {"details": data}}),
+            )
+            .unwrap();
+            match refusal(&error, &[question.to_owned()]) {
+                Event::Error {
+                    message,
+                    cause: Some(cause),
+                } => (message, cause),
+                other => panic!("{other:?}"),
+            }
+        };
+        let (message, cause) = refuse(-32603, "Execution configuration is owned by Matrix", "hi");
+        assert_eq!(message, UNSUPPORTED);
+        assert_eq!(cause.code, -32603);
+        assert_eq!(
+            cause.detail,
+            "Internal error Execution configuration is owned by Matrix"
+        );
+        for (code, data, part) in [
+            (-32601, "", "do not work"),
+            (-32000, "", "sign in"),
+            (-32603, "You hit your usage limit", "usage limit"),
+            (-32603, "Session not found", "not running"),
+            (-32603, "pipe broke", "could not answer"),
+        ] {
+            assert!(refuse(code, data, "q").0.contains(part), "{data}");
+        }
+        let (_, cause) = refuse(-32603, "this failed on\n\"hi\" hi", "hi");
+        assert_eq!(
+            cause.detail,
+            "Internal error this failed on \"[text]\" [text]"
+        );
+        let (_, cause) = refuse(-32603, &"x".repeat(5000), "why\nsecret plan");
+        assert_eq!(cause.detail.chars().count(), MAX_BTW_CAUSE_CHARS);
+        let (_, cause) = refuse(-32603, "bad input: secret plan!", "why\nsecret plan");
+        assert!(!cause.detail.contains("secret plan"));
+    }
+
     #[test]
     fn btw_capabilities_require_a_valid_advertisement() {
         let grok = json!({"grokShell":true});

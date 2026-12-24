@@ -267,7 +267,7 @@ function btwCommand(live: Live): DesktopCommand {
     const id = prompt || stage.focusedTab?.surface.sessionId || stage.root?.id;
     return id ? stage.sessions.get(id) : undefined;
   };
-  return leaderCommand("workspace.btw", "Ask BTW", DESKTOP_WORKSPACE_KEYS.btw, () => {
+  return leaderCommand("workspace.btw", "Ask a side question", DESKTOP_WORKSPACE_KEYS.btw, () => {
     const session = target();
     if (session) openBtw(session.id);
   }, () => target()?.btw?.supported === true);

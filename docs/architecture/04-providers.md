@@ -455,6 +455,10 @@ Only when the standard capability is absent and initialize reports
 ephemeral exchanges prepended to the follow-up question. Grok has no streaming
 or cancellation. A method-not-found reply disables the capability.
 
+The Controller withholds the capability from execution-bound Claude Code
+sessions, where the launcher refuses the control. [Side questions](../side-questions.md)
+describes this, the surfaces and the failure log.
+
 Explicit `POST /api/sessions/{id}/btw/promote` accepts `exchanges` and an
 optional `title`. It uses the ordinary native attached fork checks, then saves
 the exchange as one unsent draft in the destination. The response identifies
