@@ -6,9 +6,12 @@ use anyhow::{Context as _, Result};
 
 mod best_effort;
 mod ledger;
+mod with_rows;
 
 pub(super) use best_effort::Incidents;
 pub(super) use ledger::SignalTables;
+pub(crate) use with_rows::store as store_with_rows;
+pub use with_rows::{IncidentChange, RowIncident};
 
 use super::eval_sources::{millis, read_source};
 use super::ledger_place::Stay;

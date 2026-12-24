@@ -182,6 +182,45 @@ async fn a_crash_between_any_two_steps_loses_and_repeats_nothing() {
     }
 }
 
+/// With the incidents in the ledger too, each row brings its own. The start that
+/// applies the rows cannot write there yet.
+#[tokio::test]
+async fn a_start_before_the_home_is_open_loses_no_incident() {
+    let incidents = "SELECT id,state FROM core_signal_incidents";
+    for step in STEPS {
+        let world = World::new().await;
+        world.home.take_incidents(&world.store).await.unwrap();
+        let mut commit = world.home.commit_of("s", story()).await;
+        commit.incidents =
+            crate::server::background_jobs::lifecycle_incidents::incidents_of(&commit);
+        crate::transcript::sqlite::store(&world.home.ledger, commit.into())
+            .await
+            .unwrap();
+        let stored = world.home.pairs(incidents);
+        assert_eq!(stored, [("turn-error:s:3".into(), "failed".into())]);
+        CRASH.set(Some(*step));
+        apply(&world.store, "s", Seen::Live).await.unwrap_err();
+        CRASH.set(None);
+
+        let url = format!("sqlite://{}", world.dir.path().join("m.sqlite3").display());
+        let next = Store::connect(&url, world.dir.path().join("a")).await;
+        let next = next.unwrap();
+        let state = world.dir.path().to_owned();
+        next.observe_origin(state).await.unwrap();
+        next.locate_transcripts(world.home.path()).await.unwrap();
+        next.locate_incidents(Some(world.home.path()))
+            .await
+            .unwrap();
+        assert!(catch_up(&next).await.unwrap().is_empty());
+        assert_eq!(world.position().await, "4", "{step:?}");
+        assert_eq!(world.intents().await, told());
+        assert_eq!(world.home.pairs(incidents), stored);
+        assert_eq!(next.incident_writes_lost(), 0);
+        let old = "SELECT id FROM runtime_incidents";
+        assert!(world.texts(old).await.is_empty());
+    }
+}
+
 /// The rows of one commit have one time, so only their order says which crash a
 /// recovery ended.
 #[tokio::test]

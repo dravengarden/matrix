@@ -30,7 +30,7 @@ impl Record for Ledgers {
         self.ledger.load(session_id)
     }
 
-    fn commit(&self, commit: Arc<Commit>) -> Answer<()> {
+    fn commit(&self, commit: Arc<Commit>) -> Answer<usize> {
         match self.mode.load(Ordering::SeqCst) {
             FAILS => Box::pin(async { anyhow::bail!("the disk is full") }),
             HANGS => Box::pin(std::future::pending()),

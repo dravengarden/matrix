@@ -24,6 +24,7 @@ mod real_start;
 mod restored;
 mod trashed_move;
 mod turn;
+mod with_incidents;
 
 use std::path::Path;
 

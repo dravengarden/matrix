@@ -33,6 +33,11 @@ pub(in crate::store) struct Incidents {
 }
 
 impl Incidents {
+    pub(super) fn count_lost(&self, count: usize) {
+        let count = u64::try_from(count).unwrap_or(u64::MAX);
+        self.lost.fetch_add(count, Ordering::Relaxed);
+    }
+
     fn cautious(&self) -> bool {
         let last = self.last_loss.lock();
         let last = *last.unwrap_or_else(PoisonError::into_inner);

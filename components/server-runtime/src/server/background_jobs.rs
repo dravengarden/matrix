@@ -7,6 +7,7 @@ mod clear_settlement;
 pub use clear_settlement::CLEAR_OUTCOME_UNKNOWN;
 pub(in crate::server) mod dispatch;
 mod in_flight_writes;
+pub(super) mod lifecycle_incidents;
 mod provider_reload_writes;
 mod store_writer;
 mod wakeup_writes;
@@ -16,6 +17,7 @@ use super::*;
 pub use dispatch::retain_failed_dispatch;
 pub use dispatch::{dispatch_one, dispatch_preflight, run_dispatcher};
 use in_flight_writes::{apply_in_flight_store_write, apply_update_pending_in_flight};
+pub use lifecycle_incidents::record_lifecycle_incidents;
 use provider_reload_writes::{
     retry_mark_reload_stop_attempted_write, retry_reload_provider_with_rollback_write,
     retry_rollback_provider_write,
@@ -194,160 +196,6 @@ pub async fn run_component_convergence(
             });
         }
     }
-}
-
-pub async fn record_lifecycle_incidents(store: &Store, rows: &[Envelope]) -> anyhow::Result<()> {
-    for envelope in rows {
-        record_lifecycle_incident(store, envelope, now_ms(), true).await?;
-    }
-    Ok(())
-}
-
-/// The incident of one row, or the recovery that it shows. Repeating it changes
-/// nothing. `occurred_at_ms` is the time of the event. Without `tell` the owner
-/// is not notified of it.
-pub async fn record_lifecycle_incident(
-    store: &Store,
-    envelope: &Envelope,
-    occurred_at_ms: i64,
-    tell: bool,
-) -> anyhow::Result<()> {
-    if let Event::TurnEnd { stop_reason, .. } = &envelope.event
-        && let Some(raw_summary) = stop_reason.strip_prefix("error: ")
-    {
-        let classification = classify_session_error(raw_summary);
-        let (summary, truncated) = bounded_incident_summary(raw_summary);
-        let fingerprint = format!(
-            "{:x}",
-            Sha256::digest(format!("{classification}:{raw_summary}").as_bytes())
-        );
-        let incident_id = format!("turn-error:{}:{}", envelope.session_id, envelope.seq);
-        store
-            .note_runtime_incident(&crate::store::RuntimeIncidentWrite {
-                id: incident_id.clone(),
-                occurred_at_ms,
-                source: "controller".to_owned(),
-                classification: classification.to_owned(),
-                severity: session_error_severity(classification).to_owned(),
-                state: "failed".to_owned(),
-                summary: summary.clone(),
-                fingerprint,
-                session_id: Some(envelope.session_id.clone()),
-                client_id: None,
-                machine_id: None,
-                trace_id: None,
-                build: Some(env!("CARGO_PKG_VERSION").to_owned()),
-                evidence_start_ms: occurred_at_ms.saturating_sub(30_000),
-                evidence_end_ms: occurred_at_ms.saturating_add(30_000),
-                detail: serde_json::json!({
-                    "source": "turn_failure",
-                    "turn_end_seq": envelope.seq,
-                    "stop_reason": summary,
-                    "truncated": truncated,
-                }),
-            })
-            .await?;
-        if tell {
-            let one =
-                crate::task_notifications::Occurrence::incident(&envelope.session_id, &incident_id);
-            store.record_occurrence(&one, occurred_at_ms).await?;
-        }
-        tracing::error!(
-            incident_id,
-            session_id = %envelope.session_id,
-            classification,
-            error = %raw_summary,
-            "agent turn failed"
-        );
-    }
-    let Event::Lifecycle { status, detail } = &envelope.event else {
-        return Ok(());
-    };
-    if let Some(recovery_outcome) = lifecycle_incident_recovery_outcome(*status) {
-        let recovered = store
-            .note_incident_recovery(
-                &envelope.session_id,
-                envelope.seq,
-                occurred_at_ms,
-                recovery_outcome,
-            )
-            .await?;
-        if recovered > 0 {
-            tracing::info!(
-                session_id = %envelope.session_id,
-                recovery_outcome,
-                "runtime incident recovered"
-            );
-        }
-        return Ok(());
-    }
-    if !matches!(status, Status::Crashed | Status::Interrupted) {
-        return Ok(());
-    }
-    let classification = if *status == Status::Interrupted {
-        classify_interruption_detail(detail.as_deref())
-    } else {
-        classify_crash_detail(detail.as_deref())
-    };
-    let raw_summary = detail.as_deref().unwrap_or(if *status == Status::Crashed {
-        "Runtime crashed without a diagnostic detail"
-    } else {
-        "Runtime was interrupted"
-    });
-    let (summary, truncated) = bounded_incident_summary(raw_summary);
-    let fingerprint = format!(
-        "{:x}",
-        Sha256::digest(format!("{classification}:{raw_summary}").as_bytes())
-    );
-    let incident_id = format!("lifecycle:{}:{}", envelope.session_id, envelope.seq);
-    store
-        .note_runtime_incident(&crate::store::RuntimeIncidentWrite {
-            id: incident_id.clone(),
-            occurred_at_ms,
-            source: "controller".to_owned(),
-            classification: classification.to_owned(),
-            severity: if *status == Status::Crashed
-                && !matches!(
-                    classification,
-                    "provider_refusal" | "provider_input_rejected"
-                ) {
-                "critical".to_owned()
-            } else {
-                "warning".to_owned()
-            },
-            state: "active".to_owned(),
-            summary: summary.clone(),
-            fingerprint,
-            session_id: Some(envelope.session_id.clone()),
-            client_id: None,
-            machine_id: None,
-            trace_id: None,
-            build: Some(env!("CARGO_PKG_VERSION").to_owned()),
-            evidence_start_ms: occurred_at_ms.saturating_sub(30_000),
-            evidence_end_ms: occurred_at_ms.saturating_add(30_000),
-            detail: serde_json::json!({
-                "status": status,
-                "lifecycle_seq": envelope.seq,
-                "detail": summary,
-                "truncated": truncated,
-            }),
-        })
-        .await?;
-    // A crash has nobody watching it end; an interruption is recovered.
-    if tell && *status == Status::Crashed {
-        let one =
-            crate::task_notifications::Occurrence::incident(&envelope.session_id, &incident_id);
-        store.record_occurrence(&one, occurred_at_ms).await?;
-    }
-    tracing::error!(
-        incident_id,
-        session_id = %envelope.session_id,
-        classification,
-        lifecycle_seq = envelope.seq,
-        detail = summary,
-        "runtime incident opened"
-    );
-    Ok(())
 }
 
 pub fn classify_crash_detail(detail: Option<&str>) -> &'static str {
