@@ -23,7 +23,7 @@
       }
     },
     "plugin": {
-      "reason": "Claude Code 3.20.190 starts the unmodified native client with one more documented setting, CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL=1h, unless the environment already sets it. It changes only the prompt cache lifetime that the client requests for subagents and its other requests outside the main conversation; prompts, tools, credentials, network and what can send a request are unchanged. Subagents had the five-minute default and wrote their whole context again after each longer wait. Recorded before it: the first state, taken from main at debd10a42. The usage collector (collector/), with its own requests and headers, is existing behaviour, kept by owner decision 2026-12-22.",
+      "reason": "Subagent resumes follow the session's context renewal policy; a due SendMessage resume is declined with a reason",
       "entries": {
         "components/memory-client/index.mjs": "8c0d92b3766461c5a992696524b358bc801682728347d58ca61bd04554e46cb0",
         "components/provider-runtime/diagnostics-client.mjs": "36562d5750f91e589e6e98030f92b37cb011d932e20abd06c9527421e199b2d9",
@@ -47,7 +47,7 @@
         "plugins/claude-code/runtime/build.ts": "091215a6ac0b788aa34e11071785901034da6469bc48caf38f81198ced763b71",
         "plugins/claude-code/runtime/configuration.mjs": "37f11c0b441c7c962c66f2d40397ffbba09d4181edf94b55562abb1a58314a95",
         "plugins/claude-code/runtime/connection.mjs": "0c06d2edd73194e4bcc4c13435d7873aaedf05d85c577c41d624274de7c4bc55",
-        "plugins/claude-code/runtime/context-mod.js": "97ab6899f5e5fcafbbdf508b7a8e89cf0fab064a9fe708e741d355334e4c17c5",
+        "plugins/claude-code/runtime/context-mod.js": "b80a118266fb4ed9395286c823481a1db8cbf5c3ea551e43b3012170815cda13",
         "plugins/claude-code/runtime/hook-proxy.mjs": "b2cc99be34d74e446c5194a560c7de22c98d2f9049b5b33de92fe7b2ccdec69a",
         "plugins/claude-code/runtime/idle-compaction.mjs": "d2a99b4c27033de7e7649181331e80d5b5d99e47a7814beb24d353cf49ff4b77",
         "plugins/claude-code/runtime/instructions.mjs": "eddf87b016e557a7fd834d91b6f8bca2c319a24c30f497437a508c737ea8ed13",
@@ -58,12 +58,12 @@
         "plugins/claude-code/runtime/mcp.mjs": "b8c41c6779f8f253a51d3228a4ad156f96cc6faa28f836a8d3110f47865bcae4",
         "plugins/claude-code/runtime/memory.mjs": "2cdba2b8f30f59e0b0585d2d8da507ef9564722bdbbcd4fdb893771b83e6cd1d",
         "plugins/claude-code/runtime/mod-bridge-ledger.mjs": "67d84f78a2c85affa760c15868a170e5e94fb2bb717df1f1e853f5eb5bf67724",
-        "plugins/claude-code/runtime/mod-bridge.mjs": "6e847c20cc916fe21ccda6c856bc373e82639979567183d90d94313bef08be20",
+        "plugins/claude-code/runtime/mod-bridge.mjs": "faf9ad0c7a1bde13cdc26a4415394b2a17dfbfe5327ce50e3deacfb831f40c37",
         "plugins/claude-code/runtime/native-cycle.mjs": "a892700247590cc6d92d2a4e37c3f54077ecd0ad0fe08329cd31249d91c47d94",
         "plugins/claude-code/runtime/skills.mjs": "2789f74de9f09dfde7437932cad79af49eb3654e8fadf8b395bc1349bb9fba1a",
         "plugins/claude-code/runtime/steering.mjs": "b72b1027fcec723cc541ff9f5746d1e4e3a6559f7b42daed501a3d76306fe829",
         "plugins/claude-code/runtime/task-wait.mjs": "906d2f3ae74585be54bf8820c5f485b08ef171baf9076fbedc98f6055db18b20",
-        "plugins/claude-code/runtime/tools.mjs": "f1e020497f1af3c8857c52e0c29802877ef5ca5d765046c2c74f5e62ceb1d83d",
+        "plugins/claude-code/runtime/tools.mjs": "879273b9a41e7cdd6d38d960a7974d686aa3116f5a59c79a2ff47e4bc675bcc5",
         "third_party/claude-agent-acp/patches/0001-cowboy-v2-hooks.patch": "d1b38e4f529becc78654ab51dda674f83b87e47438e96322ae13beaddf1e8574",
         "third_party/claude-agent-acp/patches/0002-keeper-task-stops.patch": "4292fdcf2ab136783fd87fbfab00689101c19b758a1476d2543a7d06ad19f532",
         "third_party/claude-agent-acp/patches/0003-portable-subagent-stop-test.patch": "60361ae4abe7f759b9fecd9087c523e8cf848bc320b43c6d901d21d72fac523f",
