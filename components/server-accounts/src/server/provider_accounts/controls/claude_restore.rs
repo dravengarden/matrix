@@ -28,6 +28,19 @@ pub fn files_observed(state: &AppState) {
     state.account_controls.restore.home_opened();
 }
 
+/// Whether it is still open if a restore holds the accounts of `provider`.
+pub(super) fn usage_open(state: &AppState, provider: &str) -> bool {
+    provider == "claude-code"
+        && !state
+            .account_controls
+            .restore
+            .settled
+            .load(Ordering::Acquire)
+        && state
+            .service_config
+            .get(&crate::config::schema::ACCOUNT_HOLD_AFTER_RESTORE)
+}
+
 impl Controls {
     /// Whether it is still open if a restore holds the Claude account of `meta`.
     pub(super) fn restore_open(&self, meta: &SessionMeta) -> bool {
