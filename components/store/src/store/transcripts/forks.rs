@@ -26,20 +26,22 @@ pub struct Hold {
 
 pub type Changed = Pin<Box<dyn Future<Output = Result<()>> + Send>>;
 
-/// The ledger, as far as forks change it.
+/// The ledger, as far as forks and purges change it.
 pub trait ForkRows: Send + Sync {
     /// Hold all of these rows for the fork, or none. A repeated one stays.
     fn hold(&self, fork_id: String, holds: Vec<Hold>) -> Changed;
     /// The fork no longer reads any row of the session.
     fn release(&self, session_id: String, fork_id: String) -> Changed;
+    /// The session was purged. Delete it with every row that no fork reads.
+    fn forget(&self, session_id: String) -> Changed;
 }
 
 #[derive(Default)]
 pub(super) struct Holds {
-    ledger: OnceLock<Box<dyn ForkRows>>,
+    pub(super) ledger: OnceLock<Box<dyn ForkRows>>,
     /// From the hold to the record of a fork, and while holds are compared with
     /// the records.
-    changing: tokio::sync::Mutex<()>,
+    pub(super) changing: tokio::sync::Mutex<()>,
 }
 
 /// A fork that the main Store is about to record.

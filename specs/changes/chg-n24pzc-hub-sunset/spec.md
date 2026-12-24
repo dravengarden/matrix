@@ -481,12 +481,12 @@ another release writes it. The numbers are in `components/store/src/ledger_forma
 | 3 | `PLACEMENT` | Project placement | 10 |
 | 4 | `RECEIPTS` | Receipts of the Agent API | 10 |
 | 5 | `EXPERIMENTS` | Definitions of the experiments. Their assignments stay with the sessions | 10 |
+| 6 | `TRANSCRIPTS` | Transcripts of the sessions that moved | 6 |
 | Provisional | `ACKNOWLEDGEMENTS` | Task acknowledgements | 9 |
 | Provisional | `LIBRARY_ORDERS` | Library: order of sessions | 7 |
 | Provisional | `NOTIFICATIONS` | Notification deliveries | 10 |
 | Provisional | `INCIDENTS` | Incidents | 10 |
 | Provisional | `CATALOG` | Catalog | 10 |
-| Provisional | `TRANSCRIPTS` | Transcripts | 6 |
 | Provisional | `LIBRARY` | Library: folders, places, draft documents, Trash | 7 |
 | Provisional | `SESSIONS` | Sessions are actors | 7 |
 | Provisional | `NOTICES` | Notices of calls, commands, workflows, watches and approvals | 9 |
@@ -2616,7 +2616,8 @@ the row. The triage is in the digest's own file.
 ### Moving widgets and pinned documents
 
 They look alike and are not: a widget belongs to a transcript, a pinned document
-to a user. Slices 1 to 5 are built and not in use; the rest is design.
+to a user. Slices 1 to 5 and the first part of 6 are built and not in use; the rest
+is design.
 
 **Widgets go with their session.** Rows of 2026-12-23: 12 widgets with 18 kB, 4
 clears, no interactions and no HTML versions.
@@ -2643,9 +2644,9 @@ is an actor, its widgets stay in the main Store under its ID.
   so all Claude sessions, keep their path.
 
 Later the widgets move into `session:<id>`. The documents and the interactions are
-rows of its commit, HTML versions are Objects. The `doc:<id>` actor is not needed for
-them. The Clear itself stays in the main Store, so the number of its commits is
-what counts: `ClearOver` brings the generation of the main Store, the actor keeps the
+rows of its commit, and a large document is an Object. The `doc:<id>` actor is not
+needed for them, and nothing writes the tables for HTML versions any more. The
+Clear itself stays in the main Store, so the number of its commits is what counts: `ClearOver` brings the generation of the main Store, the actor keeps the
 highest one it has seen, and widgets of a lower one are cleared. That can be repeated,
 and a start can send it again without knowing how the Clear ended.
 
@@ -2740,7 +2741,14 @@ what a start would deliver. The session actor has to give the same answers.
 
 - Verified-by: `test:components/store/src/store/session_widgets/sequence.rs::the_answers_about_widgets_are_unchanged`
 
-Slice 6 comes after the switch of the
+**Widgets, slice 6, first part.** The rules (`session_widgets/rules.rs`) and the rows
+(`session_widgets/home.rs`, tables `core_widgets_*`) give every recorded answer. The
+actor can ask what a write would get before it stores images and commits. Nothing
+uses them outside tests, and they have no ledger format yet.
+
+- Verified-by: `test:components/store/src/store/session_widgets/sequence.rs::the_recorded_answers_about_widgets_come_from_the_ledger_too`
+
+The commands of the actor, the import and the return come after the switch of the
 sessions. Agents present documents and widgets by tools, and a click sends
 a prompt, so slice 6 also needs the comparison of what Claude observes.
 
@@ -4595,9 +4603,8 @@ decision in the commit of its turn.
 
 **Ledger format** `TRANSCRIPTS` means "transcripts are in the ledger". `finish` records it in
 the commit that moves the first session, and `copy` and `finish` refuse until the
-release lists it in `WRITES` and the host's floor covers it. Its number stays
-provisional until a release can serve a moved session completely, because the host allows a
-rollback to every release that claims it. That release, with nothing moved yet:
+release lists it in `WRITES` and the host's floor covers it. The host allows a rollback
+to every release that claims it. Such a release, with nothing moved yet:
 
 - opens a moved session at start from the ledger and stores its new output there;
 - reads pages, forks, search, exports, widgets and every other query of `events`
@@ -4627,6 +4634,12 @@ queries that still go to `events` directly. A session that uses or used
 - Verified-by: `test:components/store/src/transcript/tests/reads.rs::a_failed_move_keeps_the_session_readable`
 - Verified-by: `test:components/store/src/transcript/tests/lineage.rs::a_fork_of_a_moved_session_shows_the_same_beginning`
 - Verified-by: `test:components/store/src/transcript/tests/reads.rs::a_session_that_used_claude_code_does_not_move`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start.rs::a_controller_start_finds_a_transcript_in_the_ledger`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start.rs::a_controller_start_finds_a_transcript_that_came_back`
+- Verified-by: `test:components/store/src/transcript/tests/purges.rs::a_crash_at_any_step_is_finished_by_the_next_pass`
+- Verified-by: `test:components/store/src/transcript/tests/purges.rs::a_missing_session_without_a_purge_keeps_its_rows`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/broken.rs::a_session_that_a_restart_holds_again_can_be_given_up`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/broken.rs::a_session_that_the_ledger_lost_can_be_given_up`
 
 **Still open in this track:**
 
@@ -4642,24 +4655,16 @@ queries that still go to `events` directly. A session that uses or used
   its beginning cannot be read, and a fork of it is refused.
 - A Clear while the Controller does not know the worker of the session cannot name
   its epoch. After a restart only its native ID keeps such a worker out.
-- The rows of a purged session stay in the ledger.
-- A session that moves while the Controller runs. Today the queue, the Hub and the
-  holds for forks learn of it at the next start.
+- A purged transcript stays in the ledger, with a warning at each pass, when the
+  ledger does not hold the rows of one of its forks.
 - No session moves with a Controller from before the pause (batch 18 and older):
   there a large replay can overrun the store queue, and the lost row holds the
   session.
-- Before any session moves: the owner can delete a held session whose history
-  stays broken. Only after a start of the Controller has read it again and failed,
-  and only after an explicit confirmation that its unapplied rows are lost; never
-  automatically, also not by the retention of the Trash. Its worker must still get
-  the stop. With a test for the refusal without the confirmation, before such a
-  start, and by the retention.
 - The Hub changes a status before the projection (refusal hold, clean recycle,
   lost sandbox). A replay has to give the same answer, so its inputs must be in
   the event or in stored state, not in the Hub's memory.
 - A scheduled wakeup and a rejected command also have an effect outside the
   transcript, and have no inbox entry.
-- The way back from the ledger to the main Store.
 - Archived rows of deleted parents stay in the main Store, and forks read them
   there.
 
