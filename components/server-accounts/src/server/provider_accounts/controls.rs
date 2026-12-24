@@ -554,7 +554,10 @@ pub async fn usage_held(
     let store = state.store.as_ref().ok_or("unavailable")?;
     let stored = store.account_control(account.as_str()).await;
     Ok(stored
-        .map_err(|_| "unavailable")?
+        .map_err(|error| {
+            tracing::warn!(%error, account = account.as_str(), "cannot read whether the account is on hold");
+            "unavailable"
+        })?
         .or_else(|| cache.control(account.as_str()))
         .is_some_and(|control| control.state.stops_usage()))
 }

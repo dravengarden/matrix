@@ -774,6 +774,17 @@ pub async fn refresh_one(
         .map_err(|_| "native_usage_unavailable")?
 }
 
+/// What usage is read from, or nothing while the account is on hold.
+async fn unheld_target(
+    state: &AppState,
+    owner: &str,
+    id: &ProviderAccountId,
+) -> Result<Option<Resolved>, &'static str> {
+    let target = target(state, owner, id).await.map_err(public_code)?;
+    let held = super::controls::usage_held(state, target.account_provider(), id).await?;
+    Ok((!held).then_some(target))
+}
+
 async fn refresh_owned(
     state: &Arc<AppState>,
     owner: &str,
@@ -783,14 +794,11 @@ async fn refresh_owned(
     target(state, owner, id).await.map_err(public_code)?;
     let cache = state.usage.native.entry(owner, id.as_str());
     let collection = Arc::clone(&cache.collection).lock_owned().await;
-    let target = target(state, owner, id).await.map_err(public_code)?;
     // Before anything is reserved or marked as an attempt.
-    if super::controls::usage_held(state, target.account_provider(), id).await? {
-        return Ok(());
-    }
-    let target = match target {
-        Resolved::Native(target) => *target,
-        Resolved::Portable(target) => {
+    let target = match unheld_target(state, owner, id).await? {
+        None => return Ok(()),
+        Some(Resolved::Native(target)) => *target,
+        Some(Resolved::Portable(target)) => {
             return portable::refresh(state, owner, id, &target, &cache, collection).await;
         }
     };

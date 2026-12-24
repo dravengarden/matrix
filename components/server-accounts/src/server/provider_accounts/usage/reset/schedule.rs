@@ -342,10 +342,15 @@ impl Due<'_> {
         }
     }
 
-    /// Look again in a minute; not a refusal.
-    async fn wait(&self) {
-        self.defer(now_ms().saturating_add(PREFLIGHT_RETRY_MS), false)
-            .await;
+    /// While its account is on hold, look again in a minute; not a refusal.
+    /// If that cannot be read, the next tick asks again.
+    async fn waits_for_hold(&self) -> bool {
+        let held = self.held().await;
+        if held == Ok(true) {
+            let next = now_ms().saturating_add(PREFLIGHT_RETRY_MS);
+            self.defer(next, false).await;
+        }
+        held != Ok(false)
     }
 
     /// The checks before admission: withdraw it if its owner or account no
@@ -364,13 +369,8 @@ impl Due<'_> {
                 return false;
             }
         }
-        match self.held().await {
-            Ok(false) => {}
-            Ok(true) => {
-                self.wait().await;
-                return false;
-            }
-            Err(_) => return false,
+        if self.waits_for_hold().await {
+            return false;
         }
         // Pick the grant from a recent observation. The refresh is budgeted like
         // any read and never waits behind a spend holding the account; without a
@@ -619,13 +619,8 @@ async fn fire(state: &Arc<AppState>, store: &crate::store::Store, schedule: &Acc
         }
         Err(()) => return,
     }
-    match due.held().await {
-        Ok(false) => {}
-        Ok(true) => {
-            drop(admitted);
-            return due.wait().await;
-        }
-        Err(_) => return,
+    if due.waits_for_hold().await {
+        return;
     }
     if due.overdue() {
         drop(admitted);
