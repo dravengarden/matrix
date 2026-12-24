@@ -312,15 +312,23 @@ async fn only_what_this_release_writes_can_move() {
         assert_eq!(moved.is_ok(), may_move, "{name}");
     }
     assert_eq!(server.answers().await, answers);
-    // The library is not here: nothing located it for this small start.
-    let library = json!({
+    // The library is only asked for, and stays until the next start.
+    let mut library = json!({
         "place": "main", "format": ledger_format::LIBRARY, "may_move": true, "orders_in_home": false,
     });
     assert_eq!(status["domains"]["library"], library);
     let asked = server.domains.move_to(Domain::Library, Target::Home).await;
-    assert_eq!(asked.unwrap().unwrap_err().to_string(), REFUSED);
+    asked.unwrap().unwrap();
+    let mut status = server.domains.status().await.unwrap();
+    let shown = &mut status["domains"]["library"];
+    let asked = shown.as_object_mut().unwrap().remove("asked").unwrap();
+    assert_eq!(asked["step"], "waiting");
+    assert_eq!(asked["to"], "home");
+    assert_eq!(*shown, library);
+    let back = server.domains.move_to(Domain::Library, Target::Main).await;
+    back.unwrap().unwrap();
     let status = server.domains.status().await.unwrap();
-    assert_eq!(status["domains"]["library"], library, "nothing is asked");
+    assert_eq!(status["domains"]["library"], library, "it is taken back");
     // Without the floor nothing moves, whatever this release writes.
     set_floor(dir.path(), ledger_format::PREFERENCES);
     for domain in LIVE {
@@ -333,6 +341,11 @@ async fn only_what_this_release_writes_can_move() {
         let moved = server.domains.move_to(domain, Target::Home).await.unwrap();
         assert_eq!(moved.unwrap_err().to_string(), REFUSED);
     }
+    let asked = server.domains.move_to(Domain::Library, Target::Home).await;
+    assert_eq!(asked.unwrap().unwrap_err().to_string(), REFUSED);
+    library["may_move"] = false.into();
+    let status = server.domains.status().await.unwrap();
+    assert_eq!(status["domains"]["library"], library, "nothing is asked");
     server.stop().await;
 }
 

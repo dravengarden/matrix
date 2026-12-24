@@ -1729,10 +1729,9 @@ the files that may contain such SQL.
 
 ### Moving the library
 
-Status: switch A is built and does not run yet. Of B, the reservation of
-sessions, the folders with their places, moving both into the Trash and back,
-draft documents, moving only a folder, permanent deletion, the reader and the
-switch are built. No release has either format in `WRITES`, so nothing moves.
+Status: both switches are built and in `WRITES`. Nothing moves until a person asks
+for it. Then a start moves B, and A follows in the same start
+(`domains.md`, "Switching the library").
 
 `library` is one Rust actor for the Home. It moves in two switches, and both
 come before the first session becomes an actor.

@@ -35,15 +35,10 @@ async fn the_library_is_imported_once_as_a_whole_and_an_undo_still_works() {
     let ledger = home.service.ledger().await.unwrap();
     let main = store.main_library().await.unwrap();
 
-    // This release does not write the format, and an old one may still start.
+    // An old release may still start.
     let allowed = floor_of(dir, ledger_format::LIBRARY);
-    let refused = store.import_library(&ledger, &allowed).await;
-    assert_eq!(
-        refused.unwrap_err().to_string(),
-        "rollback_release_unverified"
-    );
     let older = floor_of(new.path(), ledger_format::LIBRARY - 1);
-    let refused = store.import_library_for_test(&ledger, &older).await;
+    let refused = store.import_library(&ledger, &older).await;
     assert_eq!(
         refused.unwrap_err().to_string(),
         "rollback_release_unverified"

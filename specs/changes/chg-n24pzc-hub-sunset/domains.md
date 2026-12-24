@@ -688,10 +688,11 @@ needs a receipt is refused until the right ledger is back.
 
 ## Switching the library
 
-Folders, places, drafts and Trash, format 7 (`LIBRARY`). Not possible yet: no release
-has it in `WRITES`. The two orders of the sidebar are not part of it. They have a
-format of their own, move by themselves at the first start of a release that writes
-it, and have no way back. So do not add both formats in one release.
+Folders, places, drafts and Trash, format 7 (`LIBRARY`), and the two orders of the
+sidebar, format 8 (`LIBRARY_ORDERS`). Both are in `WRITES` since the same release, and
+nothing moves until a person asks. The orders follow the contents in the same start,
+once the Home is open. **They have no way back:** `--to main` returns the contents, and
+the orders stay in the ledger. Both sides serve that mix, the reader release too.
 
 **The start moves it, not the running Controller.** More than thirty statements write
 these rows, and drafts move between them and the sessions. A start does it after the
@@ -709,23 +710,23 @@ wish in the main Store (`store/library/switch.rs`):
 
 To take a wish back, ask for the place where the library is.
 
-### Before `WRITES` may have the format
+### Before the release
 
-1. The reader release is active and accepted. It reads 7, serves the library from both
+1. The reader release is active and accepted. It reads 8, serves the library from both
    sides, finds it before the Hub is restored, and repairs the Trash marks. It is also
-   the release that a rollback selects, and the bootstrap release must read 7 as well.
+   the release that a rollback selects, and the bootstrap release must read 8 as well.
 2. The migration with the fence (`library_moved`) has run live for one release.
 3. The rehearsal below was equal, with the code of the release that will move it.
 
-Raising the floor is the activation of the release with 7 in `WRITES`, as for
+Raising the floor is the activation of the release with 7 and 8 in `WRITES`, as for
 [the placement](#raising-the-floor). It moves nothing. From then on no release that
-reads less than 7 can run on this host, also if nothing ever moves.
+reads less than 8 can run on this host, also if nothing ever moves.
 
 ### The move by a start
 
 **Preconditions**
 
-1. The floor is 7, and the release with 7 in `WRITES` serves.
+1. The floor is 8, and the release with 7 and 8 in `WRITES` serves.
 2. The newest backup set is complete and younger than a day, with the main Store and
    the ledger in it.
 3. The catalog is still in the main Store. A change of its rows and of a folder is one
@@ -737,7 +738,7 @@ is `home.sqlite3` in the state directory of the Home:
 
 | Read | Expected |
 | --- | --- |
-| `$M home-domains` | `floor` 7, 7 in `writes`, library `main` with `may_move` true and no `asked` |
+| `$M home-domains` | `floor` 8, 7 and 8 in `writes`, library `main` with `may_move` true, `orders_in_home` false and no `asked` |
 | `SELECT count(*) FROM session_reservations` in `S`, read-only | 0 |
 | `SELECT count(*) FROM session_draft_transfers WHERE ended_at_ms IS NULL` in `S` | 0 |
 | The counts below, for `S` | Keep them |
@@ -776,11 +777,11 @@ compares every row in that commit.
 
 | Read | Expected |
 | --- | --- |
-| `$M home-domains` | library `home`, the others unchanged; `asked` is `done`, with the counts of before plus what was changed until the restart |
+| `$M home-domains` | library `home` with `orders_in_home` true, the others unchanged; `asked` is `done`, with the counts of before plus what was changed until the restart |
 | `SELECT state FROM library_moved` in `S`, read-only | `moved` |
 | The counts, for `S` | As before the restart. The old rows stay and are fenced |
 | `SELECT count(*), sum(kept) FROM core_library_trashed` in `L` | `trashed_sessions`, and 0 |
-| `SELECT reader FROM ledger_use` in `L` | At least 7 |
+| `SELECT reader FROM ledger_use` in `L` | At least 8 |
 | Journal of `matrix.service` | `the library was moved`; no `the library was not moved` |
 | The app | The sidebar, the drafts and the Trash as before |
 
@@ -793,7 +794,12 @@ next ordinary restart.
 
 It needs neither the format in `WRITES` nor the floor. It takes along every change made
 since. Afterwards the library is `main`, `library_moved` has no row, and the library
-tables of the ledger are empty. `ledger_use` and the floor stay.
+tables of the ledger are empty, except the orders. `orders_in_home` stays true, and
+`ledger_use` and the floor stay.
+
+**If only the orders fail** to follow, the journal has `the sidebar orders are not
+connected to the Home` and `orders_in_home` is false. The main Store goes on with them,
+and each later start tries again.
 
 **If the ledger cannot be read** after the move, sessions still start. The sidebar shows
 no folders, folder and draft requests get the reason, and nothing is written.
@@ -804,7 +810,7 @@ no folders, folder and draft requests get the reason, and nothing is written.
 private copy that is deleted afterwards. It compares every row there and back, kills the
 process at each step, takes marks out of the main Store and prints counts and times only.
 
-Last run on 2026-12-24, in a debug build. The copy had 10 folders, 911 places, 27
+Last run on 2026-12-24, in a debug build and before the orders followed. The copy had 10 folders, 911 places, 27
 documents, 34 versions, 173 operations and 297 sessions in the Trash.
 
 | | Time |
@@ -824,6 +830,7 @@ timeout of SQLite on each step.
 | --- | --- | --- |
 | There: after the note, after the mark, inside the ledger commit | `main` | `stopped` |
 | There: after the commit, before the result is noted | `home` | `done` |
+| There: while the orders follow, at three steps | `home`, with the orders | `done` |
 | Back: after the note, inside the transaction of the main Store | `home` | `stopped` |
 | Back: after that transaction, after the ledger is cleared, before the result is noted | `main` | `done` |
 
@@ -835,7 +842,8 @@ one after it would move. Take the wish back first if that is not wanted.
 
 - Verified-by: `test:components/server-runtime/src/server/library/tests/switch.rs::the_next_start_moves_what_was_asked_for_and_nothing_else_does`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/switch.rs::a_refused_move_holds_up_no_start`
-- Verified-by: `test:components/server-runtime/src/server/library/tests/switch.rs::this_release_moves_nothing_there`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/switch.rs::one_connection_is_enough_for_a_move_a_change_and_the_way_back`
+- Verified-by: `test:components/server-runtime/src/server/library/tests.rs::nothing_moves_before_older_releases_are_refused`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/switch.rs::a_start_killed_at_any_step_is_followed_by_one_that_serves`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/switch.rs::a_failed_step_leaves_one_side_that_serves_this_start`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/switch.rs::the_rehearsal_finds_made_up_rows_equal`
