@@ -2676,7 +2676,7 @@ today as well. Therefore all Claude accounts start held after a restore, see
    | Usage: events, producers, execution Machines | `store/usage/` | Built |
    | Machines: reads and status writes. Enrolment, revocation and the binding of the encryption key stay as they are | `store/machines/` | Built |
    | Admission policy and tool grants, with passive spend | `store/admission_ledger/`, `store/p10_management/`, `store/supply/tool_grants.rs` | Built |
-   | Auth and push subscriptions | — | Needs `auth.sqlite3` |
+   | Auth and push subscriptions. Only the source, the rows stay in the main tables | `store/auth/`, `store/push_subscriptions.rs` | Built |
    | Registry, then holds and fences, then reset schedules | — | Last, as a whole: the registry is one document per owner, with the Claude accounts in it |
 
    Some statements on `machines` stay where they are, because they belong to a
@@ -2684,6 +2684,12 @@ today as well. Therefore all Claude accounts start held after a restore, see
    Plugin journal and usage compare the epoch, a session writes the reserved local
    Machine. The test in `store/machines.rs` names these files. They change with
    their own domain.
+
+   Passkeys of the Core, device bindings, Cardea and the security record had a source
+   of their own before. The test in `store/auth.rs` names them, and the few files that
+   join a sign-in or a browser with their own rows. Which sign-ins and requests are
+   accepted is recorded in the two `auth_decisions_tests.json`, taken from the code
+   before the slice.
 
    The collector of Claude usage has to give the same results before and after each
    slice (decided by the owner). What it sends and shows is recorded in
@@ -2810,6 +2816,123 @@ Provider refuses it is not known and must not be tried out.
 
 Whether a hold should also stop a due reset and the usage reading is a question of
 its own. It changes the timer and the poller, also without a restore.
+
+#### Moving auth
+
+A design for the owner. Nothing of it is built, and there is no switch. The rows go
+to `auth.sqlite3`, as decided, and not into the ledger. What is said here about a
+source that does not answer holds for either.
+
+**What moves**, in one step: group F with the push subscriptions, their capabilities
+and the automation preferences of a browser. No part can stay behind: a sign-out
+writes sign-in, client, waiter and audit in one commit.
+
+The settings with the roles, the administrator (password hash and sign-ins), the
+registration and the session limits are auth as well (`inventory.md`, "Core auth").
+They are read from the settings in memory today. They move in
+a step of their own after the tables, because the role of a request comes from them.
+Until then they stay as they are, also in the backup of the main Store.
+
+**What stays in the main Store:** a row in `users` with ID and name, because
+`sessions` and `experiments` refer to it and lists show the name. After the move
+nobody asks this row whether a person may sign in or is disabled.
+
+**The source** has three states, like the other domains, and no fourth:
+
+| State | When | Every check answers |
+| --- | --- | --- |
+| Main | No mark | As today |
+| File | The mark and the file name the same move | From `auth.sqlite3` only |
+| Lost | Anything else: no file, another move ID, a newer format, damage, no answer in time | Refused |
+
+**Refuse, never allow:**
+
+1. "Lost" is an error, never "no row". An error is 503, as today when the Store does
+   not answer. It is not 401, so a browser keeps its cookie and is signed in again
+   when the file is back.
+2. The old rows are never a second source. They would accept a sign-in, device or
+   token that was revoked after the move.
+3. No answer is kept in memory for the time without a source. Nobody is let in
+   because he was let in before.
+4. "Lost" does not mean that a user is gone. What follows a deletion (experiments,
+   sessions) waits.
+5. "Lost" or an empty file does not mean a new instance. The first setup
+   (`instance_needs_setup`) opens only if the main Store has no user row and no mark.
+   Otherwise losing the file would let whoever has the setup token become owner.
+   Today the check counts an error of the Store as "needs setup" (`http_policy.rs`,
+   `unwrap_or(true)`). What still protects then is that the setup token is erased with
+   the first owner. This has to be changed before the move.
+6. A request that needs no sign-in today needs none then. No other request is added
+   to that list, also not for the repair.
+7. The Controller starts without the file, so that health and logs can be read.
+   Running workers go on. A sign-in, a new device and a new token are refused.
+
+**Transactions that touch both files:**
+
+| Today | After the move |
+| --- | --- |
+| A confirmation reads the sign-in and writes the approval (`portolan.rs`) | It holds the gate of the user shared, from the read to the commit in the main Store. Whatever revokes or disables takes the gate alone, before its commit. So nothing is approved with a sign-in whose revocation was answered. A confirmation that gets no gate in 5 s is refused; a revocation is never given up for it |
+| Deleting a user removes sign-ins and sets `owner_user_id` to empty | First auth, then the main row, with the note that experiments already use. A crash between them leaves a name without a sign-in, and the start finishes it |
+| Removing a push subscription writes the Portolan outbox | The outbox row is written as "owed" in `auth.sqlite3` and handed over later |
+| Adding a user | First the row with the name, then auth. A crash leaves a name that cannot sign in; the next try takes it over |
+
+A second process cannot take the gate. No command of the CLI writes these tables
+today, and none may be added.
+
+**Order:**
+
+1. This slice: one source, no change.
+2. `auth.sqlite3` with its schema, import and comparison, on made-up data only. File
+   mode 0600, WAL, `synchronous=FULL` and foreign keys on, checked at start as for the
+   main Store. It takes part in "Recognising a restore".
+3. A backup of its own and a restore drill. Before that, no switch.
+4. A release that reads the file. It serves the main tables. Then the host's floor.
+5. The move, at a start and at the request of the owner. No request is served
+   meanwhile. It sets the mark, copies in one transaction, compares count and digest
+   of each table, stores the move ID in the file and completes the mark. A log or
+   report has counts and "equal" or "not equal", never a row or a digest.
+6. Some days later, and only then, the question of decision 3.
+
+| Crash | The next start |
+| --- | --- |
+| Before the mark | Main |
+| After the mark, before the commit in the file | Finds no move ID in the file, removes the unfinished file, takes the mark back. Main; nobody could sign in or out meanwhile |
+| After the commit, before the mark is complete | Completes the mark. File |
+| Mark complete, file gone or an older one | Lost: refused |
+
+**The way back** is the release from step 4, which reads the file. An older release is
+refused by the host's floor. The rows are not copied back, and the mark is not
+removed by hand: the main rows are as old as the move, so every sign-out,
+revocation, removed passkey and disabled user since then would be undone. If the file
+is damaged, the way is its backup.
+
+**A restored `auth.sqlite3`** has the same fault in small: what was revoked after the
+backup is valid again. See the first question below.
+
+**What has to be proven:** both recordings give the same answers from the file; the
+same requests against a file that is gone, locked, of another move or of a newer
+format, and none of them passes; a kill at each point of the table; a revocation
+against a confirmation at the same time; the old rows changed on purpose after the
+move, and no answer changes.
+
+**Questions for the owner**, each a change of access or of stored secrets:
+
+1. *After a restore of this file, do all sign-ins, devices and API tokens end?*
+   Proposed: yes. Everybody signs in again. Passwords and passkeys come from the
+   backup, so a passkey removed since then is back; the start says so and names the
+   time of the backup.
+2. *If the file is lost and there is no backup, how does the owner get in?* Proposed:
+   no new way. Setting up a user again is work at the host. The alternative is a local
+   command on Workshop, logged, like the one of decision 5.
+3. *Where do the tokens for enrolling a Machine go?* Proposed: with the Machines into
+   the ledger. Consuming a token and writing the Machine then stay one commit. In
+   `auth.sqlite3` it would be two, and a crash between them would cost a token or
+   allow it twice. Against it: they are hashes of secrets and would be in the backup
+   of the ledger.
+4. *May an error in the check for the first setup close the setup instead of opening
+   it?* Proposed: yes, and now, without waiting for the move.
+5. *May the move run at all*, once 1 to 4 are answered and the restore drill has
+   passed?
 
 #### Open points
 
