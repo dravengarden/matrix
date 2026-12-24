@@ -5,7 +5,7 @@ use super::*;
 use crate::core::{DispatchReq, QueuedMessage};
 use crate::prompt_origin::{DeliveryOrigin, RequestCaller};
 use crate::server::capability_exposure::test_support::Fixture;
-use crate::server::peer_notices::tests::document_fixture;
+use crate::server::peer_notices::tests::{attach_store_hub, document_fixture};
 
 const S: &str = "edited";
 const OWNER: &RequestCaller = &RequestCaller::Person;
@@ -14,6 +14,11 @@ struct Desk {
     fixture: Fixture,
     principal: ProductPrincipal,
     sent: tokio::sync::mpsc::Receiver<DispatchReq>,
+    /// An edited notice is settled in the Store before anybody sees the edit.
+    _writer: (
+        tokio::sync::watch::Sender<bool>,
+        tokio::task::JoinHandle<()>,
+    ),
 }
 
 fn peer() -> RequestCaller {
@@ -22,8 +27,9 @@ fn peer() -> RequestCaller {
 
 impl Desk {
     async fn new(provider: &str) -> Self {
-        let fixture = document_fixture().await;
+        let mut fixture = document_fixture().await;
         let owner = fixture.add(S, provider, false).await.owner_user_id.unwrap();
+        let writer = attach_store_hub(&mut fixture);
         let hub = &fixture.state.hub;
         let (tx, sent) = tokio::sync::mpsc::channel(8);
         hub.set_dispatch_tx(tx);
@@ -38,6 +44,7 @@ impl Desk {
             fixture,
             principal,
             sent,
+            _writer: writer,
         }
     }
 
