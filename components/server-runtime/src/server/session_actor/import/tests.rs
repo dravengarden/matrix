@@ -43,6 +43,7 @@ use crate::{
     transcript::sqlite::TranscriptTables,
 };
 
+mod delegation;
 mod editing;
 mod holds;
 mod wakeups;

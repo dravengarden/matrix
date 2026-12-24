@@ -232,16 +232,6 @@ async fn each_open_setting_refuses_by_its_name() {
             json!({"w": 1}),
             "output_paused",
         ),
-        (
-            keys::SESSION_SOL_DELEGATION_PREFIX,
-            json!(true),
-            "delegation",
-        ),
-        (
-            keys::SESSION_SOL_DELEGATION_DELIVERY_PREFIX,
-            json!({"claimed": null, "epoch": 1}),
-            "delegation",
-        ),
         (keys::SESSION_TRASHED_WITH_PREFIX, json!("root"), "in_trash"),
         (
             keys::SESSION_FORK_PREFIX,
@@ -293,6 +283,35 @@ async fn each_open_setting_refuses_by_its_name() {
         main.setting(prefix, &value).await;
     }
     assert_eq!(main.refused().await, Vec::<&str>::new());
+}
+
+/// The guidance itself stays behind, but no actor gets a row that has it.
+#[tokio::test]
+async fn a_row_with_the_retired_guidance_keeps_its_session() {
+    let main = Main::new().await;
+    let marker = json!({"schema": 1, "revision": 1, "enabled": true});
+    main.setting(keys::SESSION_SOL_DELEGATION_PREFIX, &marker)
+        .await;
+    let claim = json!({"cmid": "a", "target": true, "text": "guidance"});
+    let delivery = json!({"delivered": null, "epoch": 1, "claimed": claim});
+    main.setting(keys::SESSION_SOL_DELEGATION_DELIVERY_PREFIX, &delivery)
+        .await;
+    assert_eq!(main.refused().await, Vec::<&str>::new());
+    let text = |text: &str| json!({"type": "text", "text": text});
+    for (cmid, last, refused) in [
+        ("a", "guidance", true),
+        ("b", "guidance", false),
+        ("a", "what a person wrote", false),
+    ] {
+        for column in ["queue", "drafts"] {
+            let mut row = row("r", Some(cmid));
+            row["content"] = json!([text("t"), text(last)]);
+            let update = format!("UPDATE sessions SET queue='[]', drafts='[]', {column}='[{row}]'");
+            main.sql(&update).await;
+            let expected: &[&str] = if refused { &["delegation"] } else { &[] };
+            assert_eq!(main.refused().await, expected, "{column} {cmid} {last}");
+        }
+    }
 }
 
 #[tokio::test]

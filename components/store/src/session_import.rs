@@ -107,14 +107,11 @@ pub const SETTINGS: &[(&str, Setting)] = {
             keys::SESSION_OUTPUT_PAUSE_PREFIX,
             Settled(|value| open(value, Refusal::OutputPaused)),
         ),
-        (
-            keys::SESSION_SOL_DELEGATION_PREFIX,
-            Settled(|value| open(value, Refusal::Delegation)),
-        ),
-        (
-            keys::SESSION_SOL_DELEGATION_DELIVERY_PREFIX,
-            Settled(|value| open(value, Refusal::Delegation)),
-        ),
+        // What the native context still has of a retired guidance. The Hub reads and
+        // settles it for an actor's session as well, since every prompt leaves
+        // through its dispatcher.
+        (keys::SESSION_SOL_DELEGATION_PREFIX, Stays),
+        (keys::SESSION_SOL_DELEGATION_DELIVERY_PREFIX, Stays),
         (
             keys::SESSION_TRASHED_WITH_PREFIX,
             Settled(|value| open(value, Refusal::InTrash)),
@@ -384,6 +381,9 @@ pub fn refusals(stored: &StoredSession) -> Vec<Refusal> {
             if cmids.any(|cmid| is_tracked_notice_cmid(cmid)) {
                 found.insert(Refusal::Notice);
             }
+            if queue.iter().chain(&drafts).any(|row| guided(stored, row)) {
+                found.insert(Refusal::Delegation);
+            }
             if waits_for_agent(stored, &queue) {
                 found.insert(Refusal::WaitsForAgent);
             }
@@ -393,6 +393,18 @@ pub fn refusals(stored: &StoredSession) -> Vec<Refusal> {
         }
     }
     found.into_iter().collect()
+}
+
+/// The row still has the retired guidance that was added for its first dispatch. The
+/// Hub takes it off by the message ID, and an actor sends under another one.
+fn guided(stored: &StoredSession, row: &QueuedMessage) -> bool {
+    let claim = (stored
+        .settings
+        .get(keys::SESSION_SOL_DELEGATION_DELIVERY_PREFIX))
+    .and_then(|delivery| delivery.get("claimed"));
+    let of = |key: &str| claim.and_then(|claim| claim.get(key)?.as_str());
+    let last = row.content.last().and_then(|block| block["text"].as_str());
+    row.cmid.is_some() && row.cmid.as_deref() == of("cmid") && last.is_some() && last == of("text")
 }
 
 /// The first message of a continuation is still in the queue.
