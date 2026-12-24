@@ -14,6 +14,7 @@ use tokio::{
 
 use super::{moves::Moves, rehearsal::Start, *};
 use crate::{
+    actor_ledger::{CoreTx, WriteClass},
     actor_runtime::{
         Turn,
         tests::{Backend, Executor, Host, open, request},
@@ -172,9 +173,7 @@ impl Desk {
         reports.show_all().unwrap();
         let awaited = hub.awaited_actors();
         let there = awaited.iter().filter(|(_, there)| *there);
-        for (session, _) in there.clone() {
-            hub.admit_left_out(session);
-        }
+        hub.admit_left_out(there.clone().map(|(session, _)| session.as_str()));
         let start = Start {
             ms: clock.elapsed().as_millis(),
             with_actors: there.count(),
@@ -553,6 +552,66 @@ async fn every_recorded_id_is_a_repeat_before_and_after_the_move_and_the_return(
         desk.submit("really-new"),
         PromptAdmission::Accepted { .. }
     ));
+    desk.nothing_left();
+    desk.end().await;
+}
+
+/// The Hub stores null for a setting that it takes back, and nearly every real
+/// session has some of these.
+#[tokio::test]
+async fn settings_that_were_taken_back_keep_a_session_on_neither_side() {
+    let mut desk = Desk::new(full()).await;
+    for (prefix, _) in session_import::SETTINGS {
+        desk.sql(&format!(
+            "INSERT OR IGNORE INTO settings(key,value) VALUES('{prefix}{S}','null')"
+        ))
+        .await;
+    }
+    let before = desk.main().await;
+    assert_eq!(before.settings.len(), session_import::SETTINGS.len());
+    desk.moves().to_actor(S).await.unwrap();
+    desk.moves().to_hub(S).await.unwrap();
+    let after = desk.main().await;
+    assert_eq!(after.settings, before.settings);
+    let rows = |stored: &StoredSession| json!([stored.queue(), stored.drafts()]);
+    assert_eq!(rows(&after), rows(&before));
+    desk.nothing_left();
+    desk.end().await;
+}
+
+/// After a restart the Hub waits for the echo of the last prompt, unless it is in
+/// the end of the transcript that it has. The whole transcript knows better.
+#[tokio::test]
+async fn the_echo_of_the_last_prompt_is_looked_for_in_the_whole_transcript() {
+    let seed = Seed {
+        sent: vec![("last", false)],
+        ..Seed::default()
+    };
+    let mut desk = Desk::new(seed).await;
+    let leaving = desk.hub.session_leaving(S).unwrap();
+    assert!(leaving.awaited.iter().eq(["last"]));
+    let error = desk.moves().to_actor(S).await.unwrap_err();
+    assert_eq!(reasons(&error), ["prompt_unconfirmed"]);
+    assert_eq!(desk.owned(), None);
+
+    let echo = |tx: &CoreTx<'_, TranscriptTables>| {
+        tx.execute(
+            "INSERT INTO core_transcript_sessions(session_id,next_seq,projection)
+             VALUES(?,1,'{}')",
+            [S],
+        )?;
+        tx.execute(
+            "INSERT INTO core_transcript_rows(session_id,seq,event_kind,cmid,payload,
+             created_at_ms,updated_at_ms) VALUES(?,0,'update','last','{}',1,1)",
+            [S],
+        )?;
+        Ok(())
+    };
+    (desk.host.ledger().core(WriteClass::Command, echo).await).unwrap();
+    desk.moves().to_actor(S).await.unwrap();
+    assert!(desk.repeats("last").await, "it would be sent twice");
+    desk.moves().to_hub(S).await.unwrap();
+    assert_eq!(desk.submit("last"), PromptAdmission::Duplicate);
     desk.nothing_left();
     desk.end().await;
 }

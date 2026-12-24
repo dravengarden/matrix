@@ -22,7 +22,7 @@ const SETTINGS: &[&str] = &[
 /// The Hub's side of the comparison before a move.
 #[derive(Clone, Debug)]
 pub struct Leaving {
-    /// Why the session cannot go now, each by a short name.
+    /// Why the session cannot go now, each by a short name. See also `awaited`.
     pub reasons: Vec<&'static str>,
     pub queue: Vec<QueuedMessage>,
     pub drafts: Vec<QueuedMessage>,
@@ -38,6 +38,9 @@ pub struct Leaving {
     pub settings: Vec<(&'static str, Option<serde_json::Value>)>,
     /// The message IDs that the Hub takes for a repeat.
     pub known: BTreeSet<String>,
+    /// Prompts whose echo the Hub did not see. After a restart it has only the end
+    /// of a transcript, so only the whole one tells whether they arrived.
+    pub awaited: BTreeSet<String>,
 }
 
 impl Leaving {
@@ -131,6 +134,7 @@ impl Hub {
             stop: s.exit_flags,
             settings: SETTINGS.iter().map(setting).collect(),
             known,
+            awaited: s.pending_echoes.keys().cloned().collect(),
             reasons,
         };
         if fence && seen.reasons.is_empty() {
@@ -217,7 +221,6 @@ fn held(s: &Session) -> Vec<&'static str> {
         || s.dispatch_pending.is_some()
         || s.durable_handoff_head.is_some()
         || !s.in_flight_dispatch_cmids.is_empty()
-        || !s.pending_echoes.is_empty()
         || !s.pending_retired_dispatches.is_empty()
         || s.active_echo.is_some();
     // One that another session took over may go: its actor is told so each time.
@@ -274,7 +277,7 @@ mod tests {
     /// know of it.
     const FIELDS: &[(&str, &str)] = &[
         (
-            "refuses while something is open",
+            "refuses while something is open, an echo unless the transcript has it",
             "trash_pending clear_pending active_turn_id lineage_pins unpersisted_min_seq \
              handoff_fences native_fork_staging cold_tail history_unavailable output_pause \
              editing deferred_scheduled_drafts steer_reservations in_flight delivery_hold \
@@ -350,6 +353,20 @@ mod tests {
         let leaving = hub.session_leaving("s").unwrap();
         assert_eq!(leaving.reasons, Vec::<&str>::new());
         assert!(hub.session_leaving("other").is_none());
+    }
+
+    #[test]
+    fn an_echo_that_did_not_come_is_named_and_left_to_the_transcript() {
+        let hub = hub();
+        {
+            let mut sessions = hub.inner.sessions.lock();
+            let s = sessions.get_mut("s").unwrap();
+            let owner = crate::prompt_origin::DeliveryOrigin::Owner;
+            s.pending_echoes.insert("sent".to_owned(), (owner, 1));
+        }
+        let leaving = hub.session_leaving("s").unwrap();
+        assert_eq!(leaving.reasons, Vec::<&str>::new());
+        assert!(leaving.awaited.iter().eq(["sent"]));
     }
 
     #[test]
