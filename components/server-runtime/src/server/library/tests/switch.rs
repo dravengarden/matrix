@@ -37,11 +37,42 @@ struct Controller {
     store: Store,
     home: OpenedHomeAdmission,
     lifetime: PersistenceLifetime,
+    runtime: OwnRuntime,
+}
+
+/// What a start leaves running holds the Store, and with it the lock of the
+/// Home, until the process ends. So each start has a runtime that can end.
+struct OwnRuntime(Option<tokio::runtime::Runtime>);
+
+impl Drop for OwnRuntime {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.0.take() {
+            runtime.shutdown_background();
+        }
+    }
 }
 
 /// The start of the later release that writes the format.
 async fn start(dir: &Path) -> Controller {
-    Box::pin(LATER_RELEASE.scope((), started(dir))).await
+    start_as(dir, true, None).await
+}
+
+async fn start_as(dir: &Path, later: bool, failing: Option<&'static str>) -> Controller {
+    let dir = dir.to_owned();
+    let start = move || {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let mut server = runtime.block_on(async {
+            let start = Box::pin(started(&dir));
+            match (later, failing) {
+                (false, _) => start.await,
+                (true, None) => LATER_RELEASE.scope((), start).await,
+                (true, Some(point)) => failing_at(point, LATER_RELEASE.scope((), start)).await,
+            }
+        });
+        server.runtime = OwnRuntime(Some(runtime));
+        server
+    };
+    tokio::task::spawn_blocking(start).await.unwrap()
 }
 
 /// A real start refuses a format that it does not read. The library has only a
@@ -85,17 +116,28 @@ async fn started(dir: &Path) -> Controller {
         store,
         home,
         lifetime,
+        runtime: OwnRuntime(None),
     }
 }
 
 impl Controller {
-    async fn stop(mut self) {
-        settle(Some(&self.store), &self.hub).await;
-        let runtime = Arc::downgrade(&self.home.runtime().unwrap());
-        self.home.shutdown().await.unwrap();
-        self.lifetime.finish(Ok(())).await.unwrap();
-        drop(self);
-        gone(&runtime).await;
+    async fn stop(self) {
+        let Self {
+            hub,
+            store,
+            home,
+            mut lifetime,
+            mut runtime,
+        } = self;
+        settle(Some(&store), &hub).await;
+        let home_runtime = Arc::downgrade(&home.runtime().unwrap());
+        home.shutdown().await.unwrap();
+        lifetime.finish(Ok(())).await.unwrap();
+        drop((hub, store, home, lifetime));
+        let runtime = runtime.0.take().unwrap();
+        let end = move || runtime.shutdown_timeout(Duration::from_secs(10));
+        tokio::task::spawn_blocking(end).await.unwrap();
+        gone(&home_runtime).await;
     }
 
     async fn ask(&self, to: DomainPlace) -> Result<()> {
@@ -332,7 +374,7 @@ async fn this_release_moves_nothing_there() {
     let server = start(dir).await;
     server.ask(Home).await.unwrap();
     server.stop().await;
-    let server = Box::pin(started(dir)).await;
+    let server = start_as(dir, false, None).await;
     assert_eq!(server.store.library_place().await, Main);
     assert_eq!(server.asked().await.reason.unwrap(), REFUSED);
     server.stop().await;
@@ -440,7 +482,7 @@ async fn a_failed_step_leaves_one_side_that_serves_this_start() {
         server.ask(to).await.unwrap();
         let before = server.seen().await;
         server.stop().await;
-        let server = failing_at(point, start(dir)).await;
+        let server = start_as(dir, true, Some(point)).await;
         let place = if arrived { to } else { from };
         assert_eq!(server.store.library_place().await, place, "{point}");
         assert_eq!(server.seen().await, before, "{point}");
