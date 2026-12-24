@@ -50,6 +50,10 @@ impl Because {
             Self::Stopped => (State::Consumed, "stopped_by_caller"),
         }
     }
+
+    const fn knows(self) -> bool {
+        matches!(self, Self::Read | Self::Stopped)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -265,7 +269,7 @@ impl RustActor for NoticeActor {
                 for before in entries {
                     let mut entry = before.clone();
                     entry.notice.clear();
-                    turn.update(&before, entry);
+                    turn.update(&before, entry)?;
                 }
             }
             (ActorInput::Delivered(delivered), Facts::One(entry)) => {
@@ -400,10 +404,17 @@ impl<'a> Turn<'a> {
     }
 
     /// Store the entry if it differs from what it was.
-    fn update(&mut self, before: &Entry, after: Entry) {
+    fn update(&mut self, before: &Entry, mut after: Entry) -> Result<()> {
+        if let Some(because) = &after.withdraw {
+            let because: Because = serde_json::from_str(because)?;
+            if because.knows() {
+                after.notice.known(because.end().1);
+            }
+        }
         if *before != after {
             self.changes.push(Change::Update(after));
         }
+        Ok(())
     }
 
     fn say_to(&mut self, session: &str, command: ToSession) -> Result<()> {
@@ -469,20 +480,32 @@ impl<'a> Turn<'a> {
         because: Because,
         entry: Option<Entry>,
     ) -> Result<()> {
-        let Some(mut entry) = entry else {
+        let Some(before) = entry else {
             let mut entry = new(notice, subject);
             let (state, reason) = because.end();
             entry.notice.end(state, reason);
             self.changes.push(Change::Insert(entry));
             return Ok(());
         };
-        ensure!(entry.subject == subject, "a notice of other work");
-        if entry.notice.state != State::Enqueued || entry.withdraw.is_some() {
+        ensure!(before.subject == subject, "a notice of other work");
+        let open = before.notice.state == State::Enqueued;
+        let nothing_new = if open {
+            before.withdraw.is_some()
+        } else {
+            !because.knows()
+        };
+        if nothing_new {
             return Ok(());
         }
+        let mut entry = before.clone();
         entry.withdraw = Some(serde_json::to_string(&because)?);
-        self.changes.push(Change::Update(entry));
-        self.say(ToSession::Untell { notice })
+        if before.notice.state != State::Consumed {
+            self.update(&before, entry)?;
+        }
+        if open {
+            self.say(ToSession::Untell { notice })?;
+        }
+        Ok(())
     }
 
     fn follow(&mut self, command: Command, entries: Vec<Entry>) -> Result<()> {
@@ -522,7 +545,7 @@ impl<'a> Turn<'a> {
                     .notice
                     .end(State::Unknown, crate::store::ECHO_UNREADABLE);
             }
-            self.update(&before, entry);
+            self.update(&before, entry)?;
         }
         self.state.next = read.max(next);
         Ok(())
@@ -638,7 +661,7 @@ impl<'a> Turn<'a> {
 
     fn changed_to(&mut self, before: &Entry, entry: Entry, state: NoticeState) -> Result<()> {
         let (entry, never_taken) = after(entry, state)?;
-        self.update(before, entry);
+        self.update(before, entry)?;
         // The lease would have ended with the notice.
         if let Some(tell) = never_taken
             && let ToSession::Tell {

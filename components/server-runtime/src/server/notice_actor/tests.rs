@@ -355,3 +355,34 @@ fn late_is_not_the_last_word() {
     assert_eq!(entry.notice.reason.as_deref(), Some("result_read"));
     assert!(turn.out.messages.is_empty());
 }
+
+/// As `mark_call_notice_consumed` does. Being out of date is not the same as
+/// having read the result.
+#[test]
+fn a_result_that_was_read_settles_its_notice() {
+    for state in [State::Accepted, State::Unknown, State::Consumed] {
+        for (because, reason) in [
+            (Because::Read, Some("result_read")),
+            (Because::Stopped, Some("stopped_by_caller")),
+            (Because::OutOfDate, None),
+        ] {
+            let mut entry = standing();
+            entry.notice.state = state;
+            entry.notice.reason = Some("before".into());
+            let mut turn = Turn::new(call(), Notices::default()).unwrap();
+            turn.untell(NOTICE.into(), "child:p".into(), because, Some(entry))
+                .unwrap();
+            assert!(turn.out.messages.is_empty(), "nobody has to take it back");
+            let changed = turn.changes.pop();
+            let reason = reason.filter(|_| state != State::Consumed);
+            match (reason, changed) {
+                (None, None) => {}
+                (Some(reason), Some(Change::Update(entry))) => {
+                    assert_eq!(entry.notice.state, State::Consumed);
+                    assert_eq!(entry.notice.reason.as_deref(), Some(reason));
+                }
+                _ => panic!("{state:?} {reason:?}"),
+            }
+        }
+    }
+}

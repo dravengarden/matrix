@@ -368,13 +368,15 @@ fn session(host: &Host, actor: &str) -> Sessions {
 /// The entry says what the session says.
 fn agree(entry: &Entry, state: NoticeState, case: &str) {
     let (now, reason) = (entry.notice.state, entry.notice.reason.as_deref());
+    let read = entry.withdraw.is_some();
     match state {
         NoticeState::Waiting | NoticeState::Sending | NoticeState::Sent { .. } => {
             assert_eq!(now, State::Enqueued, "{case}");
             let over = state == NoticeState::Sent { turn_over: true };
             assert_eq!(entry.turn_over, over, "{case}");
         }
-        NoticeState::Unconfirmed => {
+        // Nobody needs to look at it once the result was read.
+        NoticeState::Unconfirmed if !read => {
             assert_eq!(
                 (now, reason),
                 (State::Unknown, Some("dispatch_unconfirmed")),
@@ -386,7 +388,7 @@ fn agree(entry: &Entry, state: NoticeState, case: &str) {
             (State::Consumed, Some("session_cleared")),
             "{case}"
         ),
-        NoticeState::Withdrawn => {
+        NoticeState::Withdrawn | NoticeState::Unconfirmed => {
             assert_eq!(
                 (now, reason),
                 (State::Consumed, Some("result_read")),

@@ -2493,6 +2493,9 @@ believed.
   keeps its mark that it wants the notice back, and the session remembers the
   `Untell`. If the notice then certainly did not leave, the session reports
   `withdrawn` instead of `waiting`, and that counts as the withdrawal.
+- **A result that was read** settles its notice as `consumed`, as today, also when
+  it is not known whether the notice arrived. Nothing is sent for that. A notice
+  that may still leave is taken back first.
 - **Silence is not a refusal.** Without an answer the actor waits. It has no timer
   that repeats a command.
 - **A deleted session.** `refused: deleted`, or a `Tell` that cannot be delivered,

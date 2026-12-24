@@ -149,6 +149,14 @@ impl Notice {
         waits
     }
 
+    /// The caller knows the result, so it does not matter any more what became
+    /// of the notice. One that may still be sent has to be taken back first.
+    pub fn known(&mut self, reason: &str) {
+        if matches!(self.state, State::Accepted | State::Unknown) {
+            self.settle(State::Consumed, Some(reason));
+        }
+    }
+
     /// The conversation was cleared while its turn ran.
     pub fn clear(&mut self) {
         if self.state == State::Accepted {
