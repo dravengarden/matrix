@@ -13,6 +13,10 @@ use crate::{
     prompt_origin::DeliveryOrigin,
 };
 
+#[path = "unavailable_sessions.rs"]
+mod unavailable_sessions;
+pub use unavailable_sessions::SessionMark;
+
 /// What the Hub knows of an actor's session.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ActorView {
@@ -93,6 +97,7 @@ pub(super) struct ActorSessions {
     /// Returned prompts that their actors have not stored yet, by session and
     /// command.
     pub(super) returns: HashMap<(String, String), oneshot::Receiver<()>>,
+    moved: unavailable_sessions::Marks,
 }
 
 /// What the Controller sees when an actor decides.

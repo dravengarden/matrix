@@ -1192,6 +1192,8 @@ fn spawn_background_tasks(
 
 #[cfg(test)]
 mod persistence_tests;
+#[cfg(test)]
+mod session_marks_tests;
 
 fn automation_store(
     store: Option<crate::store::Store>,

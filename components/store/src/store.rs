@@ -117,6 +117,7 @@ pub mod session_active_spec;
 pub mod session_agents;
 pub mod session_dimensions;
 pub mod session_lineage;
+pub mod session_marks;
 mod session_metadata;
 pub mod session_mutation;
 pub mod session_pinned_docs;

@@ -121,6 +121,7 @@ Not constants, but keys of the same table:
 | --- | --- | --- | --- |
 | `session-create:<digest>` | Receipts of created sessions (`store/creation_receipts.rs`). A repeated request gets the first answer instead of a second session, and pending ones are finished after a restart | `session`, seen commands | 7 |
 | `transcript_ledger:in_use`, `transcript_ledger:session:<id>`, `transcript_ledger:clear:<id>`, `notification_ledger:in_use` | Notes that the ledger has the data, for a start without it, and that it has yet to clear a session | End with the main Store | 11 |
+| `session_ledger:session:<id>` | Mark of a session that an actor has, or may have (`store/session_marks.rs`). A start does not restore the rows of such a session | End with the main Store | 11 |
 | `reset_schedules:restore` | The restore that scheduled resets have dealt with | `quota` | 10 |
 | `session.autoResume.default` | Retired | Not imported | — |
 

@@ -1,5 +1,6 @@
 use super::{Hub, RestoredSession, Store};
-use crate::core::{ColdRestoreProjection, settings_keys as keys};
+use crate::core::{ColdRestoreProjection, SessionMark, settings_keys as keys};
+use crate::store::session_marks::LeftOut;
 use anyhow::Context as _;
 use std::collections::{HashMap, HashSet};
 
@@ -79,9 +80,43 @@ fn add_setting_pins(hub: &Hub, pins: &mut HashSet<String>) {
     }
 }
 
+/// The sessions whose rows in the main Store may be old, with their marks.
+pub(super) async fn left_out_sessions(
+    store: &Store,
+) -> anyhow::Result<HashMap<String, SessionMark>> {
+    let left_out = store.left_out_sessions().await;
+    let left_out = left_out.context("listing the sessions that moved to an actor")?;
+    let marks = left_out.into_iter().map(|(id, out)| {
+        let mark = match out {
+            LeftOut::Moved { .. } => SessionMark::Moved,
+            LeftOut::Unavailable(reason) => SessionMark::Unavailable(reason),
+        };
+        (id, mark)
+    });
+    Ok(marks.collect())
+}
+
+/// Lists do not show these. A session that is restored learns it later.
+fn is_orchestrated_child(hub: &Hub, id: &str) -> bool {
+    let mut identities = [
+        keys::SESSION_SUBAGENT_PARENT_PREFIX,
+        keys::SESSION_SWARM_IDENTITY_PREFIX,
+        keys::SESSION_WORKFLOW_AGENT_IDENTITY_PREFIX,
+    ]
+    .into_iter();
+    identities.any(|prefix| {
+        hub.setting(&format!("{prefix}{id}"))
+            .as_ref()
+            .is_some_and(nonempty)
+    })
+}
+
+/// Read every session but those in `left_out`. The Hub only learns that these
+/// are not here.
 pub(super) async fn load_restored_sessions(
     store: &Store,
     hub: &Hub,
+    left_out: HashMap<String, SessionMark>,
 ) -> anyhow::Result<(Vec<RestoredSession>, HashMap<String, ColdRestoreProjection>)> {
     let mut pins = store
         .load_restore_recovery_pins()
@@ -94,10 +129,21 @@ pub(super) async fn load_restored_sessions(
         .await
         .context("applying the last rows of moved sessions")?;
     super::super::startup_phases::done("transcript_catch_up");
-    let loaded = store
-        .load_startup_sessions(&pins)
+    let (loaded, old) = store
+        .load_startup_beside(&pins, &left_out.keys().cloned().collect())
         .await
         .context("loading persisted session index and live tails")?;
+    let mut old: HashMap<_, _> = old
+        .into_iter()
+        .filter(|meta| !is_orchestrated_child(hub, &meta.id))
+        .map(|mut meta| {
+            hub.hydrate_session_sidebar_meta(&mut meta);
+            (meta.id.clone(), meta)
+        })
+        .collect();
+    for (id, mark) in left_out {
+        hub.leave_out(&id, old.remove(&id), mark);
+    }
     let mut cold = HashMap::new();
     let restored = loaded
         .into_iter()

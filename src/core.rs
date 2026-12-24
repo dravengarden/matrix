@@ -56,7 +56,7 @@ pub use hub_actor_evidence::ActorEvidence;
 pub use hub_actor_prompt::{
     ATTEMPT_TAKEN, ActorPrompt, ActorPromptEnd, ActorPromptWait, Of, attempt_cmid, is_attempt_cmid,
 };
-pub use hub_actor_sessions::{ActorFacts, ActorReport, ActorView, ActorWay, Late};
+pub use hub_actor_sessions::{ActorFacts, ActorReport, ActorView, ActorWay, Late, SessionMark};
 mod hub_dispatch_origin;
 pub use hub_dispatch_origin::RetainedOwnerPrompts;
 mod hub_in_flight;

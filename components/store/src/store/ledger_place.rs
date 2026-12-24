@@ -209,6 +209,7 @@ pub(in crate::store) struct Places {
     pub(super) tasks: Place<super::tasks::TaskTables>,
     pub(super) workflows: Place<super::workflows::ledger::WorkflowTables>,
     pub(super) calls: super::managed_calls::place::Calls,
+    pub(super) sessions: super::session_marks::AtStart,
     /// Held during the deletion of a user, and while finishing an earlier one.
     pub(super) deletions: Mutex<()>,
 }

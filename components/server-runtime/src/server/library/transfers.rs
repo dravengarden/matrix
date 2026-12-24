@@ -371,6 +371,9 @@ async fn held(store: &Store, session: &str) -> Result<Vec<(String, String)>> {
 /// When the Store fails.
 pub async fn hold_open(store: &Store, hub: &Hub) -> Result<()> {
     for (session, transfer, record) in open(store).await? {
+        if hub.is_left_out(&session) {
+            continue;
+        }
         let found = match record {
             Ok(record) => match record.holds() {
                 Some(draft) => hub.hold_restored_draft(&session, draft),
@@ -405,6 +408,9 @@ pub async fn settle(hub: &Hub, store: &Store, home: &Arc<HomeAdmissionHttpServic
     let ledger = home.ledger().await.context("the Home has no ledger")?;
     let library = commands(home);
     for left in ledger.read(documents::transfers)? {
+        if hub.is_left_out(&left.session) {
+            continue;
+        }
         let answered = async {
             held(store, &left.session).await?;
             ask(store, &left.session, &left.id).await
@@ -421,6 +427,9 @@ pub async fn settle(hub: &Hub, store: &Store, home: &Arc<HomeAdmissionHttpServic
         library.command(end).await?;
     }
     for (session, transfer, _) in open(store).await? {
+        if hub.is_left_out(&session) {
+            continue;
+        }
         readable(&session, end(hub, store, &session, &transfer).await)?;
     }
     Ok(())

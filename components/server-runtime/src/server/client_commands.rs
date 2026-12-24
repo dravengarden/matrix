@@ -73,12 +73,14 @@ pub fn refuse_command(
     if let (Some(sid), Some(cmid)) = (&session_id_for_err, &authored_cmid)
         && state.hub.session_info(sid).is_none()
     {
-        state.hub.command_result(
-            sid,
-            cmid,
-            CommandOutcome::NotFound,
-            "this session no longer exists",
-        );
+        let (outcome, reason) = match state.hub.left_out_reason(sid) {
+            Some(reason) => (CommandOutcome::Rejected, reason),
+            None => (
+                CommandOutcome::NotFound,
+                "this session no longer exists".to_owned(),
+            ),
+        };
+        state.hub.command_result(sid, cmid, outcome, &reason);
         return true;
     }
     if let Some(sid) = &session_id_for_err {

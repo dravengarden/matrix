@@ -202,6 +202,9 @@ pub async fn start_scheduler(
             Ok(ws) => {
                 let n = ws.len();
                 for (sid, fire_at_ms, prompt) in ws {
+                    if hub.is_left_out(&sid) {
+                        continue;
+                    }
                     hub.rearm_wakeup(&sid, fire_at_ms, prompt);
                 }
                 if n > 0 {
