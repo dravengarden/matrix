@@ -815,6 +815,15 @@ on their way, and that the ledger is one that a start has admitted and not a cop
 backup. Only then it sets the mark and the fence, copies in one ledger commit and
 compares every row in that commit.
 
+The restart, and what it said:
+
+    T=$(date '+%F %T'); sudo systemctl restart matrix.service
+    $M home-domains | jq '.domains.library'
+    journalctl -u matrix.service --since "$T" --no-pager |
+      grep -E 'the library was|orders are not connected|library_move'
+
+`$M` has to be set again after a restart, because it contains the process.
+
 **After**
 
 | Read | Expected |
@@ -852,8 +861,9 @@ no folders, folder and draft requests get the reason, and nothing is written.
 private copy that is deleted afterwards. It compares every row there and back, kills the
 process at each step, takes marks out of the main Store and prints counts and times only.
 
-Last run on 2026-12-24, in a debug build and before the orders followed. The copy had 10 folders, 911 places, 27
-documents, 34 versions, 173 operations and 297 sessions in the Trash.
+Last run on 2026-12-24, in a debug build and before the orders followed. The copy had
+10 folders, 911 places, 27 documents, 34 versions, 173 operations and 297 sessions in the
+Trash.
 
 | | Time |
 | --- | --- |
