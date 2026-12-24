@@ -15,12 +15,16 @@ use super::{SqliteStorage, StorageBackend, Store, sql};
 /// `matrix-pi-anthropic`, `claude-deepseek`.
 pub const MOVABLE: &[&str] = &["codex"];
 
+/// Providers with an Anthropic account. Their sessions stay whatever else may
+/// move, until a release takes them out of this list.
+pub const ANTHROPIC: &[&str] = &["claude-code", "claude-deepseek", "matrix-pi-anthropic"];
+
 /// The first of these Providers that keeps a session in the main Store, when
 /// only those in `movable` may leave it.
 #[must_use]
 pub fn staying<'a>(providers: &'a [String], movable: &[&str]) -> Option<&'a str> {
     let mut providers = providers.iter().map(String::as_str);
-    providers.find(|provider| !movable.contains(provider))
+    providers.find(|provider| ANTHROPIC.contains(provider) || !movable.contains(provider))
 }
 
 /// Everything about a session's transcript beside its rows.
@@ -72,6 +76,16 @@ fn unsigned(value: i64) -> Result<u64> {
 }
 
 impl Store {
+    /// Every Provider that the session uses or used, for the refusal before
+    /// anything of a move begins. Empty when there is no such session.
+    ///
+    /// # Errors
+    /// Outside SQLite, or when the Store cannot be read.
+    pub async fn transcript_providers(&self, session_id: &str) -> Result<Vec<String>> {
+        let head = self.transcript_head(session_id).await?;
+        Ok(head.map_or_default(|head| head.providers))
+    }
+
     pub(super) fn transcript_source(&self) -> Result<&SqliteStorage> {
         match &self.backend {
             StorageBackend::Sqlite(db) => Ok(db),
@@ -220,6 +234,18 @@ impl Store {
                 })
             })
             .collect()
+    }
+
+    /// How many old rows these sessions have together, counted in an index.
+    pub(super) async fn transcript_rows_of(&self, sessions: &[String]) -> Result<i64> {
+        let db = self.transcript_source()?;
+        sql::query_scalar(
+            "SELECT count(*) FROM events WHERE session_id IN (SELECT value FROM json_each(?1))",
+        )
+        .bind(serde_json::to_string(sessions)?)
+        .fetch_one(&db.pool)
+        .await
+        .context("count the old rows of moved transcripts")
     }
 
     pub async fn transcript_row_count(&self, session_id: &str) -> Result<u64> {

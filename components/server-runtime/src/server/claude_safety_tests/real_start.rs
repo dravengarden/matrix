@@ -73,8 +73,8 @@ async fn serve_as(dir: &Path, machine: &Machine, moves: bool, actors: bool) -> H
     let plugins = PluginDir::open(&args.data_dir).unwrap();
     let mut lifetime = PersistenceLifetime::default();
     lifetime.install_lock(ControllerLock::acquire(&plugins).unwrap());
-    if moves {
-        lifetime.move_transcripts();
+    if !moves {
+        lifetime.move_nothing();
     }
     if actors {
         lifetime.run_session_actors();
