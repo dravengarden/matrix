@@ -56,7 +56,9 @@ pub use hub_actor_evidence::ActorEvidence;
 pub use hub_actor_prompt::{
     ATTEMPT_TAKEN, ActorPrompt, ActorPromptEnd, ActorPromptWait, Of, attempt_cmid, is_attempt_cmid,
 };
-pub use hub_actor_sessions::{ActorFacts, ActorReport, ActorView, ActorWay, Late};
+pub use hub_actor_sessions::{
+    ACTOR_REFUSAL, ActorFacts, ActorReport, ActorRow, ActorRows, ActorView, ActorWay, Late,
+};
 mod hub_dispatch_origin;
 pub use hub_dispatch_origin::RetainedOwnerPrompts;
 mod hub_in_flight;
@@ -95,16 +97,18 @@ mod hub_queue;
 pub use context_rollover::{KeepaliveInactiveProof, status_allows_sleep};
 pub use hub_queue::{
     HELD_SEND_CLOCK_SKEW_MS, HELD_SEND_REPLAY_HORIZON_MS, HoldOutcome, MAX_HELD_COMMAND_BYTES,
-    PROMPT_CANCEL_UNCERTAIN, PROMPT_CANCELLED, SteerSource, SteerSourceKind, TARGET_RETRY_FIELD,
-    TARGET_WAIT_REASON, next_wait, wait_awaits_target,
+    PROMPT_CANCEL_UNCERTAIN, PROMPT_CANCELLED, Retry, SteerSource, SteerSourceKind,
+    TARGET_RETRY_FIELD, TARGET_WAIT_REASON, next_wait, wait_awaits_target,
 };
 mod hub_superagent;
 mod hub_sync;
 mod mobile_review;
 mod moved_output;
+mod output_handover;
 mod output_pause;
 mod stored_queue;
 use mobile_review::*;
+pub use output_handover::{Aside, AsideReport, Keeper, OpenRows};
 pub use output_pause::{OUTPUT_LOST, OUTPUT_NOT_REPEATED, OUTPUT_NOT_STORED};
 pub(crate) use output_pause::{Offer, Worker as OutputWorker};
 pub use stored_queue::{NOT_STORED, SaveTicket};
@@ -1351,11 +1355,17 @@ pub enum MovedMark {
     },
     /// The projection stopped in the middle. None of it counts.
     Abort,
+    /// The owner deletes a held session with what is not stored of it.
+    Abandon,
     /// The session was read from the ledger again after it was held.
     Resume,
     /// The Clear that somebody waited for is over. `applied` says that the Hub
     /// has forgotten all rows before this mark.
     Cleared { applied: bool },
+    /// Write what came before, and then set aside what comes for the session.
+    SetAside(#[serde(skip)] AsideReport),
+    /// Give what was set aside to whom keeps the transcript now.
+    Keep(#[serde(skip)] Keeper),
 }
 
 /// Persistence intent sent on the write-behind channel from `Hub` to the
@@ -1835,9 +1845,7 @@ struct HubInner {
     draft_announcements: Mutex<HashMap<String, serde_json::Map<String, serde_json::Value>>>,
     purging_draft_folders: Mutex<HashMap<String, usize>>,
     folder_tx_in_flight: Mutex<bool>,
-    /// Why no folder can change until the next start: nobody knows the folders.
-    folders_lost: std::sync::OnceLock<Arc<str>>,
-    trash_unchecked: std::sync::OnceLock<Arc<str>>,
+    until_restart: session_trash::UntilRestart,
     subagent_start_leases: Mutex<HashMap<String, usize>>,
     folder_tx_lock: Arc<tokio::sync::Mutex<()>>,
     draft_transfer_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
@@ -1988,8 +1996,7 @@ impl Hub {
                 draft_announcements: Mutex::new(HashMap::new()),
                 purging_draft_folders: Mutex::new(HashMap::new()),
                 folder_tx_in_flight: Mutex::new(false),
-                folders_lost: std::sync::OnceLock::new(),
-                trash_unchecked: std::sync::OnceLock::new(),
+                until_restart: session_trash::UntilRestart::default(),
                 subagent_start_leases: Mutex::new(HashMap::new()),
                 folder_tx_lock: Arc::new(tokio::sync::Mutex::new(())),
                 draft_transfer_locks: Mutex::new(HashMap::new()),
@@ -3287,6 +3294,9 @@ impl Hub {
                 self.forget_stored_rows(session_id);
             }
             if persist && let Some(tx) = self.inner.store_tx.as_ref() {
+                if self.output_is_abandoned(session_id) {
+                    self.mark_output(session_id, MovedMark::Abandon);
+                }
                 let _ = tx.send(StoreWrite::DeleteSession(session_id.to_owned()));
             }
             for prefix in settings_keys::SESSION_STATE_PREFIXES {
@@ -3495,6 +3505,9 @@ impl Hub {
     /// in-flight turn to end, then advances). Persisted and broadcast so every
     /// terminal and a restarted Controller retain the user's decision.
     pub fn set_paused(&self, session_id: &str, paused: bool) {
+        if self.refuses_actor(session_id, None) {
+            return;
+        }
         let (changed, revive_hibernated) = {
             let mut sessions = self.inner.sessions.lock();
             match sessions.get_mut(session_id) {

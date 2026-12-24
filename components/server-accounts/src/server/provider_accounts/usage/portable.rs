@@ -474,6 +474,9 @@ async fn collect(
         sidecars,
     };
     let (pending, code) = under_account_lock(state, owner, id, target, || {
+        if super::super::controls::usage_held_now(state, id) {
+            return Err(super::ON_HOLD);
+        }
         crate::usage::portable::begin_collect(&state.machine_control, &machine, &plugin, request)
     })
     .await;

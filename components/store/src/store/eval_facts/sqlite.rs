@@ -38,7 +38,7 @@ pub(in crate::store) fn durable_sqlite_path(
     Ok(Some(path.to_owned()))
 }
 
-pub(super) struct SqliteLedger {
+pub(in crate::store) struct SqliteLedger {
     writer: SqlitePool,
     readers: Option<SqlitePool>,
 }
@@ -101,11 +101,11 @@ impl SqliteLedger {
         })
     }
 
-    pub(super) fn writer(&self) -> &SqlitePool {
+    pub(in crate::store) fn writer(&self) -> &SqlitePool {
         &self.writer
     }
 
-    pub(super) fn readers(&self) -> &SqlitePool {
+    pub(in crate::store) fn readers(&self) -> &SqlitePool {
         self.readers.as_ref().unwrap_or(&self.writer)
     }
 

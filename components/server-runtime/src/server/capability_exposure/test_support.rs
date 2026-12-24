@@ -113,7 +113,7 @@ impl Fixture {
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn assemble(
+    pub(in crate::server) async fn assemble(
         root: tempfile::TempDir,
         store: Store,
         agent_api: Arc<dyn agent_api_bridge::AgentApiBridge>,

@@ -66,6 +66,7 @@ follow in Stage 8.
 | `_sqlx_migrations` | Ends with the main Store | 11 |
 | `session_reservations` | `session`, as its reservation; new for the library | 8 |
 | `session_draft_transfers` | `session`, its answers to draft transfers; new for the library | 8 |
+| `session_purges` | Proof that a missing session was purged; ends with the main Store | 11 |
 | `library_moved` | The mark of switch B: refuses writes to the old rows of the library; ends with the main Store | 11 |
 | `session_work_leases` | `session`, as its leases; new for the runs of automations | 9 |
 
@@ -153,7 +154,7 @@ All retire with Stages 7 and 8. The code is deleted in Stage 11.
 | `residency_store`, `residency_metrics`, `memory_ceilings` | Committed state in memory; the residency loader ends | 7 |
 | `moved` | Not needed: the ledger position and hold of a moved session, which the `session` actor reads itself | 7 |
 | `agent_advance_reservations`, `agent_advance_gates` | Effect of `session` | 7 |
-| `order`, `folders`, `folders_lost`, `trash_unchecked`, `workspace_orders`, `folder_tx_in_flight`, `folder_tx_lock`, `purging_draft_folders`, `purged_sidebar_continuations` | `library` | 7 |
+| `order`, `folders`, `until_restart`, `workspace_orders`, `folder_tx_in_flight`, `folder_tx_lock`, `purging_draft_folders`, `purged_sidebar_continuations` | `library` | 7 |
 | `draft_transfer_locks`, `draft_announcements` | Draft move operation; change message | 7 |
 | `subagent_start_leases` | Work leases of `session` | 10 |
 | `provider_update_offers`, `provider_reload_rollbacks`, `automatic_update_failed_sessions` | `plugin` and `session` | 7 |
@@ -326,7 +327,7 @@ only), preferences (moved), notifications (built, not in use).
 | Task acknowledgements | `task_acknowledgements` | 9 | Built in `principal`, not in use. Needs a reader of `ACKNOWLEDGEMENTS` first |
 | Notification outbox | `notification_intents` | 900 a week | Its writers are the event batch and calls. It ends with them and is nobody's step yet |
 | Push subscriptions | `web_push_subscriptions`, capabilities | 0 | A Core table. The sign-in session owns a subscription, so with auth |
-| Cache facts | `session_cache_events`, `turn_cache_facts`, `turn_cache_backfill_state` | 73k, 17k, 1 | Projection from the transcript exists for `turn_cache_facts` (transcript reader). The other two have no step |
+| Cache facts | `session_cache_events`, `turn_cache_facts`, `turn_cache_backfill_state` | 73k, 17k, 1 | Projection from the transcript exists for `turn_cache_facts` (transcript reader). `session_cache_events` is written to `evals.sqlite`, and the backfill state ended |
 | Experiment facts | `experiment_mcp_call_facts` | 201 | With Evals |
 | Route receipts | `route_receipts` | 1365 | With calls; not in that design |
 | Evals | `evals.sqlite` and its sources | — | See the next table |

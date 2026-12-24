@@ -33,6 +33,8 @@ pub struct Coordinator {
     pub crashed_workers: crashed_workers::Observed,
     /// The queues that session actors keep. Nothing sets it outside tests yet.
     pub actors: actor_queues::Source,
+    /// The way to those actors for what clients ask.
+    pub commands: super::actor_commands::Source,
 }
 
 impl Coordinator {

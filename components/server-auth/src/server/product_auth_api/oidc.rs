@@ -97,8 +97,12 @@ async fn start_oidc_authorization(
     let Some(store) = durable_store(&state.store) else {
         return missing_store();
     };
-    if instance_needs_setup(state).await {
-        return (StatusCode::CONFLICT, "complete Matrix account setup first").into_response();
+    match instance_needs_setup(state).await {
+        Ok(false) => {}
+        Ok(true) => {
+            return (StatusCode::CONFLICT, "complete Matrix account setup first").into_response();
+        }
+        Err(error) => return product_session_policy_unavailable(error),
     }
     let user = match store.user_by_username(provider.account()).await {
         Ok(Some(user)) if user.disabled_at_ms.is_none() => user,

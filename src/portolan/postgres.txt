@@ -160,6 +160,7 @@ session_mutation_receipts
 session_native_conversations
 session_pinned_docs
 session_policy_intents
+session_purges
 session_reservations
 session_turn_completions
 session_widget_clears

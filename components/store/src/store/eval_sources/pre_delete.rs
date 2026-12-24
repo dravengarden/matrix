@@ -37,6 +37,17 @@ struct Leaving {
 }
 
 impl Prepared {
+    /// Nothing is known of a transcript that nobody can read.
+    fn lost() -> Self {
+        Self {
+            evals: None,
+            moved: Some(Leaving {
+                last_turn: None,
+                children: Children::default(),
+            }),
+        }
+    }
+
     /// The child conversations that a moved session names.
     pub(in crate::store) fn children(&self) -> Option<&Children> {
         self.moved.as_ref().map(|moved| &moved.children)
@@ -75,6 +86,12 @@ async fn prepare(store: &Store, session: &str, evals: bool) -> Result<Prepared> 
     })
 }
 
+/// Whether the owner gave the session up, and it is not just the whole ledger
+/// that cannot be read now.
+async fn may_lose(store: &Store, session: &str) -> Result<bool> {
+    Ok(store.is_abandoned(session).await? && store.ledger_answers().await.is_ok())
+}
+
 /// Every candidate that can be deleted. A moved session that cannot be read is
 /// left out and stays.
 async fn prepare_candidates(
@@ -87,6 +104,14 @@ async fn prepare_candidates(
         match prepare(store, &session, evals).await {
             Ok(ready) => {
                 prepared.insert(session, ready);
+            }
+            Err(error) if may_lose(store, &session).await? => {
+                tracing::warn!(
+                    error = %format_args!("{error:#}"),
+                    session = %session,
+                    "a broken session is purged without its last turns and child conversations"
+                );
+                prepared.insert(session, Prepared::lost());
             }
             Err(error) if store.transcript_moved(&session).await? => {
                 tracing::warn!(

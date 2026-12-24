@@ -421,3 +421,118 @@ async fn delayed_cache_event_keeps_its_admitted_agent() {
             .is_some()
     );
 }
+
+/// An older release writes to the main database.
+async fn old_event(store: &Store, id: &str, at_ms: i64, agent: &str) {
+    store
+        .execute_sql_for_test(&format!(
+            "INSERT INTO session_cache_events (session_id,event_id,owner_user_id,provider,
+                 account_id,at_ms,kind,payload,agent_no)
+             VALUES ('session','{id}','owner','claude-code','account',{at_ms},
+                 'request_observed','null',{agent})"
+        ))
+        .await
+        .unwrap();
+}
+
+async fn reported(store: &Store) -> Vec<(String, i32)> {
+    let events = store.heartbeat_events("owner", None, 0, i64::MAX).await;
+    let mut events: Vec<_> = events
+        .unwrap()
+        .into_iter()
+        .map(|event| (event.event_id, event.agent_no))
+        .collect();
+    events.sort();
+    events
+}
+
+#[tokio::test]
+async fn the_cache_events_of_an_older_release_are_in_the_report() {
+    let temp = tempfile::tempdir().unwrap();
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        temp.path().join("cache.sqlite").display()
+    );
+    let open = async || {
+        let store = Store::connect(&url, temp.path().to_path_buf())
+            .await
+            .unwrap();
+        store.migrate().await.unwrap();
+        store
+    };
+    let now = chrono::Utc::now().timestamp_millis();
+    let store = open().await;
+    old_event(&store, "first", now - 1_000, "NULL").await;
+    old_event(&store, "second", now - 900, "2").await;
+    old_event(&store, "expired", now - RETENTION_MS - DAY_MS, "1").await;
+    let known = |ids: &[(&str, i32)]| -> Vec<_> {
+        ids.iter().map(|(id, no)| ((*id).to_owned(), *no)).collect()
+    };
+    assert_eq!(
+        reported(&store).await,
+        known(&[("first", 1), ("second", 2)])
+    );
+
+    // This release writes only beside the facts of Evals.
+    let binding = Binding {
+        agent_no: 3,
+        session: "session".into(),
+        owner: "owner".into(),
+        provider: "claude-code".into(),
+        account: "account".into(),
+        native: None,
+        context: None,
+    };
+    let event = binding.event("third", "request_observed", now - 800, &json!(null));
+    store.record_cache_events(&[event]).await.unwrap();
+    assert_eq!(
+        store
+            .texts("SELECT event_id FROM session_cache_events ORDER BY event_id")
+            .await,
+        ["expired", "first", "second"]
+    );
+
+    // An older release ran in between. The next start takes over its rows once.
+    old_event(&store, "fourth", now - 700, "4").await;
+    drop(store);
+    let store = open().await;
+    let all = known(&[("first", 1), ("fourth", 4), ("second", 2), ("third", 3)]);
+    assert_eq!(reported(&store).await, all);
+    assert_eq!(reported(&store).await, all);
+
+    // Expired rows leave both places.
+    assert_eq!(
+        store
+            .prune_cache_events(now + RETENTION_MS + 1)
+            .await
+            .unwrap(),
+        4
+    );
+    assert!(reported(&store).await.is_empty());
+    assert!(
+        store
+            .texts("SELECT event_id FROM session_cache_events")
+            .await
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn a_copy_that_fails_is_no_report_with_missing_events() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::connect("sqlite::memory:", temp.path().to_owned())
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    let now = chrono::Utc::now().timestamp_millis();
+    old_event(&store, "first", now, "1").await;
+    for statement in [
+        "ALTER TABLE session_cache_events RENAME TO away",
+        "ALTER TABLE away RENAME TO session_cache_events",
+    ] {
+        store.execute_sql_for_test(statement).await.unwrap();
+        let report = store.heartbeat_events("owner", None, 0, i64::MAX).await;
+        assert_eq!(report.is_err(), statement.ends_with("away"));
+    }
+    assert_eq!(reported(&store).await, [("first".to_owned(), 1)]);
+}

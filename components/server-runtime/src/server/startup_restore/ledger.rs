@@ -41,10 +41,10 @@ pub fn home_directory(args: &ServeArgs) -> anyhow::Result<Option<std::path::Path
 }
 
 /// Tell the Store where the receipts of the Agent API, the experiments, the
-/// catalog and the library are. Before the Hub restores the sessions with their
-/// assignments, folders and Trash marks: later it would have the old rows of
-/// the main Store, and store them again. A ledger that cannot be read now makes
-/// them unavailable, not the start.
+/// catalog, the pinned documents and the library are. Before the Hub restores
+/// the sessions with their assignments, folders and Trash marks: later it would
+/// have the old rows of the main Store, and store them again. A ledger that
+/// cannot be read now makes them unavailable, not the start.
 pub(in crate::server) async fn locate_moved(args: &ServeArgs, store: &Store) -> anyhow::Result<()> {
     let home = home_directory(args)?;
     store
@@ -59,6 +59,10 @@ pub(in crate::server) async fn locate_moved(args: &ServeArgs, store: &Store) -> 
         .locate_catalog(home.clone())
         .await
         .context("locating the catalog")?;
+    store
+        .locate_pins(home.clone())
+        .await
+        .context("locating the pinned documents")?;
     store
         .locate_library(home, args.ledger_reader_floor.clone())
         .await
@@ -93,9 +97,20 @@ pub(super) async fn locate_transcripts(args: &ServeArgs, store: &Store) -> anyho
 /// Tell the Hub which sessions have their transcript in the ledger, before it
 /// takes any output of them. A cold session learns the rest with its history.
 pub(super) async fn keep_moved_output(store: &Store, hub: &Hub) -> anyhow::Result<()> {
+    let held = match store.keep_after_all(None).await {
+        Ok(()) => store.take_held_notes().await,
+        Err(error) => Err(error),
+    };
+    let held = held.unwrap_or_else(|error| {
+        tracing::warn!(error = %format!("{error:#}"), "nobody knows which sessions were held before");
+        Default::default()
+    });
     let moved = store.moved_sessions().await;
     for id in moved.context("listing the moved sessions")? {
         hub.keep_output_in_ledger(&id);
+        if held.contains(&id) {
+            hub.output_failed_before(&id);
+        }
         hub.restore_pause(&id);
         let clears = store.pending_clear(&id).await;
         if clears.context("asking for a pending Clear")?.is_some() {
@@ -106,7 +121,10 @@ pub(super) async fn keep_moved_output(store: &Store, hub: &Hub) -> anyhow::Resul
         }
         match store.worker_positions(&id).await {
             Ok(positions) => hub.learn_durable_output(&id, positions),
-            Err(error) => hub.hold_output(&id, &format!("{error:#}")),
+            Err(error) => {
+                hub.hold_output(&id, &format!("{error:#}"));
+                hub.output_failed_before(&id);
+            }
         }
     }
     Ok(())

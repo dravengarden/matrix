@@ -20,6 +20,8 @@
 //! in between belongs to the cleared conversation: the Hub forgets it, and it gets
 //! no row here.
 
+mod hand_over;
+
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::pin::Pin;
 use std::sync::Arc;
@@ -233,6 +235,8 @@ pub(super) struct MovedLane {
     moved: HashSet<String>,
     /// Held, and why while a job or commit of the session still has to end.
     held: HashMap<String, Option<String>>,
+    /// Held ones that the owner deletes all the same.
+    abandoned: HashSet<String>,
     /// The sessions with anything to do.
     sessions: HashMap<String, Session>,
     writer: TranscriptWriter,
@@ -242,6 +246,9 @@ pub(super) struct MovedLane {
     /// Barriers over all sessions, with how many sessions they still wait for.
     fences: HashMap<u64, (StoreWrite, usize)>,
     next_fence: u64,
+    /// The sessions whose transcript is being handed over, with the writes that
+    /// came meanwhile.
+    aside: HashMap<String, Vec<StoreWrite>>,
     jobs: JoinSet<Done>,
     running: HashMap<Id, Job>,
 }
@@ -261,6 +268,7 @@ impl MovedLane {
             acks,
             moved: moved.into_iter().collect(),
             held: HashMap::new(),
+            abandoned: HashSet::new(),
             sessions: HashMap::new(),
             writer: TranscriptWriter::new(WriterPolicy::default()),
             open: HashSet::new(),
@@ -268,6 +276,7 @@ impl MovedLane {
             passive: passive::Pending::default(),
             fences: HashMap::new(),
             next_fence: 0,
+            aside: HashMap::new(),
             jobs: JoinSet::new(),
             running: HashMap::new(),
         }
@@ -341,13 +350,23 @@ impl MovedLane {
         else {
             return Some(write);
         };
+        if let StoreWrite::Moved {
+            mark: MovedMark::Abandon,
+            ..
+        } = write
+        {
+            self.abandon(&id);
+            return None;
+        }
         if self.held.contains_key(&id) {
             return self.take_held(&id, write);
         }
         let bytes = crate::core::estimated_store_write_bytes(&write);
         match write {
             StoreWrite::AppendEvent(envelope) => self.append(&id, envelope, bytes),
-            StoreWrite::Moved { mark, .. } => self.mark(&id, mark),
+            StoreWrite::Moved { mark, .. } if !matches!(mark, MovedMark::SetAside(_)) => {
+                self.mark(&id, mark);
+            }
             StoreWrite::FreezeLineagePrefix { before_seq, .. } => {
                 self.change(&id, Change::Freeze { before_seq });
                 self.push(&id, Item::Write(Box::new(write)), bytes);
@@ -387,6 +406,7 @@ impl MovedLane {
                 tracing::debug!(session = id, "a row of a held session is dropped");
                 None
             }
+            StoreWrite::DeleteSession(_) if self.abandoned.contains(id) => Some(write),
             // It would come back with rows whose effects nobody has seen.
             StoreWrite::DeleteSession(_) => {
                 tracing::error!(session = id, "a held session is not deleted");
@@ -468,7 +488,10 @@ impl MovedLane {
                 }
             }
             MovedMark::Abort => self.hold(id, "the projection of a worker event stopped"),
-            MovedMark::Resume => {}
+            MovedMark::Resume
+            | MovedMark::Abandon
+            | MovedMark::SetAside(_)
+            | MovedMark::Keep(_) => {}
             MovedMark::Cleared { applied } => self.push(id, Item::Ended { applied }, 0),
         }
     }
@@ -1124,6 +1147,7 @@ fn needs_rows(write: &StoreWrite) -> bool {
         || matches!(
             write,
             StoreWrite::ClearEvents { .. }
+                | StoreWrite::Moved { .. }
                 | StoreWrite::FreezeLineagePrefix { .. }
                 | StoreWrite::Barrier { .. }
         )
