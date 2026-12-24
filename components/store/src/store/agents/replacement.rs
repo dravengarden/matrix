@@ -45,6 +45,27 @@ pub struct Replacement<'a> {
     pub held: Option<&'a Folders>,
 }
 
+impl Replacement<'_> {
+    fn change(&self) -> home::change::Change {
+        home::change::Change::Replace(Box::new(home::change::Replaced {
+            adopt: self.adopt,
+            source: self.source.into(),
+            id: self.id.into(),
+            name: self.name.into(),
+            slug: self.slug.into(),
+            operation: self.operation.into(),
+            digest: self.digest.into(),
+            definition: self.definition.clone(),
+            private: self.private.to_vec(),
+            staged: self.staged.to_vec(),
+            selected: self.selected.clone(),
+            revision: self.inputs.revision,
+            aliases: self.inputs.aliases.clone(),
+            routes: self.inputs.routes.clone(),
+        }))
+    }
+}
+
 pub(super) fn receipt(
     adopted: bool,
     id: &str,
@@ -183,22 +204,7 @@ impl Store {
             // The caller holds the automations' lock and checked these.
             current.automations.clone_from(&r.inputs.automations);
             ensure!(&current == r.inputs, "agent_conflict");
-            let change = home::change::Change::Replace(Box::new(home::change::Replaced {
-                adopt: r.adopt,
-                source: r.source.into(),
-                id: r.id.into(),
-                name: r.name.into(),
-                slug: r.slug.into(),
-                operation: r.operation.into(),
-                digest: r.digest.into(),
-                definition: d.clone(),
-                private: r.private.to_vec(),
-                staged: r.staged.to_vec(),
-                selected: r.selected.clone(),
-                revision: r.inputs.revision,
-                aliases: r.inputs.aliases.clone(),
-                routes: r.inputs.routes.clone(),
-            }));
+            let change = r.change();
             #[cfg(any(test, feature = "test-support"))]
             home::observed::saw(owner, || change.clone());
             let mut projections = Vec::new();

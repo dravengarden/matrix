@@ -574,14 +574,11 @@ impl Store {
                 db.confirm_agent_patch(&mut tx, owner, &operation, request, &definition.account_id)
                     .await?;
             }
-            let privileged = approval.is_some()
-                || blueprint
-                    .as_ref()
-                    .is_some_and(|b| b.commit.confirmation.is_some());
-            if let Some(b) = blueprint
+            let confirmed = blueprint
                 .as_ref()
-                .filter(|b| b.commit.confirmation.is_some())
-            {
+                .filter(|b| b.commit.confirmation.is_some());
+            let privileged = approval.is_some() || confirmed.is_some();
+            if let Some(b) = confirmed {
                 db.confirm_step_up(&mut tx, owner, b.operation, b.commit)
                     .await?;
             }
