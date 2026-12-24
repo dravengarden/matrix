@@ -1,0 +1,266 @@
+{
+  "due": {
+    "resets": 1,
+    "collections": 0,
+    "schedule": "gone",
+    "log": [
+      "scheduled started preflight: Scheduled reset attempt started",
+      "scheduled succeeded provider_response: reset"
+    ]
+  },
+  "not due": {
+    "resets": 0,
+    "collections": 0,
+    "schedule": {
+      "tried_again_after_s": 600,
+      "refusals": 0
+    },
+    "log": []
+  },
+  "59 minutes late": {
+    "resets": 1,
+    "collections": 0,
+    "schedule": "gone",
+    "log": [
+      "scheduled started preflight: Scheduled reset attempt started",
+      "scheduled succeeded provider_response: reset"
+    ]
+  },
+  "61 minutes late": {
+    "resets": 0,
+    "collections": 0,
+    "schedule": "gone",
+    "log": [
+      "scheduled cancelled preflight: The scheduled reset was more than an hour overdue; no reset was sent."
+    ]
+  },
+  "the hold cannot be read": {
+    "resets": 0,
+    "collections": 0,
+    "schedule": {
+      "tried_again_after_s": 0,
+      "refusals": 0
+    },
+    "log": []
+  },
+  "the owner is disabled": {
+    "resets": 0,
+    "collections": 0,
+    "schedule": "gone",
+    "log": [
+      "scheduled cancelled preflight: The account's sign-in changed or it is no longer available; no reset was sent."
+    ]
+  },
+  "the owner cannot be read": {
+    "resets": 0,
+    "collections": 0,
+    "schedule": {
+      "tried_again_after_s": 0,
+      "refusals": 0
+    },
+    "log": []
+  },
+  "the account is disabled": {
+    "resets": 0,
+    "collections": 0,
+    "schedule": "gone",
+    "log": [
+      "scheduled cancelled preflight: The account's sign-in changed or it is no longer available; no reset was sent."
+    ]
+  },
+  "the account is not there": {
+    "resets": 0,
+    "collections": 0,
+    "schedule": "gone",
+    "log": [
+      "scheduled cancelled preflight: The account's sign-in changed or it is no longer available; no reset was sent."
+    ]
+  },
+  "this is no account": {
+    "resets": 0,
+    "collections": 0,
+    "schedule": "gone",
+    "log": []
+  },
+  "after another sign-in": {
+    "resets": 0,
+    "collections": 0,
+    "schedule": "gone",
+    "log": [
+      "scheduled cancelled preflight: The account's sign-in changed or it is no longer available; no reset was sent."
+    ]
+  },
+  "another login of the same sign-in": {
+    "resets": 0,
+    "collections": 0,
+    "schedule": {
+      "tried_again_after_s": 60,
+      "refusals": 0
+    },
+    "log": []
+  },
+  "the Machine is away": {
+    "resets": 0,
+    "collections": 0,
+    "schedule": {
+      "tried_again_after_s": 60,
+      "refusals": 1
+    },
+    "log": [
+      "scheduled retrying preflight: Sign in on a Machine to query this account's usage."
+    ]
+  },
+  "the Machine is away, third try": {
+    "resets": 0,
+    "collections": 0,
+    "schedule": "gone",
+    "log": [
+      "scheduled failed preflight: Sign in on a Machine to query this account's usage."
+    ]
+  },
+  "nothing to spend": {
+    "resets": 0,
+    "collections": 0,
+    "schedule": {
+      "tried_again_after_s": 60,
+      "refusals": 1
+    },
+    "log": [
+      "scheduled retrying preflight: No reset is currently usable for this account."
+    ]
+  },
+  "nothing to spend, third try": {
+    "resets": 0,
+    "collections": 0,
+    "schedule": "gone",
+    "log": [
+      "scheduled failed preflight: No reset is currently usable for this account."
+    ]
+  },
+  "old figures": {
+    "resets": 0,
+    "collections": 1,
+    "schedule": {
+      "tried_again_after_s": 90,
+      "refusals": 0
+    },
+    "log": []
+  },
+  "old figures, the Machine is away": {
+    "resets": 0,
+    "collections": 0,
+    "schedule": {
+      "tried_again_after_s": 60,
+      "refusals": 0
+    },
+    "log": []
+  },
+  "right after a collection": {
+    "resets": 0,
+    "collections": 0,
+    "schedule": {
+      "tried_again_after_s": 90,
+      "refusals": 0
+    },
+    "log": []
+  },
+  "the claim is not stored": {
+    "resets": 0,
+    "collections": 0,
+    "schedule": {
+      "tried_again_after_s": 0,
+      "refusals": 0
+    },
+    "log": []
+  },
+  "refused before the start": {
+    "resets": 1,
+    "collections": 0,
+    "schedule": "gone",
+    "log": [
+      "scheduled started preflight: Scheduled reset attempt started",
+      "scheduled unknown consume: The reset outcome is unknown. Check credits before trying again."
+    ]
+  },
+  "refused after the start": {
+    "resets": 1,
+    "collections": 0,
+    "schedule": "gone",
+    "log": [
+      "scheduled started preflight: Scheduled reset attempt started",
+      "scheduled unknown consume: The reset outcome is unknown. Check credits before trying again."
+    ]
+  },
+  "the account is ok": {
+    "resets": 1,
+    "collections": 0,
+    "schedule": "gone",
+    "log": [
+      "scheduled started preflight: Scheduled reset attempt started",
+      "scheduled succeeded provider_response: reset"
+    ]
+  },
+  "the account is verification_required": {
+    "resets": 0,
+    "collections": 0,
+    "schedule": {
+      "tried_again_after_s": 60,
+      "refusals": 0
+    },
+    "log": []
+  },
+  "the account is location_unsupported": {
+    "resets": 1,
+    "collections": 0,
+    "schedule": "gone",
+    "log": [
+      "scheduled started preflight: Scheduled reset attempt started",
+      "scheduled succeeded provider_response: reset"
+    ]
+  },
+  "the account is rate_limited": {
+    "resets": 1,
+    "collections": 0,
+    "schedule": "gone",
+    "log": [
+      "scheduled started preflight: Scheduled reset attempt started",
+      "scheduled succeeded provider_response: reset"
+    ]
+  },
+  "the account is suspended": {
+    "resets": 0,
+    "collections": 0,
+    "schedule": {
+      "tried_again_after_s": 60,
+      "refusals": 0
+    },
+    "log": []
+  },
+  "the account is blocked": {
+    "resets": 1,
+    "collections": 0,
+    "schedule": "gone",
+    "log": [
+      "scheduled started preflight: Scheduled reset attempt started",
+      "scheduled succeeded provider_response: reset"
+    ]
+  },
+  "the account is unknown_refusal": {
+    "resets": 1,
+    "collections": 0,
+    "schedule": "gone",
+    "log": [
+      "scheduled started preflight: Scheduled reset attempt started",
+      "scheduled succeeded provider_response: reset"
+    ]
+  },
+  "the account is needs_attention": {
+    "resets": 1,
+    "collections": 0,
+    "schedule": "gone",
+    "log": [
+      "scheduled started preflight: Scheduled reset attempt started",
+      "scheduled succeeded provider_response: reset"
+    ]
+  }
+}
