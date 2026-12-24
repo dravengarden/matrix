@@ -161,7 +161,8 @@ pub fn put(tx: &Tx<'_>, sender: &str, watch: &Watch) -> Result<()> {
     Ok(())
 }
 
-/// Refuse the commit that would add one too many.
+/// Refuse the commit that would begin one too many. Only for a new watch: one
+/// that moves between sessions is in no table for a while, and must arrive.
 ///
 /// # Errors
 /// When there are more than [`MOST`].

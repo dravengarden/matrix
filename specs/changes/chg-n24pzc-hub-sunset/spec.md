@@ -2399,7 +2399,8 @@ So the rules of the session stay as they are, and this one can move first.
   only when the session says that it had not sent the notice.
 - **Watches.** Whoever looks at the target says what it saw. The actor keeps the
   watch, the results that wait for others, the reminders, the end after a day and
-  the limit of 256. A notice and the end of its watches are one commit. The rules
+  the limit of 256. Only a new watch is refused at the limit. One that moves
+  between sessions always arrives. A notice and the end of its watches are one commit. The rules
   for waves are shared with the tasks of today (`notice_actor/wave.rs`).
 - **A replaced session** hands its open watches over by message. If the new one is
   gone, the watch comes back.
@@ -2426,7 +2427,11 @@ Before either is switched on:
    ledger.
 4. Notices that a replaced session never got go to the new one. Today
    `peer_notices/handoff.rs::relay_notices` does this. The actor does not yet.
-5. A failed first start is still tidied up through the Hub
+5. For format 14, a private read-only proof on the live Store that no ID occurs
+   twice, with counts only. In the ledger one key spans the five old tables: the
+   notice ID everywhere, and the delivery ID within a session. A duplicate would
+   fail the import, which leaves the notices in the main Store.
+6. A failed first start is still tidied up through the Hub
    (`note_startup_failure_cleanup`). Whoever gives the result arms it, as today.
 
 - Verified-by: `test:components/store/src/transcript/tests/notices.rs::the_rules_settle_the_notices_as_the_main_store_does`

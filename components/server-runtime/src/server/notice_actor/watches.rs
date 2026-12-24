@@ -217,14 +217,19 @@ impl Turn<'_> {
                     return self.say_to(&watch.target, ToSession::End { work });
                 }
                 self.hold(work)?;
-                return self.keep_watching(watch);
+                self.expire(&watch)?;
+                // It began long ago: a full Home takes it too.
+                self.changes.push(Change::PutWatch(watch));
+                return Ok(());
             }
             Event::Back(watch) => {
                 if at.is_some() {
                     return Ok(());
                 }
                 self.hold(lease(&watch))?;
-                return self.keep_watching(watch);
+                self.expire(&watch)?;
+                self.changes.push(Change::PutWatch(watch));
+                return Ok(());
             }
             Event::Command(Command::Flush) => return self.release(&mut facts),
             Event::Wave => {
@@ -318,7 +323,7 @@ impl Turn<'_> {
             return Ok(());
         }
         self.state.clear_generation = self.state.clear_generation.max(clear_generation);
-        self.keep_watching(Watch {
+        let watch = Watch {
             work: work(self.session, &target, &prompt).id,
             target,
             prompt,
@@ -330,17 +335,18 @@ impl Turn<'_> {
             offered: false,
             result: None,
             reminders: Reminders::default(),
-        })
+        };
+        self.expire(&watch)?;
+        self.changes.push(Change::BeginWatch(watch));
+        Ok(())
     }
 
-    fn keep_watching(&mut self, watch: Watch) -> Result<()> {
+    fn expire(&mut self, watch: &Watch) -> Result<()> {
         let expire = Wake::Expire {
             target: watch.target.clone(),
             prompt: watch.prompt.clone(),
         };
-        self.wake(watch.started_at_ms.saturating_add(LONGEST_MS), &expire)?;
-        self.changes.push(Change::PutWatch(watch));
-        Ok(())
+        self.wake(watch.started_at_ms.saturating_add(LONGEST_MS), &expire)
     }
 
     /// The watch came from another session, which had the lease until now.
