@@ -666,7 +666,8 @@
   "components/server-runtime/src/server/home_domains.rs": {
     "call:move_catalog": 1,
     "call:move_experiments": 1,
-    "call:move_receipts": 1
+    "call:move_receipts": 1,
+    "call:settle_catalog": 1
   },
   "components/server-runtime/src/server/library.rs": {
     "call:begin_archive": 1,
@@ -1385,6 +1386,7 @@
   },
   "components/store/src/store/agents/home/copy.rs": {
     "call:put_catalog": 1,
+    "call:put_position": 2,
     "call:record_approval": 1,
     "call:record_audit": 1,
     "call:repair_catalog": 2,
@@ -1395,6 +1397,9 @@
     "call:put_main_catalog": 1,
     "call:repair_catalog": 1,
     "call:repair_main_catalog": 1
+  },
+  "components/store/src/store/agents/home/restored.rs": {
+    "call:repair_catalog": 1
   },
   "components/store/src/store/agents/replacement.rs": {
     "call:commit_catalog": 1,
@@ -1584,7 +1589,7 @@
     "sql:insert_into:settings": 1
   },
   "components/store/src/store/ledger_place.rs": {
-    "call:set_moved_mark": 8,
+    "call:set_moved_mark": 9,
     "call:write_main": 1
   },
   "components/store/src/store/library/documents.rs": {

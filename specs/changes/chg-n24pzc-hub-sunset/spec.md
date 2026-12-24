@@ -1998,7 +1998,9 @@ If the process ends or the commit fails between 2 and 3, the ledger decides. The
 start, or the next use of the copy, makes the copy equal and records the journal once.
 A caller that goes away does not stop its actor, so the repair first passes a command
 through the lane of that owner's actor and reads the ledger after it. A copy that
-differs refuses one change and is repaired by the next use.
+differs refuses one change and is repaired by the next use. At a start, a copy that is not
+an earlier state of this ledger is not repaired but refused, see "After a restore" in
+`domains.md`.
 Changes of the catalog run one at a time. A change that alters no row stays in the
 main Store.
 
