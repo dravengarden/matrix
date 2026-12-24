@@ -210,7 +210,7 @@ impl Hub {
         }
     }
 
-    fn mark_output(&self, session_id: &str, mark: MovedMark) {
+    pub(super) fn mark_output(&self, session_id: &str, mark: MovedMark) {
         let write = StoreWrite::Moved {
             session_id: session_id.to_owned(),
             mark,

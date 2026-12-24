@@ -114,6 +114,15 @@ impl RuntimeHighwaters {
         1
     }
 
+    /// The last projected event of every worker of the session.
+    fn of_session(&self, session_id: &str) -> Vec<(String, u64)> {
+        let table = self.inner.lock();
+        let entries = table.entries.iter().filter(|((id, _), _)| id == session_id);
+        entries
+            .map(|((_, epoch), (seq, _))| (epoch.clone(), *seq))
+            .collect()
+    }
+
     #[cfg(test)]
     pub(super) fn is_empty(&self) -> bool {
         self.inner.lock().entries.is_empty()
@@ -124,6 +133,44 @@ impl super::RemoteRuntime {
     /// The ledger has more events of moved sessions than were acknowledged.
     pub fn output_stored(&self) {
         let _ = self.shared.notify.send(());
+    }
+
+    /// The last event that was projected of each worker of the session, for a
+    /// handover of its transcript. Hold the session's advance gate.
+    ///
+    /// # Errors
+    /// With the reason why the session has to stay where it is for now.
+    pub fn output_positions(&self, session_id: &str) -> Result<Vec<(String, u64)>, &'static str> {
+        let shared = &self.shared;
+        if shared.shutdown.load(Ordering::Acquire) {
+            return Err("machine_not_connected");
+        }
+        let positions = shared.highwaters.lock().of_session(session_id);
+        let worker = shared.workers.lock().get(session_id).cloned();
+        let Some(worker) = worker else {
+            return Ok(positions);
+        };
+        if worker.current_turn_id.is_some()
+            || worker.pending_prompt_count > 0
+            || !worker.pending_permissions.is_empty()
+            || matches!(worker.state, WorkerState::Starting | WorkerState::Busy)
+            || pending_prompt_for(shared, session_id)
+        {
+            return Err("busy");
+        }
+        if shared.hub.worker_pins(session_id) != Some(0) {
+            return Err("background_work");
+        }
+        let epoch = &worker.worker_epoch;
+        let key = (session_id.to_owned(), epoch.clone());
+        if shared.unresolved_highwater_floors.lock().contains_key(&key) {
+            return Err("output_unresolved");
+        }
+        // Its next event could be any, so a gap would not be seen.
+        if !positions.iter().any(|(known, _)| known == epoch) {
+            return Err("worker_position_unknown");
+        }
+        Ok(positions)
     }
 
     /// Share a per-machine highwater table across consecutive connections for
@@ -439,9 +486,15 @@ pub(super) async fn send_stored_acks<W: AsyncWrite + Unpin + Send>(
     writer: &mut W,
 ) -> Result<()> {
     let due: Vec<_> = {
+        let highwaters = std::sync::Arc::clone(&shared.highwaters.lock());
         let mut sent = shared.stored_acks.lock();
         let due = sent.iter_mut().filter_map(|(key, sent)| {
-            let durable = shared.hub.durable_output(&key.0, &key.1);
+            let durable = if shared.hub.output_is_in_ledger(&key.0) {
+                shared.hub.durable_output(&key.0, &key.1)
+            } else {
+                // Back in the main Store, where a projected event counts.
+                highwaters.get(key).unwrap_or(0)
+            };
             (durable > *sent).then(|| {
                 *sent = durable;
                 (key.clone(), durable)

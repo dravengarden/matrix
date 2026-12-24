@@ -20,6 +20,8 @@
 //! in between belongs to the cleared conversation: the Hub forgets it, and it gets
 //! no row here.
 
+mod hand_over;
+
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::pin::Pin;
 use std::sync::Arc;
@@ -242,6 +244,9 @@ pub(super) struct MovedLane {
     /// Barriers over all sessions, with how many sessions they still wait for.
     fences: HashMap<u64, (StoreWrite, usize)>,
     next_fence: u64,
+    /// The sessions whose transcript is being handed over, with the writes that
+    /// came meanwhile.
+    aside: HashMap<String, Vec<StoreWrite>>,
     jobs: JoinSet<Done>,
     running: HashMap<Id, Job>,
 }
@@ -268,6 +273,7 @@ impl MovedLane {
             passive: passive::Pending::default(),
             fences: HashMap::new(),
             next_fence: 0,
+            aside: HashMap::new(),
             jobs: JoinSet::new(),
             running: HashMap::new(),
         }
@@ -347,7 +353,9 @@ impl MovedLane {
         let bytes = crate::core::estimated_store_write_bytes(&write);
         match write {
             StoreWrite::AppendEvent(envelope) => self.append(&id, envelope, bytes),
-            StoreWrite::Moved { mark, .. } => self.mark(&id, mark),
+            StoreWrite::Moved { mark, .. } if !matches!(mark, MovedMark::SetAside(_)) => {
+                self.mark(&id, mark);
+            }
             StoreWrite::FreezeLineagePrefix { before_seq, .. } => {
                 self.change(&id, Change::Freeze { before_seq });
                 self.push(&id, Item::Write(Box::new(write)), bytes);
@@ -468,7 +476,7 @@ impl MovedLane {
                 }
             }
             MovedMark::Abort => self.hold(id, "the projection of a worker event stopped"),
-            MovedMark::Resume => {}
+            MovedMark::Resume | MovedMark::SetAside(_) | MovedMark::Keep(_) => {}
             MovedMark::Cleared { applied } => self.push(id, Item::Ended { applied }, 0),
         }
     }
@@ -1124,6 +1132,7 @@ fn needs_rows(write: &StoreWrite) -> bool {
         || matches!(
             write,
             StoreWrite::ClearEvents { .. }
+                | StoreWrite::Moved { .. }
                 | StoreWrite::FreezeLineagePrefix { .. }
                 | StoreWrite::Barrier { .. }
         )

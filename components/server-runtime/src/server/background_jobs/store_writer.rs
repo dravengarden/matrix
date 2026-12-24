@@ -1222,7 +1222,7 @@ async fn write_until_closed(
             }
         }
         let written = if let Some(lane) = &mut lane {
-            let batch: Vec<_> = batch.into_iter().filter_map(|one| lane.take(one)).collect();
+            let batch = lane.take_batch(batch, &mut reducer, &mut queue.passive);
             apply_released(lane, &store, &mut reducer, &mut queue, batch, acks.as_ref()).await
         } else {
             apply_store_batch_with_acks(&store, &mut reducer, &mut queue, batch, acks.as_ref())
@@ -1233,6 +1233,13 @@ async fn write_until_closed(
                 retry_backoff_ms = IDLE_RETRY_INITIAL_MS;
             }
         } else {
+            health.mark_failed_batch();
+        }
+    }
+    if let Some(lane) = &mut lane {
+        let left = lane.end_handovers();
+        let left = lane.take_batch(left, &mut reducer, &mut queue.passive);
+        if !apply_released(lane, &store, &mut reducer, &mut queue, left, acks.as_ref()).await {
             health.mark_failed_batch();
         }
     }
@@ -1455,6 +1462,22 @@ async fn apply_store_batch_with_acks(
                         .insert((env.session_id.clone(), env.seq), quota);
                 }
                 apply_append_event(store, reducer, queue, env).await;
+            }
+            StoreWrite::Moved {
+                session_id,
+                mark: crate::core::MovedMark::SetAside(report),
+            } => {
+                ok &= queue
+                    .drain_barrier(store, reducer, acks, Some(&session_id))
+                    .await
+                    .all_ok;
+                // Without a report whoever waits for it gives up.
+                if !queue.is_quarantined(&session_id)
+                    && !queue.has_uncommitted_for(&session_id)
+                    && !queue.lost_writes_before(&session_id, u64::MAX)
+                {
+                    report.stored(reducer.open_rows(&session_id));
+                }
             }
             StoreWrite::ClearEvents { ref session_id, .. } => {
                 queue.passive.usage(session_id, None);

@@ -94,9 +94,11 @@ mod hub_superagent;
 mod hub_sync;
 mod mobile_review;
 mod moved_output;
+mod output_handover;
 mod output_pause;
 mod stored_queue;
 use mobile_review::*;
+pub use output_handover::{Aside, AsideReport, Keeper, OpenRows};
 pub use output_pause::{OUTPUT_LOST, OUTPUT_NOT_REPEATED, OUTPUT_NOT_STORED};
 pub(crate) use output_pause::{Offer, Worker as OutputWorker};
 pub use stored_queue::{NOT_STORED, SaveTicket};
@@ -1348,6 +1350,10 @@ pub enum MovedMark {
     /// The Clear that somebody waited for is over. `applied` says that the Hub
     /// has forgotten all rows before this mark.
     Cleared { applied: bool },
+    /// Write what came before, and then set aside what comes for the session.
+    SetAside(#[serde(skip)] AsideReport),
+    /// Give what was set aside to whom keeps the transcript now.
+    Keep(#[serde(skip)] Keeper),
 }
 
 /// Persistence intent sent on the write-behind channel from `Hub` to the

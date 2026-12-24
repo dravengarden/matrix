@@ -9,7 +9,7 @@ use super::*;
 use crate::agent_model::Event;
 use crate::core::{PersistenceHealth, StoreSink};
 use crate::server::background_jobs::run_store_writer_with_lane;
-use crate::store::fixtures::{TranscriptHome, session};
+use crate::store::fixtures::{SqliteWriteLatch, TranscriptHome, session};
 use crate::transcript::writer::Output;
 
 const WORKS: u8 = 0;
@@ -120,14 +120,17 @@ impl Running {
             reports: tell,
             limits,
         };
-        let writer = tokio::spawn(run_store_writer_with_lane(
+        // A test can stop the writer at one place.
+        let latch = SqliteWriteLatch::current();
+        let writer = run_store_writer_with_lane(
             store.clone(),
             rx,
             Arc::new(PersistenceHealth::default()),
             stopped,
             Some(acks.clone()),
             Some(lane),
-        ));
+        );
+        let writer = tokio::spawn(SqliteWriteLatch::scope_optional(latch, writer));
         Self {
             sink,
             acks,
@@ -557,6 +560,41 @@ async fn a_notice_is_given_back_only_after_the_rows_before_it() {
     assert_eq!(answer.await.unwrap(), Ok(false), "it had arrived");
     let state = world.store.texts(NOTICE_STATE).await;
     assert!(state[0].ends_with(" 1"), "{state:?}");
+    world.stop().await;
+}
+
+/// The same inside the real writer: the ledger was read for the release and said
+/// that there is no echo, and now the echo comes, before the release commits.
+/// Its row waits, so what was read stays true until the claim is released.
+/// Nothing but the store queue releases a claim.
+#[tokio::test]
+async fn an_echo_during_a_release_is_stored_after_it() {
+    let mut world = world(Limits::default()).await;
+    dispatched(&world).await;
+    world.stop().await;
+    let latch = SqliteWriteLatch::new("notice_delivery::update_pending_with_notice_ops");
+    let start = async { Running::start(&world.store, &world.home, &world.mode, world.limits) };
+    let next = latch.scope(start).await;
+    world.sink = Some(next.sink);
+    (world.acks, world.reports) = (next.acks, next.reports);
+    (world.writer, world._shutdown) = (next.writer, next.shutdown);
+
+    let (ack, answer) = world.acks.allocate();
+    world.send(give_back(ack));
+    latch.reached().await;
+    world.send(echo(1));
+    world.row("other", 1);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(world.stored("moved").await.0, 1, "the echo waits");
+    assert_eq!(world.store.texts(NOTICE_STATE).await, ["enqueued "]);
+    latch.release();
+    assert_eq!(soon(answer).await, Ok(true), "it had not arrived");
+    assert_eq!(world.barrier(Some("moved")).await, Ok(true));
+    assert_eq!(world.stored("moved").await.0, 2);
+    // A second receipt of the same return finds the echo and releases nothing.
+    let (ack, answer) = world.acks.allocate();
+    world.send(give_back(ack));
+    assert_eq!(soon(answer).await, Ok(false));
     world.stop().await;
 }
 

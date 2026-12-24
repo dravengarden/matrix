@@ -15,6 +15,13 @@ impl Pending {
         }
     }
 
+    /// Take over the usage of a session.
+    pub fn take_from(&mut self, other: &mut Self, session: &str) {
+        if let Some(usage) = other.0.remove(session) {
+            self.0.insert(session.to_owned(), usage);
+        }
+    }
+
     pub fn observe(&mut self, env: &Envelope) -> Option<Vec<u8>> {
         match &env.event {
             Event::Update { update } => match update["sessionUpdate"].as_str() {

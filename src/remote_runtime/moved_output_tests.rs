@@ -112,6 +112,8 @@ impl World {
                     MovedMark::Abort => "abort".to_owned(),
                     MovedMark::Resume => "resume".to_owned(),
                     MovedMark::Cleared { applied } => format!("cleared {applied}"),
+                    MovedMark::SetAside(_) => "set aside".to_owned(),
+                    MovedMark::Keep(_) => "keep".to_owned(),
                 }),
                 _ => {}
             }
