@@ -2,6 +2,7 @@
 //! `workflow_events`, and `workflow_notices`.
 
 use crate::store::observed_sql as sql;
+use crate::store::session_fence::HAS_LEFT;
 use anyhow::Result;
 
 use super::types::{
@@ -390,6 +391,15 @@ macro_rules! workflow_queries_impl {
                         return Ok(AdmitWorkflowOutcome::IdempotentReplay(Box::new(record)));
                     }
                     return Ok(AdmitWorkflowOutcome::OperationConflict);
+                }
+
+                let left: bool = sql::query_scalar(HAS_LEFT)
+                    .bind(&req.parent_session_id)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                if left {
+                    sql::rollback(tx).await?;
+                    return Ok(AdmitWorkflowOutcome::ParentHasMoved);
                 }
 
                 let session_active: i64 = sql::query_scalar(

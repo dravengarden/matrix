@@ -14,7 +14,7 @@ use crate::{
     store::{
         NoticeDeliveryState as State, NoticeDispatchProvenance, StorageBackend, Store,
         ledger_place::{Domain, Place},
-        managed_calls::{kind_key, kind_table},
+        managed_calls::{kind_key, kind_table, trusted_origin_list},
         observed_sql as sql,
     },
 };
@@ -473,6 +473,7 @@ impl Domain for NoticeTables {
             }
             row.left_as = left.map(|left| left.code().to_owned());
         }
+        store.every_copy_has_a_row().await?;
         rows.sort_unstable();
         Ok(rows)
     }
@@ -530,6 +531,42 @@ impl Domain for NoticeTables {
 }
 
 impl Store {
+    /// A queue may have copies of notices, as the last Controller left them. Without a
+    /// row nobody would ever decide about such a copy, and the messages behind it would
+    /// wait for ever.
+    async fn every_copy_has_a_row(&self) -> Result<()> {
+        let StorageBackend::Sqlite(db) = &self.backend else {
+            bail!("only the notices of a SQLite Store move")
+        };
+        for (kind, _) in MOVES {
+            // A client may have used such an ID for a message of its own.
+            let ours = if kind.rebindable() {
+                let origins = trusted_origin_list(kind);
+                format!("AND json_extract(row.value,'$.origin') IN ({origins})")
+            } else {
+                String::new()
+            };
+            let alone = format!(
+                "SELECT json_extract(row.value,'$.cmid') AS copy
+                 FROM sessions s, json_each(s.queue) row
+                 WHERE s.deleted_at_ms IS NULL AND instr(copy,$1)=1 {ours}
+                     AND NOT EXISTS(SELECT 1 FROM {} notice
+                         WHERE notice.parent_session_id=s.id AND {}=copy)
+                 LIMIT 1",
+                kind_table(kind),
+                kind_key(kind, Some("notice")),
+            );
+            let alone: Option<String> = sql::query_scalar(&alone)
+                .bind(kind.prefix())
+                .fetch_optional(&db.pool)
+                .await?;
+            if let Some(copy) = alone {
+                bail!("the queued notice {copy} has no row");
+            }
+        }
+        Ok(())
+    }
+
     /// Whether a notice that no worker ever got can still be told by its row, and
     /// under its own ID.
     async fn can_be_told(&self, row: &Imported) -> Result<()> {

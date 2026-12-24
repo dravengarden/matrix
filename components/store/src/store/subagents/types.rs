@@ -286,6 +286,8 @@ pub enum AdmitSubagentStartOutcome {
     Replayed(Box<SubagentSessionRecord>),
     OperationConflict,
     AccountUnavailable,
+    /// The parent's actor cannot start one yet.
+    ParentHasMoved,
     ParentActiveLimit,
     ParentTotalLimit,
     MachineActiveLimit,

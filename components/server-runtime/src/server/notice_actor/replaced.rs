@@ -276,7 +276,7 @@ impl Turn<'_> {
             self.state.owed.drained = self.state.owed.drained.max(Some(revision));
             self.pay(all)
         } else {
-            self.answer_host(!drained(all));
+            self.answer_host(!self.drained(all));
             Ok(())
         }
     }
@@ -289,8 +289,15 @@ impl Turn<'_> {
     fn follows(&self, all: &[Entry]) -> bool {
         let by = self.state.handoff.as_ref();
         let by = by.and_then(|handoff| handoff.by.as_deref());
-        !all.iter()
-            .any(|entry| entry.passed_to().is_some_and(|to| Some(to) != by))
+        let watches = self.state.leaving.iter().map(|one| one.to.as_str());
+        let notices = all.iter().filter_map(Leaving::passed_to);
+        notices.chain(watches).all(|to| Some(to) == by)
+    }
+
+    /// Held and uncertain notices do not count: nothing more comes of them.
+    fn drained(&self, all: &[Entry]) -> bool {
+        let leaves = |entry: &Entry| entry.passed_to().is_some() || entry.asked_for();
+        self.state.leaving.is_empty() && !all.iter().any(leaves)
     }
 
     /// Give the session the answers that are true now. `all`: every open notice.
@@ -300,7 +307,7 @@ impl Turn<'_> {
             let revision = self.state.owed.following.take();
             answers.extend(revision.map(|revision| Answer::Following { revision }));
         }
-        if drained(all) {
+        if self.drained(all) {
             let revision = self.state.owed.drained.take();
             answers.extend(revision.map(|revision| Answer::Drained { revision }));
         }
@@ -319,9 +326,4 @@ impl Turn<'_> {
         }
         Ok(())
     }
-}
-
-/// Held and uncertain notices do not count: nothing more comes of them.
-fn drained(all: &[Entry]) -> bool {
-    !(all.iter()).any(|entry| entry.passed_to().is_some() || entry.asked_for())
 }

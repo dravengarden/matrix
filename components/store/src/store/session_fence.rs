@@ -26,6 +26,40 @@ pub(in crate::store) const COLUMNS: [&str; 4] = ["queue", "drafts", "title", "co
 /// row that is there may go, because all of them were settled before the move.
 pub(in crate::store) const TABLES: [&str; 2] = ["session_draft_transfers", "scheduled_wakeups"];
 
+/// New work of a session starts with a row here, and the session is named in
+/// one of these columns. A row that is there may change and go, so that nothing
+/// is kept from its end. `session_work_leases` is no such table: its owner
+/// writes it anew at a start, for work that did start. `take_work_lease` asks
+/// for the mark itself.
+pub(in crate::store) const WORK: [(&str, &[&str]); 9] = [
+    (
+        "managed_agent_calls",
+        &["parent_session_id", "child_session_id"],
+    ),
+    ("managed_call_approvals", &["parent_session_id"]),
+    ("background_commands", &["session_id"]),
+    (
+        "subagent_sessions",
+        &["parent_session_id", "child_session_id"],
+    ),
+    ("swarms", &["coordinator_session_id"]),
+    ("swarm_members", &["session_id"]),
+    ("workflows", &["parent_session_id"]),
+    ("workflow_agents", &["parent_session_id", "session_id"]),
+    ("peer_watches", &["sender", "target"]),
+];
+
+/// Whether the session of `$1` has a mark. PostgreSQL never has one. Ask in the
+/// transaction that would start the work, so that the caller gets a reason and
+/// not the error of a trigger.
+pub(in crate::store) const HAS_LEFT: &str = "SELECT EXISTS(SELECT 1 FROM settings \
+     WHERE key = 'session_ledger:session:' || CAST($1 AS TEXT))";
+
+/// The code and the text of a refusal of new work.
+pub const HAS_MOVED: &str = "session_has_moved";
+pub const NO_NEW_WORK: &str = "this session has moved to the new session store, which cannot \
+     start calls, commands, subagents, workflows or watches yet; nothing was started";
+
 /// Whether this write failed because its session has left the main Store.
 #[must_use]
 pub fn is_fenced_session_error(error: &anyhow::Error) -> bool {
@@ -65,6 +99,20 @@ pub async fn install(db: &mut SqliteConnection) -> Result<()> {
             triggers.push(create(&name, &on, "NEW.session_id", ""));
         }
     }
+    for (table, columns) in WORK {
+        for column in columns {
+            let name = format!("{table}_new_{column}");
+            let on = format!("INSERT ON {table}");
+            triggers.push(create(&name, &on, &format!("NEW.{column}"), ""));
+        }
+    }
+    // A handoff gives an open watch to another session: new work for that one.
+    triggers.push(create(
+        "peer_watches_handoff",
+        "UPDATE OF sender ON peer_watches",
+        "NEW.sender",
+        "NEW.sender IS NOT OLD.sender AND ",
+    ));
     for trigger in triggers {
         sql::query(&trigger)
             .execute(&mut *db)

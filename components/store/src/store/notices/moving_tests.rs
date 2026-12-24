@@ -2,10 +2,12 @@
 use super::*;
 use crate::{
     actor_ledger::{Connection, HomeWriter, RecoveryEvidence, Startup},
+    agent_model::NoticeKind,
     managed_calls::lifecycle::State,
     store::{
         fixtures::{managed_call, managed_call_in, session, workflow},
         ledger_place::DomainPlace,
+        managed_calls::trusted_origin_list,
         preferences::faults::failing_at,
         workflows::types::AdmitWorkflowOutcome,
     },
@@ -208,6 +210,36 @@ async fn one_format_alone_moves_nothing() {
     assert_eq!(start.places().await, [DomainPlace::Main; 5]);
 }
 
+/// What a start of this release does with a host that would allow all of them: the
+/// formats are not among those that it writes.
+#[tokio::test]
+async fn a_start_of_this_release_moves_no_work() {
+    let start = Start::new().await;
+    let floor = start.dir.path().join("floor");
+    let dump = |db: &Connection| {
+        let mut all = db.prepare("SELECT name||coalesce(sql,'') FROM sqlite_schema ORDER BY 1")?;
+        let all = all.query_map([], |row| row.get(0))?;
+        Ok(all.collect::<Result<Vec<String>, _>>()?)
+    };
+    let (main, home) = (dump(&start.db).unwrap(), start.ledger.read(dump).unwrap());
+    for format in ledger_format::NOTICE_WRITERS {
+        assert!(!ledger_format::WRITES.contains(format), "{format}");
+    }
+    let waits = start.store.hold_notices_at_start(Some(&floor)).await;
+    assert!(waits.unwrap().is_none(), "nothing waits");
+    let hold = start.store.hold_notices().unwrap();
+    let directory = start.dir.path().join("home");
+    let moved = start
+        .store
+        .move_notices(&hold, &directory, &start.ledger, &floor);
+    let refused = format!("{:#}", moved.await.unwrap_err());
+    assert!(refused.contains("rollback_release_unverified"), "{refused}");
+    assert_eq!(start.places().await, [DomainPlace::Main; 5]);
+    assert_eq!(start.takes(), [true; 5]);
+    assert_eq!(dump(&start.db).unwrap(), main);
+    assert_eq!(start.ledger.read(dump).unwrap(), home);
+}
+
 /// What a later start finds out before anything else, with the Home still closed.
 #[tokio::test]
 async fn a_start_finds_them_where_they_are() {
@@ -288,4 +320,37 @@ async fn a_start_finds_them_where_they_are() {
     store.locate_notices(None, Some(&floor)).await.unwrap();
     let places = store.notice_places().await.map(|(_, place)| place);
     assert_eq!(places, [DomainPlace::Lost; 5]);
+}
+
+/// Nobody could decide about a queued copy without a row, so nothing moves until it has
+/// left the queue. A message of a client with such an ID is no copy.
+#[tokio::test]
+async fn a_queued_copy_without_its_row_keeps_everything_where_it_is() {
+    let start = Start::new().await;
+    let hold = start.store.hold_notices().unwrap();
+    let queue = |rows: &str| {
+        let change = "UPDATE sessions SET queue=? WHERE id='a'";
+        start.db.execute(change, [rows]).unwrap();
+    };
+    let origin = trusted_origin_list(NoticeKind::Peer);
+    let peer = format!(
+        r#"[{{"id":"1","text":"x","cmid":"session-notice:gone","origin":{}}}]"#,
+        origin.trim_matches('\'')
+    );
+    let run = r#"[{"id":"1","text":"x","cmid":"m"},
+        {"id":"2","text":"x","cmid":"workflow-notice:gone"}]"#;
+    for copy in [run, &peer] {
+        queue(copy);
+        let refused = start.moves(&hold).await.unwrap_err();
+        assert!(format!("{refused:#}").contains("has no row"), "{refused:#}");
+        assert_eq!(start.places().await, [DomainPlace::Main; 5]);
+        assert_eq!(start.takes(), [true; 5]);
+    }
+    queue(
+        r#"[{"id":"1","text":"x","cmid":"m"},{"id":"2","text":"x"},
+            {"id":"3","text":"x","cmid":"session-notice:mine","origin":{"kind":"owner"}},
+            {"id":"4","text":"x","cmid":"session-notice:old"}]"#,
+    );
+    start.moves(&hold).await.unwrap();
+    assert_eq!(start.places().await, [DomainPlace::Home; 5]);
 }

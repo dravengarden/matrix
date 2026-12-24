@@ -2,6 +2,7 @@
 //! automation. They hold the session like any other row of `session_work`.
 use anyhow::{Context as _, Result};
 
+use crate::store::session_fence::HAS_LEFT;
 use crate::store::{StorageBackend, Store, sql};
 
 macro_rules! both {
@@ -25,7 +26,7 @@ const AGAIN: &str = "ON CONFLICT (session_id, work_kind, work_id) DO NOTHING";
 
 impl Store {
     /// Hold a session for new work, before that work starts. `false` if the
-    /// session is gone or in the Trash. Trash locks the same row, so one of
+    /// session is gone, in the Trash or has moved to an actor. Trash locks the same row, so one of
     /// the two sees the other.
     pub async fn take_work_lease(&self, session: &str, kind: &str, work: &str) -> Result<bool> {
         both!(self, db, begin, deleted, {
@@ -39,6 +40,14 @@ impl Store {
             .fetch_optional(&mut *tx)
             .await?;
             if open.is_none() {
+                sql::rollback(tx).await?;
+                return Ok(false);
+            }
+            let left: bool = sql::query_scalar(HAS_LEFT)
+                .bind(session)
+                .fetch_one(&mut *tx)
+                .await?;
+            if left {
                 sql::rollback(tx).await?;
                 return Ok(false);
             }

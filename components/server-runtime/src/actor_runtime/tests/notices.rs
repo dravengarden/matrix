@@ -1014,13 +1014,71 @@ async fn a_watch_is_not_lost_on_its_way() -> Result<()> {
     assert_eq!(count(&host), 0);
     settle(&host).await?;
     assert_eq!(count(&host), 1);
-    assert_eq!(sessions(&host).held.len(), 1, "it has its lease again");
+    let work = watches::work("s", "t", "p").id;
+    assert!(!sessions(&host).ended.contains(&work), "it has its lease");
     give(&host, "gone", &Command::Forget).await?;
     settle(&host).await?;
     assert_eq!(count(&host), 0);
-    let work = watches::work("s", "t", "p").id;
     assert!(session(&host, "session:t").ended.contains(&work));
     host.shutdown().await?;
+    Ok(())
+}
+
+/// A session is purged as soon as its notices say that nothing is on its way. The
+/// ledger then drops every message that it sent and nobody took yet.
+#[tokio::test]
+async fn a_purge_after_a_move_loses_no_watch() -> Result<()> {
+    for by_session in [false, true] {
+        let dir = tempdir()?;
+        let host = home(dir.path()).await?;
+        for n in 0..2 {
+            let begin = Command::Watch(begin("t", &format!("p{n}")));
+            give(&host, &format!("b{n}"), &begin).await?;
+            let moved = Command::Watch(Watches::Move {
+                target: "t".into(),
+                prompt: format!("p{n}"),
+                to: "b".into(),
+                born_ms: 7,
+            });
+            give(&host, &format!("m{n}"), &moved).await?;
+        }
+        if by_session {
+            session_does(&host, "drain", Does::Drain(1)).await?;
+        }
+        let mut waited = 0;
+        loop {
+            let may_go = if by_session {
+                let drained = HandoffAnswer::Drained { revision: 1 };
+                sessions(&host).answers.contains(&drained)
+            } else {
+                let drain = Command::Drain { revision: 1 };
+                give(&host, &format!("d{waited}"), &drain).await? == Reply::Done
+            };
+            if may_go {
+                break;
+            }
+            if count(&host) == 0 {
+                assert!(sessions(&host).ended.is_empty(), "it holds its leases");
+            }
+            waited += 1;
+            assert!(waited < 100, "it never ends");
+            due_now(&host)?;
+            host.deliver_due().await?;
+        }
+        host.replay_journal(RecoveryEvidence {
+            deleted: &[ACTOR, SESSION],
+            revoked: &[],
+        })?;
+        settle(&host).await?;
+        assert_eq!(
+            host.scalar("SELECT count(*) FROM core_watches_rows WHERE sender='b'"),
+            2,
+            "by the session: {by_session}"
+        );
+        assert_eq!(session(&host, "session:b").held.len(), 2);
+        assert!(session(&host, "session:t").ended.is_empty());
+        host.shutdown().await?;
+    }
     Ok(())
 }
 
