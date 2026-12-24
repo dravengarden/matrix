@@ -781,13 +781,14 @@ impl Hub {
     fn trash_deletion_allowed(&self, meta: &SessionMeta) -> Result<(), String> {
         if let Some(reason) = self.inner.trash_unchecked.get() {
             return Err(format!(
-                "Sessions in Trash cannot be deleted permanently now: {reason}"
+                "Sessions in Trash cannot be deleted permanently until Matrix has restarted \
+                 and checked them: {reason}"
             ));
         }
         if meta.trash_kept {
             return Err(format!(
-                "\"{}\" is kept because a backup was restored and only one copy had it in \
-                 Trash. Restore it first; then it can be deleted.",
+                "\"{}\" cannot be deleted permanently yet: after a backup was restored, only \
+                 one copy had it in Trash. Restore it first, then delete it.",
                 meta.title
             ));
         }

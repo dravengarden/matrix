@@ -124,7 +124,10 @@ async fn agrees(server: &Server, expected: &BTreeMap<String, Mark>, when: &str) 
         let claimed = may_delete(server, id);
         if mark.kept {
             let reason = claimed.unwrap_err();
-            assert!(reason.contains("a backup was restored"), "{reason}");
+            assert!(
+                reason.contains("Restore it first, then delete it"),
+                "{reason}"
+            );
         } else {
             // Without `b1`, which went with it once.
             assert_eq!(claimed.unwrap(), [id.clone()], "{when}");
@@ -293,7 +296,7 @@ async fn nothing_is_deleted_while_the_marks_cannot_be_compared() {
     let server = Server::start(dir).await;
     assert!(is_home(&server).await);
     let reason = may_delete(&server, "b").unwrap_err();
-    assert!(reason.contains("cannot be deleted permanently now"));
+    assert!(reason.contains("until Matrix has restarted"));
     server.close().await;
     // Once they can be compared, what was refused is allowed.
     let db = Connection::open(&ledger).unwrap();

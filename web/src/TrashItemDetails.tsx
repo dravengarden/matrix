@@ -62,8 +62,8 @@ export function TrashItemDetails({
       </Typography>
       {kept && (
         <Typography variant="body2" color="warning.main">
-          Kept: a backup was restored, and only one copy had this session in Trash. It is not
-          deleted automatically. Restore it to use it or to delete it.
+          Kept: after a backup was restored, only one copy had this session in Trash. It is not
+          deleted automatically. To delete it, restore it first, then delete it.
         </Typography>
       )}
       {deadline !== null && !kept && (

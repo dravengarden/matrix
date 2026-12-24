@@ -997,7 +997,8 @@ mod tests {
             .await
             .unwrap();
 
-        delete_now(state, "kept").unwrap_err();
+        let refused = delete_now(state, "kept").unwrap_err();
+        assert!(refused.ends_with("Restore it first, then delete it."));
         let both = ["other".into(), "kept".into()];
         purge(state, &owner(), &RequestCaller::Person, &[], &both).unwrap_err();
         let (sessions, _) = state.hub.trash_contents();

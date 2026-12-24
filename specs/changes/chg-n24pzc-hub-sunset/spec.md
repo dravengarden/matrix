@@ -1534,7 +1534,8 @@ settled:
 No permanent deletion takes a *kept* session: not the retention, not the
 deletion of its folder or of the session it went with, and not a direct one. This
 is an exception to the retention time, and only a restore can cause it. The list
-shows it as kept, with the reason. Once its user has restored it, it is like any
+shows it as kept, with the reason, and a refused deletion tells the user to restore
+it first and then delete it. Once its user has restored it, it is like any
 other session. A mark is never taken away, so no timer becomes due and nothing is
 sent; no worker starts.
 
