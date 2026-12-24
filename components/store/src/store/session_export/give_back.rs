@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use super::{Dispatch, Store, StoredSession, Transfer, read, sql};
 use crate::model::QueuedMessage;
-use crate::store::session_fence;
+use crate::store::{session_agents::mirror_sqlite, session_fence};
 
 /// What the main Store gets. Everything else in it is current: the Hub went on
 /// writing it.
@@ -94,6 +94,7 @@ impl Store {
         .await
         .context("write the row of a returned session")?;
         ensure!(changed.rows_affected() == 1, "the session is gone");
+        mirror_sqlite(&mut tx, session).await?;
         for (prefix, value) in &back.settings {
             sql::query(
                 "INSERT INTO settings(key,value) VALUES($1,$2)

@@ -623,6 +623,8 @@ mod tests {
         "components/store/src/store/push_subscriptions.rs",
         // Join a session with the name of its owner.
         "components/store/src/store/restore.rs",
+        // Names of the tables only. The move of a session leaves them alone.
+        "components/store/src/store/session_export.rs",
         "components/store/src/store/sqlite/startup/index_reads.rs",
         // Tests of the migrations.
         "src/migration_policy.rs",

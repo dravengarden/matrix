@@ -54,6 +54,8 @@ mod tests {
                 // The diagnostic views of PostgreSQL join them with other tables.
                 "components/store/src/store.rs",
                 "components/store/src/store/copy.rs",
+                // Names of the tables only. The move of a session leaves them alone.
+                "components/store/src/store/session_export.rs",
                 "components/store/src/store/usage.rs",
                 "components/store/src/store/usage/execution.rs",
                 "components/store/src/store/usage/history.rs",

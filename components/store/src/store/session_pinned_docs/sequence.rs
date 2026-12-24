@@ -671,6 +671,8 @@ mod tests {
                 "server-runtime/src/server/principal/tests/pins.rs",
                 // PostgreSQL to SQLite.
                 "store/src/store/copy.rs",
+                // Names of the tables only. The move of a session leaves them alone.
+                "store/src/store/session_export.rs",
                 "store/src/store/session_pinned_docs/queries.rs",
                 // This list.
                 "store/src/store/session_pinned_docs/sequence.rs",
