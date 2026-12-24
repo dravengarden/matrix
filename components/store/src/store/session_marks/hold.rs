@@ -4,12 +4,14 @@
 //! reader floor says that a release ran that moves sessions. Any session here may
 //! then have an actor somewhere, so none of them sends anything until a start finds
 //! the ledger again, or a person says that the rows here are the right ones.
+use std::path::Path;
+
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{Store, sql};
-use crate::store::StorageBackend;
+use crate::{ledger_format, store::StorageBackend};
 
 /// The key in `settings`.
 const HOLD: &str = "session_ledger:hold";
@@ -82,6 +84,21 @@ fn decide(stored: Option<Hold>, ledger: &Look, suspected: bool, now_ms: i64) -> 
     }
 }
 
+/// For the log and for every session: what is held and why, what that means, and
+/// what a person can do.
+fn explain(reason: &str, floor: u32) -> String {
+    let floor = match floor {
+        0 => "the ledger floor of this host cannot be read".to_owned(),
+        floor => format!("the ledger floor of this host is {floor}"),
+    };
+    format!(
+        "all sessions are held, because {reason} ({floor}, so sessions may have moved there). \
+         Nothing is sent, and nothing is lost by the hold: messages, queues, drafts and timers \
+         stay as they are. Bring the ledger back, or look with `matrix operator session-hold` \
+         and release the sessions there. Then restart the Controller"
+    )
+}
+
 impl Store {
     async fn stored_hold(&self) -> Result<Option<Hold>> {
         let StorageBackend::Sqlite(db) = &self.backend else {
@@ -112,20 +129,22 @@ impl Store {
     }
 
     /// At a start, see [`decide`].
-    pub(super) async fn settle_hold(&self, ledger: &Look, suspected: bool) -> Result<()> {
+    pub(super) async fn settle_hold(&self, ledger: &Look, host: Option<&Path>) -> Result<()> {
         let stored = self.stored_hold().await?;
+        let suspected = host.is_some_and(ledger_format::moved_sessions);
         let hold = decide(stored.clone(), ledger, suspected, now_ms());
         if hold != stored {
             self.store_hold(hold.as_ref()).await?;
         }
         let reason = match hold {
-            Some(Hold::Held { reason, .. }) => Some(format!(
-                "sessions have moved to a ledger, the main Store may not know of all of them, and {reason}"
-            )),
+            Some(Hold::Held { reason, .. }) => {
+                let floor = host.map_or(0, ledger_format::reader_floor);
+                Some(explain(&reason, floor))
+            }
             _ => None,
         };
         if let Some(reason) = &reason {
-            tracing::error!(%reason, "no session sends anything");
+            tracing::error!("{reason}");
         }
         *self.moved.sessions.hold.write() = reason;
         Ok(())

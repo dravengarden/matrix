@@ -228,7 +228,7 @@ async fn an_actors_session_does_not_start_a_new_agent_itself() {
     assert!(desk.ask(ACTOR, &pause).await);
     assert!(desk.ask(ACTOR, &submit("a")).await);
     let next = json!({"provider": "codex", "provider_account_id": "default",
-        "machine_id": "host-a", "cwd": "columbus"});
+        "machine_id": "target", "cwd": "project"});
     let staged = json!({"revision": 2, "applied_revision": 1, "next_agent": next});
     desk.hub().set_setting(key(ACTOR), staged);
     let before = (desk.value(ACTOR), desk.hub().session_list().len());

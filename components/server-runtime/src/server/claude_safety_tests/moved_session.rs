@@ -40,7 +40,7 @@ impl Record for Failing {
         self.0.load(session_id)
     }
 
-    fn commit(&self, commit: Arc<Commit>) -> Answer<()> {
+    fn commit(&self, commit: Arc<Commit>) -> Answer<usize> {
         let positions = commit.sessions.iter().any(|one| !one.positions.is_empty());
         let clears = commit
             .sessions

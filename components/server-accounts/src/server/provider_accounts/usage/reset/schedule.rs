@@ -22,15 +22,15 @@
 //!   successful observation, at most [`FRESH_MS`] old (refreshed through the
 //!   ordinary budgeted read first when older than [`REFRESH_AFTER_MS`]);
 //!   without one nothing is reserved and it waits, uncounted.
-//! - While the account is on hold for a verification or a suspension it waits as
-//!   well, uncounted, and reads no usage. The cutoff withdraws it with that
-//!   reason.
+//! - While the account is refused or blocked for anything but a rate limit it
+//!   waits as well, uncounted, and reads no usage. The cutoff withdraws it with
+//!   that reason.
 //! - Only then is the row claimed (deleted under its key), before the audit
 //!   row and the dispatch: it fires at most once, even across a restart.
 //!   After the claim it is never retried. Until the claim an admitted start
 //!   that is dropped (a shutdown) is released unused.
 use super::*;
-use crate::store::AccountResetSchedule;
+use crate::store::{AccountResetSchedule, ResetNotice};
 
 /// The earliest a schedule may fire after it is set.
 const MIN_LEAD_MS: i64 = 60_000;
@@ -231,10 +231,28 @@ pub async fn http_schedule(
     .await;
     state.hub.broadcast_account_usage_changed(owner);
     let mut body = json!({"reset_schedule":{"fire_at_ms":request.fire_at_ms}});
-    if let Ok(Some(notice)) = store.reset_notice(id.as_str(), true, now).await {
+    if let Some(notice) = notice(&state, store, (&account.provider_id, &id), true).await {
         body["reset_notice"] = json!(notice);
     }
     Json(body).into_response()
+}
+
+/// Why the account's schedule does not run now, or why the last one is gone.
+pub async fn notice(
+    state: &AppState,
+    store: &crate::store::Store,
+    (provider, id): (&str, &ProviderAccountId),
+    scheduled: bool,
+) -> Option<ResetNotice> {
+    let stored = store.reset_notice(id.as_str(), scheduled, now_ms()).await;
+    if let Ok(Some(notice)) = stored {
+        return Some(notice);
+    }
+    if !scheduled {
+        return None;
+    }
+    let waits = controls::scheduled_reset_waits(state, provider, id).await;
+    waits.ok().flatten().map(ResetNotice::Paused)
 }
 
 /// `DELETE /api/provider-accounts/{account_id}/usage/reset/schedule`: cancel
@@ -336,7 +354,11 @@ impl Due<'_> {
     /// Whether its account is on hold. An unknown account is not.
     async fn held(&self) -> Result<bool, &'static str> {
         match available_account(self.store, self.owner(), &self.id).await {
-            Ok(account) => controls::usage_held(self.state, &account.provider_id, &self.id).await,
+            Ok(account) => {
+                let provider = &account.provider_id;
+                let waits = controls::scheduled_reset_waits(self.state, provider, &self.id);
+                waits.await.map(|reason| reason.is_some())
+            }
             Err("unavailable") => Err("unavailable"),
             Err(_) => Ok(false),
         }

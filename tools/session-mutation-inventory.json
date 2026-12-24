@@ -397,10 +397,9 @@
     "call:delete_wakeup": 1,
     "call:insert_session": 1,
     "call:mark_reload_stop_attempted": 1,
-    "call:note_incident_recovery": 1,
-    "call:note_runtime_incident": 3,
+    "call:note_runtime_incident": 1,
     "call:put_setting": 1,
-    "call:record_occurrence": 4,
+    "call:record_occurrence": 2,
     "call:reload_provider": 1,
     "call:reload_provider_with_rollback": 1,
     "call:rollback_provider_reload": 1,
@@ -479,6 +478,11 @@
     "store_write:UpdatePending": 5,
     "store_write:UpdatePendingInFlight": 2,
     "store_write:UpsertWakeup": 1
+  },
+  "components/server-runtime/src/server/background_jobs/lifecycle_incidents.rs": {
+    "call:note_incident_recovery": 1,
+    "call:note_runtime_incident": 1,
+    "call:record_occurrence": 1
   },
   "components/server-runtime/src/server/background_jobs/provider_reload_writes.rs": {
     "call:mark_reload_stop_attempted": 1,
@@ -2182,6 +2186,10 @@
     "call:move_domain": 1,
     "call:move_incidents_as": 2
   },
+  "components/store/src/store/runtime_incidents/with_rows.rs": {
+    "call:recover_in": 1,
+    "call:upsert_in": 1
+  },
   "components/store/src/store/serialized_requirements.rs": {
     "call:remove_serialized_account_requirement": 2
   },
@@ -2266,9 +2274,12 @@
     "sql:insert_into:settings": 1
   },
   "components/store/src/store/session_marks/settle.rs": {
+    "setting:SESSION_HELD_SENDS_PREFIX": 1,
     "setting:SESSION_QUEUE_PAUSED_PREFIX": 1,
+    "setting:SESSION_RESOURCE_WAIT_PREFIX": 1,
     "sql:delete_from:settings": 2,
-    "sql:insert_into:settings": 1
+    "sql:insert_into:settings": 1,
+    "sql:update:sessions": 1
   },
   "components/store/src/store/session_metadata.rs": {
     "call:apply_session_metadata_batch": 2,

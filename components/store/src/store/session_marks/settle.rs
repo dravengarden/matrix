@@ -17,7 +17,9 @@ use super::{
 };
 use crate::{
     actor_ledger::{Ledger, WriteClass},
-    model::settings_keys::SESSION_QUEUE_PAUSED_PREFIX,
+    model::settings_keys::{
+        SESSION_HELD_SENDS_PREFIX, SESSION_QUEUE_PAUSED_PREFIX, SESSION_RESOURCE_WAIT_PREFIX,
+    },
     session_rows::{self, SessionTables},
     store::{
         StorageBackend,
@@ -113,6 +115,60 @@ pub(super) async fn forget_pause(db: &mut sqlx::SqliteConnection, session: &str)
         .bind(format!("{PAUSE}{session}"))
         .execute(db)
         .await?;
+    Ok(())
+}
+
+/// A prompt that a person asked to send and that had to wait passes a pause. The
+/// person asked before anybody knew what the actor has sent, so it only waits in
+/// the queue now, like the others. A client that repeats its command hears that
+/// it has ended, and sends nothing.
+async fn end_requests(db: &mut sqlx::SqliteConnection, session: &str, at_ms: i64) -> Result<()> {
+    let read = |key: String| sql::query_scalar("SELECT value FROM settings WHERE key=$1").bind(key);
+    let wait_key = format!("{SESSION_RESOURCE_WAIT_PREFIX}{session}");
+    let ended_key = format!("{SESSION_HELD_SENDS_PREFIX}{session}");
+    let queue: String = sql::query_scalar("SELECT queue FROM sessions WHERE id=$1")
+        .bind(session)
+        .fetch_one(&mut *db)
+        .await?;
+    let mut queue: Vec<Value> = serde_json::from_str(&queue).context("read the queue")?;
+    let held: Vec<Value> = queue
+        .iter_mut()
+        .filter_map(|row| row.as_object_mut()?.remove("explicit"))
+        .collect();
+    if !held.is_empty() {
+        sql::query("UPDATE sessions SET queue=$2 WHERE id=$1")
+            .bind(session)
+            .bind(serde_json::to_string(&queue)?)
+            .execute(&mut *db)
+            .await?;
+    }
+    let command = |mut request: Value| Some(request.get_mut("command")?.take());
+    let mut requests: Vec<Value> = held.into_iter().filter_map(command).collect();
+    // Before a row had its request, the wait of the session named it.
+    let wait: Option<String> = read(wait_key.clone()).fetch_optional(&mut *db).await?;
+    let mut wait: Value = wait.map_or(Ok(Value::Null), |wait| serde_json::from_str(&wait))?;
+    if let Some(wait) = wait.as_object_mut()
+        && wait.remove("explicit").is_some()
+    {
+        wait.remove("row");
+        requests.extend(wait.remove("cmid"));
+        put(db, &wait_key, &json!(wait).to_string()).await?;
+    }
+    requests.retain(Value::is_string);
+    if requests.is_empty() {
+        return Ok(());
+    }
+    let ended: Option<String> = read(ended_key.clone()).fetch_optional(&mut *db).await?;
+    let ended: Value = ended.map_or(Ok(Value::Null), |ended| serde_json::from_str(&ended))?;
+    let mut ended = ended.as_array().cloned().unwrap_or_default();
+    ended.extend((requests.iter()).map(|command| json!({"cmid": command, "at_ms": at_ms})));
+    put(db, &ended_key, &json!(ended).to_string()).await
+}
+
+async fn put(db: &mut sqlx::SqliteConnection, key: &str, value: &str) -> Result<()> {
+    let query = "INSERT INTO settings (key, value) VALUES ($1, $2) \
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value";
+    sql::query(query).bind(key).bind(value).execute(db).await?;
     Ok(())
 }
 
@@ -277,19 +333,13 @@ impl Store {
             // The actor may have sent what waits here, so a person looks first.
             let paused = format!("{SESSION_QUEUE_PAUSED_PREFIX}{session}");
             settings.push((paused, "true".to_owned()));
+            end_requests(&mut tx, session, at_ms).await?;
         } else {
             settings.push((format!("{PAUSE}{session}"), at_ms.to_string()));
         }
         for (key, value) in settings {
             debug_assert!(!key.starts_with(MARK));
-            sql::query(
-                "INSERT INTO settings (key, value) VALUES ($1, $2) \
-                 ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            )
-            .bind(key)
-            .bind(value)
-            .execute(&mut *tx)
-            .await?;
+            put(&mut tx, &key, &value).await?;
         }
         sql::commit(tx).await?;
         tracing::warn!(session, ?keep, %by, "a person settled a held session");
