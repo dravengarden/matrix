@@ -1260,8 +1260,9 @@ the files that may contain such SQL.
 ### Moving the library
 
 Status: switch A is built and does not run yet. Of B, the reservation of
-sessions, the folders with their places, and moving both into the Trash and back
-are built, and nothing uses them.
+sessions, the folders with their places, moving both into the Trash and back,
+draft documents, moving only a folder, and permanent deletion are built, and
+nothing uses them.
 
 `library` is one Rust actor for the Home. It moves in two switches, and both
 come before the first session becomes an actor.
@@ -1322,7 +1323,7 @@ the actor call the same functions, so there is no second set of rules.
 | Place beside: folder and both orders in one commit | `beside:<session>` |
 | Trash, restore | New ID per request, made before the record |
 | Folder-only Trash, undo | The receipt ID, `undo:<receipt>` |
-| Permanent deletion | `purge:<item>:<exact Trash time>` |
+| Permanent deletion of folders and drafts, removing a folder | `purge:<item>:<exact Trash time>`; the removal of a folder has the ID of its change |
 | Draft document change, transfer, restore | The client's `operation_id` with its request hash. All 172 receipts move |
 | Agent archive or replacement | The operation ID of the replacement |
 
@@ -1337,6 +1338,51 @@ the folders of every owner who has a changed one, in the same commit. The import
 puts a folder whose parent does not exist at the top level, where the sidebar
 already shows it, and keeps its position. It counts and logs them and drops none.
 A Home with one owner is not affected.
+
+**Only the folder.** Its sessions, folders and drafts move up, and one commit
+writes that with the receipt. The Hub passes the sessions that show in the folder
+only because of its project, and those that this user may not move. An undo
+brings back what has not moved since, once. The pinned documents are elsewhere, so clearing it stays a step of its own after the commit, as
+today.
+
+**Permanent deletion** compares exact Trash times. Drafts go in one commit:
+
+- *Drafts of a user:* all that were confirmed, or none. One that is moving between
+  a session and the Trash counts as changed. One that is there only because its
+  folder is in the Trash waits for an open folder operation.
+- *An expired draft:* only if it is in the Trash since the time it was judged by.
+
+**Removing folders** is recorded, because their pinned documents are elsewhere.
+This is for folders of the Trash with those below them, and for removing a live
+folder:
+
+1. *Record.* `library` stores which folders go. The Hub names those that still
+   have a session, and they stay. While a move into the Trash or out of it is open,
+   none is removed.
+2. *Clear.* Their pins go to the top level, under the lock of the pin placements.
+   Doing it twice is harmless.
+3. *End.* The folders go, if they are still as recorded. Drafts left in a folder of
+   the Trash go to the Trash themselves, as today.
+
+An open removal holds up no folder change, of any user: if a folder is restored or
+changed meanwhile, that wins and the removal ends without removing anything. Only
+a pin into the folder and a second removal of it are refused. A clearing that
+fails or takes over 5 seconds is tried 3 times in all. The ledger counts, so a
+restart starts no new count. Then nothing is removed, the user sees why, and the
+folder can be removed again later, also under the same ID. Pins that were cleared stay at the top level.
+Moves into the Trash and back do hold all folder changes of the Home, as today.
+
+Sessions keep their own deletion, and `Forget` removes their places afterwards.
+A folder deletion that still waits for a session is in memory only, so a restart
+forgets it, as today; the retention sweep removes the folder later. `library`
+never asks for the deletion of a native conversation: only the permanent deletion
+of its session or an owner's Clear does.
+
+**The import** copies folders, places, drafts with their history and receipts, and
+the folder receipts in one commit, compares them with their source, and marks the
+ledger with format 12 in the same commit. It is refused while a session is
+reserved or a draft transfer is open. It only copies: the switch, which is not
+built, stops every writer of the main Store first and leaves a mark there.
 
 **Members in the Hub.** While a session is still in the main Store, the Hub
 answers for it, for all members of one operation at once:
@@ -1396,7 +1442,7 @@ moved. They go with the sessions, so B restarts none of the 451 open purges.
 | `atomic_folder_trash_only`, its undo, and removing a folder | One ledger commit, because places and draft documents are there too. The list of sessions that sit in the folder by project binding comes from the Hub |
 | `draft_transfer_locks` | An open transfer on the document. One session takes part in one transfer at a time |
 | `ordered_folder_change` for agents | An operation that holds folder changes; see "Agents" below |
-| Order of folder removal and pinned documents | The operation is recorded, the pins are cleared, then it is decided |
+| Order of folder removal and pinned documents | The removal is recorded, the pins are cleared, then the folders go. The lock of the pin placements stays |
 
 **Agents** stay in the main Store until after Stage 8, so B comes first. The
 transaction of the agent decides a replacement, and the folder part is a step of
@@ -1606,6 +1652,17 @@ Claude session sends the same single stop to its idle worker as today.
 - Verified-by: `test:components/server-runtime/src/server/library/tests/transfers.rs::a_purge_waits_until_the_library_has_every_answer`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/transfers.rs::a_start_needs_no_transfers_but_ends_if_the_table_is_unreadable`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/transfers.rs::an_unreadable_answer_holds_all_drafts_of_its_session_and_no_other`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/folder_only.rs::a_folder_goes_alone_and_comes_back_like_today_over_random_changes`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/folder_only.rs::an_undo_brings_back_only_what_has_not_moved_since_and_only_once`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/folder_only.rs::a_folder_goes_alone_once_and_not_while_an_operation_is_open`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/purge.rs::drafts_and_folders_are_deleted_like_today_over_random_changes`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/purge.rs::nothing_that_still_moves_is_deleted`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/removals.rs::the_pins_are_cleared_before_a_folder_goes_and_twice_is_harmless`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/removals.rs::a_clearing_that_always_fails_ends_the_removal_and_holds_up_no_folder_change`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/removals.rs::a_restart_gives_a_failing_clearing_no_new_attempts`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/removals.rs::a_folder_that_changes_meanwhile_stays`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/import.rs::the_library_is_imported_once_as_a_whole_and_an_undo_still_works`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/import.rs::a_killed_import_stores_nothing_and_can_be_repeated`
 - Verified-by: `test:components/store/src/store/storage_contract_tests/session_reservations.rs::sqlite_a_hold_writes_todays_marks_and_an_abort_removes_them`
 - Verified-by: `test:components/store/src/store/storage_contract_tests/session_reservations.rs::sqlite_two_operations_never_hold_one_session`
 - Verified-by: `test:components/store/src/store/storage_contract_tests/session_reservations.rs::sqlite_work_refuses_a_hold`

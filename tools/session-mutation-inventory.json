@@ -672,9 +672,13 @@
   "components/server-runtime/src/server/library.rs": {
     "call:begin_archive": 1,
     "call:begin_restore": 1,
+    "call:delete_drafts": 1,
     "call:set_order": 1,
     "call:settle_library": 1,
-    "ordering:folders": 5
+    "ordering:folders": 7
+  },
+  "components/server-runtime/src/server/library/removals.rs": {
+    "ordering:folders": 2
   },
   "components/server-runtime/src/server/library/transfers.rs": {
     "call:commit_durable_draft_transfer": 2,
@@ -893,7 +897,7 @@
     "call:update_pinned_doc_placement": 1
   },
   "components/server-runtime/src/server/pinned_docs/folders.rs": {
-    "call:clear_sidebar_folder_for_pinned_docs": 1,
+    "call:clear_sidebar_folder_for_pinned_docs": 2,
     "call:replace_session_folders": 1,
     "call:sync_value": 1
   },
@@ -1604,7 +1608,14 @@
   "components/store/src/store/library/documents/transfers.rs": {
     "ordering:folders": 1
   },
+  "components/store/src/store/library/folder_only.rs": {
+    "call:move_draft": 1,
+    "ordering:folders": 4
+  },
   "components/store/src/store/library/folders.rs": {
+    "ordering:folders": 2
+  },
+  "components/store/src/store/library/import.rs": {
     "ordering:folders": 2
   },
   "components/store/src/store/library/place.rs": {
@@ -1613,6 +1624,12 @@
     "call:set_main_workspace_order": 4,
     "call:set_order": 2,
     "ordering:sessions": 3
+  },
+  "components/store/src/store/library/purge.rs": {
+    "ordering:folders": 4
+  },
+  "components/store/src/store/library/removal.rs": {
+    "ordering:folders": 10
   },
   "components/store/src/store/library/rows.rs": {
     "ordering:folders": 1,

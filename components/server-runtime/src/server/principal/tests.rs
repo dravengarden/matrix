@@ -47,9 +47,11 @@ pub(in crate::server) async fn open(dir: &Path) -> OpenedHomeAdmission {
         "state_dir": state(dir), "daily_budget_cap_minor": 10, "owner_keys": [OWNER_KEY],
         "netmap_verifier_keys": [netmap_fixture::pin()],
     });
-    open_from_config_json(&serde_json::to_vec(&config).unwrap(), Arc::new(|_| Ok(())))
-        .await
-        .unwrap()
+    let config = serde_json::to_vec(&config).unwrap();
+    // Its keys need most of a stack in a debug build. A task starts on an empty
+    // one, also when the test is deep in its own calls.
+    let opened = async move { open_from_config_json(&config, Arc::new(|_| Ok(()))).await };
+    tokio::spawn(opened).await.unwrap().unwrap()
 }
 
 /// A start on a host that has recorded no floor: nothing moves by itself,

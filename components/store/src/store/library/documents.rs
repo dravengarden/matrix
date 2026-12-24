@@ -104,7 +104,7 @@ impl Beside {
 }
 
 /// A draft with its Trash data.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 struct Stored {
     document: DraftDocument,
     origin: Origin,
@@ -685,6 +685,34 @@ pub(super) fn leave_removed(
         put(tx, &user, &draft)?;
     }
     Ok(())
+}
+
+/// Every draft outside the Trash with its owner, without its text.
+///
+/// # Errors
+/// When the ledger cannot be read.
+pub fn live_heads(db: &Connection) -> Result<Vec<(String, DraftDocument)>> {
+    let mut heads = all_heads(db, None)?;
+    heads.retain(|(_, head)| !head.deleted);
+    Ok(heads)
+}
+
+/// Store the new folder of a draft, as in `head`. Its text stays.
+///
+/// # Errors
+/// When the row cannot be read or written.
+pub(super) fn move_draft(
+    tx: &CoreTx<'_, LibraryTables>,
+    owner: &str,
+    head: &DraftDocument,
+) -> Result<()> {
+    let mut draft = stored(tx, owner, &head.id)?.context("a draft lost its text")?;
+    let document = &mut draft.document;
+    document.parent_id.clone_from(&head.parent_id);
+    document.revision = head.revision;
+    document.metadata_revision = head.metadata_revision;
+    document.updated_at_ms = head.updated_at_ms;
+    put(tx, owner, &draft)
 }
 
 /// Heads with their owner, of one owner or of all.
