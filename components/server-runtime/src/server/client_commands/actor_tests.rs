@@ -70,7 +70,11 @@ async fn add(fixture: &Fixture, id: &str, provider: &str, account: &str) -> Sess
     let mut meta =
         crate::server::capability_exposure::test_support::register(&hub, id, provider, false);
     meta.provider_account_id = account.to_owned().try_into().unwrap();
-    let state = &fixture.state;
+    add_meta(fixture, meta).await
+}
+
+async fn add_meta(fixture: &Fixture, meta: SessionMeta) -> SessionMeta {
+    let (id, state) = (meta.id.as_str(), &fixture.state);
     let store = state.store.as_ref().unwrap();
     store.insert_session(&meta).await.unwrap();
     assert!(state.hub.project_persisted_session(meta.clone()));
@@ -1027,3 +1031,5 @@ mod moved_drafts;
 mod settings;
 #[path = "timer_tests.rs"]
 mod timers;
+#[path = "widget_tests.rs"]
+mod widgets;

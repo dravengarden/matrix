@@ -8,6 +8,23 @@ use crate::{
     session_context::NextAgent,
 };
 
+/// Add the session that the product creates for a copy, on a release of the
+/// catalog, whose options the copy checks its own against.
+async fn add_copy(fixture: &Fixture, id: &str, provider: &str) {
+    let package = crate::server::agents::tests_support::package(provider);
+    let catalog = &fixture.state.provider_catalog;
+    let (version, digest) = catalog.install_fixture_package(package);
+    let mut meta = crate::server::capability_exposure::test_support::register(
+        &Hub::new(),
+        id,
+        provider,
+        false,
+    );
+    meta.provider_version = version;
+    meta.provider_generation_digest = digest;
+    add_meta(fixture, meta).await;
+}
+
 /// Titles, options and drafts of the copies are equal, and a repeat after a
 /// crash adds nothing. What waits in the queue stays where it is.
 #[tokio::test]
@@ -40,7 +57,7 @@ async fn a_copy_of_an_actors_session_is_like_one_of_the_hubs() {
             let busy = admit_point(hub, &info(), None);
             assert!(busy.is_err(), "its prompt is under way or waits");
             let copy = format!("copy-of-{source}");
-            add(&desk.fixture, &copy, provider, "default").await;
+            add_copy(&desk.fixture, &copy, provider).await;
             let selection: NextAgent = serde_json::from_value(json!({
                 "provider": provider, "provider_account_id": "default",
                 "machine_id": info().meta.machine_id, "cwd": "columbus",
