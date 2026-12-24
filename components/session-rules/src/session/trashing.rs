@@ -96,8 +96,8 @@ impl Turn<'_> {
                 missed.push(draft.id.clone());
             }
         }
-        if !missed.is_empty() {
-            self.s.deferred.retain(|id| !missed.contains(id));
+        self.s.deferred.retain(|id| !missed.contains(id));
+        if self.keep_missed_wakeup() || !missed.is_empty() {
             self.events.push(Event::TimersMissed);
         }
     }

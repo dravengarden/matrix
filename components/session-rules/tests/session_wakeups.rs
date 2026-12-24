@@ -1,0 +1,169 @@
+//! The wakeup that the agent asked for. That it behaves like that of the Hub is
+//! what `session_actor_tests` compares; here is what that comparison leaves out.
+
+use matrix_session_rules::schedule::MAX_UNATTENDED;
+use matrix_session_rules::session::{
+    Command, Context, Effect, Event, Facts, Identity, Input, Kind, Origin, Refusal, Release,
+    Session, State, Text,
+};
+use matrix_session_rules::{Now, Outcome, Rules, Status};
+
+const AT: i64 = 2_000;
+
+type Decided = Result<Outcome<State, Event, Effect>, Refusal>;
+
+fn decide_in(state: &State, context: Context, known: &[&str], command: Command) -> Decided {
+    let facts = Facts {
+        open: true,
+        context,
+        unread: false,
+        known: known.iter().map(ToString::to_string).collect(),
+    };
+    Session::decide(state, Input { facts, command }, Now::from_unix_ms(AT))
+}
+
+fn decide(state: &State, command: Command) -> Outcome<State, Event, Effect> {
+    decide_in(state, Context::Open, &[], command).unwrap()
+}
+
+fn arm(id: &str, at_ms: i64) -> Command {
+    let id = id.to_owned();
+    Command::ArmWakeup { id, at_ms }
+}
+
+fn due(id: &str, at_ms: i64) -> Command {
+    Command::WakeupDue {
+        id: id.to_owned(),
+        at_ms,
+        cmid: format!("wake-{at_ms}"),
+    }
+}
+
+fn session(identity: Identity) -> State {
+    decide(&State::new(identity, Status::Running), arm("w", AT)).state
+}
+
+fn drops(out: &Outcome<State, Event, Effect>) -> bool {
+    out.effects == [Effect::Drop { id: "w".into() }]
+}
+
+#[test]
+fn the_latest_wakeup_replaces_the_one_before_and_its_text() {
+    let first = session(Identity::default());
+    let next = decide(&first, arm("x", AT + 1));
+    let id = "x".to_owned();
+    let effects = [
+        Effect::Drop { id: "w".into() },
+        Effect::Put { id },
+        Effect::WakeUp { at_ms: AT + 1 },
+    ];
+    assert_eq!(next.effects, effects);
+    // The wake of the older one comes all the same.
+    let stale = decide(&next.state, due("w", AT));
+    assert_eq!((stale.state, stale.effects.len()), (next.state, 0));
+}
+
+#[test]
+fn a_wakeup_sends_its_text_once_under_its_own_message_id() {
+    let held = session(Identity::default());
+    let fired = decide(&held, due("w", AT));
+    assert!(matches!(&fired.effects[..], [Effect::Send { id, cmid, .. }]
+            if id == "w" && cmid.as_deref() == Some("wake-2000")));
+    let item = &fired.state.sent.as_ref().unwrap().item;
+    assert_eq!(item.kind, Kind::Timer);
+    assert_eq!(
+        (fired.state.wakeup.as_ref(), fired.state.unattended),
+        (None, 1)
+    );
+    let again = decide(&fired.state, due("w", AT));
+    assert_eq!((again.state, again.effects.len()), (fired.state, 0));
+
+    // The prompt left before a crash, and the wakeup is still on record.
+    let known = decide_in(&held, Context::Open, &["wake-2000"], due("w", AT)).unwrap();
+    assert!(drops(&known));
+    let cmid = "wake-2000".to_owned();
+    assert_eq!(known.events, [Event::Duplicate { cmid }]);
+}
+
+#[test]
+fn a_loop_that_no_person_sees_ends() {
+    let mut held = session(Identity::default());
+    held.unattended = MAX_UNATTENDED;
+    let over = decide(&held, due("w", AT));
+    assert!(drops(&over));
+    assert_eq!(over.state.wakeup, None);
+    let seen = decide(&held, Command::HumanTurn).state;
+    assert_eq!(decide(&seen, due("w", AT)).state.unattended, 1);
+}
+
+#[test]
+fn a_conversation_that_another_controller_owns_is_not_woken() {
+    for (managed, automated) in [(true, false), (false, true)] {
+        let identity = Identity {
+            managed,
+            automated,
+            ..Identity::default()
+        };
+        assert!(drops(&decide(&session(identity), due("w", AT))));
+    }
+}
+
+#[test]
+fn a_session_that_was_taken_over_keeps_the_wakeup_for_the_other_one() {
+    let held = session(Identity::default());
+    let out = decide_in(&held, Context::TakenOver, &[], due("w", AT)).unwrap();
+    assert_eq!((out.state, out.effects.len()), (held, 0));
+}
+
+#[test]
+fn a_session_in_the_trash_is_not_woken_and_a_missed_wakeup_becomes_a_draft() {
+    let reserve = |operation: &str| Command::Reserve {
+        operation: operation.to_owned(),
+        changing: false,
+        orchestrated: false,
+        system: false,
+        background: false,
+    };
+    let release = |operation: &str, to| Command::Release {
+        operation: operation.to_owned(),
+        to,
+    };
+    let trashed = Release::Trash {
+        at_ms: 1,
+        with: None,
+    };
+    let held = session(Identity::default());
+    let reserved = decide(&held, reserve("a")).state;
+    let gone = decide(&reserved, release("a", trashed)).state;
+    let refused = decide_in(&gone, Context::Open, &[], arm("x", AT));
+    assert_eq!(refused, Err(Refusal::Trashed));
+    let woken = decide(&gone, due("w", AT));
+    assert_eq!((woken.state, woken.effects.len()), (gone.clone(), 0));
+
+    let back = decide(&gone, reserve("b")).state;
+    let back = decide(&back, release("b", Release::Restore));
+    assert_eq!(back.events, [Event::TimersMissed]);
+    assert_eq!((back.state.wakeup, back.effects.len()), (None, 0));
+    let draft = &back.state.drafts[0];
+    assert_eq!((draft.id.as_str(), draft.kind), ("w", Kind::Prompt));
+    assert_eq!((draft.cmid.as_ref(), draft.schedule.as_ref()), (None, None));
+}
+
+/// The author changes, and the message ID does not.
+#[test]
+fn an_edited_wakeup_keeps_its_message_id() {
+    let paused = decide(&session(Identity::default()), Command::Pause { on: true }).state;
+    let queued = decide(&paused, due("w", AT)).state;
+    let edit = Command::EditQueued {
+        id: "w".into(),
+        text: Text::Given,
+        by: Origin::Owner,
+    };
+    let edited = decide(&queued, edit).state;
+    let row = &edited.queue[0];
+    assert_eq!(
+        (row.cmid.as_deref(), row.kind),
+        (Some("wake-2000"), Kind::Timer)
+    );
+    assert_eq!(row.origin, Some(Origin::Owner));
+}

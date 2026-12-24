@@ -2172,6 +2172,10 @@ impl Hub {
     /// — it's already in the DB). Already-overdue ones fire one at a time per account
     /// (catch-up for time the daemon was down).
     pub fn rearm_wakeup(&self, session_id: &str, fire_at_ms: i64, prompt: String) {
+        // The actor has its own; that of the main Store is from before the move.
+        if self.is_actor_session(session_id) {
+            return;
+        }
         let mut sessions = self.inner.sessions.lock();
         let generation = if let Some(session) = sessions.get_mut(session_id) {
             let generation = session.wakeup_generation;
@@ -2194,6 +2198,10 @@ impl Hub {
     /// consecutive-wakeup runaway guard. No-op if the scheduler isn't wired.
     pub fn notify_human_turn(&self, session_id: &str) {
         self.lift_automatic_hold(session_id);
+        self.tell_actor(
+            session_id,
+            crate::matrix_session_rules::session::Command::HumanTurn,
+        );
         if let Some(tx) = self.inner.scheduler_tx.lock().as_ref() {
             let _ = tx.try_send(crate::scheduler::ScheduleCmd::HumanTurn {
                 session_id: session_id.to_owned(),

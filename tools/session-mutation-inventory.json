@@ -1010,7 +1010,8 @@
   },
   "components/server-runtime/src/server/session_actor/reports.rs": {
     "call:release_actor_edit": 1,
-    "call:release_edit": 2
+    "call:release_edit": 2,
+    "call:schedule_wakeup_at": 1
   },
   "components/server-runtime/src/server/session_actor/returning.rs": {
     "call:move_draft": 1,
@@ -2963,11 +2964,12 @@
   },
   "src/core/hub_wakeup.rs": {
     "call:arm_wakeup_if_current": 1,
-    "call:arm_wakeup_timer": 3,
+    "call:arm_wakeup_timer": 4,
     "call:clear_persisted_wakeup_if_current": 1,
     "call:release_failed_pending_wakeup": 1,
+    "call:schedule_wakeup_at": 1,
     "call:submit_automatic_firing": 1,
-    "ordering:sessions": 10,
+    "ordering:sessions": 12,
     "store_write:DeleteWakeup": 2,
     "store_write:UpsertWakeup": 1
   },
@@ -3136,11 +3138,12 @@
     "ordering:sessions": 1
   },
   "src/core/session_leaving.rs": {
-    "call:arm_draft_timer": 1,
+    "call:arm_draft_timer": 2,
+    "call:arm_wakeup_timer": 1,
     "call:cancel_draft_timer": 1,
     "call:publish_pending_snapshot": 2,
     "call:set_setting": 1,
-    "ordering:sessions": 3,
+    "ordering:sessions": 4,
     "setting:SESSION_AUTOMATIC_RESTART_PREFIX": 1,
     "setting:SESSION_DELIVERY_HOLD_PREFIX": 1,
     "setting:SESSION_FAILURE_HOLD_PREFIX": 1,

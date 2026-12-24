@@ -144,9 +144,8 @@ fn everything_that_moves_is_fenced() {
 
     let tables = FOUND.iter().filter(|(_, _, is)| *is == Rows::Moves);
     let moves: BTreeSet<_> = tables.map(|(name, _, _)| *name).collect();
-    // The Hub goes on writing the evidence of prompts. An open wakeup refuses
-    // the move, and a new one must not come behind it.
+    // The Hub goes on writing the evidence of prompts.
     let mut closed = moves.clone();
-    assert!(closed.remove("prompt_dispatches") && closed.insert("scheduled_wakeups"));
+    assert!(closed.remove("prompt_dispatches"));
     assert_eq!(closed, BTreeSet::from(TABLES));
 }

@@ -186,7 +186,12 @@ pub fn export(sides: &Sides<'_>, now_ms: i64) -> Result<Back> {
     let all: Vec<_> = queue.iter().chain(&drafts).collect();
     let dispatches = stored_back::dispatches(sides.records, stored, &all, sides.echoes)
         .context("the records of its prompts")?;
+    let wakeup = state.wakeup.as_ref().map(|held| {
+        let text = sides.texts.get(&held.id).context("a wakeup has no text")?;
+        anyhow::Ok((held.at_ms, text.text.clone()))
+    });
     Ok(Back {
+        wakeup: wakeup.transpose()?,
         queue,
         drafts,
         title: state.settings.title.clone(),

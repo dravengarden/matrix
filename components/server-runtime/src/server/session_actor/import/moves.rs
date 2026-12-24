@@ -304,6 +304,8 @@ impl<B: PoolBackend, E: ActorPackExecutor> Moves<'_, B, E> {
         let returning = Returning {
             editing: back::editing(state, &back.drafts),
             editing_epoch: state.editing_epoch,
+            wakeup: back.wakeup,
+            unattended: state.unattended,
             queue: back.queue,
             drafts: back.drafts,
             title: back.title,

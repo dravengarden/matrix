@@ -69,6 +69,7 @@ pub(super) struct LeaseDue {
 #[serde(untagged)]
 enum Woken {
     Draft(timers::Due),
+    Wakeup(timers::WakeupDue),
     Lease(LeaseDue),
 }
 
@@ -76,12 +77,18 @@ impl Woken {
     const fn generation(&self) -> u64 {
         match self {
             Self::Draft(due) => due.generation,
+            Self::Wakeup(due) => due.generation,
             Self::Lease(due) => due.generation,
         }
     }
 
-    fn rule(self) -> Rule {
+    fn rule(self, session: &str) -> Rule {
         match self {
+            Self::Wakeup(due) => Rule::WakeupDue {
+                cmid: timers::wakeup_cmid(session, due.at_ms),
+                id: due.wakeup,
+                at_ms: due.at_ms,
+            },
             Self::Draft(due) => Rule::DraftDue {
                 id: due.draft,
                 at_ms: Some(due.at_ms),
@@ -166,6 +173,17 @@ pub(super) fn asked(input: &ActorInput<Command>) -> Result<Option<ToSession>> {
         }
         _ => None,
     })
+}
+
+/// The message ID of a wakeup whose time has come.
+pub(super) fn wakes_as(session: &str, input: &ActorInput<Command>) -> Option<String> {
+    let ActorInput::Delivered(Delivered::Wake { payload, .. }) = input else {
+        return None;
+    };
+    match Woken::deserialize(payload).ok()? {
+        Woken::Wakeup(due) => Some(timers::wakeup_cmid(session, due.at_ms)),
+        _ => None,
+    }
 }
 
 /// The message ID of the one prompt of a call.
@@ -347,7 +365,7 @@ impl SessionActor {
         delivered: Delivered,
         known: Known,
     ) -> Result<Decision<Value, Reply>> {
-        let facts = Facts {
+        let mut facts = Facts {
             open: false,
             unread: false,
             context: Context::Open,
@@ -379,7 +397,17 @@ impl SessionActor {
                 {
                     return Ok(later);
                 }
-                (turn, due.rule(), None)
+                if let Woken::Wakeup(due) = &due {
+                    if let Some(later) = self.wakeup_waits(id, now_ms, due, &turn.before)? {
+                        return Ok(later);
+                    }
+                    // It belongs to the session that took over.
+                    let hub = self.hub.as_ref();
+                    if hub.is_some_and(|hub| hub.handoff_successor(id).is_some()) {
+                        facts.context = Context::TakenOver;
+                    }
+                }
+                (turn, due.rule(id), None)
             }
             Delivered::Effect { payload } => {
                 let ended = Ended::deserialize(&payload)?;

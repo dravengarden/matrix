@@ -340,10 +340,6 @@ async fn each_open_row_refuses_by_its_name() {
             "provider_transition",
         ),
         (
-            "INSERT INTO scheduled_wakeups VALUES('sess-1',1,'p')".to_owned(),
-            "wakeup",
-        ),
-        (
             "INSERT INTO session_draft_transfers VALUES('t','sess-1','{}',1,NULL)".to_owned(),
             "draft_transfer",
         ),

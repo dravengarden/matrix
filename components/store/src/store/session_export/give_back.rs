@@ -23,6 +23,7 @@ pub struct Back {
     pub dispatches: Vec<Dispatch>,
     /// Those that the main Store does not know.
     pub transfers: Vec<Transfer>,
+    pub wakeup: Option<(i64, String)>,
 }
 
 impl Back {
@@ -54,6 +55,7 @@ impl Back {
                 "the setting {prefix} differs"
             );
         }
+        ensure!(stored.wakeup == self.wakeup, "the wakeup differs");
         for wanted in &self.dispatches {
             let found = (stored.dispatches.iter()).find(|found| found.cmid == wanted.cmid);
             ensure!(
@@ -140,6 +142,22 @@ impl Store {
             .execute(&mut *tx)
             .await
             .context("write a transfer of a returned session")?;
+        }
+        sql::query("DELETE FROM scheduled_wakeups WHERE session_id=$1")
+            .bind(session)
+            .execute(&mut *tx)
+            .await
+            .context("take the old wakeup of a returned session")?;
+        if let Some((at_ms, prompt)) = &back.wakeup {
+            sql::query(
+                "INSERT INTO scheduled_wakeups(session_id,fire_at_ms,prompt) VALUES($1,$2,$3)",
+            )
+            .bind(session)
+            .bind(at_ms)
+            .bind(prompt)
+            .execute(&mut *tx)
+            .await
+            .context("write the wakeup of a returned session")?;
         }
         let stored = read(&mut tx, session).await?;
         let stored = stored.context("the session is gone")?;

@@ -37,6 +37,8 @@ pub enum ScheduleCmd {
     },
     /// A human turn arrived → reset that session's consecutive-fire guard.
     HumanTurn { session_id: String },
+    /// So many wakeups came since then, as the actor of this session counted.
+    Unattended { session_id: String, count: u32 },
     /// Arm (replace) a user-scheduled DRAFT's timer. Distinct from `Arm`: a
     /// session can hold many scheduled drafts (keyed by draft id), each fires
     /// once by activating the draft (see `Hub::fire_scheduled_draft`), and the
@@ -191,6 +193,9 @@ impl Timers {
             ScheduleCmd::HumanTurn { session_id } => {
                 self.fires.insert(session_id, 0);
             }
+            ScheduleCmd::Unattended { session_id, count } => {
+                self.fires.insert(session_id, count);
+            }
             ScheduleCmd::ArmDraft {
                 session_id,
                 draft_id,
@@ -310,6 +315,48 @@ impl Timers {
                     .fire_scheduled_draft_at(&sid, &draft_id, Some(p.timer.fire_at_ms));
                 true
             }
+        }
+    }
+}
+
+/// The timers without their task and their clock, for a comparison with the
+/// actors.
+#[cfg(test)]
+pub(crate) struct TimersForTest(Timers, mpsc::Receiver<ScheduleCmd>);
+
+#[cfg(test)]
+impl TimersForTest {
+    pub(crate) fn new(hub: Hub) -> Self {
+        let (tx, commands) = mpsc::channel(1_024);
+        hub.set_scheduler_tx(tx);
+        let timers = Timers {
+            hub,
+            overdue_gap_ms: 0,
+            pending: HashMap::new(),
+            fires: HashMap::new(),
+        };
+        Self(timers, commands)
+    }
+
+    pub(crate) fn hear(&mut self) {
+        while let Ok(command) = self.1.try_recv() {
+            self.0.apply(command);
+        }
+    }
+
+    /// Whether a wakeup is armed, and how many came since the owner's last turn.
+    pub(crate) fn wakeup(&mut self, session: &str) -> (bool, Option<u32>) {
+        self.hear();
+        let key = Key::Wakeup(session.to_owned());
+        let fires = self.0.fires.get(session).copied();
+        (self.0.pending.contains_key(&key), fires)
+    }
+
+    /// The time of the armed wakeup has come.
+    pub(crate) fn wake(&mut self, session: &str) {
+        self.hear();
+        if let Some(armed) = self.0.pending.remove(&Key::Wakeup(session.to_owned())) {
+            self.0.fire(armed);
         }
     }
 }

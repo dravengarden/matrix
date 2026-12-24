@@ -211,6 +211,7 @@ impl Turn<'_> {
     /// An owner acted: automatic prompts may start a worker again.
     pub(super) fn owner_turn(&mut self) {
         self.lift_hold();
+        self.s.unattended = 0;
         self.events.push(Event::OwnerTurn);
     }
 
@@ -232,6 +233,7 @@ impl Turn<'_> {
             (at_ms <= now).then_some(Effect::Wake { id, at_ms })
         });
         self.effects.extend(due);
+        self.wakeup_is_due_again();
     }
 
     /// Only a stop of something that runs, or was cut off, means anything.

@@ -40,6 +40,10 @@ pub struct Leaving {
     /// It counts on wherever the session is: a client that is gone releases its
     /// row by this number, and must not release that of another.
     pub editing_epoch: u64,
+    /// When the agent wants to be woken, and with which words.
+    pub wakeup: Option<(i64, String)>,
+    /// See [`Hub::unattended_wakeups`].
+    pub unattended: u32,
     /// Those that move, by prefix, without the ones that say nothing.
     pub settings: Vec<(&'static str, Option<serde_json::Value>)>,
     /// The message IDs that the Hub takes for a repeat.
@@ -72,6 +76,8 @@ pub struct Returning {
     /// See [`Leaving::editing`].
     pub editing: Option<(String, Option<String>)>,
     pub editing_epoch: u64,
+    pub wakeup: Option<(i64, String)>,
+    pub unattended: u32,
     /// Those that changed, by prefix.
     pub settings: Vec<(&'static str, serde_json::Value)>,
     pub dispatches: Vec<PromptDispatchRecord>,
@@ -105,6 +111,7 @@ impl Hub {
     fn look_at_leaving(&self, session_id: &str, fence: bool) -> Option<Leaving> {
         let paused_output = self.output_is_behind(session_id);
         let in_ledger = self.output_is_in_ledger(session_id);
+        let unattended = self.unattended_wakeups(session_id);
         let sessions = self.inner.sessions.lock();
         let s = sessions.get(session_id)?;
         let mut reasons = held(s);
@@ -144,6 +151,8 @@ impl Hub {
             stop: s.exit_flags,
             editing: (s.editing.clone()).map(|row| (row, s.editing_token.clone())),
             editing_epoch: s.editing_epoch,
+            wakeup: (s.committed_wakeup.clone()).map(|(_, at_ms, prompt)| (at_ms, prompt)),
+            unattended,
             settings: SETTINGS.iter().map(setting).collect(),
             known,
             reasons,
@@ -165,6 +174,20 @@ impl Hub {
             }
             actors.views.remove(session_id);
         }
+        // Those that went off meanwhile found no queue.
+        let (wakeup, drafts) = {
+            let sessions = self.inner.sessions.lock();
+            let Some(s) = sessions.get(session_id) else {
+                return;
+            };
+            (s.committed_wakeup.clone(), due(&s.drafts))
+        };
+        if let Some((generation, at_ms, prompt)) = wakeup {
+            self.arm_wakeup_timer(session_id, generation, at_ms, prompt);
+        }
+        for (draft, at_ms) in drafts {
+            self.arm_draft_timer(session_id, &draft, at_ms);
+        }
         self.publish_pending_snapshot(session_id, &[]);
         self.broadcast_session(session_id);
     }
@@ -180,6 +203,7 @@ impl Hub {
             s.explicit = hub_queue::ExplicitIntent::default();
             (s.editing, s.editing_token) = (None, None);
             s.delivery_hold = None;
+            s.committed_wakeup = None;
             // The timers of the actor find them again.
             s.deferred_scheduled_drafts.clear();
             let scheduled = |draft: QueuedMessage| draft.schedule.is_some().then_some(draft.id);
@@ -218,18 +242,22 @@ impl Hub {
             (s.editing, s.editing_token) = (row, token.flatten());
             s.editing_epoch = back.editing_epoch;
             self.forget_actor(session_id);
-            let due = |draft: &QueuedMessage| {
-                Some((draft.id.clone(), draft.schedule.as_ref()?.fire_at_ms))
-            };
-            s.drafts.iter().filter_map(due).collect()
+            due(&s.drafts)
         };
         self.hydrate_prompt_dispatches(back.dispatches);
         for (draft, at_ms) in timers {
             self.arm_draft_timer(session_id, &draft, at_ms);
         }
+        self.returned_wakeup(session_id, back.wakeup, back.unattended);
         self.publish_pending_snapshot(session_id, &[]);
         self.broadcast_session(session_id);
     }
+}
+
+/// The timers of its drafts.
+fn due(drafts: &[QueuedMessage]) -> Vec<(String, i64)> {
+    let due = |draft: &QueuedMessage| Some((draft.id.clone(), draft.schedule.as_ref()?.fire_at_ms));
+    drafts.iter().filter_map(due).collect()
 }
 
 const ACTOR: &str = "actor";
@@ -247,7 +275,6 @@ fn held(s: &Session) -> Vec<&'static str> {
     let fences = &s.handoff_fences;
     let handoff = fences.cancel_pending || fences.transfer_pending || fences.waiting_wake.is_some();
     let drafts = !s.reserved_recovery_cmids.is_empty() || s.activating_recovery_drafts.locks_any();
-    let wakeup = s.pending_wakeup_generation.is_some() || s.committed_wakeup.is_some();
     [
         (running || s.active_turn_id.is_some(), "turn"),
         (on_its_way, "prompt_in_flight"),
@@ -266,7 +293,8 @@ fn held(s: &Session) -> Vec<&'static str> {
         (s.unpersisted_min_seq.is_some(), "transcript"),
         (!s.steer_reservations.is_empty(), "steer"),
         (drafts, "draft_activation"),
-        (wakeup, "wakeup"),
+        // Its answer from the Store comes in a moment.
+        (s.pending_wakeup_generation.is_some(), "wakeup"),
     ]
     .into_iter()
     .filter_map(|(is, why)| is.then_some(why))
@@ -300,13 +328,13 @@ mod tests {
              steer_reservations in_flight \
              dispatch_pending durable_handoff_head pending_echoes pending_retired_dispatches \
              reserved_recovery_cmids in_flight_dispatch_cmids activating_recovery_drafts \
-             pending_wakeup_generation committed_wakeup active_echo",
+             pending_wakeup_generation active_echo",
         ),
         (
             "goes to the actor",
             "queue drafts config_preferences exit_flags dispatched_cmids dispatched_origins \
              committed_parked_cmids meta log editing editing_token editing_epoch \
-             delivery_hold",
+             delivery_hold committed_wakeup",
         ),
         (
             "is found again by the timers, which start on both ways",

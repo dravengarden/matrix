@@ -14,7 +14,7 @@ use crate::{
         restart::Interruption,
         session::{
             CameBack, Delivery, Editor, Identity, Item, Kind, Origin, Schedule, Session, Settings,
-            State,
+            State, Wakeup,
         },
         snapshot, stop,
     },
@@ -78,6 +78,7 @@ pub fn differences(sides: &Sides<'_>) -> Vec<Refusal> {
         ),
         (flags == hub.stop, "stop_differs"),
         (settings_match(stored, hub), "settings_differ"),
+        (stored.wakeup == hub.wakeup, "wakeup_differs"),
     ];
     let differs = checks.into_iter().filter(|(same, _)| !same);
     differs.map(|(_, name)| Refusal::Hub(name)).collect()
@@ -211,6 +212,16 @@ pub fn import(sides: &Sides<'_>, generation: u64, now_ms: i64) -> Result<Import>
     let (queue, drafts) = (items(stored.queue())?, items(stored.drafts())?);
     Stays::check(unfit(&queue, &drafts))?;
 
+    let wakeup = hub.wakeup.as_ref().map(|(at_ms, prompt)| {
+        let id = format!("wakeup-{generation}-{at_ms}");
+        let text = Text {
+            text: prompt.clone(),
+            content: Vec::new(),
+        };
+        texts.push((id.clone(), text));
+        Wakeup { id, at_ms: *at_ms }
+    });
+
     let wait = setting(stored, keys::SESSION_RESOURCE_WAIT_PREFIX);
     let now = Now::from_unix_ms(now_ms);
     let receipts = setting(stored, keys::SESSION_HELD_SENDS_PREFIX);
@@ -265,6 +276,8 @@ pub fn import(sides: &Sides<'_>, generation: u64, now_ms: i64) -> Result<Import>
         editing_epoch: hub.editing_epoch,
         delivery_hold: setting(stored, keys::SESSION_DELIVERY_HOLD_PREFIX)
             .and_then(|operation| Some(operation.as_str()?.to_owned())),
+        wakeup,
+        unattended: hub.unattended,
         clear_generation: u64::try_from(stored.clear_generation)?,
         ..State::new(identity, hub.rule_status)
     };
@@ -280,7 +293,7 @@ pub fn import(sides: &Sides<'_>, generation: u64, now_ms: i64) -> Result<Import>
     })
 }
 
-/// The timers of its drafts. One that is overdue says so: several of them do
+/// The timers of its drafts and of its wakeup. One that is overdue says so: several of them do
 /// not fire at once on one account.
 pub(super) fn wakes(state: &State, generation: u64, now_ms: i64) -> Result<Vec<(i64, Value)>> {
     let due = state.drafts.iter().filter_map(|draft| {
@@ -292,6 +305,15 @@ pub(super) fn wakes(state: &State, generation: u64, now_ms: i64) -> Result<Vec<(
             late: at_ms <= now_ms,
         })
     });
-    due.map(|due| Ok((due.at_ms, serde_json::to_value(due)?)))
-        .collect()
+    let due = due.map(|due| Ok((due.at_ms, serde_json::to_value(due)?)));
+    let wakeup = state.wakeup.iter().map(|held| {
+        let due = timers::WakeupDue {
+            wakeup: held.id.clone(),
+            at_ms: held.at_ms,
+            generation,
+            late: held.at_ms <= now_ms,
+        };
+        Ok((held.at_ms, serde_json::to_value(due)?))
+    });
+    due.chain(wakeup).collect()
 }

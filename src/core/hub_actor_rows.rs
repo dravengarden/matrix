@@ -27,8 +27,8 @@ pub struct ActorRows {
     pub drafts: Vec<ActorRow>,
     /// The prompt on its way. No client sees it, but it may come back.
     pub sent: Option<ActorRow>,
-    /// Drafts that another session is asked to take. No client sees them
-    /// either, and they may come back.
+    /// Drafts that another session is asked to take, and the wakeup of the
+    /// agent. No client sees them either, and they may come to the lists.
     pub offered: Vec<ActorRow>,
     pub editing: Option<String>,
     pub editing_token: Option<String>,

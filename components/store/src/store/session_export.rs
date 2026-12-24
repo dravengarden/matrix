@@ -38,8 +38,6 @@ pub enum Refusal {
     WorktreeDeletion,
     /// A row in `session_work`, by its kind.
     Work(String),
-    /// The actor has no place for a wakeup that the agent asked for.
-    Wakeup,
     DraftTransfer,
     /// A completion notice waits among its prompts.
     Notice,
@@ -87,7 +85,6 @@ impl Refusal {
             Self::AutomationRun => "automation_run",
             Self::WorktreeDeletion => "worktree_deletion",
             Self::Work(_) => "work",
-            Self::Wakeup => "wakeup",
             Self::DraftTransfer => "draft_transfer",
             Self::Notice => "notice",
             Self::PromptInFlight => "prompt_in_flight",
@@ -214,11 +211,7 @@ pub const TABLES: &[(&str, &str, Rows)] = {
         ("provider_usage_events", "session_attribution", Other),
         ("route_receipts", "parent_session_id", Stays),
         ("runtime_incidents", "session_id", Stays),
-        (
-            "scheduled_wakeups",
-            "session_id",
-            Open(Refusal::Wakeup, "TRUE"),
-        ),
+        ("scheduled_wakeups", "session_id", Moves),
         ("session_active_spec", "session_id", Stays),
         (
             "session_agent_advances",
@@ -342,6 +335,8 @@ pub struct StoredSession {
     /// Oldest first.
     pub dispatches: Vec<Dispatch>,
     pub transfers: Vec<Transfer>,
+    /// When the agent wants to be woken, and with which words.
+    pub wakeup: Option<(i64, String)>,
     /// The Clear generation of its widgets.
     pub clear_generation: i64,
     /// What rows of other tables have against a move.
@@ -441,6 +436,12 @@ pub(in crate::store) async fn read(
             .fetch_optional(&mut *db)
             .await
             .context("read the Clear generation of a session")?;
+    let wakeup =
+        sql::query_as("SELECT fire_at_ms, prompt FROM scheduled_wakeups WHERE session_id=$1")
+            .bind(session)
+            .fetch_optional(&mut *db)
+            .await
+            .context("read the wakeup of a session")?;
     Ok(Some(StoredSession {
         id: session.to_owned(),
         columns,
@@ -448,6 +449,7 @@ pub(in crate::store) async fn read(
         providers,
         dispatches: dispatches(db, session).await?,
         transfers: transfers(db, session).await?,
+        wakeup,
         clear_generation: clear_generation.unwrap_or(0),
         open: open(db, session).await?,
     }))

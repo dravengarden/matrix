@@ -15,6 +15,7 @@ mod notices;
 mod sending;
 mod transfers;
 mod trashing;
+mod wakeups;
 mod wrapping;
 
 use serde::{Deserialize, Serialize};
@@ -29,6 +30,7 @@ pub use items::{CameBack, Delivery, Editor, Item, Kind, Origin, Schedule, Steere
 pub use leases::{Ask as LeaseAsk, Lease, Stage as LeaseStage};
 pub use notices::{Row as NoticeRow, Told};
 pub use transfers::{Ask, HeldDraft};
+pub use wakeups::Wakeup;
 pub use wrapping::Refusal as WrapUpRefusal;
 
 /// What does not change while the session exists.
@@ -142,6 +144,12 @@ pub struct State {
     /// Counts the Clears. A notice of an earlier conversation is not sent.
     #[serde(default)]
     pub clear_generation: u64,
+    /// The wakeup that the agent asked for.
+    #[serde(default)]
+    pub wakeup: Option<Wakeup>,
+    /// The wakeups since the owner's last turn. See [`super::schedule::unattended`].
+    #[serde(default)]
+    pub unattended: u32,
     /// The session that supervises this one. Always empty for now.
     pub supervisor: Option<String>,
 }
@@ -178,6 +186,8 @@ impl State {
             leases: Vec::new(),
             notices: Vec::new(),
             clear_generation: 0,
+            wakeup: None,
+            unattended: 0,
             supervisor: None,
         }
     }
@@ -598,6 +608,19 @@ pub enum Command {
     Cleared {
         generation: u64,
     },
+    /// The agent asks to be woken. The text comes with it.
+    ArmWakeup {
+        id: String,
+        at_ms: i64,
+    },
+    /// `cmid` is the message ID that its prompt gets.
+    WakeupDue {
+        id: String,
+        at_ms: i64,
+        cmid: String,
+    },
+    /// The owner took part in the running turn, without a prompt of its own.
+    HumanTurn,
     /// The session is being deleted, or that was given up.
     Close {
         on: bool,
@@ -673,6 +696,11 @@ pub enum Effect {
     /// makes the wake stale, so nothing has to be cancelled.
     Wake {
         id: String,
+        at_ms: i64,
+    },
+    /// Wake the session at this time for its wakeup. A later one makes this
+    /// wake stale.
+    WakeUp {
         at_ms: i64,
     },
     /// Store the new state of this lease. The row stays until the session is
@@ -931,6 +959,9 @@ impl Turn<'_> {
             | Command::Round { .. }
             | Command::Drop { .. }
             | Command::Cleared { .. }) => self.notices(command),
+            command @ (Command::ArmWakeup { .. }
+            | Command::WakeupDue { .. }
+            | Command::HumanTurn) => self.wakes_up(command),
             Command::Close { on } => {
                 self.s.trash.closing = on;
                 Ok(())

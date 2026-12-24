@@ -5,10 +5,12 @@
 use std::collections::{HashMap, HashSet};
 
 use super::*;
+use crate::agent_model::WAKEUP_PREFIX;
 use crate::core::OwnerNoticeWithdrawalOp;
 use crate::matrix_session_rules::session as actor;
 use crate::matrix_session_rules::{Rules, Status as RuleStatus, stop};
 use crate::prompt_origin::{DeliveryOrigin, RequestCaller};
+use crate::scheduler::TimersForTest;
 use actor::{Command, Effect, Origin, Text};
 use tokio::sync::mpsc;
 
@@ -97,6 +99,9 @@ struct Seen {
     interrupted: (bool, bool),
     /// Only the retry for the execution Machine sends the head.
     awaits_target: bool,
+    /// Its time, its text and whether a timer is armed for it.
+    wakeup: Option<(i64, String, bool)>,
+    unattended: u32,
 }
 
 struct Pair {
@@ -114,6 +119,9 @@ struct Pair {
     now: i64,
     /// The actor hears of its worker from the Hub itself, not from the test.
     reports: Option<mpsc::UnboundedReceiver<ActorReport>>,
+    timers: TimersForTest,
+    /// The actor asked for a wake that has not come.
+    armed: bool,
 }
 
 impl Pair {
@@ -121,6 +129,7 @@ impl Pair {
         let hub = Hub::new();
         let (tx, rx) = mpsc::channel(64);
         hub.set_dispatch_tx(tx);
+        let timers = TimersForTest::new(hub.clone());
         let new = |provider: &str| {
             hub.create_local_session(
                 S.to_owned(),
@@ -151,6 +160,8 @@ impl Pair {
             count: 0,
             now: now_ms(),
             reports: None,
+            timers,
+            armed: false,
         }
     }
 
@@ -250,6 +261,11 @@ impl Pair {
                     self.known.extend(cmid);
                     sent = Some(self.texts[&id].clone());
                 }
+                Effect::WakeUp { at_ms } => {
+                    let held = self.state.wakeup.as_ref().map(|held| held.at_ms);
+                    assert_eq!(held, Some(at_ms));
+                    self.armed = true;
+                }
                 _ => {}
             }
         }
@@ -317,10 +333,16 @@ impl Pair {
                     .map(same_timer),
                 interrupted: (self.hub.cut_off_by_restart(s), self.hub.is_stop_asked(S)),
                 awaits_target: s.explicit.awaits_target(),
+                wakeup: (s.committed_wakeup.clone())
+                    .map(|(_, at_ms, prompt)| (at_ms, prompt, false)),
+                unattended: 0,
             }
         };
+        let (armed, unattended) = self.timers.wakeup(S);
         let hub = Seen {
             flight: Self::flight(&self.hub),
+            wakeup: hub.wakeup.map(|(at_ms, text, _)| (at_ms, text, armed)),
+            unattended: unattended.unwrap_or(0),
             ..hub
         };
         let item = |item: &actor::Item| -> Row {
@@ -359,6 +381,9 @@ impl Pair {
             restart: s.restart.clone().map(same_timer),
             interrupted: (s.cut_off(), s.stop_asked),
             awaits_target: s.requests.awaits_target,
+            wakeup: (s.wakeup.as_ref())
+                .map(|held| (held.at_ms, self.texts[&held.id].clone(), self.armed)),
+            unattended: s.unattended,
         };
         assert_eq!(hub, actor, "{step}: left is the Hub, right the actor");
     }
@@ -417,7 +442,7 @@ impl Pair {
 
     /// One random step on both sides.
     fn step(&mut self, dice: &mut Dice) -> String {
-        let choice = dice.roll(34);
+        let choice = dice.roll(39);
         let (caller, by) = Self::caller(dice);
         let queued = dice.pick(&Self::ids(&self.state.queue));
         let draft = dice.pick(&Self::ids(&self.state.drafts));
@@ -430,7 +455,9 @@ impl Pair {
                     0 => {
                         // The ID of a timer differs on both sides, and no
                         // client sends one.
-                        let own = |id: &&String| !id.starts_with(SCHED_PREFIX);
+                        let own = |id: &&String| {
+                            !id.starts_with(SCHED_PREFIX) && !id.starts_with(WAKEUP_PREFIX)
+                        };
                         let mut known: Vec<_> = self.known.iter().filter(own).cloned().collect();
                         known.sort();
                         new.cmid = dice.pick(&known).or(new.cmid);
@@ -527,6 +554,10 @@ impl Pair {
             28 | 29 => self.maintain(),
             30 | 31 => self.first(dice, &caller, by),
             33 => self.wrap_up(dice, queued, draft, &caller, by),
+            34 | 35 => self.arms(dice),
+            36 => self.wakes(),
+            37 => self.trash(dice),
+            38 => self.human_turn(),
             _ => self.hold_or_clear(dice, &caller, by),
         };
         self.check(sent, &name);
@@ -662,6 +693,115 @@ impl Pair {
         let row = self.hub_id(&id);
         self.hub.fire_scheduled_draft_at(S, &row, at_ms);
         self.actor(Command::DraftDue { id, at_ms }, None)
+    }
+
+    /// The agent asks to be woken, for a time that may have passed.
+    fn arms(&mut self, dice: &mut Dice) -> Option<String> {
+        let (id, text) = (self.fresh("w"), self.fresh("text "));
+        let ahead = if dice.roll(3) == 0 { HOUR } else { -HOUR };
+        // A time of its own, and so a message ID of its own.
+        let at_ms = self.now + ahead + i64::try_from(self.count).unwrap();
+        self.hub.schedule_wakeup_at(S, at_ms, text.clone());
+        self.actor(Command::ArmWakeup { id, at_ms }, Some(&text))
+    }
+
+    fn wakes(&mut self) -> Option<String> {
+        // The same timers must be armed.
+        self.timers.wake(S);
+        if !std::mem::take(&mut self.armed) {
+            return None;
+        }
+        let held = self.state.wakeup.clone()?;
+        let cmid = format!("{WAKEUP_PREFIX}{S}-{}", held.at_ms);
+        let due = Command::WakeupDue {
+            id: held.id,
+            at_ms: held.at_ms,
+            cmid,
+        };
+        self.actor(due, None)
+    }
+
+    /// The owner steers a message of its own into the turn.
+    fn human_turn(&mut self) -> Option<String> {
+        self.hub.notify_human_turn(S);
+        let sent = self.actor(Command::LiftHold, None);
+        assert!(sent.is_none());
+        self.actor(Command::HumanTurn, None)
+    }
+
+    /// Into the Trash and out of it, or only almost.
+    fn trash(&mut self, dice: &mut Dice) -> Option<String> {
+        use crate::matrix_session_rules::trash;
+        let gate = {
+            let sessions = self.hub.inner.sessions.lock();
+            let gate = Hub::gate(&sessions[S]);
+            // A history that cannot be read keeps nothing out of the Trash.
+            queue::Gate {
+                unread: false,
+                ..gate
+            }
+        };
+        let standing = trash::Standing {
+            status: gate.status,
+            changing: gate.changing(),
+            orchestrated: false,
+            system: false,
+            in_flight: !gate.free,
+            background: false,
+        };
+        let settle = |hub: &Hub, command| {
+            let mut sessions = hub.inner.sessions.lock();
+            sessions.get_mut(S).unwrap().settle_trash(command).is_ok()
+        };
+        let reserve = |operation: &str| Command::Reserve {
+            operation: operation.to_owned(),
+            changing: false,
+            orchestrated: false,
+            system: false,
+            background: false,
+        };
+        let goes = settle(&self.hub, trash::Command::Reserve { standing });
+        self.actor(reserve("trash"), None);
+        assert_eq!(self.state.trash.moving, goes);
+        if !goes {
+            return None;
+        }
+        // One that comes due now is not lost.
+        let due = |held: &actor::Wakeup| held.at_ms <= self.now;
+        if self.state.wakeup.as_ref().is_some_and(due) && dice.roll(2) == 0 {
+            assert!(self.wakes().is_none());
+        }
+        let release = |operation: &str, to| Command::Release {
+            operation: operation.to_owned(),
+            to,
+        };
+        if dice.roll(2) == 0 {
+            self.hub.give_up_trash(&[S.to_owned()]);
+            return self.actor(release("trash", actor::Release::GiveUp), None);
+        }
+        let (at_ms, with) = (self.now, None);
+        let commit = trash::Command::Commit {
+            at_ms,
+            with: with.clone(),
+        };
+        assert!(settle(&self.hub, commit));
+        self.actor(
+            release("trash", actor::Release::Trash { at_ms, with }),
+            None,
+        );
+        // Nothing is armed there.
+        let armed = (self.state.wakeup.clone(), self.armed);
+        let (id, text) = (self.fresh("w"), self.fresh("text "));
+        self.actor(Command::ArmWakeup { id, at_ms }, Some(&text));
+        assert_eq!((self.state.wakeup.clone(), self.armed), armed);
+        assert!(settle(&self.hub, trash::Command::Restore));
+        let timers = {
+            let mut sessions = self.hub.inner.sessions.lock();
+            self.hub.keep_missed_timers(sessions.get_mut(S).unwrap())
+        };
+        self.hub.settle_timers(S, timers);
+        self.actor(reserve("restore"), None);
+        self.actor(release("restore", actor::Release::Restore), None)
     }
 
     fn edit_draft(
@@ -943,6 +1083,20 @@ fn compare(new: impl Fn() -> Pair) {
         }
     }
     assert!(differ.is_empty(), "these seeds differ: {differ:?}");
+}
+
+/// Near the limit of wakeups that no person saw.
+#[test]
+fn random_commands_stop_the_wakeups_as_in_the_hub() {
+    let near = |provider: &str| {
+        let mut pair = Pair::new(provider);
+        let count = schedule::MAX_UNATTENDED - 2;
+        pair.hub.returned_wakeup(S, None, count);
+        pair.state.unattended = count;
+        pair
+    };
+    compare(|| near("codex"));
+    compare(|| near("claude-code"));
 }
 
 #[test]
