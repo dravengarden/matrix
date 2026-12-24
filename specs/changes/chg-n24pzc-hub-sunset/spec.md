@@ -1387,8 +1387,8 @@ built, stops every writer of the main Store first and leaves a mark there.
 The import checks for reserved sessions and open transfers before it reads, not
 inside its commit. So the switch checks both again once every writer of the main
 Store has stopped, and gives up if one is there. Then nothing can start one before
-the commit. Before the first permanent deletion it settles what is reserved in the
-main Store. Open removals of folders are resumed at each start, those recorded
+the commit. At each start, before the first permanent deletion, it ends the
+reservations and draft transfers that an earlier process left open. Open removals of folders are resumed at each start, those recorded
 before the process started, and from time to time after that.
 
 **Members in the Hub.** While a session is still in the main Store, the Hub
