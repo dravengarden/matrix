@@ -66,6 +66,7 @@ impl Store {
                 pool,
                 artifacts,
                 database_path: None,
+                auth: std::sync::Arc::default(),
             })
         } else {
             anyhow::bail!("unsupported database URL scheme")
