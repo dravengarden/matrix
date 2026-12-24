@@ -6,11 +6,10 @@
 //! - Full-ledger SQL passive spend aggregation
 
 use super::{
-    BillingMode, Card, ChargeKind, CostProvenance, Evidence, Facet, Lineage, NewToolGrant,
-    PassiveSpendRecord, Pin, Protocol, SpecializedToolGrant, StorageBackend, Store, Task,
-    valid_text,
+    BillingMode, Card, ChargeKind, CostProvenance, Evidence, Facet, Lineage, Pin, Protocol,
+    StorageBackend, Store, Task, valid_text,
 };
-use crate::model::short_id::{self, TIER_L, TIER_M, is_prefixed_crockford, mint_m};
+use crate::model::short_id::{self, TIER_M, is_prefixed_crockford, mint_m};
 use crate::provider_account::ProviderAccountId;
 use crate::store::observed_sql as sql;
 use crate::store::provider_accounts::{Account, Registry};
@@ -18,8 +17,6 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-
-const PASSIVE_SPEND_AGGREGATE_LIMIT: usize = 2000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -256,6 +253,7 @@ macro_rules! read_backend {
         }
     };
 }
+pub(super) use read_backend;
 
 macro_rules! write_backend {
     ($s:expr, $tx:ident, $origin:literal, $body:block) => {
@@ -273,6 +271,7 @@ macro_rules! write_backend {
         }
     };
 }
+pub(super) use write_backend;
 
 fn deterministic_custom_account_id_attempt(
     owner: &str,
@@ -313,16 +312,6 @@ fn deterministic_custom_account_id_attempt(
         b[15]
     );
     Ok(serde_json::from_value(serde_json::Value::String(raw))?)
-}
-
-fn deterministic_grant_id(owner: &str, operation_id: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(b"matrix:supply:tool-grant-op:v1\0");
-    hasher.update(owner.as_bytes());
-    hasher.update(b"\0");
-    hasher.update(operation_id.as_bytes());
-    let digest = hasher.finalize();
-    short_id::mint_deterministic("stg", &digest, TIER_L)
 }
 
 fn append_new_custom_account(
@@ -384,65 +373,6 @@ fn find_reusable_custom_account<'a>(
                 && a.portable_credentials
         })
     })
-}
-
-fn validate_idempotent_grant_request(owner: &str, op_id: &str, req: &NewToolGrant) -> Result<()> {
-    ensure!(
-        req.owner_confirmed,
-        "specialized tool grant requires explicit owner confirmation"
-    );
-    ensure!(
-        valid_text(owner)
-            && valid_text(op_id)
-            && op_id.len() <= 128
-            && valid_text(&req.agent.id)
-            && req.agent.revision > 0
-            && valid_text(&req.tool_id)
-            && req.tool_revision > 0
-            && valid_text(&req.offering.id)
-            && req.offering.revision > 0
-            && valid_text(&req.account_id)
-            && req.credential_generation > 0
-            && valid_text(&req.entitlement_id)
-            && req.now_ms > 0
-            && req.expires_at_ms > req.now_ms
-            && req.cap_usd_micros > 0,
-        "invalid specialized tool grant"
-    );
-    Ok(())
-}
-
-fn verify_grant_offering_payload(payload: &str, req: &NewToolGrant) -> Result<()> {
-    let (card, _) = parse_offering_payload(payload)?;
-    let Card::Offering {
-        task,
-        protocol,
-        capabilities,
-        ..
-    } = card
-    else {
-        bail!("invalid offering");
-    };
-    ensure!(
-        task == req.task.offering_task()
-            && protocol == req.task.required_protocol()
-            && capabilities.get(req.task.as_str()) == Some(&Evidence::Verified),
-        "offering does not match verified specialized task"
-    );
-    Ok(())
-}
-
-fn grant_matches_request(existing: &SpecializedToolGrant, req: &NewToolGrant) -> bool {
-    existing.agent == req.agent
-        && existing.tool_id == req.tool_id
-        && existing.tool_revision == req.tool_revision
-        && existing.task == req.task
-        && existing.offering == req.offering
-        && existing.account_id == req.account_id
-        && existing.credential_generation == req.credential_generation
-        && existing.entitlement_id == req.entitlement_id
-        && existing.expires_at_ms == req.expires_at_ms
-        && existing.cap_usd_micros == req.cap_usd_micros
 }
 
 macro_rules! ensure_account_entitlement_tx {
@@ -911,241 +841,5 @@ impl Store {
             }
         });
         Ok(ensured)
-    }
-
-    /// Issue a person-only specialized tool grant with optional deterministic
-    /// `operation_id` deduplication (`(owner, operation_id)` -> stable `grant_id`).
-    /// Identical retries return `(existing, true)`; conflicting payloads fail
-    /// with `"operation_id_conflict"`.
-    pub async fn issue_tool_grant_idempotent(
-        &self,
-        owner: &str,
-        operation_id: Option<&str>,
-        req: &NewToolGrant,
-    ) -> Result<(SpecializedToolGrant, bool)> {
-        let Some(op_id) = operation_id else {
-            return Ok((self.issue_tool_grant(owner, req).await?, false));
-        };
-        validate_idempotent_grant_request(owner, op_id, req)?;
-        let grant_id = deterministic_grant_id(owner, op_id);
-        let existing_sql = format!(
-            "SELECT {} FROM specialized_tool_grants WHERE owner_user_id=$1 AND grant_id=$2",
-            super::GRANT_COLS
-        );
-        let mut replayed = false;
-        write_backend!(self, tx, "supply::issue_tool_grant_idempotent", {
-            let existing: Option<SpecializedToolGrant> = sql::query_as(&existing_sql)
-                .bind(owner)
-                .bind(&grant_id)
-                .fetch_optional(&mut *tx)
-                .await?;
-            if let Some(found) = existing {
-                ensure!(grant_matches_request(&found, req), "operation_id_conflict");
-                replayed = true;
-            } else {
-                let active: i64 = sql::query_scalar(
-                    "SELECT COUNT(*) FROM agent_revisions r JOIN agents a ON a.owner_user_id=r.owner_user_id AND a.id=r.agent_id AND a.current_revision=r.revision WHERE r.owner_user_id=$1 AND r.agent_id=$2 AND r.revision=$3 AND NOT a.archived AND a.alias_of IS NULL",
-                )
-                .bind(owner)
-                .bind(&req.agent.id)
-                .bind(req.agent.revision)
-                .fetch_one(&mut *tx)
-                .await?;
-                ensure!(active == 1, "missing or archived agent revision");
-                let payload: String = sql::query_scalar(
-                    "SELECT o.payload FROM offerings o JOIN providers p ON p.owner_user_id=o.owner_user_id AND p.id=o.provider_id AND p.revision=o.provider_revision JOIN account_metadata m ON m.owner_user_id=p.owner_user_id AND m.vendor=p.provider_key WHERE o.owner_user_id=$1 AND o.id=$2 AND o.revision=$3 AND m.account_id=$4",
-                )
-                .bind(owner)
-                .bind(&req.offering.id)
-                .bind(req.offering.revision)
-                .bind(&req.account_id)
-                .fetch_one(&mut *tx)
-                .await?;
-                verify_grant_offering_payload(&payload, req)?;
-                let inserted = sql::query(
-                    "INSERT INTO specialized_tool_grants(owner_user_id,grant_id,agent_id,agent_revision,tool_id,tool_revision,task,offering_id,offering_revision,account_id,credential_generation,entitlement_id,expires_at_ms,cap_usd_micros,spent_usd_micros,held_usd_micros,revoked,created_at_ms,revoked_at_ms) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,0,0,FALSE,$15,NULL) ON CONFLICT(owner_user_id,grant_id) DO NOTHING",
-                )
-                .bind(owner)
-                .bind(&grant_id)
-                .bind(&req.agent.id)
-                .bind(req.agent.revision)
-                .bind(&req.tool_id)
-                .bind(req.tool_revision)
-                .bind(req.task.as_str())
-                .bind(&req.offering.id)
-                .bind(req.offering.revision)
-                .bind(&req.account_id)
-                .bind(req.credential_generation)
-                .bind(&req.entitlement_id)
-                .bind(req.expires_at_ms)
-                .bind(req.cap_usd_micros)
-                .bind(req.now_ms)
-                .execute(&mut *tx)
-                .await?;
-                if inserted.rows_affected() == 0 {
-                    let raced: SpecializedToolGrant = sql::query_as(&existing_sql)
-                        .bind(owner)
-                        .bind(&grant_id)
-                        .fetch_one(&mut *tx)
-                        .await?;
-                    ensure!(grant_matches_request(&raced, req), "operation_id_conflict");
-                    replayed = true;
-                }
-            }
-        });
-        Ok((self.load_tool_grant(owner, &grant_id).await?, replayed))
-    }
-
-    /// Append a passive spend contribution keyed by (owner, receipt, contribution).
-    /// Retries deduplicate cleanly; Unknown provenance never persists $0.
-    pub async fn append_passive_spend(&self, owner: &str, r: &PassiveSpendRecord) -> Result<bool> {
-        let cost_ok = match r.cost_provenance {
-            CostProvenance::Unknown => r.cost_usd_micros.is_none(),
-            CostProvenance::Reported | CostProvenance::Estimated => {
-                r.cost_usd_micros.is_some_and(|v| v >= 0)
-            }
-        };
-        ensure!(
-            valid_text(owner)
-                && valid_text(&r.receipt_id)
-                && valid_text(&r.contribution_key)
-                && valid_text(&r.account_id)
-                && r.recorded_at_ms > 0
-                && cost_ok,
-            "invalid passive spend record"
-        );
-        let inserted;
-        write_backend!(self, tx, "supply::append_passive_spend", {
-            let res = sql::query("INSERT INTO passive_spend_ledger(owner_user_id,receipt_id,contribution_key,account_id,entitlement_id,provider_key,offering_id,offering_revision,model_id,runtime,agent_id,pricing_revision,downstream_host,cost_provenance,cost_usd_micros,billing_mode,charge_kind,input_tokens,output_tokens,recorded_at_ms) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) ON CONFLICT(owner_user_id,receipt_id,contribution_key) DO NOTHING")
-                .bind(owner).bind(&r.receipt_id).bind(&r.contribution_key).bind(&r.account_id)
-                .bind(r.entitlement_id.as_deref()).bind(r.provider_key.as_deref())
-                .bind(r.offering_id.as_deref()).bind(r.offering_revision)
-                .bind(r.model_id.as_deref()).bind(r.runtime.as_deref())
-                .bind(r.agent_id.as_deref()).bind(r.pricing_revision)
-                .bind(r.downstream_host.as_deref()).bind(r.cost_provenance.as_str())
-                .bind(r.cost_usd_micros).bind(r.billing_mode.as_str())
-                .bind(r.charge_kind.as_str()).bind(r.input_tokens)
-                .bind(r.output_tokens).bind(r.recorded_at_ms)
-                .execute(&mut *tx).await?;
-            inserted = res.rows_affected() == 1;
-        });
-        Ok(inserted)
-    }
-
-    pub async fn list_passive_spend(
-        &self,
-        owner: &str,
-        limit: u16,
-    ) -> Result<Vec<PassiveSpendRecord>> {
-        ensure!((1..=500).contains(&limit), "invalid passive spend limit");
-        Ok(read_backend!(
-            self,
-            db,
-            sql::query_as("SELECT receipt_id,contribution_key,account_id,entitlement_id,provider_key,offering_id,offering_revision,model_id,runtime,agent_id,pricing_revision,downstream_host,cost_provenance,cost_usd_micros,billing_mode,charge_kind,input_tokens,output_tokens,recorded_at_ms FROM passive_spend_ledger WHERE owner_user_id=$1 ORDER BY recorded_at_ms DESC, receipt_id ASC, contribution_key ASC LIMIT $2")
-                .bind(owner).bind(i64::from(limit)).fetch_all(&db.pool).await?
-        ))
-    }
-
-    /// Aggregate passive spend in SQL over the full owner `passive_spend_ledger`
-    /// grouped by `(account_id, entitlement_id, provider_key, model_id, agent_id,
-    /// downstream_host, billing_mode, charge_kind, cost_provenance)` so totals
-    /// never silently truncate at 500 raw rows while preserving `$0.00` reported
-    /// cost vs `estimated` vs `unknown`.
-    pub async fn aggregate_passive_spend(&self, owner: &str) -> Result<PassiveSpendAggregate> {
-        type AggRow = (
-            String,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            BillingMode,
-            ChargeKind,
-            CostProvenance,
-            i64,
-            i64,
-            i64,
-            i64,
-        );
-        ensure!(valid_text(owner), "invalid owner");
-        let (total_rows, earliest, latest): (i64, Option<i64>, Option<i64>) = read_backend!(
-            self,
-            db,
-            sql::query_as(
-                "SELECT COUNT(*), MIN(recorded_at_ms), MAX(recorded_at_ms) FROM passive_spend_ledger WHERE owner_user_id=$1",
-            )
-            .bind(owner)
-            .fetch_one(&db.pool)
-            .await?
-        );
-        if total_rows == 0 {
-            return Ok(PassiveSpendAggregate {
-                buckets: Vec::new(),
-                total_rows: 0,
-                truncated: false,
-                earliest_recorded_at_ms: None,
-                latest_recorded_at_ms: None,
-            });
-        }
-        let limit = i64::try_from(PASSIVE_SPEND_AGGREGATE_LIMIT + 1)?;
-        let rows: Vec<AggRow> = read_backend!(
-            self,
-            db,
-            sql::query_as(
-                "SELECT account_id, entitlement_id, provider_key, model_id, agent_id, downstream_host, billing_mode, charge_kind, cost_provenance, COUNT(*), CAST(COALESCE(SUM(CASE WHEN cost_provenance IN ('reported','estimated') THEN COALESCE(cost_usd_micros, 0) ELSE 0 END), 0) AS BIGINT), MIN(recorded_at_ms), MAX(recorded_at_ms) FROM passive_spend_ledger WHERE owner_user_id=$1 GROUP BY account_id, entitlement_id, provider_key, model_id, agent_id, downstream_host, billing_mode, charge_kind, cost_provenance ORDER BY MAX(recorded_at_ms) DESC, account_id ASC LIMIT $2",
-            )
-            .bind(owner)
-            .bind(limit)
-            .fetch_all(&db.pool)
-            .await?
-        );
-        let truncated = rows.len() > PASSIVE_SPEND_AGGREGATE_LIMIT;
-        let buckets = rows
-            .into_iter()
-            .take(PASSIVE_SPEND_AGGREGATE_LIMIT)
-            .map(
-                |(
-                    account_id,
-                    entitlement_id,
-                    provider_key,
-                    model_id,
-                    agent_id,
-                    downstream_host,
-                    billing_mode,
-                    charge_kind,
-                    cost_provenance,
-                    row_count,
-                    sum_cost_micros,
-                    earliest_recorded_at_ms,
-                    latest_recorded_at_ms,
-                )| PassiveSpendAggregateBucket {
-                    account_id,
-                    entitlement_id,
-                    provider_key,
-                    model_id,
-                    agent_id,
-                    downstream_host,
-                    billing_mode,
-                    charge_kind,
-                    cost_provenance,
-                    row_count,
-                    total_cost_usd_micros: match cost_provenance {
-                        CostProvenance::Unknown => None,
-                        CostProvenance::Reported | CostProvenance::Estimated => {
-                            Some(sum_cost_micros)
-                        }
-                    },
-                    earliest_recorded_at_ms,
-                    latest_recorded_at_ms,
-                },
-            )
-            .collect();
-        Ok(PassiveSpendAggregate {
-            buckets,
-            total_rows,
-            truncated,
-            earliest_recorded_at_ms: earliest,
-            latest_recorded_at_ms: latest,
-        })
     }
 }

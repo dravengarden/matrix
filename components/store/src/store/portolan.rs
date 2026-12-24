@@ -287,15 +287,7 @@ macro_rules! journal {
                 }
                 documents.extend(baseline::defaults(settings,defaults_owner)?);
                 let p10_profiles: Vec<(String, String, String, String, String)> = sql::query_as(
-                    "SELECT p.owner_user_id, p.kind, p.slug, p.payload_json, p.dependencies_json \
-                     FROM p10_management_profiles p \
-                     WHERE NOT p.archived \
-                       AND NOT EXISTS ( \
-                         SELECT 1 FROM p10_management_profiles n \
-                         WHERE n.owner_user_id = p.owner_user_id AND n.kind = p.kind \
-                           AND n.slug = p.slug AND n.revision > p.revision \
-                       ) \
-                     ORDER BY p.owner_user_id, p.kind, p.slug",
+                    super::p10_management::CURRENT_PROFILES,
                 )
                 .fetch_all(&mut *tx)
                 .await?;

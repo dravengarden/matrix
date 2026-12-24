@@ -2675,7 +2675,7 @@ today as well. Therefore all Claude accounts start held after a restore, see
    | --- | --- | --- |
    | Usage: events, producers, execution Machines | `store/usage/` | Built |
    | Machines: reads and status writes. Enrolment, revocation and the binding of the encryption key stay as they are | `store/machines/` | Built |
-   | Admission policy and tool grants | — | Next |
+   | Admission policy and tool grants, with passive spend | `store/admission_ledger/`, `store/p10_management/`, `store/supply/tool_grants.rs` | Built |
    | Auth and push subscriptions | — | Needs `auth.sqlite3` |
    | Registry, then holds and fences, then reset schedules | — | Last, as a whole: the registry is one document per owner, with the Claude accounts in it |
 

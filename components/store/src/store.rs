@@ -1336,6 +1336,8 @@ macro_rules! dispatch_storage {
 pub mod cardea_v4;
 pub mod library;
 pub mod machines;
+#[cfg(test)]
+mod test_table_files;
 pub use machines::MachineRecord;
 
 impl Store {

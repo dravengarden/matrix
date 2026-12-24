@@ -149,8 +149,6 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     const ALLOWED: [&str; 28] = [
         // A fixture of tests.
         "components/server-runtime/src/server/agents/policy/parity.rs",
@@ -192,82 +190,13 @@ mod tests {
         "components/store/src/store/usage/sqlite.rs",
     ];
 
-    /// Text without test modules, line breaks and continuations. A module ends
-    /// at the brace below its first letter; what follows it counts again.
-    fn production(text: &str) -> String {
-        let mut words = Vec::new();
-        let mut module_end = None;
-        for line in text.lines() {
-            if let Some(end) = &module_end {
-                if line == end {
-                    module_end = None;
-                }
-            } else if line.contains("mod ") && line.ends_with("tests {") {
-                let indent = line.len() - line.trim_start().len();
-                module_end = Some(format!("{}}}", &line[..indent]));
-            } else {
-                words.extend(
-                    line.split(|c: char| c.is_whitespace() || c == '\\')
-                        .filter(|word| !word.is_empty()),
-                );
-            }
-        }
-        words.join(" ")
-    }
-
-    fn names_the_tables(text: &str) -> bool {
-        let text = production(text);
-        text.contains("machine_enrollment_tokens")
-            || ["FROM", "JOIN", "INTO", "UPDATE"].iter().any(|verb| {
-                text.match_indices(&format!("{verb} machines"))
-                    .any(|(at, found)| {
-                        let next = text[at + found.len()..].chars().next();
-                        next.is_none_or(|c| !c.is_alphanumeric() && c != '_')
-                    })
-            })
-    }
-
-    #[test]
-    fn a_statement_is_found_across_lines() {
-        assert!(names_the_tables(
-            "\"SELECT 1 \\\n   FROM \\\n  machines WHERE\""
-        ));
-        assert!(names_the_tables("INSERT INTO machines(id)"));
-        assert!(!names_the_tables("FROM other_machines"));
-        assert!(!names_the_tables("FROM machines_old"));
-        assert!(!names_the_tables(
-            "fn a() {}\n#[cfg(test)]\nmod tests {\n    UPDATE machines SET\n}\n"
-        ));
-        assert!(names_the_tables(
-            "mod a_tests {\n    fn b() {\n    }\n}\nUPDATE machines SET"
-        ));
-    }
-
     /// A statement elsewhere would use the rows a move leaves behind.
     #[test]
     fn only_these_files_name_the_machine_tables() {
-        fn scan(dir: &Path, root: &Path, found: &mut Vec<String>) {
-            for entry in std::fs::read_dir(dir).unwrap() {
-                let path = entry.unwrap().path();
-                let name = path.strip_prefix(root).unwrap().to_string_lossy();
-                if path.is_dir() {
-                    if !name.contains("test") {
-                        scan(&path, root, found);
-                    }
-                } else if name.ends_with(".rs")
-                    && !name.contains("test")
-                    && names_the_tables(&std::fs::read_to_string(&path).unwrap())
-                {
-                    found.push(name.into_owned());
-                }
-            }
-        }
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let mut found = Vec::new();
-        for dir in ["src", "components"] {
-            scan(&root.join(dir), &root, &mut found);
-        }
-        found.sort();
-        assert_eq!(found, ALLOWED);
+        let tables = ["machines", "machine_enrollment_tokens"];
+        assert_eq!(
+            crate::store::test_table_files::files_naming(&tables),
+            ALLOWED
+        );
     }
 }
