@@ -4,9 +4,9 @@ use super::*;
 mod history_recovery;
 mod ledger;
 pub(super) use history_recovery::{spawn_history_recovery, still_broken};
-#[cfg(test)]
-pub(super) use ledger::locate_moved;
 pub use ledger::{home_directory, locate_domains};
+#[cfg(test)]
+pub(super) use ledger::{locate_moved, locate_records};
 mod residency;
 
 /// Warm the Hub from durable state before any client connects: settings,
@@ -15,6 +15,8 @@ mod residency;
 /// forks and artifacts. Persisted Busy turns stay guarded until their Machine
 /// runtime has had one bounded reconnect window.
 pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<()> {
+    #[cfg(test)]
+    store.hub_restore_begins();
     let started = std::time::Instant::now();
     let mut phase = started;
     let mut timings = Vec::new();
@@ -26,21 +28,35 @@ pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<
             phase = now;
         }};
     }
+    // Before the marks and what belongs to them are read.
+    if let Err(error) = store.check_trash_marks().await {
+        // Sessions of a move show as in the Trash and take no work.
+        let error = format!("{error:#}");
+        tracing::error!(%error, "nothing in the Trash is deleted until the next start");
+        hub.refuse_trash_deletion(error.into());
+    }
     let settings = store
         .load_settings()
         .await
         .context("loading persisted auth settings")?;
     hub.load_settings(settings);
-    store
-        .integrate_draft_folders()
-        .await
-        .context("integrating Draft directories")?;
+    let lost = store.library_lost().await;
+    if lost.is_none() {
+        store
+            .integrate_draft_folders()
+            .await
+            .context("integrating Draft directories")?;
+    }
     hub.restore_workspace_orders(store.load_workspace_orders().await?);
-    let folders = store
-        .load_session_folders()
-        .await
-        .context("loading session folders")?;
-    hub.restore_session_folders(folders);
+    if let Some(reason) = lost {
+        hub.lose_folders(reason);
+    } else {
+        let folders = store
+            .load_session_folders()
+            .await
+            .context("loading session folders")?;
+        hub.restore_session_folders(folders);
+    }
     // Restore the identity index before admitting any client or Machine.
     hub.remember_session_ids(
         store
@@ -528,6 +544,9 @@ pub async fn open_persistence(
         let health = Arc::new(PersistenceHealth::default());
         let (sink, rx) = StoreSink::channel(STORE_QUEUE_CAPACITY, Arc::clone(&health));
         let hub = Hub::with_store(Some(sink));
+        // Nothing has read the library yet, and nothing else writes.
+        Box::pin(store.move_asked_library()).await;
+        super::startup_phases::done("library_move");
         restore_hub_from_store(&store, &hub).await?;
         lifetime
             .start_writer(

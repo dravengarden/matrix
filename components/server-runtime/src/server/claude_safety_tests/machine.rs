@@ -58,6 +58,9 @@ struct Worker {
     forgotten: bool,
     /// Not ready yet.
     starting: bool,
+    /// Its agent ended because the Controller put it to sleep. The next prompt
+    /// starts another one.
+    asleep: bool,
     /// Its configuration, as an agent reports it.
     options: Vec<serde_json::Value>,
     turn: Option<String>,
@@ -722,7 +725,8 @@ fn command_received(state: &mut State, command: CoreCommand) {
                 if state.loses_launches {
                     return;
                 }
-                if state.workers.get(&id).is_none_or(|worker| worker.crashed) {
+                let gone = |worker: &Worker| worker.crashed || worker.asleep;
+                if state.workers.get(&id).is_none_or(gone) {
                     state.start(&id, session);
                     if fails_to_start(state, &id, format!("ensure:{id}")) {
                         return;
@@ -756,6 +760,27 @@ fn command_received(state: &mut State, command: CoreCommand) {
                 return;
             }
             acknowledge(state, session_id.clone(), command_id);
+            state.send(Frame::Snapshot {
+                worker: Box::new(state.snapshot(&session_id)),
+            });
+        }
+        CoreCommand::HibernateSession {
+            session_id,
+            command_id,
+            ..
+        } => {
+            // As the broker does, only without a turn.
+            let worker = state.workers.get_mut(&session_id);
+            let Some(worker) = worker.filter(|one| one.turn.is_none() && !one.crashed) else {
+                return;
+            };
+            (worker.ended, worker.asleep) = (true, true);
+            acknowledge(state, session_id.clone(), command_id);
+            let exited = RuntimeEvent::Status {
+                state: WorkerState::Exited,
+                detail: None,
+            };
+            state.event(&session_id, exited);
             state.send(Frame::Snapshot {
                 worker: Box::new(state.snapshot(&session_id)),
             });

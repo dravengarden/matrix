@@ -401,19 +401,19 @@ another release writes it. The numbers are in `components/store/src/ledger_forma
 | 4 | `RECEIPTS` | Receipts of the Agent API | 10 |
 | 5 | `EXPERIMENTS` | Definitions of the experiments. Their assignments stay with the sessions | 10 |
 | 6 | `TRANSCRIPTS` | Transcripts of the sessions that moved | 6 |
+| 7 | `LIBRARY` | Library: folders, places, draft documents, Trash | 7 |
+| 8 | `LIBRARY_ORDERS` | Library: the two orders of the sidebar | 7 |
+| 9 | `NOTIFICATIONS` | Notification deliveries | 10 |
+| 10 | `PINS` | Pinned documents and their snapshots | 7 |
+| 11 | `CATALOG` | Catalog | 10 |
 | Provisional | `ACKNOWLEDGEMENTS` | Task acknowledgements | 9 |
-| Provisional | `LIBRARY_ORDERS` | Library: order of sessions | 7 |
-| Provisional | `NOTIFICATIONS` | Notification deliveries | 10 |
 | Provisional | `INCIDENTS` | Incidents | 10 |
-| Provisional | `CATALOG` | Catalog | 10 |
-| Provisional | `LIBRARY` | Library: folders, places, draft documents, Trash | 7 |
 | Provisional | `SESSIONS` | Sessions are actors | 7 |
 | Provisional | `NOTICES` | Notices of calls, commands, workflows, watches and approvals | 9 |
 | Provisional | `WATCHES` | Watches | 9 |
 | Provisional | `TASKS` | Background commands and browsers | 9 |
 | Provisional | `CALLS` | Calls and their approvals | 9 |
 | Provisional | `WORKFLOWS` | Workflows | 9 |
-| Provisional | `PINS` | Pinned documents and their snapshots | 7 |
 
 Reader N reads every format up to N, so a kind gets its number only when its reader
 ships: the one after `READER`, which rises with it. Until then it has a provisional
@@ -1729,10 +1729,9 @@ the files that may contain such SQL.
 
 ### Moving the library
 
-Status: switch A is built and does not run yet. Of B, the reservation of
-sessions, the folders with their places, moving both into the Trash and back,
-draft documents, moving only a folder, and permanent deletion are built, and
-nothing uses them.
+Status: both switches are built and in `WRITES`. Nothing moves until a person asks
+for it. Then a start moves B, and A follows in the same start
+(`domains.md`, "Switching the library").
 
 `library` is one Rust actor for the Home. It moves in two switches, and both
 come before the first session becomes an actor.
@@ -1851,13 +1850,13 @@ of its session or an owner's Clear does.
 **The import** copies folders, places, drafts with their history and receipts, and
 the folder receipts in one commit, compares them with their source, and marks the
 ledger with format `LIBRARY` in the same commit. It is refused while a session is
-reserved or a draft transfer is open. It only copies: the switch, which is not
-built, stops every writer of the main Store first and leaves a mark there.
+reserved or a draft transfer is open. It only copies: the switch leaves a mark in the
+main Store first, and runs in a start, before anything writes there.
 
 The import checks for reserved sessions and open transfers before it reads, not
-inside its commit. So the switch checks both again once every writer of the main
-Store has stopped, and gives up if one is there. Then nothing can start one before
-the commit. At each start, before the first permanent deletion, it ends the
+inside its commit. So the switch checks both again in the start that moves, where no
+other writer exists yet, and gives up if one is there. Then nothing can start one
+before the commit. At each start, before the first permanent deletion, it ends the
 reservations and draft transfers that an earlier process left open. Open removals of folders are resumed at each start, those recorded
 before the process started, and from time to time after that.
 
@@ -1885,8 +1884,44 @@ that and before any timer is armed (see "Timers"). One that is still open or unk
 aborted.
 If the ledger cannot be read, the members stay reserved and take no work.
 A backup copies the main Store first, so a Trash move between the two copies
-leaves the marks behind the ledger. After a restore the start therefore corrects
-the marks from `_places`.
+leaves the marks behind the ledger. After a restore either side can be the older
+one, and nothing says which. So the ledger has the marks too, in
+`core_library_trashed` (session, time, kept): from the import, from *Decide*, and
+from a way out of the Trash, which the ledger stores before the main Store.
+
+**Marks after a restore.** While the library is in the ledger, each start
+compares both lists before the Hub reads anything, once the reservations are
+settled:
+
+| The session is in the Trash | Correction |
+| --- | --- |
+| In both, since the same time | None |
+| In both, since different times | The later time counts |
+| Only in the main Store | It stays there and is *kept* |
+| Only in the ledger | It goes there with that time and is *kept*. With open work, or if it was busy, it stays live and the ledger drops its mark |
+| Only in the ledger, and it was deleted | The ledger drops its mark |
+
+No permanent deletion takes a *kept* session: not the retention, not the
+deletion of its folder or of the session it went with, and not a direct one. This
+is an exception to the retention time, and only a restore can cause it. The list
+shows it as kept, with the reason, and a refused deletion tells the user to restore
+it first and then delete it. Once its user has restored it, it is like any
+other session. A mark is never taken away, so no timer becomes due and nothing is
+sent; no worker starts.
+
+The main Store is corrected in one transaction, which also stores who is kept
+(`session_trash_kept:<session>` with the time). The ledger follows once the Home is
+open. A start that ends in between repeats the comparison and comes to the same
+result. If both sides cannot be compared, or the library is lost, nothing in the
+Trash is deleted until the next start.
+
+What this cannot know: a session that its user has restored since the older
+backup goes back to the Trash, or stays there, until it is restored once more. And
+a kept session has left the group it was moved with.
+
+An older release would not know that a session is kept, and could delete it. The
+format of the library already keeps every release out that lacks this comparison,
+so it has to be in the release that first reads the format.
 
 Restore uses the same steps and clears the marks in *Apply*. A reservation is
 refused while a deletion has claimed the member. When a session becomes an
@@ -1948,8 +1983,11 @@ transaction of the agent decides a replacement, and the folder part is a step of
 **"No receipt" counts only after the transaction of the agent has ended.** A
 request can be dropped or time out while that transaction still runs and commits
 later. Ending the operation then would replace the agent and leave its folders
-behind. So steps 2 and 3 run in a task of their own that a dropped request does
-not stop. The question for the receipt also waits for a transaction that still
+behind. Step 2 runs in the task of the request, because the approval of the user
+belongs to that task, and it ends with it. The hold of step 1 has a task of its
+own: a dropped request leaves it stored or not, never in between. Step 3 then
+runs by itself, at once and every five seconds until it succeeds.
+The question for the receipt also waits for a transaction that still
 runs: it takes the turn of the catalog, begins a write transaction, locks the row
 of the owner in `provider_account_registries`, and only then reads the receipt.
 On SQLite the write transaction is the wait, on PostgreSQL that row. Until the
@@ -1997,9 +2035,11 @@ folder: it must not read or repair that table. What an earlier change still owes
 is repaired before the folders are imported. The preview of a replacement and the
 list that is published afterwards come from `library` too.
 
-The step is `store/library/agents.rs` and `server/library/agent_folders.rs`.
-Nothing calls it yet. One operation is open at a time in a Home. An operation
-that ended without a receipt does not use up its ID, so the user can try again.
+The rows are in `store/library/agents.rs`, the steps in
+`store/library/agent_folders.rs`. The Store asks by itself which side has the
+folders, so the callers do not know. One operation is open at a time in a Home.
+An operation that ended without a receipt does not use up its ID, so the user can
+try again.
 While the main Store has the mark "moved", replacing or archiving without the
 list of `library` is refused with `library_moved`: the old rows never decide.
 Without the mark a list is refused with `library_not_moved`, because `library`
@@ -2016,16 +2056,12 @@ the row of the agent, which every archiving takes.
 `fence_library` takes the turn of the catalog before it sets the mark. That
 writes the folders which a replacement still owes, and none is owed again
 afterwards. A later repair of the catalog would otherwise meet the trigger and
-fail. The turn needs the catalog connected, so the switch, and the end of open
-operations at a start, come after `connect_catalog`.
+fail. The turn needs the catalog connected. The start that moves the library comes
+before `connect_catalog`, so a move there is refused while the catalog is in the
+ledger: the library moves first.
 
-What still uses the old folder rows for agents, and changes with the switch:
-
-- `server/agents/replace.rs` loads and publishes the folders after a replacement.
-- `server/agents/migration.rs` reads them as references of old agents, writes
-  them with `translate_agent_folder`, and **gives all of them to the Hub at each
-  start**. With the old rows that would undo the state of `library` in the Hub.
-- Archiving with `revise_agent` or `revise_agent_blueprint` has to pass the list.
+Loading and publishing the folders after a replacement, and the migration of old
+agents with its list for the Hub, read from the side that has them.
 
 **What B needs from the session side.** One interface, answered by the Hub now
 and by the session actors later:
@@ -2131,6 +2167,71 @@ and digest, and marks the format. That commit decides. `position` is a column of
 `sessions`, which stays open. One function writes it, and it refuses when the
 mark is set. A test names the files that may contain such SQL.
 
+**Serving folders and places from either side** (`store/library/side.rs`). The
+Hub keeps deciding in memory as today, and its write queue sends the same whole
+lists: `Put` stores all folders of an owner and the places of sessions, and can
+be repeated. Each function of the Store first asks which side has the rows. The
+mark in the main Store and the ledger answer that together at each start:
+
+| Mark | In the ledger | Then |
+| --- | --- | --- |
+| None | No | The main Store |
+| None | Yes | Lost: a main Store from before the move |
+| `moved` | Yes | The Home |
+| `moved` | No, and a move had begun | It did not happen. The mark goes, the main Store has them |
+| `moved` | No, or it cannot be read | Lost |
+| `returned` | Either | The main Store. No change until the way back has ended |
+
+*Lost* means that nothing is guessed: the sidebar shows no folders, and no folder
+changes, until a start finds them. A row beside the mark says that a move has
+begun. It is written before the mark and goes at the end.
+
+*Into the Trash* (`store/library/moves.rs`): the Store records the move, reserves
+the sessions, lets the library decide and releases them, in a task of its own. If
+the request goes away before the decision, nothing moves. An answer that was lost
+is asked for until it is known; folders and sessions stay held meanwhile. A start
+releases the sessions before it reads them, and gives up an open operation once
+the Home is open.
+
+*Out of the Trash* nothing is reserved yet: the queue clears the marks and stores
+the folders and places in separate writes, as today. The timers are settled
+before, also as today. The reserved way back is for sessions that are actors.
+
+*Removing a folder* keeps today's order: clear the pins, then remove the folder.
+The recorded removal stays unused until after the switch.
+
+*Drafts* (`store/draft_documents/sides.rs`). Each read and change asks the same
+question, so the routes, the tools of agents and pinned documents do not know the
+side. The rules, answers and order of the news are the same on both.
+
+- A change brings the folders that the Hub shows, because the queue may not have
+  written a new one yet. For a folder that the ledger knows, the ledger counts.
+- A move between a session and the Trash (`server/library/moves.rs`) keeps
+  today's steps in the Hub. The library records the move, the session answers in
+  the main Store, and the library follows. Under the lock of the session, each
+  such request first ends what an earlier one left open. If the end fails, the
+  request fails and the end is repeated in the background. The same request then
+  gets the answer that it would have had.
+- A start ends open transfers before the first purge, and then turns draft
+  folders of early releases into folders, by the rules of today.
+- Without a readable side, every request gives the reason (503). A refusal of the
+  library for the user is a conflict (409). A pinned draft counts as unavailable,
+  never as deleted.
+
+*Several owners.* If a change of an administrator touches folders of more than one
+owner, the queue still stores only those of one owner, as today.
+
+**The switch** (`store/library/switch.rs`). A person asks for it through the operator
+command of the running Controller. That only leaves a note in the main Store. The next
+start does it after the main Store is open and before the Hub reads anything: there is
+no writer yet that would have to be stopped. It checks again that no session is
+reserved and no transfer is open. If anything is refused or fails, the library stays
+where it is and the start goes on; each start tries at most once, and a start that ended
+during its try is followed by none until a person asks again. The writer of the ledger
+that it uses is closed before the Home opens. It raises no epoch and settles nothing
+there, and it refuses a ledger that no start has admitted. The way back is the same.
+Commands, checks and times are in `domains.md`, "Switching the library".
+
 **The fence of switch B.** Folders, places and drafts have more than thirty
 statements that write them. So triggers in the main Store refuse them all while
 `library_moved` has a row with the state `moved`: every insert, update and
@@ -2201,6 +2302,28 @@ Claude session sends the same single stop to its idle worker as today.
 - Verified-by: `test:components/server-runtime/src/server/library/tests/removals.rs::a_folder_that_changes_meanwhile_stays`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/import.rs::the_library_is_imported_once_as_a_whole_and_an_undo_still_works`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/import.rs::a_killed_import_stores_nothing_and_can_be_repeated`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/side.rs::both_sides_give_the_same_folders_over_random_changes_and_restarts`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/side.rs::a_killed_switch_or_way_back_leaves_one_side_with_every_row`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/startup.rs::a_controller_start_reads_the_contents_where_they_are`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/startup.rs::a_controller_start_reads_the_orders_where_they_are`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/startup.rs::a_controller_start_reads_the_whole_library_where_it_is`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/startup.rs::a_controller_start_without_the_ledger_replaces_no_order`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/side.rs::a_lost_library_is_neither_guessed_nor_replaced`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/moves.rs::both_sides_have_the_same_trash_over_random_requests_and_restarts`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/moves.rs::a_refusal_of_either_side_holds_and_moves_nothing`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/moves.rs::a_killed_move_into_the_trash_moves_all_or_nothing`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/marks.rs::a_mark_that_only_one_backup_has_never_leads_to_a_deletion`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/marks.rs::a_killed_correction_ends_the_same_at_the_next_start`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/marks.rs::a_killed_way_out_of_the_trash_deletes_nothing`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/marks.rs::a_session_with_work_stays_out_of_the_trash`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/broken.rs::a_broken_session_that_is_kept_stays_until_it_is_restored`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/marks.rs::nothing_is_deleted_while_the_marks_cannot_be_compared`
+- Verified-by: `test:components/server-runtime/src/server/session_trash.rs::no_path_deletes_a_kept_session_or_only_a_part_of_its_folder`
+- Verified-by: `test:components/store/src/store/storage_contract_tests/trash_cascade.rs::sqlite_marks_that_only_one_side_has_are_kept`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/draft_routes.rs::both_sides_answer_the_same_requests_the_same_way`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/draft_routes.rs::a_killed_request_is_ended_by_the_next_start`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/draft_routes.rs::without_a_ledger_every_request_gives_the_reason_and_sessions_start`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/draft_routes.rs::a_draft_of_an_earlier_release_moves_with_its_repair`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/fence.rs::only_the_mark_refuses_changes_and_only_of_the_library`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/fence.rs::the_way_back_returns_every_row`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/fence.rs::a_killed_way_back_loses_nothing_and_can_be_repeated`
@@ -2212,7 +2335,9 @@ Claude session sends the same single stop to its idle worker as today.
 - Verified-by: `test:components/server-runtime/src/server/library/tests/agents.rs::nothing_changes_a_folder_while_it_is_held`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/agents.rs::only_an_agent_without_folders_is_archived`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/agents.rs::an_early_folder_gets_its_agent_once`
-- Verified-by: `test:components/server-runtime/src/server/library/tests/agents.rs::a_list_of_the_library_counts_only_after_the_mark`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/agents.rs::the_old_rows_decide_nothing_after_the_mark`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/agents.rs::a_request_that_goes_away_leaves_nothing_held`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/agents.rs::a_replacement_keeps_the_approval_of_its_request`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/agents.rs::the_mark_waits_for_folders_that_a_replacement_owes`
 - Verified-by: `test:components/store/src/store/library/agents.rs::a_folder_that_differs_never_keeps_the_hold`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/agents.rs::a_kill_leaves_agent_and_folders_in_agreement`
@@ -2259,6 +2384,8 @@ ledger holds, therefore the host has to refuse it.
 - Verified-by: `test:components/server-runtime/src/server/notifications_delivery_tests.rs::an_occurrence_taken_twice_is_pushed_once`
 - Verified-by: `test:components/server-runtime/src/server/notifications_delivery_tests.rs::the_switch_moves_pending_deliveries_with_their_attempts_once`
 - Verified-by: `test:components/server-runtime/src/server/notifications_delivery_tests.rs::nothing_moves_without_the_floor`
+- Verified-by: `test:components/server-runtime/src/server/notifications_delivery_tests.rs::a_move_between_two_passes_sends_each_push_once`
+- Verified-by: `test:components/server-runtime/src/server/home_domains/tests/startup.rs::a_controller_start_finds_the_waiting_pushes_where_they_are`
 - Verified-by: `test:components/server-runtime/src/server/notifications_delivery_tests.rs::without_its_ledger_a_moved_store_delivers_nothing`
 - Verified-by: `test:components/server-runtime/src/server/notifications_delivery_tests.rs::a_refused_move_does_not_stop_delivery`
 - Verified-by: `test:components/server-runtime/src/server/notifications_delivery_tests.rs::late_expired_and_repeated_pushes_are_counted`
@@ -2266,27 +2393,29 @@ ledger holds, therefore the host has to refuse it.
 
 #### Switching notification deliveries
 
-The code is in place and does nothing until a release writes `NOTIFICATIONS`.
+Only a command moves them. No start and no release does. The format is 9.
 
-1. **Reader.** A release that gives `NOTIFICATIONS` the number after `READER`,
-   raises `READER` to it, and does not name it in `WRITES`. It must be accepted, and so must the release the host would fall back
-   to. Otherwise the host does not raise its floor and step 2 changes nothing.
-2. **Writer.** The next release adds `NOTIFICATIONS` to `WRITES` and sets
-   `writer` to its number in `ledger_format.json`. A lower format that is not
-   switched on yet stays out of `WRITES`; the number only says what a reader must
-   know. The activation raises the floor to it before it starts the release, so the first
-   start moves the deliveries, before the first pass.
+1. **Reader.** A release with `readerSchema` 9 or more. It must be accepted, and the
+   release that the host would fall back to must read 9 as well. Otherwise the host does
+   not raise its floor and step 2 changes nothing.
+2. **Writer.** The next release has `NOTIFICATIONS` in `WRITES` and `writer` 9. Its
+   activation raises the floor to 9. As long as the floor is lower, the command answers
+   `rollback_release_unverified` and nothing changes.
+3. **Move.** `matrix operator home-domains --domain notifications --to home`, with the
+   steps of [the placement](domains.md#switching-the-placement). It waits for the pass
+   that runs, so no push is on its way, and the next pass uses the ledger.
 
-A move that fails is logged and leaves delivery in the main Store. The next start
-tries again. The move compares what the ledger holds with what it read, in the
-same commit.
+A move that fails leaves delivery in the main Store and can be repeated. The move
+compares what the ledger holds with what it read, in the same commit. If the ledger
+cannot tell afterwards, nothing is delivered until the command is repeated or the
+Controller starts again.
 
 **Before and after:**
 
 | Check | Expected |
 | --- | --- |
 | `…_notification_place` | 1 before, 2 after. 0 means that nothing is delivered; the log says why |
-| `core_notifications_moved.deliveries` | The pending rows of `notification_deliveries` just before the restart. Usually 0 or a few |
+| `core_notifications_moved.deliveries` | The pending rows of `notification_deliveries` just before the command. Usually 0 or a few |
 | `…_notification_overdue_seconds` | Near 0. Above 300 there is also a warning in the log |
 
 **A lost push** shows as `overdue_seconds` while it waits, for example when a push
@@ -2296,12 +2425,18 @@ ended without a report, so the device may have had it. The repeat has the same
 topic and tag and replaces the banner. Any other double would have to pass the
 primary key of an occurrence and device.
 
-**The way back.** Any release that reads 8 keeps delivering from the ledger, also
-with `WRITES` without 8. `notifications.delivery = false` stops all pushes at
+**The way back.** Any release that reads 9 keeps delivering from the ledger, also
+with `WRITES` without 9. `notifications.delivery = false` stops all pushes at
 once and keeps them pending. There is no move back into the main Store: a
-waiting push is worth an hour at most. The main Store keeps a note,
+waiting push is worth an hour at most, and `--to main` says so. The main Store keeps a note,
 `notification_ledger:in_use`. A start that cannot open the ledger then delivers
 nothing instead of sending the old rows again.
+
+**After a restore.** An older main Store offers occurrences again that the ledger has
+taken; the ledger knows them and sends nothing twice. If the ledger is from before the
+move, the main Store delivers again. Its old rows are sent only if their time has not
+ended, so a banner can come twice if the restore follows the move closely. No row is
+deleted because the other side lacks it, only after its retention.
 
 **Comparison.** `a_replay_is_delivered_alike_in_both_places` sends the same
 occurrences through both places, and once more with the switch in the middle, to
@@ -2360,10 +2495,13 @@ none of them acts. The push about a crash comes from the event itself, not from
 the row. The triage is in the digest's own file.
 
 - **Format** `INCIDENTS`. An older release would show old incidents as if they
-  were all. Built, and neither read nor written by a release yet.
-- **The move** has the same steps as that of the acknowledgements, and no way
-  back either. It takes 7,700 rows with 2.5 MB of detail. It refuses PostgreSQL,
-  which ends in Stage 11.
+  were all. Built, and neither read nor written by a release yet. It gets its number
+  only with the common commit below: a rollback may select every release that reads
+  the format, and without that commit a start would lose incidents.
+- **The move** is a command, `matrix operator home-domains --domain incidents --to home`,
+  with the steps of [the placement](domains.md#switching-the-placement). `--to main` is
+  the way back at any time, with every incident since. It takes 7,700 rows with 2.5 MB
+  of detail. It refuses PostgreSQL, which ends in Stage 11.
 - **Independent of the event batch.** Incidents are written after the batch, each in
   a transaction of its own, so nothing that was atomic is split.
 - **Without the ledger** a moved Store refuses to read incidents.
@@ -2377,8 +2515,9 @@ the row. The triage is in the digest's own file.
 - **Moved sessions: a condition for this move.** Each start applies the last rows
   of moved sessions (`moved_rows::catch_up`) before the Home is open, and would
   pass over their incidents for good. So with `INCIDENTS` and `TRANSCRIPTS` both in use, the
-  ledger commit of a row also stores its incident. Not built. Whichever of the two
-  formats is switched on second needs a release that does this:
+  ledger commit of a row also stores its incident. Not built. Until then the move is
+  refused once a transcript has moved, and a release with both formats in `WRITES` does
+  not compile. Whichever of the two is switched on second needs a release that does this:
   - Recoveries go into the same commit, in the order of the rows.
   - The write is known by session and event sequence and has the time of the event,
     so the same row can come again.
@@ -2413,7 +2552,7 @@ the row. The triage is in the digest's own file.
   - The reason is a limit on growth and on old error texts, not space.
 
 - Verified-by: `test:components/store/src/store/runtime_incidents/tests.rs::the_ledger_answers_like_the_main_store`
-- Verified-by: `test:components/store/src/store/runtime_incidents/tests.rs::the_move_keeps_every_incident_and_happens_once`
+- Verified-by: `test:components/store/src/store/runtime_incidents/tests.rs::the_move_and_the_way_back_keep_every_incident`
 - Verified-by: `test:components/store/src/store/runtime_incidents/tests.rs::a_failing_ledger_costs_only_the_incident`
 - Verified-by: `test:components/store/src/store/runtime_incidents/tests.rs::a_ledger_that_hangs_holds_up_nobody_for_long`
 - Verified-by: `test:components/server-runtime/src/server/persistence_tests.rs::transcripts_are_stored_while_the_home_of_incidents_is_missing`
@@ -2493,8 +2632,8 @@ names it. Every write already takes a lock on the owner.
 refusal and a change of nothing never reach the ledger. It stages the text as an
 Object and sends the actor only its digest and length. The actor decides again,
 over all documents of the user, and its commit stores the rows and holds the
-Object. The ledger format `PINS` means "pinned documents are in the ledger". No release reads or writes it yet, so the move answers
-`rollback_release_unverified`. `home_domains` moves the documents and brings them
+Object. The ledger format `PINS` (10) means "pinned documents are in the
+ledger". Only a command moves them, never a start. `home_domains` moves the documents and brings them
 back like the catalog; the way back refuses a document whose session was purged
 meanwhile and can be repeated.
 
@@ -2758,11 +2897,10 @@ that commit decides. It can be repeated until then. The old rows stay. A person
 starts it; no release or restart does. The way back first
 settles what the ledger owes and then does the same in the other direction.
 
-**Ledger format** `CATALOG` means "the catalog is in the ledger". Its number is
-provisional, see the table under "Rollback floor".
-The move records it in its commit. It is not in `WRITES`, and `READER` stays
-below it, so the move refuses with `rollback_release_unverified`. It also
-refuses until the host's rollback floor reaches it.
+**Ledger format** `CATALOG` means "the catalog is in the ledger". Its number is in
+the table under "Rollback floor".
+The move records it in its commit. It is not in `WRITES`, so the move
+refuses with `rollback_release_unverified`. It also refuses until the host's rollback floor reaches it.
 
 **Order.**
 
@@ -2794,6 +2932,7 @@ asked, and that a refused adoption or replacement writes nothing. With the catal
 the ledger:
 
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/launch.rs::a_claude_launch_is_byte_identical_from_the_ledger`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/launch.rs::a_restart_launches_claude_alike_from_the_tables_and_the_ledger`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/launch.rs::an_unreadable_catalog_refuses_and_sends_nothing`
 - Verified-by: `test:components/server-runtime/src/server/catalog/tests/served.rs::the_recorded_answers_come_from_the_ledger_too`
 - Verified-by: `test:components/server-runtime/src/server/catalog/tests/served.rs::both_places_give_the_same_answers_over_restarts`
@@ -3241,6 +3380,16 @@ this process may have a call, a command or a watch in hand, and the move is refu
 
 Notices of subagents and swarms move with their owners in Stage 10.
 
+**Every start looks where they are**, before the Hub reads a session
+(`locate_notices`). It moves nothing and sends nothing. Then the open Home is
+connected (`connect_notice_rows`). `matrix operator home-domains` shows the five places
+under `at_start`. As long as the host still activates releases that cannot read these
+formats, no ledger can have the rows. So a damaged ledger then does not stop calls and
+tasks, unless the main Store has the mark of a move. Afterwards it makes them
+unavailable, and nothing is taken for new.
+
+- Verified-by: `test:components/store/src/store/notices/moving_tests.rs::a_start_finds_them_where_they_are`
+
 **Open watches move as they are.** What the last Controller had only in memory is gone,
 as today: who still waits in a call, and which reminders are still in a queue. After
 the move each session with a watch gets `Resume`, once somebody has checked that both
@@ -3280,17 +3429,42 @@ one as it does today, but the actor carries it out:
   crash between the two, the next start does it.
 - **The main Store** still takes the events of a transcript. It no longer settles the
   moved notices by them (`Kinds` in `notice_delivery/projection.rs`).
-- A result that is read before the recovery: an unsent notice is taken back from the
-  session as usual. One that was handed out is not asked for, because the session
+- A result that is read before the recovery: an unsent notice ends at once, because
+  nobody outside the actor has it. One that was handed out is not asked for, because the session
   does not know it and would say that it never left.
 - **Differs from today.** An unconfirmed notice stays `dispatch_unconfirmed`. The main
   Store later calls it `dispatch_irrecoverable`.
 
+**What works after the move.** Calls, tasks, browsers, workflows, watches, notices
+and approvals have one place, the main Store or the ledger, and one move takes all.
+This part is built and connected. It changes nothing while the main Store has them.
+
+- **The start looks for the place** of all of them before the Hub is restored from the
+  Store. No writer runs earlier. If the ledger has them but cannot be read, questions
+  about them fail. Nothing answers with the old rows.
+- **Every reader asks the right place:** lists, cards, `session_work`, the cache
+  advice, anchors, Trash, retained session IDs, purge guards and the end of a
+  revocation. Old rows stay behind after the move and are never read again.
+- **`Read` of a result** goes to the actor of the call, which takes back a notice that
+  was not told.
+- **Clear** has to change both stores. Its commit in the main Store leaves a note with
+  the new clear generation (`work_ledger:clear:<session>` in the settings). After the
+  commit the actors do the rest, and the note goes when all have answered. Each step
+  may be repeated. If the Controller stops in between, or no Home is open, the next
+  start does it from the note. The store queue never waits for the ledger.
+- **After a Clear** a call goes on, and its parent hears of it, as today. A running
+  command is stopped, a workflow is cleared, and a notice of either that was not told
+  ends as `session_cleared`. A notice that already has the new generation stays.
+- **Purge:** the rows of a session in the ledger go after its row in the main Store is
+  gone. The start and the purge sweep look for rows without a session, so a crash in
+  between leaves nothing behind. They delete only with the note in `session_purges`. A
+  session without it stays, because the main Store can be an older copy. The
+  acknowledgements of tasks follow the same rule.
+
 Before either is switched on:
 
-1. The start: `hold_notices`, `connect_notices`, the move and the end of the hold are
-   not called by the server yet, and the way from the Store to the actors
-   (`NoticeCommands`) exists only in tests. Every session with an open notice needs
+1. The start: `hold_notices`, the move and the end of the hold are not called by the
+   server yet. New notices and `follow` do not reach the actors yet. Every session with an open notice needs
    somebody who reads its transcript to the actor (`follow`). The import of a session
    has to leave out the queued copies of moved notices.
 2. The session's side: it takes `Tell` and `Untell` as messages, answers them, and
@@ -3300,8 +3474,9 @@ Before either is switched on:
    actor.
 3. What the actors of tasks, calls and workflows need before their switch, as listed
    with each of them.
-4. The readers of the old tables, and the check of `notice_closed`, read the
-   ledger.
+4. A notice that the session already has in its queue is taken back by a Clear only
+   when the session answers `Untell`. The recovery loops of notices and approvals
+   still call the old statements, which refuse after the move.
 5. Notices that a replaced session never got go to the new one. Today
    `peer_notices/handoff.rs::relay_notices` does this. The actor does not yet.
 6. For `NOTICES`, a private read-only proof on the live Store that no ID occurs
@@ -3314,6 +3489,11 @@ Before either is switched on:
 8. A failed first start is still tidied up through the Hub
    (`note_startup_failure_cleanup`). Whoever gives the result arms it, as today.
 
+- Verified-by: `test:components/server-runtime/src/server/work_commands/tests/startup.rs::a_controller_start_finds_the_work_where_it_is`
+- Verified-by: `test:components/server-runtime/src/server/work_commands/tests.rs::read_clear_and_purge_do_what_they_do_today`
+- Verified-by: `test:components/store/src/store/notices/reads_tests.rs::every_question_has_the_same_answer_after_the_move`
+- Verified-by: `test:components/store/src/store/notices/reads_tests.rs::notices_and_approvals_have_the_same_answer_after_the_move`
+- Verified-by: `test:components/store/src/store/notices/reads_tests.rs::only_open_work_in_the_ledger_holds_a_session`
 - Verified-by: `test:components/store/src/transcript/tests/notices.rs::the_rules_settle_the_notices_as_the_main_store_does`
 - Verified-by: `test:components/server-runtime/src/server/notice_actor/tests.rs::an_answer_means_the_same_as_in_the_main_store`
 - Verified-by: `test:components/server-runtime/src/server/notice_actor/tests.rs::a_state_means_the_same_as_in_the_main_store`
@@ -3530,10 +3710,8 @@ Before it is switched on:
    after `Begin` is seen there, and one that begins later finds the row.
 3. The callers of today use the actor: `background_commands.rs`,
    `background_commands/reconcile.rs`, `machine_control/background_command.rs`,
-   `standalone_browsers/lifecycle.rs`. Clear, purge and revocation do too.
-4. Readers of the old tables read the ledger: the task list, `session_work`,
-   `commands.list`, the browser inventory of a Machine.
-5. A private read-only proof, with counts only, that no two owners have a browser
+   `standalone_browsers/lifecycle.rs`. Clear, purge and all readers do already.
+4. A private read-only proof, with counts only, that no two owners have a browser
    with the same ID. The ledger finds a browser by its ID alone. A duplicate would
    fail the import, which leaves everything in the main Store.
 
@@ -3614,14 +3792,11 @@ Before it is switched on:
    notices goes on with it.
 3. The start looks for the place of the calls, connects the actors and calls the
    import. Runner, cancel, the list and `dismiss` use `store/managed_calls/place.rs`,
-   which asks the right place. Admission, `result` (`Read`), Clear and purge are not
-   connected yet. Until then Clear fails for a session with moved calls, and a new call
-   is refused.
+   which asks the right place. `result` (`Read`), Clear and purge are connected.
+   Admission is not. Until then a new call is refused.
 4. The notifications take the ends from the ledger. `Take` may be repeated.
-5. These readers of the old tables read the ledger: `session_work`, the audit's
-   `completed-calls`, Evals, retained session IDs and artifacts, purges of native
-   conversations, the cards, the open calls of the cache advice, and the call anchors.
-6. Approvals move, but nothing reads or changes them in the ledger yet. Asking,
+5. The audit's `completed-calls` and Evals read the ledger.
+6. Approvals move and are read there, but nothing changes them in the ledger yet. Asking,
    deciding, expiry, the recovery of allowed calls and the notice of a declined one
    have to go through actors first. Route receipts do not move yet.
 
@@ -3673,8 +3848,7 @@ session and the reason, so the next attempt needs no guess.
 Before it is switched on:
 
 1. The host uses the actor: `server/workflows.rs` and its `rpc.rs`, `spawn.rs`,
-   `reconcile.rs`, the end of a turn, and the echo. Nothing asks for the place of the
-   workflows yet.
+   `reconcile.rs`, the end of a turn, and the echo. The readers ask the right place.
 2. The parent grants a lease before the start (Slice 3), and the import of a session
    gives it one for each open workflow.
 3. The account is checked in the commit of the caller (Stage 10). Until then the host
@@ -3683,9 +3857,7 @@ Before it is switched on:
    is then counted over both places. Without more, two starts at the same moment could
    go past the limit. So the switch has one condition: all admissions of children, in
    both places, take one lock in the Controller. It is built with the switch.
-5. The end of an account revocation, Clear, purge and Trash read or change the old
-   tables.
-6. The agents are sessions, and move with the sessions.
+5. The agents are sessions, and move with the sessions.
 
 - Verified-by: `test:components/store/src/store/workflows/rules_tests.rs::the_rules_do_what_the_statements_do`
 - Verified-by: `test:components/store/src/store/workflows/ledger_tests.rs::workflows_move_as_they_are`
@@ -4003,7 +4175,9 @@ today as well. Therefore all Claude accounts start held after a restore, see
    | Machines: reads and status writes. Enrolment, revocation and the binding of the encryption key stay as they are | `store/machines/` | Built |
    | Admission policy and tool grants, with passive spend | `store/admission_ledger/`, `store/p10_management/`, `store/supply/tool_grants.rs` | Built |
    | Auth and push subscriptions. Only the source, the rows stay in the main tables | `store/auth/`, `store/push_subscriptions.rs` | Built |
-   | Registry, then holds and fences, then reset schedules | — | Last, as a whole: the registry is one document per owner, with the Claude accounts in it |
+   | Holds and fences | `store/account_controls.rs` | Built |
+   | Reset schedules and the log of resets | `store/account_reset_schedules.rs`, `store/reset_actions.rs`, `store/restored_resets.rs` | Built |
+   | Registry | — | Last: it is one document per owner, with the Claude accounts in it |
 
    Some statements on `machines` stay where they are, because they belong to a
    transaction of another domain: the accounts lock the row and check the key, the
@@ -4016,6 +4190,16 @@ today as well. Therefore all Claude accounts start held after a restore, see
    join a sign-in or a browser with their own rows. Which sign-ins and requests are
    accepted is recorded in the two `auth_decisions_tests.json`, taken from the code
    before the slice.
+
+   Three transactions of other domains read a hold: child agents and workflows,
+   background commands, and the readings of an account. They ask through `ReadHold`
+   on their own transaction, and a state that is not known refuses. What every gate
+   and every reader answers for each hold, and for each way of not knowing it, is
+   recorded in `hold_gate_tests.json` and `hold_reader_tests.json`.
+
+   What the timer does with a scheduled reset in each state (sends it, waits, counts
+   a refusal or withdraws it, and what it writes in the log) is recorded in
+   `routes/tests/usage_restart/reset_timer.json`. The timers are unchanged.
 
    The collector of Claude usage has to give the same results before and after each
    slice (decided by the owner). What it sends and shows is recorded in
@@ -4477,20 +4661,27 @@ Every read goes through `Store::transcript` (`store/transcripts.rs`), which find
 out for each session where its rows are. A mark in the main Store, written before
 the commit that moves a session, closes the old rows: without the ledger the
 session is unavailable. [transcript-reads.md](transcript-reads.md) lists the
-queries that still go to `events` directly. A session that uses or used
-`claude-code` does not move in this release; `copy` and `finish` refuse it.
+queries that still go to `events` directly. A release names the Providers that it
+may move, now only `codex`. A session that uses or used `claude-code`,
+`matrix-pi-anthropic` or `claude-deepseek` is refused by name, before anything is
+written, also when a release lists them by mistake.
 
 - Verified-by: `test:components/store/src/transcript/tests/import.rs::no_session_moves_before_older_releases_are_refused`
 - Verified-by: `test:components/store/src/transcript/tests/reads.rs::a_moved_session_is_never_read_from_its_old_rows`
 - Verified-by: `test:components/store/src/transcript/tests/reads.rs::a_failed_move_keeps_the_session_readable`
 - Verified-by: `test:components/store/src/transcript/tests/lineage.rs::a_fork_of_a_moved_session_shows_the_same_beginning`
-- Verified-by: `test:components/store/src/transcript/tests/reads.rs::a_session_that_used_claude_code_does_not_move`
+- Verified-by: `test:components/store/src/transcript/tests/reads.rs::a_session_that_used_an_anthropic_account_does_not_move`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/live_move.rs::sessions_on_anthropic_accounts_are_refused_by_name`
+- Verified-by: `test:components/store/src/transcript/tests/rehearsal.rs::the_rehearsal_takes_codex_only_and_finds_no_difference`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start.rs::a_controller_start_finds_a_transcript_in_the_ledger`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start.rs::a_controller_start_finds_a_transcript_that_came_back`
 - Verified-by: `test:components/store/src/transcript/tests/purges.rs::a_crash_at_any_step_is_finished_by_the_next_pass`
 - Verified-by: `test:components/store/src/transcript/tests/purges.rs::a_missing_session_without_a_purge_keeps_its_rows`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/broken.rs::a_session_that_a_restart_holds_again_can_be_given_up`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/broken.rs::a_session_that_the_ledger_lost_can_be_given_up`
+
+The operating plan of the first moves and the known limits are in
+[transcript-reads.md](transcript-reads.md#the-first-moves).
 
 **Still open in this track:**
 

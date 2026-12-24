@@ -113,6 +113,18 @@ impl CallCommands for Commands {
             Ok(matches!(said, call_actor::Reply::Call { .. }))
         })
     }
+
+    fn read<'a>(&'a self, call: &'a str) -> Said<'a, ()> {
+        Box::pin(async move { self.say(call, Call::Read).await.map(drop) })
+    }
+
+    fn cleared<'a>(&'a self, call: &'a str, before_ms: i64, generation: u64) -> Said<'a, ()> {
+        let command = Call::Cleared {
+            before_ms,
+            clear_generation: generation,
+        };
+        Box::pin(async move { self.say(call, command).await.map(drop) })
+    }
 }
 
 async fn main_store(dir: &Path) -> Result<Store> {

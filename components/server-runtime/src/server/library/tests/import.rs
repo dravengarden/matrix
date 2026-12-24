@@ -3,6 +3,7 @@ use super::{
     folder_only::{Pair, actor, new_draft, route, with_routes},
     *,
 };
+use crate::actor_ledger::{Ledger, WriteClass};
 use crate::session_folders::SessionFolder;
 use crate::store::{
     ProductUser,
@@ -34,15 +35,10 @@ async fn the_library_is_imported_once_as_a_whole_and_an_undo_still_works() {
     let ledger = home.service.ledger().await.unwrap();
     let main = store.main_library().await.unwrap();
 
-    // This release does not write the format, and an old one may still start.
+    // An old release may still start.
     let allowed = floor_of(dir, ledger_format::LIBRARY);
-    let refused = store.import_library(&ledger, &allowed).await;
-    assert_eq!(
-        refused.unwrap_err().to_string(),
-        "rollback_release_unverified"
-    );
     let older = floor_of(new.path(), ledger_format::LIBRARY - 1);
-    let refused = store.import_library_for_test(&ledger, &older).await;
+    let refused = store.import_library(&ledger, &older).await;
     assert_eq!(
         refused.unwrap_err().to_string(),
         "rollback_release_unverified"
@@ -52,11 +48,9 @@ async fn the_library_is_imported_once_as_a_whole_and_an_undo_still_works() {
     let orphans = store.import_library_for_test(&ledger, &allowed).await;
     assert_eq!(orphans.unwrap(), [""; 0]);
     assert_eq!(ledger.read(library).unwrap(), main);
-    // No release that cannot read it starts on it.
+    // An older release does not start on it.
     let used = ledger_format::inspect(&state(dir));
-    if ledger_format::READER < ledger_format::LIBRARY {
-        assert!(matches!(used, LedgerState::TooNew(_)), "{used:?}");
-    }
+    assert_eq!(used, LedgerState::InUse(ledger_format::LIBRARY));
     let again = store.import_library_for_test(&ledger, &allowed).await;
     let again = again.unwrap_err().to_string();
     assert!(again.contains("already has a library"), "{again}");
@@ -272,7 +266,7 @@ async fn postgres_every_kind_of_row_is_imported() {
 }
 
 /// The tables of a real Store that the import reads.
-const TABLES: [&str; 9] = [
+pub(super) const TABLES: [&str; 9] = [
     "session_folders",
     "draft_document_owners",
     "draft_documents",
@@ -283,6 +277,52 @@ const TABLES: [&str; 9] = [
     "draft_document_tombstones",
     "draft_document_purged_ops",
 ];
+
+/// Everything of the sessions except their places.
+fn other_columns(dir: &Path) -> String {
+    let db = Connection::open(dir.join("main.sqlite")).unwrap();
+    let query = "SELECT name FROM pragma_table_info('sessions') WHERE name<>'folder_id'";
+    let mut columns = db.prepare(query).unwrap();
+    let columns = columns.query_map([], |row| row.get::<_, String>(0));
+    let columns: Vec<_> = columns.unwrap().map(Result::unwrap).collect();
+    let columns: Vec<_> = columns
+        .iter()
+        .map(|name| format!("quote({name})"))
+        .collect();
+    let query = format!(
+        "SELECT {} FROM sessions ORDER BY id",
+        columns.join("||','||")
+    );
+    let mut rows = db.prepare(&query).unwrap();
+    let rows = rows.query_map([], |row| row.get::<_, String>(0)).unwrap();
+    let rows: Vec<_> = rows.map(Result::unwrap).collect();
+    hex_sha256(rows.join("\n").as_bytes())
+}
+
+/// The main Store gets exactly these rows, and today's rules work on them.
+async fn returns(main: &Store, ledger: &Ledger, there: &Library) {
+    let started = Instant::now();
+    let returned = main.return_library(ledger).await;
+    println!("returned in {:?}", started.elapsed());
+    let Ok(returned) = returned else {
+        panic!("the way back was refused");
+    };
+    println!("places without a session {}", returned.without_session);
+    assert!(returned.without_session == 0, "a session is missing");
+    let back = main.main_library().await.unwrap();
+    assert!(back == *there, "the way back differs");
+    let left = ledger.read(library).unwrap();
+    assert!(left == Library::default(), "the ledger was not cleared");
+    assert!(
+        main.library_fence().await.unwrap().is_none(),
+        "a mark is left"
+    );
+    let folders = main.load_session_folders().await.unwrap();
+    assert!(
+        folders.len() == there.folders.folders.len(),
+        "a folder is lost"
+    );
+}
 
 /// Prints counts, digests, sizes and times only. The rows are private, so no
 /// assertion may show them.
@@ -345,6 +385,8 @@ async fn a_real_library_moves_unchanged() {
     };
     let before = size();
     let allowed = floor_of(&dir, ledger_format::LIBRARY);
+    let sessions = other_columns(&dir);
+    assert!(first.fence_library().await.is_ok(), "no mark");
     let started = Instant::now();
     let orphans = first.import_library_for_test(&ledger, &allowed).await;
     println!("imported in {:?}", started.elapsed());
@@ -384,13 +426,44 @@ async fn a_real_library_moves_unchanged() {
     );
     // The rules can work on it.
     let started = Instant::now();
-    let tree = stored.folders.tree().unwrap();
+    let tree = stored.folders.clone().tree().unwrap();
     let live = ledger.read(live_heads).unwrap().len();
     println!(
         "{} folders, {live} live drafts in {:?}",
         tree.folders().len(),
         started.elapsed()
     );
+
+    // The way back, first unchanged and then with changes made in the ledger.
+    returns(&first, &ledger, &stored).await;
+    println!("way back unchanged: equal");
+    assert!(first.fence_library().await.is_ok(), "no second mark");
+    let again = first.import_library_for_test(&ledger, &allowed).await;
+    assert!(again.is_ok(), "the second import was refused");
+    let changes = "UPDATE core_library_folders SET name=name||'x',revision=revision+1;
+        UPDATE core_library_places SET folder='' WHERE rowid%3=0;
+        DELETE FROM core_library_places WHERE rowid%5=0;
+        DELETE FROM core_library_document_receipts WHERE rowid%7=0;";
+    let write = ledger.core::<LibraryTables, _>(WriteClass::Control, move |tx| {
+        Ok(tx.execute_batch(changes)?)
+    });
+    assert!(write.await.is_ok(), "the ledger was not changed");
+    let changed = ledger.read(library).unwrap();
+    println!(
+        "changed: folders {}, places {} -> {}, drafts equal {}",
+        unlike(&changed, &stored),
+        stored.folders.places.len(),
+        changed.folders.places.len(),
+        changed.drafts == stored.drafts
+    );
+    assert!(changed != stored, "nothing was changed");
+    returns(&first, &ledger, &changed).await;
+    println!("way back changed: equal");
+    assert!(
+        other_columns(&dir) == sessions,
+        "another column of a session changed"
+    );
+    println!("other columns of the sessions: equal");
     drop(ledger);
     home.shutdown().await.unwrap();
 }

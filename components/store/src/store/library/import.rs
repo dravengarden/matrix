@@ -10,6 +10,7 @@ use super::{
     StorageBackend, Store,
     documents::Drafts,
     folders::{self, Contents},
+    marks,
     rows::LibraryTables,
     sql,
 };
@@ -139,7 +140,7 @@ impl Store {
             .await
     }
 
-    async fn import_library_as(
+    pub(super) async fn import_library_as(
         &self,
         ledger: &Ledger,
         floor: &Path,
@@ -158,10 +159,14 @@ impl Store {
         let install = ledger.clone();
         tokio::task::spawn_blocking(move || install.install_core::<LibraryTables>()).await??;
         let library = self.main_library().await?;
+        let trashed = self.trashed_sessions().await?;
+        let trashed = trashed.into_iter().map(|(id, mark)| (id, Some(mark)));
+        let trashed = trashed.collect();
         let (floor, now) = (floor.to_owned(), chrono::Utc::now().timestamp_millis());
         ledger
             .core::<LibraryTables, _>(WriteClass::Control, move |tx| {
                 let orphans = library.import(tx, now)?;
+                marks::write(tx, &trashed)?;
                 ledger_format::mark_as(tx, &floor, FORMAT, writes)?;
                 #[cfg(any(test, feature = "test-support"))]
                 super::faults::hit("inside the library commit")?;

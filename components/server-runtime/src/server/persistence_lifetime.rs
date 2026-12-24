@@ -79,10 +79,10 @@ impl PersistenceLifetime {
         self.lock = Some(Arc::new(lock));
     }
 
-    /// As in a release that moves transcripts.
+    /// As in a release that reads moved transcripts and moves none.
     #[cfg(test)]
-    pub(super) fn move_transcripts(&mut self) {
-        self.may_move = true;
+    pub(super) fn move_nothing(&mut self) {
+        self.may_move = false;
     }
 
     pub fn store_shutdown(&self) -> watch::Receiver<bool> {

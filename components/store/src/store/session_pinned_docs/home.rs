@@ -22,6 +22,7 @@ use crate::{
     store::{
         StorageBackend, Store,
         ledger_place::{Domain, DomainPlace, Home, LedgerUnavailable, Place, Return, has, main},
+        session_presence::Missing,
     },
 };
 
@@ -248,18 +249,18 @@ impl PinRows {
         store.moved.pins.place.object(sha256).await
     }
 
-    /// Before the commit of the way back.
-    pub(super) async fn check_returned(&self, store: &Store, stored: &Self) -> Result<()> {
-        ensure!(stored == self, "the returned pinned documents differ");
-        let sessions: BTreeSet<_> = self
-            .docs
+    /// The sessions with a pinned document.
+    pub(super) fn session_ids(&self) -> BTreeSet<String> {
+        self.docs
             .iter()
             .filter_map(|doc| doc.session_id.clone())
-            .collect();
+            .collect()
+    }
+
+    /// Before the commit of the way back.
+    pub(super) fn check_returned(&self, stored: &Self, missing: &Missing) -> Result<()> {
+        ensure!(stored == self, "the returned pinned documents differ");
         // Its purge has passed, and would never come again.
-        let missing = store
-            .missing_sessions(sessions.into_iter().collect())
-            .await?;
         ensure!(
             missing.purged.is_empty() && missing.unknown.is_empty(),
             "a session was purged; try again"

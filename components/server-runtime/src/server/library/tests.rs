@@ -25,14 +25,20 @@ use crate::{
 };
 
 mod agents;
+mod draft_routes;
 mod drafts;
 mod fence;
 mod folder_only;
 mod folders;
 mod futures;
 mod import;
+mod marks;
+mod moves;
 mod purge;
 mod removals;
+mod side;
+mod startup;
+mod switch;
 mod transfers;
 mod trash;
 
@@ -110,6 +116,8 @@ impl Server {
         let (sink, writes) = StoreSink::channel(1_024, health.clone());
         let hub = Hub::with_store(Some(sink));
         let (stop, stopped) = watch::channel(false);
+        // Before the write queue, which would get in the way of its writes.
+        restore_hub_from_store(&store, &hub).await.unwrap();
         let writer = tokio::spawn(background_jobs::run_store_writer_with_acks(
             store.clone(),
             writes,
@@ -117,9 +125,8 @@ impl Server {
             stopped,
             Some(hub.store_ack_sink()),
         ));
-        restore_hub_from_store(&store, &hub).await.unwrap();
         let home = open(dir).await;
-        super::start(Some(&store), &home.service).await;
+        super::start(Some(&store), &home.service, &hub).await;
         Self {
             store,
             hub,
@@ -337,8 +344,9 @@ async fn nothing_moves_before_older_releases_are_refused() {
     drop(ledger);
     server.stop().await;
 
-    // With the floor, a start moves exactly what this release puts in use.
-    let switched = ledger_format::WRITES.contains(&ledger_format::LIBRARY_ORDERS);
+    // Also with the floor, no start moves the orders before a person has had the
+    // contents moved.
+    assert!(ledger_format::WRITES.contains(&ledger_format::LIBRARY_ORDERS));
     let store = store(dir).await;
     let floor = floor(dir);
     store
@@ -346,14 +354,10 @@ async fn nothing_moves_before_older_releases_are_refused() {
         .await
         .unwrap();
     let home = open(dir).await;
-    super::start(Some(&store), &home.service).await;
-    assert_eq!(store.library_is_home().await, switched);
-    assert_eq!(mark(dir).is_some(), switched);
-    let used = ledger_format::inspect(&state(dir));
-    assert_eq!(
-        used == LedgerState::InUse(ledger_format::LIBRARY_ORDERS),
-        switched
-    );
+    super::start(Some(&store), &home.service, &Hub::new()).await;
+    assert!(!store.library_is_home().await);
+    assert_eq!(mark(dir), None);
+    assert_eq!(ledger_format::inspect(&state(dir)), LedgerState::Unused);
     let runtime = Arc::downgrade(&home.runtime().unwrap());
     drop((store, home));
     gone(&runtime).await;
@@ -464,7 +468,7 @@ async fn an_unreadable_order_is_neither_guessed_nor_replaced() {
     assert!(store.load_workspace_orders().await.unwrap().is_empty());
     std::fs::rename(&away, &ledger).unwrap();
     let home = open(dir).await;
-    super::start(Some(&store), &home.service).await;
+    super::start(Some(&store), &home.service, &Hub::new()).await;
     let new = ["session:d".to_owned()];
     store.update_workspace_order("alice", &new).await.unwrap();
     store.update_session_order(&["d".to_owned()]).await.unwrap();
@@ -618,7 +622,7 @@ async fn real_orders_move_unchanged() {
         "a restart changed an order"
     );
     let home = open(&dir).await;
-    super::start(Some(&next), &home.service).await;
+    super::start(Some(&next), &home.service, &Hub::new()).await;
     sessions.reverse();
     let started = Instant::now();
     next.update_session_order(&sessions).await.unwrap();

@@ -230,13 +230,19 @@ fn the_statements_on_receipts_are_in_known_files() {
             // The mark of the sign-ins, which a move of the receipts leaves alone.
             "admin.rs",
             "agent_api_operations.rs",
+            // Reads the mark of the approvals.
+            "approvals.rs",
             "auth_start_tests.rs",
+            // Reads the mark of the notices.
+            "conversation.rs",
             // The catalog's own marks, which a move of the receipts leaves alone.
             "copy.rs",
             "file.rs",
             "file_tests.rs",
             "ledger.rs",
             "ledger_place.rs",
+            // Reads the marks of moved work.
+            "moved.rs",
             "place_tests.rs",
             // Reads the mark of the notices, like the catalog its own.
             "projection.rs",
@@ -244,6 +250,8 @@ fn the_statements_on_receipts_are_in_known_files() {
             "rehearsal_tests.rs",
             // A test of those marks.
             "restored.rs",
+            // A test that changes the note of the library's move.
+            "switch.rs",
         ]
     );
 }

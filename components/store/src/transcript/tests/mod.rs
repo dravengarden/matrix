@@ -31,6 +31,7 @@ mod projection;
 mod purges;
 mod readers;
 mod reads;
+mod rehearsal;
 mod returning;
 mod writer;
 

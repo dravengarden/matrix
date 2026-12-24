@@ -1,15 +1,21 @@
-use crate::model::settings_keys::SESSION_TRASHED_WITH_PREFIX;
+use crate::model::settings_keys::{SESSION_TRASH_KEPT_PREFIX, SESSION_TRASHED_WITH_PREFIX};
 use crate::store::observed_sql as sql;
 use anyhow::Result;
 use std::collections::HashMap;
 
-use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
+use super::{
+    PostgresStorage, SqliteStorage, StorageBackend, Store,
+    library::moves::IntoTrash,
+    session_work::{MovedWork, blocks_trash},
+};
 
+mod marks;
 pub mod reservations;
 
 /// Exact pending-work / history snapshot captured by the Hub's automatic
 /// Trash reservation. Recheck under the existing SQL session-row lock after
 /// the write-behind barrier, rather than trusting a stale sidebar snapshot.
+#[derive(Clone)]
 pub struct StartupFailureTrashCheck {
     next_seq: u64,
     queue: serde_json::Value,
@@ -84,14 +90,40 @@ impl Store {
         let mut sessions = sessions.to_vec();
         sessions.sort_unstable();
         sessions.dedup();
+        if let Some(home) = self.library_writer().await? {
+            let items = IntoTrash {
+                sessions,
+                folders: folders.to_vec(),
+                pins: pins.iter().cloned().collect(),
+                at_ms: now,
+                startup_failure: startup_failure.cloned(),
+                cascade: cascade.to_vec(),
+            };
+            return self.trash_beside_library(home, items).await;
+        }
+        let moved = self.moved_work(None, now).await?;
         match &self.backend {
             StorageBackend::Postgres(db) => {
-                db.trash_idle_sessions(&sessions, folders, pins, now, startup_failure, cascade)
-                    .await
+                db.trash_idle_sessions(
+                    &sessions,
+                    folders,
+                    pins,
+                    now,
+                    startup_failure,
+                    (cascade, &moved),
+                )
+                .await
             }
             StorageBackend::Sqlite(db) => {
-                db.trash_idle_sessions(&sessions, folders, pins, now, startup_failure, cascade)
-                    .await
+                db.trash_idle_sessions(
+                    &sessions,
+                    folders,
+                    pins,
+                    now,
+                    startup_failure,
+                    (cascade, &moved),
+                )
+                .await
             }
         }
     }
@@ -108,6 +140,14 @@ impl Store {
         let mut sessions = sessions.to_vec();
         sessions.sort_unstable();
         sessions.dedup();
+        // The library first: a crash in between leaves them in the Trash, where
+        // nothing deletes them. If the library is lost, no deletion happens
+        // before both have been compared.
+        let home = self.library_home().await.unwrap_or_default();
+        let _turn = match &home {
+            Some(home) => Some(home.mark(&sessions, trashed_at_ms).await?),
+            None => None,
+        };
         match &self.backend {
             StorageBackend::Postgres(db) => {
                 db.set_sessions_trashed(&sessions, trashed_at_ms, cascade)
@@ -127,10 +167,10 @@ macro_rules! queries {
             async fn trash_idle_sessions(
                 &self, sessions: &[String], folders: &[String], pins: &[(String, Option<String>)], now: i64,
                 startup_failure: Option<&StartupFailureTrashCheck>,
-                cascade: &[(String, String)],
+                (cascade, moved): (&[(String, String)], &MovedWork),
             ) -> Result<TrashIdleResult> {
                 let mut tx = sql::labeled_begin(&self.pool, $begin, "session_trash::trash_idle_sessions").await?;
-                if let Some(id) = Self::first_busy(&mut tx, sessions, now, startup_failure).await? {
+                if let Some(id) = Self::first_busy(&mut tx, sessions, now, startup_failure, moved).await? {
                     return Ok(TrashIdleResult::SessionRefused(id));
                 }
                 Self::write_trash_state(&mut tx, sessions, Some(now), cascade).await?;
@@ -154,7 +194,7 @@ macro_rules! queries {
             /// to the Trash now.
             async fn first_busy(
                 tx: &mut sqlx::Transaction<'_, $database>, sessions: &[String], now: i64,
-                startup_failure: Option<&StartupFailureTrashCheck>,
+                startup_failure: Option<&StartupFailureTrashCheck>, moved: &MovedWork,
             ) -> Result<Option<String>> {
                 for id in sessions {
                     let found: Option<String> = sql::query_scalar(concat!(
@@ -176,10 +216,11 @@ macro_rules! queries {
                 // these reads after the row lock waits. SQLite serializes all
                 // writers via BEGIN IMMEDIATE.
                 $expire(tx, sessions, now).await?;
+                let blocks_trash = blocks_trash(moved);
                 for id in sessions {
-                    let active: bool = sql::query_scalar(super::session_work::BLOCKS_TRASH)
+                    let active: bool = sql::query_scalar(&blocks_trash)
                         .bind(id).fetch_one(&mut **tx).await?;
-                    if active { return Ok(Some(id.clone())); }
+                    if active || moved.blocks_trash(id) { return Ok(Some(id.clone())); }
                 }
                 Ok(None)
             }
@@ -203,6 +244,9 @@ macro_rules! queries {
                         "UPDATE sessions SET trashed_at_ms = $2, ", $updated,
                         " WHERE id = $1 AND ", $deleted, " IS NULL",
                     )).bind(id).bind(trashed_at_ms).execute(&mut **tx).await?;
+                    sql::query("DELETE FROM settings WHERE key = $1")
+                        .bind(format!("{SESSION_TRASH_KEPT_PREFIX}{id}"))
+                        .execute(&mut **tx).await?;
                     let key = format!("{SESSION_TRASHED_WITH_PREFIX}{id}");
                     if let Some(root) = memberships.get(id.as_str())
                         && trashed_at_ms.is_some()

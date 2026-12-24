@@ -24,6 +24,21 @@ pub(in crate::store) struct Missing {
     pub unknown: Vec<String>,
 }
 
+/// Whether a session has a row, and whether its purge is noted.
+pub(in crate::store) const LOOK: &str = "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=$1), \
+     EXISTS(SELECT 1 FROM session_purges WHERE session_id=$1)";
+
+impl Missing {
+    /// Add the answer of [`LOOK`].
+    pub fn note(&mut self, session: String, found: (bool, bool)) {
+        match found {
+            (true, _) => {}
+            (false, true) => self.purged.push(session),
+            (false, false) => self.unknown.push(session),
+        }
+    }
+}
+
 impl Store {
     pub(in crate::store) async fn session_presence(
         &self,
@@ -55,16 +70,15 @@ impl Store {
         })
     }
 
-    /// Those of `sessions` that have no row.
+    /// Those of `sessions` that have no row. Not for use inside a transaction: it
+    /// takes a connection of its own.
     pub(in crate::store) async fn missing_sessions(
         &self,
         sessions: Vec<String>,
     ) -> Result<Missing> {
-        const LOOK: &str = "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=$1), \
-             EXISTS(SELECT 1 FROM session_purges WHERE session_id=$1)";
         let mut missing = Missing::default();
         for session in sessions {
-            let (exists, purged): (bool, bool) = main!(
+            let found = main!(
                 self,
                 db,
                 sql::query_as(LOOK)
@@ -72,11 +86,7 @@ impl Store {
                     .fetch_one(&db.pool)
                     .await?
             );
-            match (exists, purged) {
-                (true, _) => {}
-                (false, true) => missing.purged.push(session),
-                (false, false) => missing.unknown.push(session),
-            }
+            missing.note(session, found);
         }
         Ok(missing)
     }

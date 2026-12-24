@@ -16,8 +16,7 @@ struct HomeConfig {
     state_dir: std::path::PathBuf,
 }
 
-/// Tell the Store where its preferences and the sidebar orders are. Before
-/// anything reads them.
+/// Tell the Store where its preferences are. Before anything reads them.
 pub async fn locate_domains(args: &ServeArgs, store: Option<&Store>) -> anyhow::Result<()> {
     let Some(store) = store else {
         return Ok(());
@@ -27,13 +26,9 @@ pub async fn locate_domains(args: &ServeArgs, store: Option<&Store>) -> anyhow::
     }
     let (home, floor) = (home_directory(args)?, args.ledger_reader_floor.clone());
     store
-        .locate_preferences(home.clone(), floor.clone())
+        .locate_preferences(home, floor)
         .await
-        .context("locating the preferences")?;
-    store
-        .locate_library(home, floor)
-        .await
-        .context("locating the sidebar orders")
+        .context("locating the preferences")
 }
 
 /// The state directory of the configured Home.
@@ -46,8 +41,10 @@ pub fn home_directory(args: &ServeArgs) -> anyhow::Result<Option<std::path::Path
 }
 
 /// Tell the Store where the receipts of the Agent API, the experiments, the
-/// catalog and the pinned documents are. Before the Hub restores the sessions with their assignments. A ledger that
-/// cannot be read now makes them unavailable, not the start.
+/// catalog, the pinned documents, the notices with all that writes them, and the
+/// library are. Before the Hub restores the sessions with their assignments, folders
+/// and Trash marks: later it would have the old rows of the main Store, and store them
+/// again. A ledger that cannot be read now makes them unavailable, not the start.
 pub(in crate::server) async fn locate_moved(args: &ServeArgs, store: &Store) -> anyhow::Result<()> {
     let home = home_directory(args)?;
     store
@@ -63,9 +60,17 @@ pub(in crate::server) async fn locate_moved(args: &ServeArgs, store: &Store) -> 
         .await
         .context("locating the catalog")?;
     store
-        .locate_pins(home)
+        .locate_pins(home.clone())
         .await
-        .context("locating the pinned documents")
+        .context("locating the pinned documents")?;
+    store
+        .locate_notices(home.as_deref(), args.ledger_reader_floor.as_deref())
+        .await
+        .context("locating the notices and what writes them")?;
+    store
+        .locate_library(home, args.ledger_reader_floor.clone())
+        .await
+        .context("locating the library")
 }
 
 /// Record whether the main Store was restored, before anything writes to it.
@@ -131,7 +136,10 @@ pub(super) async fn keep_moved_output(store: &Store, hub: &Hub) -> anyhow::Resul
 
 /// Tell the Store where the incidents and the acknowledgements are. Before the
 /// rows of moved sessions are applied, which writes incidents.
-pub(super) async fn locate_records(args: &ServeArgs, store: &Store) -> anyhow::Result<()> {
+pub(in crate::server) async fn locate_records(
+    args: &ServeArgs,
+    store: &Store,
+) -> anyhow::Result<()> {
     let home = args.home_admission_config.as_deref().map(state_dir);
     let home = home.transpose()?;
     store

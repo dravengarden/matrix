@@ -64,8 +64,8 @@ async fn serve(dir: &Path, machine: &Machine, moves: bool) -> HubController {
     let plugins = PluginDir::open(&args.data_dir).unwrap();
     let mut lifetime = PersistenceLifetime::default();
     lifetime.install_lock(ControllerLock::acquire(&plugins).unwrap());
-    if moves {
-        lifetime.move_transcripts();
+    if !moves {
+        lifetime.move_nothing();
     }
     let auth = provider_accounts::retirement::open_provider_auth(&args.data_dir).unwrap();
     let health = Arc::new(RuntimeHealth::default());

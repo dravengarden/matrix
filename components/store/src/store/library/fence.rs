@@ -236,7 +236,7 @@ macro_rules! put_back {
 }
 
 /// Nothing may still move between the ledger and the main Store.
-fn ensure_settled(db: &Connection) -> Result<()> {
+pub(super) fn ensure_settled(db: &Connection) -> Result<()> {
     let open: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM core_library_transfers)
              OR EXISTS(SELECT 1 FROM core_library_operations WHERE phase='open')
@@ -267,6 +267,7 @@ fn clear(tx: &CoreTx<'_, LibraryTables>, expected: &Library) -> Result<()> {
         "folder_imports",
         "receipts",
         "drafts_moved",
+        "trashed",
     ] {
         tx.execute(&format!("DELETE FROM core_library_{table}"), [])?;
     }
@@ -351,7 +352,7 @@ impl Store {
         self.remove_fence().await
     }
 
-    async fn remove_fence(&self) -> Result<()> {
+    pub(super) async fn remove_fence(&self) -> Result<()> {
         main!(self, db, {
             sql::query("DELETE FROM library_moved")
                 .execute(&db.pool)

@@ -268,6 +268,46 @@ impl Turn<'_> {
         }
     }
 
+    fn placement(&self, cmid: Option<&str>, front: bool, passes: bool) -> queue::Placement {
+        let unasked = |item: &Item| item.kind.unasked() && item.cmid.is_some();
+        let mut queued = self.s.queue_facts();
+        queued.empty |= passes && self.s.queue.iter().all(unasked);
+        let admission = queue::Admission {
+            wired: self.facts.open,
+            front,
+            forced: false,
+        };
+        let context = || self.facts.context.allows(cmid);
+        queue::place(self.s.gate(self.facts.unread), queued, admission, context)
+    }
+
+    /// Whether `by`, who is not the owner, may not send this draft, a prompt
+    /// that nobody asked for. After a failure it only takes the one start: in
+    /// the queue a new message ID would hide what it is. One that may have been
+    /// delivered is for a person then.
+    pub(super) fn refuses_draft(
+        &self,
+        at: usize,
+        cmid: Option<&str>,
+        front: bool,
+        by: &Origin,
+    ) -> bool {
+        let draft = &self.s.drafts[at];
+        let recovery = draft.kind == Kind::Recovery;
+        let own = draft.cmid.as_deref().filter(|_| {
+            !by.is_owner() && self.s.identity.counts_restarts && (recovery || draft.kind.unasked())
+        });
+        let Some(own) = own else { return false };
+        let restart = self.s.restart.as_ref();
+        match self.s.stop.unasked(self.s.status, restart, own) {
+            stop::Unasked::Free => false,
+            stop::Unasked::Counted => {
+                recovery || self.placement(cmid, front, false) != queue::Placement::Direct
+            }
+            stop::Unasked::Held => true,
+        }
+    }
+
     /// Send a new item now, or queue it.
     pub(super) fn place(
         &mut self,
@@ -278,18 +318,9 @@ impl Turn<'_> {
         requested: bool,
     ) {
         let unasked = |item: &Item| item.kind.unasked() && item.cmid.is_some();
-        let mut queued = self.s.queue_facts();
-        queued.empty |= passes && self.s.queue.iter().all(unasked);
-        let admission = queue::Admission {
-            wired: self.facts.open,
-            front,
-            forced: false,
-        };
-        let cmid = item.cmid.as_deref();
-        let context = || self.facts.context.allows(cmid);
-        let mut placed = queue::place(self.s.gate(self.facts.unread), queued, admission, context);
+        let mut placed = self.placement(item.cmid.as_deref(), front, passes);
         let leaves = placed == queue::Placement::Direct;
-        if !self.starts_unasked(item.kind, item.cmid.as_deref(), leaves) {
+        if !by.is_owner() && !self.starts_unasked(item.kind, item.cmid.as_deref(), leaves) {
             placed = queue::Placement::Back;
         }
         match placed {

@@ -30,7 +30,7 @@ impl Scene {
 
     /// It is gone from both databases after the retention, and nothing was sent
     /// or started for it since `before`.
-    async fn goes_for_good(self, before: (usize, usize)) {
+    pub(super) async fn goes_for_good(self, before: (usize, usize)) {
         until("it is deleted", async || self.deleted().await == [MOVED]).await;
         // Also for a Controller that starts now.
         let scene = self.crash().await;
@@ -41,7 +41,11 @@ impl Scene {
         let path = store.texts("SELECT file FROM pragma_database_list").await;
         let main = Connection::open(&path[0]).unwrap();
         let long_ago = "UPDATE sessions SET deleted_at_ms=1 WHERE id='moved'";
-        assert_eq!(main.execute(long_ago, []).unwrap(), 1);
+        // The Controller runs on this thread. If it holds the write lock, it can
+        // only commit while nothing here blocks.
+        let update = move || main.execute(long_ago, []);
+        let updated = tokio::task::spawn_blocking(update).await.unwrap();
+        assert_eq!(updated.unwrap(), 1);
         assert_eq!(store.purge_deleted(3).await.unwrap(), 1);
         store.forget_purged_transcripts().await.unwrap();
         let left = "SELECT session_id, '' FROM core_transcript_sessions";
@@ -56,7 +60,7 @@ impl Scene {
         assert_eq!(machine.settled().await.len(), before.0 + 1);
     }
 
-    async fn sent(&self) -> (usize, usize) {
+    pub(super) async fn sent(&self) -> (usize, usize) {
         (self.machine.settled().await.len(), self.machine.launches())
     }
 }
@@ -156,4 +160,50 @@ async fn a_session_that_can_be_read_again_is_not_given_up() {
     })
     .await;
     assert_eq!(scene.notes().await, ["transcript_ledger:session:moved"]);
+}
+
+/// Only one of two backups had it in the Trash. That it is broken as well, and
+/// that its owner confirms the loss, does not lead to a deletion.
+#[tokio::test]
+async fn a_broken_session_that_is_kept_stays_until_it_is_restored() {
+    let mut scene = Scene::new().await;
+    let (owner, moved) = (owner(), [MOVED.to_owned()]);
+    let trash = session_trash::trash(scene.controller.state(), &owner, &[], &moved);
+    trash.await.unwrap();
+    let hub = scene.controller.hub();
+    let at_ms = hub.session_info(MOVED).unwrap().meta.trashed_at_ms;
+    let kept = "session_trash_kept:moved";
+    hub.set_setting(kept.into(), serde_json::json!({"trashed_at_ms": at_ms}));
+    until("the mark is stored", async || {
+        let marks = "SELECT key FROM settings WHERE key LIKE 'session_trash_kept:%'";
+        scene.controller.store().texts(marks).await == [kept]
+    })
+    .await;
+    let before = scene.sent().await;
+    scene.ledger("DELETE FROM core_transcript_sessions WHERE session_id='moved'");
+    scene = scene.crash().await;
+    let (hub, state) = (scene.controller.hub(), scene.controller.state());
+    assert!(hub.history_unavailable(MOVED).is_some());
+    assert!(hub.session_info(MOVED).unwrap().meta.trash_kept);
+
+    let marks = ["transcript_ledger:session:moved"];
+    for _ in 0..2 {
+        let refused = scene.delete().await.unwrap_err();
+        assert!(
+            refused.ends_with("Restore it first, then delete it."),
+            "{refused}"
+        );
+        // The confirmation is taken back, so that no later deletion uses it.
+        assert_eq!(scene.notes().await, marks);
+    }
+    let years = chrono::Utc::now().timestamp_millis() + 100_000_000_000;
+    session_trash::retention_pass(state, years).await;
+    assert!(hub.session_is_trashed(MOVED));
+    assert_eq!(scene.deleted().await, Vec::<String>::new());
+
+    let folders = crate::session_folders::FolderActor::local();
+    hub.restore_items(&folders, &[], &moved).unwrap();
+    assert!(!hub.session_info(MOVED).unwrap().meta.trash_kept);
+    scene.delete().await.unwrap();
+    scene.goes_for_good(before).await;
 }

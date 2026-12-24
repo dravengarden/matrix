@@ -1,18 +1,21 @@
 //! Reading a transcript through [`crate::store::transcripts`], before and after
 //! its session moves.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use serde_json::{Value, json};
 
 use super::import::{Old, gate, small};
-use super::{directory, open_home};
+use super::{directory, open_home, text};
 use crate::actor_ledger::Ledger;
 use crate::ledger_format::TRANSCRIPTS;
-use crate::store::Store;
+use crate::model::Envelope;
 use crate::store::fixtures::session;
+use crate::store::transcript_source::{ANTHROPIC, MOVABLE};
 use crate::store::transcripts::{Find, Kind, Order, Outline, Row, Transcript, Within};
-use crate::transcript::import::{Handover, copy, finish, is_moved};
+use crate::store::{RestoreTail, Store};
+use crate::transcript::import::{Handover, Moving, copy, finish};
 
 /// What the read interface has to say about a row without its content.
 pub(super) fn labels(row: &Row) -> Outline {
@@ -73,6 +76,7 @@ async fn ask(rows: &mut Transcript<'_>) -> String {
                         order,
                         limit: 7,
                         bytes: usize::MAX,
+                        row_bytes: 0,
                     };
                     let expected = expected(&whole, &find);
                     assert_eq!(rows.find(&find).await.unwrap(), expected, "{find:?}");
@@ -334,6 +338,76 @@ async fn a_start_learns_the_same_about_a_moved_session() {
 
 /// Neither a damaged row nor a lost ledger stops the start, or shows a moved
 /// session with the old rows.
+/// It waits for the main Store without a connection to the ledger, which has four.
+#[tokio::test(flavor = "multi_thread")]
+async fn settling_the_marks_keeps_nobody_from_the_ledger() {
+    let old = Old::new().await;
+    let home = directory();
+    let ledger = Ledger::start(open_home(home.path()));
+    small(&old, "s").await;
+    let moved = finish(&old.gate, &old.store, &ledger, "s", Handover::default(), 5).await;
+    assert!(moved.unwrap().is_some());
+    old.store.mark_transcript("s", false).await.unwrap();
+    let located = old.store.locate_transcripts(home.path().to_owned());
+    located.await.unwrap();
+    // Opening a connection could wait for the writer below, so open them now.
+    drop(crate::store::fixtures::leave_one_connection(&old.store).await);
+    // The main Store takes no write now.
+    old.db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert_eq!(old.store.ledger_connections(), (0, 0));
+    let store = old.store.clone();
+    let settles = tokio::spawn(async move { store.settle_transcript_marks().await });
+    // It has read the ledger and given its connection back. The readers below
+    // take all four, so before that it could still need one of them.
+    let given_back = async {
+        while !matches!(old.store.ledger_connections(), (open, idle) if open > 0 && open == idle) {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), given_back)
+        .await
+        .expect("it keeps a connection to the ledger while it waits");
+    assert!(!settles.is_finished());
+    let mut readers = Vec::new();
+    for _ in 0..4 {
+        readers.push(old.store.transcript("s").await.unwrap());
+    }
+    old.db.execute_batch("COMMIT").unwrap();
+    settles.await.unwrap().unwrap();
+    for mut reader in readers {
+        assert_eq!(reader.bounds(0..u64::MAX).await.unwrap().count, ROWS);
+    }
+}
+
+/// Escaped text is longer in the row than in memory, so the size of the rows
+/// decides where the tail begins, and not the one that is counted later.
+#[tokio::test]
+async fn the_tail_of_a_long_session_begins_at_the_same_row() {
+    let old = Old::new().await;
+    let home = directory();
+    let ledger = Ledger::start(open_home(home.path()));
+    old.store.insert_session(&session("s")).await.unwrap();
+    let rows = (0..900).map(|seq| Envelope {
+        session_id: "s".to_owned(),
+        seq,
+        event: text(&"\n".repeat(1_000)),
+        cmid: None,
+    });
+    let rows: Vec<_> = rows.collect();
+    let next = HashMap::from([("s".to_owned(), 900)]);
+    old.store.upsert_event_batch(&rows, &next).await.unwrap();
+    let before = old.store.load_restore_tail("s", 900).await.unwrap();
+    assert!(before.events.len() > 400 && !before.reached_start);
+    let moved = finish(&old.gate, &old.store, &ledger, "s", Handover::default(), 5).await;
+    assert!(moved.unwrap().is_some());
+    let store = located(&old, home.path()).await;
+    let after = store.load_restore_tail("s", 900).await.unwrap();
+    let seen = |tail: &RestoreTail| format!("{:?}", tail.events);
+    assert_eq!(after.events.len(), before.events.len());
+    assert_eq!(seen(&after), seen(&before));
+    assert!(!after.reached_start);
+}
+
 #[tokio::test]
 async fn a_session_that_cannot_be_read_is_named_and_the_others_start() {
     let old = Old::new().await;
@@ -442,24 +516,74 @@ async fn a_failed_move_keeps_the_session_readable() {
     assert_eq!(count(&old.store, "s").await.unwrap(), ROWS);
 }
 
+/// Not even in a release that names their Providers as movable by mistake.
 #[tokio::test]
-async fn a_session_that_used_claude_code_does_not_move() {
+async fn a_session_that_used_an_anthropic_account_does_not_move() {
+    const ALL: &[&str] = &[
+        "codex",
+        "claude-code",
+        "claude-deepseek",
+        "matrix-pi-anthropic",
+    ];
+    assert_eq!(MOVABLE, ["codex"]);
+    assert_eq!(ANTHROPIC, &ALL[1..]);
     let old = Old::new().await;
     let home = directory();
     let ledger = Ledger::start(open_home(home.path()));
     let gate = gate(home.path(), TRANSCRIPTS);
+    let mistaken = gate.clone().moving(ALL);
     small(&old, "now").await;
     small(&old, "before").await;
-    let set = "UPDATE sessions SET provider='claude-code' WHERE id='now'";
-    assert_eq!(old.db.execute(set, []).unwrap(), 1);
-    let earlier = "UPDATE session_agents SET provider='claude-code' WHERE session_id='before'";
-    assert_eq!(old.db.execute(earlier, []).unwrap(), 1);
-    for id in ["now", "before"] {
-        let copied = copy(&gate, &old.store, &ledger, id).await.unwrap_err();
-        assert!(copied.to_string().contains("transcript_stays"));
-        let moved = finish(&gate, &old.store, &ledger, id, Handover::default(), 5).await;
-        assert!(moved.unwrap_err().to_string().contains("transcript_stays"));
-        assert!(!ledger.read(|db| is_moved(db, id)).unwrap());
-        assert_eq!(count(&old.store, id).await.unwrap(), ROWS);
+    for provider in ANTHROPIC {
+        let set = "UPDATE sessions SET provider=? WHERE id='now'";
+        assert_eq!(old.db.execute(set, [provider]).unwrap(), 1);
+        let earlier = "UPDATE session_agents SET provider=? WHERE session_id='before'";
+        assert_eq!(old.db.execute(earlier, [provider]).unwrap(), 1);
+        for (gate, id) in [&gate, &mistaken]
+            .into_iter()
+            .flat_map(|gate| [(gate, "now"), (gate, "before")])
+        {
+            let refused = format!("transcript_stays: a session that used {provider} does not move");
+            let copied = copy(gate, &old.store, &ledger, id).await.unwrap_err();
+            assert_eq!(copied.to_string(), refused);
+            let begun = Moving::begin(gate, &old.store, &ledger, id).await.err();
+            assert_eq!(begun.unwrap().to_string(), refused);
+            let moved = finish(gate, &old.store, &ledger, id, Handover::default(), 5).await;
+            assert_eq!(moved.unwrap_err().to_string(), refused);
+            assert_eq!(count(&old.store, id).await.unwrap(), ROWS);
+        }
     }
+    // Neither side has noted anything.
+    let rows = "SELECT count(*) FROM core_transcript_sessions";
+    let begun = ledger.read(|db| Ok(db.query_row(rows, [], |row| row.get::<_, i64>(0))?));
+    assert_eq!(begun.unwrap(), 0);
+    let notes = "SELECT count(*) FROM settings WHERE key LIKE 'transcript_ledger:%'";
+    let notes = old
+        .db
+        .query_row(notes, [], |row| row.get::<_, i64>(0))
+        .unwrap();
+    assert_eq!(notes, 0);
+}
+
+/// The rows of a moved session count once.
+#[tokio::test]
+async fn the_number_of_stored_rows_stays_the_same_when_a_session_moves() {
+    let old = Old::new().await;
+    let home = directory();
+    let ledger = Ledger::start(open_home(home.path()));
+    small(&old, "s").await;
+    small(&old, "stays").await;
+    let rows = async |store: &Store| store.storage_metrics().await.unwrap().1;
+    let all = i64::try_from(2 * ROWS).unwrap();
+    assert_eq!(rows(&old.store).await, all);
+    let moved = finish(&old.gate, &old.store, &ledger, "s", Handover::default(), 5).await;
+    assert!(moved.unwrap().is_some());
+    // Without the ledger the old rows are the best answer.
+    assert_eq!(rows(&old.store).await, all);
+    let store = located(&old, home.path()).await;
+    assert_eq!(rows(&store).await, all);
+    old.db
+        .execute("DELETE FROM events WHERE session_id='s'", [])
+        .unwrap();
+    assert_eq!(rows(&store).await, all, "the ledger has them");
 }

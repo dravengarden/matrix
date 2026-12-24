@@ -14,7 +14,12 @@ use crate::store::observed_sql as sql;
 use anyhow::Result;
 
 use super::transcripts::Find;
-use super::{StorageBackend, Store};
+use super::{
+    StorageBackend, Store,
+    ledger_place::from_place,
+    notices::{ledger::NoticeTables, reads as notices},
+};
+use ledger::{self as rows, WorkflowTables};
 pub use types::{
     AdmitWorkflow, AdmitWorkflowAgentOutcome, AdmitWorkflowAgentRun, AdmitWorkflowAgentTurn,
     AdmitWorkflowOutcome, CancelWorkflowRpcOutcome, MAX_ACTIVE_TURNS_PER_WORKFLOW,
@@ -157,9 +162,30 @@ macro_rules! dispatch {
     };
 }
 
+macro_rules! ask {
+    ($store:expr, $method:ident($($arg:expr),*), $read:expr $(,)?) => {
+        from_place!($store, WorkflowTables, dispatch!($store, $method($($arg),*)), $read)
+    };
+}
+
+/// As the main Store sorts them.
+fn sort_agents(agents: &mut [WorkflowAgentRecord], at: impl Fn(&WorkflowAgentRecord) -> i64) {
+    agents.sort_by(|a, b| (at(a), &a.agent_id).cmp(&(at(b), &b.agent_id)));
+}
+
 impl Store {
     /// Whether this session is an agent of a workflow.
     pub async fn session_is_workflow_agent(&self, session_id: &str) -> Result<bool> {
+        let session = session_id.to_owned();
+        from_place!(
+            self,
+            WorkflowTables,
+            self.is_workflow_agent_in_main(session_id).await,
+            move |db| Ok(rows::agent_in(db, &session)?.is_some())
+        )
+    }
+
+    async fn is_workflow_agent_in_main(&self, session_id: &str) -> Result<bool> {
         Ok(super::eval_sources::read_source!(
             self,
             |pool, _postgres| {
@@ -174,6 +200,7 @@ impl Store {
     }
 
     pub async fn admit_workflow(&self, req: AdmitWorkflow) -> Result<AdmitWorkflowOutcome> {
+        let _here = self.change_in_main::<WorkflowTables>().await?;
         dispatch!(self, admit_workflow(req))
     }
 
@@ -183,6 +210,7 @@ impl Store {
         run_incarnation: &str,
         now_ms: i64,
     ) -> Result<Option<WorkflowRecord>> {
+        let _here = self.change_in_main::<WorkflowTables>().await?;
         dispatch!(
             self,
             mark_workflow_running(workflow_id, run_incarnation, now_ms)
@@ -193,6 +221,7 @@ impl Store {
         &self,
         req: RecordWorkflowEvent,
     ) -> Result<RecordWorkflowEventOutcome> {
+        let _here = self.change_in_main::<WorkflowTables>().await?;
         dispatch!(self, record_workflow_event(req))
     }
 
@@ -200,6 +229,7 @@ impl Store {
         &self,
         req: SettleWorkflowTerminal,
     ) -> Result<Option<SettleWorkflowTerminalOutcome>> {
+        let _here = self.change_in_main::<WorkflowTables>().await?;
         dispatch!(self, settle_workflow_terminal(req))
     }
 
@@ -210,6 +240,7 @@ impl Store {
         handoff_payload_json: &str,
         now_ms: i64,
     ) -> Result<Option<WorkflowRecord>> {
+        let _here = self.change_in_main::<WorkflowTables>().await?;
         dispatch!(
             self,
             try_consume_sync_wait_notice(workflow_id, owner_boot_id, handoff_payload_json, now_ms)
@@ -222,6 +253,7 @@ impl Store {
         owner_boot_id: &str,
         now_ms: i64,
     ) -> Result<bool> {
+        let _here = self.change_in_main::<WorkflowTables>().await?;
         dispatch!(
             self,
             release_sync_wait_and_enqueue(workflow_id, owner_boot_id, now_ms)
@@ -233,6 +265,7 @@ impl Store {
         current_boot_id: &str,
         now_ms: i64,
     ) -> Result<Vec<WorkflowNoticeRecord>> {
+        let _here = self.change_in_main::<WorkflowTables>().await?;
         dispatch!(
             self,
             promote_orphaned_pending_sync_notices(current_boot_id, now_ms)
@@ -245,6 +278,7 @@ impl Store {
         set_plan_fence: bool,
         now_ms: i64,
     ) -> Result<Option<WorkflowRecord>> {
+        let _here = self.change_in_main::<WorkflowTables>().await?;
         dispatch!(
             self,
             mark_workflow_cancelling(workflow_id, set_plan_fence, now_ms)
@@ -257,6 +291,7 @@ impl Store {
         set_plan_fence: bool,
         now_ms: i64,
     ) -> Result<Vec<WorkflowRecord>> {
+        let _here = self.change_in_main::<WorkflowTables>().await?;
         dispatch!(
             self,
             mark_workflows_cancelling_for_parent(parent_session_id, set_plan_fence, now_ms)
@@ -268,6 +303,7 @@ impl Store {
         account_id: &str,
         now_ms: i64,
     ) -> Result<Vec<WorkflowRecord>> {
+        let _here = self.change_in_main::<WorkflowTables>().await?;
         dispatch!(
             self,
             mark_workflows_cancelling_for_account(account_id, now_ms)
@@ -279,6 +315,7 @@ impl Store {
         workflow_id: &str,
         now_ms: i64,
     ) -> Result<Option<WorkflowRecord>> {
+        let _here = self.change_in_main::<WorkflowTables>().await?;
         dispatch!(
             self,
             mark_workflow_target_cleanup_confirmed(workflow_id, now_ms)
@@ -290,11 +327,21 @@ impl Store {
         parent_session_id: &str,
         workflow_id: &str,
     ) -> Result<Option<WorkflowRecord>> {
-        dispatch!(self, get_workflow(parent_session_id, workflow_id))
+        let of = (parent_session_id.to_owned(), workflow_id.to_owned());
+        ask!(
+            self,
+            get_workflow(parent_session_id, workflow_id),
+            move |db| {
+                Ok(rows::head_of(db, &of.1)?.filter(|record| record.parent_session_id == of.0))
+            }
+        )
     }
 
     pub async fn get_workflow_by_id(&self, workflow_id: &str) -> Result<Option<WorkflowRecord>> {
-        dispatch!(self, get_workflow_by_id(workflow_id))
+        let workflow = workflow_id.to_owned();
+        ask!(self, get_workflow_by_id(workflow_id), move |db| {
+            rows::head_of(db, &workflow)
+        })
     }
 
     pub async fn get_workflow_by_operation(
@@ -302,14 +349,19 @@ impl Store {
         parent_session_id: &str,
         operation_id: &str,
     ) -> Result<Option<WorkflowRecord>> {
-        dispatch!(
+        let of = (parent_session_id.to_owned(), operation_id.to_owned());
+        ask!(
             self,
-            get_workflow_by_operation(parent_session_id, operation_id)
+            get_workflow_by_operation(parent_session_id, operation_id),
+            move |db| rows::by_operation(db, &of.0, &of.1)
         )
     }
 
     pub async fn list_workflows(&self, parent_session_id: &str) -> Result<Vec<WorkflowRecord>> {
-        dispatch!(self, list_workflows(parent_session_id))
+        let parent = parent_session_id.to_owned();
+        ask!(self, list_workflows(parent_session_id), move |db| {
+            rows::of_parent(db, &parent)
+        })
     }
 
     pub async fn list_workflow_events(
@@ -317,27 +369,51 @@ impl Store {
         workflow_id: &str,
         limit: i64,
     ) -> Result<Vec<WorkflowEventRecord>> {
-        dispatch!(self, list_workflow_events(workflow_id, limit.clamp(1, 500)))
+        let limit = limit.clamp(1, 500);
+        let workflow = workflow_id.to_owned();
+        ask!(self, list_workflow_events(workflow_id, limit), move |db| {
+            rows::events(db, &workflow, limit)
+        })
     }
 
     pub async fn list_workflow_agents(
         &self,
         workflow_id: &str,
     ) -> Result<Vec<WorkflowAgentRecord>> {
-        dispatch!(self, list_workflow_agents(workflow_id))
+        let workflow = workflow_id.to_owned();
+        ask!(self, list_workflow_agents(workflow_id), move |db| {
+            let mut agents = rows::agents(db, &workflow)?;
+            sort_agents(&mut agents, |agent| agent.created_at_ms);
+            Ok(agents)
+        })
     }
 
     pub async fn non_terminal_or_unconfirmed_workflows(&self) -> Result<Vec<WorkflowRecord>> {
-        dispatch!(self, non_terminal_or_unconfirmed_workflows())
+        ask!(self, non_terminal_or_unconfirmed_workflows(), move |db| {
+            let mut held = rows::held(db)?;
+            held.sort_by(|a, b| {
+                (a.updated_at_ms, &a.workflow_id).cmp(&(b.updated_at_ms, &b.workflow_id))
+            });
+            Ok(held)
+        })
     }
 
     pub async fn active_or_unconfirmed_workflows_for_account(
         &self,
         account_id: &str,
     ) -> Result<Vec<WorkflowRecord>> {
-        dispatch!(
+        let account = account_id.to_owned();
+        ask!(
             self,
-            active_or_unconfirmed_workflows_for_account(account_id)
+            active_or_unconfirmed_workflows_for_account(account_id),
+            move |db| {
+                let mut held = rows::held(db)?;
+                held.retain(|record| record.provider_account_id == account);
+                held.sort_by(|a, b| {
+                    (a.created_at_ms, &a.workflow_id).cmp(&(b.created_at_ms, &b.workflow_id))
+                });
+                Ok(held)
+            }
         )
     }
 
@@ -346,7 +422,13 @@ impl Store {
         parent_session_id: &str,
         completion_id: &str,
     ) -> Result<Option<WorkflowNoticeRecord>> {
-        dispatch!(self, workflow_notice(parent_session_id, completion_id))
+        let of = (parent_session_id.to_owned(), completion_id.to_owned());
+        from_place!(
+            self,
+            NoticeTables,
+            dispatch!(self, workflow_notice(parent_session_id, completion_id)),
+            move |db| notices::of_workflow(db, &of.0, &of.1)
+        )
     }
 
     pub async fn unsettled_workflow_notices_page(
@@ -354,6 +436,7 @@ impl Store {
         after: Option<(i64, &str)>,
         limit: i64,
     ) -> Result<Vec<WorkflowNoticeRecord>> {
+        let _here = self.change_in_main::<NoticeTables>().await?;
         dispatch!(
             self,
             unsettled_workflow_notices_page(after, limit.clamp(1, 200))
@@ -368,6 +451,7 @@ impl Store {
         args_hash: &str,
         now_ms: i64,
     ) -> Result<RpcReserveOutcome> {
+        let _here = self.change_in_main::<WorkflowTables>().await?;
         dispatch!(
             self,
             check_or_reserve_workflow_rpc(workflow_id, rpc_id, kind, args_hash, now_ms)
@@ -378,6 +462,7 @@ impl Store {
         &self,
         req: AdmitWorkflowAgentRun,
     ) -> Result<AdmitWorkflowAgentOutcome> {
+        let _here = self.change_in_main::<WorkflowTables>().await?;
         dispatch!(self, admit_workflow_agent_run(req))
     }
 
@@ -385,6 +470,7 @@ impl Store {
         &self,
         req: AdmitWorkflowAgentTurn,
     ) -> Result<AdmitWorkflowAgentOutcome> {
+        let _here = self.change_in_main::<WorkflowTables>().await?;
         dispatch!(self, admit_workflow_agent_turn(req))
     }
 
@@ -396,6 +482,7 @@ impl Store {
         branch_name: Option<&str>,
         now_ms: i64,
     ) -> Result<Option<WorkflowAgentRecord>> {
+        let _here = self.change_in_main::<WorkflowTables>().await?;
         dispatch!(
             self,
             mark_workflow_agent_running(
@@ -427,6 +514,7 @@ impl Store {
             rows.bounds(0..u64::MAX).await?.last
         };
         let floor = i64::try_from(stored.max(last_seq).unwrap_or(0))?;
+        let _here = self.change_in_main::<WorkflowTables>().await?;
         dispatch!(
             self,
             record_workflow_agent_dispatch(
@@ -446,6 +534,7 @@ impl Store {
         echo_seq: i64,
         now_ms: i64,
     ) -> Result<bool> {
+        let _here = self.change_in_main::<WorkflowTables>().await?;
         dispatch!(
             self,
             stamp_workflow_agent_prompt_echo(child_session_id, echo_seq, now_ms)
@@ -456,6 +545,7 @@ impl Store {
         &self,
         req: RecordWorkflowAgentFinish,
     ) -> Result<RecordWorkflowAgentFinishOutcome> {
+        let _here = self.change_in_main::<WorkflowTables>().await?;
         dispatch!(self, record_workflow_agent_finish(req))
     }
 
@@ -463,6 +553,7 @@ impl Store {
         &self,
         req: SettleWorkflowAgentTurnEnd,
     ) -> Result<Option<SettleWorkflowAgentTurnEndOutcome>> {
+        let _here = self.change_in_main::<WorkflowTables>().await?;
         dispatch!(self, settle_workflow_agent_turn_end(req))
     }
 
@@ -472,6 +563,7 @@ impl Store {
         rpc_id: &str,
         now_ms: i64,
     ) -> Result<CancelWorkflowRpcOutcome> {
+        let _here = self.change_in_main::<WorkflowTables>().await?;
         dispatch!(self, cancel_workflow_rpc(workflow_id, rpc_id, now_ms))
     }
 
@@ -483,6 +575,7 @@ impl Store {
         args_hash: &str,
         now_ms: i64,
     ) -> Result<WorkflowAgentCloseOutcome> {
+        let _here = self.change_in_main::<WorkflowTables>().await?;
         dispatch!(
             self,
             request_workflow_agent_close(workflow_id, agent_id, rpc_id, args_hash, now_ms)
@@ -498,6 +591,7 @@ impl Store {
         failed_error: Option<&str>,
         now_ms: i64,
     ) -> Result<Option<WorkflowAgentCleanupOutcome>> {
+        let _here = self.change_in_main::<WorkflowTables>().await?;
         dispatch!(
             self,
             update_workflow_agent_cleanup_flags(
@@ -515,27 +609,46 @@ impl Store {
         &self,
         agent_id: &str,
     ) -> Result<Option<WorkflowAgentRecord>> {
-        dispatch!(self, workflow_agent_by_id(agent_id))
+        let agent = agent_id.to_owned();
+        ask!(self, workflow_agent_by_id(agent_id), move |db| rows::agent(
+            db, &agent
+        ))
     }
 
     pub async fn workflow_agent_by_child_session(
         &self,
         child_session_id: &str,
     ) -> Result<Option<WorkflowAgentRecord>> {
-        dispatch!(self, workflow_agent_by_child_session(child_session_id))
+        let session = child_session_id.to_owned();
+        ask!(
+            self,
+            workflow_agent_by_child_session(child_session_id),
+            move |db| rows::agent_in(db, &session)
+        )
     }
 
     pub async fn non_confirmed_workflow_agents(&self) -> Result<Vec<WorkflowAgentRecord>> {
-        dispatch!(self, non_confirmed_workflow_agents())
+        ask!(self, non_confirmed_workflow_agents(), move |db| {
+            let mut agents = rows::held_agents(db)?;
+            sort_agents(&mut agents, |agent| agent.updated_at_ms);
+            Ok(agents)
+        })
     }
 
     pub async fn active_or_unconfirmed_workflow_agents_for_account(
         &self,
         account_id: &str,
     ) -> Result<Vec<WorkflowAgentRecord>> {
-        dispatch!(
+        let account = account_id.to_owned();
+        ask!(
             self,
-            active_or_unconfirmed_workflow_agents_for_account(account_id)
+            active_or_unconfirmed_workflow_agents_for_account(account_id),
+            move |db| {
+                let mut agents = rows::held_agents(db)?;
+                agents.retain(|agent| agent.provider_account_id == account);
+                sort_agents(&mut agents, |agent| agent.created_at_ms);
+                Ok(agents)
+            }
         )
     }
 
@@ -544,10 +657,14 @@ impl Store {
         workflow_id: &str,
         rpc_id: &str,
     ) -> Result<Option<WorkflowRpcReceiptRecord>> {
-        dispatch!(self, workflow_rpc_receipt(workflow_id, rpc_id))
+        let of = (workflow_id.to_owned(), rpc_id.to_owned());
+        ask!(self, workflow_rpc_receipt(workflow_id, rpc_id), move |db| {
+            rows::receipt(db, &of.0, &of.1)
+        })
     }
 
     pub async fn mark_workflow_target_purged(&self, workflow_id: &str, now_ms: i64) -> Result<()> {
+        let _here = self.change_in_main::<WorkflowTables>().await?;
         dispatch!(self, mark_workflow_target_purged(workflow_id, now_ms))
     }
 
@@ -555,7 +672,11 @@ impl Store {
         &self,
         limit: i64,
     ) -> Result<Vec<WorkflowRecord>> {
-        dispatch!(self, list_workflows_pending_target_purge(limit))
+        ask!(
+            self,
+            list_workflows_pending_target_purge(limit),
+            move |db| rows::purgeable(db, limit)
+        )
     }
 
     pub async fn workflow_agent_by_create_rpc_id(
@@ -563,14 +684,30 @@ impl Store {
         workflow_id: &str,
         create_rpc_id: &str,
     ) -> Result<Option<WorkflowAgentRecord>> {
-        dispatch!(
+        let of = (workflow_id.to_owned(), create_rpc_id.to_owned());
+        ask!(
             self,
-            workflow_agent_by_create_rpc_id(workflow_id, create_rpc_id)
+            workflow_agent_by_create_rpc_id(workflow_id, create_rpc_id),
+            move |db| rows::created_by(db, &of.0, &of.1)
         )
     }
 
     pub async fn running_workflow_agents_with_dispatch(&self) -> Result<Vec<WorkflowAgentRecord>> {
-        dispatch!(self, running_workflow_agents_with_dispatch())
+        ask!(self, running_workflow_agents_with_dispatch(), move |db| {
+            // One that waits, or is not cleaned up, is held too.
+            let mut agents = rows::held_agents(db)?;
+            agents.retain(|agent| {
+                matches!(
+                    agent.state,
+                    WorkflowAgentState::Starting
+                        | WorkflowAgentState::Running
+                        | WorkflowAgentState::Stopping
+                ) && agent.active_rpc_id.is_some()
+                    && agent.active_dispatch_command_id.is_some()
+            });
+            sort_agents(&mut agents, |agent| agent.updated_at_ms);
+            Ok(agents)
+        })
     }
 
     pub async fn fail_orphaned_pending_rpc_receipts(
@@ -578,6 +715,7 @@ impl Store {
         older_than_ms: i64,
         now_ms: i64,
     ) -> Result<u64> {
+        let _here = self.change_in_main::<WorkflowTables>().await?;
         dispatch!(
             self,
             fail_orphaned_pending_rpc_receipts(older_than_ms, now_ms)
@@ -592,6 +730,7 @@ impl Store {
         message: &str,
         now_ms: i64,
     ) -> Result<bool> {
+        let _here = self.change_in_main::<WorkflowTables>().await?;
         dispatch!(
             self,
             settle_workflow_rpc_failure(workflow_id, rpc_id, code, message, now_ms)

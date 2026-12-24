@@ -87,6 +87,8 @@ pub struct Find<'a> {
     /// first one. To read a long transcript in steps, ask again from the last
     /// sequence on.
     pub bytes: usize,
+    /// How much each row counts beside its JSON.
+    pub row_bytes: usize,
 }
 
 impl Default for Find<'_> {
@@ -98,6 +100,7 @@ impl Default for Find<'_> {
             order: Order::Oldest,
             limit: usize::MAX,
             bytes: usize::MAX,
+            row_bytes: 0,
         }
     }
 }
@@ -412,7 +415,7 @@ impl Transcript<'_> {
             let (mut rows, mut bytes) = (Vec::new(), 0_usize);
             while let Some(row) = stored.try_next().await.context("read transcript rows")? {
                 let row = content(objects, row).await?;
-                bytes = bytes.saturating_add(row.2.len());
+                bytes = bytes.saturating_add(row.2.len() + find.row_bytes);
                 if bytes > find.bytes && !rows.is_empty() {
                     break;
                 }
@@ -802,6 +805,13 @@ impl Store {
         }))
     }
 
+    /// The connections to the ledger that are open, and those nobody holds.
+    #[cfg(test)]
+    pub(crate) fn ledger_connections(&self) -> (usize, usize) {
+        let home = self.transcripts.0.get().expect("located");
+        (home.pool.size() as usize, home.pool.num_idle())
+    }
+
     /// Make the marks say what the ledger says: after a crash during a move, and
     /// after a restore of only one of the two databases. Call it at start, after
     /// [`Store::locate_transcripts`] and before any transaction reads or writes
@@ -817,13 +827,19 @@ impl Store {
         if asked && marks.is_empty() && !home.in_use.load(Ordering::Acquire) {
             return Ok(());
         }
-        let mut ledger = sql::begin(&home.pool).await.context("open the ledger")?;
-        let moved: Vec<String> = if has_transcripts(&mut ledger).await? {
-            sql::query_scalar("SELECT session_id FROM core_transcript_sessions WHERE NOT importing")
+        // Readers take a connection of the main Store first and one of the ledger
+        // then, so nothing here may wait for the main Store with one of the ledger.
+        let moved: Vec<String> = {
+            let mut ledger = sql::begin(&home.pool).await.context("open the ledger")?;
+            if has_transcripts(&mut ledger).await? {
+                sql::query_scalar(
+                    "SELECT session_id FROM core_transcript_sessions WHERE NOT importing",
+                )
                 .fetch_all(&mut *ledger)
                 .await?
-        } else {
-            Vec::new()
+            } else {
+                Vec::new()
+            }
         };
         let mut unsettled: std::collections::HashSet<String> = moved.into_iter().collect();
         for (id, value) in marks {

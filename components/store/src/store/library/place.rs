@@ -17,6 +17,7 @@ use tokio::sync::watch;
 
 use super::{
     StorageBackend, Store,
+    documents::Beside,
     rows::{self, Command, Key, LibraryTables, List, Orders, Reply},
     sql,
 };
@@ -44,6 +45,10 @@ type Answer<T> = Pin<Box<dyn Future<Output = Result<T>> + Send>>;
 /// The `library` actor of the open Home.
 pub trait LibraryCommands: Send + Sync {
     fn command(&self, command: Command) -> Answer<Reply>;
+    /// Where the text of a draft goes that a command only names.
+    fn drafts(&self) -> Option<Beside> {
+        None
+    }
     /// Whether the Home has gone for good.
     fn closed(&self) -> bool;
 }
@@ -82,7 +87,9 @@ enum Source {
 #[derive(Default)]
 pub(in crate::store) struct Place {
     source: tokio::sync::RwLock<Source>,
-    files: OnceLock<(PathBuf, Option<PathBuf>)>,
+    /// Folders, places, drafts and Trash.
+    pub(super) side: tokio::sync::RwLock<super::side::Side>,
+    pub(super) files: OnceLock<(PathBuf, Option<PathBuf>)>,
 }
 
 impl Home {
@@ -423,7 +430,9 @@ impl Store {
         if let Some(home) = home {
             let _ = self.library.files.set((home, floor));
         }
-        self.find_orders().await
+        self.find_orders().await?;
+        let home = self.library.files.get().map(|(home, _)| home.as_path());
+        self.find_library(home).await
     }
 
     async fn find_orders(&self) -> Result<()> {
@@ -456,8 +465,9 @@ impl Store {
         Ok(())
     }
 
-    /// Give the Store the `library` actor of the open Home, and move the
-    /// orders there once this release and this host allow it.
+    /// Give the Store the `library` actor of the open Home, and move the orders
+    /// there once the contents are there, which only a person asks for, and
+    /// this release and this host allow it.
     ///
     /// # Errors
     /// When the move fails; it leaves the orders where they were.
@@ -469,6 +479,7 @@ impl Store {
         let Some((home, floor)) = self.library.files.get() else {
             return Ok(());
         };
+        self.open_library(ledger, &commands).await?;
         // The Hub has what the first look found. So lost orders stay lost
         // until the next start: a change of an empty order must not replace
         // one that can be read again.
@@ -485,7 +496,8 @@ impl Store {
         }
         match floor {
             Some(floor)
-                if ledger_format::WRITES.contains(&ledger_format::LIBRARY_ORDERS)
+                if self.library_place().await == crate::store::DomainPlace::Home
+                    && ledger_format::WRITES.contains(&ledger_format::LIBRARY_ORDERS)
                     && ledger_format::reader_floor(floor) >= ledger_format::LIBRARY_ORDERS =>
             {
                 self.move_library_as(home, ledger, floor, commands, ledger_format::WRITES)
