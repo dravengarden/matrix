@@ -16,7 +16,7 @@ import { promptEchoReadyToReplaceOptimistic, promptsEchoedBeforeReceipt, transcr
 import { type WrapUpOutboxFields, wrapUpOutboxPatch } from "../wrapUpDelivery";
 import { snapshotPatch } from "@cowboy/state-sync";
 import { type QValue, type QueuedMessage, SEND_CHECK_MS, contentOf, newCmid, sameQueuedContent } from "./types";
-import { clearOptTimers, currentTurnRequests, draftDispatches, echoedOptimisticCmids, isConnected, liveness, notify, olderFailedByNewCmid, optTimers, qClients, qLiveGeneration, qNativeReceipts, queuePreviews, qStatus, rt, setInteractiveState, setState, suppressedInFlight, waitForPresentedState, waitForState } from "./state";
+import { clearOptTimers, currentTurnRequests, draftDispatches, echoedOptimisticCmids, isConnected, liveness, notify, olderFailedByNewCmid, optTimers, qClients, qLiveGeneration, qNativeReceipts, queuePreviews, qSaving, qStatus, rt, setInteractiveState, setState, suppressedInFlight, waitForPresentedState, waitForState } from "./state";
 import { persistHeld, prepareAuthoredSend } from "./replica";
 import { hydrateSession } from "./history";
 import { QueueAdmissionDiscarded, armEchoTimers, commandForQueueMutation, commitQueue, dispatchQueueMutation, durableQueue, forgetDeliveryFailure, mutateQueueDurably, qClient, rememberEmptyQueueVersion, saveRecoveredSendAsDraft, withDelivery } from "./queueCore";
@@ -370,6 +370,12 @@ onPendingEditEncodesSettled((sessionId) => {
   recoverPendingEditsFrom(sessionId, { queue: [], drafts: [] });
 });
 
+/** An older Controller does not send the field: it never says that it saves. */
+function noteSaving(sessionId: string, saving: boolean | undefined): void {
+  if (saving) qSaving.add(sessionId);
+  else qSaving.delete(sessionId);
+}
+
 /** Fold a queue `sync_patch` for one session: apply (force on resync), clear the
  *  status/timers of any cmid the server confirmed, and cross-signal the chat
  *  overlay (a queue cmid landing also drops a wrong-guessed optimistic bubble). */
@@ -380,11 +386,13 @@ export function applyQueuePatch(sessionId: string, version: number, value: unkno
     drafts?: WireQueued[];
     editing?: string | null;
     editing_token?: string | null;
+    saving?: boolean;
   };
   if (!qClients.has(sessionId) && !wire.queue?.length && !wire.drafts?.length &&
     !wire.editing && !confirmed.length && !queuePreviews.get(sessionId)?.size &&
     !rt.state.optimisticMessages.get(sessionId)?.length && !rt.obligationsBySession.has(sessionId) && !hasOrphanedLocalEdit(sessionId)) {
     rememberEmptyQueueVersion(sessionId, version);
+    noteSaving(sessionId, wire.saving);
     qLiveGeneration.set(sessionId, rt.socketGeneration);
     if (wire.editing !== undefined) syncRemoteQueueEditing(sessionId, wire.editing, wire.editing_token);
     recoverPendingEditsFrom(sessionId, { queue: [], drafts: [] });
@@ -409,6 +417,7 @@ export function applyQueuePatch(sessionId: string, version: number, value: unkno
     // one-shot confirmation was lost. Never infer it from matching text.
     confirmed = [...new Set([...confirmed, ...[...next.queue, ...next.drafts].flatMap((row) => row.cmid === undefined ? [] : [row.cmid])])];
   }
+  if (acceptsValue) noteSaving(sessionId, wire.saving);
   if (acceptsValue) deliveryDiagnostic("queue", sessionId, "sync_patch", { queue_len: next.queue.length, draft_count: next.drafts.length, revision: version }, "breadcrumb");
   const previousDraftIds = new Set(store.baseValue().drafts.map((draft) => draft.id));
   // A prompt guessed as queued may dispatch before the creation receipt. Keep
