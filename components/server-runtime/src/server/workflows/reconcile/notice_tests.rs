@@ -1,5 +1,5 @@
 use super::*;
-use crate::core::DispatchReq;
+use crate::core::{DispatchReq, Status};
 use crate::server::capability_exposure::test_support::Fixture;
 use crate::server::managed_calls::{
     DispatchGate, after_notice_dispatch_error, before_notice_dispatch,
