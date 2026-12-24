@@ -789,6 +789,84 @@ async fn nothing_leaves_while_nobody_knows_which_sessions_moved() {
     assert_eq!(setting(dir, "session_ledger:hold"), None);
 }
 
+/// The messages of errors.
+#[derive(Clone, Default)]
+struct Log(Arc<std::sync::Mutex<Vec<String>>>);
+
+impl tracing::Subscriber for Log {
+    fn enabled(&self, about: &tracing::Metadata<'_>) -> bool {
+        *about.level() == tracing::Level::ERROR
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::Id {
+        tracing::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::Id, _: &tracing::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        event.record(&mut Message(self));
+    }
+    fn enter(&self, _: &tracing::Id) {}
+    fn exit(&self, _: &tracing::Id) {}
+}
+
+struct Message<'a>(&'a Log);
+
+impl tracing::field::Visit for Message<'_> {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            self.0.0.lock().unwrap().push(format!("{value:?}"));
+        }
+    }
+}
+
+/// One line of the log, and the reason at each session.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_that_holds_every_session_says_why_and_what_to_do() {
+    let floor = matrix_server_runtime::ledger_format::SESSIONS;
+    let named = format!("the ledger floor of this host is {floor}");
+    for (damaged, why) in [
+        (false, "there is no ledger"),
+        (true, "the ledger cannot be read"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let running = start(dir).await;
+        seed(&running, dir).await;
+        running.stop().await;
+        std::fs::remove_dir_all(state(dir)).unwrap();
+        if damaged {
+            std::fs::create_dir_all(state(dir)).unwrap();
+            std::fs::write(state(dir).join("home.sqlite3"), "no database").unwrap();
+        }
+        set_floor(dir, floor);
+        let log = Log::default();
+        let guard = tracing::subscriber::set_default(log.clone());
+        let running = start(dir).await;
+        drop(guard);
+        let mut lines = log.0.lock().unwrap().clone();
+        lines.retain(|line| line.contains("held"));
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        let shown = running.hub.session_list_for_client(|_| true);
+        assert_eq!(shown.len(), 6);
+        let shown = shown
+            .into_iter()
+            .map(|row| row.history_unavailable.unwrap());
+        for said in shown.chain(lines) {
+            for part in [
+                "all sessions are held",
+                why,
+                &named,
+                "Nothing is sent, and nothing is lost",
+                "`matrix operator session-hold`",
+                "Then restart the Controller",
+            ] {
+                assert!(said.contains(part), "{part}: {said}");
+            }
+        }
+        running.stop().await;
+    }
+}
+
 /// Today's hosts are at a lower floor. They start as before.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_floor_without_sessions_holds_nothing() {
@@ -851,6 +929,10 @@ async fn a_person_releases_every_session_until_the_next_one_moves() {
 /// `S` as a start holds it, with one prompt of its actor that may have left.
 async fn held(dir: &Path) -> (Running, Ledger) {
     restored_alone(dir).await;
+    held_as_it_is(dir).await
+}
+
+async fn held_as_it_is(dir: &Path) -> (Running, Ledger) {
     start(dir).await.stop().await;
     assert_eq!(mark_state(dir).as_deref(), Some("held"));
     let ledger = ledger(dir).await;
@@ -949,7 +1031,8 @@ async fn a_request_from_before_does_not_pass_the_pause_of_a_settled_session() {
     for on_row in [true, false] {
         let dir = tempfile::tempdir().unwrap();
         let dir = dir.path();
-        let (running, ledger) = held(dir).await;
+        restored_alone(dir).await;
+        // Once it is held, nobody can change its rows any more.
         let db = main_db(dir);
         let wait = if on_row {
             let query = "UPDATE sessions SET queue=json_set(queue, '$[0].explicit',
@@ -963,6 +1046,7 @@ async fn a_request_from_before_does_not_pass_the_pause_of_a_settled_session() {
         let query = "INSERT INTO settings(key, value) VALUES(?, ?)";
         let key = format!("session_resource_wait:{S}");
         db.execute(query, [&key, &wait.to_string()]).unwrap();
+        let (running, ledger) = held_as_it_is(dir).await;
         let store = &running.store;
         let settled = store.settle_held_session(&ledger, S, Side::Hub, &PERSON_JSON);
         settled.await.unwrap();
