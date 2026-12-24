@@ -3,13 +3,14 @@ use crate::store::observed_sql as sql;
 use anyhow::Result;
 use std::collections::HashMap;
 
-use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
+use super::{PostgresStorage, SqliteStorage, StorageBackend, Store, library::moves::IntoTrash};
 
 pub mod reservations;
 
 /// Exact pending-work / history snapshot captured by the Hub's automatic
 /// Trash reservation. Recheck under the existing SQL session-row lock after
 /// the write-behind barrier, rather than trusting a stale sidebar snapshot.
+#[derive(Clone)]
 pub struct StartupFailureTrashCheck {
     next_seq: u64,
     queue: serde_json::Value,
@@ -84,6 +85,17 @@ impl Store {
         let mut sessions = sessions.to_vec();
         sessions.sort_unstable();
         sessions.dedup();
+        if let Some(home) = self.library_writer().await? {
+            let items = IntoTrash {
+                sessions,
+                folders: folders.to_vec(),
+                pins: pins.iter().cloned().collect(),
+                at_ms: now,
+                startup_failure: startup_failure.cloned(),
+                cascade: cascade.to_vec(),
+            };
+            return self.trash_beside_library(home, items).await;
+        }
         match &self.backend {
             StorageBackend::Postgres(db) => {
                 db.trash_idle_sessions(&sessions, folders, pins, now, startup_failure, cascade)

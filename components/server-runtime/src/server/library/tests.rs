@@ -31,6 +31,7 @@ mod folder_only;
 mod folders;
 mod futures;
 mod import;
+mod moves;
 mod purge;
 mod removals;
 mod side;
