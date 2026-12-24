@@ -354,9 +354,19 @@ async fn settling_the_marks_keeps_nobody_from_the_ledger() {
     drop(crate::store::fixtures::leave_one_connection(&old.store).await);
     // The main Store takes no write now.
     old.db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert_eq!(old.store.ledger_connections(), (0, 0));
     let store = old.store.clone();
     let settles = tokio::spawn(async move { store.settle_transcript_marks().await });
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    // It has read the ledger and given its connection back. The readers below
+    // take all four, so before that it could still need one of them.
+    let given_back = async {
+        while !matches!(old.store.ledger_connections(), (open, idle) if open > 0 && open == idle) {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), given_back)
+        .await
+        .expect("it keeps a connection to the ledger while it waits");
     assert!(!settles.is_finished());
     let mut readers = Vec::new();
     for _ in 0..4 {
