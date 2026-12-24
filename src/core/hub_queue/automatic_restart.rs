@@ -9,6 +9,9 @@ use stop::{Restart, Unasked};
 /// a failure row of its own and never the reason of the failure before it.
 pub(in crate::core) const HELD_DETAIL: &str = "The session failed again after an automatic restart. Its wakeups, scheduled drafts and notices wait until you send a message or retry.";
 
+/// Why a program's draft stays one.
+pub(in crate::core) const DRAFT_HELD: &str = "The session failed, and this scheduled prompt cannot start it again by itself. The draft is kept; send it yourself or retry the session.";
+
 /// A wakeup or a scheduled draft that came due.
 pub(super) fn is_timer(cmid: &str) -> bool {
     cmid.starts_with(crate::agent_model::WAKEUP_PREFIX) || cmid.starts_with(SCHED_PREFIX)
@@ -92,6 +95,27 @@ impl Hub {
                 Start::Waits { tell }
             }
         }
+    }
+
+    /// Whether a program may not send `draft`, a prompt nobody asked for that
+    /// went back to the drafts. After a failure it only takes the one start,
+    /// and does not wait in the queue, where a new message ID would hide what
+    /// it is. An owner may always send it.
+    pub(in crate::core) fn refuses_draft(
+        &self,
+        s: &Session,
+        draft: &QueuedMessage,
+        by: &crate::prompt_origin::DeliveryOrigin,
+        leaves: impl FnOnce() -> bool,
+    ) -> bool {
+        let own = draft.cmid.as_deref();
+        let own = own.map(|id| id.strip_prefix("recovery-").unwrap_or(id));
+        !by.is_owner()
+            && match self.unasked(s, own) {
+                Unasked::Free => false,
+                Unasked::Counted => !leaves(),
+                Unasked::Held => true,
+            }
     }
 
     /// The counted start reached its worker: another failure is a new one.
