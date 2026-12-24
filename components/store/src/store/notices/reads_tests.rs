@@ -204,6 +204,58 @@ async fn work(store: &Store, session: &str) -> Value {
     json!(all.iter().map(|row| format!("{row:?}")).collect::<Vec<_>>())
 }
 
+async fn since(store: &Store, all: &mut Vec<(String, Value)>) {
+    for since in 0..7 {
+        let limit = 3;
+        ask!(
+            all,
+            store.calls_missing_anchor(since, 2),
+            store.session_is_called(&format!("k{since}"))
+        );
+        let completed = store.completed_calls(since, limit).await.unwrap();
+        let completed = completed.into_iter();
+        let completed =
+            completed.map(|one| (one.admission_order, one.document, one.request_document));
+        all.push(("completed".into(), json!(completed.collect::<Vec<_>>())));
+        let ended = store.ended_calls(since, 6, limit).await.unwrap();
+        let ended = ended
+            .iter()
+            .map(|one| (one.admission_order, json!(one.record().unwrap())));
+        all.push(("ended".into(), json!(ended.collect::<Vec<_>>())));
+        let told = store.reconcile_call_notice_echoes(since, 9).await.unwrap();
+        all.push(("told".into(), json!([since, told.terminal_calls])));
+    }
+}
+
+async fn of_workflows(store: &Store, all: &mut Vec<(String, Value)>) {
+    for id in ["w0", "w1", "w2", "w9"] {
+        let operation = workflow(id, "a", 5).operation_id;
+        ask!(
+            all,
+            store.get_workflow("a", id),
+            store.get_workflow("b", id),
+            store.get_workflow_by_id(id),
+            store.get_workflow_by_operation("a", &operation),
+            store.list_workflow_events(id, 2),
+            store.list_workflow_events(id, 100),
+            store.list_workflow_agents(id),
+        );
+        for number in 0..3 {
+            let (rpc, agent) = (format!("ask-{number}"), format!("agent-{id}-{number}"));
+            let child = format!("child-{agent}");
+            let created = format!("create-{agent}");
+            ask!(
+                all,
+                store.workflow_rpc_receipt(id, &rpc),
+                store.workflow_agent_by_create_rpc_id(id, &created),
+                store.workflow_agent_by_id(&agent),
+                store.workflow_agent_by_child_session(&child),
+                store.session_is_workflow_agent(&child),
+            );
+        }
+    }
+}
+
 /// All answers, each with its question.
 async fn answers(store: &Store) -> Vec<(String, Value)> {
     let mut all = Vec::new();
@@ -263,26 +315,7 @@ async fn answers(store: &Store) -> Vec<(String, Value)> {
             store.standalone_browser(owner, "brw-3"),
         );
     }
-    for since in 0..7 {
-        let limit = 3;
-        ask!(
-            all,
-            store.calls_missing_anchor(since, 2),
-            store.session_is_called(&format!("k{since}"))
-        );
-        let completed = store.completed_calls(since, limit).await.unwrap();
-        let completed = completed.into_iter();
-        let completed =
-            completed.map(|one| (one.admission_order, one.document, one.request_document));
-        all.push(("completed".into(), json!(completed.collect::<Vec<_>>())));
-        let ended = store.ended_calls(since, 6, limit).await.unwrap();
-        let ended = ended
-            .iter()
-            .map(|one| (one.admission_order, json!(one.record().unwrap())));
-        all.push(("ended".into(), json!(ended.collect::<Vec<_>>())));
-        let told = store.reconcile_call_notice_echoes(since, 9).await.unwrap();
-        all.push(("told".into(), json!([since, told.terminal_calls])));
-    }
+    since(store, &mut all).await;
     let mut pins: Vec<_> = store
         .load_restore_recovery_pins()
         .await
@@ -309,32 +342,7 @@ async fn answers(store: &Store) -> Vec<(String, Value)> {
         store.list_workflows_pending_target_purge(1),
         store.list_workflows_pending_target_purge(10),
     );
-    for id in ["w0", "w1", "w2", "w9"] {
-        let operation = workflow(id, "a", 5).operation_id;
-        ask!(
-            all,
-            store.get_workflow("a", id),
-            store.get_workflow("b", id),
-            store.get_workflow_by_id(id),
-            store.get_workflow_by_operation("a", &operation),
-            store.list_workflow_events(id, 2),
-            store.list_workflow_events(id, 100),
-            store.list_workflow_agents(id),
-        );
-        for number in 0..3 {
-            let (rpc, agent) = (format!("ask-{number}"), format!("agent-{id}-{number}"));
-            let child = format!("child-{agent}");
-            let created = format!("create-{agent}");
-            ask!(
-                all,
-                store.workflow_rpc_receipt(id, &rpc),
-                store.workflow_agent_by_create_rpc_id(id, &created),
-                store.workflow_agent_by_id(&agent),
-                store.workflow_agent_by_child_session(&child),
-                store.session_is_workflow_agent(&child),
-            );
-        }
-    }
+    of_workflows(store, &mut all).await;
     all
 }
 
