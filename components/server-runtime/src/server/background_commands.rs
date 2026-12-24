@@ -2,6 +2,7 @@
 //! (`docs/antigravity-d3-background-commands.md` §5–§6).
 
 pub mod reconcile;
+pub mod rules;
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -11,7 +12,7 @@ use parking_lot::Mutex;
 
 use super::AppState;
 use crate::machine_control::background_command::{
-    BackgroundCommandRpcError, stop_session_background_commands, terminal_status_to_state,
+    BackgroundCommandRpcError, stop_session_background_commands,
 };
 use crate::machine_protocol::background_command::{
     Command, MAX_READ_BYTES, MAX_READ_WAIT_MS, Response, TerminalReport,
@@ -19,8 +20,7 @@ use crate::machine_protocol::background_command::{
 use crate::store::NoticeDeliveryState;
 use crate::store::background_commands::{
     AdmitBackgroundCommand, AdmitBackgroundCommandOutcome, BackgroundCleanupState,
-    BackgroundCommandRecord, BackgroundCommandState, SettleBackgroundCommand,
-    completion_id_for_bg_command, sanitize_store_text,
+    BackgroundCommandRecord, completion_id_for_bg_command, sanitize_store_text,
 };
 
 /// Maximum synchronous wait for Target Machine's verified spawn ack before
@@ -394,30 +394,8 @@ async fn settle_start_refusal(
     // failure notice so the agent is never left silently without a notification!
     let post_return = reply_tx.is_closed();
     let now = now_ms();
-    let mut failed_rec = admitted.clone();
-    failed_rec.state = BackgroundCommandState::Failed;
-    failed_rec.cleanup_state = BackgroundCleanupState::Confirmed;
-    failed_rec.reason = Some(format!("{code}: {message}"));
-    failed_rec.finished_at_ms = Some(now);
-    let notice_text = post_return.then(|| format_completion_notice(&failed_rec));
-    let settled = store
-        .settle_background_command(SettleBackgroundCommand {
-            command_id: admitted.command_id.clone(),
-            state: BackgroundCommandState::Failed,
-            cleanup_state: BackgroundCleanupState::Confirmed,
-            exit_code: None,
-            reason: failed_rec.reason.clone(),
-            output_preview: None,
-            output_total_bytes: 0,
-            output_truncated: false,
-            finished_at_ms: now,
-            now_ms: now,
-            enqueue_notice: post_return,
-            notice_text,
-        })
-        .await
-        .ok()
-        .flatten();
+    let end = rules::refused(admitted, &code, &message, post_return, now);
+    let settled = store.settle_background_command(end).await.ok().flatten();
     state
         .background_commands
         .clear_inflight(&admitted.command_id);
@@ -691,50 +669,14 @@ pub async fn handle_terminal_report(
     }
     let was_terminal = existing.state.is_terminal();
 
-    let next_state = terminal_status_to_state(report.status);
-    let suppressed_caller_stop = existing.state == BackgroundCommandState::Stopping
-        && next_state == BackgroundCommandState::Stopped;
-    let effective_enqueue = enqueue_notice && !suppressed_caller_stop;
-    let cleanup_state = if report.cleanup_confirmed {
-        BackgroundCleanupState::Confirmed
-    } else {
-        BackgroundCleanupState::Unconfirmed
-    };
-    let now = now_ms();
-    let mut preview_rec = existing.clone();
-    preview_rec.state = next_state;
-    preview_rec.cleanup_state = cleanup_state;
-    preview_rec.exit_code = report.exit_code;
-    preview_rec.reason = report.reason.clone();
-    if !report.output_tail.is_empty() {
-        preview_rec.output_preview = Some(report.output_tail.clone());
-    }
-    preview_rec.output_total_bytes = i64::try_from(report.output_total_bytes).unwrap_or(i64::MAX);
-    preview_rec.output_truncated = report.output_truncated;
-    preview_rec.finished_at_ms = Some(report.finished_at_ms);
+    let end = rules::reported(&existing, report, enqueue_notice, now_ms());
+    let notice = end.enqueue_notice;
 
     let _clear_order =
         crate::store::session_widgets::order::order_session_clear(&existing.session_id).await;
-    let notice_text = effective_enqueue.then(|| format_completion_notice(&preview_rec));
-    let settled = store
-        .settle_background_command(SettleBackgroundCommand {
-            command_id: report.command_id.clone(),
-            state: next_state,
-            cleanup_state,
-            exit_code: report.exit_code,
-            reason: report.reason,
-            output_preview: (!report.output_tail.is_empty()).then_some(report.output_tail),
-            output_total_bytes: preview_rec.output_total_bytes,
-            output_truncated: report.output_truncated,
-            finished_at_ms: report.finished_at_ms,
-            now_ms: now,
-            enqueue_notice: effective_enqueue,
-            notice_text,
-        })
-        .await
-        .ok()??;
+    let settled = store.settle_background_command(end).await.ok()??;
 
-    if !was_terminal && effective_enqueue {
+    if !was_terminal && notice {
         submit_bg_notice_if_enqueued(state, &settled).await;
     }
     Some(settled)

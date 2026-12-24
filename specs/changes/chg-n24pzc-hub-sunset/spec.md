@@ -2562,6 +2562,76 @@ Open questions for the session track:
 - A handoff back to an earlier session leaves two sessions that name each other.
   Watches need the same rule as notices then: held if the successor had them.
 
+##### The actor `task:<id>`
+
+Built, and not in use: no Home has it, and no release reads or writes format 16
+yet. The code is `components/server-runtime/src/server/task_actor.rs` with
+`task_actor/`, and the rows are `components/store/src/store/tasks.rs` with `tasks/`.
+The ID is that of a background command or of a standalone browser.
+
+**A background command**
+
+- **It cannot prompt.** The end goes as one message to `notices:<session>`. That
+  actor believes a task only about its own end.
+- **The start is its only effect,** and goes out once. `Begin` records the command,
+  the session keeps its lease, and `Start` proposes the effect. If no answer comes,
+  the command stays `starting`, and the next question to its Machine tells. A
+  command that was stopped or found missing before `Start` never starts.
+- **The ledger never has the command text,** only its first 512 bytes, as today.
+  The host keeps the text in memory. After a restart the handler has no text and
+  refuses the start, so nothing starts late.
+- **The host asks the Machine as today:** one request every 30 s for all commands of
+  a Machine, and the stop that a caller waits for. It gives each answer to the
+  actor. There are no new questions. A command whose start is on its way is left out
+  of the list, which replaces `inflight_starts`.
+- **A refused start** is told to the session only if the caller does not say within
+  5 s that it knows. Today the same is decided by whether the caller still waits. So
+  this notice comes up to 5 s later than today.
+- **Limits** are the same three. They are counted again in the commit of `Begin`,
+  and only there.
+- **Lease.** It ends when the command is over and its cleanup is confirmed, in the
+  same commit as the notice if there is one. Over without that, it becomes
+  `Cleanup`.
+
+**A standalone browser**
+
+- Requests of the owner keep their operation ID, answer and revision check. The
+  limit is 8 for each owner, and is counted again in the commit.
+- A deletion and a Clear data request stay in the row with their ID until the
+  Machine has confirmed them. The host drives them under the lifecycle lock, as
+  today. The start page is claimed once.
+
+What moves with format 16: all commands, browsers and receipts. The move is refused
+while a command is not over, its cleanup is not confirmed, or a browser has
+unfinished work. Afterwards the main Store takes no new row and no change. Rows are
+still deleted with their session.
+
+Before it is switched on:
+
+1. Formats 13 (sessions) and 14 (notices). The session takes `Cleanup` and `End` as
+   messages. This needs Slice 3 of the session actor.
+2. The handler of `command.start`. It checks the account again right before it
+   sends. The account registry stays in the main Store, so a revocation that began
+   after `Begin` is seen there, and one that begins later finds the row.
+3. The callers of today use the actor: `background_commands.rs`,
+   `background_commands/reconcile.rs`, `machine_control/background_command.rs`,
+   `standalone_browsers/lifecycle.rs`. Clear, purge and revocation do too.
+4. Readers of the old tables read the ledger: the task list, `session_work`,
+   `commands.list`, the browser inventory of a Machine.
+5. A private read-only proof, with counts only, that no two owners have a browser
+   with the same ID. The ledger finds a browser by its ID alone. A duplicate would
+   fail the import, which leaves everything in the main Store.
+
+`task:<session>:native`, the tasks that a Provider reports itself, is not built yet.
+
+- Verified-by: `test:components/store/src/store/tasks/tests.rs::the_rules_do_what_the_statements_do`
+- Verified-by: `test:components/store/src/store/tasks/tests.rs::the_commit_counts_again`
+- Verified-by: `test:components/store/src/store/tasks/tests.rs::only_finished_tasks_move`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/tasks.rs::a_command_does_what_it_does_today`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/tasks.rs::a_command_starts_once_or_never`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/tasks.rs::a_task_speaks_for_itself`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/tasks/browsers.rs::a_browser_does_what_it_does_today`
+
 #### Crash points
 
 | The Controller stops after | State | What a start does |

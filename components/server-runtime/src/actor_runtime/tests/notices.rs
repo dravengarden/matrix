@@ -20,6 +20,8 @@ use crate::store::notices::watches::{MOST, WatchTables};
 const ACTOR: &str = "notices:s";
 const SESSION: &str = "session:s";
 
+mod tasks;
+
 struct FakeSession;
 
 #[derive(Default, Serialize, Deserialize)]
@@ -227,7 +229,7 @@ impl RustActor for FakeSession {
             }
             ActorInput::Command(Does::Clear) => all.clear(),
             ActorInput::Delivered(Delivered::Message { from, payload }) => {
-                assert!(from.starts_with("notices:"));
+                assert!(from.starts_with("notices:") || from.starts_with("task:"));
                 let Message { operation, command } = serde_json::from_value(payload)?;
                 assert_eq!(operation, command.operation_id(&id));
                 let answer = if all.taken.contains(&operation) {

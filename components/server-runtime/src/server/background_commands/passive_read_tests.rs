@@ -1,6 +1,7 @@
 use super::*;
 use crate::machine_control::MachineControl;
 use crate::store::Store;
+use crate::store::background_commands::{BackgroundCommandState, SettleBackgroundCommand};
 use axum::http::header::CACHE_CONTROL;
 use serde_json::json;
 

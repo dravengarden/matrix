@@ -12,7 +12,10 @@ use crate::matrix_session_rules::work::{
 use anyhow::{Context as _, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
-use super::managed_calls::moved_session::{Settled, settled, told};
+use super::{
+    managed_calls::moved_session::{Settled, settled, told},
+    task_actor,
+};
 use crate::actor_ledger::Connection;
 use crate::actor_runtime::{ActorCall, ActorInput, Decision, Delivered, RustActor};
 use crate::store::notices::{
@@ -35,6 +38,8 @@ pub enum Because {
     /// The caller has read the result.
     Read,
     OutOfDate,
+    /// The caller has stopped the work.
+    Stopped,
 }
 
 impl Because {
@@ -42,6 +47,7 @@ impl Because {
         match self {
             Self::Read => (State::Consumed, "result_read"),
             Self::OutOfDate => (State::Unknown, "withdrawn"),
+            Self::Stopped => (State::Consumed, "stopped_by_caller"),
         }
     }
 }
@@ -198,6 +204,7 @@ impl RustActor for NoticeActor {
         input: &ActorInput<Command>,
     ) -> Result<Facts> {
         let session = session(call)?;
+        let input = &by_producer(input.clone())?;
         if let Some(event) = watches::Event::of(input)? {
             return Ok(Facts::Watches(watches::facts(db, session, &event)?));
         }
@@ -226,6 +233,7 @@ impl RustActor for NoticeActor {
         facts: Facts,
     ) -> Result<Decided> {
         let mut turn = Turn::new(call, state.unwrap_or_default())?;
+        let input = by_producer(input)?;
         if let Facts::Watches(facts) = facts {
             match watches::Event::of(&input)? {
                 Some(event) => turn.watch(event, facts)?,
@@ -274,6 +282,23 @@ fn session(call: ActorCall<'_>) -> Result<&str> {
     let id = call.actor.strip_prefix(PREFIX);
     id.filter(|id| !id.is_empty())
         .context("not the notices of a session")
+}
+
+/// What the work itself says about its end is the same as a command of the host.
+fn by_producer(input: ActorInput<Command>) -> Result<ActorInput<Command>> {
+    Ok(match input {
+        ActorInput::Delivered(Delivered::Message { from, payload })
+            if from.starts_with(task_actor::PREFIX) =>
+        {
+            let command = Command::deserialize(payload)?;
+            ensure!(
+                task_actor::commands::may_say(&from, &command),
+                "{from} speaks about other work"
+            );
+            ActorInput::Command(command)
+        }
+        input => input,
+    })
 }
 
 /// The notice that a delivered input is about, if any.
