@@ -645,11 +645,98 @@ impl Both {
     }
 }
 
+/// Every answer but the plain ones.
+const EXPECTED: [&str; 31] = [
+    "\"machine_active_child_limit\"",
+    "\"workflow_active_turn_limit\"",
+    "Admitted",
+    "AgentNotRunning",
+    "AgentNotWaiting",
+    "AgentSingleShot",
+    "AlreadyFinished",
+    "AsyncEnqueued",
+    "BudgetExceeded",
+    "Cancelled",
+    "Closed",
+    "Conflict",
+    "InvalidTurnOrToken",
+    "Pending",
+    "ReceiptCancelled",
+    "ReceiptSettled",
+    "Recorded",
+    "Replay",
+    "Reserved",
+    "Session",
+    "Suppressed",
+    "WorkflowNotRunning",
+    "all clean Some(true)",
+    "dispatched true",
+    "lost true",
+    "orphaned true",
+    "released true",
+    "taken true",
+    "turn Cancelled",
+    "turn Completed",
+    "turn Failed",
+];
+
+/// What random steps rarely reach: a caller that waits until the end, a Machine
+/// without room, and a result that is given twice.
+async fn rare_steps(both: &mut Both) {
+    for (answer, last) in [("taken true", 3), ("released true", 4), ("lost true", 0)] {
+        for _ in 0..200 {
+            if both.seen.contains(answer) {
+                break;
+            }
+            both.start().await;
+            let Some(at) = both.all.len().checked_sub(1) else {
+                continue;
+            };
+            for step in [0, 2] {
+                both.workflow_step(at, step).await;
+                both.compare(at, answer).await;
+            }
+            if answer == "lost true" {
+                both.wide_step(last).await;
+            } else {
+                both.workflow_step(at, last).await;
+            }
+            both.compare(at, answer).await;
+            // Make room for the next one.
+            both.workflow_step(at, 6).await;
+            both.compare(at, answer).await;
+        }
+    }
+    let first = both.all.len();
+    for n in 0..400 {
+        if both.seen.contains("\"machine_active_child_limit\"")
+            && both.seen.contains("AlreadyFinished")
+        {
+            break;
+        }
+        both.start().await;
+        let new = both.all.len() - first;
+        if new == 0 {
+            continue;
+        }
+        let at = first + n % new;
+        both.workflow_step(at, 0).await;
+        both.compare(at, "runs").await;
+        both.new_agent(at).await;
+        both.compare(at, "new agent").await;
+        for step in [2, 4] {
+            both.agent_step(at, step).await;
+            both.compare(at, "finishes").await;
+        }
+    }
+}
+
 /// Every step of a workflow, in any order, also with a clock that stands still.
 #[tokio::test]
 async fn the_rules_do_what_the_statements_do() {
     let dir = tempfile::tempdir().unwrap();
     let mut both = Both::new(dir.path()).await;
+    rare_steps(&mut both).await;
     for n in 0..6_000 {
         both.now_ms += both.rng.gen_range(0..3) * i64::from(both.rng.gen_bool(0.5));
         // Now and then the Machine fills up, a script talks very much, or a caller
@@ -717,40 +804,7 @@ async fn the_rules_do_what_the_statements_do() {
     }
     both.compare_all().await;
     let seen: Vec<_> = both.seen.iter().map(String::as_str).collect();
-    let expected = [
-        "\"machine_active_child_limit\"",
-        "\"workflow_active_turn_limit\"",
-        "Admitted",
-        "AgentNotRunning",
-        "AgentNotWaiting",
-        "AgentSingleShot",
-        "AlreadyFinished",
-        "AsyncEnqueued",
-        "BudgetExceeded",
-        "Cancelled",
-        "Closed",
-        "Conflict",
-        "InvalidTurnOrToken",
-        "Pending",
-        "ReceiptCancelled",
-        "ReceiptSettled",
-        "Recorded",
-        "Replay",
-        "Reserved",
-        "Session",
-        "Suppressed",
-        "WorkflowNotRunning",
-        "all clean Some(true)",
-        "dispatched true",
-        "lost true",
-        "orphaned true",
-        "released true",
-        "taken true",
-        "turn Cancelled",
-        "turn Completed",
-        "turn Failed",
-    ];
-    let never: Vec<_> = (expected.iter())
+    let never: Vec<_> = (EXPECTED.iter())
         .filter(|answer| !seen.contains(answer))
         .collect();
     assert!(never.is_empty(), "never happened: {never:?}, only {seen:?}");

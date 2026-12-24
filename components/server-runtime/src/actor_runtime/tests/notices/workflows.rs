@@ -749,7 +749,7 @@ async fn a_workflow_does_what_it_does_today() -> Result<()> {
         "main dispatch Yes",
         "operation_conflict",
         "session_workflow_limit",
-        "workflow_active_turn_limit",
+        "machine_active_child_limit",
     ];
     let never: Vec<_> = (expected.iter())
         .filter(|what| !seen.contains(**what))
