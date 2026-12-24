@@ -240,7 +240,8 @@ fn ensure_settled(db: &Connection) -> Result<()> {
     let open: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM core_library_transfers)
              OR EXISTS(SELECT 1 FROM core_library_operations WHERE phase='open')
-             OR EXISTS(SELECT 1 FROM core_library_removals WHERE phase='open')",
+             OR EXISTS(SELECT 1 FROM core_library_removals WHERE phase='open')
+             OR EXISTS(SELECT 1 FROM core_library_agent_changes WHERE phase='open')",
         [],
         |row| row.get(0),
     )?;

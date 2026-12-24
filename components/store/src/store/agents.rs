@@ -39,6 +39,18 @@ pub type AgentUseCheck = std::sync::Arc<
     dyn Fn(String, String) -> futures::future::BoxFuture<'static, Result<AgentUse>> + Send + Sync,
 >;
 
+/// After the library has moved, the folders here are old: nothing may be decided
+/// on them.
+macro_rules! ensure_folders_here {
+    ($tx:expr) => {
+        let moved: bool =
+            sql::query_scalar("SELECT EXISTS(SELECT 1 FROM library_moved WHERE state='moved')")
+                .fetch_one($tx)
+                .await?;
+        ensure!(!moved, "library_moved");
+    };
+}
+
 macro_rules! private_rows {
     ($storage:ty, $db:ty) => {
         impl $storage {
@@ -64,10 +76,16 @@ macro_rules! private_rows {
                 tx: &mut sqlx::Transaction<'_, $db>,
                 owner: &str,
                 id: &str,
+                held: Option<&replacement::Folders>,
             ) -> Result<()> {
-                let folders:Vec<String>=sql::query_scalar("SELECT defaults_json FROM session_folders WHERE owner_user_id=$1")
-                    .bind(owner).fetch_all(&mut **tx).await?;
-                rules::no_folder_uses(id, folders.iter())?;
+                if let Some(held) = held {
+                    ensure!(held.is_empty(), "agent_in_use");
+                } else {
+                    ensure_folders_here!(&mut **tx);
+                    let folders:Vec<String>=sql::query_scalar("SELECT defaults_json FROM session_folders WHERE owner_user_id=$1")
+                        .bind(owner).fetch_all(&mut **tx).await?;
+                    rules::no_folder_uses(id, folders.iter())?;
+                }
                 let routes:Vec<String>=sql::query_scalar("SELECT agent_ids FROM routes WHERE owner_user_id=$1")
                     .bind(owner).fetch_all(&mut **tx).await?;
                 rules::no_route_uses(id, routes.iter())?;
@@ -95,6 +113,9 @@ pub struct AgentChange<'a> {
     pub commit: super::portolan::BlueprintCommit<'a>,
     pub fields: &'a serde_json::Value,
     pub defaults: &'a AgentRevision,
+    /// To archive it: the folders that use it, from the library that holds
+    /// them. `None` while they are in the main Store.
+    pub held: Option<&'a replacement::Folders>,
 }
 enum Write<'a> {
     Adopt(i64, &'a [super::policy_profiles::registry::Selection]),
@@ -103,6 +124,7 @@ enum Write<'a> {
     Rename(i64, String),
     Create(Option<&'a str>),
     Edit(i64, bool, &'a [PrivateRevision]),
+    Archive(i64, &'a replacement::Folders),
 }
 
 impl Account {
@@ -126,6 +148,7 @@ struct Prepared<'a> {
     slug: Option<String>,
     blueprint: Option<AgentChange<'a>>,
     selections: Option<&'a [super::policy_profiles::registry::Selection]>,
+    held: Option<&'a replacement::Folders>,
 }
 impl Prepared<'_> {
     fn change(&self, id: &str, name: &str, definition: &AgentRevision) -> home::change::Change {
@@ -147,6 +170,7 @@ impl<'a> Write<'a> {
         let mut selections = None;
         let mut slug = None;
         let mut unbound = false;
+        let mut held = None;
         let mut private: &[PrivateRevision] = &[];
         let (edit, source) = match self {
             Write::Adopt(expected, set) => {
@@ -156,6 +180,7 @@ impl<'a> Write<'a> {
             Write::Blueprint(change) => {
                 let expected = change.expected;
                 let archive = change.fields["delete"] == true;
+                held = change.held;
                 blueprint = Some(change);
                 unbound = true;
                 (Some((expected, archive)), None)
@@ -173,6 +198,10 @@ impl<'a> Write<'a> {
                 private = rows;
                 (Some((expected, archive)), None)
             }
+            Write::Archive(expected, folders) => {
+                held = Some(folders);
+                (Some((expected, true)), None)
+            }
         };
         Prepared {
             edit,
@@ -182,6 +211,7 @@ impl<'a> Write<'a> {
             slug,
             blueprint,
             selections,
+            held,
         }
     }
 }
@@ -426,6 +456,24 @@ impl Store {
         self.write_agent(owner, id, name, definition, write).await
     }
 
+    /// Archive an Agent while the library holds the folders. `held` are those
+    /// that use it, also in the Trash.
+    ///
+    /// # Errors
+    /// `agent_in_use` if there is one, and like `revise_agent`.
+    pub async fn archive_held_agent(
+        &self,
+        owner: &str,
+        id: &str,
+        expected: i64,
+        agent: &Agent,
+        held: &replacement::Folders,
+    ) -> Result<i64> {
+        let write = Write::Archive(expected, held);
+        self.write_agent(owner, id, &agent.name, &agent.definition, write)
+            .await
+    }
+
     pub async fn revise_agent_blueprint(&self, owner: &str, change: AgentChange<'_>) -> Result<()> {
         let current = self
             .agent(owner, change.id)
@@ -503,6 +551,7 @@ impl Store {
             slug,
             selections,
             blueprint,
+            held,
         } = prepared;
         rules::validate_name(owner, name)?;
         definition.validate()?;
@@ -537,7 +586,7 @@ impl Store {
                     .await?;
             }
             if edit.is_some_and(|(_, archive)| archive) {
-                db.check_archive_tx(&mut tx, owner, id).await?;
+                db.check_archive_tx(&mut tx, owner, id, held).await?;
             }
             let changed = if let Some((expected, archive)) = edit {
                 sql::query("UPDATE agents SET name=$3,current_revision=$4,archived=$5,model_override=$7,slug=COALESCE($8,slug) WHERE owner_user_id=$1 AND id=$2 AND current_revision=$6 AND archived=FALSE AND alias_of IS NULL AND NOT ($5 AND EXISTS(SELECT 1 FROM agents a WHERE a.owner_user_id=$1 AND a.alias_of=$2))")
