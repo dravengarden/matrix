@@ -585,6 +585,11 @@ impl RemoteRuntime {
         self.shared.pending.lock().values().cloned().collect()
     }
 
+    #[cfg(test)]
+    pub(crate) fn cleared_worker_for_test(&self, session_id: &str) {
+        self.shared.cleared_workers.lock().insert(session_id.into());
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn for_native_transport_test(hub: Hub, recipient: String) -> Arc<Self> {
         let mut runtime = Self::for_test(hub, vec![]);
