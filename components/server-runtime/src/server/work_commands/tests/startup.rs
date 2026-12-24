@@ -175,7 +175,10 @@ fn process<T>(dir: &Path, run: impl Future<Output = T>) -> T {
 /// reads anything. Go on as a release that has one.
 fn as_a_later_release(dir: &Path) {
     let refused = matches!(inspect(&state(dir)), LedgerState::TooNew(_));
-    assert!(refused, "this release would start on work that it does not read");
+    assert!(
+        refused,
+        "this release would start on work that it does not read"
+    );
     let ledger = Connection::open(state(dir).join("home.sqlite3")).unwrap();
     let changed = ledger.execute("UPDATE ledger_use SET reader=?", [READER]);
     assert_eq!(changed.unwrap(), 1);
