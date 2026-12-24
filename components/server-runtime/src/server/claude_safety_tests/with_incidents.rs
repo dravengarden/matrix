@@ -11,6 +11,7 @@ use super::moved_session::{MOVED, OTHER, PROVIDER, until};
 use super::real_start::{gone, process, serve, shift, turn};
 use super::{Controller as _, End};
 use crate::actor_ledger::Connection;
+use crate::agent_model::Status;
 use crate::ledger_format::INCIDENTS;
 use crate::server::principal::tests::state;
 use crate::store::DomainPlace;
@@ -127,6 +128,10 @@ async fn fail(controller: &HubController, machine: &Machine, dir: &Path, broken:
     let before = machine.settled().await.len();
     controller.submit(MOVED, "fails", "fails").await;
     assert!(machine.wait_for(before + 1).await);
+    // The row of its start is stored too, or it would get stuck and hold the end.
+    let hub = controller.hub();
+    let works = async || hub.status(MOVED) == Some(Status::Busy);
+    until("the turn has begun", works).await;
     let barrier = controller.hub().store_barrier().unwrap();
     assert!(barrier.await.unwrap().unwrap());
     let ends = turn_ends(dir);
