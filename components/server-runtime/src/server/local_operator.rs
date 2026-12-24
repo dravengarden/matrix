@@ -289,7 +289,7 @@ async fn home_domains(Extension(domains): Extension<Domains>) -> Response {
 #[serde(deny_unknown_fields)]
 struct DomainMove {
     to: Target,
-    /// Only after a restore: the choice between two catalogs, as shown.
+    /// Only after a restore: the choice about what differs, as shown.
     accept: Option<String>,
 }
 

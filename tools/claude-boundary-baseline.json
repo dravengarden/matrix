@@ -207,12 +207,12 @@
       }
     },
     "usage-collection": {
-      "reason": "First recorded state, taken from main at f81710c1d: when the Controller collects Claude usage or spends a reset. Kept as it is by owner decision 2026-12-22.",
+      "reason": "Owner's decision of 2026-12-24: an account on hold for a verification or a suspension gets no usage reading and no due reset. Only fewer requests; every other state is unchanged",
       "entries": {
         "components/server-accounts/src/server/provider_accounts/usage.rs#account refresh": 4,
         "components/server-accounts/src/server/provider_accounts/usage.rs#collector dispatch": 1,
         "components/server-accounts/src/server/provider_accounts/usage.rs#collector start": 1,
-        "components/server-accounts/src/server/provider_accounts/usage.rs#refresh_owned": "0cc64358bc51cd66e69f4804f472aad1fcc69f1125e90f00c58f4356a9bf968c",
+        "components/server-accounts/src/server/provider_accounts/usage.rs#refresh_owned": "52fbbc74e31ee9ed34be23d69b7cb7658625ab7d9874c481d57a1303ca68ffc5",
         "components/server-accounts/src/server/provider_accounts/usage.rs#run": "7330783a243bfd0da80d5103a65aaad05c680da491971c3b7d76371d467a1b7e",
         "components/server-accounts/src/server/provider_accounts/usage/portable.rs#collector start": 1,
         "components/server-accounts/src/server/provider_accounts/usage/portable/renewal.rs#account refresh": 1,
@@ -226,7 +226,7 @@
         "components/server-accounts/src/server/provider_accounts/usage/reset/schedule.rs#TICK": "05412085e82304ab49bb41ddc2aabcc7b47eb88f444c75e4f84b84ea23490300",
         "components/server-accounts/src/server/provider_accounts/usage/reset/schedule.rs#account refresh": 1,
         "components/server-accounts/src/server/provider_accounts/usage/reset/schedule.rs#claim": "96d91b6f11bd7fd9d92ffef4ec380cd4c0572d1efb86e324b62bba0e8b4e9d36",
-        "components/server-accounts/src/server/provider_accounts/usage/reset/schedule.rs#fire": "0b399bfb3f26f2a38796fdc8b5abbf0c64393bfb271023e1d9695b7125ec35f2",
+        "components/server-accounts/src/server/provider_accounts/usage/reset/schedule.rs#fire": "c2975b34bcdc032879385c912c3ccb0408568ef9b09d9e8c67fa3cbd32003adf",
         "components/server-accounts/src/server/provider_accounts/usage/reset/schedule.rs#run": "b3794c2f96bfc808b7537ee9a5dbb2e91d3c5e88d356baaa1ad13d204cbc9116",
         "components/server-agent-api/src/server/agent_api/control.rs#account refresh": 1,
         "components/server-runtime/src/server/provider_reset_timer.rs#reset": 1,
