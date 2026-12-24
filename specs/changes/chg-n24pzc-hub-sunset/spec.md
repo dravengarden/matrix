@@ -4179,7 +4179,8 @@ today as well. Therefore all Claude accounts start held after a restore, see
    | Admission policy and tool grants, with passive spend | `store/admission_ledger/`, `store/p10_management/`, `store/supply/tool_grants.rs` | Built |
    | Auth and push subscriptions. Only the source, the rows stay in the main tables | `store/auth/`, `store/push_subscriptions.rs` | Built |
    | Holds and fences | `store/account_controls.rs` | Built |
-   | Reset schedules, then the registry | — | Last: the registry is one document per owner, with the Claude accounts in it |
+   | Reset schedules and the log of resets | `store/account_reset_schedules.rs`, `store/reset_actions.rs`, `store/restored_resets.rs` | Built |
+   | Registry | — | Last: it is one document per owner, with the Claude accounts in it |
 
    Some statements on `machines` stay where they are, because they belong to a
    transaction of another domain: the accounts lock the row and check the key, the
@@ -4198,6 +4199,10 @@ today as well. Therefore all Claude accounts start held after a restore, see
    on their own transaction, and a state that is not known refuses. What every gate
    and every reader answers for each hold, and for each way of not knowing it, is
    recorded in `hold_gate_tests.json` and `hold_reader_tests.json`.
+
+   What the timer does with a scheduled reset in each state (sends it, waits, counts
+   a refusal or withdraws it, and what it writes in the log) is recorded in
+   `routes/tests/usage_restart/reset_timer.json`. The timers are unchanged.
 
    The collector of Claude usage has to give the same results before and after each
    slice (decided by the owner). What it sends and shows is recorded in
