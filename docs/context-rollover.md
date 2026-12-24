@@ -141,7 +141,7 @@ resumes.
 An agent that its own background work wakes always resumes, however long it
 waited: native tells nobody when that resume is declined, so the work would be
 lost silently (`resume_background_declined` in
-`tools/claude_mods_native_probe.py`). On OVH that was 32 of the 49 resumes past
+`tools/claude_mods_native_probe.py`). On one Machine that was 32 of the 49 resumes past
 one idle hour with at least 80k tokens in the two days before 2026-12-24.
 Sessions that run native Claude without the execution Mod are not covered.
 
