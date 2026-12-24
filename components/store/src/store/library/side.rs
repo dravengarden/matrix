@@ -16,6 +16,7 @@ use tokio::task::spawn_blocking;
 
 use super::{
     LibraryCommands, StorageBackend, Store,
+    documents::{Draft, Named},
     fence::Fence,
     folders,
     rows::{Command, LibraryTables, Reply},
@@ -135,11 +136,30 @@ impl HomeLibrary {
     /// `folders::Refused` if it is not possible now, and when the Home is not
     /// open.
     pub async fn command(&self, command: Command) -> Result<Reply> {
-        let (_, commands) = self
-            .open
-            .get()
-            .ok_or_else(|| LibraryUnavailable("the Home is not open".into()))?;
-        commands.command(command).await
+        self.commands()?.command(command).await
+    }
+
+    /// Ask for a change of a draft. Its text goes beside the command and lives
+    /// until the answer.
+    ///
+    /// # Errors
+    /// Like [`Self::command`].
+    pub async fn with_draft(
+        &self,
+        draft: Draft,
+        command: impl FnOnce(Named) -> Command,
+    ) -> Result<Reply> {
+        let commands = self.commands()?;
+        let beside = commands.drafts().context("the Home has closed")?;
+        let (named, _kept) = beside.put(draft)?;
+        commands.command(command(named)).await
+    }
+
+    fn commands(&self) -> Result<&Arc<dyn LibraryCommands>> {
+        match self.open.get() {
+            Some((_, commands)) => Ok(commands),
+            None => bail!(LibraryUnavailable("the Home is not open".into())),
+        }
     }
 }
 

@@ -17,6 +17,7 @@ use tokio::sync::watch;
 
 use super::{
     StorageBackend, Store,
+    documents::Beside,
     rows::{self, Command, Key, LibraryTables, List, Orders, Reply},
     sql,
 };
@@ -44,6 +45,10 @@ type Answer<T> = Pin<Box<dyn Future<Output = Result<T>> + Send>>;
 /// The `library` actor of the open Home.
 pub trait LibraryCommands: Send + Sync {
     fn command(&self, command: Command) -> Answer<Reply>;
+    /// Where the text of a draft goes that a command only names.
+    fn drafts(&self) -> Option<Beside> {
+        None
+    }
     /// Whether the Home has gone for good.
     fn closed(&self) -> bool;
 }
