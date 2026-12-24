@@ -14,10 +14,19 @@ use super::{
 use crate::{
     core::{FanoutFrame, Outbound},
     prompt_origin::RequestCaller,
-    server::{capability_exposure::test_support::Fixture, draft_documents as routes},
+    server::{
+        capability_exposure::test_support::Fixture,
+        draft_documents as routes,
+        library::moves::{Place, Staged},
+    },
     store::{
-        draft_documents::{DraftChange, DraftDocument, DraftKind, DraftMutation},
-        library::{documents::Drafts, side::LibraryUnavailable},
+        draft_documents::{
+            DraftArchiveOptions, DraftChange, DraftDocument, DraftKind, DraftMutation,
+        },
+        library::{
+            documents::{Draft, Drafts},
+            side::LibraryUnavailable,
+        },
     },
 };
 
@@ -592,9 +601,13 @@ async fn a_killed_request_is_ended_by_the_next_start() {
             let hub = &side.server.hub;
             hub.add_draft("s0", "text".into(), vec![], Some("cm".into()), &ME);
             let mut request = archive();
+            let mut known = Known::default();
             if back {
                 assert_eq!(side.call(&request).await.0, 200, "{case}");
-                request = restore(&side.shown("alice").await[0]);
+                let draft = side.shown("alice").await.remove(0);
+                let time = draft.trashed_at_ms.unwrap();
+                known.times.insert("restore".into(), time);
+                request = restore(&draft);
             }
             side.server.flushed().await;
             side.stop().await;
@@ -611,6 +624,7 @@ async fn a_killed_request_is_ended_by_the_next_start() {
             assert_eq!(ended.status.signal(), Some(9), "{case}: {said}");
 
             let mut side = Side::start(dir).await;
+            side.known = known;
             for repeated in [false, true] {
                 let in_trash = side.shown("alice").await.len();
                 let in_session = side.rows("s0")[1].as_array().unwrap().len();
@@ -635,25 +649,80 @@ async fn a_killed_request_is_ended_by_the_next_start() {
     }
 }
 
-/// A failure between two steps gives an error, and the draft is in one place.
+/// A failure before the session has answered moves nothing. After its answer the
+/// move is ended in the background.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_failed_command_leaves_the_draft_where_it_was() {
+async fn a_move_that_broke_off_is_given_up_or_ended() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
     seed(&store(dir).await).await;
-    let mut side = Side::start(dir).await;
+    let side = Side::start(dir).await;
     move_contents(&side.server, dir).await.unwrap();
-    let hub = side.server.hub.clone();
+    let (hub, store) = (&side.server.hub, &side.server.store);
     hub.add_draft("s0", "text".into(), vec![], Some("cm".into()), &ME);
     side.server.flushed().await;
-    let runtime = side.server.home.runtime().unwrap();
-    runtime.shutdown().await.unwrap();
-    let (status, body) = side.call(&archive()).await;
-    assert!(status >= 500, "{body}");
-    assert_eq!(side.rows("s0")[1].as_array().unwrap().len(), 1);
-    let id = side.rows("s0")[1][0]["id"].as_str().unwrap().to_owned();
-    // The Hub does not keep it reserved.
-    assert!(hub.edit_draft("s0", &id, "newer".into(), vec![], &ME));
+    let place = Place {
+        hub: hub.clone(),
+        store: store.clone(),
+        home: store.library_writer().await.unwrap().unwrap(),
+        session: "s0".into(),
+    };
+    let row = || hub.queue_and_drafts("s0", |_| true).unwrap().1.remove(0);
+    let mutation = DraftMutation {
+        operation_id: "archive".into(),
+        document_id: "document".into(),
+        expected_revision: 0,
+        change: DraftChange::Create {
+            kind: DraftKind::Document,
+            title: "T".into(),
+            parent_id: None,
+            body: "text".into(),
+            attachments: Vec::new(),
+            trashed: true,
+            source_session_id: Some("s0".into()),
+        },
+    };
+    for (point, moved) in [
+        ("after the library began", false),
+        ("after the session", true),
+    ] {
+        let options = DraftArchiveOptions {
+            allow_session_provenance: true,
+            ..Default::default()
+        };
+        let draft = Draft::new("alice", &mutation, &[], &options).unwrap();
+        let reserved = hub.reserve_draft_for_transfer("s0", &row().id).unwrap();
+        let (_, _, mut commit) = hub.stage_atomic_draft_removal("s0", &row().id).unwrap();
+        let staged = Staged {
+            lists: hub.snapshot_for_staged_transfer(&commit).unwrap(),
+            commit: &mut commit,
+        };
+        let failed = failing_at(point, place.archive(draft, "cm", staged)).await;
+        assert!(format!("{:#}", failed.unwrap_err()).contains(point));
+        drop((reserved, commit));
+        if moved {
+            assert_eq!(side.shown("alice").await.len(), 0, "still on its way");
+            let ended = async {
+                while side.shown("alice").await.is_empty() {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            };
+            let ended = tokio::time::timeout(Duration::from_secs(20), ended).await;
+            ended.expect("nobody ended the move");
+            assert_eq!(side.rows("s0")[1], json!([]));
+        } else {
+            assert_eq!(side.shown("alice").await.len(), 0);
+            // The Hub does not keep it reserved.
+            let (id, text) = (row().id, "text".to_owned());
+            assert!(hub.edit_draft("s0", &id, "newer".into(), vec![], &ME));
+            assert!(hub.edit_draft("s0", &id, text, vec![], &ME));
+            side.server.flushed().await;
+        }
+        let _guard = place.lock().lock_owned().await;
+        assert_eq!(store.open_draft_transfers().await.unwrap(), []);
+    }
+    drop(place);
+    side.stop().await;
 }
 
 /// Neither side has the drafts. Nothing is guessed, and the reason is given.
