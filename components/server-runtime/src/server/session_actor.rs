@@ -363,8 +363,7 @@ impl RustActor for SessionActor {
         }
         if let Some(command) = inbox::asked(input)? {
             known.work = inbox::Rows::read(db, id, &command)?;
-            let new = matches!(command, ToSession::Tell { .. } | ToSession::Round { .. });
-            if let Some(notice) = &inbox::told(&command).filter(|_| new) {
+            if let Some(notice) = &inbox::told(&command) {
                 let taken = rows::command(db, id, ClientId::Message(notice))?.is_some()
                     || rows::used(db, id, notice, Use::Ever)?;
                 known.messages.extend(taken.then(|| notice.clone()));
