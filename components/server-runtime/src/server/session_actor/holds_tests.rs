@@ -66,7 +66,7 @@ const HOLDS: &[(&str, &str, &str, &str)] = &[
     ("H23 to H28, H45", "components/server-runtime/src/server/session_maintenance.rs", "retry_waiting_sessions", "74470d9a709d"),
     ("H31", "components/server-accounts/src/server/provider_accounts/controls/dispatch.rs", "before_dispatch", "72fee96ea1f7"),
     ("H28", "components/server-accounts/src/server/provider_accounts/controls/claude.rs", "start_wait", "b623ee78c01c"),
-    ("H31", "components/server-accounts/src/server/provider_accounts/controls.rs", "unsettled", "84b45facb96c"),
+    ("H31", "components/server-accounts/src/server/provider_accounts/controls.rs", "unsettled", "97f3f63a5fff"),
     ("H31", "components/server-accounts/src/server/provider_accounts/controls/claude_restore.rs", "restore_open", "5377b555b89e"),
     ("H31", "components/server-accounts/src/server/provider_accounts/controls.rs", "gate", "a886d0279da1"),
     ("H28, H31", "components/server-accounts/src/server/provider_accounts/controls.rs", "handoff_refusal", "277563803d83"),

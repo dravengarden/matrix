@@ -207,8 +207,8 @@ cache that heartbeats are paying to keep. Protection ends with the chain.
 
 The mechanism is only kept on if the data keeps showing it works.
 
-**Durable events.** A `session_cache_events` table (Postgres and SQLite, 30-day
-retention, included in store copy) records, per session and account:
+**Durable events.** A `session_cache_events` table (Postgres, or `evals.sqlite`
+beside a SQLite Store, 30-day retention, included in store copy) records, per session and account:
 `heartbeat_sent`, `heartbeat_skipped{reason}`, `heartbeat_classified
 {warm|missed|extra_requests}` with read/write/output tokens and idle gap,
 `chain_started`, `chain_ended{wake|no_progress|k_max|missed|disabled}`, and
