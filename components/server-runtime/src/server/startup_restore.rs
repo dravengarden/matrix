@@ -48,6 +48,13 @@ pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<
             .context("loading session folders")?;
         hub.restore_session_folders(folders);
     }
+    if let Err(error) = store.settle_trash_moves().await {
+        // They show as in the Trash and take no work.
+        tracing::error!(
+            error = format!("{error:#}"),
+            "a move into the Trash still holds its sessions"
+        );
+    }
     // Restore the identity index before admitting any client or Machine.
     hub.remember_session_ids(
         store

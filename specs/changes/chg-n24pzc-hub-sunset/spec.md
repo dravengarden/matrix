@@ -1571,8 +1571,11 @@ transaction of the agent decides a replacement, and the folder part is a step of
 **"No receipt" counts only after the transaction of the agent has ended.** A
 request can be dropped or time out while that transaction still runs and commits
 later. Ending the operation then would replace the agent and leave its folders
-behind. So steps 2 and 3 run in a task of their own that a dropped request does
-not stop. The question for the receipt also waits for a transaction that still
+behind. Step 2 runs in the task of the request, because the approval of the user
+belongs to that task, and it ends with it. The hold of step 1 has a task of its
+own: a dropped request leaves it stored or not, never in between. Step 3 then
+runs by itself, at once and every five seconds until it succeeds.
+The question for the receipt also waits for a transaction that still
 runs: it takes the turn of the catalog, begins a write transaction, locks the row
 of the owner in `provider_account_registries`, and only then reads the receipt.
 On SQLite the write transaction is the wait, on PostgreSQL that row. Until the
@@ -1620,9 +1623,11 @@ folder: it must not read or repair that table. What an earlier change still owes
 is repaired before the folders are imported. The preview of a replacement and the
 list that is published afterwards come from `library` too.
 
-The step is `store/library/agents.rs` and `server/library/agent_folders.rs`.
-Nothing calls it yet. One operation is open at a time in a Home. An operation
-that ended without a receipt does not use up its ID, so the user can try again.
+The rows are in `store/library/agents.rs`, the steps in
+`store/library/agent_folders.rs`. The Store asks by itself which side has the
+folders, so the callers do not know. One operation is open at a time in a Home.
+An operation that ended without a receipt does not use up its ID, so the user can
+try again.
 While the main Store has the mark "moved", replacing or archiving without the
 list of `library` is refused with `library_moved`: the old rows never decide.
 Without the mark a list is refused with `library_not_moved`, because `library`
@@ -1642,13 +1647,8 @@ afterwards. A later repair of the catalog would otherwise meet the trigger and
 fail. The turn needs the catalog connected, so the switch, and the end of open
 operations at a start, come after `connect_catalog`.
 
-What still uses the old folder rows for agents, and changes with the switch:
-
-- `server/agents/replace.rs` loads and publishes the folders after a replacement.
-- `server/agents/migration.rs` reads them as references of old agents, writes
-  them with `translate_agent_folder`, and **gives all of them to the Hub at each
-  start**. With the old rows that would undo the state of `library` in the Hub.
-- Archiving with `revise_agent` or `revise_agent_blueprint` has to pass the list.
+Loading and publishing the folders after a replacement, and the migration of old
+agents with its list for the Hub, read from the side that has them.
 
 **What B needs from the session side.** One interface, answered by the Hub now
 and by the session actors later:
@@ -1754,6 +1754,45 @@ and digest, and marks the format. That commit decides. `position` is a column of
 `sessions`, which stays open. One function writes it, and it refuses when the
 mark is set. A test names the files that may contain such SQL.
 
+**Serving folders and places from either side** (`store/library/side.rs`). The
+Hub keeps deciding in memory as today, and its write queue sends the same whole
+lists: `Put` stores all folders of an owner and the places of sessions, and can
+be repeated. Each function of the Store first asks which side has the rows. The
+mark in the main Store and the ledger answer that together at each start:
+
+| Mark | In the ledger | Then |
+| --- | --- | --- |
+| None | No | The main Store |
+| None | Yes | Lost: a main Store from before the move |
+| `moved` | Yes | The Home |
+| `moved` | No, and a move had begun | It did not happen. The mark goes, the main Store has them |
+| `moved` | No, or it cannot be read | Lost |
+| `returned` | Either | The main Store. No change until the way back has ended |
+
+*Lost* means that nothing is guessed: the sidebar shows no folders, and no folder
+changes, until a start finds them. A row beside the mark says that a move has
+begun. It is written before the mark and goes at the end.
+
+*Into the Trash* (`store/library/moves.rs`): the Store records the move, reserves
+the sessions, lets the library decide and releases them, in a task of its own. If
+the request goes away before the decision, nothing moves. An answer that was lost
+is asked for until it is known; folders and sessions stay held meanwhile. A start
+releases the sessions before it reads them, and gives up an open operation once
+the Home is open.
+
+*Out of the Trash* nothing is reserved yet: the queue clears the marks and stores
+the folders and places in separate writes, as today. The timers are settled
+before, also as today. The reserved way back is for sessions that are actors.
+
+*Removing a folder* keeps today's order: clear the pins, then remove the folder.
+The recorded removal stays unused until after the switch.
+
+*Several owners.* If a change of an administrator touches folders of more than one
+owner, the queue still stores only those of one owner, as today.
+
+The switch stops every writer of the main Store, and checks again under that stop
+that no session is reserved and no transfer is open.
+
 **The fence of switch B.** Folders, places and drafts have more than thirty
 statements that write them. So triggers in the main Store refuse them all while
 `library_moved` has a row with the state `moved`: every insert, update and
@@ -1824,6 +1863,12 @@ Claude session sends the same single stop to its idle worker as today.
 - Verified-by: `test:components/server-runtime/src/server/library/tests/removals.rs::a_folder_that_changes_meanwhile_stays`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/import.rs::the_library_is_imported_once_as_a_whole_and_an_undo_still_works`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/import.rs::a_killed_import_stores_nothing_and_can_be_repeated`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/side.rs::both_sides_give_the_same_folders_over_random_changes_and_restarts`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/side.rs::a_killed_switch_or_way_back_leaves_one_side_with_every_row`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/side.rs::a_lost_library_is_neither_guessed_nor_replaced`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/moves.rs::both_sides_have_the_same_trash_over_random_requests_and_restarts`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/moves.rs::a_refusal_of_either_side_holds_and_moves_nothing`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/moves.rs::a_killed_move_into_the_trash_moves_all_or_nothing`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/fence.rs::only_the_mark_refuses_changes_and_only_of_the_library`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/fence.rs::the_way_back_returns_every_row`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/fence.rs::a_killed_way_back_loses_nothing_and_can_be_repeated`
@@ -1835,7 +1880,9 @@ Claude session sends the same single stop to its idle worker as today.
 - Verified-by: `test:components/server-runtime/src/server/library/tests/agents.rs::nothing_changes_a_folder_while_it_is_held`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/agents.rs::only_an_agent_without_folders_is_archived`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/agents.rs::an_early_folder_gets_its_agent_once`
-- Verified-by: `test:components/server-runtime/src/server/library/tests/agents.rs::a_list_of_the_library_counts_only_after_the_mark`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/agents.rs::the_old_rows_decide_nothing_after_the_mark`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/agents.rs::a_request_that_goes_away_leaves_nothing_held`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/agents.rs::a_replacement_keeps_the_approval_of_its_request`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/agents.rs::the_mark_waits_for_folders_that_a_replacement_owes`
 - Verified-by: `test:components/store/src/store/library/agents.rs::a_folder_that_differs_never_keeps_the_hold`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/agents.rs::a_kill_leaves_agent_and_folders_in_agreement`

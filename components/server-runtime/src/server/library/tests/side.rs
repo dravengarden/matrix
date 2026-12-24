@@ -18,7 +18,7 @@ pub(super) async fn move_contents(server: &Server, dir: &Path) -> Result<()> {
         .await
 }
 
-async fn is_home(server: &Server) -> bool {
+pub(super) async fn is_home(server: &Server) -> bool {
     server.store.library_home().await.unwrap().is_some()
 }
 
@@ -32,7 +32,7 @@ fn change(server: &Server, id: usize, change: &Change) -> Result<(), String> {
     hub.sync_apply_as(&actor, "folders", id, &change.mutation, &change.args)
 }
 
-fn sidebar(server: &Server) -> Value {
+pub(super) fn sidebar(server: &Server) -> Value {
     let folders = server.hub.sync_value("folders");
     assert!(folders["folders"].is_array(), "{folders}");
     folders

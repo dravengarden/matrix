@@ -4,12 +4,14 @@
 use super::preferences::faults;
 use super::{StorageBackend, Store, observed_sql as sql};
 
+pub mod agent_folders;
 pub mod agents;
 pub mod documents;
 pub mod fence;
 pub mod folder_only;
 pub mod folders;
 pub mod import;
+pub(in crate::store) mod moves;
 mod place;
 pub mod purge;
 pub mod removal;

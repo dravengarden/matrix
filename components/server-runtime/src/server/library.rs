@@ -26,7 +26,6 @@ use crate::store::library::{
     trash::{self, Operation, Phase},
 };
 
-pub mod agent_folders;
 pub mod moves;
 pub mod removals;
 pub mod transfers;
@@ -358,7 +357,11 @@ impl RustActor for LibraryActor {
                 write(move |tx| trash::insert(tx, &operation, &request, now))
             }
             (Command::Decide { operation, commit }, Facts::Folders { tree, named, .. }) => {
-                let named = named.context("unknown library operation")?;
+                let Some(named) = named else {
+                    // Its record failed: there is nothing to give up.
+                    ensure!(!commit, "unknown library operation");
+                    return Ok(Decision::keep(Reply::Aborted));
+                };
                 match named.phase {
                     Phase::Open => {}
                     Phase::Final => return Ok(Decision::keep(Reply::Final)),
@@ -484,6 +487,18 @@ pub async fn start(store: Option<&Store>, home: &Arc<HomeAdmissionHttpService>, 
             "the sidebar orders are not connected to the Home"
         );
     }
+    if let Err(error) = store.resume_agent_changes().await {
+        tracing::error!(
+            error = format!("{error:#}"),
+            "a change of an Agent still holds the folders"
+        );
+    }
+    if let Err(error) = store.give_up_trash_move().await {
+        tracing::error!(
+            error = format!("{error:#}"),
+            "a move into the Trash still holds the folders"
+        );
+    }
     if !matches!(store.library_writer().await, Ok(Some(_))) {
         return;
     }
@@ -509,13 +524,14 @@ pub async fn start(store: Option<&Store>, home: &Arc<HomeAdmissionHttpService>, 
     }
 }
 
-/// Before the Home closes: hand it the orders that still wait in the write
-/// queue. The queue itself is emptied only afterwards.
+/// Before the Home closes: hand it the orders, folders and places that still
+/// wait in the write queue. The queue itself is emptied only afterwards.
 pub async fn settle(store: Option<&Store>, hub: &Hub) {
     let Some(store) = store else {
         return;
     };
-    if !store.library_is_home().await {
+    let contents = matches!(store.library_home().await, Ok(Some(_)));
+    if !contents && !store.library_is_home().await {
         return;
     }
     if let Some(barrier) = hub.store_barrier_for::<&str>(&[]) {

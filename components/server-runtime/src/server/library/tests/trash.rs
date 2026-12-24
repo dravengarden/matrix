@@ -15,11 +15,11 @@ use crate::store::{
 };
 
 const OWNER: &str = "alice";
-const SESSIONS: [&str; 9] = ["a", "a1", "a2", "b", "b1", "c", "d", "e", "f"];
+pub(super) const SESSIONS: [&str; 9] = ["a", "a1", "a2", "b", "b1", "c", "d", "e", "f"];
 /// Child and parent.
 const CHILDREN: [(&str, &str); 3] = [("a1", "a"), ("a2", "a1"), ("b1", "b")];
 
-fn alice() -> FolderActor {
+pub(super) fn alice() -> FolderActor {
     FolderActor {
         user_id: Some(OWNER.into()),
         sees_all: true,
@@ -185,7 +185,7 @@ impl Library {
 }
 
 /// The marks in the main Store and who went with whom.
-fn marks(dir: &Path) -> [Vec<Vec<String>>; 2] {
+pub(super) fn marks(dir: &Path) -> [Vec<Vec<String>>; 2] {
     let path = dir.join("main.sqlite");
     [
         rows(
@@ -248,6 +248,20 @@ fn refused(result: Result<()>, reason: &str) {
 /// Two equal Homes: sessions with children, in nested folders and in one that
 /// takes a project.
 async fn pair(old_dir: &Path, new_dir: &Path) -> (Server, Library) {
+    twins(old_dir, new_dir).await;
+    let store = store(new_dir).await;
+    let home = open(new_dir).await;
+    import(&store, &home).await;
+    let library = Library {
+        dir: new_dir.to_owned(),
+        store,
+        home,
+    };
+    (Server::start(old_dir).await, library)
+}
+
+/// The main Stores of both.
+pub(super) async fn twins(old_dir: &Path, new_dir: &Path) {
     let server = Server::start(old_dir).await;
     for id in SESSIONS {
         server.create(id);
@@ -281,20 +295,9 @@ async fn pair(old_dir: &Path, new_dir: &Path) -> (Server, Library) {
     let copy = new_dir.join("main.sqlite").display().to_string();
     let source = Connection::open(old_dir.join("main.sqlite")).unwrap();
     source.execute("VACUUM INTO ?", [copy]).unwrap();
-    drop(source);
-
-    let store = store(new_dir).await;
-    let home = open(new_dir).await;
-    import(&store, &home).await;
-    let library = Library {
-        dir: new_dir.to_owned(),
-        store,
-        home,
-    };
-    (Server::start(old_dir).await, library)
 }
 
-fn some_of(random: &mut StdRng, from: &[String], most: usize) -> Vec<String> {
+pub(super) fn some_of(random: &mut StdRng, from: &[String], most: usize) -> Vec<String> {
     let mut picked = from.to_vec();
     picked.shuffle(random);
     picked.truncate(random.gen_range(0..=most));

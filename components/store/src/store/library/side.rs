@@ -37,6 +37,8 @@ pub struct HomeLibrary {
     path: PathBuf,
     /// Until the Home is open, the rows can only be read.
     open: OnceLock<(Ledger, Arc<dyn LibraryCommands>)>,
+    /// Held while this process decides an Agent whose folders are held.
+    pub(super) live: Arc<tokio::sync::Mutex<()>>,
 }
 
 #[derive(Clone, Default)]
@@ -94,6 +96,7 @@ impl HomeLibrary {
         Self {
             path,
             open: OnceLock::new(),
+            live: Arc::default(),
         }
     }
 
@@ -118,6 +121,13 @@ impl HomeLibrary {
             }
         })
         .await?
+    }
+
+    /// Whether the Home has gone for good. The next start ends what is open.
+    pub(super) fn closed(&self) -> bool {
+        self.open
+            .get()
+            .is_none_or(|(_, commands)| commands.closed())
     }
 
     /// Ask the actor for a change.
