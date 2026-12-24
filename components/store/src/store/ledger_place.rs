@@ -260,6 +260,11 @@ impl<D> Default for Place<D> {
 }
 
 impl<D: Domain> Place<D> {
+    /// Where it is, unless it moves just now.
+    pub(in crate::store) fn source(&self) -> Option<tokio::sync::RwLockReadGuard<'_, Source>> {
+        self.source.try_read().ok()
+    }
+
     /// Store an Object in the open Home. It stays as long as its reference
     /// lives, also before a row holds it.
     pub(in crate::store) async fn stage(&self, bytes: Vec<u8>) -> Result<ObjectRef> {

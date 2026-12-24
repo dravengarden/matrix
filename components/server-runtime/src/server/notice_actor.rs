@@ -22,6 +22,7 @@ use crate::actor_runtime::{ActorCall, ActorInput, Decision, Delivered, RustActor
 use crate::agent_model::NoticeKind;
 use crate::store::NoticeDeliveryState as State;
 use crate::store::notices::{
+    handoffs,
     ledger::{self as rows, Entry, Kept, Left, Moving, NoticeTables},
     rules::{Answers, Notice, Question, Step, project},
     start::{Followed, Page, Verdict},
@@ -138,6 +139,15 @@ pub enum Reply {
     Waiting,
     /// Nothing was changed: the notice is not as it was seen, or was decided about.
     Stale,
+}
+
+impl From<handoffs::Handoff> for Command {
+    fn from(handoff: handoffs::Handoff) -> Self {
+        match handoff {
+            handoffs::Handoff::Replaced { by, revision } => Self::Replaced { by, revision },
+            handoffs::Handoff::Drain { revision } => Self::Drain { revision },
+        }
+    }
 }
 
 impl From<Page> for Command {

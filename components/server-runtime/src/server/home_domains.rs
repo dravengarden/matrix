@@ -128,19 +128,6 @@ pub async fn hold_work(store: Option<&Store>, files: &Files) -> Option<NoticeHol
     })
 }
 
-/// Both of these, for the start of the Controller.
-///
-/// # Errors
-/// As for [`open_placement`].
-pub async fn open(
-    args: &ServeArgs,
-    store: Option<&Store>,
-) -> anyhow::Result<(project_placement::Store, (Files, Option<NoticeHold>))> {
-    let (placement, files) = open_placement(args)?;
-    let hold = hold_work(store, &files).await;
-    Ok((placement, (files, hold)))
-}
-
 /// Move the calls, tasks, workflows, watches and notices into the open Home, before
 /// their first use. If that is refused or fails, all of them stay where they are, and
 /// the start goes on. Nothing is sent, started or asked.

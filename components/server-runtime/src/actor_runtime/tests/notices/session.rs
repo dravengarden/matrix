@@ -14,7 +14,7 @@ use crate::{
     session_rows::{self, SessionTables},
 };
 
-async fn both(path: &Path) -> Result<Host> {
+pub(crate) async fn both(path: &Path) -> Result<Host> {
     let host = open(path).await?;
     let session = SessionActor::new(host.cas().clone());
     let host = host.with_rust_actor(NoticeActor).with_rust_actor(session);
@@ -24,7 +24,7 @@ async fn both(path: &Path) -> Result<Host> {
     Ok(host)
 }
 
-async fn begun(path: &Path) -> Result<Host> {
+pub(crate) async fn begun(path: &Path) -> Result<Host> {
     let host = both(path).await?;
     let begin = session_actor::Command::Begin {
         identity: Identity::default(),
@@ -51,7 +51,7 @@ async fn ask(
 }
 
 /// Whether the session took it.
-async fn does(host: &Host, op: &str, rule: Rule, text: Option<&str>) -> Result<bool> {
+pub(crate) async fn does(host: &Host, op: &str, rule: Rule, text: Option<&str>) -> Result<bool> {
     let command = session_actor::Command::Decide {
         rule,
         open: true,
@@ -71,7 +71,7 @@ async fn does(host: &Host, op: &str, rule: Rule, text: Option<&str>) -> Result<b
     }
 }
 
-fn held(host: &Host) -> Held {
+pub(crate) fn held(host: &Host) -> Held {
     let state = host
         .actor_state(SESSION, AUTH.owner_scope)
         .unwrap()
@@ -79,7 +79,7 @@ fn held(host: &Host) -> Held {
     snapshot::decode::<Session>(state.to_string().as_bytes()).unwrap()
 }
 
-fn drain() -> Rule {
+pub(crate) fn drain() -> Rule {
     Rule::Drain {
         by: Drain::Automatic,
         row: None,
@@ -87,7 +87,7 @@ fn drain() -> Rule {
     }
 }
 
-fn row(host: &Host, n: usize) -> Option<session_rows::Notice> {
+pub(crate) fn row(host: &Host, n: usize) -> Option<session_rows::Notice> {
     let id = id(n);
     let read = |db: &_| session_rows::notice(db, "s", &id);
     host.ledger().read(read).unwrap()

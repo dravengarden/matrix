@@ -8,6 +8,7 @@ mod cancel;
 pub(super) mod fork;
 mod inheritance;
 pub mod lineage;
+pub mod passing;
 pub mod rollover;
 pub mod settlement;
 pub use cancel::cancel;
@@ -1462,6 +1463,10 @@ pub async fn continue_here(
                 Err("No session continues this one".to_owned())
             }
         });
+    if result.is_ok() {
+        // What it says is not lost: the settlement goes on with it.
+        passing::follow(&state, &id).await;
+    }
     match result {
         Ok(()) => Json(serde_json::json!({
             "session": state.hub.session_info(&id).map(|info| info.meta.for_client()),

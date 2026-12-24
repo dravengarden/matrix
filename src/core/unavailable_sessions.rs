@@ -86,6 +86,9 @@ impl Hub {
     #[must_use]
     pub fn work_owner(&self, session_id: &str) -> WorkOwner {
         let actors = self.inner.actor_sessions.lock();
+        if actors.moved.every.is_some() {
+            return WorkOwner::Nobody;
+        }
         let has = actors.views.contains_key(session_id);
         match actors.moved.marks.get(session_id) {
             None if !has => WorkOwner::Hub,

@@ -537,16 +537,12 @@ fn delete_claimed(
     let root = state.hub.session_info(session_id).map(|info| info.meta);
     let batch: Vec<_> = root.iter().chain(&members).collect();
     let is_meant = |at| root.as_ref().and_then(|root| root.trashed_at_ms) == Some(at);
-    if batch
-        .iter()
-        .any(|meta| state.hub.is_actor_session(&meta.id))
-        && expected_trashed_at_ms.is_none_or(is_meant)
-    {
+    let ids: Vec<_> = batch.iter().map(|meta| meta.id.clone()).collect();
+    if deleting::is_early(state, &ids) && expected_trashed_at_ms.is_none_or(is_meant) {
         for meta in &batch {
             access.admit(meta, true)?;
         }
-        let ids: Vec<_> = batch.iter().map(|meta| meta.id.clone()).collect();
-        if deleting::comes_back_first(state, session_id, &ids) {
+        if deleting::waits(state, session_id, &ids) {
             return Ok(());
         }
     }
@@ -628,7 +624,7 @@ fn delete_one(state: &Arc<AppState>, session_id: &str) -> Result<(), String> {
         );
     }
     super::moved_rows::may_delete(&state.hub, session_id)?;
-    if deleting::comes_back_first(state, session_id, &[session_id.to_owned()]) {
+    if deleting::waits(state, session_id, &[session_id.to_owned()]) {
         return Ok(());
     }
     let meta = state.hub.session_info(session_id).map(|info| info.meta);

@@ -27,6 +27,7 @@ use crate::{
             ledger as call_rows,
         },
         notices::{
+            handoffs::Handoff,
             ledger::Open,
             moving::WorkCommands,
             start::{Followed, NoticeCommands, Page, Said, Verdict},
@@ -219,6 +220,17 @@ impl NoticeCommands for Actors {
             let reply = self.give::<NoticeActor>(session, command).await?;
             ensure!(reply == notice_actor::Reply::Done, "not heard: {reply:?}");
             Ok(())
+        })
+    }
+
+    fn handoff<'a>(&'a self, session: &'a str, handoff: Handoff) -> Said<'a, bool> {
+        let command = notice_actor::Command::from(handoff);
+        Box::pin(async move {
+            match self.give::<NoticeActor>(session, command).await? {
+                notice_actor::Reply::Done => Ok(true),
+                notice_actor::Reply::Waiting => Ok(false),
+                other => bail!("a handoff does not lead to {other:?}"),
+            }
         })
     }
 }

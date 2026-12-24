@@ -4,6 +4,7 @@
 //! the transcript. Nothing in production uses this yet.
 mod conversation;
 pub mod follow;
+pub mod handoffs;
 pub mod ledger;
 pub mod moving;
 pub mod new_work;

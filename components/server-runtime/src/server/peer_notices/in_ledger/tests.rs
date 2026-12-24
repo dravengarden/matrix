@@ -21,7 +21,12 @@ use crate::{
 const WAITS: [&str; 2] = ["planner", "next"];
 
 async fn open_home(store: &Store, dir: &Path) -> Arc<Host> {
-    let host = Arc::new(calls_home(dir).await.unwrap());
+    move_into(store, dir, calls_home(dir).await.unwrap()).await
+}
+
+/// Give the notices of `store`, and all that writes them, to the actors of `host`.
+pub(in crate::server) async fn move_into(store: &Store, dir: &Path, host: Host) -> Arc<Host> {
+    let host = Arc::new(host);
     let floor = dir.join("floor.json");
     let text = json!({"schema": 1, "readerSchema": ledger_format::WORKFLOWS});
     std::fs::write(&floor, text.to_string()).unwrap();
