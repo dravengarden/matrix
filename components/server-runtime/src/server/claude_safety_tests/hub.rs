@@ -28,8 +28,8 @@ use crate::server::background_jobs::moved_lane;
 use crate::server::capability_exposure::test_support::{Fixture, OWNER_ID};
 use crate::server::persistence_lifetime::moved_output;
 use crate::server::{
-    background_jobs, client_ws, peer_notices, provider_accounts, restore_hub_from_store,
-    send_delivery, session_maintenance, startup_restore, startup_tasks,
+    MACHINE_RECONNECT_SWEEP_INTERVAL, background_jobs, client_ws, peer_notices, provider_accounts,
+    restore_hub_from_store, send_delivery, session_maintenance, startup_restore, startup_tasks,
 };
 
 const SERVICE: &str = "svc-c1a0de5afe00000000000000000000c1";
@@ -80,6 +80,7 @@ pub(super) struct HubController {
     dispatcher: JoinHandle<()>,
     scheduler: JoinHandle<()>,
     writer: JoinHandle<()>,
+    reconciler: Option<JoinHandle<()>>,
 }
 
 impl HubController {
@@ -200,7 +201,7 @@ impl HubController {
             requests,
             shutdown,
         ));
-        let controller = Self {
+        let mut controller = Self {
             fixture,
             machine: machine.clone(),
             stop,
@@ -208,9 +209,17 @@ impl HubController {
             dispatcher,
             scheduler,
             writer,
+            reconciler: None,
         };
         controller.attach().await;
         hub.finalize_runtime_reconciliation();
+        controller.reconciler = Some(tokio::spawn(async move {
+            // A session without its history is judged once that is there.
+            while hub.runtime_reconciliation_pending() {
+                tokio::time::sleep(MACHINE_RECONNECT_SWEEP_INTERVAL).await;
+                hub.finalize_runtime_reconciliation();
+            }
+        }));
         controller
     }
 
@@ -665,6 +674,9 @@ impl Controller for HubController {
 
     async fn end(self, how: End) {
         let router = &self.fixture.state.runtime_router;
+        if let Some(reconciler) = &self.reconciler {
+            reconciler.abort();
+        }
         match how {
             End::Crash => {
                 self.writer.abort();
