@@ -302,7 +302,11 @@ async fn a_prompt_the_hub_sent_before_the_actor_had_the_session_becomes_a_draft(
                     machine.lost_acks("s") > 0
                 })
                 .await;
+                // The return alone frees the session.
+                assert!(!actors.hub.hub().session_has_in_flight_prompt("s"));
                 machine.lose_acks(false);
+                // Otherwise the fake worker shows its turn as running again.
+                machine.finish("s");
                 actors.hub.reconnect(&machine).await;
                 until("the return is settled", || machine.unread("s") == 0).await;
                 assert!(!actors.hub.hub().session_has_in_flight_prompt("s"));
