@@ -121,7 +121,19 @@ impl EffectHandler for Handler {
 
 #[cfg(test)]
 mod tests {
+    use tokio::sync::{mpsc, oneshot};
+
     use super::*;
+    use crate::{
+        machine_control::ConnectionToken,
+        machine_protocol::{
+            MACHINE_PROTOCOL_VERSION, MachineCommand, MachineEvent, background_command::Command,
+        },
+        server::{
+            capability_exposure::test_support::{Fixture, OWNER_ID},
+            peer_notices::tests::fixture,
+        },
+    };
 
     #[test]
     fn only_a_clear_answer_is_an_outcome() {
@@ -136,5 +148,161 @@ mod tests {
         assert_eq!(why.code, "offline");
         let lost = BackgroundCommandRpcError::Uncertain("no answer".into());
         assert!(proven(Err(lost)).is_err());
+    }
+
+    /// A made-up Machine, and everything that it was told.
+    struct Machine {
+        fixture: Fixture,
+        connection: ConnectionToken,
+        told: mpsc::UnboundedReceiver<MachineCommand>,
+    }
+
+    impl Machine {
+        async fn new() -> Self {
+            let fixture = fixture().await;
+            let (tx, told) = mpsc::unbounded_channel();
+            let control = &fixture.state.machine_control;
+            let version = MACHINE_PROTOCOL_VERSION;
+            let connection = control.install("host-a".into(), "e".into(), false, version, tx);
+            Self {
+                fixture,
+                connection,
+                told,
+            }
+        }
+
+        /// The caller waits for the start of `bg-1`.
+        fn keep(&self, account: &str) -> oneshot::Receiver<Told> {
+            let (caller, answer) = oneshot::channel();
+            let start = Start {
+                owner: OWNER_ID.into(),
+                account: account.into(),
+                machine: "host-a".into(),
+                command: Command::Start {
+                    command_id: "bg-1".into(),
+                    session_id: "s".into(),
+                    account_id: account.into(),
+                    workspace_root: "/w".into(),
+                    source_path: None,
+                    cwd: None,
+                    command: "make".into(),
+                    deadline_ms: 9,
+                },
+                caller,
+            };
+            let own = &self.fixture.state.background_commands;
+            own.mark_inflight("bg-1");
+            own.starts.keep("bg-1", start);
+            answer
+        }
+
+        /// The effect, as the Home gives it. `answer`: what the Machine says to the
+        /// start, or `None` if the connection breaks first.
+        async fn effect(&mut self, answer: Option<Response>) -> Result<EffectReply> {
+            let state = self.fixture.state.clone();
+            let handler = Handler(state.clone());
+            assert!(!handler.sends_prompt());
+            let effect = handler.dispatch(EffectRequest {
+                effect_id: "start".into(),
+                actor: "task:bg-1".into(),
+                owner_scope: "o".into(),
+                attempt_generation: 0,
+                payload: json!({"command": "bg-1"}),
+            });
+            let reply = tokio::select! {
+                reply = effect => reply,
+                never = async {
+                    let Some(told) = self.told.recv().await else {
+                        // The connection broke before.
+                        return std::future::pending().await;
+                    };
+                    let MachineCommand::BackgroundCommand { request_id, request } = told else {
+                        panic!("only a start is sent: {told:?}")
+                    };
+                    assert!(matches!(*request, Command::Start { command_id, command, .. }
+                        if command_id == "bg-1" && command == "make"));
+                    match answer {
+                        Some(response) => {
+                            let response = Box::new(response);
+                            let said = MachineEvent::BackgroundCommandResponse {
+                                request_id,
+                                response,
+                            };
+                            state.machine_control.record_remote(&self.connection, said);
+                        }
+                        None => state.machine_control.disconnect("host-a"),
+                    }
+                    std::future::pending::<Result<EffectReply>>().await
+                } => never,
+            };
+            assert!(!state.background_commands.is_inflight("bg-1"));
+            reply
+        }
+
+        fn heard_nothing(&mut self) -> bool {
+            self.told.try_recv().is_err()
+        }
+    }
+
+    fn refused(reply: Result<EffectReply>) -> String {
+        let reply = reply.unwrap();
+        assert_eq!(reply.outcome, EffectOutcome::NotApplied);
+        reply.result["code"].as_str().unwrap().to_owned()
+    }
+
+    #[tokio::test]
+    async fn the_machine_gets_one_start_and_the_caller_its_answer() {
+        let mut machine = Machine::new().await;
+        let caller = machine.keep("");
+        let started = Response::Started {
+            command_id: "bg-1".into(),
+            started_at_ms: 5,
+            deadline_ms: 9,
+        };
+        let reply = machine.effect(Some(started)).await.unwrap();
+        assert_eq!(reply.outcome, EffectOutcome::Applied);
+        assert_eq!(reply.result["started_at_ms"], 5);
+        assert_eq!(caller.await.unwrap().unwrap().started_at_ms, 5);
+        // The Home asks again only if it lost this answer.
+        assert_eq!(refused(machine.effect(None).await), "not_dispatched");
+        assert!(machine.heard_nothing());
+    }
+
+    #[tokio::test]
+    async fn a_lost_answer_is_no_outcome_and_nothing_is_sent_again() {
+        let mut machine = Machine::new().await;
+        let caller = machine.keep("");
+        assert!(machine.effect(None).await.is_err());
+        assert!(caller.await.is_err(), "nobody knows");
+        assert_eq!(refused(machine.effect(None).await), "not_dispatched");
+        assert!(machine.heard_nothing());
+    }
+
+    #[tokio::test]
+    async fn a_refusal_reaches_the_actor_and_the_caller() {
+        let mut machine = Machine::new().await;
+        let full = Response::Refused {
+            code: "machine_capacity".into(),
+            message: "full".into(),
+        };
+        let caller = machine.keep("");
+        assert_eq!(
+            refused(machine.effect(Some(full)).await),
+            "machine_capacity"
+        );
+        assert_eq!(caller.await.unwrap().unwrap_err().message, "full");
+        // This account is not there any more, so the Machine hears nothing.
+        let caller = machine.keep("gone");
+        assert_eq!(refused(machine.effect(None).await), "account_unavailable");
+        assert!(caller.await.unwrap().is_err() && machine.heard_nothing());
+        // The caller took it back, because it did not know what the actor heard.
+        drop(machine.keep(""));
+        let own = machine.fixture.state.background_commands.clone();
+        assert!(own.starts.take("bg-1").is_ok());
+        assert_eq!(refused(machine.effect(None).await), "not_dispatched");
+        assert!(machine.heard_nothing());
+        machine.fixture.state.machine_control.disconnect("host-a");
+        drop(machine.keep(""));
+        assert_eq!(refused(machine.effect(None).await), "machine_offline");
     }
 }
