@@ -207,7 +207,7 @@ impl Client<'_> {
 
 /// Why no Provider prompt may start now, as for the sessions of the Hub. The
 /// dispatcher asks again before anything leaves.
-fn fence_refusal(state: &AppState, session: &str) -> Option<&'static str> {
+pub(super) fn fence_refusal(state: &AppState, session: &str) -> Option<&'static str> {
     let key = provider_fence_key_for_session(&state.hub, session)?;
     let fences = state.plugin_lifecycle_fences.read();
     fences
@@ -549,8 +549,12 @@ pub(super) async fn handle(
         return Some(client.refuse(refusal));
     }
     Some(match cmd.clone() {
-        Inbound::Submit { wrap_up: true, .. } | Inbound::ActivateDraft { wrap_up: true, .. } => {
-            client.refuse(ACTOR_REFUSAL)
+        cmd @ (Inbound::Submit { wrap_up: true, .. }
+        | Inbound::ActivateDraft { wrap_up: true, .. }) => {
+            if matches!(cmd, Inbound::Submit { .. }) {
+                trace::bind_submit_trace(state, principal, session, client.cmid, command_trace);
+            }
+            client.wrap_up(cmd).await
         }
         Inbound::RenameSession { title, .. } => {
             client.told(actor_settings::rename(state, session, &title).await)
@@ -622,6 +626,56 @@ pub(super) async fn handle(
 }
 
 impl Client<'_> {
+    async fn wrap_up(&self, cmd: Inbound) -> bool {
+        use wrap_up::{Row, Wrapped, new_message, row};
+        let (state, caller, session) = (self.state, self.caller, self.session);
+        let wrapped = match cmd {
+            Inbound::Submit {
+                text,
+                content,
+                force,
+                wrap_up_target,
+                ..
+            } => {
+                let refusal = wrap_up_refusal(caller, &text, &content, self.cmid, force);
+                let (Some(cmid), None) = (self.cmid, refusal) else {
+                    return self.refuse(refusal.unwrap_or(ACTOR_REFUSAL));
+                };
+                let (text, target) = ((text, content), wrap_up_target.as_ref());
+                new_message(state, caller, session, text, cmid.to_owned(), target).await
+            }
+            Inbound::ActivateDraft {
+                id,
+                wrap_up_target,
+                editing_token,
+                ..
+            } => {
+                if !caller.is_person() {
+                    return self.refuse("wrap_up delivery is restricted to the session owner");
+                }
+                let named = self.cmid.is_some_and(crate::core::Hub::is_authored_cmid);
+                if !named && (self.cmid.is_some() || id.starts_with(RECOVERY)) {
+                    return self.refuse("wrap_up requires a valid authored client message id");
+                }
+                let draft = Row {
+                    id: &id,
+                    cmid: self.cmid,
+                    token: editing_token,
+                };
+                row(state, caller, session, draft, wrap_up_target.as_ref()).await
+            }
+            _ => return self.refuse(ACTOR_REFUSAL),
+        };
+        match wrapped {
+            Wrapped::Queued { .. } | Wrapped::Dispatched => true,
+            Wrapped::Repeated => self.done(Answer::Repeated { waiting: None }),
+            Wrapped::Refused(reason) => self.refuse(reason),
+            Wrapped::Missing => self.refuse("Draft no longer exists"),
+            Wrapped::NotStored => self.done(Answer::NotStored),
+            Wrapped::Unknown => self.done(Answer::Unknown),
+        }
+    }
+
     /// Edits of the queue and the drafts, where the client hears of a row that
     /// is gone.
     async fn rows(&self, cmd: Inbound) -> Option<bool> {

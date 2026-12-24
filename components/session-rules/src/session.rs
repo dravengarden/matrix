@@ -13,6 +13,7 @@ mod lists;
 mod sending;
 mod transfers;
 mod trashing;
+mod wrapping;
 
 use serde::{Deserialize, Serialize};
 
@@ -23,6 +24,7 @@ use super::{
 pub use configuring::{Correction, Settings, corrections};
 pub use items::{CameBack, Delivery, Editor, Item, Kind, Origin, Schedule, Steered, Text};
 pub use transfers::{Ask, HeldDraft};
+pub use wrapping::Refusal as WrapUpRefusal;
 
 /// What does not change while the session exists.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -311,6 +313,17 @@ pub enum Command {
     },
     SendAllDrafts {
         by: Origin,
+    },
+    /// Put a message of the owner first, so that the agent may be asked to come
+    /// to an end. Unlike [`Command::SendNow`] it respects a pause.
+    WrapUp {
+        /// A queued prompt or a draft.
+        id: String,
+        /// The message ID that the prompt of a draft gets.
+        cmid: Option<String>,
+        by: Origin,
+        /// See [`Editor::token`].
+        token: Option<String>,
     },
     Edit {
         id: Option<String>,
@@ -622,6 +635,7 @@ pub enum Refusal {
     Setting(configuration::Refusal),
     /// More than a session keeps of its title and options.
     TooLong,
+    WrapUp(wrapping::Refusal),
     /// It cannot go into the Trash, or out of it, now.
     Stays(trash::Refusal),
 }
@@ -714,6 +728,7 @@ impl Turn<'_> {
                 by,
             } => self.send_draft(&id, cmid, front, by),
             Command::SendAllDrafts { by } => self.send_all_drafts(&by),
+            command @ Command::WrapUp { .. } => self.wraps_up(command),
             Command::Edit { id, token } => self.edit(id, token),
             Command::AbandonEdit { id, epoch } => self.abandon_edit(&id, epoch),
             Command::Pause { on } => {

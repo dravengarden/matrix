@@ -564,9 +564,15 @@ fn command(state: &State, n: usize, what: u8, pick: usize) -> Command {
     let epoch = state.flight.epoch;
     let by = Origin::Owner;
     let id = format!("n{n}");
-    match what % 33 {
+    match what % 34 {
         0..=4 => submit(&id),
         32 => first(&id, pick % 2 == 0),
+        33 => Command::WrapUp {
+            id: any(if pick % 2 == 0 { &queue } else { &drafts }),
+            cmid: (pick % 3 > 0).then(|| format!("w-{id}")),
+            by,
+            token: None,
+        },
         5 => Command::EditQueued {
             id: any(&queue),
             text: Text::Given,
@@ -750,6 +756,49 @@ fn a_prompt_for_the_front_leaves_first_and_only_when_nothing_is_on_its_way() {
     let cmid = cmid.unwrap();
     assert_eq!(repeated.events, [Event::Duplicate { cmid }]);
     assert_eq!(repeated.state, held.state);
+}
+
+/// It respects what "Send now" passes: a pause, an open editor and the author.
+#[test]
+fn a_wrap_up_puts_only_a_free_message_of_the_owner_first() {
+    use matrix_session_rules::session::WrapUpRefusal::{Editing, NotOwner, Paused};
+    let wrap_up = |id: &str, by: Origin, token: Option<&str>| Command::WrapUp {
+        id: id.to_owned(),
+        cmid: None,
+        by,
+        token: token.map(str::to_owned),
+    };
+    let own = |id: &str| wrap_up(id, Origin::Owner, None);
+    let waits = after([submit("a"), submit("b"), submit("c")]);
+    let ids = |state: &State| -> Vec<_> {
+        let ids = state.queue.iter().map(|item| item.id.clone());
+        ids.collect()
+    };
+    let wrapped = decide(&waits, own("c")).unwrap();
+    assert_eq!(
+        (sends(&wrapped), ids(&wrapped.state)),
+        (0, vec!["c".into(), "b".into()])
+    );
+    assert_eq!(decide(&waits, own("gone")), Err(Refusal::Missing));
+
+    let refused = |state: &State, command| decide(state, command).unwrap_err();
+    let other = wrap_up("c", Origin::Automation, None);
+    assert_eq!(refused(&waits, other), Refusal::WrapUp(NotOwner));
+    let on = decide(&waits, Command::Pause { on: true }).unwrap().state;
+    assert_eq!(refused(&on, own("c")), Refusal::WrapUp(Paused));
+
+    let edit = Command::Edit {
+        id: Some("c".to_owned()),
+        token: Some("tab".to_owned()),
+    };
+    let open = decide(&waits, edit).unwrap().state;
+    for (id, token) in [("c", None), ("c", Some("other")), ("b", Some("tab"))] {
+        let command = wrap_up(id, Origin::Owner, token);
+        assert_eq!(refused(&open, command), Refusal::WrapUp(Editing), "{id}");
+    }
+    let own = decide(&open, wrap_up("c", Origin::Owner, Some("tab"))).unwrap();
+    assert_eq!(own.state.editing, None);
+    assert_eq!(ids(&own.state), ["c", "b"]);
 }
 
 /// Who opened the editor closes only its own.

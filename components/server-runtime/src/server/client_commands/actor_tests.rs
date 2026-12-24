@@ -1035,3 +1035,5 @@ mod settings;
 mod timers;
 #[path = "widget_tests.rs"]
 mod widgets;
+#[path = "wrap_up_tests.rs"]
+mod wrap_ups;

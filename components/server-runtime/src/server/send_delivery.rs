@@ -1,7 +1,6 @@
 //! Native current-turn delivery. Admission survives disconnects and crashes;
 //! an unresolved admission is observation-only, never a replay instruction.
 use super::*;
-use crate::core::ACTOR_REFUSAL;
 use crate::store::agent_api_operations::Admission;
 use std::time::Duration;
 
@@ -908,7 +907,7 @@ pub async fn wrap_up_queued(
             .into_response();
     }
     if state.hub.is_actor_session(&session_id) {
-        return (StatusCode::CONFLICT, ACTOR_REFUSAL).into_response();
+        return client_commands::wrap_up::queued(&state, &caller, &session_id, &row_id, req).await;
     }
     if crate::session_context::pending(&state.hub, &session_id) {
         return (
