@@ -41,6 +41,19 @@ async fn main_store(dir: &Path) -> Result<Store> {
 }
 
 async fn say(host: &Host, op: &str, id: &str, at_ms: i64, step: &Step) -> Result<Said> {
+    let reply = give_step(host, op, id, at_ms, step).await?;
+    let reply = anyhow::Context::context(reply, "no reply")?;
+    Ok(serde_json::from_value(reply)?)
+}
+
+/// `None`: the operation came before.
+async fn give_step(
+    host: &Host,
+    op: &str,
+    id: &str,
+    at_ms: i64,
+    step: &Step,
+) -> Result<Option<serde_json::Value>> {
     let actor = format!("workflow:{id}");
     let input = json!(Say {
         at_ms,
@@ -51,10 +64,7 @@ async fn say(host: &Host, op: &str, id: &str, at_ms: i64, step: &Step) -> Result
         input,
         ..request(host.ledger().epoch(), &actor, op, 0)
     };
-    let reply = host.turn_reply(&turn, None).await?.reply;
-    Ok(serde_json::from_value(anyhow::Context::context(
-        reply, "no reply",
-    )?)?)
+    Ok(host.turn_reply(&turn, None).await?.reply)
 }
 
 fn row(host: &Host, id: &str) -> Option<Row> {
@@ -297,9 +307,10 @@ impl Pair {
             Other::Host(host) => {
                 let op = format!("op/{}", self.turns);
                 let first = say(host, &op, id, self.at_ms, &step).await?;
-                // The answer was lost, and the host asks again.
-                let again = say(host, &op, id, self.at_ms, &step).await?;
-                assert_eq!(first, again);
+                // The answer was lost, and the host asks again. Nothing is done or
+                // allowed twice, and the rows say what became of it.
+                let again = give_step(host, &op, id, self.at_ms, &step).await?;
+                assert!(again.is_none(), "{op}: {again:?}");
                 first
             }
         };
@@ -708,7 +719,7 @@ async fn a_workflow_does_what_it_does_today() -> Result<()> {
             host.shutdown().await?;
         }
     }
-    for what in [
+    let expected = [
         "actor add_agent Agent",
         "actor add_turn Agent",
         "actor agent_clean Clean",
@@ -725,9 +736,11 @@ async fn a_workflow_does_what_it_does_today() -> Result<()> {
         "operation_conflict",
         "session_workflow_limit",
         "workflow_active_turn_limit",
-    ] {
-        assert!(seen.contains(what), "{what}: {seen:?}");
-    }
+    ];
+    let never: Vec<_> = (expected.iter())
+        .filter(|what| !seen.contains(**what))
+        .collect();
+    assert!(never.is_empty(), "{never:?}: {seen:?}");
     Ok(())
 }
 

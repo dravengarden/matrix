@@ -553,7 +553,13 @@ impl Both {
                 let main = self.store.record_workflow_agent_finish(finish.clone());
                 let main = main.await.unwrap();
                 self.seen.insert(name(&main));
-                assert_eq!(self.all[at].finish(finish), main);
+                assert_eq!(self.all[at].finish(finish.clone()), main);
+                if matches!(main, Finished::Recorded(_)) && self.rng.gen_bool(0.5) {
+                    let main = self.store.record_workflow_agent_finish(finish.clone());
+                    let main = main.await.unwrap();
+                    self.seen.insert(name(&main));
+                    assert_eq!(self.all[at].finish(finish), main);
+                }
             }
             5 => {
                 let end = TurnEnd {
@@ -655,9 +661,13 @@ async fn the_rules_do_what_the_statements_do() {
         let first = |both: &Both, fits: fn(&Run) -> bool| both.all.iter().position(fits);
         let talks = first(&both, |run| runs(run.record.state)).filter(|_| both.talks);
         let waited = first(&both, |run| run.held_notice.is_some());
-        let at = both.pick().filter(|_| kind >= 60);
+        let waits = waited.is_some();
+        let at = both.pick().filter(|_| waits || kind >= 60);
         let next = both.rng.gen_range(3..5);
-        let waited = waited.filter(|_| kind < 200).map(|at| (at, next));
+        // The others wait until their process is gone.
+        let waited = waited
+            .filter(|_| (60..200).contains(&kind))
+            .map(|at| (at, next));
         if let Some((at, step)) = talks.map(|at| (at, 1)).or(waited) {
             both.workflow_step(at, step).await;
             both.compare(at, &format!("{n}: {step}")).await;
@@ -669,7 +679,7 @@ async fn the_rules_do_what_the_statements_do() {
         };
         let step = match kind {
             0..70 => {
-                let step = both.rng.gen_range(0..5);
+                let step = if waits { 0 } else { both.rng.gen_range(0..5) };
                 both.wide_step(step).await;
                 for at in 0..both.all.len() {
                     both.compare(at, &format!("{n}: wide {step}")).await;
@@ -699,7 +709,7 @@ async fn the_rules_do_what_the_statements_do() {
     }
     both.compare_all().await;
     let seen: Vec<_> = both.seen.iter().map(String::as_str).collect();
-    for answer in [
+    let expected = [
         "\"machine_active_child_limit\"",
         "\"workflow_active_turn_limit\"",
         "Admitted",
@@ -731,10 +741,9 @@ async fn the_rules_do_what_the_statements_do() {
         "turn Cancelled",
         "turn Completed",
         "turn Failed",
-    ] {
-        assert!(
-            seen.contains(&answer),
-            "never happened: {answer}, only {seen:?}"
-        );
-    }
+    ];
+    let never: Vec<_> = (expected.iter())
+        .filter(|answer| !seen.contains(answer))
+        .collect();
+    assert!(never.is_empty(), "never happened: {never:?}, only {seen:?}");
 }

@@ -406,6 +406,10 @@ async fn child() {
         .await
         .unwrap();
     store.locate_domain::<TaskTables>(at.clone()).await.unwrap();
+    store
+        .locate_domain::<crate::store::workflows::ledger::WorkflowTables>(at.clone())
+        .await
+        .unwrap();
     store.locate_domain::<CallTables>(at).await.unwrap();
     let ledger = home(&dir);
     let hold = store.hold_notices().unwrap();
@@ -447,7 +451,7 @@ async fn a_killed_move_leaves_all_calls_or_none() {
             );
             let db = Connection::open(dir.join("home/home.sqlite3")).unwrap();
             let stays = killed && !stored;
-            for domain in ["calls", "tasks", "watches", "notices"] {
+            for domain in ["calls", "tasks", "workflows", "watches", "notices"] {
                 let sql = format!("SELECT count(*) FROM core_{domain}_moved");
                 let moved: i64 = db.query_row(&sql, [], |row| row.get(0)).unwrap();
                 assert_eq!(moved, i64::from(!stays), "{point}: {domain}");

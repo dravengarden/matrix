@@ -255,7 +255,7 @@ impl RustActor for FakeSession {
             ActorInput::Command(Does::Clear) => all.clear(),
             ActorInput::Command(Does::Lose(notice)) => all.lose(notice).into_iter().collect(),
             ActorInput::Delivered(Delivered::Message { from, payload }) => {
-                let known = ["notices:", "task:", "call:"];
+                let known = ["notices:", "task:", "call:", "workflow:"];
                 assert!(known.iter().any(|prefix| from.starts_with(prefix)));
                 let Message { operation, command } = serde_json::from_value(payload)?;
                 assert_eq!(operation, command.operation_id(&id));
