@@ -12,7 +12,7 @@ use crate::{
         RuntimeIncidentWrite,
         agent_api_operations::Admission,
         experiments::{ExperimentActorKind, ExperimentPolicyFloors, ExperimentSpec},
-        fixtures::session,
+        fixtures::{leave_one_connection, session},
         reader_floor::AgentRevision,
         session_pinned_docs::PinnedDocInput,
     },
@@ -382,6 +382,29 @@ async fn every_mix_of_places_is_served_over_restarts() {
         assert_eq!(server.answers().await, answers);
         server.change(at + 8).await;
     }
+    server.stop().await;
+}
+
+/// Work that needs a second connection while it holds one waits for itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_a_change_and_the_way_back_need_one_connection() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = seeded(dir.path()).await;
+    for (at, domain) in DOMAINS.into_iter().enumerate() {
+        let taken = leave_one_connection(&server.store).await;
+        server.move_there(domain).await;
+        server.change(at + 1).await;
+        let answers = server.answers().await;
+        let back = server.domains.move_to(domain, Target::Main).await;
+        back.unwrap()
+            .unwrap_or_else(|error| panic!("{domain:?}: {error:#}"));
+        assert_eq!(server.answers().await, answers, "{domain:?}");
+        drop(taken);
+    }
+    // They have no way back.
+    let taken = leave_one_connection(&server.store).await;
+    server.move_there(Domain::Notifications).await;
+    drop(taken);
     server.stop().await;
 }
 
