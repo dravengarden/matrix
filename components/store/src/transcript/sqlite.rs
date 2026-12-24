@@ -20,6 +20,7 @@ use crate::actor_ledger::{CoreTables, CoreTx, Ledger, LocalCas, ObjectRef, Write
 use crate::artifacts::collect_references;
 use crate::persistence::PERSISTED_CMID_KEY;
 use crate::persistence::blocks::OpenKind;
+pub use crate::store::transcripts::images;
 use crate::transcript_anchors::{SUBAGENT_PREFIX, mark_of};
 
 /// Operations a restarted writer still recognizes in each session.
@@ -507,27 +508,10 @@ pub(super) fn keep_images(
     Ok(())
 }
 
-/// The images that any stored row or decision names. The collector has to keep
-/// them, and must not run when this fails. It fails while an import is
-/// unfinished, because the ledger then holds only a part of a transcript.
-pub fn images(db: &Connection) -> Result<HashSet<String>> {
-    let importing: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM core_transcript_sessions WHERE importing)",
-        [],
-        |row| row.get(0),
-    )?;
-    ensure!(!importing, "an import is unfinished");
-    let mut query = db.prepare(
-        "SELECT name FROM core_transcript_images UNION SELECT name FROM core_transcript_inbox_images",
-    )?;
-    let names = query.query_map([], |row| row.get(0))?;
-    Ok(names.collect::<Result<_, _>>()?)
-}
-
 /// Delete the rows of a session that nobody reads: not the session itself, as
 /// they are cleared or it is deleted, and no fork. A deleted session goes with
 /// its last fork, and then gives up the rows that it read as a fork itself.
-fn reclaim(tx: &Tx<'_>, session_id: &str) -> Result<()> {
+pub(super) fn reclaim(tx: &Tx<'_>, session_id: &str) -> Result<()> {
     let mut sessions = vec![session_id.to_owned()];
     while let Some(id) = sessions.pop() {
         let limit: Option<i64> = tx
@@ -736,12 +720,9 @@ pub fn release_fork(tx: &Tx<'_>, session_id: &str, fork_id: &str) -> Result<()> 
     reclaim(tx, session_id)
 }
 
-/// Delete a session's transcript with its positions and inbox, or what an
-/// unfinished import copied. Rows that a
-/// fork reads stay until the last such fork gives them up or is deleted.
-/// Take the session out of the writer first: a later commit would start it
-/// again.
-pub fn delete(tx: &Tx<'_>, session_id: &str, at_ms: i64) -> Result<()> {
+/// Everything about a session's worker events and operations. Without it a
+/// repeated one is new.
+pub(super) fn forget_progress(tx: &Tx<'_>, session_id: &str) -> Result<()> {
     forget_decisions(tx, "session_id=?", [session_id])?;
     for table in ["positions", "skipped", "ops"] {
         tx.execute(
@@ -749,6 +730,68 @@ pub fn delete(tx: &Tx<'_>, session_id: &str, at_ms: i64) -> Result<()> {
             [session_id],
         )?;
     }
+    Ok(())
+}
+
+/// Delete at most `limit` rows of a deleted session that no fork reads. `true`
+/// when none is left.
+pub(super) fn drop_unread(tx: &Tx<'_>, session_id: &str, limit: i64) -> Result<bool> {
+    let rows: Vec<(i64, bool)> = tx
+        .prepare_cached(
+            "DELETE FROM core_transcript_rows WHERE session_id=?1 AND seq IN (
+                 SELECT seq FROM core_transcript_rows r
+                 JOIN core_transcript_sessions s USING(session_id)
+                 WHERE session_id=?1 AND s.deleted_at_ms IS NOT NULL
+                 AND NOT EXISTS(SELECT 1 FROM core_transcript_forks f
+                     WHERE f.session_id=?1 AND r.seq>=f.from_seq AND r.seq<f.before_seq)
+                 ORDER BY seq LIMIT ?2)
+             RETURNING seq,object IS NOT NULL",
+        )?
+        .query_map(params![session_id, limit], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    for (seq, _) in rows.iter().filter(|(_, object)| *object) {
+        tx.release(&row_holder(session_id, *seq))?;
+    }
+    Ok(i64::try_from(rows.len())? < limit)
+}
+
+/// Delete at most `limit` rows that an unfinished import copied, and the import
+/// with the last one. `true` when nothing is left. Unlike [`delete`] it leaves
+/// the rows that the session reads as a fork, because the session goes on.
+pub(super) fn drop_import(tx: &Tx<'_>, session_id: &str, limit: i64) -> Result<bool> {
+    let rows: Vec<(i64, bool)> = tx
+        .prepare_cached(
+            "DELETE FROM core_transcript_rows WHERE session_id=?1 AND seq IN (
+                 SELECT seq FROM core_transcript_rows r
+                 JOIN core_transcript_sessions s USING(session_id)
+                 WHERE session_id=?1 AND importing ORDER BY seq LIMIT ?2)
+             RETURNING seq,object IS NOT NULL",
+        )?
+        .query_map(params![session_id, limit], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    for (seq, _) in rows.iter().filter(|(_, object)| *object) {
+        tx.release(&row_holder(session_id, *seq))?;
+    }
+    if i64::try_from(rows.len())? == limit {
+        return Ok(false);
+    }
+    tx.execute(
+        "DELETE FROM core_transcript_sessions WHERE session_id=? AND importing",
+        [session_id],
+    )?;
+    Ok(true)
+}
+
+/// Delete a session's transcript with its positions and inbox. Rows that a
+/// fork reads stay until the last such fork gives them up or is deleted.
+/// Take the session out of the writer first: a later commit would start it
+/// again.
+pub fn delete(tx: &Tx<'_>, session_id: &str, at_ms: i64) -> Result<()> {
+    forget_progress(tx, session_id)?;
     tx.execute(
         "UPDATE core_transcript_sessions SET deleted_at_ms=?2
          WHERE session_id=?1 AND deleted_at_ms IS NULL",

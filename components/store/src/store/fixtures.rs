@@ -50,7 +50,7 @@ impl SqliteWriteLatch {
         self.release.notify_one();
     }
 
-    pub(crate) fn current() -> Option<std::sync::Arc<Self>> {
+    pub fn current() -> Option<std::sync::Arc<Self>> {
         SQLITE_WRITE_LATCH.try_with(std::sync::Arc::clone).ok()
     }
 
@@ -58,7 +58,7 @@ impl SqliteWriteLatch {
         SQLITE_WRITE_LATCH.scope(self.clone(), work).await
     }
 
-    pub(crate) async fn scope_optional<T>(
+    pub async fn scope_optional<T>(
         latch: Option<std::sync::Arc<Self>>,
         work: impl Future<Output = T>,
     ) -> T {
@@ -355,6 +355,41 @@ impl SqliteMainContention {
     }
 }
 
+/// Give a session of a closed Store so many more rows of about so many bytes.
+pub fn fill_transcript(file: &std::path::Path, id: &str, rows: i64, bytes: i64) {
+    let db = rusqlite::Connection::open(file).unwrap();
+    db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+    db.execute(
+        "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i+1<?2)
+         INSERT INTO events(session_id,seq,ts_ms,payload)
+         SELECT id,next_seq+i,1,json_object('kind','update','update',json_object(
+             'sessionUpdate','agent_thought_chunk',
+             'content',json_object('type','text','text',hex(randomblob(?3/2)))))
+         FROM sessions,n WHERE id=?1",
+        rusqlite::params![id, rows, bytes],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE sessions SET next_seq=next_seq+?2 WHERE id=?1",
+        rusqlite::params![id, rows],
+    )
+    .unwrap();
+}
+
+/// What a release checks that moves transcripts, with its floor in `dir`.
+///
+/// # Panics
+/// When the file cannot be written.
+#[must_use]
+pub fn transcript_gate(dir: &std::path::Path) -> crate::transcript::import::Gate {
+    let floor = dir.join("floor.json");
+    let reader = crate::ledger_format::TRANSCRIPTS;
+    let text = format!(r#"{{"schema":1,"readerSchema":{reader}}}"#);
+    std::fs::write(&floor, text).unwrap();
+    // The second has an account in a whole Controller without a login.
+    crate::transcript::import::Gate::switched(floor).moving(&["codex", "matrix-pi-openai"])
+}
+
 /// A Home ledger that keeps transcripts, as a later release will use it.
 pub struct TranscriptHome {
     pub ledger: crate::actor_ledger::Ledger,
@@ -397,15 +432,17 @@ impl TranscriptHome {
         self.dir.path().to_owned()
     }
 
+    /// What a release checks that moves transcripts.
+    #[must_use]
+    pub fn gate(&self) -> crate::transcript::import::Gate {
+        transcript_gate(self.dir.path())
+    }
+
     /// Move the transcript of `id`, with the last worker events that the main
     /// Store has taken.
     pub async fn take(&self, store: &Store, id: &str, positions: &[(&str, u64)]) {
-        use crate::transcript::import::{Gate, Handover, finish};
+        use crate::transcript::import::{Handover, finish};
         use crate::transcript::position::Position;
-        let floor = self.dir.path().join("floor.json");
-        let reader = crate::ledger_format::TRANSCRIPTS;
-        let text = format!(r#"{{"schema":1,"readerSchema":{reader}}}"#);
-        std::fs::write(&floor, text).unwrap();
         let positions = positions.iter().map(|(epoch, durable)| Position {
             worker_epoch: (*epoch).to_owned(),
             durable: *durable,
@@ -414,9 +451,7 @@ impl TranscriptHome {
             positions: positions.collect(),
             open_rows: Vec::new(),
         };
-        // The second has an account in a whole Controller without a login.
-        let gate = Gate::switched(floor).moving(&["codex", "matrix-pi-openai"]);
-        finish(&gate, store, &self.ledger, id, handover, 1)
+        finish(&self.gate(), store, &self.ledger, id, handover, 1)
             .await
             .unwrap();
     }

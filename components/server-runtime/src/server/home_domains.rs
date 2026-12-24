@@ -165,6 +165,14 @@ pub async fn connect(
     }))
 }
 
+impl HomeDomains {
+    /// The open ledger and the host's floor.
+    #[must_use]
+    pub fn ledger(&self) -> (Ledger, Option<PathBuf>) {
+        (self.parts.ledger.clone(), self.parts.files.floor.clone())
+    }
+}
+
 impl Parts {
     /// Run `work` on the placement, which blocks.
     async fn placement<T: Send + 'static>(

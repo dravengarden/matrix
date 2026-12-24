@@ -31,6 +31,9 @@ pub const RECEIPTS: u32 = 4;
 /// The definitions of the experiments are in the ledger, no longer in the main
 /// Store. The assignments stay with their sessions.
 pub const EXPERIMENTS: u32 = 5;
+/// Transcripts of sessions are in the ledger, no longer in the main Store. Its
+/// reader shows, continues and forks such a session.
+pub const TRANSCRIPTS: u32 = 6;
 /// Formats from here on have no reader in any release, so their numbers mean
 /// nothing outside this source and may change. A release that reads one of
 /// these kinds completely gives it the number `READER + 1`, and raises `READER`
@@ -47,9 +50,6 @@ pub const INCIDENTS: u32 = 1004;
 /// Agents, what they may use, and routes are in the ledger. Its reader starts
 /// sessions from there.
 pub const CATALOG: u32 = 1005;
-/// Transcripts of sessions are in the ledger, no longer in the main Store. Its
-/// reader shows, continues and forks such a session.
-pub const TRANSCRIPTS: u32 = 1006;
 /// Folders, places, drafts and Trash of the library are in the ledger, no longer
 /// in the main Store. Its reader keeps the hold of restored drafts and serves
 /// all of it from there.
@@ -83,12 +83,12 @@ const KINDS: &[u32] = &[
     PLACEMENT,
     RECEIPTS,
     EXPERIMENTS,
+    TRANSCRIPTS,
     ACKNOWLEDGEMENTS,
     LIBRARY_ORDERS,
     NOTIFICATIONS,
     INCIDENTS,
     CATALOG,
-    TRANSCRIPTS,
     LIBRARY,
     SESSIONS,
     NOTICES,
@@ -100,7 +100,7 @@ const KINDS: &[u32] = &[
 ];
 
 /// The newest format this release reads.
-pub const READER: u32 = EXPERIMENTS;
+pub const READER: u32 = TRANSCRIPTS;
 /// The formats this release puts in use. A newer one does not imply an older.
 pub const WRITES: &[u32] = &[PREFERENCES, PLACEMENT, RECEIPTS, EXPERIMENTS];
 /// The newest of `WRITES`; 0 while there is none.

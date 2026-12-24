@@ -43,10 +43,12 @@ impl Record for Later {
 pub(super) struct MovedOutput {
     ledger: watch::Sender<Option<Ledger>>,
     reports: Option<mpsc::UnboundedReceiver<Report>>,
+    /// Sessions have moved.
+    needed: bool,
 }
 
 impl MovedOutput {
-    pub(super) fn new() -> (Self, LaneConfig) {
+    pub(super) fn new(needed: bool) -> (Self, LaneConfig) {
         let (ledger, opened) = watch::channel(None);
         let (tell, reports) = mpsc::unbounded_channel();
         let lane = LaneConfig {
@@ -55,7 +57,16 @@ impl MovedOutput {
             limits: Limits::default(),
         };
         let reports = Some(reports);
-        (Self { ledger, reports }, lane)
+        let own = Self {
+            ledger,
+            reports,
+            needed,
+        };
+        (own, lane)
+    }
+
+    pub(super) fn needed(&self) -> bool {
+        self.needed
     }
 
     pub(super) fn connect(
@@ -64,7 +75,7 @@ impl MovedOutput {
         hub: &Hub,
         machines: &Arc<RuntimeRouter>,
     ) {
-        if ledger.is_none() {
+        if ledger.is_none() && self.needed {
             tracing::error!("sessions moved to a ledger that this Controller does not open");
         }
         self.ledger.send_replace(ledger);

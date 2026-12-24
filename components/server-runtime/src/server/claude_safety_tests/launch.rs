@@ -31,6 +31,11 @@ const RECORDED_BOUND: &str = include_str!("launch_bound.json");
 /// The folder whose default selects one server.
 const FOLDER: &str = "work";
 
+fn install_plugin(state: &AppState) -> (String, String) {
+    let raw = include_str!("../../../../../plugins/claude-code/provider.json");
+    agents::tests::install_source(&state.provider_catalog, raw).unwrap()
+}
+
 /// The signed plugin, the account's metadata and the agent made from them, as
 /// a start of the Controller leaves them. Returns the agent of the account and
 /// the installed version and digest of the plugin.
@@ -41,8 +46,7 @@ pub(super) async fn generate(state: &AppState, account: &str) -> (String, i64, (
         None,
     );
     state.service_config.reload(&report).unwrap();
-    let raw = include_str!("../../../../../plugins/claude-code/provider.json");
-    let installed = agents::tests::install_source(&state.provider_catalog, raw).unwrap();
+    let installed = install_plugin(state);
     let store = state.store.as_ref().unwrap();
     agents::startup(state).await;
     store
@@ -376,6 +380,8 @@ async fn restarted(moved: bool) -> Value {
     let count = async || (machine.settled().await.len(), machine.launches());
     let idle = count().await;
     assert_eq!(idle, (1, 1), "a start alone starts nothing");
+    // The files of this second process are new, and lack the signed plugin.
+    install_plugin(controller.state());
     let after = policy::current(controller.state(), SESSION).await.unwrap();
     assert_eq!(json!(after), json!(policy));
     controller.submit(SESSION, "second", "Again").await;

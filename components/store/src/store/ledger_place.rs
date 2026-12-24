@@ -183,7 +183,7 @@ fn rows_of<D: Domain>(store: &Store) -> Read<'_> {
 /// got the old rows of the main Store.
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
-struct Order {
+pub(in crate::store) struct Order {
     located: std::sync::atomic::AtomicBool,
     asked_early: std::sync::atomic::AtomicBool,
 }
@@ -196,6 +196,11 @@ impl Order {
             self.asked_early.store(true, SeqCst);
         }
     }
+
+    pub(in crate::store) fn forget(&self) {
+        self.asked_early
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 /// The one place of a process. Every view of its Store shares it.
@@ -205,7 +210,7 @@ pub(in crate::store) struct Place<D> {
     /// Held while one request looks again, with the time of the next look.
     next_look: Mutex<Option<Instant>>,
     #[cfg(any(test, feature = "test-support"))]
-    order: Order,
+    pub(in crate::store) order: Order,
     domain: std::marker::PhantomData<fn() -> D>,
 }
 

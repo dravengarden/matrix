@@ -1,4 +1,4 @@
-//! New forks of a session whose rows are here.
+//! New forks of a session whose rows are here, and its purge.
 
 use anyhow::{Context as _, Result, ensure};
 use rusqlite::{OptionalExtension, params};
@@ -23,6 +23,10 @@ impl ForkRows for Ledger {
                 move |tx: &CoreTx<'_, TranscriptTables>| release_fork(tx, &session_id, &fork_id);
             ledger.core(WriteClass::Control, release).await
         })
+    }
+
+    fn forget(&self, session_id: String) -> Changed {
+        Box::pin(super::purge::forget(self.clone(), session_id))
     }
 }
 
