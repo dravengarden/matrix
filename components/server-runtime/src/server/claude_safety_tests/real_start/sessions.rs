@@ -75,7 +75,8 @@ fn items_of(controller: &HubController, session: &str) -> [Vec<String>; 2] {
     [queue, drafts].map(|rows| rows.into_iter().filter_map(|row| row.cmid).collect())
 }
 
-/// Two sessions with a transcript in the ledger, whose queues are paused.
+/// Two sessions with a transcript in the ledger, whose queues are paused. Nobody has
+/// signed in to their account, so only a worker that is there already gets a prompt.
 async fn seeded(dir: &Path, machine: &Machine) {
     let controller = HubController::start(dir, machine).await;
     for id in [MOVED, OTHER] {
@@ -380,6 +381,7 @@ fn a_draft_waits_for_the_end_of_a_turn_and_then_moves_in_the_hub() {
     process(prepared(dir, &machine, false));
     let here = [Vec::new(), vec!["draft".to_owned()]];
     let nothing: [Vec<String>; 2] = Default::default();
+    machine.run_idle(MOVED, Vec::new());
     process(async {
         let controller = runs(dir, &machine).await;
         shifts(&controller, dir, "home").await;
@@ -608,6 +610,7 @@ fn a_session_whose_actor_cannot_be_read_is_unavailable_and_the_others_work() {
     });
     gone(dir);
     let (old, readable) = (stored(dir), change_actor(dir, b"{"));
+    machine.run_idle(OTHER, Vec::new());
     process(async {
         let controller = runs(dir, &machine).await;
         let hub = controller.hub();
@@ -648,6 +651,7 @@ fn a_session_with_its_actor_still_gets_the_release_that_it_waits_for() {
     let (dir, machine) = (directory.path(), Machine::default());
     process(seeded(dir, &machine));
     process(prepared(dir, &machine, false));
+    machine.run_idle(MOVED, Vec::new());
     let repin = |controller: &HubController| {
         let hub = controller.hub();
         let meta = hub.session_info(MOVED).unwrap().meta;
