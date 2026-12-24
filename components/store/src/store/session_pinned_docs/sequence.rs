@@ -665,10 +665,14 @@ mod tests {
         assert_eq!(
             found,
             [
+                // A trial on a private copy.
+                "server-runtime/src/server/home_domains/tests/real_rows.rs",
                 // That a move leaves nothing new there.
                 "server-runtime/src/server/principal/tests/pins.rs",
                 // PostgreSQL to SQLite.
                 "store/src/store/copy.rs",
+                // Names of the tables only. The move of a session leaves them alone.
+                "store/src/store/session_export.rs",
                 "store/src/store/session_pinned_docs/queries.rs",
                 // This list.
                 "store/src/store/session_pinned_docs/sequence.rs",

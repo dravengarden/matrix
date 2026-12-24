@@ -192,11 +192,6 @@ pub(super) fn ledger_has_them(home: &Path) -> Result<bool> {
 }
 
 impl Place {
-    /// The host's record of the oldest release it still activates.
-    pub(in crate::store) fn floor(&self) -> Option<&Path> {
-        self.files.get()?.floor.as_deref()
-    }
-
     /// Where a writer that holds the configuration barrier writes. The place
     /// changes only under that barrier.
     pub(super) async fn current(&self) -> Source {

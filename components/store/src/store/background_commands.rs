@@ -10,7 +10,12 @@ pub mod types;
 use crate::store::observed_sql as sql;
 use anyhow::{Result, ensure};
 
-use super::{StorageBackend, Store};
+use super::{
+    StorageBackend, Store,
+    ledger_place::from_place,
+    notices::{ledger::NoticeTables, reads as notices},
+    tasks::{TaskTables, commands as rows},
+};
 pub use types::{
     AdmitBackgroundCommand, AdmitBackgroundCommandOutcome, BackgroundCleanupState,
     BackgroundCommandNoticeRecord, BackgroundCommandRecord, BackgroundCommandState,
@@ -110,11 +115,18 @@ macro_rules! dispatch {
     };
 }
 
+macro_rules! ask {
+    ($store:expr, $method:ident($($arg:expr),*), $read:expr $(,)?) => {
+        from_place!($store, TaskTables, dispatch!($store, $method($($arg),*)), $read)
+    };
+}
+
 impl Store {
     pub async fn admit_background_command(
         &self,
         req: AdmitBackgroundCommand,
     ) -> Result<AdmitBackgroundCommandOutcome> {
+        let _here = self.change_in_main::<TaskTables>().await?;
         dispatch!(self, admit_background_command(req, None))
     }
 
@@ -125,6 +137,7 @@ impl Store {
         req: AdmitBackgroundCommand,
         clear_generation: i64,
     ) -> Result<AdmitBackgroundCommandOutcome> {
+        let _here = self.change_in_main::<TaskTables>().await?;
         dispatch!(self, admit_background_command(req, Some(clear_generation)))
     }
 
@@ -135,6 +148,7 @@ impl Store {
         deadline_ms: i64,
         now_ms: i64,
     ) -> Result<bool> {
+        let _here = self.change_in_main::<TaskTables>().await?;
         dispatch!(
             self,
             mark_background_command_running(command_id, started_at_ms, deadline_ms, now_ms)
@@ -146,6 +160,7 @@ impl Store {
         command_id: &str,
         now_ms: i64,
     ) -> Result<Option<BackgroundCommandRecord>> {
+        let _here = self.change_in_main::<TaskTables>().await?;
         dispatch!(self, mark_background_command_stopping(command_id, now_ms))
     }
 
@@ -153,6 +168,7 @@ impl Store {
         &self,
         settle: SettleBackgroundCommand,
     ) -> Result<Option<BackgroundCommandRecord>> {
+        let _here = self.change_in_main::<TaskTables>().await?;
         ensure!(
             settle.state.is_terminal(),
             "settle_background_command requires a terminal state"
@@ -165,6 +181,7 @@ impl Store {
         command_id: &str,
         now_ms: i64,
     ) -> Result<bool> {
+        let _here = self.change_in_main::<TaskTables>().await?;
         dispatch!(self, confirm_background_command_cleanup(command_id, now_ms))
     }
 
@@ -173,14 +190,25 @@ impl Store {
         session_id: &str,
         command_id: &str,
     ) -> Result<Option<BackgroundCommandRecord>> {
-        dispatch!(self, background_command(session_id, command_id))
+        let of = (session_id.to_owned(), command_id.to_owned());
+        ask!(
+            self,
+            background_command(session_id, command_id),
+            move |db| {
+                let found = rows::one(db, &of.1)?.map(|entry| entry.record);
+                Ok(found.filter(|record| record.session_id == of.0))
+            }
+        )
     }
 
     pub async fn background_command_by_id(
         &self,
         command_id: &str,
     ) -> Result<Option<BackgroundCommandRecord>> {
-        dispatch!(self, background_command_by_id(command_id))
+        let command = command_id.to_owned();
+        ask!(self, background_command_by_id(command_id), move |db| {
+            Ok(rows::one(db, &command)?.map(|entry| entry.record))
+        })
     }
 
     pub async fn background_command_by_operation(
@@ -188,9 +216,11 @@ impl Store {
         session_id: &str,
         operation_id: &str,
     ) -> Result<Option<BackgroundCommandRecord>> {
-        dispatch!(
+        let of = (session_id.to_owned(), operation_id.to_owned());
+        ask!(
             self,
-            background_command_by_operation(session_id, operation_id)
+            background_command_by_operation(session_id, operation_id),
+            move |db| Ok(rows::by_operation(db, &of.0, &of.1)?.map(|entry| entry.record))
         )
     }
 
@@ -201,9 +231,11 @@ impl Store {
         limit: i64,
     ) -> Result<Vec<BackgroundCommandRecord>> {
         let clamped = limit.clamp(1, 200);
-        dispatch!(
+        let session = session_id.to_owned();
+        ask!(
             self,
-            list_background_commands(session_id, state_filter, clamped)
+            list_background_commands(session_id, state_filter, clamped),
+            move |db| rows::newest(db, &session, state_filter, usize::try_from(clamped)?)
         )
     }
 
@@ -211,9 +243,11 @@ impl Store {
         &self,
         machine_id: &str,
     ) -> Result<Vec<BackgroundCommandRecord>> {
-        dispatch!(
+        let id = machine_id.to_owned();
+        ask!(
             self,
-            active_or_unconfirmed_background_commands_for_machine(machine_id)
+            active_or_unconfirmed_background_commands_for_machine(machine_id),
+            move |db| rows::held(db, rows::Of::Machine(&id))
         )
     }
 
@@ -221,9 +255,11 @@ impl Store {
         &self,
         session_id: &str,
     ) -> Result<Vec<BackgroundCommandRecord>> {
-        dispatch!(
+        let id = session_id.to_owned();
+        ask!(
             self,
-            active_or_unconfirmed_background_commands_for_session(session_id)
+            active_or_unconfirmed_background_commands_for_session(session_id),
+            move |db| rows::held(db, rows::Of::Session(&id))
         )
     }
 
@@ -231,14 +267,20 @@ impl Store {
         &self,
         account_id: &str,
     ) -> Result<Vec<BackgroundCommandRecord>> {
-        dispatch!(
+        let id = account_id.to_owned();
+        ask!(
             self,
-            active_or_unconfirmed_background_commands_for_account(account_id)
+            active_or_unconfirmed_background_commands_for_account(account_id),
+            move |db| rows::held(db, rows::Of::Account(&id))
         )
     }
 
     pub async fn active_or_unconfirmed_background_command_sessions(&self) -> Result<Vec<String>> {
-        dispatch!(self, active_or_unconfirmed_background_command_sessions())
+        ask!(
+            self,
+            active_or_unconfirmed_background_command_sessions(),
+            rows::held_sessions
+        )
     }
 
     pub async fn background_command_notice(
@@ -246,9 +288,15 @@ impl Store {
         parent_session_id: &str,
         completion_id: &str,
     ) -> Result<Option<BackgroundCommandNoticeRecord>> {
-        dispatch!(
+        let of = (parent_session_id.to_owned(), completion_id.to_owned());
+        from_place!(
             self,
-            background_command_notice(parent_session_id, completion_id)
+            NoticeTables,
+            dispatch!(
+                self,
+                background_command_notice(parent_session_id, completion_id)
+            ),
+            move |db| notices::of_command(db, &of.0, &of.1)
         )
     }
 
@@ -257,6 +305,7 @@ impl Store {
         after: Option<(i64, &str)>,
         limit: i64,
     ) -> Result<Vec<BackgroundCommandNoticeRecord>> {
+        let _here = self.change_in_main::<NoticeTables>().await?;
         ensure!(
             limit > 0 && limit <= 1000,
             "invalid unsettled bg notice page limit"

@@ -1,6 +1,7 @@
 //! The restart record for a peer completion watch.
 use super::{StorageBackend, Store};
 use crate::prompt_origin::DeliveryOrigin;
+use crate::store::notices::watches::WatchTables;
 use crate::store::observed_sql as sql;
 use crate::store::transcript_steps::{PROMPT, TURN_END};
 use crate::store::transcripts::{Find, Read, Row};
@@ -86,6 +87,7 @@ impl Store {
         sender_created_at_ms: i64,
         target_created_at_ms: i64,
     ) -> Result<()> {
+        let _here = self.change_in_main::<WatchTables>().await?;
         macro_rules! insert {
             ($pool:expr) => {
                 sql::query(INSERT_WATCH)
@@ -119,6 +121,7 @@ impl Store {
         watch: &PeerWatch,
         mode: PeerWatchAdmissionMode,
     ) -> Result<PeerWatchAdmission> {
+        let _here = self.change_in_main::<WatchTables>().await?;
         let mut ids = vec![watch.sender.as_str(), watch.target.as_str()];
         ids.sort_unstable();
         ids.dedup();
@@ -203,6 +206,7 @@ impl Store {
         watch: &PeerWatch,
         sender: &str,
     ) -> Result<PeerWatchRetarget> {
+        let _here = self.change_in_main::<WatchTables>().await?;
         let mut ids = [watch.sender.as_str(), sender];
         ids.sort_unstable();
         macro_rules! retarget {
@@ -286,6 +290,7 @@ impl Store {
     }
 
     pub async fn insert_peer_watch(&self, watch: &PeerWatch) -> Result<()> {
+        let _here = self.change_in_main::<WatchTables>().await?;
         // Bind both identities in the INSERT itself, before a retry or an
         // independent read could sample a replacement session.
         macro_rules! insert {
@@ -356,6 +361,7 @@ impl Store {
     }
 
     pub async fn delete_peer_watch(&self, watch: &PeerWatch) -> Result<()> {
+        let _here = self.change_in_main::<WatchTables>().await?;
         let sql = "DELETE FROM peer_watches WHERE sender=$1 AND target=$2 AND prompt=$3 AND generation=$4";
         macro_rules! remove {
             ($db:expr) => {
@@ -376,6 +382,8 @@ impl Store {
         Ok(())
     }
 
+    /// Whether the main Store still has it. Never after the move: the actors have
+    /// the watches then, and nobody else settles one.
     pub async fn peer_watch_exists(
         &self,
         sender: &str,
@@ -383,6 +391,10 @@ impl Store {
         prompt: &str,
         generation: &str,
     ) -> Result<bool> {
+        let stay = self.stay::<WatchTables>().await?;
+        if stay.home().is_some() {
+            return Ok(false);
+        }
         let sql = "SELECT 1 FROM peer_watches WHERE sender=$1 AND target=$2 AND prompt=$3 AND generation=$4";
         macro_rules! exists {
             ($db:expr) => {
@@ -435,6 +447,7 @@ impl Store {
     }
 
     async fn update_peer_watch(&self, watch: &PeerWatch, sql: &str, value: &str) -> Result<()> {
+        let _here = self.change_in_main::<WatchTables>().await?;
         macro_rules! update {
             ($db:expr) => {{
                 sql::query(sql)
@@ -548,7 +561,13 @@ impl Store {
         Ok(found.map(|(at_ms, returned)| (at_ms, returned != 0)))
     }
 
+    /// What this Controller takes over from the last one: nothing after the move,
+    /// when the actors go on with the watches themselves.
     pub async fn peer_watches_before_generation(&self, generation: &str) -> Result<Vec<PeerWatch>> {
+        let stay = self.stay::<WatchTables>().await?;
+        if stay.home().is_some() {
+            return Ok(Vec::new());
+        }
         let mut all = self.peer_watches().await?;
         all.retain(|watch| watch.generation != generation);
         Ok(all)

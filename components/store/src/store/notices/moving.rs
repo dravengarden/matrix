@@ -1,30 +1,110 @@
 //! The one commit that takes the notices to the Home ledger, with everything that
 //! writes them: watches, tasks, calls with their approvals, and workflows.
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
 use anyhow::{Result, ensure};
 
 use super::{
     ledger::{MOVES, NoticeTables},
-    start::NoticeHold,
+    start::{NoticeCommands, NoticeHold},
     watches::WatchTables,
 };
 use crate::{
-    actor_ledger::Ledger,
+    actor_ledger::{CoreTables, Ledger},
     ledger_format,
     store::{
         Store,
-        ledger_place::Domain,
+        ledger_place::{Domain, DomainPlace},
         managed_calls::{
-            kind_table,
+            CallCommands, kind_table,
             ledger::{self as calls, CallTables},
         },
-        tasks::{self, TaskTables},
-        workflows::ledger::{self as workflows, WorkflowTables},
+        tasks::{self, TaskCommands, TaskTables},
+        workflows::ledger::{self as workflows, WorkflowCommands, WorkflowTables},
     },
 };
 
+/// The actors that have the work of the sessions once it has moved.
+pub struct WorkCommands {
+    pub calls: Arc<dyn CallCommands>,
+    pub tasks: Arc<dyn TaskCommands>,
+    pub workflows: Arc<dyn WorkflowCommands>,
+    pub notices: Arc<dyn NoticeCommands>,
+}
+
 impl Store {
+    /// Give all of them the open Home, and their actors with it. Then do what a
+    /// crash left undone. Nothing moves, and nobody is told or prompted.
+    ///
+    /// # Errors
+    /// When one is lost, or a Clear or purge cannot be finished yet. The others are
+    /// connected.
+    pub async fn connect_work(&self, ledger: &Ledger, commands: WorkCommands) -> Result<()> {
+        self.moved.calls.connect(commands.calls);
+        self.moved.task_commands.set(commands.tasks);
+        self.moved.workflow_commands.set(commands.workflows);
+        self.moved.notices.connect(commands.notices);
+        self.connect_notice_rows(ledger).await?;
+        self.settle_moved_work().await
+    }
+
+    /// Find out where the notices are, and everything that writes them, before
+    /// anything reads one. `home` is the state directory of the configured Home, and
+    /// `floor` the host's record of its ledger reader floor. Nothing is sent.
+    ///
+    /// # Errors
+    /// When the main Store cannot be read.
+    pub async fn locate_notices(&self, home: Option<&Path>, floor: Option<&Path>) -> Result<()> {
+        let home = home.map(Path::to_owned);
+        self.locate_new_domain::<CallTables>(home.clone(), floor)
+            .await?;
+        self.locate_new_domain::<TaskTables>(home.clone(), floor)
+            .await?;
+        self.locate_new_domain::<WorkflowTables>(home.clone(), floor)
+            .await?;
+        self.locate_new_domain::<WatchTables>(home.clone(), floor)
+            .await?;
+        self.locate_new_domain::<NoticeTables>(home, floor).await
+    }
+
+    /// Give those that are in the ledger the open Home. It moves nothing, and sends
+    /// nothing. What an actor changes also needs its commands.
+    ///
+    /// # Errors
+    /// When one is lost, or either place cannot be read. The others are connected.
+    pub async fn connect_notice_rows(&self, ledger: &Ledger) -> Result<()> {
+        let all = [
+            self.connect_domain::<CallTables>(ledger).await,
+            self.connect_domain::<TaskTables>(ledger).await,
+            self.connect_domain::<WorkflowTables>(ledger).await,
+            self.connect_domain::<WatchTables>(ledger).await,
+            self.connect_domain::<NoticeTables>(ledger).await,
+        ];
+        all.into_iter().collect()
+    }
+
+    /// Whether the actors have the calls, and with them the approvals.
+    ///
+    /// # Errors
+    /// When they are lost or cannot be read.
+    pub async fn calls_have_moved(&self) -> Result<bool> {
+        Ok(self.stay::<CallTables>().await?.home().is_some())
+    }
+
+    /// Where each of them is, as a person sees it.
+    pub async fn notice_places(&self) -> [(&'static str, DomainPlace); 5] {
+        [
+            (CallTables::NAME, self.place_of::<CallTables>().await),
+            (TaskTables::NAME, self.place_of::<TaskTables>().await),
+            (
+                WorkflowTables::NAME,
+                self.place_of::<WorkflowTables>().await,
+            ),
+            (WatchTables::NAME, self.place_of::<WatchTables>().await),
+            (NoticeTables::NAME, self.place_of::<NoticeTables>().await),
+        ]
+    }
+
     /// Move the notices and all that write them into the ledger of the open Home,
     /// each row as it is, also the open ones. `hold` keeps this process from handing
     /// out or settling a notice meanwhile, and `calls_may_run` was not called yet: so
@@ -125,3 +205,7 @@ impl Store {
 #[cfg(test)]
 #[path = "moving_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "reads_tests.rs"]
+mod reads_tests;

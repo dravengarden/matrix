@@ -752,6 +752,9 @@ pub enum Refusal {
     TooLate,
     /// A late report about another prompt or turn.
     NotCurrent,
+    /// After a failure a program starts the session once, and only a person after
+    /// that.
+    StartsFail,
     /// The prompt is still on its way.
     NotUnconfirmed,
     /// The prompt may have left under a message ID that nobody looked for.

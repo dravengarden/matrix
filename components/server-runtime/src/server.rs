@@ -34,6 +34,7 @@ pub mod principal;
 pub mod quota_actor;
 pub mod spec_review;
 pub mod task_actor;
+pub mod work_commands;
 pub mod workflow_actor;
 pub use agent_tools::launch_extensions;
 pub use mcp_bindings::defaults::launch_mcp;
@@ -477,6 +478,9 @@ pub async fn run_purge_sweeper(store: Store, config: crate::config::Handle) {
         }
         if let Err(error) = store.forget_acknowledgements_of_purged_sessions().await {
             tracing::warn!(%error, "acknowledgements of purged sessions stay for now");
+        }
+        if let Err(error) = store.settle_moved_work().await {
+            tracing::warn!(%error, "a Clear or a purge has not reached the ledger yet");
         }
         if let Err(error) = store.forget_pins_of_purged_sessions().await {
             tracing::warn!(%error, "pinned documents of purged sessions stay for now");

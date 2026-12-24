@@ -1,16 +1,26 @@
 //! The project placement, the receipts of the Agent API, the definitions of the
-//! experiments, the catalog and the pinned documents, in their first place or in the Home ledger.
+//! experiments, the catalog, the pinned documents, the incidents and the deliveries of
+//! notifications, in their first place or in the Home ledger.
 //!
 //! A start only finds out where each of them is and serves it from there. A
 //! person moves one, or takes it back, through the local operator endpoint of
-//! the running Controller.
-use std::{path::PathBuf, sync::Arc, time::Instant};
+//! the running Controller. The library is moved by the next start, which the
+//! endpoint only asks for it.
+use std::{
+    path::PathBuf,
+    sync::{Arc, Weak},
+    time::Instant,
+};
 
+use anyhow::Context as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{sync::Mutex, task::spawn_blocking};
 
-use super::{catalog, home_admission_http::HomeAdmissionHttpService, principal};
+use super::{
+    catalog, home_admission_http::HomeAdmissionHttpService, notifications::Deliveries, principal,
+    work_commands,
+};
 use crate::{
     actor_ledger::Ledger,
     ledger_format,
@@ -32,15 +42,23 @@ pub enum Domain {
     /// Agents, what they may use, and routes.
     Catalog,
     PinnedDocuments,
+    Incidents,
+    /// Pushes that wait. They do not move back.
+    Notifications,
+    /// Folders, places, drafts and Trash. Only a start moves them.
+    Library,
 }
 
 impl Domain {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 8] = [
         Self::Placement,
         Self::Receipts,
         Self::Experiments,
         Self::Catalog,
         Self::PinnedDocuments,
+        Self::Incidents,
+        Self::Notifications,
+        Self::Library,
     ];
 
     const fn format(self) -> u32 {
@@ -50,6 +68,9 @@ impl Domain {
             Self::Experiments => ledger_format::EXPERIMENTS,
             Self::Catalog => ledger_format::CATALOG,
             Self::PinnedDocuments => ledger_format::PINS,
+            Self::Incidents => ledger_format::INCIDENTS,
+            Self::Notifications => ledger_format::NOTIFICATIONS,
+            Self::Library => ledger_format::LIBRARY,
         }
     }
 }
@@ -102,6 +123,8 @@ struct Parts {
     ledger: Ledger,
     catalogs: Arc<dyn CatalogCommands>,
     pins: Arc<dyn PinCommands>,
+    deliveries: Arc<Deliveries>,
+    home: Weak<HomeAdmissionHttpService>,
 }
 
 pub struct HomeDomains {
@@ -116,6 +139,7 @@ pub async fn connect(
     store: Option<&Store>,
     placement: &project_placement::Store,
     files: Files,
+    deliveries: &Arc<Deliveries>,
     home: &Arc<HomeAdmissionHttpService>,
 ) -> Option<Arc<HomeDomains>> {
     let parts = Arc::new(Parts {
@@ -125,8 +149,14 @@ pub async fn connect(
         ledger: home.ledger().await?,
         catalogs: catalog::commands(home),
         pins: principal::pin_commands(home),
+        deliveries: Arc::clone(deliveries),
+        home: Arc::downgrade(home),
     });
     for domain in Domain::ALL {
+        if domain == Domain::Notifications {
+            // Delivery starts with it, so `notifications::connect` does it later.
+            continue;
+        }
         if let Err(error) = parts.connect(domain).await {
             tracing::error!(
                 ?domain,
@@ -134,6 +164,13 @@ pub async fn connect(
                 "a domain is not connected to the Home"
             );
         }
+    }
+    let work = work_commands::commands(home);
+    if let Err(error) = parts.store.connect_work(&parts.ledger, work).await {
+        tracing::error!(
+            error = format!("{error:#}"),
+            "calls, tasks, workflows, watches or notices are not connected to the Home"
+        );
     }
     Some(Arc::new(HomeDomains {
         parts,
@@ -175,6 +212,15 @@ impl Parts {
                 let commands = Arc::clone(&self.pins);
                 self.store.connect_pins(&self.ledger, commands).await
             }
+            Domain::Incidents => self.store.connect_incidents(&self.ledger).await,
+            Domain::Notifications => {
+                let home = self.home.upgrade().context("the Home has closed")?;
+                self.deliveries
+                    .connect(Some(&self.store), Some(&home))
+                    .await
+            }
+            // `library::start` does it, once everything else is connected.
+            Domain::Library => Ok(()),
         }
     }
 
@@ -185,6 +231,9 @@ impl Parts {
             Domain::Experiments => self.store.definitions_place().await,
             Domain::Catalog => self.store.catalog_domain_place().await,
             Domain::PinnedDocuments => self.store.pins_place().await,
+            Domain::Incidents => self.store.incidents_place().await,
+            Domain::Notifications => self.deliveries.domain_place(),
+            Domain::Library => self.store.library_place().await,
         })
     }
 
@@ -213,6 +262,9 @@ impl Parts {
                 _ => anyhow::bail!("this domain cannot differ"),
             };
         }
+        if domain == Domain::Library {
+            return self.store.ask_library(target.place()).await;
+        }
         let mut place = self.place(domain).await?;
         if place == DomainPlace::Unreadable {
             // The last move may have ended with this, and with its commit.
@@ -233,6 +285,12 @@ impl Parts {
                 Domain::Experiments => self.store.return_experiments(ledger).await,
                 Domain::Catalog => self.store.return_catalog(ledger).await,
                 Domain::PinnedDocuments => self.store.return_pins(ledger).await,
+                Domain::Incidents => self.store.return_incidents(ledger).await,
+                Domain::Notifications => anyhow::bail!(
+                    "waiting pushes do not move back; \
+                     every release that may run here sends them from the ledger"
+                ),
+                Domain::Library => unreachable!("a start moves the library"),
             };
         }
         let (Some(home), Some(floor)) = (&self.files.places.home, &self.files.floor) else {
@@ -255,6 +313,15 @@ impl Parts {
             Domain::Experiments => self.store.move_experiments(home, ledger, floor).await,
             Domain::Catalog => self.store.move_catalog(home, ledger, floor).await,
             Domain::PinnedDocuments => self.store.move_pins(home, ledger, floor).await,
+            Domain::Incidents => self.store.move_incidents(home, ledger, floor).await,
+            Domain::Notifications => {
+                let service = self.home.upgrade().context("the Home has closed")?;
+                let moving = self.store.move_notifications(ledger, floor);
+                self.deliveries
+                    .move_there(&self.store, &service, moving)
+                    .await
+            }
+            Domain::Library => unreachable!("a start moves the library"),
         }
     }
 }
@@ -269,6 +336,7 @@ impl HomeDomains {
     /// # Errors
     /// When the placement cannot be asked.
     pub async fn status(&self) -> anyhow::Result<Value> {
+        drop(self.moving.lock().await);
         let floor = self.parts.files.floor.as_deref();
         let floor = floor.map_or(0, ledger_format::reader_floor);
         let mut domains = serde_json::Map::new();
@@ -287,15 +355,28 @@ impl HomeDomains {
             if let Some(difference) = difference {
                 shown["difference"] = difference;
             }
+            if domain == Domain::Library {
+                // The orders of the sidebar follow the contents, and stay there.
+                shown["orders_in_home"] = self.parts.store.library_is_home().await.into();
+                if let Some(asked) = self.parts.store.library_asked().await? {
+                    shown["asked"] = serde_json::to_value(asked)?;
+                }
+            }
             let name = serde_json::to_value(domain)?;
             domains.insert(name.as_str().unwrap_or_default().to_owned(), shown);
         }
+        // They move together, and only while a Controller starts.
+        let at_start: serde_json::Map<_, _> = (self.parts.store.notice_places().await)
+            .into_iter()
+            .map(|(name, place)| (name.to_owned(), json!({ "place": place })))
+            .collect();
         Ok(json!({
             "schema": 1,
             "reader": ledger_format::READER,
             "writes": ledger_format::WRITES,
             "floor": floor,
             "domains": domains,
+            "at_start": at_start,
         }))
     }
 
@@ -342,6 +423,7 @@ impl HomeDomains {
             let moved = parts.move_to(domain, target, accept).await;
             let took_ms = started.elapsed().as_millis();
             match &moved {
+                Ok(()) if domain == Domain::Library => {}
                 Ok(()) => tracing::info!(?domain, ?target, took_ms, "a domain was moved"),
                 Err(error) => tracing::error!(
                     ?domain,

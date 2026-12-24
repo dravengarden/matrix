@@ -135,24 +135,15 @@ macro_rules! observe_account_admitted {
     ($tx:expr, $account:expr, $provider:expr) => {{
         let provider = $provider;
         if crate::provider_account::supports_account_controls(provider) {
-            let state: Option<String> = sql::query_scalar(
-                "SELECT state FROM provider_account_controls WHERE account_id=$1",
-            )
-            .bind($account.as_str())
-            .fetch_optional(&mut *$tx)
-            .await?;
-            if let Some(state) = state {
-                let state = crate::account_controls::AccountState::parse(&state)
-                    .ok_or_else(|| anyhow::anyhow!("unavailable"))?;
-                ensure!(
-                    state != crate::account_controls::AccountState::Blocked,
-                    if provider == "antigravity" {
-                        "antigravity_account_blocked"
-                    } else {
-                        "account_blocked"
-                    }
-                );
-            }
+            use crate::store::account_controls::ReadHold as _;
+            ensure!(
+                !$tx.hold($account.as_str()).await?.blocked()?,
+                if provider == "antigravity" {
+                    "antigravity_account_blocked"
+                } else {
+                    "account_blocked"
+                }
+            );
         }
     }};
 }

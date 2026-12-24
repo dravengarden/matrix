@@ -9,7 +9,7 @@ use std::{collections::BTreeMap, path::Path, time::Instant};
 use super::{tests::*, *};
 use crate::{
     actor_ledger::{Connection, CoreTx, WriteClass},
-    model::settings_keys as keys,
+    model::{QueuedMessage, settings_keys as keys},
     remote_runtime::RemoteRuntime,
     session_import::StoredSession,
     transcript::sqlite::TranscriptTables,
@@ -84,6 +84,9 @@ pub(in crate::server) struct Report {
     message_ids: usize,
     /// Rows and values that were compared after the return.
     compared: Counts,
+    /// Lists whose text changed, but not what it means: old rows have another order
+    /// of their fields, or leave out empty ones.
+    form_changed: usize,
     /// Those that differ. It has to be empty.
     differ: Counts,
     /// Failures without a reason. It has to be empty as well.
@@ -153,14 +156,70 @@ fn lists<T: PartialEq>(before: &[T], after: &[T]) -> (usize, usize) {
     (longer, other + before.len().abs_diff(after.len()))
 }
 
+/// A list of messages as it is stored, and with each message as the release reads
+/// it. One that cannot be read stays as it is.
+fn messages(stored: &StoredSession, column: &str) -> [Vec<Value>; 2] {
+    let text = stored.columns.get(column).and_then(Value::as_str);
+    let raw: Vec<Value> = text
+        .and_then(|text| serde_json::from_str(text).ok())
+        .unwrap_or_default();
+    let read = |row: &Value| {
+        let row = QueuedMessage::deserialize(row).ok()?;
+        serde_json::to_value(row).ok()
+    };
+    let meant = raw
+        .iter()
+        .map(|row| read(row).unwrap_or_else(|| row.clone()));
+    let meant = meant.collect();
+    [raw, meant]
+}
+
+/// How many fields say something, and this release does not know them.
+fn unknown_fields([raw, meant]: &[Vec<Value>; 2]) -> usize {
+    let empty = |value: &Value| match value {
+        Value::Null | Value::Bool(false) => true,
+        Value::String(text) => text.is_empty(),
+        Value::Array(all) => all.is_empty(),
+        Value::Object(all) => all.is_empty(),
+        _ => false,
+    };
+    let rows = raw.iter().zip(meant);
+    rows.map(|(raw, meant)| {
+        let fields = raw.as_object().into_iter().flatten();
+        fields
+            .filter(|(name, value)| !empty(value) && meant.get(name).is_none())
+            .count()
+    })
+    .sum()
+}
+
 /// Count what was compared and what is not the same. Records that the Hub had
 /// only in memory may be there in addition.
 fn compare(before: &StoredSession, after: &StoredSession, report: &mut Report) {
     let sent = before.dispatches.iter();
     let lost = sent.filter(|one| !after.dispatches.contains(one)).count();
     let other = usize::from(before.clear_generation != after.clear_generation);
+    let mut columns = [before, after].map(|stored| stored.columns.clone());
+    let mut rows = Vec::new();
+    let mut unknown = 0;
+    for name in ["queue", "drafts"] {
+        let [left, right] = columns.each_mut().map(|columns| columns.remove(name));
+        let was = messages(before, name);
+        let is = messages(after, name);
+        let mut same = lists(&was[1], &is[1]);
+        // A column that is no list at all.
+        if left != right && was[0].is_empty() && is[0].is_empty() {
+            let text = left.as_ref().and_then(Value::as_str);
+            let list = text.is_some_and(|text| serde_json::from_str::<Vec<Value>>(text).is_ok());
+            same.1 += usize::from(!list);
+        }
+        unknown += unknown_fields(&was);
+        report.form_changed += usize::from(left != right && same.1 == 0);
+        rows.push((name, same));
+    }
     let parts = [
-        ("columns", maps(&before.columns, &after.columns)),
+        ("columns", maps(&columns[0], &columns[1])),
+        ("unknown_fields", (0, unknown)),
         ("settings", maps(&before.settings, &after.settings)),
         ("transfers", lists(&before.transfers, &after.transfers)),
         ("providers", lists(&before.providers, &after.providers)),
@@ -168,7 +227,7 @@ fn compare(before: &StoredSession, after: &StoredSession, report: &mut Report) {
         ("dispatches", (before.dispatches.len(), lost)),
         ("clear_generation", (1, other)),
     ];
-    for (name, (all, other)) in parts {
+    for (name, (all, other)) in parts.into_iter().chain(rows) {
         *report.compared.entry(name).or_default() += all;
         if other > 0 {
             *report.differ.entry(name).or_default() += other;
@@ -329,6 +388,32 @@ async fn all_at_once(desk: &Desk, copy: &Path, report: &mut Report) {
     }
 }
 
+/// What two forms of the same messages count as.
+#[tokio::test]
+async fn messages_are_compared_by_what_they_mean() {
+    let desk = Desk::new(full()).await;
+    let before = desk.main_of("sess-1").await;
+    desk.end().await;
+    let compared = |queue: &str, now: &str| {
+        let (mut was, mut is) = (before.clone(), before.clone());
+        was.columns.insert("queue".into(), queue.into());
+        is.columns.insert("queue".into(), now.into());
+        let mut report = Report::default();
+        compare(&was, &is, &mut report);
+        let differ: Vec<_> = report.differ.into_iter().collect();
+        (report.form_changed, differ)
+    };
+    let now = r#"[{"id":"a","text":"x","content":[]}]"#;
+    assert_eq!(compared(now, now), (0, vec![]));
+    assert_eq!(compared(r#"[{"text":"x","id":"a"}]"#, now), (1, vec![]));
+    let other = r#"[{"id":"a","text":"y"}]"#;
+    assert_eq!(compared(other, now), (0, vec![("queue", 1)]));
+    assert_eq!(compared("[]", now), (0, vec![("queue", 1)]));
+    assert_eq!(compared("{", "[]"), (0, vec![("queue", 1)]));
+    let more = r#"[{"id":"a","text":"x","new":1}]"#;
+    assert_eq!(compared(more, now), (1, vec![("unknown_fields", 1)]));
+}
+
 async fn rehearse(desk: &mut Desk, copy: &Path) -> Report {
     let mut report = Report::default();
     let clock = Instant::now();
@@ -342,6 +427,10 @@ async fn rehearse(desk: &mut Desk, copy: &Path) -> Report {
                 eprintln!("{step}: {cause:?}");
             }
         }
+    }
+    // Then nothing was tried, and that proves nothing.
+    if report.moved_and_returned == 0 {
+        count(&mut report.failed, "nothing_moved");
     }
     all_at_once(desk, copy, &mut report).await;
     report.prompts_sent = desk.sent();
