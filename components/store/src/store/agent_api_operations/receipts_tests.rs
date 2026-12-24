@@ -238,6 +238,8 @@ fn the_statements_on_receipts_are_in_known_files() {
             "rehearsal_tests.rs",
             // A test of those marks.
             "restored.rs",
+            // A test that changes the note of the library's move.
+            "switch.rs",
         ]
     );
 }
