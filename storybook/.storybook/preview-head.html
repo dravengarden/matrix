@@ -41,6 +41,12 @@
     opacity: 0;
     pointer-events: none;
   }
+  [data-detent-sheet="true"].MuiPaper-elevation0:not([data-obsidian-sheet]) {
+    top: var(--vv-offset, 0px) !important;
+    bottom: auto !important;
+    height: var(--vv-height, 100dvh) !important;
+    max-height: var(--vv-height, 100dvh) !important;
+  }
   [aria-hidden="true"]:not([data-obsidian-sheet-scrim="true"])[style*="opacity: 0;"] {
     pointer-events: none !important;
   }

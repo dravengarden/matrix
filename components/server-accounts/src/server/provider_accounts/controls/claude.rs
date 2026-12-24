@@ -189,7 +189,7 @@ pub fn set_start_gap(state: &AppState, gap: std::time::Duration) {
     }
 }
 
-fn holds(meta: &SessionMeta) -> bool {
+pub(super) fn holds(meta: &SessionMeta) -> bool {
     meta.provider == "claude-code" && !meta.provider_account_id.is_default()
 }
 
@@ -197,12 +197,12 @@ impl Controls {
     /// Reads the cache alone, never the Hub or a runtime: the transport asks
     /// while it holds its own locks. A used-up quota is not a refusal; the
     /// gates before this one own it.
-    fn refusal(&self, meta: &SessionMeta) -> Option<String> {
+    pub(super) fn refusal(&self, meta: &SessionMeta) -> Option<String> {
         if !self.cache.loaded.load(Ordering::Acquire) {
             return Some(wait_reason::CONTROLS_LOADING.into());
         }
-        if self.signal_pending(&meta.provider_account_id) {
-            return Some(SIGNAL_PENDING.into());
+        if let Some(reason) = self.unsettled(meta) {
+            return Some(reason.into());
         }
         let control = self.cache.control(meta.provider_account_id.as_str())?;
         match control.state {

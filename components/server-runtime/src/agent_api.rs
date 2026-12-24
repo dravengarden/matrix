@@ -183,7 +183,7 @@ const SUPERAGENT_SDK: &str = r#"
 // MCP preference reads/receipts omit source bodies and return source_catalog metadata.
 // Sources are immutable content bundles made from +++ TOML-frontmatter Markdown;
 // use tools/superagent_bundle.py (docs/superagent-patterns.md). No live filesystem reads.
-// Projects: {profile,coordinator,preset:'astra-max'|'fable-max',mode:'off'|'observe'|'coordinate',max_followups:1..5,learning:boolean}.
+// Projects: {profile,coordinator,preset:'astra-6-3-medium'|'fable-max',mode:'off'|'observe'|'coordinate',max_followups:1..5,learning:boolean}.
 // Sessions: {project,mode:null|'off'|'observe'|'coordinate',mandate:string}; explicit enrollment only.
 // Coordinator bindings restrict Matrix MCP to this domain/help/own receipts; native tools retain their existing permissions.
 // Actions via matrix_execute, always a stable operation:

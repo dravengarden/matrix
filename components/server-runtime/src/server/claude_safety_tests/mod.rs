@@ -17,6 +17,7 @@ mod login;
 mod machine;
 mod moved_session;
 mod notice_replay;
+mod restored;
 mod turn;
 
 use std::path::Path;

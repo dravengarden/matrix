@@ -289,6 +289,8 @@ async fn home_domains(Extension(domains): Extension<Domains>) -> Response {
 #[serde(deny_unknown_fields)]
 struct DomainMove {
     to: Target,
+    /// Only after a restore: the choice between two catalogs, as shown.
+    accept: Option<String>,
 }
 
 /// Move one domain into the Home ledger, or back to its first place. Nothing
@@ -306,7 +308,11 @@ async fn move_domain(
         return NO_HOME.into_response();
     };
     tracing::info!(actor = ?grant.actor(), ?domain, to = ?request.to, "local Operator moves a domain");
-    match domains.move_to(domain, request.to).await {
+    let moved = match request.accept {
+        Some(accept) => domains.settle(domain, request.to, accept).await,
+        None => domains.move_to(domain, request.to).await,
+    };
+    match moved {
         Err(_) => (StatusCode::CONFLICT, "another move is running").into_response(),
         Ok(Err(error)) => (StatusCode::CONFLICT, format!("{error:#}")).into_response(),
         Ok(Ok(())) => home_domains(Extension(Some(domains))).await,

@@ -27,6 +27,7 @@ pub mod experiments_api;
 pub mod home_admission_http;
 pub mod library;
 pub mod model_catalog;
+pub mod notice_actor;
 pub mod pinned_docs;
 pub mod principal;
 pub mod quota_actor;

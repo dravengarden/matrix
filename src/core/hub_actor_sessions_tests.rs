@@ -188,3 +188,75 @@ fn the_rows_of_an_actor_are_not_shown_as_an_empty_queue() {
     assert!(live.try_recv().is_err());
     assert!(hub.queue_and_drafts(S, |_| true).is_none() && hub.queue_resync(S).is_none());
 }
+
+/// The Hub and an actor with the Hub's facts decide the same about the head of
+/// a session that was taken over.
+#[test]
+fn a_session_that_was_taken_over_keeps_its_notices_as_in_the_hub() {
+    use crate::matrix_session_rules::{
+        Now, Rules as _, Status as RuleStatus,
+        queue::{Decision, Drain},
+        session::{
+            Effect, Facts, Identity, Input, Kind, New, Origin, Session as Actor, State, Text,
+        },
+    };
+    let decides = |cmid: &str, kind: Kind, by: Drain, taken_over: bool| {
+        let (hub, _rx) = session(Status::Running);
+        {
+            let mut sessions = hub.inner.sessions.lock();
+            let s = sessions.get_mut(S).unwrap();
+            s.handoff_fences.superseded_by = taken_over.then(|| "next".to_owned());
+            s.queue.push(QueuedMessage {
+                id: "row".to_owned(),
+                text: "text".to_owned(),
+                content: Vec::new(),
+                cmid: Some(cmid.to_owned()),
+                schedule: None,
+                origin: None,
+                initiator: None,
+                explicit: None,
+            });
+        }
+        let manual = by == Drain::Requested;
+        let hubs = hub.drain_decision_for(S, true, manual) == Some(Decision::Dispatch);
+        let ActorFacts { context, .. } = hub.actor_facts(S);
+        let decide = |state: &State, open: bool, command: Command| {
+            let facts = Facts {
+                open,
+                unread: false,
+                context: context.clone(),
+                known: Vec::new(),
+            };
+            Actor::decide(state, Input { facts, command }, Now::from_unix_ms(1)).unwrap()
+        };
+        let by_controller = Origin::controller("managed_call");
+        let submit = Command::Submit {
+            new: New {
+                id: "row".to_owned(),
+                cmid: Some(cmid.to_owned()),
+                kind,
+                text: Text::Given,
+            },
+            origin: Some(by_controller.clone()),
+            by: by_controller,
+            front: false,
+            managed: false,
+        };
+        let state = State::new(Identity::default(), RuleStatus::Running);
+        let queued = decide(&state, false, submit).state;
+        let drain = Command::Drain {
+            by,
+            row: None,
+            revive: true,
+        };
+        let out = decide(&queued, true, drain);
+        let send = |effect: &Effect| matches!(effect, Effect::Send { .. });
+        assert_eq!(out.effects.iter().any(send), hubs, "{cmid} {by:?}");
+        hubs
+    };
+    for by in [Drain::Automatic, Drain::Requested] {
+        assert!(!decides("call-notice:x", Kind::Notice, by, true));
+        assert!(decides("call-notice:x", Kind::Notice, by, false));
+        assert!(decides("c", Kind::Prompt, by, true));
+    }
+}

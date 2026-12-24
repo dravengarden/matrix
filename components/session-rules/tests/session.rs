@@ -940,6 +940,21 @@ fn a_normal_turn_a_stop_or_a_retry_of_a_person_lifts_the_hold() {
         state = decide(&state, command).unwrap().state;
     }
     assert!(state.restart.as_ref().unwrap().held);
+    let another = Command::Submit {
+        new: New {
+            kind: Kind::Timer,
+            ..new("x")
+        },
+        origin: Some(Origin::Automation),
+        by: Origin::controller("wakeup"),
+        front: false,
+        managed: false,
+    };
+    let waits = decide(&state, another).unwrap();
+    assert_eq!((sends(&waits), waits.state.queue.len()), (0, 1));
+    assert!(waits.state.holds_unasked_head());
+    let lifted = decide(&waits.state, Command::LiftHold).unwrap().state;
+    assert!(!lifted.holds_unasked_head() && !state.holds_unasked_head());
     let again = Effect::Wake {
         id: "d".into(),
         at_ms: 5,
@@ -959,4 +974,122 @@ fn a_normal_turn_a_stop_or_a_retry_of_a_person_lifts_the_hold() {
         let after = decide(&state, keeps.clone()).map_or(state.clone(), |out| out.state);
         assert!(after.restart.is_some(), "{keeps:?}");
     }
+}
+
+/// They wait for the session that took over, whoever asks for the queue.
+#[test]
+fn notices_of_a_session_that_was_taken_over_stay() {
+    let decide_in = |state: &State, context: Context, command: Command| {
+        let facts = Facts { context, ..open() };
+        Session::decide(state, Input { facts, command }, Now::from_unix_ms(1_000))
+    };
+    let queued = |kind: Kind| {
+        let commands = [
+            Command::Pause { on: true },
+            Command::Submit {
+                new: New { kind, ..new("a") },
+                origin: Some(Origin::controller("managed_call")),
+                by: Origin::controller("managed_call"),
+                front: false,
+                managed: false,
+            },
+        ];
+        let mut state = after(commands);
+        state.paused = false;
+        state
+    };
+    let drains = [Drain::Automatic, Drain::Requested, Drain::Retry].map(|by| Command::Drain {
+        by,
+        row: None,
+        revive: true,
+    });
+    for drain in drains {
+        let sent = |kind: Kind, context: Context| {
+            let out = decide_in(&queued(kind), context, drain.clone()).unwrap();
+            (sends(&out), out.state.queue.len())
+        };
+        assert_eq!(sent(Kind::Notice, Context::TakenOver), (0, 1), "{drain:?}");
+        assert_eq!(sent(Kind::Notice, Context::Open), (1, 0), "{drain:?}");
+        assert_eq!(sent(Kind::Prompt, Context::TakenOver), (1, 0), "{drain:?}");
+    }
+}
+
+/// Its turn seemed over, but the prompt never reached the agent.
+#[test]
+fn a_prompt_that_comes_back_after_its_turn_sends_nothing_by_itself() {
+    let back = |kind: Kind, parked: bool| Command::CameBack {
+        epoch: 1,
+        new: New { kind, ..new("a") },
+        origin: Some(Origin::Owner),
+        by: Some(Origin::Owner),
+        parked,
+    };
+    let sent = after([submit("a")]);
+    let refused = decide(&sent, back(Kind::Prompt, false)).unwrap_err();
+    assert_eq!(refused, Refusal::NotCurrent, "it is still on its way");
+
+    let over = after([
+        submit("a"),
+        Command::Delivered { epoch: 1 },
+        Command::Over { epoch: Some(1) },
+    ]);
+    assert_eq!((over.sent.is_none(), over.queue.len()), (true, 0));
+    let queued = decide(&over, back(Kind::Prompt, false)).unwrap();
+    assert_eq!((sends(&queued), queued.state.queue.len()), (0, 1));
+    // Once more is a repeat.
+    let again = decide(&queued.state, back(Kind::Prompt, false)).unwrap();
+    assert_eq!(again.events, [Event::Duplicate { cmid: "c-a".into() }]);
+    assert_eq!(again.state.queue.len(), 1);
+
+    let parked = decide(&over, back(Kind::Timer, true)).unwrap();
+    assert_eq!((sends(&parked), parked.state.queue.len()), (0, 0));
+    assert_eq!(parked.state.drafts[0].kind, Kind::Recovery);
+
+    let supervised = decide(&over, back(Kind::Supervised, false)).unwrap();
+    let state = &supervised.state;
+    assert_eq!((state.queue.len(), state.drafts.len()), (0, 0));
+}
+
+/// The Machine accepted it, and the agent never showed it.
+#[test]
+fn a_delivered_prompt_without_a_trace_becomes_a_draft() {
+    let no_trace = || Command::NoTrace {
+        epoch: 1,
+        absent: vec!["c-a".into()],
+    };
+    let sent = after([submit("a"), submit("b")]);
+    let refused = decide(&sent, no_trace()).unwrap_err();
+    assert_eq!(refused, Refusal::NotUnconfirmed);
+    let delivered = decide(&sent, Command::Delivered { epoch: 1 }).unwrap();
+    let parked = decide(&delivered.state, no_trace()).unwrap();
+    let draft = &parked.state.drafts[0];
+    assert_eq!((draft.id.as_str(), draft.kind), ("a", Kind::Recovery));
+}
+
+/// Nobody knows any more whether it arrived.
+#[test]
+fn a_prompt_that_the_hub_sent_before_becomes_a_draft_once() {
+    let take = |id: &str, kind: Kind| Command::Inherited {
+        new: New { kind, ..new(id) },
+        origin: Some(Origin::Owner),
+    };
+    let state = after([submit("a"), submit("b")]);
+    let out = decide(&state, take("hub/1", Kind::Timer)).unwrap();
+    assert_eq!((sends(&out), out.state.queue.len()), (0, 1));
+    assert_eq!(out.state.sent, state.sent, "the open prompt stays");
+    let draft = &out.state.drafts[0];
+    assert_eq!((draft.id.as_str(), draft.kind), ("hub/1", Kind::Recovery));
+    let again = decide(&out.state, take("hub/1", Kind::Timer)).unwrap();
+    assert_eq!((again.state, again.effects.len()), (out.state, 0));
+    let without_id = |id: &str| Command::Inherited {
+        new: New {
+            cmid: None,
+            ..new(id)
+        },
+        origin: None,
+    };
+    let twice = after([without_id("hub/2"), without_id("hub/2")]);
+    assert_eq!(twice.drafts.len(), 1);
+    let supervised = decide(&state, take("hub/3", Kind::Supervised)).unwrap();
+    assert!(supervised.state.drafts.is_empty());
 }

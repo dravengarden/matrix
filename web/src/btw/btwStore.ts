@@ -14,6 +14,10 @@ export interface BtwState {
   focusInput: boolean;
   minimized: boolean;
   draft: string;
+  /** A question that got no answer. It stays visible, with its reason, until
+   * the person retries it, asks something else or clears the side question. */
+  failed: { question: string; message: string } | null;
+  /** A notice that belongs to no question. */
   error: string | null;
   promoting: boolean;
 }
@@ -62,6 +66,7 @@ export function showBtw(id: string, focusInput = false) {
     exchanges: [],
     activeRequest: null,
     draft: "",
+    failed: null,
     error: null,
     promoting: false,
   };
@@ -82,6 +87,11 @@ export function reconcileBtw(rows: readonly { id: string }[]) {
   for (const id of sessions.keys()) if (!ids.has(id)) forgetBtw(id);
 }
 
+function statusText(status: string) {
+  if (status === "started") return "Thinking…";
+  return status === "retrying" ? "Trying again…" : status;
+}
+
 export function receiveBtw(msg: Extract<Outbound, { type: "btw_event" }>) {
   const { session_id: id, event } = msg;
   const state = getBtw(id);
@@ -96,7 +106,10 @@ export function receiveBtw(msg: Extract<Outbound, { type: "btw_event" }>) {
     case "started":
     case "status":
       patchBtw(id, {
-        activeRequest: { ...active, status: event.kind === "started" ? "Thinking…" : event.status },
+        activeRequest: {
+          ...active,
+          status: statusText(event.kind === "started" ? "started" : event.status),
+        },
       });
       break;
     case "delta":
@@ -111,11 +124,12 @@ export function receiveBtw(msg: Extract<Outbound, { type: "btw_event" }>) {
       });
       break;
     case "cancelled":
+      patchBtw(id, { activeRequest: null, draft: state.draft || active.question });
+      break;
     case "error":
       patchBtw(id, {
         activeRequest: null,
-        draft: state.draft || active.question,
-        error: event.kind === "error" ? event.message : null,
+        failed: { question: active.question, message: event.message },
       });
       break;
   }

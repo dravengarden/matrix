@@ -80,15 +80,4 @@ impl Store {
             .await
         })?)
     }
-
-    /// The last reported inventory, or null for an unknown Machine.
-    pub async fn machine_inventory(&self, machine_id: &str) -> Result<Value> {
-        Ok(read_source!(self, |pool, _postgres| {
-            sql::query_scalar::<_, Value>("SELECT inventory FROM machines WHERE id = $1")
-                .bind(machine_id)
-                .fetch_optional(pool)
-                .await
-        })?
-        .unwrap_or(Value::Null))
-    }
 }

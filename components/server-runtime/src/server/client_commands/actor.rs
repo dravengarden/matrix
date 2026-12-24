@@ -302,7 +302,7 @@ impl Client<'_> {
     /// A turn is not stopped for a prompt that the context would hold back.
     fn may_interrupt(&self) -> bool {
         match self.state.hub.actor_facts(self.session).context {
-            Context::Open => true,
+            Context::Open | Context::TakenOver => true,
             Context::Held { except } => except.is_some() && except.as_deref() == self.cmid,
         }
     }

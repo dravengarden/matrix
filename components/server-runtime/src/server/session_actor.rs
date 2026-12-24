@@ -13,7 +13,7 @@ use crate::actor_runtime::{
     ActorCall, ActorInput, ActorPackExecutor, ActorRuntimeHost, AfterCommit, Decision, Delivered,
     NewEffect, PASSES, RustActor, Turn as HostTurn,
 };
-use crate::core::{ActorView, Hub, attempt_cmid, is_attempt_cmid};
+use crate::core::{ActorView, ActorWay, Hub, attempt_cmid, is_attempt_cmid};
 use crate::home_admission::AdmissionOrigin;
 use crate::matrix_session_rules::{
     Now, Rules as _, Status,
@@ -28,6 +28,7 @@ use crate::superagent::DispatchContext;
 
 pub mod commands;
 pub mod dispatch;
+pub mod evidence;
 pub mod queue;
 pub mod reports;
 mod shown;
@@ -117,6 +118,8 @@ pub struct Known {
     request: Option<bool>,
     /// Of every item, if the command asks for them.
     texts: shown::Texts,
+    /// For [`Rule::CameBack`], see [`rows::ended`].
+    ended: bool,
 }
 
 pub struct SessionActor {
@@ -192,7 +195,7 @@ impl SessionActor {
         status: Status,
     ) -> Result<Decision<Value, Reply>> {
         let state = State::new(identity, status);
-        let after = self.show(id, &state, shown::Texts::new(), Vec::new());
+        let after = self.show(id, None, &state, shown::Texts::new(), Vec::new());
         let state = snapshot::encode::<Session>(&state)?;
         let mut decision = Decision::change(serde_json::from_slice(&state)?, done());
         decision.after = after;
@@ -208,11 +211,13 @@ impl SessionActor {
     fn show(
         &self,
         id: &str,
+        generation: Option<u64>,
         state: &State,
         texts: shown::Texts,
         events: Vec<Event>,
     ) -> Option<AfterCommit> {
-        let (hub, id, view) = (self.hub.clone()?, id.to_owned(), view(state));
+        let view = view(id, generation, state);
+        let (hub, id) = (self.hub.clone()?, id.to_owned());
         let rows = shown::rows(state, texts);
         Some(Box::new(move || {
             hub.show_actor(&id, Some(view));
@@ -222,8 +227,18 @@ impl SessionActor {
     }
 }
 
-/// What the Hub's readers need of a session.
-pub(crate) fn view(state: &State) -> ActorView {
+/// What the Hub's readers need of a session. A session that has just begun has
+/// nothing on its way, so its generation does not matter.
+pub(crate) fn view(session: &str, generation: Option<u64>, state: &State) -> ActorView {
+    let way = |sent: &Sent| {
+        Some(ActorWay {
+            generation: generation?,
+            epoch: sent.epoch,
+            sought: sought(session, generation?, sent),
+            origin: dispatch::left_as(&sent.item),
+            stage: sent.stage,
+        })
+    };
     let due = |draft: &Item| draft.schedule.as_ref().map(|at| at.at_ms);
     let cmids = |items: &[Item]| items.iter().map(|item| item.cmid.clone()).collect();
     ActorView {
@@ -234,6 +249,10 @@ pub(crate) fn view(state: &State) -> ActorView {
         leaving: state.flight.pending.is_some(),
         sent: (state.sent.as_ref()).and_then(|sent| sent.item.cmid.clone()),
         delivery_hold: state.delivery_hold.clone(),
+        way: state.sent.as_ref().and_then(way),
+        taken: state.flight.taken,
+        status: Some(state.status),
+        stop_asked: state.stop_asked,
     }
 }
 
@@ -263,6 +282,7 @@ impl RustActor for SessionActor {
             messages: Vec::new(),
             request: None,
             texts: shown::Texts::new(),
+            ended: false,
         };
         if let ActorInput::Command(Command::Show) = input {
             known.texts = shown::texts(db, &self.cas, id)?;
@@ -310,9 +330,30 @@ impl RustActor for SessionActor {
                     || rows::used(db, id, operation, Use::Ever)?;
                 known.messages.extend(taken.then(|| operation.clone()));
             }
+            Rule::Inherited { new, .. } => {
+                if let Some(cmid) = &new.cmid {
+                    let taken = rows::command(db, id, ClientId::Message(cmid))?.is_some()
+                        || rows::used(db, id, cmid, Use::Ever)?;
+                    known.messages.extend(taken.then(|| cmid.clone()));
+                }
+            }
             // The draft's own ID is in the state, which is not at hand here.
             Rule::SendDraft { .. } | Rule::SendAllDrafts { .. } => {
                 known.messages = rows::all_used(db, id)?;
+            }
+            Rule::CameBack { epoch, new, .. } => {
+                if let Some(generation) = known.generation {
+                    let key = PromptKey {
+                        session: id,
+                        generation,
+                        epoch: *epoch,
+                    };
+                    known.ended = rows::ended(db, key)?;
+                }
+                if let Some(cmid) = &new.cmid {
+                    let again = rows::used(db, id, cmid, Use::Now)?;
+                    known.messages.extend(again.then(|| cmid.clone()));
+                }
             }
             _ => {}
         }
@@ -344,9 +385,10 @@ impl RustActor for SessionActor {
                 self.supervise(id, call.now_ms, state, command, known)
             }
             ActorInput::Command(Command::Show) => {
-                known.generation.context("the Hub has this session")?;
+                let generation = known.generation.context("the Hub has this session")?;
                 let mut decision = Decision::keep(done());
-                decision.after = self.show(id, &load(state)?, known.texts, Vec::new());
+                decision.after =
+                    self.show(id, Some(generation), &load(state)?, known.texts, Vec::new());
                 Ok(decision)
             }
             ActorInput::Command(Command::Decide {
@@ -373,6 +415,8 @@ impl RustActor for SessionActor {
                     before: load(state)?,
                 };
                 turn.may_be(&rule)?;
+                let old = matches!(rule, Rule::CameBack { .. }) && !known.ended;
+                ensure!(!old, Refused(Refusal::NotCurrent));
                 if let Some(cmid) = turn.kept(&rule, &known.messages) {
                     let events = vec![Event::Duplicate { cmid }];
                     return Ok(Decision::keep(Reply::Done { events, sent: None }));
@@ -471,6 +515,8 @@ fn claimed(rule: &Rule, again: bool) -> Option<String> {
         {
             new.cmid.clone()
         }
+        // So that its record, if it is still there, is a repeat.
+        Rule::Inherited { new, .. } => new.cmid.clone(),
         // It may reach the agent under this ID from here on.
         Rule::Steer { operation, .. } => Some(operation.clone()),
         // The prompt that it was saved of may still be offered.
@@ -715,6 +761,19 @@ impl Turn<'_> {
             Rule::NoTrace { .. } => rows::Stage::Parked,
             _ => rows::Stage::Ended,
         };
+        let inherited = matches!(input.command, Rule::Inherited { .. });
+        // One that came back late has its text with it.
+        let late = match &input.command {
+            Rule::CameBack { epoch, parked, .. } => Some((
+                *epoch,
+                if *parked {
+                    rows::Stage::Parked
+                } else {
+                    rows::Stage::Returned
+                },
+            )),
+            _ => None,
+        };
         let requested = |state: &State| state.sent.as_ref().is_some_and(|sent| sent.requested);
         let out = Session::decide(&self.before, input, Now::from_unix_ms(self.now_ms))
             .map_err(Refused)?;
@@ -727,7 +786,9 @@ impl Turn<'_> {
             match effect {
                 Effect::Put { id } => {
                     ensure!(
-                        encoded.len() <= snapshot::MAX_BYTES - RESERVED_BYTES,
+                        late.is_some()
+                            || inherited
+                            || encoded.len() <= snapshot::MAX_BYTES - RESERVED_BYTES,
                         "the session has too many prompts and drafts"
                     );
                     let text = text.take().context("the command has no text")?;
@@ -790,7 +851,14 @@ impl Turn<'_> {
             }
         }
         let repeated = |event: &Event| matches!(event, Event::Duplicate { .. });
-        let message = message.filter(|_| !out.events.iter().any(repeated));
+        let twice = out.events.iter().any(repeated);
+        // Also for a repeat: this return is settled for ever.
+        changes.extend(late.map(|(epoch, stage)| Change::Prompt {
+            epoch,
+            stage,
+            turn: None,
+        }));
+        let message = message.filter(|_| !twice);
         changes.extend(message.map(|id| Change::Message { id }));
         changes.extend(request.map(|id| {
             Change::Request {
@@ -805,7 +873,13 @@ impl Turn<'_> {
             .iter()
             .map(serde_json::to_value)
             .collect::<Result<_, _>>()?;
-        let after = (self.actor).show(self.id, &out.state, texts, out.events.clone());
+        let after = self.actor.show(
+            self.id,
+            Some(self.generation),
+            &out.state,
+            texts,
+            out.events.clone(),
+        );
         let reply = Reply::Done {
             events: out.events,
             sent,

@@ -184,9 +184,9 @@ impl Pair {
             return self.actor(command, None);
         };
         let mut sent = None;
-        while let Ok((session, report)) = reports.try_recv() {
-            assert_eq!(session, S);
-            let left = self.actor(report, None);
+        while let Ok(report) = reports.try_recv() {
+            assert_eq!(report.session, S);
+            let left = self.actor(report.rule, None);
             assert!(
                 left.is_none() || sent.is_none(),
                 "one change sent two prompts"

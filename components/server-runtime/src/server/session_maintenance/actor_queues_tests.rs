@@ -324,6 +324,7 @@ fn head(row: &str) -> ActorHead {
         reason: None,
         cut_off: false,
         stop_asked: false,
+        failed_again: false,
     }
 }
 
@@ -474,6 +475,39 @@ async fn an_interrupted_actor_goes_on_only_after_a_restart() {
     target = true;
     assert_eq!(round(target, false, true).0, 0);
     assert_eq!(round(target, false, false).0, 1);
+}
+
+/// H16. Nothing leaves for it, and the reason stays on show until it is over.
+#[tokio::test]
+async fn an_actor_whose_session_failed_again_shows_why_its_prompt_waits() {
+    let (world, mut heads) = pair("failed-again").await;
+    let hub = &world.state().hub;
+    hub.set_status("actor", Status::Crashed, None);
+    let sessions = hub.session_list();
+    let shown = || {
+        let meta = hub.session_info("actor").unwrap().meta;
+        (meta.resource_wait, meta.resource_wait_kind)
+    };
+    let mut round = |failed_again| {
+        let waits = ActorHead {
+            after_wait: !failed_again,
+            by_itself: !failed_again,
+            failed_again,
+            ..head("a")
+        };
+        heads.insert("actor".into(), Some(waits));
+        let drains = retry_waiting_sessions(world.state(), &sessions, &heads);
+        show_failed_again(hub, &sessions, &heads);
+        drains.len()
+    };
+    let reason = Some(wait_reason::FAILED_AGAIN.to_owned());
+    let kind = Some(crate::model::ResourceWaitKind::Stopped);
+    for _ in 0..3 {
+        assert_eq!((round(true), shown()), (0, (reason.clone(), kind)));
+        assert!(waiting(hub, "actor").is_none(), "no wait on record");
+    }
+    round(false);
+    assert_eq!(shown(), (None, None));
 }
 
 /// H11: the actor itself knows that it waits for its execution Machine, and

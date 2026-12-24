@@ -20,8 +20,8 @@ use crate::{
     actor_ledger::{EffectOutcome, Ledger, LocalCas},
     actor_runtime::{ACCOUNT_REFUSED, EffectHandler, EffectReply, EffectRequest, Line, PASSES},
     core::{ATTEMPT_TAKEN, ActorPrompt, ActorPromptEnd, ActorPromptWait, Of, attempt_cmid},
-    matrix_session_rules::session::Origin,
-    prompt_origin::DeliveryOrigin,
+    matrix_session_rules::session::{Item, Origin},
+    prompt_origin::{DeliveryOrigin, compute_dispatch_origin},
     server::{AppState, background_jobs, provider_accounts},
     session_rows as rows,
     superagent::DispatchContext,
@@ -69,6 +69,12 @@ pub(super) fn origin(from: Origin) -> DeliveryOrigin {
         Origin::Peer { from_session } => DeliveryOrigin::Peer { from_session },
         Origin::Controller { source } => DeliveryOrigin::controller(source),
     }
+}
+
+/// The origin under which `Hub::begin_actor_prompt` sends the item.
+pub(super) fn left_as(item: &Item) -> DeliveryOrigin {
+    let (author, trigger) = (item.origin.clone(), item.by.clone());
+    compute_dispatch_origin(author.map(origin).as_ref(), trigger.map(origin).as_ref())
 }
 
 fn not_applied(result: Value) -> EffectReply {

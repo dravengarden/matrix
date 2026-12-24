@@ -32,6 +32,9 @@
   "components/server-accounts/src/server/provider_accounts/controls/claude.rs": {
     "ordering:sessions": 1
   },
+  "components/server-accounts/src/server/provider_accounts/controls/claude_restore.rs": {
+    "ordering:sessions": 1
+  },
   "components/server-accounts/src/server/provider_accounts/controls/logout.rs": {
     "call:put_setting": 1,
     "call:record_control_logout": 1,
@@ -664,7 +667,8 @@
   "components/server-runtime/src/server/home_domains.rs": {
     "call:move_catalog": 1,
     "call:move_experiments": 1,
-    "call:move_receipts": 1
+    "call:move_receipts": 1,
+    "call:settle_catalog": 1
   },
   "components/server-runtime/src/server/library.rs": {
     "call:begin_archive": 1,
@@ -931,6 +935,11 @@
   "components/server-runtime/src/server/session_actor/dispatch.rs": {
     "call:begin_actor_prompt": 1
   },
+  "components/server-runtime/src/server/session_actor/evidence.rs": {
+    "call:park_actor_handoff": 1,
+    "call:retire_lost_handoff": 2,
+    "call:settle_actor_prompt": 1
+  },
   "components/server-runtime/src/server/session_actor/reports.rs": {
     "call:release_actor_edit": 1,
     "call:release_edit": 1
@@ -1032,6 +1041,9 @@
     "call:set_resource_wait": 2,
     "setting:SESSION_RESOURCE_WAIT_PREFIX": 1
   },
+  "components/server-runtime/src/server/session_maintenance/actor_queues.rs": {
+    "call:set_resource_wait": 2
+  },
   "components/server-runtime/src/server/session_provider_updates.rs": {
     "call:clear_provider_generation_missing": 3,
     "call:publish_provider_update_offers": 1,
@@ -1110,6 +1122,7 @@
   },
   "components/server-runtime/src/server/startup_restore/ledger.rs": {
     "call:observe_origin": 1,
+    "call:restore_pause": 1,
     "call:settle_transcript_marks": 1
   },
   "components/server-runtime/src/server/startup_restore/residency.rs": {
@@ -1294,6 +1307,7 @@
     "setting:SESSION_LIMITS_SETTING": 3,
     "setting:SESSION_MCP_BINDINGS_PREFIX": 3,
     "setting:SESSION_MCP_DEFAULT_PREFIX": 3,
+    "setting:SESSION_OUTPUT_PAUSE_PREFIX": 3,
     "setting:SESSION_OWNER_TURN_LOST_PREFIX": 3,
     "setting:SESSION_PENDING_UNDELIVERED_NOTICES_PREFIX": 3,
     "setting:SESSION_PROVIDER_AUTH_RECOVERY_PREFIX": 3,
@@ -1338,8 +1352,6 @@
     "ordering:folders": 1
   },
   "components/store/src/store.rs": {
-    "call:add_cache_keepalive": 1,
-    "call:add_row": 3,
     "call:clear_conversation": 1,
     "call:delete_user": 1,
     "call:insert_session_idempotent": 1,
@@ -1361,8 +1373,12 @@
     "sql:update:sessions": 12
   },
   "components/store/src/store/account_controls.rs": {
+    "sql:delete_from:provider_account_restores": 1,
+    "sql:delete_from:provider_account_unobserved_files": 1,
     "sql:insert_into:provider_account_controls": 1,
     "sql:insert_into:provider_account_fences": 2,
+    "sql:insert_into:provider_account_restores": 1,
+    "sql:insert_into:provider_account_unobserved_files": 1,
     "sql:update:provider_account_fences": 1
   },
   "components/store/src/store/account_reset_schedules.rs": {
@@ -1391,6 +1407,7 @@
   },
   "components/store/src/store/agents/home/copy.rs": {
     "call:put_catalog": 1,
+    "call:put_position": 2,
     "call:record_approval": 1,
     "call:record_audit": 1,
     "call:repair_catalog": 2,
@@ -1401,6 +1418,9 @@
     "call:put_main_catalog": 1,
     "call:repair_catalog": 1,
     "call:repair_main_catalog": 1
+  },
+  "components/store/src/store/agents/home/restored.rs": {
+    "call:repair_catalog": 1
   },
   "components/store/src/store/agents/replacement.rs": {
     "call:commit_catalog": 1,
@@ -1590,7 +1610,7 @@
     "sql:insert_into:settings": 1
   },
   "components/store/src/store/ledger_place.rs": {
-    "call:set_moved_mark": 8,
+    "call:set_moved_mark": 9,
     "call:write_main": 1
   },
   "components/store/src/store/library/documents.rs": {
@@ -1668,6 +1688,14 @@
     "sql:insert_into:session_native_conversations": 6,
     "sql:insert_into:settings": 4,
     "sql:update:session_agents": 2
+  },
+  "components/store/src/store/notices/ledger.rs": {
+    "call:move_domain": 1,
+    "call:move_notices_as": 2
+  },
+  "components/store/src/store/notices/watches.rs": {
+    "call:move_domain": 1,
+    "call:move_watches_as": 2
   },
   "components/store/src/store/observed_sql.rs": {
     "call:begin_with": 2
@@ -2109,8 +2137,14 @@
   "components/store/src/store/turn_cache_facts/turns.rs": {
     "call:write_turn_cache_fact": 4
   },
-  "components/store/src/store/usage_execution.rs": {
+  "components/store/src/store/usage/execution.rs": {
     "call:set_usage_execution_machine": 2
+  },
+  "components/store/src/store/usage/postgres.rs": {
+    "call:add_row": 3
+  },
+  "components/store/src/store/usage/totals.rs": {
+    "call:add_cache_keepalive": 1
   },
   "components/store/src/store/worker_tasks.rs": {
     "call:observe_current_worker_tasks": 1,
@@ -2262,7 +2296,13 @@
   "src/core/experiments.rs": {
     "call:set_session_experiment_overrides": 1
   },
+  "src/core/hub_actor_evidence.rs": {
+    "call:remove_pending_echo": 1,
+    "call:settle_flight": 1,
+    "ordering:sessions": 3
+  },
   "src/core/hub_actor_prompt.rs": {
+    "call:note_attempt": 1,
     "call:note_dispatched": 1,
     "call:remove_pending_echo": 1,
     "call:settle_flight": 2,
@@ -2273,6 +2313,9 @@
     "call:publish_pending_snapshot": 2,
     "call:release_actor_edit": 1,
     "call:release_queue_editing_if_epoch": 1
+  },
+  "src/core/hub_actor_sessions.rs": {
+    "ordering:sessions": 2
   },
   "src/core/hub_config.rs": {
     "call:apply_config_option_filter": 6,
@@ -2586,6 +2629,7 @@
   "src/core/lost_handoffs.rs": {
     "call:mutate_in_flight_prompts": 1,
     "call:park_recovery_draft": 1,
+    "call:park_with_actor": 1,
     "call:remove_draft_if_unchanged": 1,
     "call:retire_lost_handoff": 1
   },
@@ -2594,6 +2638,13 @@
     "call:mark_output": 3,
     "ordering:sessions": 1,
     "store_write:Moved": 1
+  },
+  "src/core/output_pause.rs": {
+    "call:mark_pause": 4,
+    "call:set_setting": 2,
+    "call:set_status": 1,
+    "ordering:sessions": 2,
+    "setting:SESSION_OUTPUT_PAUSE_PREFIX": 1
   },
   "src/core/owner_turn_loss.rs": {
     "call:commit_setting_locked": 1,
@@ -2607,6 +2658,7 @@
     "setting:SESSION_CONTINUED_FROM_PREFIX": 1,
     "setting:SESSION_CREATED_BY_PREFIX": 1,
     "setting:SESSION_FORK_PREFIX": 1,
+    "setting:SESSION_OUTPUT_PAUSE_PREFIX": 1,
     "setting:SESSION_SIDEBAR_DETACHED_PREFIX": 1,
     "setting:SESSION_SPAWNED_FROM_PREFIX": 1,
     "setting:SESSION_SUBAGENT_PARENT_PREFIX": 1,

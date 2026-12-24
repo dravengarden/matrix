@@ -56,6 +56,18 @@ impl State {
             && head.is_some_and(|head| head.request.is_none())
     }
 
+    /// Whether the head is an automatic prompt that waits because the session
+    /// failed again after an automatic restart ([`stop::Unasked::Held`]).
+    #[must_use]
+    pub fn holds_unasked_head(&self) -> bool {
+        self.identity.counts_restarts
+            && self.queue.first().is_some_and(|head| {
+                let cmid = head.cmid.as_deref().filter(|_| head.kind.unasked());
+                let unasked = |cmid| (self.stop).unasked(self.status, self.restart.as_ref(), cmid);
+                head.request.is_none() && cmid.map(unasked) == Some(stop::Unasked::Held)
+            })
+    }
+
     #[must_use]
     pub fn is_steered(&self, id: &str) -> bool {
         self.steered.iter().any(|held| held.id == id)
@@ -351,7 +363,7 @@ impl Turn<'_> {
             return;
         }
         let revive = revive || (self.s.stop.may_revive() && self.s.status == Status::Exited);
-        let context = || self.facts.context.allows(head.cmid.as_deref());
+        let context = || self.facts.context.lets_go(head);
         // An owner's withdrawal is one turn here, so only a steer holds a row.
         let steered = || self.s.is_steered(&head.id);
         let (gate, facts) = (self.s.gate(self.facts.unread), self.s.queue_facts());
@@ -620,10 +632,11 @@ impl Turn<'_> {
     }
 
     /// The only way out of "unconfirmed" without evidence of the prompt. It
-    /// sends nothing: the text becomes a draft that only a person can send.
+    /// sends nothing: the text becomes a draft that only a person can send. The
+    /// same holds for a prompt that the Machine accepted and no agent showed.
     pub(super) fn no_trace(&mut self, epoch: u64, absent: &[String]) -> Done {
         let sent = self.sent(epoch)?;
-        if sent.stage != Stage::Unconfirmed {
+        if sent.stage == Stage::Leaving {
             return Err(Refusal::NotUnconfirmed);
         }
         if (sent.item.cmid.as_ref()).is_some_and(|cmid| !absent.contains(cmid)) {
@@ -645,6 +658,83 @@ impl Turn<'_> {
         });
         self.events.push(Event::Parked { id });
         Ok(())
+    }
+
+    /// See [`super::Command::CameBack`].
+    pub(super) fn came_back(
+        &mut self,
+        epoch: u64,
+        new: New,
+        origin: Option<Origin>,
+        by: Option<Origin>,
+        parked: bool,
+    ) -> Done {
+        if self.sent(epoch).is_ok() {
+            return Err(Refusal::NotCurrent);
+        }
+        if let Some(cmid) = new.cmid.clone()
+            && self.accepted(&cmid)
+        {
+            self.events.push(Event::Duplicate { cmid });
+            return Ok(());
+        }
+        // The superagent never repeats one.
+        if new.kind == Kind::Supervised {
+            return Ok(());
+        }
+        self.put(&new.id);
+        let mut item = Item {
+            id: new.id,
+            cmid: new.cmid,
+            kind: new.kind,
+            origin,
+            by,
+            schedule: None,
+            request: None,
+        };
+        if parked {
+            item.kind = Kind::Recovery;
+            item.by = None;
+            let id = item.id.clone();
+            self.s.drafts.push(item);
+            self.events.push(Event::Parked { id });
+            return Ok(());
+        }
+        let at = queue::return_position(self.s.queue_facts().head_requested);
+        self.s.came_back = Some(CameBack {
+            id: item.id.clone(),
+            passes: false,
+            reason: None,
+        });
+        self.s.queue.insert(at.min(self.s.queue.len()), item);
+        Ok(())
+    }
+
+    /// See [`super::Command::Inherited`].
+    pub(super) fn inherited(&mut self, new: New, origin: Option<Origin>) {
+        let held = |items: &[Item]| position(items, &new.id).is_some();
+        let known = (new.cmid.as_ref()).is_some_and(|cmid| self.accepted(cmid));
+        if known || held(&self.s.drafts) || held(&self.s.queue) {
+            let cmid = new.cmid.unwrap_or(new.id);
+            self.events.push(Event::Duplicate { cmid });
+            return;
+        }
+        // The superagent never repeats one.
+        if new.kind == Kind::Supervised {
+            return;
+        }
+        self.put(&new.id);
+        let id = new.id.clone();
+        self.s.drafts.push(Item {
+            id: new.id,
+            cmid: new.cmid,
+            kind: Kind::Recovery,
+            origin,
+            by: None,
+            schedule: None,
+            request: None,
+        });
+        self.events.push(Event::Parked { id });
     }
 
     /// The turn is over, so its prompt needs no copy any more.

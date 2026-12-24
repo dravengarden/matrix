@@ -2056,11 +2056,12 @@ one/all eligible blockers, never questions or approvals. `x` confirms Stop,
 `L` locates the anchor, `Esc` returns to Prompt. Focused chips show only
 applicable Enter/a labels; residual verbs live in the Status Bar.
 
-## BTW
+## Side question (BTW)
 
-When the session supports side questions, `␣?` opens BTW in Insert above
+When the session supports side questions, `␣?` opens the panel in Insert above
 the Conversation dock. The non-modal popup owns its keys while focused.
 `Mod+Enter` asks and `Mod+.` stops only the side request. Escape enters
 Normal (`j`/`k`, `Ctrl-D`/`Ctrl-U`, `y` to copy, `i` to type). Another
 Escape or moving focus outside minimizes to a pill. Reopen with `␣?`.
-Discard clears the temporary conversation.
+The Clear icon ends the temporary conversation. A failed question stays with its
+reason and a Retry button; nothing sends it again by itself.

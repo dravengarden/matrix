@@ -3,13 +3,21 @@ import { useId, useLayoutEffect, useRef } from "react";
 import { useDesktopFocusLayer } from "../desktop/desktopLayerFocusStore";
 import { desktopLeaderLabel, DESKTOP_WORKSPACE_KEYS } from "../desktop/commands/workspaceShortcuts";
 import { useBtwCaps, copyAnswer } from "./useBtwSession";
-import { Keycap, UI_RADIUS, uiFocusSurfaceSx, useUiTokens } from "../ui";
+import {
+  CloseAction,
+  Keycap,
+  UI_RADIUS,
+  UI_TYPE,
+  uiFocusSurfaceSx,
+  uiSize,
+  useUiTokens,
+} from "../ui";
 import { askBtw, cancelBtw, openBtw } from "./btwActions";
-import { BtwActions, BtwBody, BtwInput, type BtwProps } from "./BtwContent";
-import { minimizeBtw, useBtw } from "./btwStore";
+import { BTW_TITLE, BtwBody, BtwClear, BtwInput, type BtwProps } from "./BtwContent";
+import { type BtwState, minimizeBtw, useBtw } from "./btwStore";
 import { btwKey } from "./btwKeys";
 
-export function DesktopBtwButton({ id, label = "BTW" }: { id: string; label?: string }) {
+export function DesktopBtwButton({ id, label = BTW_TITLE }: { id: string; label?: string }) {
   const supported = useBtwCaps(id)?.supported;
   if (supported !== true) return null;
   return (
@@ -25,11 +33,18 @@ export function DesktopBtwButton({ id, label = "BTW" }: { id: string; label?: st
   );
 }
 
+function restingLabel(state: BtwState) {
+  if (state.activeRequest) return `${BTW_TITLE} · Thinking…`;
+  if (state.failed) return `${BTW_TITLE} · No answer`;
+  return state.exchanges.length ? `${BTW_TITLE} · Answered` : BTW_TITLE;
+}
+
 export function DesktopBtwPanel({ id }: { id: string }) {
   const supported = useBtwCaps(id)?.supported;
   const state = useBtw(id);
   const tokens = useUiTokens();
-  if (supported !== true || !state) return null;
+  // An open panel stays: closing it by itself would hide why it failed.
+  if (!state || (supported !== true && !state.open)) return null;
   return (
     <Box
       data-btw-panel=""
@@ -50,7 +65,7 @@ export function DesktopBtwPanel({ id }: { id: string }) {
       {state.open ? (
         <Popup id={id} state={state} />
       ) : (
-        <DesktopBtwButton id={id} label={state.activeRequest ? "BTW · Thinking…" : "BTW · Ready"} />
+        <DesktopBtwButton id={id} label={restingLabel(state)} />
       )}
     </Box>
   );
@@ -61,7 +76,7 @@ function Popup({ id, state }: BtwProps) {
   const panel = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
-  useDesktopFocusLayer({ id: layer, kind: "popup", label: "BTW" }, true);
+  useDesktopFocusLayer({ id: layer, kind: "popup", label: BTW_TITLE }, true);
   useLayoutEffect(() => {
     const node = panel.current!;
     const previous = document.activeElement;
@@ -83,7 +98,7 @@ function Popup({ id, state }: BtwProps) {
     <Box
       ref={panel}
       role="dialog"
-      aria-label="BTW"
+      aria-label={BTW_TITLE}
       data-desktop-focus-layer={layer}
       data-ui-exclusive-layer=""
       data-desktop-keys="own"
@@ -127,19 +142,25 @@ function Popup({ id, state }: BtwProps) {
         }
       }}
     >
-      <Box sx={{ display: "flex", alignItems: "center", gap: 1, px: 1.5, py: 0.5 }}>
-        <strong>BTW</strong>
-        <Box role="status" sx={{ flex: 1, color: "text.secondary", fontSize: "0.8rem" }}>
-          {state.activeRequest?.status}
+      <Box
+        sx={{
+          display: "flex",
+          alignItems: "center",
+          gap: uiSize(4),
+          pl: uiSize(12),
+          pr: uiSize(6),
+          pt: uiSize(6),
+        }}
+      >
+        <Box component="strong" sx={{ flex: 1, fontSize: UI_TYPE.lg }}>
+          {BTW_TITLE}
         </Box>
-        <Button size="small" color="inherit" onClick={() => minimizeBtw(id)}>
-          Minimize
-        </Button>
+        <BtwClear id={id} state={state} />
+        <CloseAction subject="side question" onClick={() => minimizeBtw(id)} />
       </Box>
       <BtwBody id={id} state={state} scroll={scroll} />
-      <BtwInput id={id} state={state} input={input} />
-      <Box sx={{ display: "flex", flexWrap: "wrap", justifyContent: "end", pb: 0.5, px: 1 }}>
-        <BtwActions id={id} state={state} />
+      <Box sx={{ display: "flex", p: uiSize(8) }}>
+        <BtwInput id={id} state={state} input={input} />
       </Box>
     </Box>
   );

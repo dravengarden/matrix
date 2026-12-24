@@ -1,6 +1,7 @@
 //! The handler that sends the prompts of session actors, over the real gates,
 //! the real Hub, a real ledger and the Machine of these tests. Sessions of
 //! Claude do not leave through the lane, so their cases ask the handler itself.
+mod evidence;
 mod refusals;
 mod renamed;
 mod supervised;
@@ -67,6 +68,11 @@ struct Actors {
 }
 
 async fn home(directory: &Path) -> Arc<Host> {
+    home_of(directory, None).await
+}
+
+/// With a Hub, its readers see what the actors commit.
+async fn home_of(directory: &Path, hub: Option<crate::core::Hub>) -> Arc<Host> {
     let directory = directory.join("actors");
     std::fs::create_dir_all(&directory).unwrap();
     // The last process may still let go of the lock.
@@ -79,7 +85,10 @@ async fn home(directory: &Path) -> Arc<Host> {
         host = open(&directory).await;
     }
     let host = host.unwrap();
-    let actor = SessionActor::new(host.cas().clone());
+    let mut actor = SessionActor::new(host.cas().clone());
+    if let Some(hub) = hub {
+        actor = actor.shown_in(hub);
+    }
     let host = host.with_rust_actor(actor);
     host.ledger().install_core::<SessionTables>().unwrap();
     Arc::new(host)
@@ -262,7 +271,11 @@ async fn a_prompt_of_the_actor_leaves_once_by_the_dispatchers_way() {
 
 /// Maintenance lets the queues of this Controller's actors go on.
 fn maintain(actors: &Actors) {
-    let queues = Queues::new(Arc::clone(&actors.host), "owner/session".into());
+    let queues = Queues::new(
+        Arc::clone(&actors.host),
+        "owner/session".into(),
+        actors.hub.hub().clone(),
+    );
     let source = &actors.hub.state().session_maintenance.actors;
     assert!(source.install(Arc::new(queues)));
 }
@@ -303,6 +316,93 @@ async fn the_queue_goes_on_only_when_the_controller_sees_a_way() {
     assert_not_in_the_hub(&actors, "s", "a");
     tokio::time::sleep(Duration::from_secs(5)).await;
     assert_eq!(machine.settled().await.len(), 1);
+    actors.end(End::Release).await;
+}
+
+/// The notice waits for the session that took over, and may leave
+/// when the owner continues here.
+#[tokio::test]
+async fn a_notice_of_a_session_that_was_taken_over_waits() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let actors = Actors::start(directory.path(), &machine).await;
+    actors.add_session("s").await;
+    actors.add_session("next").await;
+    let hub = actors.hub.hub();
+    let receipt = serde_json::json!({
+        "revision": 1, "applied_revision": 1, "delivery": {
+            "operation": "op", "fingerprint": "fp",
+            "session_id": "next", "state": "accepted",
+        },
+    });
+    hub.set_setting(crate::session_context::key("next"), receipt);
+    hub.set_continued_from("next", Some("s".into()));
+    assert_eq!(hub.handoff_successor("s").as_deref(), Some("next"));
+    // Only a session that runs lets its automatic prompts go on by itself.
+    hub.set_status("s", crate::core::Status::Running, None);
+    let runs = Rule::StatusChanged {
+        to: Status::Running,
+        reason: stop::Reason::Other,
+        by_restart: false,
+    };
+    give(&actors.host, "s", "runs", &decide(runs, None)).await;
+    let by = Origin::controller("managed_call");
+    let notice = Rule::Submit {
+        new: New {
+            id: "n".into(),
+            cmid: Some("call-notice:n".into()),
+            kind: Kind::Notice,
+            text: Given::Given,
+        },
+        origin: Some(by.clone()),
+        by,
+        front: false,
+        managed: false,
+    };
+    // It was queued before the handoff.
+    let queued = match decide(notice, Some("n")) {
+        Command::Decide {
+            rule,
+            unread,
+            context,
+            text,
+            request,
+            again,
+            ..
+        } => Command::Decide {
+            rule,
+            open: false,
+            unread,
+            context,
+            text,
+            request,
+            again,
+        },
+        other => other,
+    };
+    give(&actors.host, "s", "client/n", &queued).await;
+    maintain(&actors);
+    // Some rounds of maintenance.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let held = state(&actors.host, "s");
+    assert_eq!((held.queue.len(), held.flight.epoch), (1, 0), "offered");
+    assert!(machine.settled().await.is_empty());
+
+    hub.set_handoff_resumed("s", true);
+    // Now it is offered. The handler refuses notices for good until
+    // the actor has their leases.
+    for _ in 0..500 {
+        if state(&actors.host, "s").came_back.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let offered = state(&actors.host, "s");
+    let Some(back) = offered.came_back.clone() else {
+        panic!("not offered: {offered:?}\n{}", actors.hub.explain().await);
+    };
+    assert!(!back.passes && offered.flight.epoch == 1, "{offered:?}");
+    assert!(machine.settled().await.is_empty());
     actors.end(End::Release).await;
 }
 
@@ -441,7 +541,11 @@ async fn a_drain_that_the_ledger_fails_neither_repeats_a_prompt_nor_gives_its_tu
     actors.end(End::Crash).await;
     let actors = Actors::start(directory.path(), &machine).await;
     let queues = Arc::new(Failing {
-        queues: Queues::new(Arc::clone(&actors.host), "owner/session".into()),
+        queues: Queues::new(
+            Arc::clone(&actors.host),
+            "owner/session".into(),
+            actors.hub.hub().clone(),
+        ),
         fails: Mutex::new([Fails::Before, Fails::Before, Fails::After].into()),
         round: AtomicUsize::new(0),
         asked: Mutex::default(),
@@ -568,11 +672,17 @@ enum At {
 
 /// `taken`: the message ID of the prompt belongs to something else.
 async fn ended_at(directory: &Path, machine: &Machine, at: At, how: End, taken: bool) -> Actors {
-    let mut actors = Actors::start(directory, machine).await;
+    let actors = Actors::start(directory, machine).await;
     actors.add_session("s").await;
     if taken {
         renamed::take(&actors.hub, "s", "a").await;
     }
+    cut(actors, machine, at, how).await;
+    Actors::start(directory, machine).await
+}
+
+/// End the process while a prompt of "s" is at this step.
+async fn cut(mut actors: Actors, machine: &Machine, at: At, how: End) {
     if matches!(at, At::Stored) {
         actors.stop.send_replace(true);
         for task in std::mem::take(&mut actors.tasks) {
@@ -603,7 +713,6 @@ async fn ended_at(directory: &Path, machine: &Machine, at: At, how: End, taken: 
     actors.end(how).await;
     machine.lose_launches(false);
     machine.set_silent(false);
-    Actors::start(directory, machine).await
 }
 
 /// A process ends at each step. The next one sends nothing by itself, and

@@ -71,16 +71,6 @@ impl Store {
         self.catalog().await?.uses(table, owner, id, each).await?;
         Ok((format!("{:x}", digest.finalize()), count, page))
     }
-    /// Project keys only. The Controller applies the same picker filter
-    /// used for `MachineSummary` before counting or materializing workspaces.
-    pub async fn card_machine_keys(&self, enrolled: bool) -> Result<Vec<(String, String)>> {
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db)=>sql::query_as("SELECT id, COALESCE((SELECT jsonb_agg(w->>'id') FROM jsonb_array_elements(inventory->'workspaces') w),'[]'::jsonb)::text FROM machines WHERE revoked_at IS NULL AND (NOT $1 OR public_key IS NOT NULL) LIMIT 301")
-                .bind(enrolled).fetch_all(&db.pool).await?,
-            StorageBackend::Sqlite(db)=>sql::query_as("SELECT id, (SELECT json_group_array(json_extract(w.value,'$.id')) FROM json_each(inventory,'$.workspaces') w) FROM machines WHERE revoked_at_ms IS NULL AND (NOT $1 OR public_key IS NOT NULL) LIMIT 301")
-                .bind(enrolled).fetch_all(&db.pool).await?,
-        })
-    }
     pub async fn card_route_members(
         &self,
         owner: &str,

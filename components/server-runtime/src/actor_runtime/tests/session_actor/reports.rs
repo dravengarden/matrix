@@ -5,7 +5,11 @@ use super::*;
 use crate::{
     core::{DispatchReq, Hub, RESTART_DETAIL, SessionOrigin, SessionRegistration, Status as Seen},
     provider_account::ProviderAccountId,
-    server::session_actor::reports::{Reports, supervise},
+    runtime_router::RuntimeRouter,
+    server::session_actor::{
+        evidence::{Evidence, Sources},
+        reports::{Reports, supervise},
+    },
     superagent::{DispatchContext, PROMPT_PREFIX},
 };
 
@@ -288,6 +292,180 @@ async fn a_new_process_shows_every_queue_before_it_decides() -> Result<()> {
     assert!(second.session_has_in_flight_prompt(S));
     assert!(!second.session_has_pending_prompt_or_queue("s2"));
     assert!(!second.is_actor_session("s3"));
+    host.shutdown().await?;
+    Ok(())
+}
+
+/// What the worker did while no report reached the ledger.
+#[derive(Clone, Copy, Debug)]
+struct Missed {
+    /// The Machine's word on the prompt, before the process ended.
+    heard: Option<bool>,
+    /// The agent showed the prompt.
+    echoed: bool,
+    /// The worker still runs its turn.
+    runs: bool,
+}
+
+/// The process ends before the ledger takes its reports. The next one finds the
+/// worker as it is: a missed end of a turn does not block the queue for ever, and
+/// a prompt counts as arrived only if somebody has seen it.
+#[tokio::test]
+async fn reports_lost_with_the_process_are_made_up_for_after_the_start() -> Result<()> {
+    let every = [Some(true), Some(false), None]
+        .into_iter()
+        .flat_map(|heard| {
+            [(true, false), (false, false), (true, true), (false, true)].map(|(echoed, runs)| {
+                Missed {
+                    heard,
+                    echoed,
+                    runs,
+                }
+            })
+        });
+    for case in every {
+        let Missed {
+            heard,
+            echoed,
+            runs,
+        } = case;
+        let dir = tempdir()?;
+        let (first, _rx) = hub(&[S]);
+        let host = shown(dir.path(), &first).await?;
+        give(&host, "request/begin", &begin()).await?;
+        let epoch = sent(give(&host, "client/a", &submit("a", "a", "a")).await?).unwrap();
+        give(&host, "client/b", &submit("b", "b", "b")).await?;
+        let word = match heard {
+            Some(true) => Some(Rule::Delivered { epoch }),
+            Some(false) => Some(Rule::Unconfirmed { epoch }),
+            // The lane still decides, and nothing else may.
+            None => None,
+        };
+        if let Some(word) = word {
+            give(&host, "worker/1", &command(word, None)).await?;
+        }
+        let busy = Rule::StatusChanged {
+            to: Status::Busy,
+            reason: crate::matrix_session_rules::stop::Reason::Other,
+            by_restart: false,
+        };
+        give(&host, "worker/2", &command(busy, None)).await?;
+        host.shutdown().await?;
+        drop(host);
+
+        let (second, _rx) = hub(&[S]);
+        let origin = crate::prompt_origin::DeliveryOrigin::Owner;
+        second.record_prompt_dispatch(S, "a".into(), origin.clone(), origin, 1);
+        if echoed {
+            let update = json!({
+                "sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "a"},
+            });
+            second.push_tagged(S, crate::core::Event::Update { update }, Some("a".into()));
+        }
+        if runs {
+            second.adopt_worker_pending_prompt(S);
+            second.note_turn_started(S, "t");
+            second.set_status(S, Seen::Busy, None);
+        }
+        let host = shown(dir.path(), &second).await?;
+        let told = reports(&host, &second);
+        told.show_all()?;
+        let (stop, stopped) = watch::channel(false);
+        let task = tokio::spawn(told.run(stopped));
+        let router = RuntimeRouter::new();
+        let sources = Sources {
+            hub: &second,
+            store: None,
+            router: &router,
+        };
+        let mut evidence = Evidence::default();
+        // A Machine that has not said everything yet decides nothing.
+        let before = state(&host);
+        assert!(!evidence.settle(&sources, |_| false).await);
+        assert_eq!(state(&host), before, "{case:?}");
+        let look = async |evidence: &mut Evidence| {
+            for _ in 0..10 {
+                evidence.settle(&sources, |_| true).await;
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        };
+        look(&mut evidence).await;
+        if runs {
+            let seen = state(&host);
+            assert_eq!(seen.sent, before.sent, "{case:?}: its turn runs");
+            assert_eq!(seen.status, Status::Busy);
+            second.end_turn(S, Some("t"), true);
+            second.set_status(S, Seen::Running, None);
+            look(&mut evidence).await;
+        }
+        let seen = state(&host);
+        let name = |stage: &str| ("a".to_owned(), stage.to_owned());
+        match heard {
+            None => {
+                let stage = seen.sent.as_ref().map(|sent| sent.stage);
+                assert_eq!(
+                    stage,
+                    Some(crate::matrix_session_rules::session::Stage::Leaving)
+                );
+                assert_eq!(seen.drafts.len(), 0, "{case:?}");
+            }
+            // The Hub saw the end of an accepted prompt's turn itself.
+            Some(accepted) if echoed || (accepted && runs) => {
+                assert_eq!(stages(&host)[0], name("ended"), "{case:?}");
+                assert!(seen.drafts.is_empty(), "{case:?}");
+            }
+            Some(_) => {
+                assert_eq!(stages(&host)[0], name("parked"), "{case:?}");
+                assert_eq!(seen.drafts.len(), 1, "{case:?}");
+            }
+        }
+        assert_eq!(seen.status, Status::Running, "{case:?}");
+        if heard.is_some() {
+            // The queue is not blocked, and "a" is not what leaves.
+            let left = seen.sent.is_some() || {
+                let retry = Rule::Drain {
+                    by: Drain::Retry,
+                    row: None,
+                    revive: true,
+                };
+                sent(give(&host, "drain/1", &command(retry, None)).await?).is_some()
+            };
+            assert!(left, "{case:?}: the queue is blocked: {seen:?}");
+            let now = state(&host).sent.unwrap();
+            assert_eq!(now.item.cmid.as_deref(), Some("b"), "{case:?}");
+        }
+        check(&host);
+        stop.send_replace(true);
+        task.await?;
+        host.shutdown().await?;
+    }
+    Ok(())
+}
+
+/// The Hub keeps nothing about a session that is gone for good, and its last
+/// reports do not wait for ever.
+#[tokio::test]
+async fn a_deleted_session_leaves_nothing_behind() -> Result<()> {
+    let dir = tempdir()?;
+    let (hub, _rx) = hub(&[S, "s2"]);
+    let host = shown(dir.path(), &hub).await?;
+    for id in [S, "s2"] {
+        give_to(&host, id, "request/begin", &begin()).await?;
+        hub.set_status(id, Seen::Busy, None);
+    }
+    let heard = reports(&host, &hub);
+    hub.set_status(S, Seen::Running, None);
+    assert!(hub.is_actor_session(S));
+    assert!(hub.delete_session(S));
+    assert_eq!(hub.actor_sessions(), ["s2"]);
+    let (_stop, stopped) = watch::channel(false);
+    let task = tokio::spawn(heard.run(stopped));
+    // Its actor still ends a turn.
+    give(&host, "client/a", &submit("a", "a", "a")).await?;
+    assert!(!hub.is_actor_session(S) && hub.actor_view(S).is_none());
+    assert_eq!(hub.actor_sessions(), ["s2"]);
+    task.abort();
+    let _ = task.await;
     host.shutdown().await?;
     Ok(())
 }

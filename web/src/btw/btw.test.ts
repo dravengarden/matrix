@@ -11,7 +11,15 @@ import { promoteBtwSession } from "../sessionFork";
 import { handle } from "../store/inbound";
 import * as actions from "../store";
 import { rt } from "../store/state";
-import { askBtw, cancelBtw, discardBtw, interceptBtw, openBtw, promoteBtw } from "./btwActions";
+import {
+  askBtw,
+  cancelBtw,
+  discardBtw,
+  interceptBtw,
+  openBtw,
+  promoteBtw,
+  retryBtw,
+} from "./btwActions";
 import { btwKey } from "./btwKeys";
 import { forgetBtw, getBtw, minimizeBtw, patchBtw, reconcileBtw } from "./btwStore";
 
@@ -96,8 +104,8 @@ test("mobile dismissal preserves draft and stream, fenced follow-ups stop at exp
   event(completed, { request_id: ask.request_id });
   assert.equal(getBtw(id).activeRequest.question, "next");
   event({ kind: "error", message: "failed" });
-  assert.equal(getBtw(id).error, "failed");
-  assert.equal(getBtw(id).draft, "next");
+  assert.deepEqual(getBtw(id).failed, { question: "next", message: "failed" });
+  assert.equal(getBtw(id).activeRequest, null);
   discardBtw(id);
   assert.deepEqual(send.mock.calls.at(-1)[0], {
     type: "btw_discard",
@@ -110,6 +118,44 @@ test("mobile dismissal preserves draft and stream, fenced follow-ups stop at exp
   assert.notEqual(getBtw(id).conversationId, ask.conversation_id);
   reconcileBtw([]);
   assert.equal(getBtw(id), undefined);
+});
+
+test("a failed question stays with its reason and only a tap sends it again, once", () => {
+  openBtw(id);
+  askBtw(id, "Q");
+  const first = send.mock.calls[0][0];
+  patchBtw(id, { draft: "typing" });
+  event({ kind: "error", message: "Sign in again." });
+  assert.deepEqual(getBtw(id).failed, { question: "Q", message: "Sign in again." });
+  assert.equal(getBtw(id).draft, "typing");
+  minimizeBtw(id);
+  openBtw(id);
+  assert.equal(send.mock.calls.length, 1);
+  retryBtw(id);
+  retryBtw(id);
+  assert.equal(send.mock.calls.length, 2);
+  const again = send.mock.calls[1][0];
+  assert.equal(again.question, "Q");
+  assert.notEqual(again.request_id, first.request_id);
+  assert.equal(getBtw(id).failed, null);
+  assert.equal(getBtw(id).activeRequest.question, "Q");
+  assert.equal(getBtw(id).draft, "typing");
+  event(completed);
+  retryBtw(id);
+  assert.equal(send.mock.calls.length, 2);
+});
+
+test("an unsent question is kept as failed, and Retry stops with the capability", () => {
+  send.mockReturnValue(false);
+  openBtw(id);
+  askBtw(id, "Q");
+  assert.equal(getBtw(id).failed.question, "Q");
+  assert.equal(getBtw(id).activeRequest, null);
+  send.mockReturnValue(true);
+  session.btw = undefined;
+  retryBtw(id);
+  assert.equal(send.mock.calls.length, 1);
+  assert.equal(getBtw(id).failed.question, "Q");
 });
 
 test("popup Escape unwinds Insert then Normal, Mod+. can only stop BTW", () => {

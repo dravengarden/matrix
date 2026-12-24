@@ -35,6 +35,9 @@ pub struct ActorHead {
     pub cut_off: bool,
     /// Somebody asked to stop that turn.
     pub stop_asked: bool,
+    /// It waits for a person, because the session failed again after an
+    /// automatic restart.
+    pub failed_again: bool,
 }
 
 /// The session's actor may send its head now, if it is still this row.
@@ -125,6 +128,26 @@ pub(super) fn restore_waits(hub: &Hub, sessions: &[SessionMeta], heads: &Heads) 
             || head.came_back && !stopped;
         if shown && waiting(hub, &meta.id).is_none() {
             wait(hub, &meta.id, head.shown());
+        }
+    }
+}
+
+/// Show why an automatic prompt stays after the session failed again. That can
+/// last: the report that would end it may be lost with a process. Only shown, and
+/// no wait on record, so it changes nothing about what leaves.
+pub(super) fn show_failed_again(hub: &Hub, sessions: &[SessionMeta], heads: &Heads) {
+    for (session, head) in heads {
+        let held = head.as_ref().is_some_and(|head| head.failed_again);
+        let known = sessions.iter().any(|meta| meta.id == *session);
+        let Some(info) = hub.session_info(session).filter(|_| known) else {
+            continue;
+        };
+        let shown = info.meta.resource_wait.as_deref() == Some(wait_reason::FAILED_AGAIN);
+        if held && !shown {
+            hub.set_resource_wait(session, Some(wait_reason::FAILED_AGAIN.to_owned()));
+        } else if shown && !held {
+            let reason = waiting(hub, session).map(|(_, reason)| reason);
+            hub.set_resource_wait(session, reason);
         }
     }
 }

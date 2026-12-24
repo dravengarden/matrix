@@ -51,6 +51,8 @@ pub const ACCOUNT_ANTIGRAVITY_ADMITTED: Key<Vec<String>> =
 pub const ACCOUNT_ANTIGRAVITY_ORCHESTRATOR_GRANTS: Key<Vec<String>> =
     Key::new(Scope::Service, "accounts.antigravity_orchestrator_grants");
 pub const ACCOUNT_QUOTA_HOLDS: Key<bool> = Key::new(Scope::Service, "accounts.quota_holds");
+pub const ACCOUNT_HOLD_AFTER_RESTORE: Key<bool> =
+    Key::new(Scope::Service, "accounts.hold_after_restore");
 pub const ACCOUNT_MACHINE_BROWSER: Key<bool> = Key::new(Scope::Service, "accounts.machine_browser");
 pub const BROWSERS_DEFAULT_MACHINE: Key<String> =
     Key::new(Scope::Service, "browsers.default_machine");
@@ -383,6 +385,13 @@ Requires the pilot switch too. All admits desktop Blink and desktop/mobile WebKi
         default: Value::Bool(true),
         reload: Reload::Live,
         doc: "Hold each refused quota group of an Antigravity account by itself.\nOff, a second group's refusal parks the whole account until the later reset.\nSwitching either way needs no repair; the account-wide limit is always recorded.",
+    },
+    Field {
+        key: "accounts.hold_after_restore",
+        kind: Kind::Bool,
+        default: Value::Bool(false),
+        reload: Reload::Live,
+        doc: "Hold every named Claude account when a start finds that the main Store or the\nHome ledger was restored from a backup, or cannot tell. Only the owner's clear\nreleases an account. Switching this off releases nothing.\nSwitching this on holds every named Claude account at once if a file was ever\nrestored before and these holds have not dealt with it, however long ago.\nLook at the Home diagnostics first: `origins` names the last restore of each\nfile. Without a Home, or with PostgreSQL, no restore of the main Store is seen:\nthe accounts are held once, and a later restore holds nothing.",
     },
     Field {
         key: "accounts.antigravity_admission",
