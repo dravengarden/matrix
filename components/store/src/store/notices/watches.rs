@@ -1,19 +1,19 @@
 //! The watches that the actor `notices:<session>` keeps: "tell me when the turn
 //! of my message to another session ends". The sender is the session that waits.
 //!
-//! No row moves. A watch ends after a day at most, so those of the main Store
-//! end there. From the mark on, it takes no new ones.
-use std::path::Path;
-
-use anyhow::{Context as _, Result, anyhow, ensure};
+//! Those of the main Store move with the notices, each as it is.
+use anyhow::{Context as _, Result, bail, ensure};
 use rusqlite::{Row, params};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 
 use crate::{
-    actor_ledger::{Connection, CoreTables, CoreTx, Ledger},
+    actor_ledger::{Connection, CoreTables, CoreTx},
+    agent_model::PEER_NOTICE_PREFIX,
     ledger_format,
     store::{
         StorageBackend, Store,
+        agent_api_operations::peer_watches::PeerWatch,
         ledger_place::{Domain, Place},
     },
 };
@@ -181,78 +181,151 @@ pub fn remove(tx: &Tx<'_>, sender: &str, target: &str, prompt: &str) -> Result<(
     Ok(())
 }
 
+/// The ID of the lease that both sessions of a watch hold.
+#[must_use]
+pub fn work_id(sender: &str, target: &str, prompt: &str) -> String {
+    let key = serde_json::to_vec(&(sender, target, prompt)).expect("watch keys serialize");
+    format!("{:x}", Sha256::digest(key))
+}
+
+/// How a watch of the main Store ended (`peer_notices/recovery.rs`). Only what the
+/// ledger has a place for can move.
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum Ended {
+    Discard,
+    Notice {
+        key: String,
+        text: String,
+        // What a call that waits is told. Nobody waits any more.
+        #[serde(default, rename = "outcome")]
+        _outcome: Option<String>,
+        #[serde(default, rename = "detail")]
+        _detail: Option<String>,
+        #[serde(default)]
+        startup_failure_seq: Option<u64>,
+        #[serde(default)]
+        batch_cmid: Option<String>,
+        #[serde(default)]
+        batch_members: Vec<serde_json::Value>,
+    },
+}
+
+/// A reminder that was given.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Given {
+    cmid: String,
+    kind: String,
+    ids: Vec<String>,
+}
+
+/// The same watch for the ledger. What the last Controller had only in memory is
+/// gone, as it is today: who waits for a result, and which reminders wait.
+fn as_it_is(old: PeerWatch) -> Result<(String, Watch)> {
+    let key = format!("{}:{}", old.target, old.prompt);
+    let result = match &old.terminal {
+        None => None,
+        Some(ended) => match serde_json::from_str(ended)? {
+            Ended::Discard => bail!("it has ended"),
+            Ended::Notice {
+                startup_failure_seq: Some(_),
+                ..
+            } => bail!("a failed start waits for its cleanup"),
+            Ended::Notice {
+                key: other,
+                batch_cmid,
+                batch_members,
+                ..
+            } if other != key || batch_cmid.is_some() || !batch_members.is_empty() => {
+                bail!("its notice has another ID")
+            }
+            // A start does not wait any longer for the others, so it does not
+            // matter since when this one waits.
+            Ended::Notice { text, .. } => Some((text, old.started_at_ms)),
+        },
+    };
+    let given: Vec<Given> = serde_json::from_str(&old.reminders)?;
+    let mut reminders = Reminders::default();
+    for one in given {
+        ensure!(
+            one.kind == "idle" && one.ids.is_empty(),
+            "a reminder of another kind"
+        );
+        let number = one
+            .cmid
+            .strip_prefix(&format!("{PEER_NOTICE_PREFIX}{key}:r"));
+        let number = number.and_then(|number| number.parse().ok());
+        let number: usize = number.context("a reminder with another ID")?;
+        reminders.sent = reminders.sent.max(number);
+        reminders.idle = true;
+    }
+    let watch = Watch {
+        work: work_id(&old.sender, &old.target, &old.prompt),
+        target: old.target,
+        prompt: old.prompt,
+        owner: old.owner,
+        kind: old.kind,
+        started_at_ms: old.started_at_ms,
+        sender_born_ms: old.sender_created_at_ms,
+        target_born_ms: old.target_created_at_ms,
+        offered: false,
+        result,
+        reminders,
+    };
+    Ok((old.sender, watch))
+}
+
 impl Domain for WatchTables {
     const FORMAT: u32 = ledger_format::WATCHES;
-    type Rows = ();
+    /// Each with the session that waits.
+    type Rows = Vec<(String, Watch)>;
 
     fn place(store: &Store) -> &Place<Self> {
         &store.moved.watches
     }
 
-    fn read_main(store: &Store) -> impl Future<Output = Result<()>> + Send {
-        std::future::ready(match &store.backend {
-            StorageBackend::Sqlite(_) => Ok(()),
-            StorageBackend::Postgres(_) => Err(anyhow!("only the watches of a SQLite Store move")),
-        })
+    async fn read_main(store: &Store) -> Result<Self::Rows> {
+        ensure!(
+            matches!(store.backend, StorageBackend::Sqlite(_)),
+            "only the watches of a SQLite Store move"
+        );
+        let mut all = Vec::new();
+        for old in store.peer_watches().await? {
+            let name = format!("the watch of {} on {}", old.sender, old.target);
+            all.push(as_it_is(old).with_context(|| format!("{name} cannot move"))?);
+        }
+        let key = |(sender, watch): &(String, Watch)| {
+            (sender.clone(), watch.target.clone(), watch.prompt.clone())
+        };
+        all.sort_by_key(key);
+        // Two Controllers in a row can have left the same one.
+        ensure!(
+            all.windows(2).all(|two| key(&two[0]) != key(&two[1])),
+            "two watches of the same prompt cannot move"
+        );
+        Ok(all)
     }
 
-    fn read(_: &Connection) -> Result<()> {
-        Ok(())
+    fn read(db: &Connection) -> Result<Self::Rows> {
+        let mut query =
+            db.prepare("SELECT DISTINCT sender FROM core_watches_rows ORDER BY sender")?;
+        let senders = query.query_map([], |row| row.get(0))?;
+        let mut all = Vec::new();
+        for sender in senders {
+            let sender: String = sender?;
+            let watches = of(db, &sender)?.into_iter();
+            all.extend(watches.map(|watch| (sender.clone(), watch)));
+        }
+        Ok(all)
     }
 
-    fn write(tx: &Tx<'_>, (): &(), at_ms: i64) -> Result<()> {
+    fn write(tx: &Tx<'_>, rows: &Self::Rows, at_ms: i64) -> Result<()> {
+        for (sender, watch) in rows {
+            put(tx, sender, watch)?;
+        }
         tx.execute("INSERT INTO core_watches_moved VALUES(1,?)", [at_ms])?;
         Ok(())
-    }
-}
-
-impl Store {
-    /// From here on, new watches are kept in the ledger of the open Home. Those
-    /// of the main Store can still change and end.
-    ///
-    /// # Errors
-    /// `rollback_release_unverified` until this release and this host allow it.
-    /// A failure leaves new watches in the main Store.
-    pub async fn move_watches(&self, home: &Path, ledger: &Ledger, floor: &Path) -> Result<()> {
-        self.move_watches_as(home, ledger, floor, ledger_format::WRITES)
-            .await
-    }
-
-    /// The move of a later release, which writes the format.
-    ///
-    /// # Errors
-    /// Like `move_watches`.
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn move_watches_for_test(
-        &self,
-        home: &Path,
-        ledger: &Ledger,
-        floor: &Path,
-    ) -> Result<()> {
-        self.move_watches_as(home, ledger, floor, &[ledger_format::WATCHES])
-            .await
-    }
-
-    async fn move_watches_as(
-        &self,
-        home: &Path,
-        ledger: &Ledger,
-        floor: &Path,
-        writes: &'static [u32],
-    ) -> Result<()> {
-        ensure!(
-            writes.contains(&ledger_format::WATCHES)
-                && ledger_format::reader_floor(floor) >= ledger_format::WATCHES,
-            "rollback_release_unverified"
-        );
-        if self.stay::<WatchTables>().await?.home().is_some() {
-            return Ok(());
-        }
-        self.fence_moved::<WatchTables>(&["peer_watches"], &["INSERT"])
-            .await?;
-        self.move_domain::<WatchTables>(home, ledger, floor, writes)
-            .await
-            .context("new watches stay in the main Store")
     }
 }
 

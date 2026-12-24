@@ -40,7 +40,7 @@ type Planned = HashMap<String, (Option<Start>, usize)>;
 
 /// Answers each start as planned, and counts them.
 #[derive(Clone, Default)]
-struct Machine(Arc<Mutex<Planned>>);
+pub(super) struct Machine(Arc<Mutex<Planned>>);
 
 impl EffectHandler for Machine {
     fn dispatch(&self, request: EffectRequest) -> BoxFuture<'_, Result<EffectReply>> {
@@ -83,13 +83,13 @@ impl EffectHandler for Machine {
     }
 }
 
-async fn tasks_home(path: &Path) -> Result<Arc<Host>> {
+pub(super) async fn tasks_home(path: &Path) -> Result<Arc<Host>> {
     let host = home(path).await?.with_rust_actor(TaskActor);
     host.ledger().install_core::<TaskTables>()?;
     Ok(Arc::new(host))
 }
 
-async fn say(host: &Host, op: &str, id: &str, task: Task) -> Result<task_actor::Reply> {
+pub(super) async fn say(host: &Host, op: &str, id: &str, task: Task) -> Result<task_actor::Reply> {
     let actor = format!("task:{id}");
     let turn = Turn {
         component: Some("tasks"),
@@ -105,7 +105,7 @@ fn command(host: &Host, id: &str) -> Option<task_rows::Entry> {
 }
 
 /// Send what is waiting to be sent, until every start has its outcome.
-async fn run_starts(host: &Arc<Host>, handler: impl EffectHandler) -> Result<()> {
+pub(super) async fn run_starts(host: &Arc<Host>, handler: impl EffectHandler) -> Result<()> {
     let handlers = EffectHandlers::default().with("tasks", START, handler);
     let (stop, stopped) = watch::channel(false);
     let running = tokio::spawn(host.clone().run_effects(handlers, stopped));
@@ -175,7 +175,7 @@ fn begin_as(session: &str, operation: &str, args: &str) -> Begin {
     }
 }
 
-async fn main_store(dir: &Path) -> Result<Store> {
+pub(super) async fn main_store(dir: &Path) -> Result<Store> {
     let url = format!("sqlite://{}?mode=rwc", dir.join("main.sqlite").display());
     let store = Store::connect(&url, dir.join("artifacts")).await?;
     store.migrate().await?;
@@ -184,7 +184,7 @@ async fn main_store(dir: &Path) -> Result<Store> {
     Ok(store)
 }
 
-fn report(id: &str, status: TerminalStatus, clean: bool, step: usize) -> TerminalReport {
+pub(super) fn report(id: &str, status: TerminalStatus, clean: bool, step: usize) -> TerminalReport {
     TerminalReport {
         command_id: id.into(),
         session_id: "s".into(),
@@ -204,16 +204,32 @@ fn report(id: &str, status: TerminalStatus, clean: bool, step: usize) -> Termina
 }
 
 /// Both sides, and what the test knows about them.
-struct Pair {
+pub(super) struct Pair {
     store: Store,
     host: Arc<Host>,
-    machine: Machine,
+    pub(super) machine: Machine,
     ids: Vec<String>,
     /// Those whose session was never asked to keep a lease for them.
     turns: usize,
 }
 
 impl Pair {
+    pub(super) fn new(store: Store, host: Arc<Host>) -> Self {
+        Self {
+            store,
+            host,
+            machine: Machine::default(),
+            ids: Vec::new(),
+            turns: 0,
+        }
+    }
+
+    /// Both sides have this command already.
+    pub(super) fn knows(&mut self, id: &str) {
+        self.ids.push(id.into());
+        self.machine.0.lock().insert(id.into(), (None, 0));
+    }
+
     async fn say(&mut self, id: &str, task: Task) -> Result<task_actor::Reply> {
         self.turns += 1;
         say(&self.host, &format!("op/{}", self.turns), id, task).await
@@ -313,7 +329,7 @@ impl Pair {
     }
 
     /// What a Machine or a caller says about a command that is known.
-    async fn hear(&mut self, id: &str, task: Task) -> Result<()> {
+    pub(super) async fn hear(&mut self, id: &str, task: Task) -> Result<()> {
         let now = chrono::Utc::now().timestamp_millis();
         let record = self.main(id).await?;
         let end = match &task {
@@ -371,7 +387,7 @@ impl Pair {
 
     /// Both sides have the same commands and notices, and the session has a
     /// lease for exactly those that still need it.
-    async fn compare(&self, case: &str) -> Result<BTreeSet<String>> {
+    pub(super) async fn compare(&self, case: &str) -> Result<BTreeSet<String>> {
         arrive(&self.host).await?;
         assert!(self.host.parked_deliveries(10)?.is_empty(), "{case}");
         let session = session(&self.host, "session:s");
@@ -462,13 +478,8 @@ async fn a_command_does_what_it_does_today() -> Result<()> {
     for seed in 0..25 {
         let mut rng = StdRng::seed_from_u64(seed);
         let (main, ledger) = (tempdir()?, tempdir()?);
-        let mut pair = Pair {
-            store: main_store(main.path()).await?,
-            host: tasks_home(ledger.path()).await?,
-            machine: Machine::default(),
-            ids: Vec::new(),
-            turns: 0,
-        };
+        let store = main_store(main.path()).await?;
+        let mut pair = Pair::new(store, tasks_home(ledger.path()).await?);
         for step in 0..45 {
             let picked = (!pair.ids.is_empty()).then(|| rng.gen_range(0..pair.ids.len()));
             let picked = picked.map(|at| pair.ids[at].clone());

@@ -1,6 +1,11 @@
 //! The notices and watches of a session beside a made-up session, over a real ledger. The
 //! made-up one keeps the contract of `matrix_session_rules::work`.
 use std::collections::{BTreeMap, BTreeSet};
+use std::pin::Pin;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 
 use rand::{Rng as _, SeedableRng as _, rngs::StdRng};
 use serde::Deserialize;
@@ -15,17 +20,21 @@ use crate::server::notice_actor::{Because, Command, Message, NoticeActor, Notice
 use crate::store::NoticeDeliveryState as State;
 use crate::store::notices::ledger::{self as rows, Entry, NoticeTables};
 use crate::store::notices::rules::Step;
+use crate::store::notices::start::{NoticeCommands, Verdict};
 use crate::store::notices::watches::{MOST, WatchTables};
 
 const ACTOR: &str = "notices:s";
 const SESSION: &str = "session:s";
 
+pub(crate) mod calls;
+mod moved;
 mod tasks;
+mod workflows;
 
 struct FakeSession;
 
 #[derive(Default, Serialize, Deserialize)]
-struct Sessions {
+pub(crate) struct Sessions {
     refuse: Option<Refusal>,
     clear_generation: u64,
     taken: BTreeSet<String>,
@@ -33,10 +42,10 @@ struct Sessions {
     /// Every prompt that left, or may have left.
     sent: Vec<String>,
     /// Every notice that it queued, with its text.
-    told: Vec<(String, String)>,
+    pub(crate) told: Vec<(String, String)>,
     /// The leases that it was asked for.
     held: BTreeSet<String>,
-    ended: BTreeSet<String>,
+    pub(crate) ended: BTreeSet<String>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -72,6 +81,8 @@ enum Does {
         nth: usize,
     },
     Clear,
+    /// The worker that was to get this notice is lost.
+    Lose(String),
 }
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -176,6 +187,20 @@ impl Sessions {
         })
     }
 
+    fn lose(&mut self, notice: String) -> Option<Report> {
+        let held = self.notices.get_mut(&notice)?;
+        if !matches!(held.state, NoticeState::Waiting | NoticeState::Sending) {
+            return None;
+        }
+        held.set(NoticeState::Unconfirmed);
+        self.sent.push(notice.clone());
+        Some(Report::State {
+            state: held.state,
+            revision: held.revision,
+            notice,
+        })
+    }
+
     fn clear(&mut self) -> Vec<Report> {
         self.clear_generation += 1;
         let waiting = self.notices.iter_mut();
@@ -228,8 +253,10 @@ impl RustActor for FakeSession {
                 all.advance(how, nth).into_iter().collect()
             }
             ActorInput::Command(Does::Clear) => all.clear(),
+            ActorInput::Command(Does::Lose(notice)) => all.lose(notice).into_iter().collect(),
             ActorInput::Delivered(Delivered::Message { from, payload }) => {
-                assert!(from.starts_with("notices:") || from.starts_with("task:"));
+                let known = ["notices:", "task:", "call:", "workflow:"];
+                assert!(known.iter().any(|prefix| from.starts_with(prefix)));
                 let Message { operation, command } = serde_json::from_value(payload)?;
                 assert_eq!(operation, command.operation_id(&id));
                 let answer = if all.taken.contains(&operation) {
@@ -299,8 +326,32 @@ async fn session_does(host: &Host, op: &str, does: Does) -> Result<()> {
     Ok(())
 }
 
+type Said<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
+
+/// The way from the Store to the actors.
+pub(crate) struct Decides(pub(crate) Arc<Host>, pub(crate) AtomicUsize);
+
+impl NoticeCommands for Decides {
+    fn decide<'a>(&'a self, open: &'a rows::Open, verdict: Verdict) -> Said<'a, bool> {
+        let command = Command::Decide {
+            notice: open.entry.id.clone(),
+            seen: open.entry.notice.clone(),
+            verdict,
+        };
+        Box::pin(async move { Ok(self.give(&open.session, &command).await? == Reply::Done) })
+    }
+}
+
+impl Decides {
+    pub(crate) async fn give(&self, session: &str, command: &Command) -> Result<Reply> {
+        let turn = self.1.fetch_add(1, Ordering::Relaxed);
+        let actor = format!("notices:{session}");
+        give_to(&self.0, &actor, &format!("decide/{turn}"), command).await
+    }
+}
+
 /// Nothing is left to deliver, and no wake is waited for.
-async fn settle(host: &Host) -> Result<()> {
+pub(crate) async fn settle(host: &Host) -> Result<()> {
     loop {
         due_now(host)?;
         if host.deliver_due().await? == 0 {
@@ -358,7 +409,7 @@ fn sessions(host: &Host) -> Sessions {
     session(host, SESSION)
 }
 
-fn session(host: &Host, actor: &str) -> Sessions {
+pub(crate) fn session(host: &Host, actor: &str) -> Sessions {
     let state = host.actor_state(actor, AUTH.owner_scope).unwrap();
     state
         .map(|state| serde_json::from_value(state).unwrap())
@@ -368,13 +419,15 @@ fn session(host: &Host, actor: &str) -> Sessions {
 /// The entry says what the session says.
 fn agree(entry: &Entry, state: NoticeState, case: &str) {
     let (now, reason) = (entry.notice.state, entry.notice.reason.as_deref());
+    let read = entry.withdraw.is_some();
     match state {
         NoticeState::Waiting | NoticeState::Sending | NoticeState::Sent { .. } => {
             assert_eq!(now, State::Enqueued, "{case}");
             let over = state == NoticeState::Sent { turn_over: true };
             assert_eq!(entry.turn_over, over, "{case}");
         }
-        NoticeState::Unconfirmed => {
+        // Nobody needs to look at it once the result was read.
+        NoticeState::Unconfirmed if !read => {
             assert_eq!(
                 (now, reason),
                 (State::Unknown, Some("dispatch_unconfirmed")),
@@ -386,7 +439,7 @@ fn agree(entry: &Entry, state: NoticeState, case: &str) {
             (State::Consumed, Some("session_cleared")),
             "{case}"
         ),
-        NoticeState::Withdrawn => {
+        NoticeState::Withdrawn | NoticeState::Unconfirmed => {
             assert_eq!(
                 (now, reason),
                 (State::Consumed, Some("result_read")),
