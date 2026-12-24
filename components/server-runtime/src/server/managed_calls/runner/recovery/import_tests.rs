@@ -302,8 +302,13 @@ async fn compare(seed: u64, crash: Option<&'static str>) -> Result<BTreeSet<Stri
     }
     let keys = |all: Vec<crate::store::task_notifications::Intent>| -> BTreeSet<_> {
         let all = all.into_iter();
-        all.map(|one| (one.dedupe_key, one.owner_user_id, one.marker))
-            .collect()
+        // The marker is the time of the end. Both sides end a call at their own time.
+        all.map(|one| {
+            let ended_before = one.marker.parse::<i64>().is_ok_and(|at| at < now);
+            let marker = if ended_before { one.marker } else { "now".into() };
+            (one.dedupe_key, one.owner_user_id, marker)
+        })
+        .collect()
     };
     let expected = keys(old.store().due_intents(i64::MAX, 1000).await?);
     let mut found = keys(new.store().due_intents(i64::MAX, 1000).await?);
@@ -314,8 +319,15 @@ async fn compare(seed: u64, crash: Option<&'static str>) -> Result<BTreeSet<Stri
     Ok(reached)
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn imported_calls_recover_as_they_do_today() -> Result<()> {
+/// The futures of a runner are too large for the stack of a test in a debug build.
+#[test]
+fn imported_calls_recover_as_they_do_today() -> Result<()> {
+    let run = || tokio::runtime::Runtime::new()?.block_on(recover_all());
+    let thread = std::thread::Builder::new().stack_size(16 << 20);
+    thread.spawn(run)?.join().expect("the test ends")
+}
+
+async fn recover_all() -> Result<()> {
     let mut reached = BTreeSet::new();
     for seed in 0..12 {
         reached.extend(compare(seed, None).await?);

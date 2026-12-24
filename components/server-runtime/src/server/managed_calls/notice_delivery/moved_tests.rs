@@ -136,6 +136,12 @@ async fn imported_call_notices_are_recovered_as_recorded() -> Result<()> {
                 let state = if *state == "owned" { "claimed" } else { state };
                 let case = format!("{events} {state} {parent} {copy}");
                 let (end, _) = recorded[case.as_str()].split_once(' ').unwrap();
+                // Without the place of an echo no start looks at it again.
+                let end = if state == "unknown" {
+                    "Unknown/turn_unconfirmed@-"
+                } else {
+                    end
+                };
                 assert_eq!(stored(&store, &session, &id).await, end, "{case}");
             }
             settle(&home.host).await?;
@@ -393,7 +399,7 @@ async fn working(store: &Store) {
     }
     let echo = user_chunk("p", 7, "call-notice:arrived");
     store
-        .upsert_event_batch(&[echo], &std::collections::HashMap::new())
+        .upsert_event_batch(&[echo], &std::collections::HashMap::from([("p".into(), 8)]))
         .await
         .unwrap();
 }

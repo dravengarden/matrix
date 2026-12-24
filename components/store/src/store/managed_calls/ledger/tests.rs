@@ -74,6 +74,7 @@ async fn history(store: &Store, rng: &mut StdRng) -> Vec<Record> {
         let next = match all[at].state {
             State::Queued if rng.gen_bool(0.5) => State::Starting,
             State::Starting if rng.gen_bool(0.5) => State::Running,
+            State::Running if rng.gen_bool(0.3) => State::WaitingInput,
             _ => next,
         };
         let mut next = managed_call_in(&all[at], next, step);
