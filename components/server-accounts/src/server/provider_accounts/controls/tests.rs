@@ -803,6 +803,7 @@ async fn the_first_dispatch_after_a_rate_limit_ends_resumes_the_account() {
 }
 
 mod logout_tests;
+mod lost_row_tests;
 mod outage_tests;
 mod quota_hold_tests;
 mod rate_limit_tests;
