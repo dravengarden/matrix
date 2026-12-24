@@ -119,58 +119,6 @@ impl Store {
         Ok(owners)
     }
 
-    /// Cancel every pending Service reset of a retired card lane, each with
-    /// its audit row in the same transaction, so a rolled-back Controller can
-    /// never fire one. Returns the lanes it cancelled. Idempotent.
-    pub async fn cancel_retired_resets(
-        &self,
-        lanes: &[String],
-        now_ms: i64,
-    ) -> Result<Vec<String>> {
-        macro_rules! cancel {
-            ($db:expr, $lane:expr) => {async {
-                let mut tx = sql::begin(&$db.pool).await?;
-                let deleted = sql::query("DELETE FROM scheduled_provider_actions WHERE provider=$1")
-                    .bind($lane)
-                    .execute(&mut *tx)
-                    .await?
-                    .rows_affected();
-                if deleted > 0 {
-                    sql::query(
-                        "INSERT INTO provider_action_logs (provider,action,trigger,status,phase,message,created_at_ms) \
-                         VALUES ($1,'rate_limit_reset','scheduled','cancelled','timer',$2,$3)",
-                    )
-                    .bind($lane)
-                    .bind("Scheduled reset cancelled: the legacy default card is retired")
-                    .bind(now_ms)
-                    .execute(&mut *tx)
-                    .await?;
-                }
-                sql::commit(tx).await?;
-                anyhow::Ok(deleted > 0)
-            }.await};
-        }
-        // Every lane is attempted; any failure fails the whole call.
-        let (mut cancelled, mut failed) = (Vec::new(), Vec::new());
-        for lane in lanes {
-            let done = match &self.backend {
-                StorageBackend::Postgres(db) => cancel!(db, lane),
-                StorageBackend::Sqlite(db) => cancel!(db, lane),
-            };
-            match done {
-                Ok(true) => cancelled.push(lane.clone()),
-                Ok(false) => {}
-                Err(error) => failed.push(format!("{lane}: {error:#}")),
-            }
-        }
-        anyhow::ensure!(
-            failed.is_empty(),
-            "cancelling retired reset schedules failed ({})",
-            failed.join("; ")
-        );
-        Ok(cancelled)
-    }
-
     /// The enrolled, non-revoked Machines a Service credential is delivered
     /// to, each with its enrollment identity (its encryption key's digest): a
     /// placeholder row without enrollment keys is no recipient.

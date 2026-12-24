@@ -20,7 +20,8 @@ use super::{directory, text};
 use crate::model::Envelope;
 use crate::store::Store;
 use crate::store::fixtures::TranscriptHome;
-use crate::store::transcripts::Find;
+use crate::store::transcript_source::MOVABLE;
+use crate::store::transcripts::{Find, Transcript};
 use crate::transcript::import::{
     Gate, Handover, Moving, Pace, Returning, copies, drop_copy, is_moved,
 };
@@ -155,9 +156,17 @@ struct Session {
     gone: bool,
 }
 
-/// Copy the sessions that used nothing but Codex. The columns with names, paths,
+/// The Provider whose sessions take part. None with an Anthropic account may.
+fn provider() -> String {
+    let provider = std::env::var("MATRIX_REHEARSAL_PROVIDER");
+    let provider = provider.unwrap_or_else(|_| "codex".to_owned());
+    assert!(["codex", "antigravity"].contains(&provider.as_str()));
+    provider
+}
+
+/// Copy the sessions that used nothing but this Provider. The columns with names, paths,
 /// titles, accounts, drafts and native IDs stay empty.
-fn copy_sessions(from: &str, to: &Path, limit: usize) -> Result<Vec<Session>> {
+fn copy_sessions(from: &str, provider: &str, to: &Path, limit: usize) -> Result<Vec<Session>> {
     let db = Connection::open(to)?;
     db.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER, false)?;
     db.pragma_update(None, "foreign_keys", false)?;
@@ -167,11 +176,11 @@ fn copy_sessions(from: &str, to: &Path, limit: usize) -> Result<Vec<Session>> {
     let mut query = db.prepare(
         "SELECT s.id, count(*), sum(octet_length(e.payload))
          FROM live.sessions s JOIN live.events e ON e.session_id=s.id
-         WHERE s.provider='codex' AND NOT EXISTS (SELECT 1 FROM live.session_agents a
-             WHERE a.session_id=s.id AND a.provider<>'codex')
+         WHERE s.provider=?2 AND NOT EXISTS (SELECT 1 FROM live.session_agents a
+             WHERE a.session_id=s.id AND a.provider<>?2)
          GROUP BY s.id ORDER BY 3 LIMIT ?1",
     )?;
-    let found = query.query_map([i64::try_from(limit)?], |row| {
+    let found = query.query_map((i64::try_from(limit)?, provider), |row| {
         Ok((row.get(0)?, row.get(1)?, row.get(2)?))
     })?;
     let found: Vec<(String, i64, i64)> = found.collect::<Result<_, _>>()?;
@@ -223,6 +232,16 @@ fn copy_sessions(from: &str, to: &Path, limit: usize) -> Result<Vec<Session>> {
             gone,
         });
     }
+    // A fork that takes no part still keeps the rows that it shows.
+    db.execute(
+        "INSERT INTO main.sessions(id,provider,machine_id,cwd,title,origin,status,next_seq,
+             created_at_ms,updated_at_ms)
+         SELECT id,'elsewhere','rehearsal','/','',origin,'exited',0,created_at_ms,updated_at_ms
+         FROM live.sessions WHERE deleted_at_ms IS NULL
+           AND id IN (SELECT child_session_id FROM main.session_lineage_edges)
+           AND id NOT IN (SELECT id FROM main.sessions)",
+        [],
+    )?;
     db.execute("DETACH live", [])?;
     Ok(sessions)
 }
@@ -234,31 +253,48 @@ const PARTS: [&str; 3] = ["rows", "anchors", "tail"];
 
 async fn shown(store: &Store, session: &Session) -> Result<Shown> {
     let (mut rows, mut anchors) = (Sha256::new(), Sha256::new());
-    let mut all = vec![store.transcript(&session.id).await?];
+    let own = store.transcript(&session.id).await?;
+    digest(own, &mut rows, &mut anchors).await?;
+    // One after the other: the ledger has four connections for readers.
     for fork in &session.forks {
-        all.push(store.forked_transcript(&session.id, fork).await?);
-    }
-    for mut transcript in all {
-        for row in transcript.find(&Find::default()).await? {
-            rows.update(row.seq.to_be_bytes());
-            rows.update(row.at_ms.to_be_bytes());
-            rows.update(row.payload.to_string());
-        }
-        for (key, row) in transcript.anchored("", 0, 1_000_000).await? {
-            // Only a note of the main Store that its anchors are complete.
-            if key != BACKFILL_SENTINEL {
-                anchors.update(key);
-                anchors.update(row.seq.to_be_bytes());
-            }
-        }
-        let bounds = transcript.bounds(0..u64::MAX).await?;
-        rows.update(format!("{:?}", (bounds.count, bounds.first, bounds.last)));
+        let beginning = store.forked_transcript(&session.id, fork).await?;
+        digest(beginning, &mut rows, &mut anchors).await?;
     }
     let count = store.transcript(&session.id).await?;
     let count = { count }.bounds(0..u64::MAX).await?.count;
     let tail = store.load_restore_tail(&session.id, count).await?;
     let tail = format!("{:?} {}", tail.events, tail.reached_start);
     Ok([rows, anchors, Sha256::new_with_prefix(tail)].map(|hash| hash.finalize().into()))
+}
+
+/// Only what one fork shows of the session.
+async fn beginning(store: &Store, session: &str, fork: &str) -> Result<[[u8; 32]; 2]> {
+    let (mut rows, mut anchors) = (Sha256::new(), Sha256::new());
+    let beginning = store.forked_transcript(session, fork).await?;
+    digest(beginning, &mut rows, &mut anchors).await?;
+    Ok([rows, anchors].map(|hash| hash.finalize().into()))
+}
+
+async fn digest(
+    mut transcript: Transcript<'_>,
+    rows: &mut Sha256,
+    anchors: &mut Sha256,
+) -> Result<()> {
+    for row in transcript.find(&Find::default()).await? {
+        rows.update(row.seq.to_be_bytes());
+        rows.update(row.at_ms.to_be_bytes());
+        rows.update(row.payload.to_string());
+    }
+    for (key, row) in transcript.anchored("", 0, 1_000_000).await? {
+        // Only a note of the main Store that its anchors are complete.
+        if key != BACKFILL_SENTINEL {
+            anchors.update(key);
+            anchors.update(row.seq.to_be_bytes());
+        }
+    }
+    let bounds = transcript.bounds(0..u64::MAX).await?;
+    rows.update(format!("{:?}", (bounds.count, bounds.first, bounds.last)));
+    Ok(())
 }
 
 /// What a start learns about each session, but for its content.
@@ -442,6 +478,15 @@ impl World {
             let shown = shown(&self.store, other).await;
             before.extend(self.seen.done("read before a purge", shown));
         }
+        let mut beginnings = Vec::new();
+        for (session, _) in &there {
+            for fork in &session.forks {
+                let shown = beginning(&self.store, &session.id, fork).await;
+                if let Some(shown) = self.seen.done("read a fork before a purge", shown) {
+                    beginnings.push((&session.id, fork, shown));
+                }
+            }
+        }
         for id in &ids {
             self.store.delete_session(id).await.unwrap();
             let long_ago = "UPDATE sessions SET deleted_at_ms=1 WHERE id=?1";
@@ -486,6 +531,12 @@ impl World {
                 .compare("rows left after a purge", &left, &[0, 0, 0]);
         }
         say(&format!("{kept} purged sessions have a fork"));
+        for (session, fork, before) in &beginnings {
+            let shown = beginning(&self.store, session, fork).await;
+            if let Some(after) = self.seen.done("read a fork after a purge", shown) {
+                self.seen.compare("a fork after a purge", before, &after);
+            }
+        }
         let mut read = 0;
         for (other, before) in others.iter().zip(&before) {
             let shown = shown(&self.store, other).await;
@@ -528,12 +579,13 @@ async fn rehearse(from: String, dir: &Path, limit: usize) -> Seen {
     let store = World::connect(&file).await.unwrap();
     store.migrate().await.unwrap();
     let began = Instant::now();
-    let to = file.clone();
-    let copied = tokio::task::spawn_blocking(move || copy_sessions(&from, &to, limit));
+    let (to, provider) = (file.clone(), provider());
+    let only = provider.clone();
+    let copied = tokio::task::spawn_blocking(move || copy_sessions(&from, &only, &to, limit));
     let mut sessions = copied.await.unwrap().unwrap();
     let sum = |of: fn(&Session) -> u64| sessions.iter().map(of).sum::<u64>();
     say(&format!(
-        "{} Codex sessions, {} rows, {} MB, the largest {} MB, copied in {:.1} s",
+        "{} {provider} sessions, {} rows, {} MB, the largest {} MB, copied in {:.1} s",
         sessions.len(),
         sum(|one| one.rows),
         sum(|one| one.bytes) / 1_000_000,
@@ -543,7 +595,7 @@ async fn rehearse(from: String, dir: &Path, limit: usize) -> Seen {
     let mut forks = 0;
     for session in &mut sessions {
         let head = store.transcript_head(&session.id).await.unwrap().unwrap();
-        assert_eq!(head.providers, ["codex"]);
+        assert_eq!(head.providers, [provider.as_str()]);
         session.forks = head.forks.into_iter().map(|(fork, _)| fork).collect();
         forks += session.forks.len();
     }
@@ -553,6 +605,11 @@ async fn rehearse(from: String, dir: &Path, limit: usize) -> Seen {
     // It writes the floor that this release asks for.
     let _ = home.gate();
     let gate = Gate::new(home.path().join("floor.json"));
+    // Only this test may move one that the release does not.
+    let gate = gate.moving(match provider.as_str() {
+        "codex" => MOVABLE,
+        _ => &["antigravity"],
+    });
     let mut world = World {
         seen: Seen::default(),
         file,
@@ -644,20 +701,38 @@ async fn real_transcripts_move_there_and_back() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_rehearsal_takes_codex_only_and_finds_no_difference() {
     let old = Old::new().await;
-    for id in ["one", "two", "trashed", "deleted", "claude", "was-claude"] {
+    let taking_part = ["one", "two", "trashed", "deleted"];
+    let others = [
+        "claude",
+        "was-claude",
+        "fork-1",
+        "fork-2",
+        "fork-3",
+        "fork-4",
+    ];
+    for id in taking_part.into_iter().chain(others) {
         small(&old, id).await;
     }
-    let others = "UPDATE sessions SET provider='claude-code' WHERE id='claude';
+    let others = "UPDATE sessions SET provider='claude-code'
+                  WHERE id='claude' OR id LIKE 'fork-%';
                   UPDATE session_agents SET provider='claude-code' WHERE session_id='was-claude';
                   UPDATE sessions SET trashed_at_ms=1 WHERE id='trashed';
                   UPDATE sessions SET deleted_at_ms=1 WHERE id='deleted'";
     old.db.execute_batch(others).unwrap();
+    // More forks than the ledger has connections for readers. Those of another
+    // Provider take no part.
+    let forks = ["one", "claude", "fork-1", "fork-2", "fork-3"];
+    for fork in forks {
+        old.store.upsert_lineage_edge(&edge(fork, 2)).await.unwrap();
+    }
+    let parents = "UPDATE session_lineage_edges SET parent_session_id='two';
+                   UPDATE session_lineage_edges SET parent_session_id='trashed'
+                   WHERE child_session_id='fork-4'";
     old.store
-        .upsert_lineage_edge(&edge("one", 2))
+        .upsert_lineage_edge(&edge("fork-4", 2))
         .await
         .unwrap();
-    let parent = "UPDATE session_lineage_edges SET parent_session_id='two'";
-    assert_eq!(old.db.execute(parent, []).unwrap(), 1);
+    old.db.execute_batch(parents).unwrap();
     let dir = directory();
     let from = old.db.path().unwrap().to_owned();
     let seen = rehearse(from, dir.path(), 10).await;
@@ -668,7 +743,9 @@ async fn the_rehearsal_takes_codex_only_and_finds_no_difference() {
     }
     for (what, count) in [
         (("after a restore", "rows"), 2),
-        (("rows left after a purge", ""), 2),
+        // The other one has a fork.
+        (("rows left after a purge", ""), 1),
+        (("a fork after a purge", ""), 1),
         (("the others after a purge", "rows"), 2),
     ] {
         assert_eq!(seen.compared.get(&what), Some(&count), "{what:?}");

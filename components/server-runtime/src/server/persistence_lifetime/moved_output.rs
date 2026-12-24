@@ -34,7 +34,7 @@ impl Record for Later {
         Box::pin(async move { ledger.await?.load(session_id).await })
     }
 
-    fn commit(&self, commit: Arc<Commit>) -> Answer<()> {
+    fn commit(&self, commit: Arc<Commit>) -> Answer<usize> {
         let ledger = self.get();
         Box::pin(async move { Record::commit(&ledger.await?, commit).await })
     }

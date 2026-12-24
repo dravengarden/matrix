@@ -8,13 +8,13 @@ use std::{
 use anyhow::{Context as _, Result, bail, ensure};
 use rusqlite::{OptionalExtension as _, params};
 
-use super::{ReceivedIncident, merge_jsonb_values};
+use super::{ReceivedIncident, merge_jsonb_values, with_rows};
 use crate::{
     actor_ledger::{Connection, CoreTables, CoreTx, Ledger},
     ledger_format,
     store::{
         DomainPlace, RuntimeIncident, RuntimeIncidentWrite, StorageBackend, Store,
-        ledger_place::{Domain, Home, Place, Return},
+        ledger_place::{Condition, Domain, Home, Place, Return},
         observed_sql as sql, strip_nul, strip_nul_str,
     },
 };
@@ -178,6 +178,10 @@ impl Domain for SignalTables {
             .await?)
     }
 
+    async fn condition(store: &Store) -> Result<Condition> {
+        Ok(Box::new(with_rows::all_applied(store).await?))
+    }
+
     fn read(db: &Connection) -> Result<Vec<Row>> {
         rows(db, "ORDER BY id", [])
     }
@@ -200,7 +204,7 @@ impl Return for SignalTables {
             "INSERT INTO runtime_incidents ({COLUMNS})
              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)"
         );
-        let mut tx = sql::begin(sqlite(store)?).await?;
+        let mut tx = sql::immediate(sqlite(store)?, "runtime_incidents::return").await?;
         // The rows from before the move are older states of these.
         sql::query("DELETE FROM runtime_incidents")
             .execute(&mut *tx)
@@ -280,6 +284,16 @@ pub(super) async fn upsert(
     incident: &RuntimeIncidentWrite,
     machine: Option<String>,
 ) -> Result<()> {
+    let incident = incident.clone();
+    home.write::<SignalTables, _>(move |tx| upsert_in(tx, &incident, machine))
+        .await
+}
+
+pub(super) fn upsert_in(
+    tx: &CoreTx<'_, SignalTables>,
+    incident: &RuntimeIncidentWrite,
+    machine: Option<String>,
+) -> Result<()> {
     let clean = |text: &str| strip_nul_str(text).into_owned();
     let now = chrono::Utc::now().timestamp_millis();
     let mut update = incident.detail.clone();
@@ -306,39 +320,46 @@ pub(super) async fn upsert(
         recovered_at_ms: None,
         recovery_outcome: None,
     };
-    home.write::<SignalTables, _>(move |tx| {
-        let stored: Option<String> = tx
-            .query_row(
-                "SELECT detail FROM core_signal_incidents WHERE id=?",
-                [&row.id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let stored = stored.map(|text| serde_json::from_str(&text)).transpose()?;
-        row.detail = merge_jsonb_values(stored, update).to_string();
-        put(tx, &row)
-    })
-    .await
+    let stored: Option<String> = tx
+        .query_row(
+            "SELECT detail FROM core_signal_incidents WHERE id=?",
+            [&row.id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let stored = stored.map(|text| serde_json::from_str(&text)).transpose()?;
+    row.detail = merge_jsonb_values(stored, update).to_string();
+    put(tx, &row)
 }
 
 pub(super) async fn recover(
     home: &Arc<Home>,
     session: &str,
+    seq: i64,
     at_ms: i64,
     outcome: &str,
 ) -> Result<u64> {
     let (session, outcome) = (session.to_owned(), outcome.to_owned());
+    home.write::<SignalTables, _>(move |tx| recover_in(tx, &session, seq, at_ms, &outcome))
+        .await
+}
+
+pub(super) fn recover_in(
+    tx: &CoreTx<'_, SignalTables>,
+    session: &str,
+    seq: i64,
+    at_ms: i64,
+    outcome: &str,
+) -> Result<u64> {
     let now = chrono::Utc::now().timestamp_millis();
-    home.write::<SignalTables, _>(move |tx| {
-        let recovered = tx.execute(
-            "UPDATE core_signal_incidents SET state='recovered',recovered_at_ms=?,
+    let recovered = tx.execute(
+        "UPDATE core_signal_incidents SET state='recovered',recovered_at_ms=?,
                     recovery_outcome=?,updated_at_ms=?
-                 WHERE session_id=? AND source='controller' AND state='active'",
-            params![at_ms, outcome, now, session],
-        )?;
-        Ok(u64::try_from(recovered)?)
-    })
-    .await
+                 WHERE session_id=? AND source='controller' AND state='active'
+                     AND coalesce(json_extract(detail,'$.lifecycle_seq'),-1)<?",
+        params![at_ms, outcome, now, session, seq],
+    )?;
+    Ok(u64::try_from(recovered)?)
 }
 
 pub(super) async fn newest(home: &Arc<Home>, limit: i64) -> Result<Vec<RuntimeIncident>> {
@@ -424,7 +445,7 @@ impl Store {
     ///
     /// # Errors
     /// `rollback_release_unverified` until this release and this host allow
-    /// it, and while a transcript is in the ledger. A failure leaves them in
+    /// it, and while a row of a moved session is not applied. A failure leaves them in
     /// the main Store.
     pub async fn move_incidents(&self, home: &Path, ledger: &Ledger, floor: &Path) -> Result<()> {
         self.move_incidents_as(home, ledger, floor, ledger_format::WRITES)
@@ -438,15 +459,6 @@ impl Store {
         floor: &Path,
         writes: &'static [u32],
     ) -> Result<()> {
-        // A start applies the last rows of such a session before the Home is
-        // open, and would lose their incidents.
-        let moved = self.moved_sessions().await?;
-        ensure!(
-            moved.is_empty(),
-            "the transcripts of {} sessions are in the ledger, and this release does not \
-             store their incidents there",
-            moved.len()
-        );
         self.move_domain::<SignalTables>(home, ledger, floor, writes)
             .await
     }

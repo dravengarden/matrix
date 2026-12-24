@@ -116,12 +116,6 @@ pub const WRITES: &[u32] = &[
 /// The newest of `WRITES`; 0 while there is none.
 pub const WRITER: u32 = newest(WRITES);
 const _: () = assert!(WRITER <= READER, "a release reads every format it writes");
-// The commit of a transcript row does not store its incident yet, and a start would
-// lose it. See "Moving incidents" in the plan.
-const _: () = assert!(
-    !(has(WRITES, INCIDENTS) && has(WRITES, TRANSCRIPTS)),
-    "incidents and transcripts are not in the ledger together"
-);
 const _: () = assert!(
     READER < PROVISIONAL && WRITER < PROVISIONAL,
     "a provisional format is in no release"
@@ -153,17 +147,6 @@ const fn is_sequence(kinds: &[u32], reader: u32) -> bool {
         at += 1;
     }
     released + 1 == reader
-}
-
-const fn has(formats: &[u32], format: u32) -> bool {
-    let mut at = 0;
-    while at < formats.len() {
-        if formats[at] == format {
-            return true;
-        }
-        at += 1;
-    }
-    false
 }
 
 const fn newest(formats: &[u32]) -> u32 {

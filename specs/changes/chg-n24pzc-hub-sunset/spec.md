@@ -2496,8 +2496,8 @@ the row. The triage is in the digest's own file.
 
 - **Format** `INCIDENTS`. An older release would show old incidents as if they
   were all. Built, and neither read nor written by a release yet. It gets its number
-  only with the common commit below: a rollback may select every release that reads
-  the format, and without that commit a start would lose incidents.
+  only in a release with the common commit below: a rollback may select every release
+  that reads the format, and without that commit a start would lose incidents.
 - **The move** is a command, `matrix operator home-domains --domain incidents --to home`,
   with the steps of [the placement](domains.md#switching-the-placement). `--to main` is
   the way back at any time, with every incident since. It takes 7,700 rows with 2.5 MB
@@ -2512,22 +2512,27 @@ the row. The triage is in the digest's own file.
   `matrix_incident_writes_lost_total`. The event writer goes on. A lost recovery
   leaves the incident active until the session recovers again. While the main
   Store has the incidents, a failed write is repeated with the batch, as before.
-- **Moved sessions: a condition for this move.** Each start applies the last rows
-  of moved sessions (`moved_rows::catch_up`) before the Home is open, and would
-  pass over their incidents for good. So with `INCIDENTS` and `TRANSCRIPTS` both in use, the
-  ledger commit of a row also stores its incident. Not built. Until then the move is
-  refused once a transcript has moved, and a release with both formats in `WRITES` does
-  not compile. Whichever of the two is switched on second needs a release that does this:
-  - Recoveries go into the same commit, in the order of the rows.
-  - The write is known by session and event sequence and has the time of the event,
-    so the same row can come again.
+- **Moved sessions.** Each start applies the last rows of moved sessions
+  (`moved_rows::catch_up`) before the Home is open, and could not write their
+  incidents. So with incidents and transcripts both in the ledger, the commit of a
+  row also stores its incident (`runtime_incidents/with_rows.rs`). The two can move
+  in either order.
+  - The commit itself looks whether the ledger has the incidents, so a move of them
+    cannot come in between. The session's Machine is read from the main Store before
+    the commit, within 1 second or not at all.
+  - Recoveries go into the same commit, in the order of the rows. Only rows from the
+    stored position on count, so a repeated commit changes nothing.
   - An incident that fails for a reason of its own is rolled back alone, counted
     and logged, and the row is stored. If the whole commit fails, both come again.
-  - `Step::Incidents` then does nothing for a moved session. Until then an error in
-    the main Store keeps the position, and the rows are applied again.
+  - `Step::Incidents` then only notifies the owner. While the ledger cannot be read
+    it is an error, which keeps the position, and the rows are applied again.
   - The incidents move only when every moved session is caught up, that is, its
     `next_seq` is the position of the ledger. Before that the incident of a row can
-    be in neither place, and the import would miss it.
+    be in neither place. The commit of the move checks it and names the sessions that
+    are behind; the command can be repeated. A session that stays held therefore stops
+    this move until it is repaired or deleted.
+- **A recovery ends only incidents from before its own event**, in every place. It
+  can come again after a later crash of the same session, which is still open.
 - **One writer needs the row.** A broken usage event of a Machine is stored whole as
   an incident, and only then acknowledged, after which the Machine deletes it. The
   incident is the only copy. So this write still fails with the ledger, and the
@@ -2555,6 +2560,15 @@ the row. The triage is in the digest's own file.
 - Verified-by: `test:components/store/src/store/runtime_incidents/tests.rs::the_move_and_the_way_back_keep_every_incident`
 - Verified-by: `test:components/store/src/store/runtime_incidents/tests.rs::a_failing_ledger_costs_only_the_incident`
 - Verified-by: `test:components/store/src/store/runtime_incidents/tests.rs::a_ledger_that_hangs_holds_up_nobody_for_long`
+- Verified-by: `test:components/store/src/store/runtime_incidents/with_rows_tests.rs::a_commit_stores_the_incidents_of_its_rows_in_their_order`
+- Verified-by: `test:components/store/src/store/runtime_incidents/with_rows_tests.rs::an_incident_that_cannot_be_stored_costs_neither_its_row_nor_the_others`
+- Verified-by: `test:components/store/src/store/runtime_incidents/with_rows_tests.rs::a_refused_commit_leaves_no_incident`
+- Verified-by: `test:components/store/src/store/runtime_incidents/with_rows_tests.rs::the_incidents_wait_until_every_row_is_applied`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/with_incidents.rs::a_crash_before_the_notification_loses_no_incident`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/with_incidents.rs::a_crash_before_the_position_loses_no_incident`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/with_incidents.rs::the_transcript_can_move_after_the_incidents`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/with_incidents.rs::incidents_do_not_move_before_the_last_rows_are_applied`
+- Verified-by: `test:components/server-runtime/src/server/moved_rows_tests.rs::a_repeated_recovery_leaves_a_later_crash_open`
 - Verified-by: `test:components/server-runtime/src/server/persistence_tests.rs::transcripts_are_stored_while_the_home_of_incidents_is_missing`
 - Verified-by: `test:components/server-runtime/src/server/machine_events/usage_batch/tests.rs::broken_usage_waits_on_the_machine_until_its_incident_is_stored`
 
@@ -4175,7 +4189,9 @@ today as well. Therefore all Claude accounts start held after a restore, see
    | Machines: reads and status writes. Enrolment, revocation and the binding of the encryption key stay as they are | `store/machines/` | Built |
    | Admission policy and tool grants, with passive spend | `store/admission_ledger/`, `store/p10_management/`, `store/supply/tool_grants.rs` | Built |
    | Auth and push subscriptions. Only the source, the rows stay in the main tables | `store/auth/`, `store/push_subscriptions.rs` | Built |
-   | Registry, then holds and fences, then reset schedules | — | Last, as a whole: the registry is one document per owner, with the Claude accounts in it |
+   | Holds and fences | `store/account_controls.rs` | Built |
+   | Reset schedules and the log of resets | `store/account_reset_schedules.rs`, `store/reset_actions.rs`, `store/restored_resets.rs` | Built |
+   | Registry | — | Last: it is one document per owner, with the Claude accounts in it |
 
    Some statements on `machines` stay where they are, because they belong to a
    transaction of another domain: the accounts lock the row and check the key, the
@@ -4188,6 +4204,16 @@ today as well. Therefore all Claude accounts start held after a restore, see
    join a sign-in or a browser with their own rows. Which sign-ins and requests are
    accepted is recorded in the two `auth_decisions_tests.json`, taken from the code
    before the slice.
+
+   Three transactions of other domains read a hold: child agents and workflows,
+   background commands, and the readings of an account. They ask through `ReadHold`
+   on their own transaction, and a state that is not known refuses. What every gate
+   and every reader answers for each hold, and for each way of not knowing it, is
+   recorded in `hold_gate_tests.json` and `hold_reader_tests.json`.
+
+   What the timer does with a scheduled reset in each state (sends it, waits, counts
+   a refusal or withdraws it, and what it writes in the log) is recorded in
+   `routes/tests/usage_restart/reset_timer.json`. The timers are unchanged.
 
    The collector of Claude usage has to give the same results before and after each
    slice (decided by the owner). What it sends and shows is recorded in
