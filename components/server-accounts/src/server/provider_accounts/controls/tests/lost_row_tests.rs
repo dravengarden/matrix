@@ -76,7 +76,7 @@ async fn the_account_stays_closed_while_the_record_cannot_be_stored_again() {
     controls.store.execute_for_test(refuse).await.unwrap();
     // The stop of the account waited for its Machine and still goes out.
     assert!(fake.fences.lock().is_empty());
-    fake.connected.lock().insert("ovh".into());
+    fake.connected.lock().insert(meta(&fake, "s1").machine_id);
     controls.tick().await;
     settle(&controls).await;
     assert!(!fake.fences.lock().is_empty(), "the stop did not go out");

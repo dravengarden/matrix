@@ -844,10 +844,13 @@ impl Controls {
             known.cloned().collect()
         };
         for control in &known {
-            self.store
-                .put_back_account_control(control)
-                .await
-                .map_err(|_| "unavailable")?;
+            if let Err(error) = self.store.put_back_account_control(control).await {
+                tracing::error!(
+                    error = format!("{error:#}"),
+                    "a lost account record stays lost"
+                );
+                return Err("unavailable");
+            }
         }
         Ok(())
     }
