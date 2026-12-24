@@ -751,3 +751,27 @@ async fn without_a_ledger_every_request_gives_the_reason_and_sessions_start() {
     assert_eq!(side.shown("alice").await.len(), 1);
     side.stop().await;
 }
+
+/// A draft in the Trash without its time, as an earlier release leaves it. The
+/// move repairs it before the mark refuses that.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_draft_of_an_earlier_release_moves_with_its_repair() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    seed(&store(dir).await).await;
+    let mut side = Side::start(dir).await;
+    let hub = &side.server.hub;
+    hub.add_draft("s0", "text".into(), vec![], Some("cm".into()), &ME);
+    side.server.flushed().await;
+    assert_eq!(side.call(&archive()).await.0, 200);
+    let store = &side.server.store;
+    let lost = "DELETE FROM draft_document_trash_meta";
+    store.execute_for_test(lost).await.unwrap();
+    move_contents(&side.server, dir).await.unwrap();
+    assert!(store.library_home().await.unwrap().is_some());
+    let [draft] = side.shown("alice").await.try_into().unwrap();
+    assert!(draft.deleted && draft.trashed_at_ms.is_some());
+    // The repair does not know the session any more, as today.
+    assert_eq!(draft.source_session_id, None);
+    side.stop().await;
+}
