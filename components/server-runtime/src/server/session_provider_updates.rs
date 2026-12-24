@@ -422,7 +422,7 @@ pub async fn run(state: Arc<AppState>) {
 
 type TargetKey = (String, String, String, String);
 
-async fn pass(
+pub(super) async fn pass(
     state: &Arc<AppState>,
     shutdown: &tokio::sync::watch::Receiver<bool>,
     starting_since: &mut HashMap<String, (Instant, bool)>,
@@ -656,7 +656,7 @@ async fn update_running(
 
 /// Move a dormant session's binding without starting it; the next open
 /// resumes the same native session on the new release.
-async fn repin_dormant(
+pub(super) async fn repin_dormant(
     state: &Arc<AppState>,
     meta: &crate::core::SessionMeta,
     target: &ResolvedProviderGeneration,

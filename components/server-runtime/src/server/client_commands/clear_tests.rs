@@ -16,13 +16,13 @@ struct Cleared {
     reports: JoinHandle<()>,
 }
 
-async fn soon<T>(what: &str, wait: impl Future<Output = T>) -> T {
+pub(super) async fn soon<T>(what: &str, wait: impl Future<Output = T>) -> T {
     let limit = std::time::Duration::from_secs(30);
     let ended = tokio::time::timeout(limit, wait).await;
     ended.unwrap_or_else(|_| panic!("{what}"))
 }
 
-async fn until(what: &str, done: impl Fn() -> bool) {
+pub(super) async fn until(what: &str, done: impl Fn() -> bool) {
     let wait = async {
         while !done() {
             tokio::time::sleep(std::time::Duration::from_millis(2)).await;

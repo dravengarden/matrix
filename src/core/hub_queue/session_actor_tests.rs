@@ -856,7 +856,12 @@ impl Pair {
             id: self.hub_id(&id),
         };
         let text = self.texts[&id].clone();
-        let _ = (self.hub).reserve_steer_source(S, &operation, &source, &text, &[]);
+        // The Hub would take the new row and free the first one. No client gets
+        // there: `send_native` refuses an ID that names another message.
+        let used = |held: &actor::Steered| held.operation == operation && held.id != id;
+        if !self.state.steered.iter().any(used) {
+            let _ = (self.hub).reserve_steer_source(S, &operation, &source, &text, &[]);
+        }
         let id = Some(id);
         self.actor(Command::Steer { id, operation }, None)
     }
