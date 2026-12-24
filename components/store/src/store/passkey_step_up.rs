@@ -12,7 +12,7 @@ impl Store {
         token_hash: &str,
         now_ms: i64,
     ) -> Result<u64> {
-        match &self.backend {
+        match self.auth_rows()? {
             StorageBackend::Postgres(db) => {
                 let result = sql::query(
                     "UPDATE user_sessions \

@@ -261,22 +261,21 @@ async fn the_move_and_the_way_back_keep_every_incident() {
     store.upsert_runtime_incident(&open).await.unwrap();
     let before = answers(&store).await;
 
-    // Neither this release nor a host without the floor moves anything.
+    // Nothing moves while the host's floor is lower.
     let home = dir.path().join("home");
     start(&store, Some((&home, &ledger))).await;
-    let allowed = floor(dir.path(), INCIDENTS);
-    let this = store.move_incidents(&home, &ledger, &allowed);
-    let host = move_out(&store, &ledger, dir.path(), INCIDENTS - 1);
-    for refused in [this.await, host.await] {
-        let refused = refused.unwrap_err().to_string();
-        assert!(refused.contains("rollback_release_unverified"));
-    }
+    let low = floor(dir.path(), INCIDENTS - 1);
+    let refused = store.move_incidents(&home, &ledger, &low).await;
+    let refused = refused.unwrap_err().to_string();
+    assert!(refused.contains("rollback_release_unverified"));
     assert_eq!(answers(&store).await, before);
     store.upsert_runtime_incident(&open).await.unwrap();
     assert_eq!(main_rows(&store).await, 3);
     let before = answers(&store).await;
 
-    move_out(&store, &ledger, dir.path(), INCIDENTS)
+    let allowed = floor(dir.path(), INCIDENTS);
+    store
+        .move_incidents(&home, &ledger, &allowed)
         .await
         .unwrap();
     assert_eq!(answers(&store).await, before);

@@ -322,6 +322,47 @@ async fn move_domain(
     }
 }
 
+/// How many old copies the main Store has of drafts that were deleted for ever.
+/// Counts only, and it changes nothing.
+async fn deleted_drafts(State(state): State<Arc<AppState>>) -> Response {
+    let Some(store) = &state.store else {
+        return StatusCode::CONFLICT.into_response();
+    };
+    match store.old_copies_of_deleted_drafts().await {
+        Ok(found) => no_store_json(StatusCode::OK, serde_json::json!(found)),
+        Err(error) => (StatusCode::CONFLICT, format!("{error:#}")).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EraseDrafts {
+    /// How many `deleted_drafts` has shown.
+    drafts: usize,
+}
+
+/// Erase those copies. Nothing else does it, and it cannot be undone.
+async fn erase_deleted_drafts(
+    State(state): State<Arc<AppState>>,
+    Extension(grant): Extension<Arc<Grant>>,
+    Json(request): Json<EraseDrafts>,
+) -> Response {
+    if !grant.current() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(store) = &state.store else {
+        return StatusCode::CONFLICT.into_response();
+    };
+    tracing::info!(actor = ?grant.actor(), drafts = request.drafts, "local Operator erases old copies of deleted drafts");
+    match store
+        .erase_old_copies_of_deleted_drafts(request.drafts)
+        .await
+    {
+        Ok(erased) => no_store_json(StatusCode::OK, serde_json::json!({"erased": erased})),
+        Err(error) => (StatusCode::CONFLICT, format!("{error:#}")).into_response(),
+    }
+}
+
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct BrokenSession {
@@ -730,6 +771,8 @@ fn router(
         )
         .route("/v1/home-domains", get(home_domains))
         .route("/v1/home-domains/{domain}/move", post(move_domain))
+        .route("/v1/deleted-drafts", get(deleted_drafts))
+        .route("/v1/deleted-drafts/erase", post(erase_deleted_drafts))
         .route("/v1/transcript-moves", get(transcript_moves))
         .route("/v1/transcript-moves/start", post(start_transcript_moves))
         .route("/v1/transcript-moves/stop", post(stop_transcript_moves))

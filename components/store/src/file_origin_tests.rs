@@ -38,6 +38,7 @@ impl World {
         match file {
             DataFile::Main => self.root.path().join("main.sqlite3"),
             DataFile::Ledger => self.home().join("home.sqlite3"),
+            DataFile::Auth => self.root.path().join("auth.sqlite3"),
         }
     }
 

@@ -19,9 +19,10 @@ use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use anyhow::{Context as _, Result, ensure};
-use rusqlite::{Connection, OptionalExtension as _, params};
+use anyhow::{Context as _, Result, anyhow, ensure};
+use rusqlite::{Connection, OpenFlags, OptionalExtension as _, params};
 use serde::{Deserialize, Serialize};
 
 /// Backups set this SQLite `application_id` in their copies.
@@ -39,6 +40,8 @@ const SCHEMA: &str = "dravengarden.matrix.file-witness/v1";
 pub enum DataFile {
     Main,
     Ledger,
+    /// `auth.sqlite3`, once the sign-ins have moved there.
+    Auth,
 }
 
 impl DataFile {
@@ -47,6 +50,7 @@ impl DataFile {
         match self {
             Self::Main => "main",
             Self::Ledger => "ledger",
+            Self::Auth => "auth",
         }
     }
 }
@@ -187,6 +191,7 @@ struct Observed {
 pub struct Origins {
     dir: OnceLock<PathBuf>,
     files: parking_lot::Mutex<BTreeMap<DataFile, Observed>>,
+    main_was_locked: AtomicBool,
 }
 
 impl Origins {
@@ -221,6 +226,14 @@ impl Origins {
         file == DataFile::Main || self.dir.get().is_some()
     }
 
+    /// Whether the main Store is unobserved only because something else had it
+    /// locked. That says nothing about a restore.
+    #[must_use]
+    pub fn main_was_locked(&self) -> bool {
+        self.main_was_locked.load(Ordering::Acquire)
+            && !self.files.lock().contains_key(&DataFile::Main)
+    }
+
     /// Say that `file` was observed and when it was last restored.
     #[cfg(any(test, feature = "test-support"))]
     pub fn suppose(&self, file: DataFile, last_restore: Option<i64>) {
@@ -248,8 +261,12 @@ impl Origins {
     #[must_use]
     pub fn report(&self) -> serde_json::Value {
         let files = self.files.lock();
+        let auth = files
+            .contains_key(&DataFile::Auth)
+            .then_some(DataFile::Auth);
         [DataFile::Main, DataFile::Ledger]
             .into_iter()
+            .chain(auth)
             .map(|file| {
                 let value = files.get(&file).map_or_else(
                     || serde_json::json!({"status": "unobserved"}),
@@ -291,6 +308,8 @@ impl Origins {
         if self.dir.get().is_some()
             && let Err(error) = observe()
         {
+            self.main_was_locked
+                .store(is_lock(&error), Ordering::Release);
             unobserved(DataFile::Main, &error);
         }
     }
@@ -316,6 +335,12 @@ impl Origins {
         observe()
             .inspect_err(|error| unobserved(DataFile::Ledger, error))
             .ok()
+    }
+
+    /// Observe the file with the sign-ins inside a transaction on it, which an
+    /// error has to end. Call [`Self::committed`] with the result.
+    pub(crate) fn observe_auth(&self, tx: &Connection, empty: bool) -> Result<Observation> {
+        self.observe(tx, DataFile::Auth, is_marked(tx)?, empty, now_ms())
     }
 
     /// Judge the file, record the result in it and announce the new start to
@@ -473,6 +498,30 @@ impl Origins {
 /// A result that counts only once its transaction is committed.
 pub(crate) struct Observation(Observed);
 
+impl Observation {
+    /// The restore that this start found.
+    pub(crate) fn restore(&self) -> Option<&Restore> {
+        let Observed {
+            finding,
+            last_restore,
+            ..
+        } = &self.0;
+        last_restore
+            .as_ref()
+            .filter(|_| matches!(finding, Finding::Restored(_)))
+    }
+}
+
+fn is_lock(error: &anyhow::Error) -> bool {
+    let code = error
+        .downcast_ref::<rusqlite::Error>()
+        .and_then(rusqlite::Error::sqlite_error_code);
+    matches!(
+        code,
+        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+    )
+}
+
 fn unobserved(file: DataFile, error: &anyhow::Error) {
     tracing::error!(
         file = file.as_str(),
@@ -483,6 +532,22 @@ fn unobserved(file: DataFile, error: &anyhow::Error) {
 
 fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
+}
+
+/// Whether the file at `path` is a copy that no Controller has opened yet. Writes
+/// nothing. An unread log beside it counts as a use.
+pub(crate) fn is_backup(path: &Path) -> Result<bool> {
+    let mut log = path.as_os_str().to_owned();
+    log.push("-wal");
+    if std::fs::metadata(log).is_ok_and(|log| log.len() > 0) {
+        return Ok(false);
+    }
+    // Without a log there is nothing to share, and no file is created beside it.
+    let mut uri = url::Url::from_file_path(path).map_err(|()| anyhow!("no path of a file"))?;
+    uri.set_query(Some("mode=ro&immutable=1"));
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI;
+    let db = Connection::open_with_flags(uri.as_str(), flags)?;
+    is_marked(&db)
 }
 
 fn is_marked(db: &Connection) -> Result<bool> {
