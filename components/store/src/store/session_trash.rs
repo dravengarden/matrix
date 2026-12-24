@@ -96,8 +96,7 @@ impl Store {
                     pins,
                     now,
                     startup_failure,
-                    cascade,
-                    &moved,
+                    (cascade, &moved),
                 )
                 .await
             }
@@ -108,8 +107,7 @@ impl Store {
                     pins,
                     now,
                     startup_failure,
-                    cascade,
-                    &moved,
+                    (cascade, &moved),
                 )
                 .await
             }
@@ -147,7 +145,7 @@ macro_rules! queries {
             async fn trash_idle_sessions(
                 &self, sessions: &[String], folders: &[String], pins: &[(String, Option<String>)], now: i64,
                 startup_failure: Option<&StartupFailureTrashCheck>,
-                cascade: &[(String, String)], moved: &MovedWork,
+                (cascade, moved): (&[(String, String)], &MovedWork),
             ) -> Result<TrashIdleResult> {
                 let mut tx = sql::labeled_begin(&self.pool, $begin, "session_trash::trash_idle_sessions").await?;
                 if let Some(id) = Self::first_busy(&mut tx, sessions, now, startup_failure, moved).await? {

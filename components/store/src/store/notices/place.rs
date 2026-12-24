@@ -17,10 +17,10 @@ impl Store {
         &self,
         kind: NoticeKind,
     ) -> Result<Option<Stay<'_>>> {
-        Ok(match moves(kind) {
-            true => Some(self.change_in_main::<NoticeTables>().await?),
-            false => None,
-        })
+        if !moves(kind) {
+            return Ok(None);
+        }
+        self.change_in_main::<NoticeTables>().await.map(Some)
     }
 
     /// The same for all that a change of a queue settles or gives back.
@@ -31,10 +31,9 @@ impl Store {
     ) -> Result<Option<Stay<'_>>> {
         let settled = settled.iter().map(|(id, _)| id);
         let mut all = settled.chain(released.iter().map(|one| &one.completion_id));
-        let moves = all.any(|id| NoticeKind::from_cmid(id).is_none_or(moves));
-        Ok(match moves {
-            true => Some(self.change_in_main::<NoticeTables>().await?),
-            false => None,
-        })
+        if !all.any(|id| NoticeKind::from_cmid(id).is_none_or(moves)) {
+            return Ok(None);
+        }
+        self.change_in_main::<NoticeTables>().await.map(Some)
     }
 }

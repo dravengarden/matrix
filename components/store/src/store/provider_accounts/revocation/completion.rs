@@ -18,8 +18,7 @@ impl Store {
         // The old rows of what has moved do not end any more. In the order of the move.
         let tasks = self.stay::<TaskTables>().await?;
         let workflows = self.stay::<WorkflowTables>().await?;
-        let tasks_here = tasks.home().is_none();
-        let workflows_here = workflows.home().is_none();
+        let (tasks_here, workflows_here) = (tasks.home().is_none(), workflows.home().is_none());
         macro_rules! complete { ($db:expr, $check_agents:path) => {{
             let mut tx = sql::begin(&$db.pool).await?;
             let locked = sqlite_observe::query_origin("provider_accounts::completion", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")

@@ -169,6 +169,9 @@ async fn a_controller_start_finds_the_work_where_it_is() {
     let queued = json!([{"id": "q1", "cmid": NOTICE, "text": "done"}]);
     let queue = format!("UPDATE sessions SET queue='{queued}' WHERE id='a'");
     store.execute_for_test(&queue).await.unwrap();
+    // A start refuses sessions that run on the accounts of old releases.
+    let ended = "UPDATE sessions SET status='exited'";
+    store.execute_for_test(ended).await.unwrap();
     let unmoved = answers(&store).await;
     drop(store);
 
