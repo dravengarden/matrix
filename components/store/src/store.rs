@@ -3620,4 +3620,6 @@ pub use fixtures::TestPool;
 #[cfg(test)]
 mod auth_decisions_tests;
 #[cfg(test)]
+mod hold_reader_tests;
+#[cfg(test)]
 mod storage_contract_tests;

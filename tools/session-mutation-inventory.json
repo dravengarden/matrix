@@ -1398,12 +1398,13 @@
     "call:commit_catalog": 2,
     "call:insert_private_tx": 2,
     "call:project_additions": 1,
-    "call:write_agent": 6,
+    "call:write_agent": 7,
     "call:write_agent_noted": 1,
     "sql:update:session_agents": 1,
     "sql:update:session_folders": 1
   },
   "components/store/src/store/agents/home/copy.rs": {
+    "call:commit_catalog_owing": 1,
     "call:put_catalog": 1,
     "call:put_position": 2,
     "call:record_approval": 1,
@@ -1421,10 +1422,10 @@
     "call:repair_catalog": 1
   },
   "components/store/src/store/agents/replacement.rs": {
-    "call:commit_catalog": 1,
+    "call:commit_catalog_owing": 1,
     "call:insert_private_tx": 1,
     "call:replace_agent_noted": 1,
-    "sql:update:provider_account_registries": 1,
+    "sql:update:provider_account_registries": 2,
     "sql:update:session_folders": 1
   },
   "components/store/src/store/agents/sequence.rs": {
@@ -1612,11 +1613,29 @@
     "call:set_moved_mark": 9,
     "call:write_main": 1
   },
+  "components/store/src/store/library/agents.rs": {
+    "ordering:folders": 1
+  },
   "components/store/src/store/library/documents.rs": {
     "ordering:folders": 5
   },
   "components/store/src/store/library/documents/transfers.rs": {
     "ordering:folders": 1
+  },
+  "components/store/src/store/library/fence.rs": {
+    "call:put_library_back": 1,
+    "call:remove_fence": 3,
+    "sql:insert_into:draft_document_history": 1,
+    "sql:insert_into:draft_document_operations": 1,
+    "sql:insert_into:draft_document_owners": 1,
+    "sql:insert_into:draft_document_purged_ops": 1,
+    "sql:insert_into:draft_document_tombstones": 1,
+    "sql:insert_into:draft_document_trash_meta": 1,
+    "sql:insert_into:draft_documents": 1,
+    "sql:insert_into:draft_workspace_folder_imports": 1,
+    "sql:insert_into:folder_trash_only_receipts": 1,
+    "sql:insert_into:session_folders": 1,
+    "sql:update:sessions": 1
   },
   "components/store/src/store/library/folder_only.rs": {
     "call:move_draft": 1,

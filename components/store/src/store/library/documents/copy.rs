@@ -1,11 +1,14 @@
 //! All drafts as rows, to move them from the main Store into the ledger.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context as _, Result, ensure};
 use rusqlite::params;
 use serde::Serialize;
 
-use super::{LibraryTables, Origin, Stored, json, put, put_version, stored, tombstone};
+use super::{
+    LibraryTables, Origin, Stored, head_of, json, legacy_stored, put, put_version, stored,
+    tombstone,
+};
 use crate::{
     actor_ledger::{Connection, CoreTx},
     store::{
@@ -205,6 +208,17 @@ type DocumentRow = (
     Option<String>,
     Option<i32>,
 );
+/// Owner, document, revision, time, source session, content, origin, recovery.
+type TrashRow = (
+    String,
+    String,
+    i64,
+    i64,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    i32,
+);
 type TombstoneRow = (
     String,
     String,
@@ -233,6 +247,76 @@ macro_rules! all {
             }
         }
     };
+}
+
+/// The rows of the main Store for the same drafts.
+#[derive(Default)]
+pub(in crate::store::library) struct MainRows {
+    pub owners: BTreeSet<String>,
+    /// Owner, ID, document, and the document without its text.
+    pub documents: Vec<(String, String, String, String)>,
+    pub trash: Vec<TrashRow>,
+    pub history: Vec<(String, String, i64, String)>,
+    /// Owner, operation, hash, document.
+    pub operations: Vec<(String, String, String, String)>,
+    pub purged: Vec<(String, String, String, String, i64)>,
+    pub tombstones: Vec<TombstoneRow>,
+    pub imports: Vec<(String, String, String)>,
+}
+
+impl Drafts {
+    /// # Errors
+    /// When a draft cannot be written as JSON.
+    pub(in crate::store::library) fn main_rows(&self) -> Result<MainRows> {
+        let mut rows = MainRows::default();
+        for ((owner, id), Stored { document, origin }) in &self.documents {
+            rows.owners.insert(owner.clone());
+            let text = legacy_stored(document);
+            let (value, head) = (serde_json::to_string(&text)?, head_of(&text)?);
+            let row = (owner.clone(), id.clone(), value, head);
+            rows.documents.push(row);
+            if let Some(trashed_at_ms) = document.trashed_at_ms {
+                rows.trash.push((
+                    owner.clone(),
+                    id.clone(),
+                    document.revision,
+                    trashed_at_ms,
+                    document.source_session_id.clone(),
+                    origin.raw_content_json.clone(),
+                    origin.source_origin_json.clone(),
+                    origin.is_recovery.into(),
+                ));
+            }
+        }
+        for (((owner, id), revision), version) in &self.history {
+            let value = serde_json::to_string(&legacy_stored(version))?;
+            let row = (owner.clone(), id.clone(), *revision, value);
+            rows.history.push(row);
+        }
+        for ((owner, operation), (hash, id, purged)) in self.receipts.clone() {
+            match purged {
+                None => rows.operations.push((owner, operation, hash, id)),
+                Some(revision) => rows.purged.push((owner, operation, hash, id, revision)),
+            }
+        }
+        for ((owner, id), gone) in self.tombstones.clone() {
+            rows.tombstones.push((
+                owner,
+                id,
+                gone.revision,
+                gone.purged_at_ms,
+                gone.restore_op_id,
+                gone.restored_row_id,
+                gone.restore_session_id,
+                gone.restore_expected_revision,
+                gone.restore_expected_trashed_at_ms,
+            ));
+        }
+        for ((owner, id), folder) in self.imports.clone() {
+            rows.imports.push((owner, id, folder));
+        }
+        Ok(rows)
+    }
 }
 
 impl Store {
