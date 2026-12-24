@@ -1790,7 +1790,7 @@ the row. The triage is in the digest's own file.
 ### Moving widgets and pinned documents
 
 They look alike and are not: a widget belongs to a transcript, a pinned document
-to a user. Slices 1 to 3 are built and not in use; the rest is design.
+to a user. Slices 1 to 4 are built and not in use; the rest is design.
 
 **Widgets go with their session.** Rows of 2026-12-23: 12 widgets with 18 kB, 4
 clears, no interactions and no HTML versions.
@@ -1862,6 +1862,19 @@ leaves behind never answer.
 - Verified-by: `test:components/server-runtime/src/server/principal/tests/pins.rs::pins_at_the_same_time_do_not_pass_the_limit`
 - Verified-by: `test:components/server-runtime/src/server/principal/tests/pins.rs::a_late_command_does_not_write_to_a_ledger_without_the_documents`
 - Verified-by: `test:components/server-runtime/src/server/principal/tests/pins.rs::without_the_ledger_no_old_pinned_document_answers`
+
+**How slice 4 works.** Both foreign changes are commands that change nothing when
+they are repeated. A purge that ended before the ledger heard of it is finished by
+the next start or sweep. A folder removal clears the pins first, so a stop leaves
+them at the top level and the folder in place. For `library` the step is
+`clear_sidebar_folder_for_pinned_docs`, once for each removed folder with its
+subfolders, between recording the operation and deciding it, under
+`order_placements`. An error leaves the operation open. That lock stays after the
+switch, and a placement then asks `library` whether the folder accepts it.
+Moving only the folder to the Trash clears after its commit, as today.
+
+- Verified-by: `test:components/server-runtime/src/server/principal/tests/pins.rs::a_purge_that_the_ledger_has_not_heard_of_is_finished_by_the_next_start`
+- Verified-by: `test:components/server-runtime/src/server/principal/tests/pins.rs::a_folder_removal_that_ends_between_its_two_commits_can_be_repeated`
 
 Slice 6 waits for the
 session actor. Agents present documents and widgets by tools, and a click sends

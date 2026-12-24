@@ -1,9 +1,14 @@
 //! Pinned documents in the ledger, served by the Store like the tables.
 use super::{open, rows, state, store};
 use crate::{
+    actor_ledger::Connection,
     ledger_format,
     model::short_id,
-    server::{home_admission_http::startup::OpenedHomeAdmission, principal::pin_commands},
+    server::{
+        home_admission_http::startup::OpenedHomeAdmission, pinned_docs::folders,
+        principal::pin_commands,
+    },
+    session_folders::SessionFolder,
     store::{
         DomainPlace, LedgerUnavailable, Store, fixtures,
         session_pinned_docs::{
@@ -298,4 +303,128 @@ async fn without_the_ledger_no_old_pinned_document_answers() {
     assert_eq!(store.pins_place().await, DomainPlace::Lost);
     let lost = store.get_pinned_doc(OWNERS[0], &doc.id).await;
     assert!(lost.unwrap_err().to_string().contains("lost"));
+}
+
+/// The main Store has purged the session, and the process ends before the
+/// ledger has heard of it. The next start does the rest, once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_purge_that_the_ledger_has_not_heard_of_is_finished_by_the_next_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let (first, home) = with_session(dir).await;
+    add_session(&first, "two").await;
+    let pin = async |session: &str, title: &str| {
+        let input = input(title);
+        first
+            .create_or_update_pinned_doc(OWNERS[0], session, None, &input, title, 1)
+            .await
+            .unwrap()
+    };
+    let gone = pin("one", "gone").await;
+    let kept = pin("one", "kept").await;
+    let live = pin("two", "live").await;
+    let promote = PinnedDocPlacementUpdate {
+        promoted_to_sidebar: Some(true),
+        ..PinnedDocPlacementUpdate::default()
+    };
+    let kept = first
+        .update_pinned_doc_placement(OWNERS[0], &kept.id, &promote, 2)
+        .await
+        .unwrap();
+    first.delete_session("one").await.unwrap();
+    assert_eq!(first.purge_deleted(-1).await.unwrap(), 1);
+    let found = first.get_pinned_doc(OWNERS[0], &gone.id).await.unwrap();
+    assert_eq!(found, Some(gone.clone()), "the ledger has not heard of it");
+    assert_eq!(check_objects(dir), 3);
+    drop((first, home));
+
+    let (next, _home) = started(dir).await;
+    let found = next.get_pinned_doc(OWNERS[0], &gone.id).await.unwrap();
+    assert_eq!(found, None);
+    assert_eq!(check_objects(dir), 2);
+    let detached = next.get_pinned_doc(OWNERS[0], &kept.id).await.unwrap();
+    let detached = detached.unwrap();
+    assert_eq!(detached.session_id, None);
+    assert!(detached.updated_at_ms > kept.updated_at_ms);
+    let found = next.get_pinned_doc(OWNERS[0], &live.id).await.unwrap();
+    assert_eq!(found, Some(live));
+    // The sweep asks again and again.
+    let before = sequence::rows(&next).await.unwrap();
+    next.forget_pins_of_purged_sessions().await.unwrap();
+    assert_eq!(sequence::rows(&next).await.unwrap(), before);
+}
+
+/// The pins have left the folder, and its removal fails. The documents are at
+/// the top level and the folder is still there; the next try removes it. If
+/// the pins cannot be asked, the folder stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_removal_that_ends_between_its_two_commits_can_be_repeated() {
+    for in_ledger in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let (store, home) = started(dir).await;
+        sequence::add_owners(&store).await.unwrap();
+        add_session(&store, "one").await;
+        if in_ledger {
+            move_to_home(dir, &store, &home).await;
+        }
+        let folder = |id: &str, position| -> SessionFolder {
+            let folder = json!({"id": id, "owner": OWNERS[0], "name": id, "position": position});
+            serde_json::from_value(folder).unwrap()
+        };
+        let (goes, stays) = (folder("f-goes", 0), folder("f-stays", 1));
+        let owner = Some(OWNERS[0]);
+        folders::replace(&store, owner, &[goes, stays.clone()])
+            .await
+            .unwrap();
+        let mut docs = Vec::new();
+        for name in ["f-goes", "f-stays"] {
+            let doc = store
+                .create_or_update_pinned_doc(OWNERS[0], "one", None, &input(name), name, 1)
+                .await
+                .unwrap();
+            let into = PinnedDocPlacementUpdate {
+                promoted_to_sidebar: Some(true),
+                sidebar_folder_id: Some(name.into()),
+                ..PinnedDocPlacementUpdate::default()
+            };
+            store
+                .update_pinned_doc_placement(OWNERS[0], &doc.id, &into, 2)
+                .await
+                .unwrap();
+            docs.push(doc.id);
+        }
+        let main = Connection::open(dir.join("main.sqlite")).unwrap();
+        main.execute_batch(
+            "CREATE TRIGGER stop BEFORE DELETE ON session_folders
+             BEGIN SELECT RAISE(ABORT, 'stopped between the commits'); END;",
+        )
+        .unwrap();
+        let state = async || {
+            let folders = store.load_session_folders().await.unwrap();
+            let mut names: Vec<_> = folders.into_iter().map(|folder| folder.id).collect();
+            for id in &docs {
+                let doc = store.get_pinned_doc(OWNERS[0], id).await.unwrap();
+                names.push(format!("in {}", doc.unwrap().sidebar_folder_id));
+            }
+            names.join(", ")
+        };
+        let after = std::slice::from_ref(&stays);
+        let stopped = folders::replace(&store, owner, after).await.unwrap_err();
+        assert!(format!("{stopped:#}").contains("stopped between"));
+        assert_eq!(state().await, "f-goes, f-stays, in , in f-stays");
+        main.execute_batch("DROP TRIGGER stop").unwrap();
+        folders::replace(&store, owner, after).await.unwrap();
+        assert_eq!(state().await, "f-stays, in , in f-stays");
+
+        if in_ledger {
+            // Only readable, so the pin cannot leave the folder.
+            drop((store, home));
+            let store = super::store(dir).await;
+            store.locate_pins(Some(super::state(dir))).await.unwrap();
+            let refused = folders::replace(&store, owner, &[]).await.unwrap_err();
+            assert!(refused.is::<LedgerUnavailable>(), "{refused:#}");
+            assert_eq!(store.load_session_folders().await.unwrap().len(), 1);
+        }
+    }
 }
