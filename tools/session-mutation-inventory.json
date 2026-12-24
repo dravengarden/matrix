@@ -1330,8 +1330,6 @@
     "ordering:folders": 1
   },
   "components/store/src/store.rs": {
-    "call:add_cache_keepalive": 1,
-    "call:add_row": 3,
     "call:clear_conversation": 1,
     "call:delete_user": 1,
     "call:insert_session_idempotent": 1,
@@ -2109,8 +2107,14 @@
   "components/store/src/store/turn_cache_facts/turns.rs": {
     "call:write_turn_cache_fact": 4
   },
-  "components/store/src/store/usage_execution.rs": {
+  "components/store/src/store/usage/execution.rs": {
     "call:set_usage_execution_machine": 2
+  },
+  "components/store/src/store/usage/postgres.rs": {
+    "call:add_row": 3
+  },
+  "components/store/src/store/usage/totals.rs": {
+    "call:add_cache_keepalive": 1
   },
   "components/store/src/store/worker_tasks.rs": {
     "call:observe_current_worker_tasks": 1,
