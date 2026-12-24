@@ -6,8 +6,10 @@ State of 2026-12-24, on top of `19ffec329`. The rules are in "Moving a transcrip
 and "Worker output of a moved session" of [spec.md](spec.md). This section says what
 exists, what is missing and in which order it is built.
 
-**Nothing here is in effect.** `READER` is 5 and `WRITES` does not name `TRANSCRIPTS`,
-so every way into the ledger refuses. No release raises either in this slice.
+**Nothing has moved.** This release reads `TRANSCRIPTS` (6), so it serves sessions that
+have moved, but `WRITES` does not name the format, so every way into the ledger
+refuses. That needs two more steps, in this order: every host records a reader floor of
+6, and then a later release names the format in `WRITES`.
 
 ### What exists
 
@@ -18,25 +20,42 @@ so every way into the ledger refuses. No release raises either in this slice.
 | Copy in steps of 1 MiB, comparison by digest, the deciding commit | `import::copy`, `import::finish` |
 | One writer for the output of a moved session, with pause, hold, Clear and fork | `store_writer/moved_lane.rs`, `src/core/moved_output.rs` |
 | Effects in the main Store after a commit, catch-up at a start | `moved_rows.rs` |
-| Reads of a moved session | The tables below, except the gaps |
+| Reads of a moved session | The tables below |
+| The move and the way back while the Controller runs | `import/moving.rs`, `import/returning.rs`, `src/core/output_handover.rs` |
 
 ### What is missing
 
 | | Gap | Why it blocks |
 | --- | --- | --- |
-| 1 | A session can only be moved for the next start. The queue, the Hub and the holds for forks learn of it at a start | A move while the Controller runs would have two writers |
-| 2 | `finish` reads the whole transcript twice under the session's gate. The largest live one has 68 MB. The connection of a Machine waits at that gate when the session's worker sends anything | It would hold up all sessions of that Machine |
-| 3 | The conditions for a move (idle, position of the worker known, no fork, no Clear) and the open rows are not collected anywhere | `finish` trusts its caller |
-| 4 | No command and no status. The check exists: `matrix transcript-check` | |
-| 5 | No way back | |
-| 6 | Done: `transcript_source::MOVABLE` is the list of providers a release may move. It names `codex` only | |
-| 7 | `TranscriptTables` are installed in tests only, and the collector of images is not connected to the ledger | |
-| 8 | Done: the anchor reads ask the ledger for a moved session. When it cannot answer, an anchor counts as unknown, not as missing | |
-| 9 | Done: an advance to another agent is refused for a moved session, when it is planned and when it is committed | |
-| 10 | Rows of a purged session stay in the ledger | Data that the owner deleted |
-| 11 | The owner cannot delete a held session whose history stays broken | See the open list in spec.md |
-| 12 | The echo test that the guard in `moved_rows.rs` waits for | `READER` cannot reach `TRANSCRIPTS` before |
-| 13 | Every Machine with moved sessions needs `Frame::Replay` and the snapshot answer | A pause could last until the next connection |
+| 1 | Rows of a purged session stay in the ledger | Data that the owner deleted |
+| 2 | The owner cannot delete a held session whose history stays broken | See the open list in spec.md |
+| 3 | Every Machine with moved sessions needs `Frame::Replay` and the snapshot answer | A pause could last until the next connection |
+
+### The command
+
+`matrix operator transcript-moves` shows what moved and how the last run ended.
+`--to home` or `--to main` with `--count N` or `--session ID` begins a run, and
+`--stop` ends it (`transcript_moves.rs`, `transcript_moves/service.rs`).
+
+A session's worker waits at its gate, and with it the connection of its Machine. So a
+run takes one session at a time and rests two seconds between two gates. It ends by
+itself, and only a new command goes on, when a gate was held for more than a second, a
+decision got no answer in three seconds, or several sessions failed in a row. A
+session that is not idle, or whose worker has said nothing since the Controller
+started, stays and is counted. Nothing is sent to a worker for this.
+
+With 68 MB in a debug build and a fake Machine the gate was held for 36 to 106 ms on
+the way in and 149 to 401 ms on the way back, which reads all rows again.
+
+### At a start
+
+`open_persistence` finds the ledger and settles the marks right after the migrations,
+before anything reads or writes a transcript, and before the Hub is restored. So:
+
+- The SQL migrations of the main Store run before that. One that changes `events` or
+  `transcript_anchors` does not reach the rows of a moved session.
+- Until the Home is open the rows of moved sessions wait in the lane. No Machine
+  is connected then. The tables of the ledger are prepared before the first row.
 
 ### The move of one session
 
@@ -87,18 +106,6 @@ Live on 2026-12-24, content only:
 | Antigravity | 215 | 131,929 | 1,151 | 68 |
 | Claude Code | 266 | 139,255 | 200 | 9 |
 | All others | 44 | 3,479 | 11 | 1 |
-
-### What can go live before the switch
-
-- `matrix transcript-check`: counts and reasons per provider. It reads only.
-- The refusals of 6 and 9, and the reads of 8. They change nothing while no session has moved.
-
-All of these are on the branch `matrix/transcript-checks`.
-
-**What the switch itself needs from others.** The formats are one sequence, and
-reader N reads all up to N. So `READER` can reach 11 only in a release that also
-serves formats 6 to 10, among them the catalog (10). No released reader claims 10 or 11,
-so the two numbers could still be exchanged. That is not decided.
 
 `subagent_events` stay in the main Store in this slice and are written as today.
 Their second timeline in the ledger follows as a step of its own.

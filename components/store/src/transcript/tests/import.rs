@@ -400,10 +400,9 @@ async fn no_session_moves_before_older_releases_are_refused() {
     let moved = finish(&old.gate, &old.store, &ledger, "s", Handover::default(), 5).await;
     assert!(moved.unwrap().is_some());
     assert_eq!(required(), Some(TRANSCRIPTS));
-    // The release as it is now refuses to start on it.
-    const { assert!(ledger_format::READER < TRANSCRIPTS) };
+    // This release starts on it, although it moves nothing itself.
     let state = ledger_format::inspect(home.path());
-    assert!(matches!(state, LedgerState::TooNew(_)), "{state:?}");
+    assert_eq!(state, LedgerState::InUse(TRANSCRIPTS));
 }
 
 /// Import every session of a real Store into ledgers that are thrown away, and

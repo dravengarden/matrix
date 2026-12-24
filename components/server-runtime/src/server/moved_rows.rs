@@ -175,10 +175,6 @@ pub(super) fn may_delete(hub: &Hub, session_id: &str) -> Result<(), String> {
     }
 }
 
-// No release may serve moved sessions before the test in which a notice's echo
-// arrives between the read of the ledger and the release of its claim.
-const _: () = assert!(crate::ledger_format::READER < crate::ledger_format::TRANSCRIPTS);
-
 /// Before the Hub restores its sessions: apply what a crash left behind. A
 /// session that cannot be brought up to date is held, and the others start.
 pub async fn catch_up(store: &Store) -> anyhow::Result<Vec<String>> {

@@ -54,6 +54,8 @@ pub struct PersistenceLifetime {
     _writer_hub: Option<Hub>,
     /// Only while sessions keep their transcripts in the ledger, or may.
     moved_output: Option<MovedOutput>,
+    /// This release moves transcripts, so it can need the ledger at any time.
+    may_move: bool,
 }
 
 impl Default for PersistenceLifetime {
@@ -67,6 +69,7 @@ impl Default for PersistenceLifetime {
             gc_stop: Arc::new(AtomicBool::new(false)),
             _writer_hub: None,
             moved_output: None,
+            may_move: crate::ledger_format::WRITES.contains(&crate::ledger_format::TRANSCRIPTS),
         }
     }
 }
@@ -74,6 +77,12 @@ impl Default for PersistenceLifetime {
 impl PersistenceLifetime {
     pub fn install_lock(&mut self, lock: ControllerLock) {
         self.lock = Some(Arc::new(lock));
+    }
+
+    /// As in a release that moves transcripts.
+    #[cfg(test)]
+    pub(super) fn move_transcripts(&mut self) {
+        self.may_move = true;
     }
 
     pub fn store_shutdown(&self) -> watch::Receiver<bool> {
@@ -89,9 +98,7 @@ impl PersistenceLifetime {
         persistence_health: Arc<PersistenceHealth>,
     ) -> anyhow::Result<()> {
         let needed = !store.moved_sessions().await?.is_empty();
-        // A release that moves transcripts can need it at any time.
-        let may_move = crate::ledger_format::WRITES.contains(&crate::ledger_format::TRANSCRIPTS);
-        let lane = (needed || may_move).then(|| {
+        let lane = (needed || self.may_move).then(|| {
             let (moved, lane) = MovedOutput::new(needed);
             self.moved_output = Some(moved);
             lane
