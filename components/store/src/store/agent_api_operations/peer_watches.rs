@@ -3,7 +3,7 @@ use super::{StorageBackend, Store};
 use crate::prompt_origin::DeliveryOrigin;
 use crate::store::notices::watches::{self, WatchTables};
 use crate::store::observed_sql as sql;
-use crate::store::session_fence::HAS_LEFT;
+use crate::store::session_fence::Pass;
 use crate::store::transcript_steps::{PROMPT, TURN_END};
 use crate::store::transcripts::{Find, Read, Row};
 use anyhow::Result;
@@ -22,6 +22,14 @@ pub struct PeerWatch {
     pub target_created_at_ms: Option<i64>,
     pub terminal: Option<String>,
     pub reminders: String,
+}
+
+/// Which sessions of a watch have an actor that has granted a lease for it. The other
+/// ones are with the Hub, so their rows are asked.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Leased {
+    pub sender: bool,
+    pub target: bool,
 }
 
 /// Whether a peer watch may be admitted while its target is in Trash.
@@ -82,39 +90,6 @@ const INSERT_WATCH: &str = "INSERT INTO peer_watches (sender,target,prompt,owner
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING";
 
 impl Store {
-    /// Record a watch between sessions that both hold a lease for it, with the
-    /// creation times that came with the leases. Their old rows are not asked.
-    pub async fn admit_leased_peer_watch(
-        &self,
-        watch: &PeerWatch,
-        sender_created_at_ms: i64,
-        target_created_at_ms: i64,
-    ) -> Result<()> {
-        let _here = self.change_in_main::<WatchTables>().await?;
-        macro_rules! insert {
-            ($pool:expr) => {
-                sql::query(INSERT_WATCH)
-                    .bind(&watch.sender)
-                    .bind(&watch.target)
-                    .bind(&watch.prompt)
-                    .bind(&watch.owner)
-                    .bind(&watch.kind)
-                    .bind(watch.started_at_ms)
-                    .bind(&watch.generation)
-                    .bind(sender_created_at_ms)
-                    .bind(target_created_at_ms)
-                    .execute($pool)
-                    .await
-                    .map(|_| ())?
-            };
-        }
-        match &self.backend {
-            StorageBackend::Postgres(db) => insert!(&db.pool),
-            StorageBackend::Sqlite(db) => insert!(&db.pool),
-        }
-        Ok(())
-    }
-
     /// Admit a watch under the `[sender, target]` session row locks taken in
     /// ascending id order (`FOR UPDATE` on PostgreSQL, `BEGIN IMMEDIATE` on
     /// SQLite), the same order Trash uses, binding both exact creation times
@@ -129,12 +104,24 @@ impl Store {
             anyhow::ensure!(mode == PeerWatchAdmissionMode::Live, "the ledger has it");
             return self.moved.new_work.get()?.watch(watch).await;
         }
+        self.admit_leased_peer_watch(watch, mode, Leased::default())
+            .await
+    }
+
+    /// [`Self::admit_peer_watch`], when an actor has one of the two sessions or both.
+    /// An actor that has granted a lease has answered for the Trash.
+    pub async fn admit_leased_peer_watch(
+        &self,
+        watch: &PeerWatch,
+        mode: PeerWatchAdmissionMode,
+        leased: Leased,
+    ) -> Result<PeerWatchAdmission> {
         let _here = self.change_in_main::<WatchTables>().await?;
         let mut ids = vec![watch.sender.as_str(), watch.target.as_str()];
         ids.sort_unstable();
         ids.dedup();
         macro_rules! admit {
-            ($pool:expr, $begin:literal, $for_update:literal, $birth:literal, $deleted:literal) => {{
+            ($storage:ty, $pool:expr, $begin:literal, $for_update:literal, $birth:literal, $deleted:literal) => {{
                 let mut tx = sql::labeled_begin($pool, $begin, "peer_watches::admit").await?;
                 let mut births = std::collections::HashMap::new();
                 for id in &ids {
@@ -162,29 +149,36 @@ impl Store {
                             (deleted == 0 && (allow_trashed || trashed == 0)).then_some(birth)
                         })
                 };
-                let Some(sender_birth) = available(&watch.sender, false) else {
+                let Some(sender_birth) = available(&watch.sender, leased.sender) else {
                     sql::rollback(tx).await?;
                     return Ok(PeerWatchAdmission::SenderUnavailable);
                 };
-                let Some(target_birth) =
-                    available(&watch.target, mode == PeerWatchAdmissionMode::Recovery)
-                else {
+                let Some(target_birth) = available(
+                    &watch.target,
+                    leased.target || mode == PeerWatchAdmissionMode::Recovery,
+                ) else {
                     sql::rollback(tx).await?;
                     return Ok(PeerWatchAdmission::TargetUnavailable);
                 };
-                // An actor cannot keep a watch of the main Store yet, nor end one.
-                for (session, refused) in [
-                    (&watch.sender, PeerWatchAdmission::SenderUnavailable),
-                    (&watch.target, PeerWatchAdmission::TargetUnavailable),
+                let mut passes = Vec::new();
+                for (session, leased, refused) in [
+                    (
+                        &watch.sender,
+                        leased.sender,
+                        PeerWatchAdmission::SenderUnavailable,
+                    ),
+                    (
+                        &watch.target,
+                        leased.target,
+                        PeerWatchAdmission::TargetUnavailable,
+                    ),
                 ] {
-                    let left: bool = sql::query_scalar(HAS_LEFT)
-                        .bind(session)
-                        .fetch_one(&mut *tx)
-                        .await?;
-                    if left {
+                    let pass = <$storage>::pass_fence(&mut tx, session, leased).await?;
+                    if matches!(pass, Pass::Refused) || leased != matches!(pass, Pass::Open(_)) {
                         sql::rollback(tx).await?;
                         return Ok(refused);
                     }
+                    passes.push((session, pass));
                 }
                 sql::query(INSERT_WATCH)
                     .bind(&watch.sender)
@@ -198,12 +192,16 @@ impl Store {
                     .bind(target_birth)
                     .execute(&mut *tx)
                     .await?;
+                for (session, pass) in passes {
+                    <$storage>::fence_again(&mut tx, session, pass).await?;
+                }
                 sql::commit(tx).await?;
                 Ok(PeerWatchAdmission::Admitted)
             }};
         }
         match &self.backend {
             StorageBackend::Postgres(db) => admit!(
+                crate::store::PostgresStorage,
                 &db.pool,
                 "BEGIN",
                 " FOR UPDATE",
@@ -211,6 +209,7 @@ impl Store {
                 "deleted_at"
             ),
             StorageBackend::Sqlite(db) => admit!(
+                crate::store::SqliteStorage,
                 &db.pool,
                 "BEGIN IMMEDIATE",
                 "",
@@ -228,23 +227,36 @@ impl Store {
         watch: &PeerWatch,
         sender: &str,
     ) -> Result<PeerWatchRetarget> {
+        self.retarget_leased_peer_watch(watch, sender, false).await
+    }
+
+    /// [`Self::retarget_peer_watch`]. `leased`: the new session has an actor, which has
+    /// granted a lease.
+    pub async fn retarget_leased_peer_watch(
+        &self,
+        watch: &PeerWatch,
+        sender: &str,
+        leased: bool,
+    ) -> Result<PeerWatchRetarget> {
         let _here = self.change_in_main::<WatchTables>().await?;
         let mut ids = [watch.sender.as_str(), sender];
         ids.sort_unstable();
         macro_rules! retarget {
-            ($pool:expr, $begin:literal, $for_update:literal, $birth:literal, $deleted:literal) => {{
+            ($storage:ty, $pool:expr, $begin:literal, $for_update:literal, $birth:literal, $deleted:literal) => {{
                 let mut tx = sql::labeled_begin($pool, $begin, "peer_watches::retarget").await?;
                 let mut birth = None;
                 for id in ids {
                     let row: Option<(i64, i64)> = sql::query_as(concat!(
                         "SELECT ",
                         $birth,
-                        ", CAST(CASE WHEN trashed_at_ms IS NULL AND ",
+                        ", CAST(CASE WHEN ",
                         $deleted,
-                        " IS NULL THEN 1 ELSE 0 END AS BIGINT) FROM sessions WHERE id = $1",
+                        " IS NULL AND (trashed_at_ms IS NULL OR $2 = 1) THEN 1 ELSE 0 END AS BIGINT) \
+                         FROM sessions WHERE id = $1",
                         $for_update
                     ))
                     .bind(id)
+                    .bind(i32::from(leased))
                     .fetch_optional(&mut *tx)
                     .await?;
                     if id == sender {
@@ -255,11 +267,8 @@ impl Store {
                     sql::rollback(tx).await?;
                     return Ok(PeerWatchRetarget::Unavailable);
                 };
-                let left: bool = sql::query_scalar(HAS_LEFT)
-                    .bind(sender)
-                    .fetch_one(&mut *tx)
-                    .await?;
-                if left {
+                let pass = <$storage>::pass_fence(&mut tx, sender, leased).await?;
+                if leased != matches!(pass, Pass::Open(_)) || matches!(pass, Pass::Refused) {
                     sql::rollback(tx).await?;
                     return Ok(PeerWatchRetarget::Unavailable);
                 }
@@ -291,6 +300,7 @@ impl Store {
                     .execute(&mut *tx)
                     .await?
                     .rows_affected();
+                <$storage>::fence_again(&mut tx, sender, pass).await?;
                 sql::commit(tx).await?;
                 Ok(match (changed, duplicate) {
                     (0, _) => PeerWatchRetarget::Missing,
@@ -303,6 +313,7 @@ impl Store {
         }
         match &self.backend {
             StorageBackend::Postgres(db) => retarget!(
+                crate::store::PostgresStorage,
                 &db.pool,
                 "BEGIN",
                 " FOR UPDATE",
@@ -310,6 +321,7 @@ impl Store {
                 "deleted_at"
             ),
             StorageBackend::Sqlite(db) => retarget!(
+                crate::store::SqliteStorage,
                 &db.pool,
                 "BEGIN IMMEDIATE",
                 "",
@@ -603,6 +615,35 @@ impl Store {
         let mut all = self.peer_watches().await?;
         all.retain(|watch| watch.generation != generation);
         Ok(all)
+    }
+
+    /// All watches in the main Store. None once the ledger has them.
+    pub async fn watches_in_main(&self) -> Result<Option<Vec<PeerWatch>>> {
+        if self.watches_have_moved().await? {
+            return Ok(None);
+        }
+        self.peer_watches().await.map(Some)
+    }
+
+    /// Whether the session is the sender of a watch in the main Store.
+    pub async fn waits_in_a_watch(&self, session: &str) -> Result<bool> {
+        let watches = self.watches_in_main().await?;
+        Ok(watches.is_some_and(|all| all.iter().any(|watch| watch.sender == session)))
+    }
+
+    /// The peer notices of the main Store that have no end yet, the oldest first, as
+    /// session, ID and text.
+    pub async fn open_peer_notices(&self) -> Result<Vec<(String, String, String)>> {
+        const OPEN: &str = "SELECT parent_session_id, completion_id, notice_text \
+             FROM peer_notices WHERE state IN ('enqueued', 'accepted') \
+             ORDER BY created_at_ms, completion_id";
+        if self.notices_tell_themselves().await? {
+            return Ok(Vec::new());
+        }
+        Ok(match &self.backend {
+            StorageBackend::Postgres(db) => sql::query_as(OPEN).fetch_all(&db.pool).await?,
+            StorageBackend::Sqlite(db) => sql::query_as(OPEN).fetch_all(&db.pool).await?,
+        })
     }
 
     /// Those of every Controller, the oldest first.

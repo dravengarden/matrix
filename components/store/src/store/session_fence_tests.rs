@@ -4,7 +4,7 @@ use super::*;
 use crate::store::{
     ApprovalScopeKind, NewApproval, RecordApprovalOutcome, StorageBackend, Store,
     agent_api_operations::peer_watches::{
-        PeerWatch, PeerWatchAdmission, PeerWatchAdmissionMode, PeerWatchRetarget,
+        Leased, PeerWatch, PeerWatchAdmission, PeerWatchAdmissionMode, PeerWatchRetarget,
     },
     fixtures::session,
     subagents::{AdmitSubagentStart, AdmitSubagentStartOutcome, SubagentWorkspaceMode},
@@ -294,4 +294,70 @@ async fn whoever_asks_for_new_work_hears_that_the_session_has_moved() {
     assert_eq!(given, PeerWatchRetarget::Unavailable);
     let there = store.peer_watch_exists("stays", "third", "p", "g").await;
     assert!(there.unwrap());
+}
+
+async fn mark(store: &Store, id: &str, state: &str) {
+    let mark = format!(
+        "UPDATE settings SET value='{{\"state\":\"{state}\",\"generation\":1}}' \
+         WHERE key='session_ledger:session:{id}'"
+    );
+    store.execute_for_test(&mark).await.unwrap();
+}
+
+/// Each of the two may be with the Hub or with an actor. Only a session whose mark says
+/// that it has moved takes a watch with a lease, and only the Hub's one without.
+#[tokio::test]
+async fn a_watch_passes_the_fence_only_with_the_lease_of_each_actor() {
+    use PeerWatchAdmission::{Admitted, SenderUnavailable, TargetUnavailable};
+    let (store, _dir) = with_sessions().await;
+    for id in ["other", "both"] {
+        store.insert_session(&session(id)).await.unwrap();
+    }
+    for id in ["moved", "both"] {
+        store.fence_session_for_test(id).await.unwrap();
+        mark(&store, id, "moved").await;
+    }
+    // Nobody keeps the old row up to date.
+    let trashed = "UPDATE sessions SET trashed_at_ms=1 WHERE id IN ('moved', 'both')";
+    store.execute_for_test(trashed).await.unwrap();
+    let live = PeerWatchAdmissionMode::Live;
+    let leased = |sender, target| Leased { sender, target };
+    let asked = async |sender: &str, target: &str, with| {
+        let new = watch(sender, target, "p");
+        let admitted = store.admit_leased_peer_watch(&new, live, with);
+        admitted.await.unwrap()
+    };
+    let none = leased(false, false);
+    assert_eq!(asked("moved", "stays", none).await, SenderUnavailable);
+    assert_eq!(asked("stays", "moved", none).await, TargetUnavailable);
+    let both = leased(true, true);
+    assert_eq!(asked("stays", "moved", both).await, SenderUnavailable);
+    assert_eq!(asked("moved", "stays", both).await, TargetUnavailable);
+    assert!(store.watches_in_main().await.unwrap().unwrap().is_empty());
+
+    assert_eq!(asked("stays", "other", none).await, Admitted);
+    assert_eq!(asked("moved", "stays", leased(true, false)).await, Admitted);
+    assert_eq!(asked("stays", "moved", leased(false, true)).await, Admitted);
+    assert_eq!(asked("moved", "both", both).await, Admitted);
+    // The fences are back.
+    for id in ["moved", "both"] {
+        assert!(refused(&store, &format!("{ROWS}'{id}'")).await);
+    }
+
+    // One that takes over has granted a lease first, too.
+    let old = watch("stays", "other", "p");
+    let given = store.retarget_leased_peer_watch(&old, "both", true).await;
+    assert!(matches!(given.unwrap(), PeerWatchRetarget::Moved { .. }));
+    assert!(refused(&store, &format!("{ROWS}'both'")).await);
+    let given = store.retarget_leased_peer_watch(&old, "stays", true).await;
+    assert_eq!(given.unwrap(), PeerWatchRetarget::Unavailable);
+
+    // On its way, or held: whatever anybody granted.
+    for state in ["moving", "held"] {
+        mark(&store, "moved", state).await;
+        let new = watch("moved", "stays", state);
+        let admitted = store.admit_leased_peer_watch(&new, live, leased(true, false));
+        assert_eq!(admitted.await.unwrap(), SenderUnavailable, "{state}");
+        assert!(refused(&store, &format!("{ROWS}'moved'")).await);
+    }
 }

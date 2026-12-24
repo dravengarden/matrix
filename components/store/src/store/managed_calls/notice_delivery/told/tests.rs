@@ -158,12 +158,10 @@ async fn rows_of_a_moved_session(url: &str) {
 
     let watch = watch();
     for _ in 0..2 {
-        store.admit_leased_peer_watch(&watch, 11, 12).await.unwrap();
+        store.insert_peer_watch(&watch).await.unwrap();
     }
     let watches = store.peer_watches_before_generation("later").await.unwrap();
     assert_eq!(watches.len(), 1);
-    assert_eq!(watches[0].sender_created_at_ms, Some(11));
-    assert_eq!(watches[0].target_created_at_ms, Some(12));
 
     // A notice waits in its row.
     let key = PeerWatchKey {
