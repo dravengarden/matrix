@@ -800,6 +800,10 @@ If the ledger is from before the move, the catalog is `lost`. The difference the
 has the number of rows in the main Store. First look for the right ledger. `--to main`
 goes on with the copy, which can lack the very last change.
 
+In a debug build the first of these tests needs more than 1.5 MB of stack; a test
+thread has 2 MB. It is a deep call, not a recursion. A stack overflow there means
+that a large future came back: `Box::pin` it.
+
 - Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored.rs::an_older_ledger_takes_no_agent_away`
 - Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored.rs::an_older_main_store_gets_the_newer_agents_back`
 - Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored.rs::an_edit_between_the_two_copies_of_a_backup_needs_no_person`
