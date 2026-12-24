@@ -1051,7 +1051,8 @@ refuse the write if one is missed.
 **One way in.** A new session is created as today, in the main Store, together
 with its experiment assignment and the row that other tables refer to. It moves
 before its first prompt. So new and old sessions use the same import. If the
-Controller stops in between, it is an ordinary Hub session.
+Controller stops in between, it is an ordinary Hub session. What replaces this is
+under [Sessions that begin at an actor](#sessions-that-begin-at-an-actor).
 
 1. Its transcript is in the ledger already (`TRANSCRIPTS`).
 2. No turn, no open effect, no unconfirmed prompt, no open operation and no
@@ -1211,6 +1212,126 @@ back at once.
 
 **Rollback of a release:** ledger format `SESSIONS` means "sessions are actors". A
 release reads it before another one writes it, and the floor excludes older ones.
+
+#### Sessions that begin at an actor
+
+**Design, not built.** Until this is switched on, "One way in" above holds. The Hub
+must stop being where a session is born, or it can never be removed. This covers
+creation with or without a first prompt, the native fork, the linked copy, the
+successor of a context change ("Continue here"), and "Continue" of an automation.
+All of them already go through one function (`create_new_session`), and only its last
+part changes. The rest of the creation stays as it is: account, placement, policy,
+Agent revision and experiment.
+
+**Who takes part.** The creation begins at an actor only if all of this is true.
+Otherwise it takes today's path, without an error, and the log has the reason:
+
+- The Provider is in the list of the import (`PROVIDERS`, only Codex). Claude is
+  refused by name in the function that writes the birth, not only by its caller.
+  Antigravity follows when its sessions move.
+- The switch of this Provider is on. It is a setting, off by default. Only
+  `matrix operator session-moves --begin codex on|off` changes it.
+- The host lets sessions and transcripts move (their `Gate`), the actors of this
+  Controller run, and no hold of all sessions is set.
+- It is a Machine session of a person or an agent. System and `local` sessions,
+  children of managed calls and workers of experiments stay outside.
+
+**The birth.** Before anything is written, the plan is complete: everything that the
+actor gets, which is title, options, pause, the first prompt with its blocks, origin
+and message ID, and the copied drafts of a fork. Code that today sets options after
+the registration becomes a function of the plan. The plan is stored as
+`session_ledger:birth:<session>` in the main Store.
+
+| Step | Where | What | Who has the session after it |
+| --- | --- | --- | --- |
+| 1 | Main Store, one transaction | Today's registration (row in `sessions`, policy, experiment), and with it the mark "moving" and the birth | Nobody. The Hub knows it as one whose actor was not read yet: paused and busy, in no list |
+| 2 | Main Store | What stays outside the actor: folder, Tools and MCP, delegation contract, lineage of a fork. Each write can be repeated | Nobody |
+| 3 | Ledger | Its transcript, empty, by the existing move | Nobody |
+| 4 | Ledger, one commit | State, first prompt in the queue, its message ID, owner "actor", generation 1. **This decides.** It is the commit of the import, so the actor needs no second way in | The actor, which takes no command yet |
+| 5 | Main Store, one transaction | The mark becomes "moved", and the birth goes | The actor |
+| 6 | Memory | The session appears, the client gets its answer, and the preparation of the workspace starts | The actor |
+
+The Hub never has the session, and its first prompt is never a row of the Hub's
+queue. The rows in `sessions` stay empty where the actor decides, so the way back
+works as for any session.
+
+**A crash.** The start reads the birth beside the mark, before the first row of a
+session. An open birth is finished by the start, whatever the switch says now.
+
+| Crash after step | The start finds | It does |
+| --- | --- | --- |
+| before 1 | Nothing, at most a reserved policy | As today: nothing was created |
+| 1, 2, 3 | "moving", a birth, no owner | Steps 3 to 5 from the birth. The first prompt becomes a **draft**, and the session says that its creation was interrupted |
+| 4 | "moving", a birth, owner "actor" | Step 5. The first prompt is in the queue and leaves when the worker is ready, as after any restart |
+| 5 | "moved" | An ordinary session of an actor. The preparation goes on as today |
+
+The draft has a reason: after a crash in step 2 nobody knows whether Tools and
+permissions are complete, and no prompt may leave with others than the owner chose.
+Today the prompt is lost in this window. If the ledger is an older copy and the
+prompt had left before, a draft does not send it twice either.
+
+If the ledger cannot be read, the session is shown as unavailable and the birth
+stays. If step 3 or 4 fails without a crash, the Controller asks the ledger who has
+the session and repeats the step every two seconds. Then the plan in memory still
+holds, so the prompt keeps its place in the queue. The repetition writes only to the
+ledger. It starts no worker and sends nothing.
+
+**One first prompt, exactly once.**
+
+- Its message ID is made from the session ID, as today (`initial:<session>`,
+  `execution-initial:<session>`). Step 4 stores it in `core_session_commands`
+  together with the row, so the same ID is refused for the life of the session.
+- Only step 4 puts it anywhere from where a prompt can leave. That commit refuses a
+  session that has an owner or was ever with an actor.
+- It leaves by the lane of the actors, with their rule for an uncertain outcome:
+  never repeated by itself.
+
+**A repeated request.** The session ID is chosen before step 1 and does not change.
+
+- With `Idempotency-Key`: as today, the second one waits for the first and gets the
+  same answer. The stored receipt names the session ID; after a restart it finds the
+  row and answers "created, recovered".
+- Fork, copy and successor give the ID themselves. The function first looks at mark
+  and ledger: a finished one answers "there", an open birth is finished, and a birth
+  with another plan is a conflict. It never makes a second session.
+- "Continue" of an automation has no such ID today, so two clicks are two sessions.
+  That stays.
+
+**What a client sees.** Nothing before step 6, then a session that starts, with its
+first prompt in the queue. If the ledger does not answer in time, the request ends
+with 202 and the session ID; the session is listed as unavailable ("is being
+created") until it is finished. It takes no command, and it can be deleted: the
+birth ends first, then the row. A refusal before step 1 is the same error as today.
+A failure in step 2 also ends in an actor, with the first prompt as a draft and the
+session shown as failed with the reason.
+
+**Fork.** The capture of the source and the record `staging` come before step 1, as
+today. The birth has title, options and drafts. The record becomes `pending` after
+step 5. While it says `staging` the actor sends nothing (`Context::fork_staging`), so
+a crash in between needs only the repetition of the same operation, as today.
+
+**Successor.** The function answers one of three: *begun*, *not begun* (nothing was
+written), or *open* (a birth exists and will be finished). The source gives
+nothing away before *begun*. It repeats the call with the same ID to learn that. What
+the source then gives, its queue and the message, goes from actor to actor like a
+draft. If the switch is off, the source returns to the Hub first, as today.
+
+**Off again.** The switch decides only about the next creation. Sessions that began
+at an actor stay there and work. `matrix operator session-moves --to hub` brings them
+back like all others, with their prompts and drafts. The status shows the switch and
+the open births.
+
+**An older release** would remove the mark "moving", as it does for an import that
+never happened, and show an empty session without its prompt. So the birth gets a
+ledger format of its own, and the first birth raises the reader floor before step 1.
+
+**Tests.** On the real start with a fake Machine: a kill after each step and between
+the commit and its answer, each with a first prompt, without one, and for a fork and a
+successor; two starts after each. Every case counts the prompts that the Machine got:
+never two, and none after a crash before step 4. Also: a ledger that cannot be read or
+refuses step 4; the same request twice at once and after a restart; switch off with an
+open birth; the way back to the Hub of a session that began at an actor; Claude and
+Antigravity with every switch on, where not one row differs from today.
 
 #### Clear, fork, Trash and purge
 
