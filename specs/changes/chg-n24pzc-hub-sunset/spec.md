@@ -400,13 +400,13 @@ another release writes it. The numbers are in `components/store/src/ledger_forma
 | 3 | `PLACEMENT` | Project placement | 10 |
 | 4 | `RECEIPTS` | Receipts of the Agent API | 10 |
 | 5 | `EXPERIMENTS` | Definitions of the experiments. Their assignments stay with the sessions | 10 |
+| 6 | `LIBRARY` | Library: folders, places, draft documents, Trash | 7 |
+| 7 | `LIBRARY_ORDERS` | Library: the two orders of the sidebar | 7 |
 | Provisional | `ACKNOWLEDGEMENTS` | Task acknowledgements | 9 |
-| Provisional | `LIBRARY_ORDERS` | Library: order of sessions | 7 |
 | Provisional | `NOTIFICATIONS` | Notification deliveries | 10 |
 | Provisional | `INCIDENTS` | Incidents | 10 |
 | Provisional | `CATALOG` | Catalog | 10 |
 | Provisional | `TRANSCRIPTS` | Transcripts | 6 |
-| Provisional | `LIBRARY` | Library: folders, places, draft documents, Trash | 7 |
 | Provisional | `SESSIONS` | Sessions are actors | 7 |
 | Provisional | `NOTICES` | Notices of calls, commands, workflows, watches and approvals | 9 |
 | Provisional | `WATCHES` | Watches | 9 |
@@ -2184,7 +2184,10 @@ Claude session sends the same single stop to its idle worker as today.
 - Verified-by: `test:components/server-runtime/src/server/library/tests/import.rs::a_killed_import_stores_nothing_and_can_be_repeated`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/side.rs::both_sides_give_the_same_folders_over_random_changes_and_restarts`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/side.rs::a_killed_switch_or_way_back_leaves_one_side_with_every_row`
-- Verified-by: `test:components/server-runtime/src/server/library/tests/startup.rs::a_controller_start_reads_the_library_where_it_is`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/startup.rs::a_controller_start_reads_the_contents_where_they_are`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/startup.rs::a_controller_start_reads_the_orders_where_they_are`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/startup.rs::a_controller_start_reads_the_whole_library_where_it_is`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/startup.rs::a_controller_start_without_the_ledger_replaces_no_order`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/side.rs::a_lost_library_is_neither_guessed_nor_replaced`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/moves.rs::both_sides_have_the_same_trash_over_random_requests_and_restarts`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/moves.rs::a_refusal_of_either_side_holds_and_moves_nothing`
