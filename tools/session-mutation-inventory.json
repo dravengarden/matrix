@@ -670,6 +670,7 @@
     "call:move_catalog": 1,
     "call:move_experiments": 1,
     "call:move_incidents": 1,
+    "call:move_notifications": 1,
     "call:move_pins": 1,
     "call:move_receipts": 1,
     "call:settle_catalog": 1,
@@ -850,7 +851,6 @@
     "call:upsert_web_push_subscription": 1
   },
   "components/server-runtime/src/server/notifications/place.rs": {
-    "call:move_notifications": 1,
     "call:note_notifications_moved": 1
   },
   "components/server-runtime/src/server/peer_notices.rs": {

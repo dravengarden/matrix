@@ -2259,6 +2259,8 @@ ledger holds, therefore the host has to refuse it.
 - Verified-by: `test:components/server-runtime/src/server/notifications_delivery_tests.rs::an_occurrence_taken_twice_is_pushed_once`
 - Verified-by: `test:components/server-runtime/src/server/notifications_delivery_tests.rs::the_switch_moves_pending_deliveries_with_their_attempts_once`
 - Verified-by: `test:components/server-runtime/src/server/notifications_delivery_tests.rs::nothing_moves_without_the_floor`
+- Verified-by: `test:components/server-runtime/src/server/notifications_delivery_tests.rs::a_move_between_two_passes_sends_each_push_once`
+- Verified-by: `test:components/server-runtime/src/server/home_domains/tests/startup.rs::a_controller_start_finds_the_waiting_pushes_where_they_are`
 - Verified-by: `test:components/server-runtime/src/server/notifications_delivery_tests.rs::without_its_ledger_a_moved_store_delivers_nothing`
 - Verified-by: `test:components/server-runtime/src/server/notifications_delivery_tests.rs::a_refused_move_does_not_stop_delivery`
 - Verified-by: `test:components/server-runtime/src/server/notifications_delivery_tests.rs::late_expired_and_repeated_pushes_are_counted`
@@ -2266,7 +2268,9 @@ ledger holds, therefore the host has to refuse it.
 
 #### Switching notification deliveries
 
-The code is in place and does nothing until a release writes `NOTIFICATIONS`.
+The code is in place, and only a command moves them. No start does. Until a release
+writes `NOTIFICATIONS` and the host's floor covers it, the command answers
+`rollback_release_unverified`. N is the number that the format gets.
 
 1. **Reader.** A release that gives `NOTIFICATIONS` the number after `READER`,
    raises `READER` to it, and does not name it in `WRITES`. It must be accepted, and so must the release the host would fall back
@@ -2274,19 +2278,22 @@ The code is in place and does nothing until a release writes `NOTIFICATIONS`.
 2. **Writer.** The next release adds `NOTIFICATIONS` to `WRITES` and sets
    `writer` to its number in `ledger_format.json`. A lower format that is not
    switched on yet stays out of `WRITES`; the number only says what a reader must
-   know. The activation raises the floor to it before it starts the release, so the first
-   start moves the deliveries, before the first pass.
+   know. The activation raises the floor to it.
+3. **Move.** `matrix operator home-domains --domain notifications --to home`, with the
+   steps of [the placement](domains.md#switching-the-placement). It waits for the pass
+   that runs, so no push is on its way, and the next pass uses the ledger.
 
-A move that fails is logged and leaves delivery in the main Store. The next start
-tries again. The move compares what the ledger holds with what it read, in the
-same commit.
+A move that fails leaves delivery in the main Store and can be repeated. The move
+compares what the ledger holds with what it read, in the same commit. If the ledger
+cannot tell afterwards, nothing is delivered until the command is repeated or the
+Controller starts again.
 
 **Before and after:**
 
 | Check | Expected |
 | --- | --- |
 | `…_notification_place` | 1 before, 2 after. 0 means that nothing is delivered; the log says why |
-| `core_notifications_moved.deliveries` | The pending rows of `notification_deliveries` just before the restart. Usually 0 or a few |
+| `core_notifications_moved.deliveries` | The pending rows of `notification_deliveries` just before the command. Usually 0 or a few |
 | `…_notification_overdue_seconds` | Near 0. Above 300 there is also a warning in the log |
 
 **A lost push** shows as `overdue_seconds` while it waits, for example when a push
@@ -2296,12 +2303,18 @@ ended without a report, so the device may have had it. The repeat has the same
 topic and tag and replaces the banner. Any other double would have to pass the
 primary key of an occurrence and device.
 
-**The way back.** Any release that reads 8 keeps delivering from the ledger, also
-with `WRITES` without 8. `notifications.delivery = false` stops all pushes at
+**The way back.** Any release that reads N keeps delivering from the ledger, also
+with `WRITES` without N. `notifications.delivery = false` stops all pushes at
 once and keeps them pending. There is no move back into the main Store: a
-waiting push is worth an hour at most. The main Store keeps a note,
+waiting push is worth an hour at most, and `--to main` says so. The main Store keeps a note,
 `notification_ledger:in_use`. A start that cannot open the ledger then delivers
 nothing instead of sending the old rows again.
+
+**After a restore.** An older main Store offers occurrences again that the ledger has
+taken; the ledger knows them and sends nothing twice. If the ledger is from before the
+move, the main Store delivers again. Its old rows are sent only if their time has not
+ended, so a banner can come twice if the restore follows the move closely. No row is
+deleted because the other side lacks it, only after its retention.
 
 **Comparison.** `a_replay_is_delivered_alike_in_both_places` sends the same
 occurrences through both places, and once more with the switch in the middle, to

@@ -66,6 +66,7 @@ impl Started {
             Domain::Catalog => store.catalog_domain_place().await,
             Domain::PinnedDocuments => store.pins_place().await,
             Domain::Incidents => store.incidents_place().await,
+            Domain::Notifications => return None,
         })
     }
 
@@ -183,4 +184,91 @@ fn a_controller_start_finds_each_domain_where_it_is() {
         move_ledger(&aside, &state(dir));
         in_its_own_process(dir, start_and_change(dir, domain, &answers, 4));
     }
+}
+
+/// The pushes that wait, as the ledger has them.
+fn waiting(dir: &Path) -> Vec<String> {
+    let ledger = Connection::open(state(dir).join("home.sqlite3")).unwrap();
+    let query = "SELECT dedupe_key || ' ' || endpoint || ' ' || attempts
+        FROM core_notifications_deliveries WHERE state='pending' ORDER BY 1";
+    let mut query = ledger.prepare(query).unwrap();
+    let rows = query.query_map([], |row| row.get(0)).unwrap();
+    rows.collect::<Result<_, _>>().unwrap()
+}
+
+/// One start and one more push that waits. Returns where the pushes are.
+async fn start_with_a_push(dir: &Path, number: usize) -> DomainPlace {
+    let started = Started::new(dir).await;
+    let store = &started.store;
+    let home = open(dir).await;
+    let deliveries = Arc::<Deliveries>::default();
+    let connected = deliveries.connect(Some(store), Some(&home.service)).await;
+    connected.unwrap();
+    let place = deliveries.domain_place();
+    if place == DomainPlace::Home {
+        Deliveries::wait_for_test(&home.service, number).await;
+    }
+    home.shutdown().await.unwrap();
+    drop((deliveries, home));
+    started.stop().await;
+    place
+}
+
+/// The deliveries are found once the Home is open, and only then does anything
+/// send them. A start alone moves none.
+#[test]
+fn a_controller_start_finds_the_waiting_pushes_where_they_are() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    in_its_own_process(dir, async {
+        let server = seeded(dir).await;
+        for (number, state) in [(1, "pending"), (2, "sent")] {
+            for row in [
+                format!(
+                    "INSERT INTO notification_intents(dedupe_key,owner_user_id,session_id,
+                         category,destination,marker,due_at_ms,created_at_ms,expires_at_ms,expanded_at_ms)
+                     VALUES('old-{number}','owner','one','input','call:1','1',1,1,{},1)",
+                    i64::MAX
+                ),
+                format!(
+                    "INSERT INTO notification_deliveries(dedupe_key,endpoint_sha256,state,
+                         attempts,next_attempt_at_ms) VALUES('old-{number}','phone','{state}',2,1)"
+                ),
+            ] {
+                server.store.execute_sql_for_test(&row).await.unwrap();
+            }
+        }
+        server.stop().await;
+    });
+    // Without a command they stay.
+    admit_sessions(dir);
+    let place = in_its_own_process(dir, start_with_a_push(dir, 0));
+    assert_eq!(place, DomainPlace::Main);
+    in_its_own_process(dir, async {
+        let server = Server::start(dir).await;
+        server.move_there(Domain::Notifications).await;
+        let back = server.domains.move_to(Domain::Notifications, Target::Main);
+        assert!(back.await.unwrap().is_err());
+        server.stop().await;
+    });
+    admit(dir);
+    assert_eq!(waiting(dir), ["old-1 phone 2"]);
+    for number in 1..3 {
+        let place = in_its_own_process(dir, start_with_a_push(dir, number));
+        assert_eq!(place, DomainPlace::Home);
+    }
+    let all = ["new-1 phone 0", "new-2 phone 0", "old-1 phone 2"];
+    assert_eq!(waiting(dir), all);
+
+    // A start that cannot ask the ledger goes on, and sends nothing.
+    in_its_own_process(dir, async {
+        let started = Started::new(dir).await;
+        let deliveries = Deliveries::default();
+        let found = deliveries.connect(Some(&started.store), None).await;
+        assert!(found.is_err());
+        assert_eq!(deliveries.domain_place(), DomainPlace::Unreadable);
+        started.stop().await;
+    });
+    let place = in_its_own_process(dir, start_with_a_push(dir, 3));
+    assert_eq!((place, waiting(dir).len()), (DomainPlace::Home, 4));
 }

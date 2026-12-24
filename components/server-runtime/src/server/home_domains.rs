@@ -1,16 +1,24 @@
 //! The project placement, the receipts of the Agent API, the definitions of the
-//! experiments, the catalog, the pinned documents, and the incidents, in their first place or in the Home ledger.
+//! experiments, the catalog, the pinned documents, the incidents and the deliveries of
+//! notifications, in their first place or in the Home ledger.
 //!
 //! A start only finds out where each of them is and serves it from there. A
 //! person moves one, or takes it back, through the local operator endpoint of
 //! the running Controller.
-use std::{path::PathBuf, sync::Arc, time::Instant};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Weak},
+    time::Instant,
+};
 
+use anyhow::Context as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{sync::Mutex, task::spawn_blocking};
 
-use super::{catalog, home_admission_http::HomeAdmissionHttpService, principal};
+use super::{
+    catalog, home_admission_http::HomeAdmissionHttpService, notifications::Deliveries, principal,
+};
 use crate::{
     actor_ledger::Ledger,
     ledger_format,
@@ -33,16 +41,19 @@ pub enum Domain {
     Catalog,
     PinnedDocuments,
     Incidents,
+    /// Pushes that wait. They do not move back.
+    Notifications,
 }
 
 impl Domain {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Placement,
         Self::Receipts,
         Self::Experiments,
         Self::Catalog,
         Self::PinnedDocuments,
         Self::Incidents,
+        Self::Notifications,
     ];
 
     const fn format(self) -> u32 {
@@ -53,6 +64,7 @@ impl Domain {
             Self::Catalog => ledger_format::CATALOG,
             Self::PinnedDocuments => ledger_format::PINS,
             Self::Incidents => ledger_format::INCIDENTS,
+            Self::Notifications => ledger_format::NOTIFICATIONS,
         }
     }
 }
@@ -105,6 +117,8 @@ struct Parts {
     ledger: Ledger,
     catalogs: Arc<dyn CatalogCommands>,
     pins: Arc<dyn PinCommands>,
+    deliveries: Arc<Deliveries>,
+    home: Weak<HomeAdmissionHttpService>,
 }
 
 pub struct HomeDomains {
@@ -119,6 +133,7 @@ pub async fn connect(
     store: Option<&Store>,
     placement: &project_placement::Store,
     files: Files,
+    deliveries: &Arc<Deliveries>,
     home: &Arc<HomeAdmissionHttpService>,
 ) -> Option<Arc<HomeDomains>> {
     let parts = Arc::new(Parts {
@@ -128,8 +143,14 @@ pub async fn connect(
         ledger: home.ledger().await?,
         catalogs: catalog::commands(home),
         pins: principal::pin_commands(home),
+        deliveries: Arc::clone(deliveries),
+        home: Arc::downgrade(home),
     });
     for domain in Domain::ALL {
+        if domain == Domain::Notifications {
+            // Delivery starts with it, so `notifications::connect` does it later.
+            continue;
+        }
         if let Err(error) = parts.connect(domain).await {
             tracing::error!(
                 ?domain,
@@ -171,6 +192,12 @@ impl Parts {
                 self.store.connect_pins(&self.ledger, commands).await
             }
             Domain::Incidents => self.store.connect_incidents(&self.ledger).await,
+            Domain::Notifications => {
+                let home = self.home.upgrade().context("the Home has closed")?;
+                self.deliveries
+                    .connect(Some(&self.store), Some(&home))
+                    .await
+            }
         }
     }
 
@@ -182,6 +209,7 @@ impl Parts {
             Domain::Catalog => self.store.catalog_domain_place().await,
             Domain::PinnedDocuments => self.store.pins_place().await,
             Domain::Incidents => self.store.incidents_place().await,
+            Domain::Notifications => self.deliveries.domain_place(),
         })
     }
 
@@ -231,6 +259,10 @@ impl Parts {
                 Domain::Catalog => self.store.return_catalog(ledger).await,
                 Domain::PinnedDocuments => self.store.return_pins(ledger).await,
                 Domain::Incidents => self.store.return_incidents(ledger).await,
+                Domain::Notifications => anyhow::bail!(
+                    "waiting pushes do not move back; \
+                     every release that may run here sends them from the ledger"
+                ),
             };
         }
         let (Some(home), Some(floor)) = (&self.files.places.home, &self.files.floor) else {
@@ -254,6 +286,13 @@ impl Parts {
             Domain::Catalog => self.store.move_catalog(home, ledger, floor).await,
             Domain::PinnedDocuments => self.store.move_pins(home, ledger, floor).await,
             Domain::Incidents => self.store.move_incidents(home, ledger, floor).await,
+            Domain::Notifications => {
+                let service = self.home.upgrade().context("the Home has closed")?;
+                let moving = self.store.move_notifications(ledger, floor);
+                self.deliveries
+                    .move_there(&self.store, &service, moving)
+                    .await
+            }
         }
     }
 }
@@ -268,6 +307,7 @@ impl HomeDomains {
     /// # Errors
     /// When the placement cannot be asked.
     pub async fn status(&self) -> anyhow::Result<Value> {
+        drop(self.moving.lock().await);
         let floor = self.parts.files.floor.as_deref();
         let floor = floor.map_or(0, ledger_format::reader_floor);
         let mut domains = serde_json::Map::new();

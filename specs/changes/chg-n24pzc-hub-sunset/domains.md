@@ -400,8 +400,9 @@ refuse the call.
 
 ## Built, and what a release does
 
-A release serves each of the three domains, formats 3 to 5, and the catalog, whose
-format is provisional, from where it is (`rt/home_domains.rs`). A start only looks: `locate` before anything reads,
+A release serves each of the three domains, formats 3 to 5, the catalog, the pinned
+documents, the incidents and the deliveries of notifications from where they are
+(`rt/home_domains.rs`). A start only looks: `locate` before anything reads,
 `connect` once the Home is open. It never moves one. A person does that through the
 local operator endpoint of the running Controller, or takes one back:
 
@@ -422,12 +423,14 @@ decides, and the domain is served from the place that commit left it in. A regul
 stop refuses new requests of the operator and waits for a move that runs, up to the
 seven seconds that `StopDeadline` has for serving. After that it is cut like a crash.
 
-The acknowledgements and the incidents use the same common code.
-They are not among the four: their own `locate` and `connect` find them in the main
-Store.
+The acknowledgements use the same common code. They are not among these: their own
+`locate` and `connect` find them in the main Store. The deliveries have no `locate`,
+because nothing uses them before the Home is open, and no way back
+([spec.md](spec.md#switching-notification-deliveries)).
 
 - Verified-by: `test:components/server-runtime/src/server/home_domains/tests.rs::every_mix_of_places_is_served_over_restarts`
 - Verified-by: `test:components/server-runtime/src/server/home_domains/tests/startup.rs::a_controller_start_finds_each_domain_where_it_is`
+- Verified-by: `test:components/server-runtime/src/server/home_domains/tests/startup.rs::a_controller_start_finds_the_waiting_pushes_where_they_are`
 - Verified-by: `test:components/server-runtime/src/server/home_domains/tests.rs::only_what_this_release_writes_can_move`
 - Verified-by: `test:components/server-runtime/src/server/home_domains/tests.rs::a_caller_who_goes_away_does_not_cut_a_move`
 - Verified-by: `test:components/server-runtime/src/server/home_domains/tests.rs::a_stop_during_a_move_is_settled_by_the_next_start`

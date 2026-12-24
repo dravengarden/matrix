@@ -20,7 +20,8 @@ use crate::{
 
 mod startup;
 
-/// Those that a person can move back.
+/// Those that a person can move back. The deliveries have tests of their own
+/// (`notifications_delivery_tests.rs`).
 const DOMAINS: [Domain; 6] = [
     Domain::Placement,
     Domain::Receipts,
@@ -59,8 +60,10 @@ async fn connected(
     files: Files,
     home: &OpenedHomeAdmission,
 ) -> Arc<HomeDomains> {
+    let deliveries = Arc::<Deliveries>::default();
     let home = &home.service;
-    let domains = connect(Some(store), placement, files, home).await;
+    let domains = connect(Some(store), placement, files, &deliveries, home).await;
+    deliveries.connect(Some(store), Some(home)).await.unwrap();
     domains.unwrap()
 }
 
@@ -151,6 +154,12 @@ impl Server {
                 .move_incidents_for_test(&home, ledger, &floor)
                 .await
                 .unwrap(),
+            Domain::Notifications => {
+                let service = parts.home.upgrade().unwrap();
+                let moving = store.move_notifications_for_test(ledger, &floor);
+                let moved = parts.deliveries.move_there(store, &service, moving).await;
+                moved.unwrap();
+            }
         }
     }
 
@@ -389,6 +398,7 @@ async fn only_what_this_release_writes_can_move() {
         "catalog",
         "pinned_documents",
         "incidents",
+        "notifications",
     ]) {
         let may_move = ledger_format::WRITES.contains(&domain.format());
         assert_eq!(

@@ -943,7 +943,8 @@ async fn start_home_actors(
     // Before anything that edits them once they are in the Home.
     if let Some(home) = home {
         let (store, placement) = (state.store.as_ref(), &state.project_placement);
-        domains = home_domains::connect(store, placement, files, &home.service).await;
+        let deliveries = &state.notifications.deliveries;
+        domains = home_domains::connect(store, placement, files, deliveries, &home.service).await;
         principal::start(state.store.as_ref(), &home.service).await;
         matrix_server_runtime::server::doc_translation::start(state.store.as_ref(), &home.service)
             .await;
