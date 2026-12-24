@@ -3816,6 +3816,52 @@ Built for commands:
 - Verified-by: `test:components/server-runtime/src/server/background_commands/leased/tests.rs::a_session_of_the_hub_has_no_lease`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/commands.rs::a_session_goes_home_and_back_between_two_commands`
 
+**Watches.** A watch has two sessions, the sender who waits and the target. Each may
+be with the Hub or with an actor, so there are four pairs. The row stays in
+`peer_watches`, and whoever looks at the target goes on as today. Only these differ:
+
+- **Who has a lease.** Each of the two that has an actor: the sender as owner, the
+  target as participant. A session of the Hub has none, and the transaction that
+  records the row checks its old row as today. Two sessions of the Hub take the path
+  of today, unchanged.
+- **The lease ID** is a digest of target, prompt and `generation`, so it follows from
+  the row. The sender is not in it: if another session takes the watch over, the
+  lease of the target stays as it is.
+- **The prompt is there before the watch.** A refused watch therefore starts nothing
+  and takes nothing back. The receipt says, as today, that no notice will come.
+- **An open row whose lease is over goes on**, which differs from commands. This can
+  happen when a Controller ends between the row and `Keep` and is away for longer than
+  the deadline. Giving the watch up would lose an end that somebody waits for. What is
+  missing then is only that the watch keeps its sessions out of the Trash.
+
+| Step | Where | A crash after it |
+| --- | --- | --- |
+| 1. `Lease` of each actor | Ledger | No row, so the next start ends the leases. The receipt was not given |
+| 2. The row | Main Store | The next start gives `Keep` and looks at the target |
+| 3. `Keep` of each actor | Ledger | The same |
+| 4. The outcome, in the row | Main Store | The next start goes on with 5 |
+| 5. The notice, and the row goes | Main Store, one commit | For a sender with an actor, the next start finds the waiting notice and goes on with 6. For one of the Hub, as today |
+| 6. `Tell` | Ledger | The session knows the ID and queues nothing again |
+| 7. `End` of each lease | Ledger | The next start finds a lease without a row and ends it |
+
+- **One notice may settle several watches**, so `Tell` ends no lease here. The notices
+  of a session are told first, the leases end after that. A lease that ends too early
+  would lose nothing: the notice itself refuses the way back.
+- **A reminder** is a notice too, but it ends no watch. If the target moves again, the
+  session gets `Untell`. The other notices with this path, a digest and one that is
+  passed on, reach an actor in the same way.
+- **Nobody has the session** (it is held or on its way): the watch waits, whichever of
+  the two it is. Nothing is concluded from a target that is not there, and no row goes.
+- **Replaced.** The successor grants its lease before the row names it. If it cannot,
+  the watch stays with the old one, and its end is passed on from there. A notice that
+  waits at an actor is copied to the successor first and then taken back, as the Hub
+  does it.
+- **The way back** is refused as long as a row names the session in either part, or a
+  notice waits, with `work`, `watch` or `notice`. It goes on when the turn of the
+  target has ended and the notice is settled, or after a day, when every watch ends.
+- **A deletion for good** drops the watches that the session has. Whoever watches it
+  is told that it was deleted.
+
 **The format `WORK` after that.** Decided by the coordinator on 2026-12-24: notices,
 watches, tasks, calls and workflows are one format, because the end of a work and its
 notice are one commit, so no ledger may have only some of them. Until the constants
