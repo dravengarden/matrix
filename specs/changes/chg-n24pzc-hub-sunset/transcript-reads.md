@@ -367,7 +367,7 @@ before the ledger's commit.
 | the same: `undelivered_widget_decisions` | Decisions without an echo, joined with widgets | Two steps, `outline` by `cmid` |
 | `managed_calls/notice_delivery.rs`: `adopt_legacy_call_notice_atomic`, `update_pending_with_notice_ops`, with `notice_delivery/echo.rs` | What became of a notice. **T** | `find` by `cmid` and by kind. For a moved session before the transaction, and after an adoption again (done) |
 | `managed_calls/wait_observation.rs`: counts | Notices with an echo, joined with calls, under a time limit | Two steps, `outline` by `cmid` |
-| `native_conversation_purges/queries.rs`: `check_references_*` | Is a native conversation still named, over all sessions. **T** | The transaction asks the rows it can read. Moved sessions are asked before it and again after the claim, `anchor`, `find` by kind. An error keeps the conversation (done) |
+| `native_conversation_purges/queries.rs`: `check_references_*` | Is a native conversation still named, over all sessions. **T** | The transaction asks the rows it can read. Moved sessions are asked before it and again after the claim, `anchor`, `find` by kind. One answer serves a batch of purges for as long as the session does not change. An error keeps the conversation (done) |
 | `native_conversation_purges/writers.rs`: scopes of a purge | Child conversations of a session. **T** | `anchored`, `find` by kind; a moved session before the transaction (done) |
 | `session_pinned_docs/queries.rs`: message lookup | First row of a message | `find` by kind, message ID in Rust |
 | `card_reads.rs`: `card_event_bounds`, `card_positions` | Bounds and positions of a card | `bounds`; `outline` |

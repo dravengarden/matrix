@@ -53,6 +53,12 @@ pub(in crate::store) async fn named_children(
     Ok(children)
 }
 
+/// The same without the agents: every child of which [`names_child`] says yes.
+pub(in crate::store) async fn children_named(rows: &mut Transcript<'_>) -> Result<HashSet<String>> {
+    let children = named_children(rows, &Segments(Vec::new())).await?;
+    Ok(children.into_iter().map(|(_, child)| child).collect())
+}
+
 pub(super) async fn names_child(rows: &mut Transcript<'_>, child: &str) -> Result<bool> {
     let key = format!("{SUBAGENT_PREFIX}{child}");
     if rows.anchor(&key).await?.is_some() {
@@ -107,14 +113,13 @@ impl Store {
         .fetch_all(&db.pool)
         .await
         .context("list the sessions of a native conversation's scope")?;
-        let mut moved = Moved::default();
-        for session in self.moved_among(sessions).await? {
-            if !moved.named {
-                let mut rows = self.transcript(&session).await?;
-                moved.named = names_child(&mut rows, &target.conversation).await?;
-            }
-            moved.sessions.insert(session);
-        }
+        let sessions = self.moved_among(sessions).await?;
+        let named = self.moved_sessions_name(&sessions, &target.conversation);
+        let mut moved = Moved {
+            named: named.await?,
+            sessions: sessions.into_iter().collect(),
+            called: None,
+        };
         if let Some(home) = self.stay::<CallTables>().await?.home() {
             let source = source.to_owned();
             let read = home.read::<CallTables, _>(move |db| reads::engages(db, &source));

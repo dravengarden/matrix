@@ -175,6 +175,8 @@ async fn sweep(gc: &NativeGc, execution: Sweep<'_>) {
             return;
         }
     };
+    // One read of the moved sessions serves the batch, as long as they do not change.
+    store.forget_named_children().await;
     for record in due {
         let lane = lanes::Key::from(&record);
         if !gc

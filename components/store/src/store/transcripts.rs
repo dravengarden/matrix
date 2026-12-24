@@ -24,6 +24,7 @@ use crate::actor_ledger::LocalCas;
 
 mod abandoned;
 mod anchors;
+mod children;
 mod clears;
 #[cfg(test)]
 mod direct_reads;
@@ -572,6 +573,8 @@ struct Home {
     asked: AtomicBool,
     /// Holds the rows that forks show.
     forks: forks::Holds,
+    /// What the native purges asked last.
+    named: children::Named,
 }
 
 #[derive(Default)]
@@ -765,6 +768,7 @@ impl Store {
             asked: AtomicBool::new(found.is_ok()),
             in_use: AtomicBool::new(found.unwrap_or(false)),
             forks: forks::Holds::default(),
+            named: children::Named::default(),
         };
         ensure!(
             self.transcripts.0.set(home).is_ok(),

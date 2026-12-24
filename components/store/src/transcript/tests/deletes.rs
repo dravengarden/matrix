@@ -14,7 +14,8 @@ use crate::store::eval_facts::EvalsMode;
 use crate::store::fixtures::SqliteWriteLatch;
 use crate::store::native_conversation_purges::NativeConversationPurgeClaim;
 use crate::transcript::import::{Handover, finish};
-use crate::transcript_anchors::SUBAGENT_UPDATE;
+use crate::transcript::record::{Commit, RowWrite, SessionCommit, TranscriptRecord as _};
+use crate::transcript_anchors::{SUBAGENT_PREFIX, SUBAGENT_UPDATE};
 
 const ACCOUNT: &str = "7d1f6a7e-0d3c-4a50-9d57-0f8c5b0c8a11";
 const CHILD: &str = "0b9c1f7a-5a2e-4b8e-8f63-6d1a5f3f2c01";
@@ -241,4 +242,127 @@ async fn a_conversation_that_a_moved_session_may_name_is_kept() {
     let (claimed, ()) = tokio::join!(latch.scope(claim(&old, OTHER)), meanwhile);
     assert_eq!(claimed.0, "deferred");
     assert!(claimed.1.unwrap().contains("cannot be read"));
+}
+
+const THIRD: &str = "0b9c1f7a-5a2e-4b8e-8f63-6d1a5f3f2c03";
+
+/// Three sessions, two of them in the ledger, which name no `OTHER` yet.
+async fn moved_sessions() -> (Old, tempfile::TempDir, Ledger) {
+    let old = Old::new().await;
+    let home = directory();
+    let ledger = Ledger::start(open_home(home.path()));
+    for id in ["s", "t", "late"] {
+        session(&old, id, CHILD).await;
+    }
+    move_out(&old, &ledger, "s").await;
+    move_out(&old, &ledger, "t").await;
+    let root = home.path().to_owned();
+    old.store.locate_transcripts(root).await.unwrap();
+    old.store.settle_transcript_marks().await.unwrap();
+    (old, home, ledger)
+}
+
+/// One more row of a moved session, about a child.
+fn names(ledger: &mut Ledger, id: &str, child: &str) {
+    let stored = ledger.load(id).unwrap().unwrap();
+    let seq = stored.next_seq;
+    let update = json!({"sessionUpdate": SUBAGENT_UPDATE, "sessionId": child});
+    let commit = Commit {
+        at_ms: 1,
+        bytes: 0,
+        sessions: vec![SessionCommit {
+            session_id: id.to_owned(),
+            cleared_before: None,
+            continues: Some(seq),
+            next_seq: seq + 1,
+            freeze_floor: 0,
+            projection: stored.projection,
+            forks: Vec::new(),
+            rows: vec![RowWrite {
+                seq,
+                payload: Some(json!({"kind": "update", "update": update})),
+                open: None,
+                anchor_key: Some(format!("{SUBAGENT_PREFIX}{child}")),
+                consumed: None,
+            }],
+            positions: Vec::new(),
+            skipped: Vec::new(),
+            decisions: Vec::new(),
+            ops: Vec::new(),
+        }],
+        incidents: Vec::new(),
+    };
+    ledger.commit(&commit).unwrap();
+}
+
+fn kept(claimed: (String, Option<String>), why: &str) {
+    assert_eq!(claimed.0, "deferred");
+    assert!(claimed.1.unwrap().contains(why));
+}
+
+/// The claims of a batch read each moved session once.
+#[tokio::test]
+async fn a_batch_of_purges_reads_an_unchanged_session_once() {
+    let (old, home, _ledger) = moved_sessions().await;
+    let gone = ("purging".to_owned(), None);
+    assert_eq!(claim(&old, OTHER).await, gone);
+    // Nobody writes like this: the state stays the same, so only a read shows it.
+    let ledger = rusqlite::Connection::open(home.path().join("home.sqlite3")).unwrap();
+    let swap = "UPDATE core_transcript_rows SET payload = replace(payload, ?1, ?2),
+                    anchor_key = replace(anchor_key, ?1, ?2) WHERE session_id = 's'";
+    assert!(ledger.execute(swap, [CHILD, OTHER]).unwrap() > 0);
+    assert_eq!(claim(&old, OTHER).await, gone);
+    // The next batch reads again.
+    old.store.forget_named_children().await;
+    kept(claim(&old, OTHER).await, "referenced by");
+}
+
+/// What changes after the read of the batch holds the purge.
+#[tokio::test]
+async fn a_change_after_the_read_of_a_batch_holds_the_purge() {
+    let (old, home, mut ledger) = moved_sessions().await;
+    let gone = ("purging".to_owned(), None);
+    assert_eq!(claim(&old, OTHER).await, gone);
+    assert_eq!(claim(&old, THIRD).await, gone);
+
+    // A moved session names it between two claims.
+    names(&mut ledger, "t", OTHER);
+    kept(claim(&old, OTHER).await, "referenced by");
+    assert_eq!(claim(&old, THIRD).await, gone);
+
+    // And in the middle of a claim, after the transaction that looked at it.
+    let latch = SqliteWriteLatch::new("native_conversation_purges::committed");
+    let meanwhile = async {
+        latch.reached().await;
+        names(&mut ledger, "s", THIRD);
+        latch.release();
+    };
+    let (claimed, ()) = tokio::join!(latch.scope(claim(&old, THIRD)), meanwhile);
+    kept(claimed, "referenced by");
+
+    // The ledger cannot be read any more, although all of it was read before.
+    let file = rusqlite::Connection::open(home.path().join("home.sqlite3")).unwrap();
+    let away = "ALTER TABLE core_transcript_sessions RENAME TO away";
+    file.execute_batch(away).unwrap();
+    for child in [OTHER, THIRD, ACCOUNT] {
+        kept(claim(&old, child).await, "cannot be read");
+    }
+}
+
+/// A session that moves while a batch runs takes the names with it.
+#[tokio::test]
+async fn a_session_that_moves_during_a_batch_holds_the_purge() {
+    let (old, _home, ledger) = moved_sessions().await;
+    let update = json!({"sessionUpdate": SUBAGENT_UPDATE, "sessionId": OTHER});
+    let named = row("late", 3, json!({"kind": "update", "update": update}));
+    let gone = ("purging".to_owned(), None);
+    // Not of `OTHER`: nobody can name a conversation while it is purged.
+    assert_eq!(claim(&old, THIRD).await, gone);
+
+    // It names the conversation and moves between two claims.
+    let next = HashMap::from([("late".to_owned(), 4)]);
+    old.store.upsert_event_batch(&[named], &next).await.unwrap();
+    move_out(&old, &ledger, "late").await;
+    kept(claim(&old, OTHER).await, "referenced by");
+    assert_eq!(claim(&old, THIRD).await, gone);
 }
