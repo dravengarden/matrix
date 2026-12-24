@@ -48,10 +48,10 @@ impl Scene {
     /// The main Store has no rows of it any more, so nobody can show them.
     async fn without_old_rows(&self) {
         let store = self.controller.store();
-        let path = store.texts("SELECT file FROM pragma_database_list").await;
-        let main = crate::actor_ledger::Connection::open(&path[0]).unwrap();
-        let gone = main.execute("DELETE FROM events WHERE session_id='moved'", []);
-        assert!(gone.unwrap() > 0);
+        let old = "SELECT session_id FROM events WHERE session_id='moved'";
+        assert!(!store.texts(old).await.is_empty());
+        let delete = "DELETE FROM events WHERE session_id='moved'";
+        store.execute_for_test(delete).await.unwrap();
     }
 }
 

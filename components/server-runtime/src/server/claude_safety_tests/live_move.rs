@@ -50,6 +50,10 @@ impl Scene {
             hub.handover_refusal(MOVED).is_none()
         })
         .await;
+        // Only the output of a moved session is durable once it is taken.
+        if !hub.output_is_in_ledger(MOVED) {
+            assert!(hub.store_barrier().unwrap().await.unwrap().unwrap());
+        }
     }
 }
 
@@ -546,11 +550,10 @@ async fn sessions_on_anthropic_accounts_are_refused_by_name() {
     let moves = TranscriptMoves::with(scene.mover(), None);
     let ask = |request| serde_json::from_value(request).unwrap();
     ended(&moves).await;
-    let file = scene.directory.path().join("matrix.sqlite");
-    let main = crate::actor_ledger::Connection::open(file).unwrap();
     for provider in ANTHROPIC {
-        let set = "UPDATE sessions SET provider=?1 WHERE id=?2";
-        assert_eq!(main.execute(set, [provider, &OTHER]).unwrap(), 1);
+        let set = format!("UPDATE sessions SET provider='{provider}' WHERE id='{OTHER}'");
+        let store = scene.controller.store();
+        store.execute_for_test(&set).await.unwrap();
         let both = ask(serde_json::json!({"to": "home", "sessions": [MOVED, OTHER]}));
         let refused = moves.start(both).await.unwrap_err().to_string();
         assert!(refused.contains("transcript_stays") && refused.contains(provider));

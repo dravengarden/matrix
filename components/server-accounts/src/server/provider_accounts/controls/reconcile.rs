@@ -122,7 +122,7 @@ impl Controls {
         let account = meta.provider_account_id.as_str().to_owned();
         if !meta.provider_account_id.is_default() {
             let owner = meta.owner_user_id.clone().unwrap_or_default();
-            let stops_usage = transition.state.stops_usage();
+            let shown = transition.state.stops_scheduled_resets();
             let transition = self.scope_rate_limit(meta, transition, turn_model).await;
             while let Err(error) = self
                 .raise(&account, &owner, &meta.provider, &transition)
@@ -136,7 +136,7 @@ impl Controls {
                 );
                 tokio::time::sleep(TICK).await;
             }
-            if stops_usage {
+            if shown {
                 self.env.account_changed(&owner);
             }
         }
