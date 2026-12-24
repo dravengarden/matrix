@@ -1,6 +1,7 @@
 //! On startup, recover the peer watch's remaining time or submit a catch-up
 //! based on the prompt evidence the Hub restored.
 use super::*;
+use crate::core::WorkOwner;
 use crate::server::startup_tasks::{
     RUNTIME_RECONCILIATION_MACHINE_ABSENCE_LIMIT, runtime_machine_settled,
 };
@@ -231,6 +232,13 @@ pub(super) fn initial_startup_failure_revision(hub: &Hub, record: &PeerWatch) ->
     hub.startup_failure_revision(&record.target, &record.sender, record.owner.as_deref())
 }
 
+/// The outcome stays in the row while the session that waits for it is held or moves.
+fn somebody_has(hub: &Hub, sender: &str) -> anyhow::Result<()> {
+    let nobody = hub.work_owner(sender) == WorkOwner::Nobody;
+    anyhow::ensure!(!nobody, "nobody has the peer notice sender now");
+    Ok(())
+}
+
 pub(super) async fn enqueue_confirmed(
     state: &AppState,
     store: &Store,
@@ -239,6 +247,7 @@ pub(super) async fn enqueue_confirmed(
     text: &str,
     startup_failure_seq: Option<u64>,
 ) -> anyhow::Result<()> {
+    somebody_has(&state.hub, &record.sender)?;
     let watches = vec![durable::watch_key(record)];
     if deliverable_title(&state.hub, record).is_none()
         || !same_recovered_sessions(store, &state.hub, record).await?
@@ -271,13 +280,16 @@ pub(super) async fn enqueue_confirmed_batch(
     cmid: &str,
 ) -> anyhow::Result<()> {
     let sender = &notices[0].record.sender;
+    somebody_has(&state.hub, sender)?;
     let watches: Vec<_> = notices
         .iter()
         .map(|notice| durable::watch_key(&notice.record))
         .collect();
     let mut valid = Vec::new();
     for notice in notices {
-        if same_recovered_sessions(store, &state.hub, &notice.record).await? {
+        if !leased::is_given_up(state, &notice.record)
+            && same_recovered_sessions(store, &state.hub, &notice.record).await?
+        {
             valid.push(notice);
         }
     }
@@ -391,7 +403,8 @@ pub(in crate::server) async fn write_confirmed_notice(
         };
         return match super::durable::stage(hub, &store, commit, &spec).await? {
             super::durable::Staged::Queued { row_id } => Ok(row_id),
-            super::durable::Staged::Settled => Ok(String::new()),
+            // An actor is told with the next round.
+            super::durable::Staged::Settled | super::durable::Staged::Told => Ok(String::new()),
         };
     }
     write_confirmed_notice_queue(hub, commit, owner, cmid, text).await
@@ -490,6 +503,15 @@ impl RecoveryJob {
             Some(serde_json::to_string(terminal).expect("terminal notice serializes"));
     }
 
+    #[cfg(test)]
+    pub(super) async fn settle_for_test(
+        &mut self,
+        state: &AppState,
+        store: &Store,
+    ) -> anyhow::Result<()> {
+        self.settle(state, store).await
+    }
+
     async fn settle(&mut self, state: &AppState, store: &Store) -> anyhow::Result<()> {
         if !self.confirmed {
             let encoded = self
@@ -540,6 +562,9 @@ pub(super) async fn finish_live(
         terminal,
         deferrable,
     } = settled;
+    if leased::is_given_up(state, record) {
+        return registration.hide();
+    }
     match in_ledger::moved(state).await {
         Some(false) => {}
         Some(true) => {
@@ -571,7 +596,7 @@ pub(super) async fn finish_live(
     let mut delay = POLL;
     while !*state.shutdown.borrow() {
         match store.delete_peer_watch(record).await {
-            Ok(()) => return,
+            Ok(()) => return leased::changed(state, &[&record.sender, &record.target]).await,
             Err(error) => {
                 tracing::warn!(sender = %record.sender, target = %record.target, %error, "peer watch settlement will retry")
             }
@@ -611,6 +636,10 @@ pub(in crate::server) async fn recoverable_codex_watches(
 }
 
 pub async fn recover(state: Arc<AppState>) {
+    tokio::join!(recover_watches(&state), leased::run(&state));
+}
+
+async fn recover_watches(state: &Arc<AppState>) {
     let Some(store) = state.store.as_ref() else {
         return;
     };
@@ -622,7 +651,7 @@ pub async fn recover(state: Arc<AppState>) {
             return;
         }
         let scan = async {
-            gate::ensure_recovered(&state).await?;
+            gate::ensure_recovered(state).await?;
             store.resume_moved_watches().await?;
             store.peer_watches_before_generation(&GENERATION).await
         };
@@ -643,7 +672,7 @@ pub async fn recover(state: Arc<AppState>) {
             if *state.shutdown.borrow() {
                 return;
             }
-            if let Err(error) = batch.settle(&state).await {
+            if let Err(error) = batch.settle(state).await {
                 tracing::warn!(%error, "recovered peer wave settlement will retry");
                 retry_batches.push(batch);
             }
@@ -654,7 +683,7 @@ pub async fn recover(state: Arc<AppState>) {
             if *state.shutdown.borrow() {
                 return;
             }
-            if let Some(job) = recover_one(&state, store, job, started.elapsed()).await {
+            if let Some(job) = recover_one(state, store, job, started.elapsed()).await {
                 deferred.push(job);
             }
         }
@@ -705,6 +734,10 @@ pub(super) async fn recover_one(
     mut job: RecoveryJob,
     reconcile_age: Duration,
 ) -> Option<RecoveryJob> {
+    // A target that is held or on its way is not gone.
+    if job.record.terminal.is_none() && leased::waits(&state.hub, &job.record) {
+        return Some(job);
+    }
     match same_recovered_sessions(store, &state.hub, &job.record).await {
         Ok(true) => {}
         Ok(false) => {

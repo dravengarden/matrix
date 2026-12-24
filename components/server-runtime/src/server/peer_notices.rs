@@ -29,6 +29,7 @@ pub(super) mod goal_creation;
 pub(in crate::server) mod handoff;
 pub(in crate::server) mod in_ledger;
 mod inline;
+pub(in crate::server) mod leased;
 pub(in crate::server) mod pending;
 mod recovery;
 mod registry;
@@ -668,10 +669,14 @@ async fn watch_prompt(
     let mut saved: Vec<SavedReminder> =
         serde_json::from_str(&watch.record.reminders).unwrap_or_default();
     let mut reminders = Reminders::from_saved(&saved);
+    reminders.actors = Some(leased::desk(state));
     let mut offline = advisories::Offline::default();
     let mut goal = pending::GoalWatch::new(state, &watch.record);
     while handoff::poll(state, deadline, inline).await {
-        if state.hub.status(&watch.record.sender).is_none() {
+        leased::until_nobody_waits(state, &watch.record).await;
+        if leased::is_given_up(state, &watch.record)
+            || state.hub.status(&watch.record.sender).is_none()
+        {
             return Terminal::Discard.into();
         }
         // An inline reply still belongs to the call that is waiting for it.
