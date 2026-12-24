@@ -35,9 +35,12 @@ enum Start {
     Lost,
 }
 
+/// By command: the planned answer, and how often it was started.
+type Planned = HashMap<String, (Option<Start>, usize)>;
+
 /// Answers each start as planned, and counts them.
 #[derive(Clone, Default)]
-struct Machine(Arc<Mutex<HashMap<String, (Option<Start>, usize)>>>);
+struct Machine(Arc<Mutex<Planned>>);
 
 impl EffectHandler for Machine {
     fn dispatch(&self, request: EffectRequest) -> BoxFuture<'_, Result<EffectReply>> {
