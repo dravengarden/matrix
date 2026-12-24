@@ -185,14 +185,23 @@ impl World {
             .await;
     }
 
-    fn connect(&mut self, machine: &str, protocol: u16, serialized: bool) {
-        let (sender, commands) = tokio::sync::mpsc::unbounded_channel();
-        let required = SerializedAccount::new(PROVIDER, &self.account);
-        let capabilities = if serialized {
-            Capabilities::new(vec![required], vec![])
+    /// With `unproven` the account needs serialized admission and the Machine
+    /// does not report it.
+    fn connect(&mut self, machine: &str, protocol: u16, unproven: bool) {
+        let capabilities = if unproven {
+            Capabilities::new(vec![self.serialized()], vec![])
         } else {
             Capabilities::default()
         };
+        self.connect_with(machine, protocol, capabilities);
+    }
+
+    fn serialized(&self) -> SerializedAccount {
+        SerializedAccount::new(PROVIDER, &self.account)
+    }
+
+    fn connect_with(&mut self, machine: &str, protocol: u16, capabilities: Capabilities) {
+        let (sender, commands) = tokio::sync::mpsc::unbounded_channel();
         let _ = self.state.machine_control.install_with_account_admission(
             machine.into(),
             "epoch".into(),

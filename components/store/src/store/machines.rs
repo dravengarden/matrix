@@ -233,7 +233,7 @@ mod tests {
             "\"SELECT 1 \\\n   FROM \\\n  machines WHERE\""
         ));
         assert!(names_the_tables("INSERT INTO machines(id)"));
-        assert!(!names_the_tables("FROM usage_execution_machines"));
+        assert!(!names_the_tables("FROM other_machines"));
         assert!(!names_the_tables("FROM machines_old"));
         assert!(!names_the_tables(
             "fn a() {}\n#[cfg(test)]\nmod tests {\n    UPDATE machines SET\n}\n"

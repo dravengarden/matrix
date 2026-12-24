@@ -63,13 +63,23 @@ fn recorded(value: &mut Value, account: &str, start: i64) {
 }
 
 impl World {
+    /// The Machine admits the account serialized, and says so.
+    fn connect_admitting(&mut self, machine: &str, protocol: u16) {
+        let account = vec![self.serialized()];
+        self.connect_with(
+            machine,
+            protocol,
+            Capabilities::new(account.clone(), account),
+        );
+    }
+
     /// Signed in on `machine`, which is connected with `protocol`.
     async fn signed_in(machine: &str, protocol: Option<u16>, pins: &[&str]) -> Self {
         let mut world = Self::new("sqlite::memory:").await;
         world.pin(pins);
         world.sign_in(machine, 0, 3).await.unwrap();
         if let Some(protocol) = protocol {
-            world.connect(machine, protocol, true);
+            world.connect_admitting(machine, protocol);
         }
         world
     }
@@ -115,7 +125,7 @@ impl World {
                 );
             }
             Then::Disconnects => control.disconnect(machine),
-            Then::Reconnects => self.connect(machine, MACHINE_PROTOCOL_VERSION, true),
+            Then::Reconnects => self.connect_admitting(machine, MACHINE_PROTOCOL_VERSION),
             Then::IsRevoked => {
                 self.store.revoke_machine(machine).await.unwrap();
                 self.state.machine_control.disconnect(machine);
@@ -187,7 +197,13 @@ async fn collections() -> serde_json::Map<String, Value> {
     let mut all = serde_json::Map::new();
     for (name, then) in answers.into_iter().chain(refusals) {
         let mut world = World::signed_in("ovh", current, &["ovh"]).await;
-        all.insert(name.into(), world.collected("ovh", then).await);
+        let collected = world.collected("ovh", then).await;
+        // Without a command there is no answer, and nothing would be compared.
+        assert!(
+            collected["first"]["sent"].is_object(),
+            "{name}: {collected}"
+        );
+        all.insert(name.into(), collected);
     }
     let unasked = [
         ("offline", None, "ovh"),
@@ -209,7 +225,7 @@ async fn collections() -> serde_json::Map<String, Value> {
     // Of two signed-in Machines one is asked.
     let mut world = World::signed_in("hawk", current, &["ovh"]).await;
     world.sign_in("ovh", 0, 3).await.unwrap();
-    world.connect("ovh", MACHINE_PROTOCOL_VERSION, true);
+    world.connect_admitting("ovh", MACHINE_PROTOCOL_VERSION);
     all.insert(
         "two Machines".into(),
         world.collected("ovh", available(&limits)).await,
