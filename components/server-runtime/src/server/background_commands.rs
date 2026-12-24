@@ -20,7 +20,8 @@ use crate::machine_protocol::background_command::{
 use crate::store::NoticeDeliveryState;
 use crate::store::background_commands::{
     AdmitBackgroundCommand, AdmitBackgroundCommandOutcome, BackgroundCleanupState,
-    BackgroundCommandRecord, completion_id_for_bg_command, sanitize_store_text,
+    BackgroundCommandRecord, COMMAND_PREVIEW_MAX_BYTES, completion_id_for_bg_command,
+    sanitize_store_text,
 };
 
 /// Maximum synchronous wait for Target Machine's verified spawn ack before
@@ -165,7 +166,14 @@ pub fn format_completion_notice(record: &BackgroundCommandRecord) -> String {
     }
     lines.push(meta.join(" "));
     if !record.command_preview.is_empty() {
-        lines.push(format!("command: {}", record.command_preview));
+        // A cut loses up to three more bytes, so that no character is split. The
+        // row does not say whether a text of just this length was cut.
+        let cut = if record.command_preview.len() + 3 >= COMMAND_PREVIEW_MAX_BYTES {
+            format!(" (may be cut, only its first {COMMAND_PREVIEW_MAX_BYTES} bytes are kept)")
+        } else {
+            String::new()
+        };
+        lines.push(format!("command{cut}: {}", record.command_preview));
     }
     if let Some(preview) = record.output_preview.as_deref().filter(|s| !s.is_empty()) {
         let tail: String = if preview.chars().count() > NOTICE_TAIL_MAX_CHARS {
