@@ -165,6 +165,8 @@ pub(in crate::store) struct Places {
     pub(super) receipts: Place<ReceiptTables>,
     pub(super) experiments: Place<ExperimentTables>,
     pub(super) catalog: super::agents::home::place::Catalog,
+    pub(super) notices: Place<super::notices::ledger::NoticeTables>,
+    pub(super) watches: Place<super::notices::watches::WatchTables>,
     /// Held during the deletion of a user, and while finishing an earlier one.
     pub(super) deletions: Mutex<()>,
 }
@@ -317,6 +319,35 @@ impl Store {
                 .await?;
             }
         });
+        Ok(())
+    }
+
+    /// Make the main Store refuse these changes (`INSERT`, `UPDATE`) of `tables`
+    /// for as long as the mark of the domain is there. Without a mark this changes nothing.
+    /// A deleted session still takes its old rows with it.
+    pub(in crate::store) async fn fence_moved<D: Domain>(
+        &self,
+        tables: &[&str],
+        changes: &[&str],
+    ) -> Result<()> {
+        let StorageBackend::Sqlite(db) = &self.backend else {
+            bail!("only a SQLite Store has a ledger")
+        };
+        for table in tables {
+            for change in changes {
+                sql::query(&format!(
+                    "CREATE TRIGGER IF NOT EXISTS {table}_moved_{} BEFORE {change} ON {table} \
+                     WHEN EXISTS(SELECT 1 FROM agent_api_operations \
+                         WHERE owner_user_id='{MARKS}' AND parent_session_id='' \
+                         AND operation_id='{name}') \
+                     BEGIN SELECT RAISE(ABORT,'{name} have moved to the Home ledger'); END",
+                    change.to_lowercase(),
+                    name = D::NAME
+                ))
+                .execute(&db.pool)
+                .await?;
+            }
+        }
         Ok(())
     }
 
