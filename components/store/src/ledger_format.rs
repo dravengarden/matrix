@@ -56,18 +56,23 @@ pub const TRANSCRIPTS: u32 = 1006;
 pub const LIBRARY: u32 = 1007;
 /// Sessions are actors.
 pub const SESSIONS: u32 = 1008;
-/// Settled notices of calls, commands, workflows, watches and approvals are in
-/// the ledger, and new ones are written there only.
+/// The notices of calls, commands, workflows, watches and approvals are in the
+/// ledger. This format and the four after it move in one commit (`NOTICE_WRITERS`).
 pub const NOTICES: u32 = 1009;
-/// New watches are kept by the actor of the session that waits.
+/// Watches are kept by the actor of the session that waits.
 pub const WATCHES: u32 = 1010;
 /// Background commands and standalone browsers are in the ledger. They move
 /// after the notices and sessions, which they send messages to.
 pub const TASKS: u32 = 1011;
-/// Calls are actors.
+/// Managed calls, the review inputs that they reserve and their approvals are in the
+/// ledger. They move after the sessions, which they send messages to.
 pub const CALLS: u32 = 1012;
-/// Workflows are actors.
+/// Workflows are in the ledger. They move in the one commit with the notices.
 pub const WORKFLOWS: u32 = 1013;
+/// Everything that writes notices. A release writes all of them or none, and they
+/// move in one commit: once the notices are gone, no other row of the main Store
+/// could commit its end.
+pub const NOTICE_WRITERS: &[u32] = &[NOTICES, WATCHES, TASKS, CALLS, WORKFLOWS];
 
 /// Every kind, once.
 const KINDS: &[u32] = &[
