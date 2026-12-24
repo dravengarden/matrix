@@ -3,6 +3,7 @@
 //! hands a notice over once, and settles its row by the session's answer and
 //! the transcript. Nothing in production uses this yet.
 mod conversation;
+mod follow;
 pub mod ledger;
 pub mod moving;
 mod place;

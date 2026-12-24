@@ -174,6 +174,7 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
         let mut store = automation_store(store, Arc::clone(&runtime_restrictions));
         startup_restore::locate_domains(&args, store.as_ref()).await?;
         let (project_placement, home_files) = home_domains::open_placement(&args)?;
+        let hold = home_domains::hold_work(store.as_ref(), &home_files).await;
         let (mirror, portolan) = start_portolan(&args, &store, &shutdown_rx).await?;
         let plugin_storage = match store.as_ref() {
             Some(store) => store.plugin_storage(plugin_dir.clone()),
@@ -356,7 +357,7 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
 
         let (runtime_router, hub) = (Arc::clone(&state.runtime_router), state.hub.clone());
         let serving = serve_axum(
-            (args.bind, args.home_admission_config, home_files),
+            (args.bind, args.home_admission_config, (home_files, hold)),
             args.data_dir.clone(),
             state,
             shutdown_tx,
@@ -933,16 +934,23 @@ fn start_session_recovery(state: &Arc<AppState>) {
     }
 }
 
+/// The files of the Home, and the notices that wait for it.
+type HomeWork = (
+    home_domains::Files,
+    Option<crate::store::notices::start::NoticeHold>,
+);
+
 async fn start_home_actors(
     home: Option<&home_admission_http::startup::OpenedHomeAdmission>,
     state: &Arc<AppState>,
-    files: home_domains::Files,
+    (files, hold): HomeWork,
 ) -> Option<Arc<home_domains::HomeDomains>> {
     startup_phases::done("home");
     let mut domains = None;
     // Before anything that edits them once they are in the Home.
     if let Some(home) = home {
         let (store, placement) = (state.store.as_ref(), &state.project_placement);
+        home_domains::move_work(store, hold.as_ref(), &files, &home.service).await;
         domains = home_domains::connect(store, placement, files, &home.service).await;
         principal::start(state.store.as_ref(), &home.service).await;
         matrix_server_runtime::server::doc_translation::start(state.store.as_ref(), &home.service)
@@ -968,6 +976,10 @@ async fn start_home_actors(
     home.service
         .start_actors(effects, state.shutdown.clone())
         .await;
+    if let Some(store) = state.store.clone() {
+        let stop = state.shutdown.clone();
+        tokio::spawn(async move { store.follow_moved_notices(stop).await });
+    }
     domains
 }
 
@@ -988,7 +1000,7 @@ async fn connect_incidents(
 }
 
 async fn serve_axum(
-    (bind, home_config, home_files): (SocketAddr, Option<PathBuf>, home_domains::Files),
+    (bind, home_config, home_work): (SocketAddr, Option<PathBuf>, HomeWork),
     data_dir: PathBuf,
     state: Arc<AppState>,
     shutdown_tx: watch::Sender<bool>,
@@ -999,7 +1011,7 @@ async fn serve_axum(
     startup_phases::done("runtime");
     let home = open_home_service(home_config.as_deref(), &state).await?;
     lifetime.connect_ledger(home.as_deref(), &state).await;
-    let home_domains = start_home_actors(home.as_deref(), &state, home_files).await;
+    let home_domains = start_home_actors(home.as_deref(), &state, home_work).await;
     agents::policy::install(&state);
     agents::startup(&state).await;
     provider_accounts::browser::install_observer(&state.accounts);

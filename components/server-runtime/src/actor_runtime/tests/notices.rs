@@ -20,13 +20,14 @@ use crate::server::notice_actor::{Because, Command, Message, NoticeActor, Notice
 use crate::store::NoticeDeliveryState as State;
 use crate::store::notices::ledger::{self as rows, Entry, NoticeTables};
 use crate::store::notices::rules::Step;
-use crate::store::notices::start::{NoticeCommands, Verdict};
+use crate::store::notices::start::{Followed, NoticeCommands, Page, Verdict};
 use crate::store::notices::watches::{MOST, WatchTables};
 
 const ACTOR: &str = "notices:s";
 const SESSION: &str = "session:s";
 
 pub(crate) mod calls;
+mod follow;
 mod moved;
 mod tasks;
 mod workflows;
@@ -347,6 +348,11 @@ impl NoticeCommands for Decides {
         };
         Box::pin(async move { self.give(session, &command).await.map(drop) })
     }
+
+    fn follow<'a>(&'a self, session: &'a str, page: Page) -> Said<'a, Followed> {
+        let command = Command::from(page);
+        Box::pin(async move { self.give(session, &command).await?.followed() })
+    }
 }
 
 impl Decides {
@@ -584,8 +590,8 @@ async fn the_transcript_is_read_without_a_gap() -> Result<()> {
         seq: 4,
         completed: true,
     };
-    let gap = give(&host, "f0", &follow(3, 5, vec![], &[])).await;
-    assert!(gap.is_err());
+    let gap = give(&host, "f0", &follow(3, 5, vec![], &[])).await?;
+    assert_eq!(gap, Reply::Behind { next: 0 });
     give(&host, "f1", &follow(0, 4, vec![echo.clone()], &[])).await?;
     // Read again from an earlier row: its echo stays the first one.
     give(&host, "f2", &follow(0, 5, vec![echo, end], &[])).await?;

@@ -20,13 +20,13 @@ use super::{
 use crate::actor_ledger::Connection;
 use crate::actor_runtime::{ActorCall, ActorInput, Decision, Delivered, RustActor};
 use crate::agent_model::NoticeKind;
+use crate::store::NoticeDeliveryState as State;
 use crate::store::notices::{
     ledger::{self as rows, Entry, Left, NoticeTables},
     rules::{Answers, Notice, Question, Step, project},
-    start::Verdict,
+    start::{Followed, Page, Verdict},
     watches::{self as watch_rows, Watch, WatchTables},
 };
-use crate::store::{NoticeDeliveryState as State, Store};
 
 pub const PREFIX: &str = "notices:";
 const SESSION: &str = "session:";
@@ -116,10 +116,41 @@ pub enum Reply {
     Ask {
         questions: Vec<Question>,
     },
+    /// Nothing was changed: the rows from here on come first.
+    Behind {
+        next: u64,
+    },
     /// Nothing was changed: there are as many watches as there may be.
     Full,
     /// Nothing was changed: the notice is not as it was seen, or was decided about.
     Stale,
+}
+
+impl From<Page> for Command {
+    fn from(page: Page) -> Self {
+        Self::Follow {
+            from: page.from,
+            next: page.next,
+            steps: page.steps,
+            known: page.known.into_iter().collect(),
+            over: page.over,
+        }
+    }
+}
+
+impl Reply {
+    /// The answer to [`Command::Follow`].
+    ///
+    /// # Errors
+    /// When it is the answer to something else.
+    pub fn followed(self) -> Result<Followed> {
+        Ok(match self {
+            Self::Done => Followed::Done,
+            Self::Ask { questions } => Followed::Ask(questions),
+            Self::Behind { next } => Followed::Behind(next),
+            other => bail!("a transcript does not lead to {other:?}"),
+        })
+    }
 }
 
 /// What the actor says to `session:<id>`. The operation ID is the one of the
@@ -626,10 +657,12 @@ impl<'a> Turn<'a> {
             bail!("not a part of the transcript")
         };
         let read = self.state.next;
-        ensure!(
-            from <= read && from <= next,
-            "rows before {from} were not read"
-        );
+        ensure!(from <= next, "rows in the wrong order");
+        // Without an open notice nobody misses the rows in between.
+        if from > read && !entries.is_empty() {
+            self.out.reply = Reply::Behind { next: read };
+            return Ok(());
+        }
         let known: Answers = known.into_iter().collect();
         let mut notices: Vec<Notice> = entries.iter().map(|entry| entry.notice.clone()).collect();
         let mut questions = Vec::new();
@@ -828,46 +861,5 @@ fn new(notice: String, subject: String) -> Entry {
         turn_over: false,
         revision: 0,
         left: None,
-    }
-}
-
-/// Settle the notices of a session by the rows of its transcript from `from`
-/// on. `over` are those whose turn was over before this call. Sends nothing, and
-/// may start again from any earlier row.
-///
-/// # Errors
-/// When the transcript or the actor cannot be reached. Nothing is settled by a
-/// row that was not read.
-pub async fn follow(
-    store: &Store,
-    session: &str,
-    from: u64,
-    over: &[String],
-    give: impl AsyncFn(Command) -> Result<Reply>,
-) -> Result<u64> {
-    let mut from = from;
-    loop {
-        let page = store.notice_steps(session, from).await?;
-        let mut known = Answers::new();
-        loop {
-            let reply = give(Command::Follow {
-                from,
-                next: page.next,
-                steps: page.steps.clone(),
-                known: known.clone().into_iter().collect(),
-                over: if page.end { over.to_vec() } else { Vec::new() },
-            });
-            match reply.await? {
-                Reply::Done => break,
-                Reply::Ask { questions } => {
-                    known.extend(store.answer_notice_questions(session, &questions).await?);
-                }
-                other => bail!("a transcript does not lead to {other:?}"),
-            }
-        }
-        from = page.next;
-        if page.end {
-            return Ok(from);
-        }
     }
 }

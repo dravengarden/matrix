@@ -173,6 +173,19 @@ pub fn following(db: &Connection, session: &str) -> Result<Vec<Entry>> {
     Ok(all)
 }
 
+/// The sessions with a notice that waits for a row, or only for the end of the
+/// transcript, unless `all`.
+pub(super) fn to_look_at(db: &Connection, all: bool) -> Result<Vec<String>> {
+    let mut query = db.prepare(
+        "SELECT DISTINCT session FROM core_notices_rows
+         WHERE state<>'consumed'
+             AND (state='enqueued' AND turn_over=1 OR ?1 AND state IN ('enqueued','accepted'))
+         ORDER BY session",
+    )?;
+    let all = query.query_map([all], |row| row.get(0))?;
+    Ok(all.collect::<Result<_, _>>()?)
+}
+
 fn seq(value: Option<u64>) -> Result<Option<i64>> {
     Ok(value.map(i64::try_from).transpose()?)
 }

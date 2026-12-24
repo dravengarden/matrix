@@ -7,7 +7,8 @@ use crate::store::{
     standalone_browsers::{Mutated, NewBrowser, StandaloneBrowser as Browser, Update},
 };
 
-const COMMANDS: usize = 6;
+/// As many as one session may have.
+const COMMANDS: usize = 4;
 const BROWSERS: usize = 4;
 
 /// Both Stores begin with this.
@@ -28,6 +29,12 @@ async fn begin(store: &Store) -> Result<()> {
             now_ms: 1,
         };
         store.admit_background_command(new).await?;
+        assert!(
+            store
+                .background_command_by_id(&format!("bg-{n}"))
+                .await?
+                .is_some()
+        );
     }
     Ok(())
 }

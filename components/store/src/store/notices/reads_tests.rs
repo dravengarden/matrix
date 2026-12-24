@@ -420,13 +420,13 @@ async fn every_question_has_the_same_answer_after_the_move() {
         assert_eq!(home.read::<WorkflowTables, _>(read).await.unwrap(), holds);
     }
     drop(home);
-    // A change is refused. It does not look like one with nothing to do.
+    // No actor is there to make a change. It does not look like one with nothing to do.
     let refused = store.mark_background_command_stopping("bg-7", 50).await;
-    assert!(format!("{:#}", refused.unwrap_err()).contains("have moved"));
+    assert!(format!("{:#}", refused.unwrap_err()).contains("the Home is not open"));
     let refused = store.mark_workflow_cancelling("w0", false, 50).await;
-    assert!(format!("{:#}", refused.unwrap_err()).contains("have moved"));
+    assert!(format!("{:#}", refused.unwrap_err()).contains("the Home is not open"));
     let refused = store.settle_standalone_browser_reset("owner", "brw-1", "r", None);
-    assert!(format!("{:#}", refused.await.unwrap_err()).contains("have moved"));
+    assert!(format!("{:#}", refused.await.unwrap_err()).contains("the Home is not open"));
 }
 
 /// Notices of every kind in every state, also those that stay in the main Store.

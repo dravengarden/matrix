@@ -126,6 +126,7 @@ async fn does(store: &Store, rng: &mut StdRng, step: usize, known: &Known) -> Re
     })
 }
 
+/// Where the notices are actors, only the session keeps the text of one.
 async fn shown(store: &Store, known: &Known, now: i64) -> Result<Vec<String>> {
     let mut all = Vec::new();
     for parent in ["a", "b", "gone"] {
@@ -142,7 +143,7 @@ async fn shown(store: &Store, known: &Known, now: i64) -> Result<Vec<String>> {
         ] {
             let notice = approval_notice_completion_id(id, outcome);
             let notice = store.approval_notice(parent, &notice).await?;
-            let shown = notice.map(|one| (one.ledger.state, one.ledger.notice_text, one.outcome));
+            let shown = notice.map(|one| (one.ledger.state, one.outcome));
             all.push(format!("{shown:?}"));
         }
     }
@@ -209,6 +210,15 @@ async fn moved_approvals_answer_as_they_did() -> Result<()> {
             let (shown, today) = (shown(&other, &known, now), shown(&main, &known, now));
             assert_eq!(shown.await?, today.await?, "{case} {}", answers[0]);
         }
+        let mut texts = 0;
+        for parent in PARENTS {
+            for (id, text) in session(&host, &format!("session:{parent}")).told {
+                let today = main.approval_notice(parent, &id).await?;
+                assert_eq!(today.map(|one| one.ledger.notice_text), Some(text), "{id}");
+                texts += 1;
+            }
+        }
+        assert!(texts > 0, "seed {seed}");
         assert_eq!(host.scalar("SELECT count(*) FROM effects"), 0);
         assert!(host.parked_deliveries(10)?.is_empty());
         host.shutdown().await?;

@@ -28,7 +28,7 @@ use crate::{
         notices::{
             ledger::Open,
             moving::WorkCommands,
-            start::{NoticeCommands, Said, Verdict},
+            start::{Followed, NoticeCommands, Page, Said, Verdict},
         },
         tasks::{
             TaskCommands,
@@ -191,6 +191,11 @@ impl NoticeCommands for Actors {
             ensure!(reply == notice_actor::Reply::Done, "not cleared: {reply:?}");
             Ok(())
         })
+    }
+
+    fn follow<'a>(&'a self, session: &'a str, page: Page) -> Said<'a, Followed> {
+        let command = notice_actor::Command::from(page);
+        Box::pin(async move { self.give::<NoticeActor>(session, command).await?.followed() })
     }
 }
 
