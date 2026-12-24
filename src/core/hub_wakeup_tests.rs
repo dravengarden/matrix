@@ -6,6 +6,9 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 const GAP_MS: i64 = 400;
+/// Long enough to tell "at once" from "a gap later" on a busy host.
+const LONG_GAP: Duration = Duration::from_millis(1_500);
+const SLACK: Duration = Duration::from_millis(100);
 
 fn hub() -> (Hub, mpsc::Receiver<DispatchReq>) {
     let hub = Hub::new();
@@ -194,6 +197,59 @@ async fn a_restart_keeps_the_consecutive_wakeup_count() {
     assert_eq!(fired, ["answered", "reset"]);
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(rx.try_recv().is_err(), "the capped session stays silent");
+}
+
+/// Also a timer that fired on time takes the turn of its account.
+#[tokio::test]
+async fn an_overdue_timer_waits_for_one_that_fired_on_time() {
+    let (hub, mut rx) = hub();
+    for (id, provider) in [("a", "claude-code"), ("b", "claude-code"), ("c", "codex")] {
+        session(&hub, id, provider);
+    }
+    start(&hub, 1_500);
+    let soon = chrono::Utc::now().timestamp_millis() + 200;
+    hub.rearm_wakeup("a", soon, "wake".into());
+    assert_eq!(next(&mut rx).await, "a");
+    let fired = Instant::now();
+    hub.rearm_wakeup("b", 1, "wake".into());
+    hub.rearm_wakeup("c", 1, "wake".into());
+    assert_eq!(next(&mut rx).await, "c", "another account does not wait");
+    assert!(fired.elapsed() < LONG_GAP / 2);
+    assert_eq!(next(&mut rx).await, "b");
+    assert!(fired.elapsed() + SLACK >= LONG_GAP);
+}
+
+/// The time of the last timer lives as long as the process. After a restart the
+/// first overdue timer of an account leaves at once, and each other one a gap
+/// after the one before it.
+#[tokio::test]
+async fn a_restart_begins_the_pace_of_an_account_anew() {
+    let (earlier, mut rx) = hub();
+    session(&earlier, "a", "claude-code");
+    start(&earlier, 1_500);
+    earlier.rearm_wakeup("a", 1, "wake".into());
+    assert_eq!(next(&mut rx).await, "a");
+
+    let (hub, mut rx) = hub();
+    let restarted = Instant::now();
+    for id in ["b", "c", "d"] {
+        session(&hub, id, "claude-code");
+    }
+    start(&hub, 1_500);
+    for id in ["b", "c", "d"] {
+        hub.rearm_wakeup(id, 1, "wake".into());
+    }
+    let mut left = Vec::new();
+    for _ in 0..3 {
+        left.push((next(&mut rx).await, restarted.elapsed()));
+    }
+    assert!(left[0].1 < LONG_GAP / 2, "{left:?}");
+    for pair in left.windows(2) {
+        assert!(pair[1].1 + SLACK >= pair[0].1 + LONG_GAP, "{left:?}");
+    }
+    left.sort();
+    let ids = left.iter().map(|(id, _)| id.as_str());
+    assert!(ids.eq(["b", "c", "d"]), "none is lost");
 }
 
 /// The timers of the actors and of the Hub take turns.
