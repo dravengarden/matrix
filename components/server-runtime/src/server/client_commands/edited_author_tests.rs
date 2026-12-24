@@ -240,6 +240,28 @@ async fn an_edited_wakeup_still_waits_after_a_failed_restart() {
     }
 }
 
+/// The same for the function of the Hub that gives an edit by somebody else no
+/// message ID.
+#[tokio::test]
+async fn an_edit_in_the_hub_leaves_a_timer_a_timer() {
+    for (cmid, stays) in [("__wake__1", true), ("__sched__1", true), ("own", false)] {
+        let desk = Desk::new("claude-code").await;
+        desk.submit(cmid, &RequestCaller::cowboy("schedule"));
+        let id = desk.row().id;
+        let edited = desk
+            .hub()
+            .edit_queued(S, &id, "edited".into(), vec![], &peer());
+        assert!(edited);
+        let row = desk.row();
+        assert_eq!(row.cmid.as_deref(), stays.then_some(cmid));
+        is_by(
+            &row,
+            &DeliveryOrigin::peer("peer-a"),
+            &DeliveryOrigin::peer("peer-a"),
+        );
+    }
+}
+
 fn hub_submit(hub: &Hub, cmid: &str, by: &RequestCaller) {
     hub.submit(S, cmid.to_owned(), vec![], Some(cmid.to_owned()), by);
 }
