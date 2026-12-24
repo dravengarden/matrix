@@ -992,6 +992,8 @@ mod tests {
         let other = fixture.add("other", "codex", false).await;
         let mut kept = other.clone();
         (kept.id, kept.trashed_at_ms, kept.trash_kept) = ("kept".into(), Some(1), true);
+        let store = state.store.as_ref().unwrap();
+        store.insert_session(&kept).await.unwrap();
         assert!(state.hub.project_persisted_session(kept));
         trash(state, &owner(), &[], &["other".into()])
             .await

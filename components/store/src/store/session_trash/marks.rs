@@ -136,7 +136,7 @@ macro_rules! queries {
                                 .bind(id)
                                 .fetch_one(&mut *tx)
                                 .await?;
-                            if work || matches!(status.as_str(), "busy" | "starting") {
+                            if work || status == "busy" {
                                 done.left_live += 1;
                                 done.ledger.push((id.clone(), None));
                                 continue;

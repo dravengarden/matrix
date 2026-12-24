@@ -130,13 +130,16 @@ async fn agrees(server: &Server, expected: &BTreeMap<String, Mark>, when: &str) 
             );
         } else {
             // Without `b1`, which went with it once.
-            assert_eq!(claimed.unwrap(), [id.clone()], "{when}");
+            assert_eq!(claimed.unwrap(), std::slice::from_ref(id), "{when}");
         }
     }
 }
 
-/// What was put back, and what is in the Trash then.
-fn directions() -> [([Option<&'static str>; 2], BTreeMap<String, Mark>); 2] {
+/// The backups of the main Store and of the ledger, and what is in the Trash
+/// then.
+type PutBack = ([Option<&'static str>; 2], BTreeMap<String, Mark>);
+
+fn directions() -> [PutBack; 2] {
     [
         (
             [Some("early"), Some("late")],
