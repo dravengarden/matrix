@@ -1,1 +1,1720 @@
-{}
+{
+  "available": {
+    "first": {
+      "sent": {
+        "command": "collect_native_usage",
+        "request_id": "*",
+        "profile": {
+          "account_id": "account",
+          "provider_id": "claude-code",
+          "request_id": "*",
+          "generation": 1,
+          "method": "claude-subscription",
+          "provider_version": "9.0.0",
+          "generation_digest": "*",
+          "auth_contract_fingerprint": "*",
+          "identity": {
+            "authority": "claude-ai",
+            "subject": "fixture",
+            "tenant": "fixture"
+          }
+        }
+      },
+      "result": null,
+      "read": {
+        "account_id": "account",
+        "provider_id": "claude-code",
+        "refreshing": false,
+        "reset_notice": {
+          "kind": "paused",
+          "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+        },
+        "machine_id": "ovh",
+        "available": true,
+        "signed_in": true,
+        "resets_supported": true,
+        "usage": {
+          "provider": "anthropic",
+          "status": "available",
+          "source": "Anthropic",
+          "observed_at_ms": "start + 0 s",
+          "account": {
+            "plan": "fixture"
+          },
+          "rate_limits": {
+            "five_hour": {
+              "used_percent": 42,
+              "resets_at": 7
+            },
+            "seven_day": null
+          },
+          "refresh": {
+            "last_attempt_at_ms": "start + 0 s",
+            "manual_refresh_after_ms": "start + 300 s",
+            "next_auto_refresh_at_ms": "start + 300 s",
+            "stale": false
+          }
+        },
+        "last_attempt_at_ms": "start + 0 s",
+        "next_refresh_at_ms": "start + 300 s"
+      },
+      "next account not before": "start + 90 s"
+    },
+    "at once again": {
+      "sent": null,
+      "result": null,
+      "read": {
+        "account_id": "account",
+        "provider_id": "claude-code",
+        "refreshing": false,
+        "reset_notice": {
+          "kind": "paused",
+          "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+        },
+        "machine_id": "ovh",
+        "available": true,
+        "signed_in": true,
+        "resets_supported": true,
+        "usage": {
+          "provider": "anthropic",
+          "status": "available",
+          "source": "Anthropic",
+          "observed_at_ms": "start + 0 s",
+          "account": {
+            "plan": "fixture"
+          },
+          "rate_limits": {
+            "five_hour": {
+              "used_percent": 42,
+              "resets_at": 7
+            },
+            "seven_day": null
+          },
+          "refresh": {
+            "last_attempt_at_ms": "start + 0 s",
+            "manual_refresh_after_ms": "start + 300 s",
+            "next_auto_refresh_at_ms": "start + 300 s",
+            "stale": false
+          }
+        },
+        "last_attempt_at_ms": "start + 0 s",
+        "next_refresh_at_ms": "start + 300 s"
+      },
+      "next account not before": "start + 90 s"
+    },
+    "list": {
+      "accounts": [
+        {
+          "account_id": "account",
+          "provider_id": "claude-code",
+          "refreshing": false,
+          "reset_notice": {
+            "kind": "paused",
+            "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+          },
+          "machine_id": "ovh",
+          "available": true,
+          "signed_in": true,
+          "resets_supported": true,
+          "usage": {
+            "provider": "anthropic",
+            "status": "available",
+            "source": "Anthropic",
+            "observed_at_ms": "start + 0 s",
+            "account": {
+              "plan": "fixture"
+            },
+            "rate_limits": {
+              "five_hour": {
+                "used_percent": 42,
+                "resets_at": 7
+              },
+              "seven_day": null
+            },
+            "refresh": {
+              "last_attempt_at_ms": "start + 0 s",
+              "manual_refresh_after_ms": "start + 300 s",
+              "next_auto_refresh_at_ms": "start + 300 s",
+              "stale": false
+            }
+          },
+          "last_attempt_at_ms": "start + 0 s",
+          "next_refresh_at_ms": "start + 300 s"
+        }
+      ]
+    }
+  },
+  "without limits": {
+    "first": {
+      "sent": {
+        "command": "collect_native_usage",
+        "request_id": "*",
+        "profile": {
+          "account_id": "account",
+          "provider_id": "claude-code",
+          "request_id": "*",
+          "generation": 1,
+          "method": "claude-subscription",
+          "provider_version": "9.0.0",
+          "generation_digest": "*",
+          "auth_contract_fingerprint": "*",
+          "identity": {
+            "authority": "claude-ai",
+            "subject": "fixture",
+            "tenant": "fixture"
+          }
+        }
+      },
+      "result": null,
+      "read": {
+        "account_id": "account",
+        "provider_id": "claude-code",
+        "refreshing": false,
+        "reset_notice": {
+          "kind": "paused",
+          "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+        },
+        "machine_id": "ovh",
+        "available": true,
+        "signed_in": true,
+        "resets_supported": true,
+        "usage": null,
+        "last_attempt_at_ms": "start + 0 s",
+        "next_refresh_at_ms": "start + 90 s",
+        "reason": "native_usage_unavailable",
+        "message": "Account usage could not be refreshed. Matrix will retry automatically."
+      },
+      "next account not before": "start + 90 s"
+    },
+    "at once again": {
+      "sent": null,
+      "result": null,
+      "read": {
+        "account_id": "account",
+        "provider_id": "claude-code",
+        "refreshing": false,
+        "reset_notice": {
+          "kind": "paused",
+          "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+        },
+        "machine_id": "ovh",
+        "available": true,
+        "signed_in": true,
+        "resets_supported": true,
+        "usage": null,
+        "last_attempt_at_ms": "start + 0 s",
+        "next_refresh_at_ms": "start + 90 s",
+        "reason": "native_usage_unavailable",
+        "message": "Account usage could not be refreshed. Matrix will retry automatically."
+      },
+      "next account not before": "start + 90 s"
+    },
+    "list": {
+      "accounts": [
+        {
+          "account_id": "account",
+          "provider_id": "claude-code",
+          "refreshing": false,
+          "reset_notice": {
+            "kind": "paused",
+            "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+          },
+          "machine_id": "ovh",
+          "available": true,
+          "signed_in": true,
+          "resets_supported": true,
+          "usage": null,
+          "last_attempt_at_ms": "start + 0 s",
+          "next_refresh_at_ms": "start + 90 s",
+          "reason": "native_usage_unavailable",
+          "message": "Account usage could not be refreshed. Matrix will retry automatically."
+        }
+      ]
+    }
+  },
+  "not available": {
+    "first": {
+      "sent": {
+        "command": "collect_native_usage",
+        "request_id": "*",
+        "profile": {
+          "account_id": "account",
+          "provider_id": "claude-code",
+          "request_id": "*",
+          "generation": 1,
+          "method": "claude-subscription",
+          "provider_version": "9.0.0",
+          "generation_digest": "*",
+          "auth_contract_fingerprint": "*",
+          "identity": {
+            "authority": "claude-ai",
+            "subject": "fixture",
+            "tenant": "fixture"
+          }
+        }
+      },
+      "result": null,
+      "read": {
+        "account_id": "account",
+        "provider_id": "claude-code",
+        "refreshing": false,
+        "reset_notice": {
+          "kind": "paused",
+          "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+        },
+        "machine_id": "ovh",
+        "available": true,
+        "signed_in": true,
+        "resets_supported": true,
+        "usage": null,
+        "last_attempt_at_ms": "start + 0 s",
+        "next_refresh_at_ms": "start + 90 s",
+        "reason": "native_usage_unavailable",
+        "message": "Account usage could not be refreshed. Matrix will retry automatically."
+      },
+      "next account not before": "start + 90 s"
+    },
+    "at once again": {
+      "sent": null,
+      "result": null,
+      "read": {
+        "account_id": "account",
+        "provider_id": "claude-code",
+        "refreshing": false,
+        "reset_notice": {
+          "kind": "paused",
+          "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+        },
+        "machine_id": "ovh",
+        "available": true,
+        "signed_in": true,
+        "resets_supported": true,
+        "usage": null,
+        "last_attempt_at_ms": "start + 0 s",
+        "next_refresh_at_ms": "start + 90 s",
+        "reason": "native_usage_unavailable",
+        "message": "Account usage could not be refreshed. Matrix will retry automatically."
+      },
+      "next account not before": "start + 90 s"
+    },
+    "list": {
+      "accounts": [
+        {
+          "account_id": "account",
+          "provider_id": "claude-code",
+          "refreshing": false,
+          "reset_notice": {
+            "kind": "paused",
+            "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+          },
+          "machine_id": "ovh",
+          "available": true,
+          "signed_in": true,
+          "resets_supported": true,
+          "usage": null,
+          "last_attempt_at_ms": "start + 0 s",
+          "next_refresh_at_ms": "start + 90 s",
+          "reason": "native_usage_unavailable",
+          "message": "Account usage could not be refreshed. Matrix will retry automatically."
+        }
+      ]
+    }
+  },
+  "disconnects": {
+    "first": {
+      "sent": {
+        "command": "collect_native_usage",
+        "request_id": "*",
+        "profile": {
+          "account_id": "account",
+          "provider_id": "claude-code",
+          "request_id": "*",
+          "generation": 1,
+          "method": "claude-subscription",
+          "provider_version": "9.0.0",
+          "generation_digest": "*",
+          "auth_contract_fingerprint": "*",
+          "identity": {
+            "authority": "claude-ai",
+            "subject": "fixture",
+            "tenant": "fixture"
+          }
+        }
+      },
+      "result": null,
+      "read": {
+        "account_id": "account",
+        "provider_id": "claude-code",
+        "refreshing": false,
+        "reset_notice": {
+          "kind": "paused",
+          "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+        },
+        "machine_id": "ovh",
+        "available": true,
+        "signed_in": true,
+        "resets_supported": false,
+        "reset_unavailable_reason": "machine_unavailable",
+        "reset_unavailable_message": "The signed-in Machine is offline. Usage will refresh when it reconnects.",
+        "usage": null,
+        "last_attempt_at_ms": "start + 0 s",
+        "next_refresh_at_ms": "start + 90 s",
+        "reason": "machine_connection_changed",
+        "message": "Account usage could not be refreshed. Matrix will retry automatically."
+      },
+      "next account not before": "start + 90 s"
+    },
+    "at once again": {
+      "sent": null,
+      "result": null,
+      "read": {
+        "account_id": "account",
+        "provider_id": "claude-code",
+        "refreshing": false,
+        "reset_notice": {
+          "kind": "paused",
+          "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+        },
+        "machine_id": "ovh",
+        "available": true,
+        "signed_in": true,
+        "resets_supported": false,
+        "reset_unavailable_reason": "machine_unavailable",
+        "reset_unavailable_message": "The signed-in Machine is offline. Usage will refresh when it reconnects.",
+        "usage": null,
+        "last_attempt_at_ms": "start + 0 s",
+        "next_refresh_at_ms": "start + 90 s",
+        "reason": "machine_connection_changed",
+        "message": "Account usage could not be refreshed. Matrix will retry automatically."
+      },
+      "next account not before": "start + 90 s"
+    },
+    "list": {
+      "accounts": [
+        {
+          "account_id": "account",
+          "provider_id": "claude-code",
+          "refreshing": false,
+          "reset_notice": {
+            "kind": "paused",
+            "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+          },
+          "machine_id": "ovh",
+          "available": true,
+          "signed_in": true,
+          "resets_supported": false,
+          "reset_unavailable_reason": "machine_unavailable",
+          "reset_unavailable_message": "The signed-in Machine is offline. Usage will refresh when it reconnects.",
+          "usage": null,
+          "last_attempt_at_ms": "start + 0 s",
+          "next_refresh_at_ms": "start + 90 s",
+          "reason": "machine_connection_changed",
+          "message": "Account usage could not be refreshed. Matrix will retry automatically."
+        }
+      ]
+    }
+  },
+  "reconnects": {
+    "first": {
+      "sent": {
+        "command": "collect_native_usage",
+        "request_id": "*",
+        "profile": {
+          "account_id": "account",
+          "provider_id": "claude-code",
+          "request_id": "*",
+          "generation": 1,
+          "method": "claude-subscription",
+          "provider_version": "9.0.0",
+          "generation_digest": "*",
+          "auth_contract_fingerprint": "*",
+          "identity": {
+            "authority": "claude-ai",
+            "subject": "fixture",
+            "tenant": "fixture"
+          }
+        }
+      },
+      "result": null,
+      "read": {
+        "account_id": "account",
+        "provider_id": "claude-code",
+        "refreshing": false,
+        "reset_notice": {
+          "kind": "paused",
+          "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+        },
+        "machine_id": "ovh",
+        "available": true,
+        "signed_in": true,
+        "resets_supported": true,
+        "usage": null,
+        "last_attempt_at_ms": "start + 0 s",
+        "next_refresh_at_ms": "start + 90 s",
+        "reason": "machine_connection_changed",
+        "message": "Account usage could not be refreshed. Matrix will retry automatically."
+      },
+      "next account not before": "start + 90 s"
+    },
+    "at once again": {
+      "sent": null,
+      "result": null,
+      "read": {
+        "account_id": "account",
+        "provider_id": "claude-code",
+        "refreshing": false,
+        "reset_notice": {
+          "kind": "paused",
+          "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+        },
+        "machine_id": "ovh",
+        "available": true,
+        "signed_in": true,
+        "resets_supported": true,
+        "usage": null,
+        "last_attempt_at_ms": "start + 0 s",
+        "next_refresh_at_ms": "start + 90 s",
+        "reason": "machine_connection_changed",
+        "message": "Account usage could not be refreshed. Matrix will retry automatically."
+      },
+      "next account not before": "start + 90 s"
+    },
+    "list": {
+      "accounts": [
+        {
+          "account_id": "account",
+          "provider_id": "claude-code",
+          "refreshing": false,
+          "reset_notice": {
+            "kind": "paused",
+            "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+          },
+          "machine_id": "ovh",
+          "available": true,
+          "signed_in": true,
+          "resets_supported": true,
+          "usage": null,
+          "last_attempt_at_ms": "start + 0 s",
+          "next_refresh_at_ms": "start + 90 s",
+          "reason": "machine_connection_changed",
+          "message": "Account usage could not be refreshed. Matrix will retry automatically."
+        }
+      ]
+    }
+  },
+  "is revoked": {
+    "first": {
+      "sent": {
+        "command": "collect_native_usage",
+        "request_id": "*",
+        "profile": {
+          "account_id": "account",
+          "provider_id": "claude-code",
+          "request_id": "*",
+          "generation": 1,
+          "method": "claude-subscription",
+          "provider_version": "9.0.0",
+          "generation_digest": "*",
+          "auth_contract_fingerprint": "*",
+          "identity": {
+            "authority": "claude-ai",
+            "subject": "fixture",
+            "tenant": "fixture"
+          }
+        }
+      },
+      "result": null,
+      "read": {
+        "account_id": "account",
+        "provider_id": "claude-code",
+        "refreshing": false,
+        "reset_notice": {
+          "kind": "paused",
+          "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+        },
+        "reason": "native_login_required",
+        "message": "Sign in on a Machine to query this account's usage."
+      },
+      "next account not before": "start + 90 s"
+    },
+    "at once again": {
+      "sent": null,
+      "result": "native_login_required",
+      "read": {
+        "account_id": "account",
+        "provider_id": "claude-code",
+        "refreshing": false,
+        "reset_notice": {
+          "kind": "paused",
+          "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+        },
+        "reason": "native_login_required",
+        "message": "Sign in on a Machine to query this account's usage."
+      },
+      "next account not before": "start + 90 s"
+    },
+    "list": {
+      "accounts": [
+        {
+          "account_id": "account",
+          "provider_id": "claude-code",
+          "refreshing": false,
+          "reset_notice": {
+            "kind": "paused",
+            "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+          },
+          "reason": "native_login_required",
+          "message": "Sign in on a Machine to query this account's usage."
+        }
+      ]
+    }
+  },
+  "native_usage_authentication_required": {
+    "first": {
+      "sent": {
+        "command": "collect_native_usage",
+        "request_id": "*",
+        "profile": {
+          "account_id": "account",
+          "provider_id": "claude-code",
+          "request_id": "*",
+          "generation": 1,
+          "method": "claude-subscription",
+          "provider_version": "9.0.0",
+          "generation_digest": "*",
+          "auth_contract_fingerprint": "*",
+          "identity": {
+            "authority": "claude-ai",
+            "subject": "fixture",
+            "tenant": "fixture"
+          }
+        }
+      },
+      "result": null,
+      "read": {
+        "account_id": "account",
+        "provider_id": "claude-code",
+        "refreshing": false,
+        "reset_notice": {
+          "kind": "paused",
+          "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+        },
+        "machine_id": "ovh",
+        "available": true,
+        "signed_in": true,
+        "resets_supported": true,
+        "usage": null,
+        "last_attempt_at_ms": "start + 0 s",
+        "next_refresh_at_ms": "start + 3600 s",
+        "reason": "native_usage_authentication_required",
+        "message": "This Machine's native login needs renewal. Sign in again to refresh usage."
+      },
+      "next account not before": "start + 90 s"
+    },
+    "at once again": {
+      "sent": null,
+      "result": null,
+      "read": {
+        "account_id": "account",
+        "provider_id": "claude-code",
+        "refreshing": false,
+        "reset_notice": {
+          "kind": "paused",
+          "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+        },
+        "machine_id": "ovh",
+        "available": true,
+        "signed_in": true,
+        "resets_supported": true,
+        "usage": null,
+        "last_attempt_at_ms": "start + 0 s",
+        "next_refresh_at_ms": "start + 3600 s",
+        "reason": "native_usage_authentication_required",
+        "message": "This Machine's native login needs renewal. Sign in again to refresh usage."
+      },
+      "next account not before": "start + 90 s"
+    },
+    "list": {
+      "accounts": [
+        {
+          "account_id": "account",
+          "provider_id": "claude-code",
+          "refreshing": false,
+          "reset_notice": {
+            "kind": "paused",
+            "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+          },
+          "machine_id": "ovh",
+          "available": true,
+          "signed_in": true,
+          "resets_supported": true,
+          "usage": null,
+          "last_attempt_at_ms": "start + 0 s",
+          "next_refresh_at_ms": "start + 3600 s",
+          "reason": "native_usage_authentication_required",
+          "message": "This Machine's native login needs renewal. Sign in again to refresh usage."
+        }
+      ]
+    }
+  },
+  "native_usage_throttled": {
+    "first": {
+      "sent": {
+        "command": "collect_native_usage",
+        "request_id": "*",
+        "profile": {
+          "account_id": "account",
+          "provider_id": "claude-code",
+          "request_id": "*",
+          "generation": 1,
+          "method": "claude-subscription",
+          "provider_version": "9.0.0",
+          "generation_digest": "*",
+          "auth_contract_fingerprint": "*",
+          "identity": {
+            "authority": "claude-ai",
+            "subject": "fixture",
+            "tenant": "fixture"
+          }
+        }
+      },
+      "result": null,
+      "read": {
+        "account_id": "account",
+        "provider_id": "claude-code",
+        "refreshing": false,
+        "reset_notice": {
+          "kind": "paused",
+          "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+        },
+        "machine_id": "ovh",
+        "available": true,
+        "signed_in": true,
+        "resets_supported": true,
+        "usage": null,
+        "last_attempt_at_ms": "start + 0 s",
+        "next_refresh_at_ms": "start + 600 s",
+        "reason": "native_usage_throttled",
+        "message": "The Provider asked Matrix to slow down. Usage will refresh later."
+      },
+      "next account not before": "start + 240 s"
+    },
+    "at once again": {
+      "sent": null,
+      "result": null,
+      "read": {
+        "account_id": "account",
+        "provider_id": "claude-code",
+        "refreshing": false,
+        "reset_notice": {
+          "kind": "paused",
+          "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+        },
+        "machine_id": "ovh",
+        "available": true,
+        "signed_in": true,
+        "resets_supported": true,
+        "usage": null,
+        "last_attempt_at_ms": "start + 0 s",
+        "next_refresh_at_ms": "start + 600 s",
+        "reason": "native_usage_throttled",
+        "message": "The Provider asked Matrix to slow down. Usage will refresh later."
+      },
+      "next account not before": "start + 240 s"
+    },
+    "list": {
+      "accounts": [
+        {
+          "account_id": "account",
+          "provider_id": "claude-code",
+          "refreshing": false,
+          "reset_notice": {
+            "kind": "paused",
+            "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+          },
+          "machine_id": "ovh",
+          "available": true,
+          "signed_in": true,
+          "resets_supported": true,
+          "usage": null,
+          "last_attempt_at_ms": "start + 0 s",
+          "next_refresh_at_ms": "start + 600 s",
+          "reason": "native_usage_throttled",
+          "message": "The Provider asked Matrix to slow down. Usage will refresh later."
+        }
+      ]
+    }
+  },
+  "native_usage_location_unsupported": {
+    "first": {
+      "sent": {
+        "command": "collect_native_usage",
+        "request_id": "*",
+        "profile": {
+          "account_id": "account",
+          "provider_id": "claude-code",
+          "request_id": "*",
+          "generation": 1,
+          "method": "claude-subscription",
+          "provider_version": "9.0.0",
+          "generation_digest": "*",
+          "auth_contract_fingerprint": "*",
+          "identity": {
+            "authority": "claude-ai",
+            "subject": "fixture",
+            "tenant": "fixture"
+          }
+        }
+      },
+      "result": null,
+      "read": {
+        "account_id": "account",
+        "provider_id": "claude-code",
+        "refreshing": false,
+        "reset_notice": {
+          "kind": "paused",
+          "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+        },
+        "machine_id": "ovh",
+        "available": true,
+        "signed_in": true,
+        "resets_supported": true,
+        "usage": null,
+        "last_attempt_at_ms": "start + 0 s",
+        "next_refresh_at_ms": "start + 600 s",
+        "reason": "native_usage_location_unsupported",
+        "message": "Google does not report quota for this account's location. Sessions may still work; Matrix checks again rarely."
+      },
+      "next account not before": "start + 240 s"
+    },
+    "at once again": {
+      "sent": null,
+      "result": null,
+      "read": {
+        "account_id": "account",
+        "provider_id": "claude-code",
+        "refreshing": false,
+        "reset_notice": {
+          "kind": "paused",
+          "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+        },
+        "machine_id": "ovh",
+        "available": true,
+        "signed_in": true,
+        "resets_supported": true,
+        "usage": null,
+        "last_attempt_at_ms": "start + 0 s",
+        "next_refresh_at_ms": "start + 600 s",
+        "reason": "native_usage_location_unsupported",
+        "message": "Google does not report quota for this account's location. Sessions may still work; Matrix checks again rarely."
+      },
+      "next account not before": "start + 240 s"
+    },
+    "list": {
+      "accounts": [
+        {
+          "account_id": "account",
+          "provider_id": "claude-code",
+          "refreshing": false,
+          "reset_notice": {
+            "kind": "paused",
+            "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+          },
+          "machine_id": "ovh",
+          "available": true,
+          "signed_in": true,
+          "resets_supported": true,
+          "usage": null,
+          "last_attempt_at_ms": "start + 0 s",
+          "next_refresh_at_ms": "start + 600 s",
+          "reason": "native_usage_location_unsupported",
+          "message": "Google does not report quota for this account's location. Sessions may still work; Matrix checks again rarely."
+        }
+      ]
+    }
+  },
+  "native_usage_collector_failed": {
+    "first": {
+      "sent": {
+        "command": "collect_native_usage",
+        "request_id": "*",
+        "profile": {
+          "account_id": "account",
+          "provider_id": "claude-code",
+          "request_id": "*",
+          "generation": 1,
+          "method": "claude-subscription",
+          "provider_version": "9.0.0",
+          "generation_digest": "*",
+          "auth_contract_fingerprint": "*",
+          "identity": {
+            "authority": "claude-ai",
+            "subject": "fixture",
+            "tenant": "fixture"
+          }
+        }
+      },
+      "result": null,
+      "read": {
+        "account_id": "account",
+        "provider_id": "claude-code",
+        "refreshing": false,
+        "reset_notice": {
+          "kind": "paused",
+          "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+        },
+        "machine_id": "ovh",
+        "available": true,
+        "signed_in": true,
+        "resets_supported": true,
+        "usage": null,
+        "last_attempt_at_ms": "start + 0 s",
+        "next_refresh_at_ms": "start + 90 s",
+        "reason": "native_usage_collector_failed",
+        "message": "The native quota query failed. Matrix will retry automatically."
+      },
+      "next account not before": "start + 90 s"
+    },
+    "at once again": {
+      "sent": null,
+      "result": null,
+      "read": {
+        "account_id": "account",
+        "provider_id": "claude-code",
+        "refreshing": false,
+        "reset_notice": {
+          "kind": "paused",
+          "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+        },
+        "machine_id": "ovh",
+        "available": true,
+        "signed_in": true,
+        "resets_supported": true,
+        "usage": null,
+        "last_attempt_at_ms": "start + 0 s",
+        "next_refresh_at_ms": "start + 90 s",
+        "reason": "native_usage_collector_failed",
+        "message": "The native quota query failed. Matrix will retry automatically."
+      },
+      "next account not before": "start + 90 s"
+    },
+    "list": {
+      "accounts": [
+        {
+          "account_id": "account",
+          "provider_id": "claude-code",
+          "refreshing": false,
+          "reset_notice": {
+            "kind": "paused",
+            "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+          },
+          "machine_id": "ovh",
+          "available": true,
+          "signed_in": true,
+          "resets_supported": true,
+          "usage": null,
+          "last_attempt_at_ms": "start + 0 s",
+          "next_refresh_at_ms": "start + 90 s",
+          "reason": "native_usage_collector_failed",
+          "message": "The native quota query failed. Matrix will retry automatically."
+        }
+      ]
+    }
+  },
+  "native_usage_profile_changed": {
+    "first": {
+      "sent": {
+        "command": "collect_native_usage",
+        "request_id": "*",
+        "profile": {
+          "account_id": "account",
+          "provider_id": "claude-code",
+          "request_id": "*",
+          "generation": 1,
+          "method": "claude-subscription",
+          "provider_version": "9.0.0",
+          "generation_digest": "*",
+          "auth_contract_fingerprint": "*",
+          "identity": {
+            "authority": "claude-ai",
+            "subject": "fixture",
+            "tenant": "fixture"
+          }
+        }
+      },
+      "result": null,
+      "read": {
+        "account_id": "account",
+        "provider_id": "claude-code",
+        "refreshing": false,
+        "reset_notice": {
+          "kind": "paused",
+          "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+        },
+        "machine_id": "ovh",
+        "available": true,
+        "signed_in": true,
+        "resets_supported": true,
+        "usage": null,
+        "last_attempt_at_ms": "start + 0 s",
+        "next_refresh_at_ms": "start + 90 s",
+        "reason": "native_usage_profile_changed",
+        "message": "This account's login changed. Matrix will query the current login."
+      },
+      "next account not before": "start + 90 s"
+    },
+    "at once again": {
+      "sent": null,
+      "result": null,
+      "read": {
+        "account_id": "account",
+        "provider_id": "claude-code",
+        "refreshing": false,
+        "reset_notice": {
+          "kind": "paused",
+          "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+        },
+        "machine_id": "ovh",
+        "available": true,
+        "signed_in": true,
+        "resets_supported": true,
+        "usage": null,
+        "last_attempt_at_ms": "start + 0 s",
+        "next_refresh_at_ms": "start + 90 s",
+        "reason": "native_usage_profile_changed",
+        "message": "This account's login changed. Matrix will query the current login."
+      },
+      "next account not before": "start + 90 s"
+    },
+    "list": {
+      "accounts": [
+        {
+          "account_id": "account",
+          "provider_id": "claude-code",
+          "refreshing": false,
+          "reset_notice": {
+            "kind": "paused",
+            "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+          },
+          "machine_id": "ovh",
+          "available": true,
+          "signed_in": true,
+          "resets_supported": true,
+          "usage": null,
+          "last_attempt_at_ms": "start + 0 s",
+          "next_refresh_at_ms": "start + 90 s",
+          "reason": "native_usage_profile_changed",
+          "message": "This account's login changed. Matrix will query the current login."
+        }
+      ]
+    }
+  },
+  "native_usage_busy": {
+    "first": {
+      "sent": {
+        "command": "collect_native_usage",
+        "request_id": "*",
+        "profile": {
+          "account_id": "account",
+          "provider_id": "claude-code",
+          "request_id": "*",
+          "generation": 1,
+          "method": "claude-subscription",
+          "provider_version": "9.0.0",
+          "generation_digest": "*",
+          "auth_contract_fingerprint": "*",
+          "identity": {
+            "authority": "claude-ai",
+            "subject": "fixture",
+            "tenant": "fixture"
+          }
+        }
+      },
+      "result": null,
+      "read": {
+        "account_id": "account",
+        "provider_id": "claude-code",
+        "refreshing": false,
+        "reset_notice": {
+          "kind": "paused",
+          "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+        },
+        "machine_id": "ovh",
+        "available": true,
+        "signed_in": true,
+        "resets_supported": true,
+        "usage": null,
+        "last_attempt_at_ms": "start + 0 s",
+        "next_refresh_at_ms": "start + 90 s",
+        "reason": "native_usage_busy",
+        "message": "This Machine is busy. Matrix will retry the usage query automatically."
+      },
+      "next account not before": "start + 90 s"
+    },
+    "at once again": {
+      "sent": null,
+      "result": null,
+      "read": {
+        "account_id": "account",
+        "provider_id": "claude-code",
+        "refreshing": false,
+        "reset_notice": {
+          "kind": "paused",
+          "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+        },
+        "machine_id": "ovh",
+        "available": true,
+        "signed_in": true,
+        "resets_supported": true,
+        "usage": null,
+        "last_attempt_at_ms": "start + 0 s",
+        "next_refresh_at_ms": "start + 90 s",
+        "reason": "native_usage_busy",
+        "message": "This Machine is busy. Matrix will retry the usage query automatically."
+      },
+      "next account not before": "start + 90 s"
+    },
+    "list": {
+      "accounts": [
+        {
+          "account_id": "account",
+          "provider_id": "claude-code",
+          "refreshing": false,
+          "reset_notice": {
+            "kind": "paused",
+            "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+          },
+          "machine_id": "ovh",
+          "available": true,
+          "signed_in": true,
+          "resets_supported": true,
+          "usage": null,
+          "last_attempt_at_ms": "start + 0 s",
+          "next_refresh_at_ms": "start + 90 s",
+          "reason": "native_usage_busy",
+          "message": "This Machine is busy. Matrix will retry the usage query automatically."
+        }
+      ]
+    }
+  },
+  "account_busy": {
+    "first": {
+      "sent": {
+        "command": "collect_native_usage",
+        "request_id": "*",
+        "profile": {
+          "account_id": "account",
+          "provider_id": "claude-code",
+          "request_id": "*",
+          "generation": 1,
+          "method": "claude-subscription",
+          "provider_version": "9.0.0",
+          "generation_digest": "*",
+          "auth_contract_fingerprint": "*",
+          "identity": {
+            "authority": "claude-ai",
+            "subject": "fixture",
+            "tenant": "fixture"
+          }
+        }
+      },
+      "result": null,
+      "read": {
+        "account_id": "account",
+        "provider_id": "claude-code",
+        "refreshing": false,
+        "reset_notice": {
+          "kind": "paused",
+          "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+        },
+        "machine_id": "ovh",
+        "available": true,
+        "signed_in": true,
+        "resets_supported": true,
+        "usage": null,
+        "last_attempt_at_ms": "start + 0 s",
+        "next_refresh_at_ms": "start + 90 s",
+        "reason": "account_busy",
+        "message": "This Machine is busy. Matrix will retry the usage query automatically."
+      },
+      "next account not before": "start + 90 s"
+    },
+    "at once again": {
+      "sent": null,
+      "result": null,
+      "read": {
+        "account_id": "account",
+        "provider_id": "claude-code",
+        "refreshing": false,
+        "reset_notice": {
+          "kind": "paused",
+          "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+        },
+        "machine_id": "ovh",
+        "available": true,
+        "signed_in": true,
+        "resets_supported": true,
+        "usage": null,
+        "last_attempt_at_ms": "start + 0 s",
+        "next_refresh_at_ms": "start + 90 s",
+        "reason": "account_busy",
+        "message": "This Machine is busy. Matrix will retry the usage query automatically."
+      },
+      "next account not before": "start + 90 s"
+    },
+    "list": {
+      "accounts": [
+        {
+          "account_id": "account",
+          "provider_id": "claude-code",
+          "refreshing": false,
+          "reset_notice": {
+            "kind": "paused",
+            "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+          },
+          "machine_id": "ovh",
+          "available": true,
+          "signed_in": true,
+          "resets_supported": true,
+          "usage": null,
+          "last_attempt_at_ms": "start + 0 s",
+          "next_refresh_at_ms": "start + 90 s",
+          "reason": "account_busy",
+          "message": "This Machine is busy. Matrix will retry the usage query automatically."
+        }
+      ]
+    }
+  },
+  "a text that is no code": {
+    "first": {
+      "sent": {
+        "command": "collect_native_usage",
+        "request_id": "*",
+        "profile": {
+          "account_id": "account",
+          "provider_id": "claude-code",
+          "request_id": "*",
+          "generation": 1,
+          "method": "claude-subscription",
+          "provider_version": "9.0.0",
+          "generation_digest": "*",
+          "auth_contract_fingerprint": "*",
+          "identity": {
+            "authority": "claude-ai",
+            "subject": "fixture",
+            "tenant": "fixture"
+          }
+        }
+      },
+      "result": null,
+      "read": {
+        "account_id": "account",
+        "provider_id": "claude-code",
+        "refreshing": false,
+        "reset_notice": {
+          "kind": "paused",
+          "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+        },
+        "machine_id": "ovh",
+        "available": true,
+        "signed_in": true,
+        "resets_supported": true,
+        "usage": null,
+        "last_attempt_at_ms": "start + 0 s",
+        "next_refresh_at_ms": "start + 90 s",
+        "reason": "native_usage_unavailable",
+        "message": "Account usage could not be refreshed. Matrix will retry automatically."
+      },
+      "next account not before": "start + 90 s"
+    },
+    "at once again": {
+      "sent": null,
+      "result": null,
+      "read": {
+        "account_id": "account",
+        "provider_id": "claude-code",
+        "refreshing": false,
+        "reset_notice": {
+          "kind": "paused",
+          "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+        },
+        "machine_id": "ovh",
+        "available": true,
+        "signed_in": true,
+        "resets_supported": true,
+        "usage": null,
+        "last_attempt_at_ms": "start + 0 s",
+        "next_refresh_at_ms": "start + 90 s",
+        "reason": "native_usage_unavailable",
+        "message": "Account usage could not be refreshed. Matrix will retry automatically."
+      },
+      "next account not before": "start + 90 s"
+    },
+    "list": {
+      "accounts": [
+        {
+          "account_id": "account",
+          "provider_id": "claude-code",
+          "refreshing": false,
+          "reset_notice": {
+            "kind": "paused",
+            "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+          },
+          "machine_id": "ovh",
+          "available": true,
+          "signed_in": true,
+          "resets_supported": true,
+          "usage": null,
+          "last_attempt_at_ms": "start + 0 s",
+          "next_refresh_at_ms": "start + 90 s",
+          "reason": "native_usage_unavailable",
+          "message": "Account usage could not be refreshed. Matrix will retry automatically."
+        }
+      ]
+    }
+  },
+  "offline": {
+    "first": {
+      "sent": null,
+      "result": null,
+      "read": {
+        "account_id": "account",
+        "provider_id": "claude-code",
+        "refreshing": false,
+        "reset_notice": {
+          "kind": "paused",
+          "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+        },
+        "machine_id": "ovh",
+        "available": true,
+        "signed_in": true,
+        "resets_supported": false,
+        "reset_unavailable_reason": "machine_unavailable",
+        "reset_unavailable_message": "The signed-in Machine is offline. Usage will refresh when it reconnects.",
+        "usage": null,
+        "last_attempt_at_ms": "start + 0 s",
+        "next_refresh_at_ms": "start + 90 s",
+        "reason": "machine_unavailable",
+        "message": "The signed-in Machine is offline. Usage will refresh when it reconnects."
+      },
+      "next account not before": "start + 90 s"
+    },
+    "at once again": {
+      "sent": null,
+      "result": null,
+      "read": {
+        "account_id": "account",
+        "provider_id": "claude-code",
+        "refreshing": false,
+        "reset_notice": {
+          "kind": "paused",
+          "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+        },
+        "machine_id": "ovh",
+        "available": true,
+        "signed_in": true,
+        "resets_supported": false,
+        "reset_unavailable_reason": "machine_unavailable",
+        "reset_unavailable_message": "The signed-in Machine is offline. Usage will refresh when it reconnects.",
+        "usage": null,
+        "last_attempt_at_ms": "start + 0 s",
+        "next_refresh_at_ms": "start + 90 s",
+        "reason": "machine_unavailable",
+        "message": "The signed-in Machine is offline. Usage will refresh when it reconnects."
+      },
+      "next account not before": "start + 90 s"
+    },
+    "list": {
+      "accounts": [
+        {
+          "account_id": "account",
+          "provider_id": "claude-code",
+          "refreshing": false,
+          "reset_notice": {
+            "kind": "paused",
+            "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+          },
+          "machine_id": "ovh",
+          "available": true,
+          "signed_in": true,
+          "resets_supported": false,
+          "reset_unavailable_reason": "machine_unavailable",
+          "reset_unavailable_message": "The signed-in Machine is offline. Usage will refresh when it reconnects.",
+          "usage": null,
+          "last_attempt_at_ms": "start + 0 s",
+          "next_refresh_at_ms": "start + 90 s",
+          "reason": "machine_unavailable",
+          "message": "The signed-in Machine is offline. Usage will refresh when it reconnects."
+        }
+      ]
+    }
+  },
+  "an old Machine": {
+    "first": {
+      "sent": null,
+      "result": "broker_capability_missing",
+      "read": {
+        "account_id": "account",
+        "provider_id": "claude-code",
+        "refreshing": false,
+        "reset_notice": {
+          "kind": "paused",
+          "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+        },
+        "reason": "broker_capability_missing",
+        "message": "The Machine no longer advertises this account's required serialized admission."
+      },
+      "next account not before": 0
+    },
+    "at once again": {
+      "sent": null,
+      "result": "broker_capability_missing",
+      "read": {
+        "account_id": "account",
+        "provider_id": "claude-code",
+        "refreshing": false,
+        "reset_notice": {
+          "kind": "paused",
+          "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+        },
+        "reason": "broker_capability_missing",
+        "message": "The Machine no longer advertises this account's required serialized admission."
+      },
+      "next account not before": 0
+    },
+    "list": {
+      "accounts": [
+        {
+          "account_id": "account",
+          "provider_id": "claude-code",
+          "refreshing": false,
+          "reset_notice": {
+            "kind": "paused",
+            "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+          },
+          "reason": "broker_capability_missing",
+          "message": "The Machine no longer advertises this account's required serialized admission."
+        }
+      ]
+    }
+  },
+  "no reset spacing": {
+    "first": {
+      "sent": null,
+      "result": "broker_capability_missing",
+      "read": {
+        "account_id": "account",
+        "provider_id": "claude-code",
+        "refreshing": false,
+        "reset_notice": {
+          "kind": "paused",
+          "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+        },
+        "reason": "broker_capability_missing",
+        "message": "The Machine no longer advertises this account's required serialized admission."
+      },
+      "next account not before": 0
+    },
+    "at once again": {
+      "sent": null,
+      "result": "broker_capability_missing",
+      "read": {
+        "account_id": "account",
+        "provider_id": "claude-code",
+        "refreshing": false,
+        "reset_notice": {
+          "kind": "paused",
+          "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+        },
+        "reason": "broker_capability_missing",
+        "message": "The Machine no longer advertises this account's required serialized admission."
+      },
+      "next account not before": 0
+    },
+    "list": {
+      "accounts": [
+        {
+          "account_id": "account",
+          "provider_id": "claude-code",
+          "refreshing": false,
+          "reset_notice": {
+            "kind": "paused",
+            "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+          },
+          "reason": "broker_capability_missing",
+          "message": "The Machine no longer advertises this account's required serialized admission."
+        }
+      ]
+    }
+  },
+  "refused by the host": {
+    "first": {
+      "sent": null,
+      "result": null,
+      "read": {
+        "account_id": "account",
+        "provider_id": "claude-code",
+        "refreshing": false,
+        "reset_notice": {
+          "kind": "paused",
+          "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+        },
+        "machine_id": "ovh",
+        "available": true,
+        "signed_in": true,
+        "resets_supported": false,
+        "reset_unavailable_reason": "runtime_not_allowed",
+        "reset_unavailable_message": "This Provider cannot currently run on the Machine that would query its usage.",
+        "usage": null,
+        "last_attempt_at_ms": "start + 0 s",
+        "next_refresh_at_ms": "start + 90 s",
+        "reason": "runtime_not_allowed",
+        "message": "This Provider cannot currently run on the Machine that would query its usage."
+      },
+      "next account not before": "start + 90 s"
+    },
+    "at once again": {
+      "sent": null,
+      "result": null,
+      "read": {
+        "account_id": "account",
+        "provider_id": "claude-code",
+        "refreshing": false,
+        "reset_notice": {
+          "kind": "paused",
+          "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+        },
+        "machine_id": "ovh",
+        "available": true,
+        "signed_in": true,
+        "resets_supported": false,
+        "reset_unavailable_reason": "runtime_not_allowed",
+        "reset_unavailable_message": "This Provider cannot currently run on the Machine that would query its usage.",
+        "usage": null,
+        "last_attempt_at_ms": "start + 0 s",
+        "next_refresh_at_ms": "start + 90 s",
+        "reason": "runtime_not_allowed",
+        "message": "This Provider cannot currently run on the Machine that would query its usage."
+      },
+      "next account not before": "start + 90 s"
+    },
+    "list": {
+      "accounts": [
+        {
+          "account_id": "account",
+          "provider_id": "claude-code",
+          "refreshing": false,
+          "reset_notice": {
+            "kind": "paused",
+            "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+          },
+          "machine_id": "ovh",
+          "available": true,
+          "signed_in": true,
+          "resets_supported": false,
+          "reset_unavailable_reason": "runtime_not_allowed",
+          "reset_unavailable_message": "This Provider cannot currently run on the Machine that would query its usage.",
+          "usage": null,
+          "last_attempt_at_ms": "start + 0 s",
+          "next_refresh_at_ms": "start + 90 s",
+          "reason": "runtime_not_allowed",
+          "message": "This Provider cannot currently run on the Machine that would query its usage."
+        }
+      ]
+    }
+  },
+  "two Machines": {
+    "first": {
+      "sent": {
+        "command": "collect_native_usage",
+        "request_id": "*",
+        "profile": {
+          "account_id": "account",
+          "provider_id": "claude-code",
+          "request_id": "*",
+          "generation": 1,
+          "method": "claude-subscription",
+          "provider_version": "9.0.0",
+          "generation_digest": "*",
+          "auth_contract_fingerprint": "*",
+          "identity": {
+            "authority": "claude-ai",
+            "subject": "fixture",
+            "tenant": "fixture"
+          }
+        }
+      },
+      "result": null,
+      "read": {
+        "account_id": "account",
+        "provider_id": "claude-code",
+        "refreshing": false,
+        "reset_notice": {
+          "kind": "paused",
+          "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+        },
+        "machine_id": "ovh",
+        "available": true,
+        "signed_in": true,
+        "resets_supported": true,
+        "usage": {
+          "provider": "anthropic",
+          "status": "available",
+          "source": "Anthropic",
+          "observed_at_ms": "start + 0 s",
+          "account": {
+            "plan": "fixture"
+          },
+          "rate_limits": {
+            "five_hour": {
+              "used_percent": 42,
+              "resets_at": 7
+            },
+            "seven_day": null
+          },
+          "refresh": {
+            "last_attempt_at_ms": "start + 0 s",
+            "manual_refresh_after_ms": "start + 300 s",
+            "next_auto_refresh_at_ms": "start + 300 s",
+            "stale": false
+          }
+        },
+        "last_attempt_at_ms": "start + 0 s",
+        "next_refresh_at_ms": "start + 300 s"
+      },
+      "next account not before": "start + 90 s"
+    },
+    "at once again": {
+      "sent": null,
+      "result": null,
+      "read": {
+        "account_id": "account",
+        "provider_id": "claude-code",
+        "refreshing": false,
+        "reset_notice": {
+          "kind": "paused",
+          "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+        },
+        "machine_id": "ovh",
+        "available": true,
+        "signed_in": true,
+        "resets_supported": true,
+        "usage": {
+          "provider": "anthropic",
+          "status": "available",
+          "source": "Anthropic",
+          "observed_at_ms": "start + 0 s",
+          "account": {
+            "plan": "fixture"
+          },
+          "rate_limits": {
+            "five_hour": {
+              "used_percent": 42,
+              "resets_at": 7
+            },
+            "seven_day": null
+          },
+          "refresh": {
+            "last_attempt_at_ms": "start + 0 s",
+            "manual_refresh_after_ms": "start + 300 s",
+            "next_auto_refresh_at_ms": "start + 300 s",
+            "stale": false
+          }
+        },
+        "last_attempt_at_ms": "start + 0 s",
+        "next_refresh_at_ms": "start + 300 s"
+      },
+      "next account not before": "start + 90 s"
+    },
+    "list": {
+      "accounts": [
+        {
+          "account_id": "account",
+          "provider_id": "claude-code",
+          "refreshing": false,
+          "reset_notice": {
+            "kind": "paused",
+            "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+          },
+          "machine_id": "ovh",
+          "available": true,
+          "signed_in": true,
+          "resets_supported": true,
+          "usage": {
+            "provider": "anthropic",
+            "status": "available",
+            "source": "Anthropic",
+            "observed_at_ms": "start + 0 s",
+            "account": {
+              "plan": "fixture"
+            },
+            "rate_limits": {
+              "five_hour": {
+                "used_percent": 42,
+                "resets_at": 7
+              },
+              "seven_day": null
+            },
+            "refresh": {
+              "last_attempt_at_ms": "start + 0 s",
+              "manual_refresh_after_ms": "start + 300 s",
+              "next_auto_refresh_at_ms": "start + 300 s",
+              "stale": false
+            }
+          },
+          "last_attempt_at_ms": "start + 0 s",
+          "next_refresh_at_ms": "start + 300 s"
+        }
+      ]
+    }
+  },
+  "a disabled account": {
+    "first": {
+      "sent": null,
+      "result": "account_disabled",
+      "read": {
+        "account_id": "account",
+        "provider_id": "claude-code",
+        "refreshing": false,
+        "reset_notice": {
+          "kind": "paused",
+          "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+        },
+        "reason": "account_disabled",
+        "message": "This account is disabled."
+      },
+      "next account not before": 0
+    },
+    "at once again": {
+      "sent": null,
+      "result": "account_disabled",
+      "read": {
+        "account_id": "account",
+        "provider_id": "claude-code",
+        "refreshing": false,
+        "reset_notice": {
+          "kind": "paused",
+          "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+        },
+        "reason": "account_disabled",
+        "message": "This account is disabled."
+      },
+      "next account not before": 0
+    },
+    "list": {
+      "accounts": [
+        {
+          "account_id": "account",
+          "provider_id": "claude-code",
+          "refreshing": false,
+          "reset_notice": {
+            "kind": "paused",
+            "message": "A new scheduled reset will not run until the server restarts and can check that its database was not restored from a backup."
+          },
+          "reason": "account_disabled",
+          "message": "This account is disabled."
+        }
+      ]
+    }
+  }
+}
