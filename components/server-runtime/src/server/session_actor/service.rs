@@ -113,11 +113,9 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Service<B, E> {
             maintenance.commands.install(commands) && maintenance.actors.install(Arc::new(queues)),
             "the actors of sessions run already"
         );
-        for (session, there) in hub.awaited_actors() {
-            if there {
-                hub.admit_left_out(&session);
-            }
-        }
+        let awaited = hub.awaited_actors();
+        let there = awaited.iter().filter(|(_, there)| *there);
+        hub.admit_left_out(there.map(|(session, _)| session.as_str()));
         tokio::spawn(reports.run(state.shutdown.clone()));
         tokio::spawn(look_for_evidence(Arc::clone(state)));
         let (ledger, cas) = (host.ledger().clone(), host.cas().clone());

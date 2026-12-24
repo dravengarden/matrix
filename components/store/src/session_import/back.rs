@@ -46,8 +46,10 @@ pub fn open(stored: &StoredSession) -> Vec<Refusal> {
         keys::SESSION_PENDING_UNDELIVERED_NOTICES_PREFIX,
     ];
     let checks = SETTINGS.iter().filter(|(prefix, _)| OPEN.contains(prefix));
+    // Null: it was taken back, as on the way there. Most real sessions have one.
+    let set = |prefix: &str| stored.settings.get(prefix).filter(|value| !value.is_null());
     let found = checks.filter_map(|(prefix, setting)| match setting {
-        Setting::Settled(check) => check(stored.settings.get(*prefix)?),
+        Setting::Settled(check) => check(set(prefix)?),
         _ => None,
     });
     found.collect()
