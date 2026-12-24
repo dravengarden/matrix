@@ -20,6 +20,7 @@ impl Scene {
             ledger: self.home.ledger.clone(),
             gate: self.home.gate(),
             decide: Duration::from_secs(60),
+            longest: parking_lot::Mutex::default(),
         }
     }
 
@@ -381,6 +382,51 @@ async fn a_run_moves_as_many_as_asked_and_takes_them_back() {
     moves.shutdown().await;
     let late = ask(serde_json::json!({"to": "home", "count": 1}));
     assert!(moves.start(late).await.is_err());
+}
+
+/// The run ends by itself after one long pause, or one without an answer, and
+/// leaves the next session alone.
+async fn one_long_pause(decide: Duration, ended_as: &str) {
+    let scene = Scene::ready().await;
+    let latch = SqliteWriteLatch::new("transcript::marked");
+    let mover = Mover {
+        decide,
+        ..scene.mover()
+    };
+    let moves = TranscriptMoves::with(mover, None);
+    ended(&moves).await;
+    let ask = serde_json::json!({"to": "home", "sessions": [MOVED, OTHER]});
+    let ask = serde_json::from_value(ask).unwrap();
+    latch.scope(moves.start(ask)).await.unwrap();
+    soon(latch.reached()).await;
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    latch.release();
+    let status = ended(&moves).await;
+    assert_eq!(status["run"]["ended"], ended_as, "{status}");
+    assert!(status["run"]["longest_gate_ms"].as_u64().unwrap() >= 1_000);
+    let hub = scene.controller.hub();
+    assert!(!hub.output_is_in_ledger(OTHER));
+    assert_eq!(hub.output_is_held(MOVED), ended_as == "unknown_outcome");
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(moves.status().await.unwrap()["running"], false);
+    assert!(!hub.output_is_in_ledger(OTHER), "never by itself");
+    if ended_as == "slow_gate" {
+        // A person goes on with it.
+        let ask = serde_json::json!({"to": "home", "count": 1});
+        moves.start(serde_json::from_value(ask).unwrap()).await.unwrap();
+        assert_eq!(ended(&moves).await["run"]["moved"], 1);
+        assert!(hub.output_is_in_ledger(OTHER));
+    }
+}
+
+#[tokio::test]
+async fn a_run_ends_after_one_long_pause() {
+    one_long_pause(Duration::from_secs(60), "slow_gate").await;
+}
+
+#[tokio::test]
+async fn a_run_ends_after_one_move_without_an_answer() {
+    one_long_pause(Duration::from_secs(1), "unknown_outcome").await;
 }
 
 /// How long the worker waits when the largest transcript moves. Run it alone:

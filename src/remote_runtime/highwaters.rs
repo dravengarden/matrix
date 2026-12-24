@@ -173,6 +173,12 @@ impl super::RemoteRuntime {
         Ok(positions)
     }
 
+    /// Whether the Machine still has to answer a command of any session.
+    #[must_use]
+    pub fn awaits_answer(&self) -> bool {
+        !self.shared.pending.lock().is_empty()
+    }
+
     /// The main Store has the events up to here, though this Controller did not
     /// project them. If the Machine repeats one, it is only acknowledged.
     pub fn adopt_positions(&self, session_id: &str, positions: Vec<(String, u64)>) {

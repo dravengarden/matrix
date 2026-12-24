@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
+use parking_lot::Mutex;
 use tokio::time::timeout;
 
 use super::now_ms;
@@ -38,6 +39,13 @@ const AT_GATE: usize = 256 * 1024;
 type Positions = Vec<(String, u64)>;
 /// What a Machine says of a worker without an event since the start.
 const UNKNOWN: &str = "worker_position_unknown";
+/// Between two times that a gate is held, so that the pauses of a Machine do not
+/// add up.
+const REST: Duration = Duration::from_secs(2);
+/// Longer than this no gate should be held. A run ends after one that was.
+const LONG: Duration = Duration::from_secs(1);
+/// How long a move waits for a moment in which the Machine owes no answer.
+const CALM: Duration = Duration::from_secs(2);
 /// How often a move copies what came meanwhile before it gives up.
 const ROUNDS: usize = 3;
 
@@ -73,6 +81,18 @@ pub struct Mover {
     pub gate: Gate,
     /// [`DECIDE`], but for tests that stop in the middle.
     pub(in crate::server) decide: Duration,
+    /// The longest time that a gate was held, since somebody took it.
+    pub(in crate::server) longest: Mutex<Duration>,
+}
+
+/// Notes how long the gate was held, however that ended.
+struct Holds<'a>(&'a Mover, Instant);
+
+impl Drop for Holds<'_> {
+    fn drop(&mut self) {
+        let mut longest = self.0.longest.lock();
+        *longest = (*longest).max(self.1.elapsed());
+    }
 }
 
 /// Ended here, a decision is as open as after a crash.
@@ -126,6 +146,10 @@ impl Mover {
                 Round::Over(outcome) => return Ok(outcome),
                 Round::Behind(left) => moving = left,
             }
+            if self.was_long() {
+                return Ok(Outcome::Waits("too_slow"));
+            }
+            tokio::time::sleep(REST).await;
         }
         Ok(Outcome::Waits("too_much_output"))
     }
@@ -148,8 +172,33 @@ impl Mover {
                 Round::Over(outcome) => return Ok(outcome),
                 Round::Behind(left) => returning = left,
             }
+            if self.was_long() {
+                return Ok(Outcome::Waits("too_slow"));
+            }
+            tokio::time::sleep(REST).await;
         }
         Ok(Outcome::Waits("too_much_output"))
+    }
+
+    fn was_long(&self) -> bool {
+        *self.longest.lock() > LONG
+    }
+
+    /// Better hold the gate while the Machine owes no answer to any session. After
+    /// a while any moment will do.
+    async fn calm(&self, id: &str) {
+        let machine = self.hub.session_machine_id(id);
+        let Some(machine) = machine.and_then(|id| self.machines.runtime(&id)) else {
+            return;
+        };
+        let answered = async {
+            while machine.awaits_answer() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        if timeout(CALM, answered).await.is_err() {
+            tracing::debug!(session_id = id, "the Machine always owes an answer");
+        }
     }
 
     /// Everything of the session is stored where it is kept now, and what comes
@@ -175,6 +224,7 @@ impl Mover {
     }
 
     async fn under_gate(&self, id: &str, mut moving: Moving) -> anyhow::Result<Round<Moving>> {
+        self.calm(id).await;
         // No Clear, deletion or change of the agent begins from here on.
         let Ok(_lifecycle) = self.hub.reserve_execution_maintenance(id) else {
             return Ok(waits("changing"));
@@ -184,6 +234,7 @@ impl Mover {
             return Ok(waits("busy"));
         };
         let started = Instant::now();
+        let _holds = Holds(self, started);
         let ready = async {
             let quiet = self.quiet(id, self.positions(id)).await?;
             let all = quiet.is_ok() && moving.catch_up(Some(AT_GATE)).await?;
@@ -230,6 +281,7 @@ impl Mover {
         id: &str,
         mut returning: Returning,
     ) -> anyhow::Result<Round<Returning>> {
+        self.calm(id).await;
         let Ok(_lifecycle) = self.hub.reserve_execution_maintenance(id) else {
             return Ok(waits("changing"));
         };
@@ -238,6 +290,7 @@ impl Mover {
             return Ok(waits("busy"));
         };
         let started = Instant::now();
+        let _holds = Holds(self, started);
         // The ledger has the rows then, and the main Store their effects.
         let ready = async {
             let quiet = self.quiet(id, self.positions_of_moved(id)).await?;

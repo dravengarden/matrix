@@ -3,7 +3,8 @@
 //!
 //! One run at a time moves one session after the other, the smallest first, and
 //! rests in between. It ends when it is stopped, when sessions keep failing, and
-//! at once when nobody knows where a transcript is.
+//! at once when a session had to wait long or nobody knows where a transcript is.
+//! Only a person begins the next one.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -16,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::task::{JoinHandle, spawn_blocking};
 
-use super::{Mover, Outcome};
+use super::{LONG, Mover, Outcome, REST};
 use crate::actor_ledger::{BackgroundWritesPaused, Ledger, LedgerBusy};
 use crate::ledger_format;
 use crate::server::home_domains::Target;
@@ -24,8 +25,6 @@ use crate::server::{AppState, now_ms};
 use crate::transcript::import::{Gate, Pace, Stopped, Unsealed, copies, drop_copy};
 use crate::transcript::sqlite::TranscriptTables;
 
-/// Between two sessions.
-const REST: Duration = Duration::from_secs(1);
 /// How long and how often a full or paused ledger is waited for.
 const LATER: Duration = Duration::from_secs(5);
 const TRIES: usize = 60;
@@ -67,7 +66,9 @@ struct Run {
     waits: BTreeMap<&'static str, usize>,
     failed: usize,
     failures: Vec<Failure>,
-    /// How long each session had to wait, in ms.
+    /// The longest pause of a session, moved or not.
+    longest_gate_ms: u128,
+    /// How long each moved session had to wait, in ms.
     #[serde(skip)]
     gated: Vec<u128>,
 }
@@ -86,6 +87,7 @@ impl Run {
             waits: BTreeMap::new(),
             failed: 0,
             failures: Vec::new(),
+            longest_gate_ms: 0,
             gated: Vec::new(),
         }
     }
@@ -137,6 +139,7 @@ impl TranscriptMoves {
             ledger,
             gate: Gate::new(floor.clone().unwrap_or_default()),
             decide: super::DECIDE,
+            longest: Mutex::default(),
         };
         Some(Self::with(mover, floor))
     }
@@ -205,7 +208,13 @@ impl TranscriptMoves {
         *self.shared.pace.lock() = pace.clone();
         *self.shared.run.lock() = Some(Run::new(request.to));
         let own = Arc::clone(&self.shared);
-        *task = Some(tokio::spawn(async move { own.run(request, pace).await }));
+        let run = async move { own.run(request, pace).await };
+        #[cfg(test)]
+        let run = {
+            use crate::store::fixtures::SqliteWriteLatch;
+            SqliteWriteLatch::scope_optional(SqliteWriteLatch::current(), run)
+        };
+        *task = Some(tokio::spawn(run));
         Ok(())
     }
 
@@ -268,7 +277,10 @@ impl Shared {
                 return Ok("stopped");
             }
             self.note(|run| run.session_id = Some(id.clone()));
-            match self.one(&id, request.to, pace).await {
+            let outcome = self.one(&id, request.to, pace).await;
+            let held = std::mem::take(&mut *self.mover.longest.lock());
+            self.note(|run| run.longest_gate_ms = run.longest_gate_ms.max(held.as_millis()));
+            match outcome {
                 Ok(outcome) => {
                     in_a_row = 0;
                     self.moved(&id, request.to, outcome);
@@ -277,7 +289,7 @@ impl Shared {
                 Err(error) => {
                     in_a_row += 1;
                     let unknown = matches!(error.downcast_ref(), Some(Unsealed::Unknown(_)));
-                    self.failed(id, &error);
+                    self.failed(id.clone(), &error);
                     if unknown {
                         return Ok(UNKNOWN);
                     }
@@ -285,6 +297,10 @@ impl Shared {
                         return Ok("too_many_failures");
                     }
                 }
+            }
+            if held > LONG {
+                tracing::warn!(session_id = id, ?held, "a session had to wait long");
+                return Ok("slow_gate");
             }
             tokio::time::sleep(REST).await;
         }
@@ -330,7 +346,12 @@ impl Shared {
                 Target::Main => self.mover.to_main(id, pace).await,
             };
             match moved {
-                Err(error) if tried < TRIES && !pace.stopped() && is_later(&error) => {
+                Err(error)
+                    if tried < TRIES
+                        && !pace.stopped()
+                        && !self.mover.was_long()
+                        && is_later(&error) =>
+                {
                     tokio::time::sleep(LATER).await;
                 }
                 moved => return moved,
