@@ -119,6 +119,7 @@ pub mod session_lineage;
 mod session_metadata;
 pub mod session_mutation;
 pub mod session_pinned_docs;
+pub(crate) mod session_presence;
 pub mod session_work;
 pub mod standalone_browsers;
 pub use native_conversation_purges::{

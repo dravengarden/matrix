@@ -9,8 +9,9 @@ use std::ops::ControlFlow;
 use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 
+use super::session_presence::Presence;
 use super::transcripts::{Find, Kind};
-use super::{NullableFieldUpdate, StorageBackend, Store, observed_sql as sql};
+use super::{NullableFieldUpdate, StorageBackend, Store};
 
 mod queries;
 #[cfg(any(test, feature = "test-support"))]
@@ -299,7 +300,7 @@ impl Store {
     /// detaches sidebar pins. Prove the retained row is still owned by this
     /// user without treating an arbitrary unknown Session as deleted.
     pub async fn pinned_doc_origin_deleted(&self, owner: &str, session: &str) -> Result<bool> {
-        dispatch!(self, pinned_doc_origin_deleted(owner, session))
+        Ok(self.session_presence(owner, session).await? == Presence::Deleted)
     }
 
     /// Find a root assistant message's first durable chunk by its native ID.
@@ -310,25 +311,7 @@ impl Store {
         session: &str,
         message_id: &str,
     ) -> Result<Option<i64>> {
-        macro_rules! live {
-            ($db:expr, $deleted:literal) => {
-                sql::query_scalar(concat!(
-                    "SELECT EXISTS (SELECT 1 FROM sessions \
-                     WHERE id = $1 AND owner_user_id = $2 AND ",
-                    $deleted,
-                    " IS NULL)"
-                ))
-                .bind(session)
-                .bind(owner)
-                .fetch_one(&$db.pool)
-                .await?
-            };
-        }
-        let live: bool = match &self.backend {
-            StorageBackend::Postgres(db) => live!(db, "deleted_at"),
-            StorageBackend::Sqlite(db) => live!(db, "deleted_at_ms"),
-        };
-        if !live {
+        if self.session_presence(owner, session).await? != Presence::Live {
             return Ok(None);
         }
         let mut anchor = None;

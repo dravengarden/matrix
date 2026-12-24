@@ -11,7 +11,10 @@ use super::{
     SessionDocSnapshot, SessionPinnedDoc,
 };
 use crate::model::short_id;
-use crate::store::{NullableFieldUpdate, PostgresStorage, SqliteStorage};
+use crate::store::{
+    NullableFieldUpdate, PostgresStorage, SqliteStorage,
+    session_presence::{hold_live_pg, hold_live_sqlite},
+};
 
 struct Snapshot<'a> {
     sha256: String,
@@ -184,7 +187,7 @@ const REFERENCED_SNAPSHOTS: &str = "EXISTS (
 // Only transaction acquisition, owner locking and the live-session check
 // differ. In particular we never depend on a session FK cascade here.
 macro_rules! implementation {
-    ($storage:ty, $db:ty, $begin:literal, $lock_owner:ident, $live_session:literal, $deleted_session:literal) => {
+    ($storage:ty, $db:ty, $begin:literal, $lock_owner:ident, $hold_live:ident) => {
         impl $storage {
             #[allow(clippy::too_many_arguments)]
             pub(super) async fn create_or_update_pinned_doc(
@@ -199,13 +202,7 @@ macro_rules! implementation {
             ) -> Result<SessionPinnedDoc> {
                 let snapshot = Snapshot::prepare(content, truncated);
                 let mut tx = sql::labeled_begin(&self.pool, $begin, "session_pinned_docs::create_or_update_pinned_doc").await?;
-                if sql::query_scalar::<_, String>($live_session)
-                    .bind(session)
-                    .bind(owner)
-                    .fetch_optional(&mut *tx)
-                    .await?
-                    .is_none()
-                {
+                if !$hold_live(&mut tx, owner, session).await? {
                     return Err(PinnedDocError::SessionNotFound.into());
                 }
                 $lock_owner(&mut tx, owner).await?;
@@ -260,19 +257,6 @@ macro_rules! implementation {
                 Self::gc_snapshots_tx(&mut tx, owner).await?;
                 sql::commit(tx).await?;
                 Ok(doc)
-            }
-
-            pub(super) async fn pinned_doc_origin_deleted(
-                &self,
-                owner: &str,
-                session: &str,
-            ) -> Result<bool> {
-                sql::query_scalar($deleted_session)
-                    .bind(session)
-                    .bind(owner)
-                    .fetch_one(&self.pool)
-                    .await
-                    .context("authorize retained pinned doc origin")
             }
 
             pub(super) async fn get_pinned_doc(
@@ -622,16 +606,14 @@ implementation!(
     Postgres,
     "BEGIN",
     lock_owner_pg,
-    "SELECT id FROM sessions WHERE id = $1 AND owner_user_id = $2 AND deleted_at IS NULL FOR UPDATE",
-    "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = $1 AND owner_user_id = $2 AND deleted_at IS NOT NULL)"
+    hold_live_pg
 );
 implementation!(
     SqliteStorage,
     Sqlite,
     "BEGIN IMMEDIATE",
     lock_owner_sqlite,
-    "SELECT id FROM sessions WHERE id = $1 AND owner_user_id = $2 AND deleted_at_ms IS NULL",
-    "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = $1 AND owner_user_id = $2 AND deleted_at_ms IS NOT NULL)"
+    hold_live_sqlite
 );
 
 // Only run for sessions actually removed by DELETE ... RETURNING, not the
