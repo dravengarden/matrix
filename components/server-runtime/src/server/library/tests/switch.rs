@@ -500,6 +500,14 @@ fn main_marks(dir: &Path) -> BTreeMap<String, i64> {
 
 async fn in_ledger(server: &Controller) -> (Library, BTreeMap<String, Mark>) {
     let ledger = server.home.service.ledger().await.unwrap();
+    // The first move there makes the tables.
+    let made = |db: &Connection| {
+        let query = "SELECT count(*) FROM sqlite_schema WHERE name='core_library_folders'";
+        Ok(db.query_row(query, [], |row| row.get::<_, i64>(0))? == 1)
+    };
+    if !ledger.read(made).unwrap() {
+        return Default::default();
+    }
     (
         ledger.read(library).unwrap(),
         ledger.read(marks::read).unwrap(),
