@@ -6,6 +6,7 @@ use crate::store::Store;
 /// Why a wakeup write did not commit.
 pub(super) enum Failure {
     Terminal,
+    Fenced,
     ForeignKey,
     Retryable,
 }
@@ -34,6 +35,11 @@ pub(super) async fn apply(
             Ok(accepted) => {
                 admitted = Ok(accepted);
                 outcome = Ok(());
+                break;
+            }
+            Err(error) if super::fenced_writes::is_fenced(&error) => {
+                tracing::error!(%error, session = %session_id, "dropping a wakeup of a session that an actor has");
+                outcome = Err(Failure::Fenced);
                 break;
             }
             Err(error) if crate::store::is_terminal_store_write_error(&error) => {

@@ -9,7 +9,10 @@ use crate::{
     },
     model::Delivery,
     prompt_origin::{DeliveryOrigin, RequestCaller},
-    server::actor_commands::{self, ActorCommand, Answer},
+    server::{
+        actor_commands::{self, ActorCommand, Answer, Moved},
+        actor_settings,
+    },
 };
 
 type Held = HashMap<String, (String, u64)>;
@@ -23,6 +26,9 @@ pub enum Place {
     First,
     /// The same, and a turn that runs is stopped for it.
     Now,
+    /// The same as `First`, and it leaves at once if nothing holds it. A pause
+    /// does, and so does a turn that runs.
+    Next,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -40,10 +46,21 @@ pub enum Admission {
 /// The items that clients name with this prefix may have been sent before.
 const RECOVERY: &str = "recovery-";
 
-/// Whether an actor has the queue that this command is about.
-pub(super) fn concerns(state: &AppState, cmd: &Inbound, session: &str) -> bool {
+/// The session that this command is about, if an actor has it.
+pub(super) fn concerned<'a>(
+    state: &AppState,
+    cmd: &'a Inbound,
+    session: Option<&'a str>,
+) -> Option<&'a str> {
     let has = |session: &str| state.hub.is_actor_session(session);
-    has(session) || matches!(cmd, Inbound::MoveDraft { to_session, .. } if has(to_session))
+    let session = session.or(match cmd {
+        Inbound::Sync {
+            state, name, args, ..
+        } => actor_settings::renamed(state, name, args),
+        _ => None,
+    })?;
+    let other = matches!(cmd, Inbound::MoveDraft { to_session, .. } if has(to_session));
+    (other || has(session)).then_some(session)
 }
 
 struct Client<'a> {
@@ -126,6 +143,10 @@ impl Client<'_> {
         false
     }
 
+    fn told(&self, done: Result<(), String>) -> bool {
+        done.map_or_else(|refusal| self.refuse(&refusal), |()| true)
+    }
+
     /// What the client hears. The events, if this command did something.
     fn settle(&self, answer: Answer) -> Result<Vec<Event>, bool> {
         match answer {
@@ -187,7 +208,7 @@ impl Client<'_> {
 
 /// Why no Provider prompt may start now, as for the sessions of the Hub. The
 /// dispatcher asks again before anything leaves.
-fn fence_refusal(state: &AppState, session: &str) -> Option<&'static str> {
+pub(super) fn fence_refusal(state: &AppState, session: &str) -> Option<&'static str> {
     let key = provider_fence_key_for_session(&state.hub, session)?;
     let fences = state.plugin_lifecycle_fences.read();
     fences
@@ -247,12 +268,12 @@ impl Client<'_> {
         let new = self.new_item(&op, Kind::Prompt, Text::Given);
         let (origin, by) = (prompt.origin, actor_commands::by(self.caller));
         let now = place == Place::Now;
-        let rule = if place == Place::Back {
+        let rule = if matches!(place, Place::Back | Place::Next) {
             Rule::Submit {
                 new,
                 origin,
                 by,
-                front: false,
+                front: place == Place::Next,
                 managed: false,
             }
         } else {
@@ -529,9 +550,27 @@ pub(super) async fn handle(
         return Some(client.refuse(refusal));
     }
     Some(match cmd.clone() {
-        Inbound::Submit { wrap_up: true, .. }
-        | Inbound::ActivateDraft { wrap_up: true, .. }
-        | Inbound::MoveDraft { .. } => client.refuse(ACTOR_REFUSAL),
+        cmd @ (Inbound::Submit { wrap_up: true, .. }
+        | Inbound::ActivateDraft { wrap_up: true, .. }) => {
+            if matches!(cmd, Inbound::Submit { .. }) {
+                trace::bind_submit_trace(state, principal, session, client.cmid, command_trace);
+            }
+            client.wrap_up(cmd).await
+        }
+        Inbound::RenameSession { title, .. } => {
+            client.told(actor_settings::rename(state, session, &title).await)
+        }
+        Inbound::Sync { id, args, .. } => {
+            return actor_settings::sync_rename(state, principal, session, (id, &args)).await;
+        }
+        Inbound::SetConfigOption {
+            config_id, value, ..
+        } => {
+            let owner = matches!(caller, RequestCaller::Person);
+            let choice = (config_id, value);
+            client.told(config_revert::choose(state, session, choice, true, owner).await)
+        }
+        Inbound::MoveDraft { id, to_session, .. } => client.move_draft(&id, to_session).await,
         Inbound::Submit {
             text,
             content,
@@ -588,6 +627,56 @@ pub(super) async fn handle(
 }
 
 impl Client<'_> {
+    async fn wrap_up(&self, cmd: Inbound) -> bool {
+        use wrap_up::{Row, Wrapped, new_message, row};
+        let (state, caller, session) = (self.state, self.caller, self.session);
+        let wrapped = match cmd {
+            Inbound::Submit {
+                text,
+                content,
+                force,
+                wrap_up_target,
+                ..
+            } => {
+                let refusal = wrap_up_refusal(caller, &text, &content, self.cmid, force);
+                let (Some(cmid), None) = (self.cmid, refusal) else {
+                    return self.refuse(refusal.unwrap_or(ACTOR_REFUSAL));
+                };
+                let (text, target) = ((text, content), wrap_up_target.as_ref());
+                new_message(state, caller, session, text, cmid.to_owned(), target).await
+            }
+            Inbound::ActivateDraft {
+                id,
+                wrap_up_target,
+                editing_token,
+                ..
+            } => {
+                if !caller.is_person() {
+                    return self.refuse("wrap_up delivery is restricted to the session owner");
+                }
+                let named = self.cmid.is_some_and(crate::core::Hub::is_authored_cmid);
+                if !named && (self.cmid.is_some() || id.starts_with(RECOVERY)) {
+                    return self.refuse("wrap_up requires a valid authored client message id");
+                }
+                let draft = Row {
+                    id: &id,
+                    cmid: self.cmid,
+                    token: editing_token,
+                };
+                row(state, caller, session, draft, wrap_up_target.as_ref()).await
+            }
+            _ => return self.refuse(ACTOR_REFUSAL),
+        };
+        match wrapped {
+            Wrapped::Queued { .. } | Wrapped::Dispatched => true,
+            Wrapped::Repeated => self.done(Answer::Repeated { waiting: None }),
+            Wrapped::Refused(reason) => self.refuse(reason),
+            Wrapped::Missing => self.refuse("Draft no longer exists"),
+            Wrapped::NotStored => self.done(Answer::NotStored),
+            Wrapped::Unknown => self.done(Answer::Unknown),
+        }
+    }
+
     /// Edits of the queue and the drafts, where the client hears of a row that
     /// is gone.
     async fn rows(&self, cmd: Inbound) -> Option<bool> {
@@ -701,6 +790,30 @@ impl Client<'_> {
             _ => return None,
         };
         Some(self.done(answer))
+    }
+
+    /// Two actors can move a draft. Between an actor and the Hub nobody can.
+    async fn move_draft(&self, id: &str, to: String) -> bool {
+        let hub = &self.state.hub;
+        if self.session == to {
+            return true;
+        }
+        if !hub.is_actor_session(self.session) || !hub.is_actor_session(&to) {
+            return self.refuse(ACTOR_REFUSAL);
+        }
+        let Some(actors) = self.state.session_maintenance.commands.actors() else {
+            return self.refuse(actor_commands::NOT_STORED);
+        };
+        let draft = Moved {
+            from: self.session.to_owned(),
+            draft: self.known_item(id),
+            to,
+            by: actor_commands::by(self.caller),
+        };
+        match Arc::clone(actors).move_draft(draft).await {
+            Ok(answer) => self.done(answer),
+            Err(reason) => self.refuse(actor_commands::not_moved(reason)),
+        }
     }
 
     async fn add_draft(&self, text: String, content: Content) -> bool {

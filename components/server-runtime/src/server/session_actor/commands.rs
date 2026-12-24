@@ -9,19 +9,22 @@ use super::{Command, Refused, Reply, Text, asked, give, queue::now_ms};
 use crate::{
     actor_runtime::{ActorPackExecutor, ActorRuntimeHost},
     core::{ActorFacts, Hub},
-    server::actor_commands::{ActorCommand, ActorCommands, Answer},
+    matrix_session_rules::transfer::{Reason, Record},
+    server::actor_commands::{ActorCommand, ActorCommands, Answer, Moved, Transfer},
 };
 
 /// What the ledger says when it knows the operation with another input.
-const CONFLICT: &str = "operation conflict";
+pub(super) const CONFLICT: &str = "operation conflict";
 
 pub struct Commands<B, E> {
-    host: Arc<ActorRuntimeHost<B, E>>,
-    scope: String,
-    hub: Hub,
+    pub(super) host: Arc<ActorRuntimeHost<B, E>>,
+    pub(super) scope: String,
+    pub(super) hub: Hub,
     /// The next tries that fail, before or after the ledger has the command.
     #[cfg(test)]
     pub faults: parking_lot::Mutex<std::collections::VecDeque<Fault>>,
+    #[cfg(test)]
+    pub died: tokio::sync::Notify,
 }
 
 #[cfg(test)]
@@ -31,6 +34,11 @@ pub enum Fault {
     After,
     /// And nobody can read the ledger then.
     Gone,
+    /// This one works.
+    Nothing,
+    /// The process ends before or after the commit.
+    DiesBefore,
+    DiesAfter,
 }
 
 impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Commands<B, E> {
@@ -42,18 +50,37 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Commands<B, E> {
             hub,
             #[cfg(test)]
             faults: parking_lot::Mutex::default(),
+            #[cfg(test)]
+            died: tokio::sync::Notify::new(),
         }
     }
 
-    async fn once(&self, session: &str, op: &str, command: &Command) -> Result<Option<Reply>> {
+    pub(super) async fn once(
+        &self,
+        session: &str,
+        op: &str,
+        command: &Command,
+    ) -> Result<Option<Reply>> {
         #[cfg(test)]
         let fault = self.faults.lock().pop_front();
         #[cfg(test)]
+        let fault = fault.filter(|fault| *fault != Fault::Nothing);
+        #[cfg(test)]
+        if fault == Some(Fault::DiesBefore) {
+            self.died.notify_one();
+            std::future::pending::<()>().await;
+        }
+        #[cfg(test)]
         anyhow::ensure!(
-            matches!(fault, None | Some(Fault::After)),
+            matches!(fault, None | Some(Fault::After | Fault::DiesAfter)),
             "the ledger failed"
         );
         let reply = asked(&self.host, &self.scope, session, (op, now_ms()), command).await;
+        #[cfg(test)]
+        if fault == Some(Fault::DiesAfter) {
+            self.died.notify_one();
+            std::future::pending::<()>().await;
+        }
         #[cfg(test)]
         anyhow::ensure!(fault.is_none(), "the ledger failed");
         reply
@@ -87,7 +114,7 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Commands<B, E> {
         })
     }
 
-    async fn ask(&self, command: ActorCommand) -> Answer {
+    pub(super) async fn ask(&self, command: ActorCommand) -> Answer {
         let ActorCommand {
             session,
             op,
@@ -121,7 +148,7 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Commands<B, E> {
                     let waiting = Some(waiting);
                     return Answer::Repeated { waiting };
                 }
-                Ok(None) => return self.repeated(&session).await,
+                Ok(None | Some(Reply::Worked { .. })) => return self.repeated(&session).await,
                 Err(error) => {
                     if let Some(Refused(refusal)) = error.downcast_ref() {
                         return Answer::Refused(*refusal);
@@ -153,5 +180,21 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Commands<B, E> {
 impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> ActorCommands for Commands<B, E> {
     fn give(&self, command: ActorCommand) -> BoxFuture<'_, Answer> {
         Box::pin(self.ask(command))
+    }
+
+    fn transfer(&self, transfer: Transfer) -> BoxFuture<'_, Result<Option<Record>>> {
+        Box::pin(self.transferred(transfer))
+    }
+
+    fn move_draft(self: Arc<Self>, draft: Moved) -> BoxFuture<'static, Result<Answer, Reason>> {
+        Box::pin(self.moved(draft))
+    }
+
+    fn settle_moves(&self) -> BoxFuture<'_, Result<()>> {
+        Box::pin(self.settled())
+    }
+
+    fn open_transfers(&self) -> Result<Vec<(String, String)>> {
+        self.open()
     }
 }

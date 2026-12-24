@@ -1,5 +1,6 @@
 //! The Session actor over a real ledger. No prompt leaves here: its effects
 //! have no handler.
+mod leases;
 mod reports;
 
 use super::*;
@@ -11,7 +12,7 @@ use crate::{
         queue::Drain,
         session::{
             Command as Rule, Context, Delivery, Event, Identity, Kind, New, Origin, Refusal,
-            Session, State, Text as Given,
+            Session, Settings, State, Text as Given,
         },
         snapshot,
     },
@@ -52,6 +53,7 @@ async fn begun(path: &Path) -> Result<Arc<Host>> {
     let begin = Command::Begin {
         identity: Identity::default(),
         status: Status::Running,
+        settings: Settings::default(),
     };
     give(&host, "request/begin", &begin).await?;
     Ok(host)
@@ -186,7 +188,18 @@ async fn a_prompt_its_text_and_its_effect_are_one_commit() -> Result<()> {
         give(&host, "client/a", &submit("a", "a", "hello")).await?,
         None
     );
-    give(&host, "worker/1", &command(Rule::Delivered { epoch }, None)).await?;
+    give(
+        &host,
+        "worker/1",
+        &command(
+            Rule::Delivered {
+                epoch,
+                from_seq: None,
+            },
+            None,
+        ),
+    )
+    .await?;
     let ended = command(
         Rule::TurnEnded {
             turn: None,
@@ -338,7 +351,18 @@ async fn an_id_the_controller_makes_again_is_refused_only_while_it_is_open() -> 
         assert_eq!(sent(again), None);
         assert_eq!(state(&host).queue, []);
     }
-    give(&host, "worker/3", &command(Rule::Delivered { epoch }, None)).await?;
+    give(
+        &host,
+        "worker/3",
+        &command(
+            Rule::Delivered {
+                epoch,
+                from_seq: None,
+            },
+            None,
+        ),
+    )
+    .await?;
     give(
         &host,
         "worker/4",
@@ -488,7 +512,10 @@ async fn a_full_session_still_hears_what_became_of_its_prompt() -> Result<()> {
     assert_eq!(error, "the session has too many prompts and drafts");
     assert!(taken > 10);
     for rule in [
-        Rule::Delivered { epoch },
+        Rule::Delivered {
+            epoch,
+            from_seq: None,
+        },
         Rule::TurnStarted {
             turn: "t".repeat(64),
         },
@@ -587,7 +614,13 @@ fn random(state: &State, n: usize, dice: &mut StdRng) -> (Rule, bool) {
             )
         }
         9 => (Rule::SendAllDrafts { by }, false),
-        10 => (Rule::Delivered { epoch }, false),
+        10 => (
+            Rule::Delivered {
+                epoch,
+                from_seq: None,
+            },
+            false,
+        ),
         11 => (
             Rule::TurnEnded {
                 turn: None,
@@ -633,6 +666,7 @@ async fn the_heads_of_many_sessions_are_read_quickly() -> Result<()> {
     let begin = Command::Begin {
         identity: Identity::default(),
         status: Status::Running,
+        settings: Settings::default(),
     };
     for n in 0..OWNED {
         give_to(&format!("s{n}"), "begin", &begin).await?;
@@ -657,5 +691,30 @@ async fn the_heads_of_many_sessions_are_read_quickly() -> Result<()> {
     assert_eq!(queued, ["s7", "s8"]);
     // Far above what it takes, and far below a round.
     assert!(took < Duration::from_millis(500), "{took:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_session_remembers_its_transfers_and_an_ended_one_never_opens_again() -> Result<()> {
+    let dir = tempdir()?;
+    let host = sessions(dir.path()).await?;
+    let set = |session: &'static str, id: &'static str, record: &'static str, ended: bool| {
+        host.ledger()
+            .core::<SessionTables, _>(crate::actor_ledger::WriteClass::Control, move |tx| {
+                rows::set_transfer(tx, session, id, record, ended)
+            })
+    };
+    set(S, "t2", "two", false).await?;
+    set(S, "t1", "one", false).await?;
+    set("another", "t1", "other", false).await?;
+    let open = || host.ledger().read(|db| rows::open_transfers(db, S));
+    let row = |id: &str, record: &str| (id.to_owned(), record.to_owned());
+    assert_eq!(open()?, [row("t1", "one"), row("t2", "two")]);
+    set(S, "t1", "one, ended", true).await?;
+    assert_eq!(open()?, [row("t2", "two")]);
+    assert!(set(S, "t1", "open again", false).await.is_err());
+    let known = |id: &'static str| host.ledger().read(move |db| rows::transfer(db, S, id));
+    assert_eq!(known("t1")?.as_deref(), Some("one, ended"));
+    assert_eq!(known("t3")?, None);
     Ok(())
 }

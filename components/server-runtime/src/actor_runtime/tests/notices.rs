@@ -29,6 +29,7 @@ const SESSION: &str = "session:s";
 pub(crate) mod calls;
 mod follow;
 mod moved;
+mod session;
 mod tasks;
 mod workflows;
 
@@ -114,7 +115,7 @@ impl Sessions {
                     return Some(Answer::Withdrawn);
                 }
                 self.ended.extend(ends.as_ref().map(|work| work.id.clone()));
-                let cleared = *clear_generation < self.clear_generation;
+                let cleared = clear_generation.is_some_and(|told| told < self.clear_generation);
                 let (state, answer) = if cleared {
                     (NoticeState::Dropped, Answer::Cleared)
                 } else {

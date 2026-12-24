@@ -14,9 +14,7 @@ pub async fn deny_account(state: &AppState) -> ProviderAccountId {
         None,
     );
     state.service_config.reload(&report).unwrap();
-    let source: cowboy_provider_sdk::StandardProviderSource =
-        serde_json::from_str(include_str!("../../../../../plugins/codex/provider.json")).unwrap();
-    let package = cowboy_provider_sdk::build_package(source.compile().unwrap()).unwrap();
+    let package = package("codex");
     let signed = provider_accounts::metadata::method(&package.manifest).unwrap();
     state.provider_catalog.install_fixture_package(package);
     let db = state.store.as_ref().unwrap();
@@ -86,13 +84,8 @@ pub async fn deny_parent(state: &AppState, id: &str) -> (String, String) {
     (OWNER_ID.into(), id.into())
 }
 
-pub(in crate::server) async fn seed(state: &AppState, provider: &str) -> Result<(String, String)> {
-    let report = crate::config::check_text(
-        crate::config::Scope::Service,
-        "schema = 1\n[accounts]\nnative_claude_sessions = true\n",
-        None,
-    );
-    state.service_config.reload(&report).unwrap();
+/// The release of a Provider as its plugin describes it.
+pub(in crate::server) fn package(provider: &str) -> cowboy_provider_sdk::ProviderPackage {
     let raw = match provider {
         "claude-code" => include_str!("../../../../../plugins/claude-code/provider.json"),
         "matrix-pi-anthropic" => {
@@ -103,8 +96,18 @@ pub(in crate::server) async fn seed(state: &AppState, provider: &str) -> Result<
         "codex" => include_str!("../../../../../plugins/codex/provider.json"),
         _ => unreachable!(),
     };
-    let src: cowboy_provider_sdk::StandardProviderSource = serde_json::from_str(raw)?;
-    let package = cowboy_provider_sdk::build_package(src.compile()?)?;
+    let source: cowboy_provider_sdk::StandardProviderSource = serde_json::from_str(raw).unwrap();
+    cowboy_provider_sdk::build_package(source.compile().unwrap()).unwrap()
+}
+
+pub(in crate::server) async fn seed(state: &AppState, provider: &str) -> Result<(String, String)> {
+    let report = crate::config::check_text(
+        crate::config::Scope::Service,
+        "schema = 1\n[accounts]\nnative_claude_sessions = true\n",
+        None,
+    );
+    state.service_config.reload(&report).unwrap();
+    let package = package(provider);
     state.provider_catalog.install_fixture_package(package);
     let db = store(state)?;
     let revision = db.provider_accounts(OWNER_ID).await?.revision;

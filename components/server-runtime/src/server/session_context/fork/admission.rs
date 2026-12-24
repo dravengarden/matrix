@@ -1,6 +1,6 @@
 use super::{AppState, ForkPoint, MAX_MESSAGE_ID_BYTES, SessionInfo, SessionMeta, Status};
 
-pub(super) fn admit_point(
+pub(in crate::server) fn admit_point(
     hub: &crate::core::Hub,
     info: &SessionInfo,
     message_id: Option<&str>,

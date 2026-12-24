@@ -566,6 +566,7 @@
   },
   "components/server-runtime/src/server/client_commands/actor.rs": {
     "call:add_draft": 1,
+    "call:move_draft": 2,
     "call:release_actor_edit": 1
   },
   "components/server-runtime/src/server/client_commands/clear.rs": {
@@ -2045,6 +2046,10 @@
     "sql:update:session_agents": 2,
     "sql:update:sessions": 2
   },
+  "components/store/src/store/session_fence.rs": {
+    "sql:delete_from:settings": 1,
+    "sql:insert_into:settings": 1
+  },
   "components/store/src/store/session_lineage/mod.rs": {
     "call:release_fork_rows": 2
   },
@@ -2469,6 +2474,9 @@
   "src/core/experiments.rs": {
     "call:set_session_experiment_overrides": 1
   },
+  "src/core/hub_actor_clears.rs": {
+    "call:clear_pending": 1
+  },
   "src/core/hub_actor_evidence.rs": {
     "call:remove_pending_echo": 1,
     "call:settle_flight": 1,
@@ -2489,7 +2497,11 @@
     "ordering:sessions": 1
   },
   "src/core/hub_actor_sessions.rs": {
-    "ordering:sessions": 2
+    "ordering:sessions": 2,
+    "ordering:settings": 2
+  },
+  "src/core/hub_actor_settings.rs": {
+    "call:sync_first_seen": 1
   },
   "src/core/hub_config.rs": {
     "call:apply_config_option_filter": 6,
@@ -3229,9 +3241,11 @@
     "call:note_stop_asked": 2,
     "call:reserve_session_id_with": 3,
     "call:set_active_turn_compacting": 1,
-    "call:set_owner_config_preference": 1,
     "call:set_pending_echo_blocks": 2,
     "call:set_status": 2
+  },
+  "src/supervisor/configuring.rs": {
+    "call:set_owner_config_preference": 1
   },
   "src/supervisor/hibernation.rs": {
     "call:admit_dispatch_rollover_hibernation": 1,

@@ -17,7 +17,7 @@ impl State {
             free: self.flight.free() && !self.unconfirmed(),
             trashed: self.trash.refuses_work() || self.trash.closing,
             delivery_hold: self.delivery_hold.is_some(),
-            clearing: self.clearing,
+            clearing: self.clear.is_some(),
             moving: self.moving,
             fork_staging: self.fork_staging,
             unread,
@@ -127,7 +127,14 @@ impl Turn<'_> {
             request: None,
         };
         let passes = self.passes_notices(owner);
+        let first = front.then(|| (item.id.clone(), by.clone()));
         self.place(item, by, front, passes, requested);
+        if let Some((id, by)) = first {
+            // Others may wait although nothing holds this one.
+            self.settle_requests();
+            let automatic = queue::Drain::Automatic;
+            self.drain(automatic, true, Some(&id), Some(&by), None);
+        }
         if owner {
             self.owner_turn();
         }
@@ -310,7 +317,7 @@ impl Turn<'_> {
         }
     }
 
-    fn send(&mut self, item: Item, by: Origin, requested: bool) {
+    pub(super) fn send(&mut self, item: Item, by: Origin, requested: bool) {
         self.s.came_back = None;
         self.fly(flight::Command::Dispatch);
         let epoch = self.s.flight.epoch;
@@ -355,6 +362,9 @@ impl Turn<'_> {
             return;
         };
         if !self.facts.open || only.is_some_and(|id| head.id != id) {
+            return;
+        }
+        if self.s.head_is_unwanted() {
             return;
         }
         // Trying a lasting refusal again changes nothing.
@@ -743,6 +753,7 @@ impl Turn<'_> {
         let over = |sent: &mut Sent| sent.stage == Stage::Delivered;
         if let Some(sent) = self.s.sent.take_if(over) {
             self.effects.push(Effect::Drop { id: sent.item.id });
+            self.left.over.extend(sent.item.cmid);
         }
     }
 

@@ -27,7 +27,8 @@ pub enum WorkKind {
 }
 
 impl WorkKind {
-    const fn name(self) -> &'static str {
+    #[must_use]
+    pub const fn name(self) -> &'static str {
         match self {
             Self::Call => "call",
             Self::Command => "command",
@@ -69,6 +70,21 @@ pub enum NoticeSource {
     ApprovalNotice,
 }
 
+impl NoticeSource {
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::ManagedCall => "managed_call",
+            Self::BackgroundCommand => "background_command",
+            Self::Subagent => "subagent",
+            Self::Swarm => "swarm",
+            Self::Workflow => "workflow",
+            Self::SessionNotice => "session_notice",
+            Self::ApprovalNotice => "approval_notice",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Command {
@@ -97,8 +113,9 @@ pub enum Command {
         notice: String,
         text: String,
         source: NoticeSource,
-        /// Of the conversation that started the work.
-        clear_generation: u64,
+        /// Of the conversation that started the work. None: of the one that the
+        /// session has when it takes the notice.
+        clear_generation: Option<u64>,
         /// This lease ends in the same turn.
         ends: Option<Work>,
     },
@@ -148,6 +165,8 @@ pub enum Refusal {
     Closing,
     /// The session has no lease for this call.
     NoLease,
+    /// Too much waits there already. Ask again later.
+    Full,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -186,6 +205,33 @@ pub enum LeaseState {
     Unknown,
 }
 
+impl LeaseState {
+    /// As a row spells it. None: there is no row.
+    #[must_use]
+    pub const fn name(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Granted => "granted",
+            Self::Kept => "kept",
+            Self::Cleanup => "cleanup",
+            Self::Ended => "ended",
+            Self::Unknown => return None,
+        })
+    }
+
+    /// None for a name that no state has.
+    #[must_use]
+    pub fn of_row(name: Option<&str>) -> Option<Self> {
+        let all = [
+            Self::Granted,
+            Self::Kept,
+            Self::Cleanup,
+            Self::Ended,
+            Self::Unknown,
+        ];
+        all.into_iter().find(|state| state.name() == name)
+    }
+}
+
 /// Echo, answer, usage and the end of the turn are in the transcript.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -205,6 +251,38 @@ pub enum NoticeState {
     Dropped,
     Withdrawn,
     Unknown,
+}
+
+impl NoticeState {
+    /// As a row spells it. None: there is no row.
+    #[must_use]
+    pub const fn name(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Waiting => "waiting",
+            Self::Sending => "sending",
+            Self::Sent { turn_over: false } => "sent",
+            Self::Sent { turn_over: true } => "over",
+            Self::Unconfirmed => "unconfirmed",
+            Self::Dropped => "dropped",
+            Self::Withdrawn => "withdrawn",
+            Self::Unknown => return None,
+        })
+    }
+
+    /// None for a name that no state has.
+    #[must_use]
+    pub fn of_row(name: &str) -> Option<Self> {
+        let all = [
+            Self::Waiting,
+            Self::Sending,
+            Self::Sent { turn_over: false },
+            Self::Sent { turn_over: true },
+            Self::Unconfirmed,
+            Self::Dropped,
+            Self::Withdrawn,
+        ];
+        all.into_iter().find(|state| state.name() == Some(name))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -182,7 +182,10 @@ impl Hub {
             self.own_slot(session_id, way.epoch);
             self.report_to_actor(ActorReport {
                 session: session_id.to_owned(),
-                rule: Command::Delivered { epoch: way.epoch },
+                rule: Command::Delivered {
+                    epoch: way.epoch,
+                    from_seq: None,
+                },
                 generation: Some(way.generation),
                 quiet: true,
                 late: None,
@@ -344,6 +347,7 @@ impl Hub {
                 origin: prompt.origin.as_ref().map(origin),
                 by: prompt.initiator.as_ref().map(origin),
                 parked,
+                stored: None,
             },
             text,
             content,
@@ -474,7 +478,13 @@ impl Hub {
         let epoch = way.epoch;
         if found {
             // It arrived, and its turn is over.
-            report(Command::Delivered { epoch }, None);
+            report(
+                Command::Delivered {
+                    epoch,
+                    from_seq: None,
+                },
+                None,
+            );
             let over = Command::Over { epoch: Some(epoch) };
             report(over, Some(stored));
         } else {

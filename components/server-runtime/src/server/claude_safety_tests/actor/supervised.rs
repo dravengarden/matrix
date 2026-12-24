@@ -19,6 +19,7 @@ async fn a_supervised_prompt_that_is_refused_on_its_way_is_gone() {
         let begin = Command::Begin {
             identity: Identity::default(),
             status: Status::Running,
+            settings: Settings::default(),
         };
         give(&actors.host, session, "begin", &begin).await;
         if runs {
@@ -161,6 +162,7 @@ async fn an_admitted_supervised_prompt_reaches_the_running_worker_once() {
     let begin = Command::Begin {
         identity: Identity::default(),
         status: Status::Running,
+        settings: Settings::default(),
     };
     give(&actors.host, "s", "begin", &begin).await;
 

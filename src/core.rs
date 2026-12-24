@@ -3310,6 +3310,9 @@ impl Hub {
     }
 
     pub fn rename_session(&self, session_id: &str, title: String) {
+        if self.actor_renames(session_id, &title, None) {
+            return;
+        }
         {
             let mut sessions = self.inner.sessions.lock();
             let Some(s) = sessions.get_mut(session_id) else {
@@ -3447,10 +3450,8 @@ impl Hub {
     ) -> Result<ContextEditGuard, String> {
         let sessions = self.inner.sessions.lock();
         let session = sessions.get(id).ok_or("Session unavailable")?;
-        if self.agent_advance_reserved(id)
-            || self.waiting(session).leaving
-            || session.delivery_hold.is_some()
-        {
+        let waiting = self.waiting(session);
+        if self.agent_advance_reserved(id) || waiting.leaving || waiting.delivery_held {
             return Err("Wait for the current submission, or clear the pending context to release queued messages".into());
         }
         if !self.inner.context_edits.lock().insert(id.to_owned()) {
@@ -3573,6 +3574,9 @@ impl Hub {
             if s.meta.title != default {
                 return; // manually renamed or already auto-titled
             }
+            if self.actor_renames(session_id, &title, Some(default)) {
+                return;
+            }
             s.meta.title.clone_from(&title);
         }
         if let Some(tx) = self.inner.store_tx.as_ref() {
@@ -3603,7 +3607,8 @@ impl Hub {
             }
             let default_title = format!("{} · {}", session.meta.provider, session.meta.cwd);
             let title = (session.meta.title == default_title)
-                .then(|| format!("{} · {cwd}", session.meta.provider));
+                .then(|| format!("{} · {cwd}", session.meta.provider))
+                .filter(|title| !self.actor_renames(session_id, title, Some(default_title)));
             session.meta.cwd.clone_from(&cwd);
             session.code_incarnation = code_scope::CodeIncarnation::default();
             if let Some(title) = &title {
@@ -3729,7 +3734,11 @@ impl Hub {
             sessions.get_mut(session_id).is_some_and(|s| {
                 discarded = s.meta.agent_session_id.take();
                 s.runtime_epochs.advance();
+                let ran = s.in_flight;
                 Self::settle_flight(s, flight::Command::ContextDiscarded);
+                if ran && !s.in_flight {
+                    self.tell_actor_over(session_id, s.in_flight_epoch);
+                }
                 let background_changed = s.reset_worker_background(false);
                 let changed = s.meta.context_used != 0
                     || s.meta.context_size != 0

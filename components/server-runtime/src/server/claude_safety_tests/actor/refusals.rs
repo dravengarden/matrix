@@ -17,6 +17,7 @@ use crate::{
     server::{
         AgentCommand, PluginFenceState,
         claude_safety_tests::{
+            cleared::{on_its_source_root, stopped_after_a_clear},
             launch,
             login::{self, MACHINE},
         },
@@ -430,6 +431,73 @@ async fn a_refusal_before_the_frame_brings_the_prompt_back() {
         }
     }
     assert!(failed.is_empty(), "failed: {failed:?}");
+}
+
+/// The first prompt after a Clear that a restart interrupted replaces the worker
+/// of the cleared conversation. Without a workspace it does not, although that
+/// worker still runs, and the prompt comes back.
+#[tokio::test]
+async fn a_prompt_replaces_no_cleared_worker_before_the_workspace_is_there() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    stopped_after_a_clear(directory.path(), &machine, &[S], Some(PROVIDER)).await;
+    on_its_source_root(directory.path()).await;
+
+    let hub = HubController::start(directory.path(), &machine).await;
+    let state = hub.state();
+    let runtime = state.runtime_router.runtime(MACHINE).unwrap();
+    assert!(runtime.has_cleared_worker(S));
+    assert!(
+        hub.hub()
+            .session_info(S)
+            .unwrap()
+            .meta
+            .on_workspace_source_root()
+    );
+    let host = home(directory.path()).await;
+    begin(&host, S).await;
+    let request = decided(&host, S, "a").await;
+    let (launches, commands) = (machine.launches(), machine.commands());
+    let hub_ = hub.hub();
+    when_woken(&hub, move || {
+        hub_.set_status(S, crate::agent_model::Status::Starting, None);
+    });
+    let prompts = handler(&hub, &host);
+    let reply = ask(&prompts, copy(&request)).await;
+    assert_eq!(
+        reply.outcome,
+        EffectOutcome::NotApplied,
+        "{:?}",
+        reply.result
+    );
+    let said = reply.result["reason"].as_str().unwrap_or_default();
+    assert!(said.contains("preparing the workspace"), "{said}");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        machine.launches(),
+        launches,
+        "a worker on the source checkout"
+    );
+    assert_eq!(machine.commands(), commands, "the old worker was touched");
+    assert_eq!(
+        machine.delivered().len(),
+        1,
+        "the cleared agent has the prompt"
+    );
+    assert!(!hub.hub().session_has_in_flight_prompt(S));
+
+    // With its workspace the same prompt leaves once, to a new worker.
+    when_woken(&hub, || {});
+    let prepared = directory.path().join("prepared").display().to_string();
+    let publish = |hub: &Hub| hub.update_session_cwd(S, prepared);
+    let supervisor = &hub.state().supervisor;
+    supervisor.finish_session_preparation(S, publish).unwrap();
+    let reply = ask(&prompts, request).await;
+    assert_eq!(reply.outcome, EffectOutcome::Applied, "{:?}", reply.result);
+    assert_eq!(machine.settled().await.len(), 2, "{}", hub.explain().await);
+    assert_eq!(machine.launches(), launches + 1);
+    assert_eq!(machine.overlapping(), 0);
+    hub.end(End::Crash).await;
 }
 
 /// Through the lane: the prompt is the head of the actor's queue again, and it
