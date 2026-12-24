@@ -1,7 +1,7 @@
 //! The start itself with the sign-ins in `auth.sqlite3`. A helper that asks for
 //! their place does not show what the start reads before it does. All people and
 //! secrets are made up.
-use crate::file_origin::{Origins, SNAPSHOT_ID};
+use crate::file_origin::{DataFile, Origins, SNAPSHOT_ID};
 use clap::Parser as _;
 use matrix_cli::cli::{Cli, Command};
 use sqlx::ConnectOptions as _;
@@ -153,10 +153,18 @@ impl Host {
             .unwrap();
         started.stop().await;
 
-        let origins = Origins::default();
-        origins.locate(self.0.join("home"));
-        origins.observe_main(&self.main());
-        AuthFile::beside(&self.main(), &origins).relocate().unwrap();
+        // Both wait for the lock of the database, so not on the runtime's thread.
+        let (home, main) = (self.0.join("home"), self.main());
+        tokio::task::spawn_blocking(move || {
+            let origins = Origins::default();
+            origins.locate(home);
+            origins.observe_main(&main);
+            // Without this the administrators would have to sign in again.
+            assert_eq!(origins.last_restore(DataFile::Main), Some(None));
+            AuthFile::beside(&main, &origins).relocate().unwrap();
+        })
+        .await
+        .unwrap();
         self.run(
             &self.main(),
             "DROP TRIGGER users_moved_update; UPDATE users SET password_hash='poison';
@@ -212,13 +220,18 @@ impl Started {
         (user.unwrap().is_some(), known)
     }
 
+    /// As the end of the process: nothing of this start can write to the main
+    /// Store afterwards. `finish` does not wait for the backfill of the turn
+    /// cache, which may be about to begin a transaction.
     async fn stop(self) {
         let Self {
             persistence,
             mut lifetime,
         } = self;
+        let store = persistence.store.clone().unwrap();
         drop(persistence);
         let _ = lifetime.finish(Ok(())).await;
+        store.close_for_test().await;
     }
 }
 
@@ -262,13 +275,14 @@ async fn a_start_after_a_restore_ends_every_sign_in_also_after_a_crash() {
         if crash {
             use std::os::unix::process::ExitStatusExt as _;
             let name = module_path!().split_once("::").unwrap().1;
-            let status = std::process::Command::new(std::env::current_exe().unwrap())
+            let status = tokio::process::Command::new(std::env::current_exe().unwrap())
                 .args([&format!("{name}::a_start_that_dies"), "--exact"])
                 .env(ROOT, &host.0)
                 .env(KILL_AT, CRASH)
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .status()
+                .await
                 .unwrap();
             assert_eq!(status.signal(), Some(9));
             // The file is done, the main Store is not.
