@@ -1150,7 +1150,8 @@ Slice 4 exists and Slice 5 does not:
   `--keep hub` or `--keep actor` settles it. The decision is written down with what was
   shown. No row of the other side is deleted, and nothing is sent: with `hub`, what the
   actor may have sent stays unknown, and the queue of the main Store waits until a
-  person resumes it. The session comes back at the next start.
+  person resumes it. A "Send now" that had to wait passes a pause, so it ends there: its
+  prompt stays in the queue like the others. The session comes back at the next start.
 - A main Store that was restored alone can lack marks: all of them, or those of the
   sessions that moved after the backup. With a readable ledger the rule above holds
   these sessions. Without one, only the floor file of the host tells that sessions have

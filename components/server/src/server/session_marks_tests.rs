@@ -940,6 +940,52 @@ async fn a_person_gives_a_held_session_to_the_hub() {
     running.stop().await;
 }
 
+/// "Send now" had to wait when the session was held. It passes a pause, but the
+/// person did not know yet what the actor has sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_from_before_does_not_pass_the_pause_of_a_settled_session() {
+    use crate::store::session_marks::Side;
+    // Today the row has the request. Before that, the wait of the session named it.
+    for on_row in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let (running, ledger) = held(dir).await;
+        let db = main_db(dir);
+        let wait = if on_row {
+            let query = "UPDATE sessions SET queue=json_set(queue, '$[0].explicit',
+                         json('{\"command\":\"send-now\"}')) WHERE id=?";
+            assert_eq!(db.execute(query, [S]).unwrap(), 1);
+            json!({"since": 1, "reason": "waiting for memory"})
+        } else {
+            json!({"since": 1, "reason": "waiting for memory", "explicit": true,
+                "cmid": "send-now"})
+        };
+        let query = "INSERT INTO settings(key, value) VALUES(?, ?)";
+        let key = format!("session_resource_wait:{S}");
+        db.execute(query, [&key, &wait.to_string()]).unwrap();
+        let store = &running.store;
+        let settled = store.settle_held_session(&ledger, S, Side::Hub, &PERSON_JSON);
+        settled.await.unwrap();
+        running.stop().await;
+
+        let mut running = start(dir).await;
+        let hub = running.hub.clone();
+        assert!(hub.ensure_resident(S, "test").await.unwrap());
+        assert_eq!(
+            queue(&running, dir)[0],
+            PERSON,
+            "{on_row}: it is still there"
+        );
+        assert!(!hub.explicit_wait(S), "{on_row}");
+        assert_eq!(hub.held_send_replay(S, "send-now"), Some(false), "{on_row}");
+        // What the maintenance does with a prompt that waits.
+        hub.retry_explicit_wait(S);
+        hub.retry_connected_head(S, None);
+        running.sends_nothing().await;
+        running.stop().await;
+    }
+}
+
 static PERSON_JSON: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::new(person);
 
 #[tokio::test(flavor = "multi_thread")]

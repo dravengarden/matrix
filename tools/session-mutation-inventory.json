@@ -2266,9 +2266,12 @@
     "sql:insert_into:settings": 1
   },
   "components/store/src/store/session_marks/settle.rs": {
+    "setting:SESSION_HELD_SENDS_PREFIX": 1,
     "setting:SESSION_QUEUE_PAUSED_PREFIX": 1,
+    "setting:SESSION_RESOURCE_WAIT_PREFIX": 1,
     "sql:delete_from:settings": 2,
-    "sql:insert_into:settings": 1
+    "sql:insert_into:settings": 1,
+    "sql:update:sessions": 1
   },
   "components/store/src/store/session_metadata.rs": {
     "call:apply_session_metadata_batch": 2,
