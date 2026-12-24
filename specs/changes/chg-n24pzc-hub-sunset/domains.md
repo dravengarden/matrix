@@ -10,7 +10,7 @@ Store of 2026-12-23. `store/` means `components/store/src/store/`, `rt/` means
 | --- | --- | --- | --- |
 | Plugins | Rust slot `plugin:<machine>/<plugin>` with rows; desired set stays Core | Stage 10, after Stage 8. The Machine registry first, then the plugins as a move of their own | Own number |
 | Projects | One Core record. No `project` actor | Not before Stage 8. Needs no common commit with the Machine registry | 3 |
-| Observed subagents (`subagent_events`) | A second timeline in the transcript of the parent | With the parent's transcript: Stage 6, Claude in Stage 8 | Own number, unless the reader of format 11 knows it before anyone writes it |
+| Observed subagents (`subagent_events`) | A second timeline in the transcript of the parent | With the parent's transcript: Stage 6, Claude in Stage 8 | Own number, unless the reader of the transcripts knows it before anyone writes it |
 | Managed subagents (four empty tables) | `task`, parent `session` | Stage 9, with calls | That of calls |
 | Agent API receipts | Core rows with the key owner, session, operation | As a whole, apart from the sessions | 4 |
 | Automations (owner: the accounts track) | Moved already: `automation:<id>`, Pack `automation`. Left are the import of old rows, the browser preferences and the engine | Old rows any time; preferences with the push subscriptions; the engine with the sessions it starts, Claude in Stage 8 | None of its own so far |
@@ -396,8 +396,8 @@ refuse the call.
 
 ## Built, and what a release does
 
-A release serves each of the three domains, formats 3 to 5, and the catalog, format
-10, from where it is (`rt/home_domains.rs`). A start only looks: `locate` before anything reads,
+A release serves each of the three domains, formats 3 to 5, and the catalog, whose
+format is provisional, from where it is (`rt/home_domains.rs`). A start only looks: `locate` before anything reads,
 `connect` once the Home is open. It never moves one. A person does that through the
 local operator endpoint of the running Controller, or takes one back:
 
@@ -418,7 +418,7 @@ decides, and the domain is served from the place that commit left it in. A regul
 stop refuses new requests of the operator and waits for a move that runs, up to the
 seven seconds that `StopDeadline` has for serving. After that it is cut like a crash.
 
-The acknowledgements and the incidents, formats 6 and 9, use the same common code.
+The acknowledgements and the incidents use the same common code.
 They are not among the four: their own `locate` and `connect` find them in the main
 Store.
 
@@ -682,15 +682,15 @@ needs a receipt is refused until the right ledger is back.
 
 ## Switching the catalog
 
-Later than the three, and not possible yet: no release has format 10 in `WRITES`. How
+Later than the three, and not possible yet: no release has `CATALOG` in `WRITES`. How
 the catalog is served is in `spec.md`, "Moving the catalog".
 
 ### Before `WRITES` may have the format
 
-1. **A reader release.** `READER` is 5. It may be 10 only in a release that serves the
-   formats 6 to 9 completely as well, because reader N reads everything up to N. The
-   tracks of the acknowledgements, the library, the notifications and the incidents
-   have to confirm that. The release must have the repair that waits for the owner's
+1. **A reader release.** It serves the catalog completely, and only then gives
+   `CATALOG` the number after `READER` and raises `READER` to it
+   (see "Rollback floor" in `spec.md`). The other provisional formats do not have to
+   be ready for that. The release must have the repair that waits for the owner's
    actor (`a_change_whose_caller_has_gone_reaches_the_copy`), because it is also the
    release that a rollback selects.
 2. **Claude.** The catalog moves as a whole, with the Agents of Claude, and is not
