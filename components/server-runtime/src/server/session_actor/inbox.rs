@@ -75,12 +75,12 @@ enum Woken {
 /// What becomes of a timer that comes due while the Trash has the session, or
 /// before the actor has heard of the restore.
 enum InTrash {
-    /// The move there is only reserved, so nobody knows yet.
+    /// The move there is only reserved, or it is being deleted, which may fail.
     Later(Box<Decision<Value, Reply>>),
     Kept,
 }
 
-/// How long a timer waits for the end of a move into the Trash.
+/// When such a timer comes again. Nobody tells the actor of the end.
 const RESERVED_MS: i64 = 2_000;
 
 impl SessionActor {
@@ -93,13 +93,13 @@ impl SessionActor {
     ) -> Option<InTrash> {
         // Without a Hub the end of the reservation arms the timers again.
         let trash = &state.trash;
-        if self.hub.is_none() || trash.closing || matches!(due, Woken::Lease(_)) {
+        if self.hub.is_none() || matches!(due, Woken::Lease(_)) {
             return None;
         }
-        if trash.trashed.is_some() || state.restored {
+        if !trash.closing && (trash.trashed.is_some() || state.restored) {
             return Some(InTrash::Kept);
         }
-        trash.moving.then(|| {
+        (trash.moving || trash.closing).then(|| {
             let mut later = Decision::keep(done());
             later.wakes = vec![(now_ms + RESERVED_MS, payload.clone())];
             InTrash::Later(Box::new(later))

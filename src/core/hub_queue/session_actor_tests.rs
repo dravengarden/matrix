@@ -701,6 +701,9 @@ impl Pair {
         let at_ms = item.schedule.as_ref().map(|it| it.at_ms);
         let row = self.hub_id(&id);
         self.hub.fire_scheduled_draft_at(S, &row, at_ms);
+        if self.is_closing() {
+            return None;
+        }
         if self.stays_in_trash() {
             return self.actor(Command::KeepMissed, None);
         }
@@ -709,6 +712,10 @@ impl Pair {
 
     /// The agent asks to be woken, for a time that may have passed.
     fn arms(&mut self, dice: &mut Dice) -> Option<String> {
+        // There the Store refuses it for the Hub, and this Hub has no Store.
+        if self.trash.as_ref().is_some_and(|it| it.trashed.is_some()) {
+            return None;
+        }
         let (id, text) = (self.fresh("w"), self.fresh("text "));
         let ahead = if dice.roll(3) == 0 { HOUR } else { -HOUR };
         // A time of its own, and so a message ID of its own.
@@ -721,6 +728,9 @@ impl Pair {
         // The same timers must be armed.
         self.timers.wake(S);
         if !std::mem::take(&mut self.armed) {
+            return None;
+        }
+        if self.is_closing() {
             return None;
         }
         if self.stays_in_trash() {
@@ -742,6 +752,11 @@ impl Pair {
         let sent = self.actor(Command::LiftHold, None);
         assert!(sent.is_none());
         self.actor(Command::HumanTurn, None)
+    }
+
+    /// A timer comes again when that has ended.
+    fn is_closing(&self) -> bool {
+        self.trash.as_ref().is_some_and(|it| it.closing)
     }
 
     fn stays_in_trash(&self) -> bool {
@@ -1143,8 +1158,9 @@ fn random_commands_in_the_trash_do_the_same_as_in_the_hub() {
     };
     let [mut moving, mut there, mut closing] = [(); 3].map(|()| trash::State::default());
     moving.moving = true;
-    there.trashed = Some(trashed);
-    closing.closing = true;
+    there.trashed = Some(trashed.clone());
+    // A deletion begins in the Trash.
+    (closing.trashed, closing.closing) = (Some(trashed), true);
     for (name, state) in [("moving", moving), ("there", there), ("closing", closing)] {
         eprintln!("{name}");
         compare(|| {

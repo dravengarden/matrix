@@ -157,22 +157,24 @@ async fn a_restore_that_nobody_told_the_actor_of_sends_nothing() {
     }
 }
 
-/// The move into the Trash is only reserved, so a timer waits for its end.
+/// The move into the Trash is only reserved, or a deletion begins and may fail. A
+/// timer waits for the end of it.
 #[tokio::test]
 async fn a_timer_waits_while_the_move_into_the_trash_is_open() {
-    for goes in [true, false] {
+    for (reserves, goes) in [(true, true), (true, false), (false, false)] {
         let mut desk = due().await;
         desk.moves().to_actor(S).await.unwrap();
         let (who, gone) = (FolderActor::local(), [S.to_owned()]);
-        let pending = desk.hub.reserve_trash_items(&who, &[], &gone, 7).unwrap();
+        let reserve = || desk.hub.reserve_trash_items(&who, &[], &gone, 7).unwrap();
+        let pending = reserves.then(reserve);
+        desk.hub.set_closing(S, !reserves);
         desk.host.deliver_due().await.unwrap();
         assert_eq!(desk.armed(), [true, true]);
         assert!(desk.state().wakeup.is_some());
         desk.nothing_left();
-        if goes {
+        desk.hub.set_closing(S, false);
+        if let Some(pending) = pending.filter(|_| goes) {
             desk.hub.commit_reserved_trash(pending, false);
-        } else {
-            drop(pending);
         }
         // Both come again.
         let again = async {
