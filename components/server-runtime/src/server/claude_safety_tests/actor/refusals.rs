@@ -17,7 +17,7 @@ use crate::{
     server::{
         AgentCommand, PluginFenceState,
         claude_safety_tests::{
-            cleared::stopped_after_a_clear,
+            cleared::{on_its_source_root, stopped_after_a_clear},
             launch,
             login::{self, MACHINE},
         },
@@ -441,16 +441,7 @@ async fn a_prompt_replaces_no_cleared_worker_before_the_workspace_is_there() {
     let directory = tempfile::tempdir().unwrap();
     let machine = Machine::default();
     stopped_after_a_clear(directory.path(), &machine, &[S], Some(PROVIDER)).await;
-    let url = format!(
-        "sqlite://{}",
-        directory.path().join("matrix.sqlite").display()
-    );
-    let store = crate::store::Store::connect(&url, directory.path().join("artifacts"));
-    let on_its_source = "UPDATE sessions SET origin = 'web', workspace_id = 'project', \
-                         workspace_source_path = cwd";
-    let store = store.await.unwrap();
-    store.execute_for_test(on_its_source).await.unwrap();
-    drop(store);
+    on_its_source_root(directory.path()).await;
 
     let hub = HubController::start(directory.path(), &machine).await;
     let state = hub.state();
@@ -497,8 +488,8 @@ async fn a_prompt_replaces_no_cleared_worker_before_the_workspace_is_there() {
 
     // With its workspace the same prompt leaves once, to a new worker.
     when_woken(&hub, || {});
-    hub.hub()
-        .set_status(S, crate::agent_model::Status::Exited, None);
+    let prepared = directory.path().join("prepared").display().to_string();
+    hub.hub().update_session_cwd(S, prepared).unwrap();
     let reply = ask(&prompts, request).await;
     assert_eq!(reply.outcome, EffectOutcome::Applied, "{:?}", reply.result);
     assert_eq!(machine.settled().await.len(), 2, "{}", hub.explain().await);
