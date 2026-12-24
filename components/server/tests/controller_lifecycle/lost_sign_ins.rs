@@ -103,15 +103,16 @@ impl Host {
             )
             .await
             .unwrap();
-        drop(store);
+        // A dropped Store closes its files later, and the last one to close folds
+        // the log into the database: a copy taken meanwhile can miss rows.
+        store.close_for_test().await;
         host.connect_machine_to(start(host.root.path(), address).await)
             .await;
 
         let origins = Origins::default();
         std::fs::create_dir(host.path("witness")).unwrap();
         origins.locate(host.path("witness"));
-        // The dropped Stores may still roll back on this runtime, so what waits
-        // for the lock of the database must not hold its only thread.
+        // Both wait for the lock of the database, so not on the runtime's thread.
         tokio::task::spawn_blocking(move || {
             origins.observe_main(&main);
             AuthFile::beside(&main, &origins).relocate()
@@ -147,10 +148,12 @@ impl Host {
     async fn sessions(&self) -> Vec<(String, String)> {
         let url = format!("sqlite://{}", self.path("controller.sqlite3").display());
         let mut db = sqlx::SqliteConnection::connect(&url).await.unwrap();
-        sqlx::query_as("SELECT id,status FROM sessions ORDER BY id")
+        let sessions = sqlx::query_as("SELECT id,status FROM sessions ORDER BY id")
             .fetch_all(&mut db)
             .await
-            .unwrap()
+            .unwrap();
+        db.close().await.unwrap();
+        sessions
     }
 
     /// The Machine that runs the sessions is welcome, and the process still ends

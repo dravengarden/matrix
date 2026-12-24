@@ -4,7 +4,7 @@
 use crate::file_origin::{DataFile, Origins, SNAPSHOT_ID};
 use clap::Parser as _;
 use matrix_cli::cli::{Cli, Command};
-use sqlx::ConnectOptions as _;
+use sqlx::{ConnectOptions as _, Connection as _};
 
 use super::*;
 use crate::admin::{
@@ -83,7 +83,9 @@ impl Host {
     async fn count(&self, path: &std::path::Path, sql: &'static str) -> i64 {
         let options = sqlx::sqlite::SqliteConnectOptions::new().filename(path);
         let mut db = options.connect().await.unwrap();
-        sqlx::query_scalar(sql).fetch_one(&mut db).await.unwrap()
+        let counted = sqlx::query_scalar(sql).fetch_one(&mut db).await.unwrap();
+        db.close().await.unwrap();
+        counted
     }
 
     async fn run(&self, path: &std::path::Path, sql: String) {
@@ -93,6 +95,8 @@ impl Host {
             .execute(&mut db)
             .await
             .unwrap();
+        // Now, not later beside a copy of the file.
+        db.close().await.unwrap();
     }
 
     /// Put `path` back from a marked copy, as a restore does it.

@@ -241,6 +241,7 @@ fn the_statements_on_receipts_are_in_known_files() {
             "file_tests.rs",
             "ledger.rs",
             "ledger_place.rs",
+            "lost_sign_ins.rs",
             // Reads the marks of moved work.
             "moved.rs",
             "place_tests.rs",
