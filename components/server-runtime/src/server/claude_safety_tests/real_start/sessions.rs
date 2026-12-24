@@ -524,11 +524,13 @@ fn a_deletion_waits_until_the_session_is_back() {
         let controller = runs(dir, &machine).await;
         let (state, hub) = (controller.state(), controller.hub());
         shifts(&controller, dir, "home").await;
-        let edit = Rule::Edit {
-            id: Some(first_draft(&controller)),
-            token: Some("somebody".to_owned()),
-        };
-        give(&controller, edit).await;
+        // The message that holds the queue is still on its way.
+        let store = controller.store();
+        let sender = owner().user_id;
+        let sent = store.admit_agent_operation(&sender, MOVED, "send:hold", "hash");
+        sent.await.unwrap();
+        let operation = "hold".to_owned();
+        give(&controller, Rule::HoldDelivery { operation }).await;
         let gone = [MOVED.to_owned()];
         let trashed = session_trash::trash(state, &owner(), &[], &gone).await;
         trashed.unwrap();
@@ -539,7 +541,7 @@ fn a_deletion_waits_until_the_session_is_back() {
         })
         .await;
         let (_, waits) = deleting::waiting(state).remove(0);
-        assert!(waits.reason.unwrap().contains("editing"));
+        assert!(waits.reason.unwrap().contains("delivery_hold"));
         assert!(hub.is_actor_session(MOVED) && hub.session_info(MOVED).is_some());
         assert!(hub.store_barrier().unwrap().await.unwrap().unwrap());
         controller.end(End::Crash).await;
@@ -552,7 +554,10 @@ fn a_deletion_waits_until_the_session_is_back() {
         assert!(hub.is_actor_session(MOVED));
         assert_eq!(deleting::waiting(state).len(), 1);
         // Its time in the Trash is not over, but somebody asked for it.
-        // The editor is gone with the process.
+        let answer = serde_json::json!({"status": "unknown"});
+        let (store, sender) = (controller.store(), owner().user_id);
+        let over = store.finish_agent_operation(&sender, MOVED, "send:hold", &answer);
+        over.await.unwrap();
         until("it is deleted", async || {
             session_trash::retention_pass(state, 0).await;
             hub.session_info(MOVED).is_none()
