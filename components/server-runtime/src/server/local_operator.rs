@@ -337,13 +337,8 @@ async fn delete_broken_session(
     if !grant.current() {
         return StatusCode::FORBIDDEN.into_response();
     }
-    if !request.lose_unstored_output {
-        let confirm =
-            "what is not stored of the session would be lost; confirm it with lose_unstored_output";
-        return (StatusCode::BAD_REQUEST, confirm).into_response();
-    }
     tracing::info!(actor = ?grant.actor(), session = %session_id, "local Operator deletes a broken session");
-    match super::broken_session::delete(&state, &session_id).await {
+    match super::broken_session::delete(&state, &session_id, request.lose_unstored_output).await {
         Ok(()) => no_store_json(StatusCode::OK, serde_json::json!({"deleted": session_id})),
         Err(error) => (StatusCode::CONFLICT, error).into_response(),
     }

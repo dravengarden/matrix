@@ -946,7 +946,7 @@ async fn a_prompt_returned_in_an_outage_is_sent_once_after_it() {
     assert_eq!((scene.queued(MOVED), controller.drafts(MOVED)), (0, 0));
 }
 
-fn owner() -> ProductPrincipal {
+pub(super) fn owner() -> ProductPrincipal {
     ProductPrincipal {
         user_id: OWNER_ID.into(),
         username: "owner".into(),

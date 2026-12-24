@@ -13,9 +13,17 @@ use super::{AppState, session_trash, startup_restore};
 
 const LIMIT: Duration = Duration::from_secs(10);
 
+/// `confirmed` is the owner's word that what is not stored may be lost.
+///
 /// # Errors
 /// Why the session stays. Nothing has changed then.
-pub(super) async fn delete(state: &Arc<AppState>, id: &str) -> Result<(), String> {
+pub(super) async fn delete(state: &Arc<AppState>, id: &str, confirmed: bool) -> Result<(), String> {
+    if !confirmed {
+        return Err(
+            "what is not stored of the session would be lost; confirm it with lose_unstored_output"
+                .into(),
+        );
+    }
     let hub = &state.hub;
     let store = state.store.as_ref().ok_or("there is no durable Store")?;
     if hub.session_info(id).is_none() {

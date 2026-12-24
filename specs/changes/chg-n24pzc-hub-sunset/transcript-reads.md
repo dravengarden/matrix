@@ -27,9 +27,7 @@ refuses. That needs two more steps, in this order: every host records a reader f
 
 | | Gap | Why it blocks |
 | --- | --- | --- |
-| 1 | Rows of a purged session stay in the ledger | Data that the owner deleted |
-| 2 | The owner cannot delete a held session whose history stays broken | See the open list in spec.md |
-| 3 | Every Machine with moved sessions needs `Frame::Replay` and the snapshot answer | A pause could last until the next connection |
+| 1 | Every Machine with moved sessions needs `Frame::Replay` and the snapshot answer | A pause could last until the next connection |
 
 ### The command
 
@@ -46,6 +44,28 @@ started, stays and is counted. Nothing is sent to a worker for this.
 
 With 68 MB in a debug build and a fake Machine the gate was held for 36 to 106 ms on
 the way in and 149 to 401 ms on the way back, which reads all rows again.
+
+### A purge
+
+The main Store purges a session first and notes it in `session_purges`. After each
+purge pass `forget_purged_transcripts` (`store/transcripts/purges.rs`) deletes from
+the ledger what has this note, 500 rows per commit, and then its notes in the main
+Store. A pass that a crash stopped is repeated. A session that is missing without the
+note stays: the main Store can be an older copy. Rows that a fork shows stay until the
+fork goes.
+
+### A session that stays broken
+
+A held session refuses every deletion, also by the retention. When a start has tried
+it in vain, its owner can give it up:
+
+`matrix operator delete-broken-session --session ID --lose-unstored-output`
+
+"In vain" means that its history still cannot be read, while the ledger itself can, or
+that its output was held by the Controller before and is held again. The worker gets
+the stop of every deletion. No worker is started and no prompt sent. The confirmation
+is noted in the main Store, so the later purge may take a transcript that cannot be
+read; the facts of its last turns and its child conversations are then not collected.
 
 ### At a start
 

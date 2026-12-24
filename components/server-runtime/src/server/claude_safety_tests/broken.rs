@@ -1,13 +1,13 @@
 //! The owner deletes a moved session that no start can bring back.
 
 use super::Controller as _;
-use super::moved_session::{MOVED, OTHER, Scene, until};
+use super::moved_session::{MOVED, OTHER, Scene, owner, until};
 use crate::actor_ledger::Connection;
 use crate::server::{broken_session, session_trash};
 
 impl Scene {
     async fn delete(&self) -> Result<(), String> {
-        broken_session::delete(self.controller.state(), MOVED).await
+        broken_session::delete(self.controller.state(), MOVED, true).await
     }
 
     fn ledger(&self, sql: &str) {
@@ -86,6 +86,8 @@ async fn a_session_that_a_restart_holds_again_can_be_given_up() {
     let hub = scene.controller.hub();
     until("the gap is seen again", async || hub.output_is_held(MOVED)).await;
     // Nobody else may delete it, and nothing has changed by asking.
+    let unconfirmed = broken_session::delete(scene.controller.state(), MOVED, false).await;
+    assert!(unconfirmed.unwrap_err().contains("confirm"));
     assert!(session_trash::delete_now(scene.controller.state(), MOVED).is_err());
     assert!(hub.session_info(MOVED).is_some());
     assert_eq!(scene.deleted().await, Vec::<String>::new());
@@ -95,16 +97,23 @@ async fn a_session_that_a_restart_holds_again_can_be_given_up() {
     scene.goes_for_good(before).await;
 }
 
-/// The ledger works and has lost this session.
+/// The ledger works and has lost this session, which is in the Trash.
 #[tokio::test]
 async fn a_session_that_the_ledger_lost_can_be_given_up() {
     let mut scene = Scene::new().await;
+    let (owner, moved) = (owner(), [MOVED.to_owned()]);
+    let trash = session_trash::trash(scene.controller.state(), &owner, &[], &moved);
+    trash.await.unwrap();
     let before = scene.sent().await;
     scene.ledger("DELETE FROM core_transcript_sessions WHERE session_id='moved'");
     scene = scene.crash().await;
     let (hub, state) = (scene.controller.hub(), scene.controller.state());
     assert!(hub.history_unavailable(MOVED).is_some());
     assert!(session_trash::delete_now(state, MOVED).is_err());
+    let years = chrono::Utc::now().timestamp_millis() + 100_000_000_000;
+    session_trash::retention_pass(state, years).await;
+    assert!(hub.session_info(MOVED).is_some(), "not even the retention");
+    assert_eq!(scene.deleted().await, Vec::<String>::new());
 
     // While the whole ledger is away, nobody can tell which session is lost.
     let table = "core_transcript_sessions";
