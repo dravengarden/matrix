@@ -217,7 +217,7 @@ impl Book {
 
     /// What a signal of the provider makes of each stored hold.
     async fn raise_all(&self) -> Value {
-        let machines = ["ovh".to_owned()];
+        let machines = ["host-b".to_owned()];
         let mut out = serde_json::Map::new();
         for from in std::iter::once(None).chain(AccountState::ALL.map(Some)) {
             for to in AccountState::ALL {
@@ -251,7 +251,7 @@ impl Book {
 
     /// What a person's change makes of the stored hold, by revision.
     async fn enter_all(&self) -> Value {
-        let machines = ["ovh".to_owned()];
+        let machines = ["host-b".to_owned()];
         let mut out = serde_json::Map::new();
         for stored in [false, true] {
             for expected_revision in [None, Some(0), Some(1), Some(2)] {
