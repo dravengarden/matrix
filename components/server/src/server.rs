@@ -987,6 +987,32 @@ async fn connect_incidents(
     }
 }
 
+fn product_auth_state(state: &AppState, setup: Arc<crate::admin::AdminSetupState>) -> ProductAuthState {
+    ProductAuthState {
+        service_config: state.service_config.clone(),
+        hub: state.hub.clone(),
+        store: state.store.clone(),
+        rate_limits: Arc::new(crate::product_auth::AuthRateLimiter::default()),
+        public_origins: state.public_origins.clone(),
+        runtime_health: Some(state.runtime_health.clone()),
+        persistence_health: state.persistence_health.clone(),
+        runtime_router: Some(state.runtime_router.clone()),
+        plugin_catalog: Some(state.plugin_catalog.clone()),
+        plugin_storage: Some(state.plugin_storage.clone()),
+        provider_catalog: Some(state.provider_catalog.clone()),
+        passkeys: Arc::new(crate::passkey::PasskeyCeremonies::default()),
+        setup,
+        setup_lock: Arc::new(tokio::sync::Mutex::new(())),
+        product_auth_enabled: state.product_auth_enabled,
+        product_authentication: state.product_authentication.clone(),
+        oidc_transactions: state.oidc_transactions.clone(),
+        oidc_native_handoffs: state.oidc_native_handoffs.clone(),
+        device_authorizations: state.device_authorizations.clone(),
+        device_access: state.device_access.clone(),
+        capacity_runtime: state.capacity_runtime.clone(),
+    }
+}
+
 async fn serve_axum(
     (bind, home_config, home_files): (SocketAddr, Option<PathBuf>, home_domains::Files),
     data_dir: PathBuf,
@@ -1021,30 +1047,7 @@ async fn serve_axum(
     )?);
     start_session_recovery(&state);
     let setup = prepare_admin_setup(&state, data_dir.clone()).await?;
-    let auth_state = ProductAuthState {
-        service_config: state.service_config.clone(),
-        hub: state.hub.clone(),
-        store: state.store.clone(),
-        rate_limits: Arc::new(crate::product_auth::AuthRateLimiter::default()),
-        public_origins: state.public_origins.clone(),
-        runtime_health: Some(state.runtime_health.clone()),
-        persistence_health: state.persistence_health.clone(),
-        runtime_router: Some(state.runtime_router.clone()),
-        plugin_catalog: Some(state.plugin_catalog.clone()),
-        plugin_storage: Some(state.plugin_storage.clone()),
-        provider_catalog: Some(state.provider_catalog.clone()),
-        passkeys: Arc::new(crate::passkey::PasskeyCeremonies::default()),
-        setup,
-        setup_lock: Arc::new(tokio::sync::Mutex::new(())),
-        product_auth_enabled: state.product_auth_enabled,
-        product_authentication: state.product_authentication.clone(),
-        oidc_transactions: state.oidc_transactions.clone(),
-        oidc_native_handoffs: state.oidc_native_handoffs.clone(),
-        device_authorizations: state.device_authorizations.clone(),
-        device_access: state.device_access.clone(),
-        capacity_runtime: state.capacity_runtime.clone(),
-    };
-
+    let auth_state = product_auth_state(&state, setup);
     let home_layer =
         middleware::from_fn_with_state((secure_transport.clone(), home.clone()), home_transport);
     let app = Router::new()

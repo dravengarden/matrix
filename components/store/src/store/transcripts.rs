@@ -683,7 +683,24 @@ fn images_in(home: &Path) -> Result<std::collections::HashSet<String>> {
     let path = home.join("home.sqlite3");
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     db.busy_timeout(Duration::from_secs(5))?;
-    crate::transcript::sqlite::images(&db)
+    images(&db)
+}
+
+/// The images that any stored row or decision names. The collector has to keep
+/// them, and must not run when this fails. It fails while an import is
+/// unfinished, because the ledger then holds only a part of a transcript.
+pub fn images(db: &rusqlite::Connection) -> Result<std::collections::HashSet<String>> {
+    let importing: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM core_transcript_sessions WHERE importing)",
+        [],
+        |row| row.get(0),
+    )?;
+    ensure!(!importing, "an import is unfinished");
+    let mut query = db.prepare(
+        "SELECT name FROM core_transcript_images UNION SELECT name FROM core_transcript_inbox_images",
+    )?;
+    let names = query.query_map([], |row| row.get(0))?;
+    Ok(names.collect::<Result<_, _>>()?)
 }
 
 /// The rows in `events` that this reader may see.

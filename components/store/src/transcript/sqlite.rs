@@ -20,6 +20,7 @@ use crate::actor_ledger::{CoreTables, CoreTx, Ledger, LocalCas, ObjectRef, Write
 use crate::artifacts::collect_references;
 use crate::persistence::PERSISTED_CMID_KEY;
 use crate::persistence::blocks::OpenKind;
+pub use crate::store::transcripts::images;
 use crate::transcript_anchors::{SUBAGENT_PREFIX, mark_of};
 
 /// Operations a restarted writer still recognizes in each session.
@@ -505,23 +506,6 @@ pub(super) fn keep_images(
             .execute(params![session_id, seq, name])?;
     }
     Ok(())
-}
-
-/// The images that any stored row or decision names. The collector has to keep
-/// them, and must not run when this fails. It fails while an import is
-/// unfinished, because the ledger then holds only a part of a transcript.
-pub fn images(db: &Connection) -> Result<HashSet<String>> {
-    let importing: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM core_transcript_sessions WHERE importing)",
-        [],
-        |row| row.get(0),
-    )?;
-    ensure!(!importing, "an import is unfinished");
-    let mut query = db.prepare(
-        "SELECT name FROM core_transcript_images UNION SELECT name FROM core_transcript_inbox_images",
-    )?;
-    let names = query.query_map([], |row| row.get(0))?;
-    Ok(names.collect::<Result<_, _>>()?)
 }
 
 /// Delete the rows of a session that nobody reads: not the session itself, as

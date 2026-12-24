@@ -44,7 +44,7 @@ impl Store {
     }
 
     /// Say how to read the ledger's images: with
-    /// [`crate::transcript::sqlite::images`]. `read` has to fail when the
+    /// [`crate::store::transcripts::images`]. `read` has to fail when the
     /// ledger is closed, and should not keep it open.
     pub fn read_ledger_images_with(
         &self,
