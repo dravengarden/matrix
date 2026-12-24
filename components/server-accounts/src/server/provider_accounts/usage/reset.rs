@@ -329,8 +329,7 @@ async fn consume(
                 id,
                 (target, machine),
                 &route,
-                request,
-                expires_at_ms,
+                (request, expires_at_ms),
                 held,
             )
             .await
