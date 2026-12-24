@@ -243,11 +243,13 @@ const PARTS: [&str; 3] = ["rows", "anchors", "tail"];
 
 async fn shown(store: &Store, session: &Session) -> Result<Shown> {
     let (mut rows, mut anchors) = (Sha256::new(), Sha256::new());
-    let mut all = vec![store.transcript(&session.id).await?];
-    for fork in &session.forks {
-        all.push(store.forked_transcript(&session.id, fork).await?);
-    }
-    for mut transcript in all {
+    let forks = session.forks.iter().map(Some);
+    for fork in std::iter::once(None).chain(forks) {
+        // One after the other: the ledger has four connections for readers.
+        let mut transcript = match fork {
+            None => store.transcript(&session.id).await?,
+            Some(fork) => store.forked_transcript(&session.id, fork).await?,
+        };
         for row in transcript.find(&Find::default()).await? {
             rows.update(row.seq.to_be_bytes());
             rows.update(row.at_ms.to_be_bytes());
