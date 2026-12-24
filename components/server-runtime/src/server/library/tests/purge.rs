@@ -8,6 +8,7 @@ use super::{
     trash::trash_today,
     *,
 };
+use crate::actor_ledger::WriteClass;
 use crate::store::{
     draft_documents::{DraftChange, DraftDocument, PurgeDraftError, PurgeDraftTarget},
     library::{
@@ -330,6 +331,15 @@ async fn nothing_that_still_moves_is_deleted() {
     let trash = DraftChange::Trash;
     assert!(pair.draft("alice", "alone", 1, trash).await);
     assert!(pair.whole("f", true, 1_000).await);
+    // As if it came out of this session.
+    let ledger = pair.home.service.ledger().await.unwrap();
+    let from = |tx: &CoreTx<'_, LibraryTables>| {
+        let source = "UPDATE core_library_documents SET source_session='s1' WHERE id='alone'";
+        assert_eq!(tx.execute(source, [])?, 1);
+        Ok(())
+    };
+    let stored = ledger.core::<LibraryTables, _>(WriteClass::Control, from);
+    stored.await.unwrap();
     let target = |id: &str, (expected_revision, expected_trashed_at_ms)| Command::PurgeDrafts {
         owner: "alice".into(),
         targets: vec![PurgeDraftTarget {
@@ -387,7 +397,6 @@ async fn nothing_that_still_moves_is_deleted() {
     let transfer = "transfer".to_owned();
     let began = Command::RestoreDraft { transfer, restore };
     pair.command(began).await.unwrap();
-    let ledger = pair.home.service.ledger().await.unwrap();
     assert_eq!(ledger.read(transfers).unwrap().len(), 1);
     let before = pair.contents().await;
     let moving = pair.try_command(target("alone", alone)).await.unwrap_err();

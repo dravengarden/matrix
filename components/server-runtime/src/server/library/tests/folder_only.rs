@@ -188,7 +188,7 @@ impl Pair {
             server
                 .store
                 .execute_for_test(&format!(
-                    "UPDATE sessions SET owner_user_id={},folder_id={},trashed_at_ms={}
+                    "UPDATE sessions SET workspace_name='tmp',owner_user_id={},folder_id={},trashed_at_ms={}
                      WHERE id='{id}'",
                     text(owner),
                     text(folder),
@@ -644,8 +644,8 @@ async fn an_undo_brings_back_only_what_has_not_moved_since_and_only_once() {
     let moved = pair.undo(&all, &one, "shared").await.unwrap();
     assert_eq!(moved, ["da", "db", "written"]);
     pair.agree("undone").await;
-    let written = find(pair.drafts_of("alice").await, "written");
-    assert_eq!(written.body, format!("{TEXT} new"));
+    let written = pair.today.store.draft_document("alice", "written").await;
+    assert_eq!(written.unwrap().unwrap().body, format!("{TEXT} new"));
 
     pair = pair.restart().await;
     let again = pair.undo(&all, &one, "shared").await;

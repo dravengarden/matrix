@@ -44,7 +44,7 @@ async fn the_library_is_imported_once_as_a_whole_and_an_undo_still_works() {
         refused.unwrap_err().to_string(),
         "rollback_release_unverified"
     );
-    assert_eq!(ledger.read(library).unwrap(), Library::default());
+    assert_eq!(ledger_format::inspect(&state(dir)), LedgerState::Unused);
 
     let orphans = store.import_library_for_test(&ledger, &allowed).await;
     assert_eq!(orphans.unwrap(), [""; 0]);
