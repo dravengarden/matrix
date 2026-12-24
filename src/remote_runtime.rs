@@ -444,6 +444,14 @@ impl RemoteRuntime {
     }
 
     #[cfg(any(test, feature = "test-support"))]
+    fn adopted(worker: &WorkerSnapshot) -> Option<(String, StartSession)> {
+        let mut session = worker.launch.clone()?;
+        session.adopt_only = true;
+        session.initial_config_preferences = None;
+        Some((session.session_id.clone(), session))
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     fn new_inner(
         hub: Hub,
         bootstrap: &RemoteBootstrap,
@@ -453,15 +461,7 @@ impl RemoteRuntime {
     ) -> Arc<Self> {
         let (notify, notify_rx) = mpsc::unbounded_channel();
         let workers = &bootstrap.workers;
-        let declarations = workers
-            .iter()
-            .filter_map(|worker| worker.launch.clone())
-            .map(|mut session| {
-                session.adopt_only = true;
-                session.initial_config_preferences = None;
-                (session.session_id.clone(), session)
-            })
-            .collect();
+        let declarations = workers.iter().filter_map(Self::adopted).collect();
         Arc::new(Self {
             shared: Arc::new(Shared {
                 socket: bootstrap.socket.clone(),
