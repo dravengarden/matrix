@@ -24,6 +24,7 @@ use crate::store::transcripts::Find;
 use crate::transcript::import::{
     Gate, Handover, Moving, Pace, Returning, copies, drop_copy, is_moved,
 };
+use crate::transcript_anchors::BACKFILL_SENTINEL;
 
 /// The parts of our own messages that say why something failed.
 const KNOWN: &[&str] = &[
@@ -51,14 +52,15 @@ const NEW_ROWS: usize = 20;
 const AT_GATE: usize = 256 * 1024;
 
 fn say(line: &str) {
-    println!("rehearsal: {line}");
+    // The harness has begun a line of its own.
+    println!("\nrehearsal: {line}");
 }
 
 #[derive(Default)]
 struct Seen {
     times: BTreeMap<&'static str, Vec<Duration>>,
     failures: BTreeMap<(&'static str, &'static str), usize>,
-    unequal: BTreeMap<&'static str, usize>,
+    unequal: BTreeMap<(&'static str, &'static str), usize>,
 }
 
 impl Seen {
@@ -87,7 +89,13 @@ impl Seen {
     }
 
     fn compare<T: PartialEq>(&mut self, stage: &'static str, one: &T, other: &T) {
-        *self.unequal.entry(stage).or_default() += usize::from(one != other);
+        *self.unequal.entry((stage, "")).or_default() += usize::from(one != other);
+    }
+
+    fn compare_shown(&mut self, stage: &'static str, one: &Shown, other: &Shown) {
+        for (part, (one, other)) in PARTS.iter().zip(one.iter().zip(other)) {
+            *self.unequal.entry((stage, part)).or_default() += usize::from(one != other);
+        }
     }
 
     fn is_clean(&self) -> bool {
@@ -109,8 +117,8 @@ impl Seen {
                 sum.as_secs_f64(),
             ));
         }
-        for (stage, count) in &self.unequal {
-            say(&format!("unequal {stage}: {count}"));
+        for ((stage, part), count) in &self.unequal {
+            say(&format!("unequal {stage}, {part}: {count}"));
         }
         say(&format!(
             "failures: {}",
@@ -197,32 +205,38 @@ fn copy_sessions(from: &str, to: &Path, limit: usize) -> Result<Vec<Session>> {
     Ok(sessions)
 }
 
-/// The digest of all that is shown of a session, itself and as the beginning of
-/// its forks, and the last part that a start loads.
-async fn shown(store: &Store, session: &Session) -> Result<[u8; 32]> {
-    let mut hash = Sha256::new();
+/// Digests of all that is shown of a session, itself and as the beginning of its
+/// forks: the rows, what the anchors name, and the last part that a start loads.
+type Shown = [[u8; 32]; 3];
+const PARTS: [&str; 3] = ["rows", "anchors", "tail"];
+
+async fn shown(store: &Store, session: &Session) -> Result<Shown> {
+    let (mut rows, mut anchors) = (Sha256::new(), Sha256::new());
     let mut all = vec![store.transcript(&session.id).await?];
     for fork in &session.forks {
         all.push(store.forked_transcript(&session.id, fork).await?);
     }
     for mut transcript in all {
         for row in transcript.find(&Find::default()).await? {
-            hash.update(row.seq.to_be_bytes());
-            hash.update(row.at_ms.to_be_bytes());
-            hash.update(row.payload.to_string());
+            rows.update(row.seq.to_be_bytes());
+            rows.update(row.at_ms.to_be_bytes());
+            rows.update(row.payload.to_string());
         }
         for (key, row) in transcript.anchored("", 0, 1_000_000).await? {
-            hash.update(key);
-            hash.update(row.seq.to_be_bytes());
+            // Only a note of the main Store that its anchors are complete.
+            if key != BACKFILL_SENTINEL {
+                anchors.update(key);
+                anchors.update(row.seq.to_be_bytes());
+            }
         }
         let bounds = transcript.bounds(0..u64::MAX).await?;
-        hash.update(format!("{:?}", (bounds.count, bounds.first, bounds.last)));
+        rows.update(format!("{:?}", (bounds.count, bounds.first, bounds.last)));
     }
     let count = store.transcript(&session.id).await?;
     let count = { count }.bounds(0..u64::MAX).await?.count;
     let tail = store.load_restore_tail(&session.id, count).await?;
-    hash.update(format!("{:?} {}", tail.events, tail.reached_start));
-    Ok(hash.finalize().into())
+    let tail = format!("{:?} {}", tail.events, tail.reached_start);
+    Ok([rows, anchors, Sha256::new_with_prefix(tail)].map(|hash| hash.finalize().into()))
 }
 
 /// What a start learns about each session, but for its content.
@@ -289,7 +303,7 @@ impl World {
     }
 
     /// As `Mover::to_ledger` does it. The Hub and its queue are not there.
-    async fn there(&mut self, session: &Session) -> Option<[u8; 32]> {
+    async fn there(&mut self, session: &Session) -> Option<Shown> {
         let id = session.id.as_str();
         let (gate, store) = (self.gate.clone(), self.store.clone());
         let ledger = self.home.ledger.clone();
@@ -320,7 +334,7 @@ impl World {
         let after = shown(&store, session);
         let done = self.seen.timed("read all from the ledger", after).await;
         let after = self.seen.done("read after", done)?;
-        self.seen.compare("after the move", &before, &after);
+        self.seen.compare_shown("after the move", &before, &after);
         Some(after)
     }
 
@@ -355,7 +369,7 @@ impl World {
         let after = self
             .seen
             .done("read after the return", shown(&store, session).await)?;
-        self.seen.compare("after the return", &before, &after);
+        self.seen.compare_shown("after the return", &before, &after);
         Some(())
     }
 
@@ -455,7 +469,7 @@ async fn rehearse(from: String, dir: &Path, limit: usize) -> Seen {
     }
     for (session, digest) in &there {
         match shown(&world.store, session).await {
-            Ok(again) => world.seen.compare("after a start", digest, &again),
+            Ok(again) => world.seen.compare_shown("after a start", digest, &again),
             Err(error) => world.seen.failed("read after a start", &error),
         }
     }

@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use super::Controller as _;
 use super::moved_session::{FAILS, MOVED, OTHER, Scene, WORKS, until};
+use crate::core::ActorView;
 use crate::server::transcript_moves::{Mover, Outcome, TranscriptMoves};
 use crate::store::fixtures::SqliteWriteLatch;
 use crate::store::transcript_source::ANTHROPIC;
@@ -218,6 +219,44 @@ async fn a_crash_right_after_the_decision_starts_with_the_ledger() {
     scene.turn("second", 3).await;
     assert_eq!(scene.machine.settled().await.len(), 3);
     assert_eq!(scene.machine.launches(), 2);
+}
+
+/// The Hub's own queue is empty then, so only the actor can say it.
+#[tokio::test]
+async fn a_session_whose_actor_has_a_prompt_or_is_not_read_stays() {
+    let scene = Scene::ready().await;
+    let hub = scene.controller.hub();
+    let sent = scene.machine.settled().await.len();
+    let waiting = ActorView {
+        queue: vec![Some("waits".to_owned())],
+        ..ActorView::default()
+    };
+    let leaving = ActorView {
+        leaving: true,
+        ..ActorView::default()
+    };
+    let busy = [None, Some(waiting), Some(leaving)];
+    let mover = scene.mover();
+    for there in [false, true] {
+        for view in &busy {
+            hub.show_actor(MOVED, view.clone());
+            let outcome = if there {
+                mover.to_main(MOVED, &Pace::default()).await
+            } else {
+                mover.to_ledger(MOVED, &Pace::default()).await
+            };
+            assert_eq!(outcome.unwrap(), Outcome::Waits("busy"), "{view:?}");
+            assert_eq!(hub.output_is_in_ledger(MOVED), there);
+        }
+        hub.show_actor(MOVED, Some(ActorView::default()));
+        if !there {
+            let outcome = mover.to_ledger(MOVED, &Pace::default()).await;
+            assert!(moved(&outcome), "{outcome:?}");
+        }
+    }
+    let outcome = mover.to_main(MOVED, &Pace::default()).await;
+    assert!(moved(&outcome), "{outcome:?}");
+    assert_eq!(scene.machine.settled().await.len(), sent, "nothing is sent");
 }
 
 #[tokio::test]
