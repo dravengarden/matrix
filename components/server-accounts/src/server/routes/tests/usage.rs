@@ -44,8 +44,12 @@ fn collector(state: &AccountsState, plugin: &PluginInventory) {
 }
 
 pub(super) async fn signed_in(state: &AccountsState) -> ProviderAccountId {
+    signed_in_as(state, &["usage"]).await.remove(0)
+}
+
+/// Several accounts of one owner on the same Machine.
+pub(super) async fn signed_in_as(state: &AccountsState, names: &[&str]) -> Vec<ProviderAccountId> {
     let store = state.store.as_ref().unwrap();
-    let id = add_account(store, "usage", "claude-code", "Usage").await;
     let inventory =
         provider_accounts::browser::navigate_tests::network_tests::enroll(state, store).await;
     let plugin = inventory
@@ -53,6 +57,17 @@ pub(super) async fn signed_in(state: &AccountsState) -> ProviderAccountId {
         .find(|p| p.plugin_id == "claude-code")
         .unwrap();
     collector(state, plugin);
+    let mut accounts = Vec::new();
+    for name in names {
+        accounts.push(sign_in(state, plugin, name).await);
+    }
+    accounts
+}
+
+async fn sign_in(state: &AccountsState, plugin: &PluginInventory, name: &str) -> ProviderAccountId {
+    let store = state.store.as_ref().unwrap();
+    let id = add_account(store, name, "claude-code", name).await;
+    let login = format!("{name}-login");
     let package = state
         .provider_catalog
         .package(
@@ -69,7 +84,7 @@ pub(super) async fn signed_in(state: &AccountsState) -> ProviderAccountId {
         generation_digest: plugin.generation_digest.clone(),
     };
     let claim = store
-        .claim_native_provider_login("owner", "usage-login", &input)
+        .claim_native_provider_login("owner", &login, &input)
         .await
         .unwrap();
     let key = store
@@ -82,7 +97,7 @@ pub(super) async fn signed_in(state: &AccountsState) -> ProviderAccountId {
         recipient_fingerprint: crate::admin::hex_sha256(key.as_bytes()),
     };
     store
-        .with_provider_login_dispatch("owner", "usage-login", &claim, &scope, || Ok(()))
+        .with_provider_login_dispatch("owner", &login, &claim, &scope, || Ok(()))
         .await
         .unwrap();
     let completion = NativeCompletion {
@@ -109,11 +124,11 @@ pub(super) async fn signed_in(state: &AccountsState) -> ProviderAccountId {
         },
     };
     store
-        .record_native_login_completion("owner", "usage-login", &completion)
+        .record_native_login_completion("owner", &login, &completion)
         .await
         .unwrap();
     store
-        .bind_native_login_identity("owner", "usage-login", &completion, scope.registry_revision)
+        .bind_native_login_identity("owner", &login, &completion, scope.registry_revision)
         .await
         .unwrap();
     id

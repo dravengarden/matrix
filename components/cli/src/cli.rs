@@ -122,6 +122,13 @@ pub enum Command {
     /// after every table and integrity check succeeds.
     #[cfg(feature = "full")]
     StoreCopy(StoreCopyArgs),
+    /// Restore drill: move the sign-ins of a stopped private copy to auth.sqlite3.
+    ///
+    /// Only for a copy that still has the mark of a backup. Refuses the directories
+    /// where a Service keeps live data. Prints how many rows moved, as JSON.
+    #[cfg(feature = "full")]
+    #[command(hide = true)]
+    AuthMoveDrill(AuthMoveDrillArgs),
     /// Print, as JSON, what the daily model audit asks of the stores.
     ///
     /// Reads the database and the Home ledger beside a serving Controller. It
@@ -250,6 +257,17 @@ mod composition_cli_tests {
             .is_ok()
         );
     }
+}
+
+#[cfg(feature = "full")]
+#[derive(Args)]
+pub struct AuthMoveDrillArgs {
+    /// The main Store of the copy. Its directory is the data directory.
+    #[arg(long)]
+    pub database: PathBuf,
+    /// The state directory of the restored Home.
+    #[arg(long)]
+    pub home: PathBuf,
 }
 
 #[cfg(feature = "full")]
@@ -436,6 +454,8 @@ impl Cli {
             #[cfg(feature = "full")]
             Command::StoreCopy(args) => run_store_copy(args).await,
             #[cfg(feature = "full")]
+            Command::AuthMoveDrill(args) => run_auth_move_drill(args).await,
+            #[cfg(feature = "full")]
             Command::ModelAudit { command } => model_audit::run(command).await,
             #[cfg(feature = "full")]
             Command::TranscriptCheck(args) => transcript_check::run(args).await,
@@ -533,6 +553,20 @@ async fn run_trial_agent(args: TryAgentArgs) -> anyhow::Result<()> {
     tokio::task::LocalSet::new()
         .run_until(crate::acp::run_oneshot(&spec, args.cwd, args.prompt))
         .await
+}
+
+#[cfg(feature = "full")]
+async fn run_auth_move_drill(args: AuthMoveDrillArgs) -> anyhow::Result<()> {
+    let live = [
+        PathBuf::from("/var/lib"),
+        PathBuf::from("/var/lib/matrix"),
+        PathBuf::from("/var/lib/matrix-home-admission"),
+        crate::config::compat::service_data_dir(),
+    ];
+    let moved = crate::store::move_a_copy(&args.database, &args.home, &live).await?;
+    let rows: std::collections::BTreeMap<_, _> = moved.into_iter().collect();
+    println!("{}", serde_json::json!({"moved": rows, "equal": true}));
+    Ok(())
 }
 
 #[cfg(feature = "full")]

@@ -17,7 +17,7 @@ pub struct Intent {
 
 macro_rules! database {
     ($store:expr, $pool:ident, $code:block) => {
-        match &$store.backend {
+        match $store.auth_rows()? {
             StorageBackend::Postgres(db) => {
                 let $pool = &db.pool;
                 $code
@@ -171,7 +171,7 @@ impl Store {
         &self,
         token_hash: &str,
     ) -> Result<Option<ProductUserSession>> {
-        let row = dispatch_storage!(self, user_session_by_token_hash(token_hash))?;
+        let row = dispatch_auth!(self, user_session_by_token_hash(token_hash))?;
         Ok(row.filter(|s| self.accepts_cardea_session(s)))
     }
 }

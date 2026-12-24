@@ -11,6 +11,9 @@ use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::Duration;
 
+#[path = "controller_lifecycle/lost_sign_ins.rs"]
+mod lost_sign_ins;
+
 const ORIGIN: &str = "https://cowboy.example";
 const ACCOUNT: &str = "fixture-owner";
 const PASSWORD: &str = "Correct-horse-bat1";

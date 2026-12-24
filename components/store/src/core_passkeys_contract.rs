@@ -15,12 +15,14 @@ pub const LEGACY_POSTGRES_CHECKSUM: &str =
 pub const LEGACY_SQLITE_CHECKSUM: &str =
     "sha256:d8b43ab7949eb0919d8429acca66c60bcd0be4cdb5b4ac198c41677fd1deb385";
 
+#[must_use]
+pub fn keeps_passkeys(host: &crate::plugin_host::PluginHostSpec) -> bool {
+    let mut capabilities = host.native_capabilities.iter();
+    capabilities.any(|name| name == STORAGE_CAPABILITY)
+}
+
 pub fn validate_legacy_host(host: &crate::plugin_host::PluginHostSpec) -> Result<()> {
-    if !host
-        .native_capabilities
-        .iter()
-        .any(|name| name == STORAGE_CAPABILITY)
-    {
+    if !keeps_passkeys(host) {
         return Ok(());
     }
     let storage = host

@@ -26,7 +26,7 @@ impl CardeaOperation {
 }
 macro_rules! dispatch {
     ($store:expr, $method:ident($($arg:expr),* $(,)?)) => {
-        match &$store.backend {
+        match $store.auth_rows()? {
             StorageBackend::Postgres(db) => db.$method($($arg),*).await,
             StorageBackend::Sqlite(db) => db.$method($($arg),*).await,
         }

@@ -95,13 +95,13 @@ impl Store {
     pub async fn delete_user(&self, id: &str) -> Result<()> {
         let place = self.experiments_place().await?;
         let Some(home) = place.home() else {
-            return self.delete_main_user(id).await;
+            return self.remove_user(id).await;
         };
         let _deleting = self.moved.deletions.lock().await;
         home.note_deletion(id).await?;
         #[cfg(any(test, feature = "test-support"))]
         faults::hit("before the user is deleted")?;
-        self.delete_main_user(id).await?;
+        self.remove_user(id).await?;
         #[cfg(any(test, feature = "test-support"))]
         faults::hit("after the user is deleted")?;
         if let Err(error) = self.finish_deletions(home).await {
@@ -123,6 +123,9 @@ impl Store {
     async fn finish_deletions(&self, home: &Arc<Home>) -> Result<()> {
         for user in home.unfinished_deletions().await? {
             let present = self.user_by_id(&user).await?.is_some();
+            if !present {
+                self.forget_name(&user).await?;
+            }
             home.end_deletion(user, present).await?;
         }
         Ok(())

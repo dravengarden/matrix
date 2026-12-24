@@ -2758,8 +2758,9 @@ the row. The triage is in the digest's own file.
 
 - **Format** `INCIDENTS`, 12. An older release would show old incidents as if they
   were all. A release that reads 12 has the common commit below: a rollback may select
-  each of them, and without that commit a start would lose incidents. No release writes
-  it yet, so the move answers `rollback_release_unverified`.
+  each of them, and without that commit a start would lose incidents. The writer raises
+  the floor to 12, so the bootstrap release must read 12 before. While the floor is
+  lower, the move answers `rollback_release_unverified` and nothing changes.
 - **The move** is a command, `matrix operator home-domains --domain incidents --to home`,
   with the steps of [the placement](domains.md#switching-the-placement). `--to main` is
   the way back at any time, with every incident since. It takes 7,700 rows with 2.5 MB
@@ -4677,10 +4678,17 @@ nobody asks this row whether a person may sign in or is disabled.
 
 | Today | After the move |
 | --- | --- |
-| A confirmation reads the sign-in and writes the approval (`portolan.rs`) | It holds the gate of the user shared, from the read to the commit in the main Store. Whatever revokes or disables takes the gate alone, before its commit. So nothing is approved with a sign-in whose revocation was answered. A confirmation that gets no gate in 5 s is refused; a revocation is never given up for it |
+| A confirmation reads the sign-in and writes the approval (`portolan.rs`) | It holds the gate shared, from the read until its request ends, which is after the commit in the main Store. Whatever ends a sign-in or disables a user takes the gate alone, before its commit. So nothing is approved with a sign-in whose revocation was answered. A confirmation that gets no gate in 5 s is refused; a revocation is never given up for it. One gate for all users: both are rare and short |
 | Deleting a user removes sign-ins and sets `owner_user_id` to empty | First auth, then the main row, with the note that experiments already use. A crash between them leaves a name without a sign-in, and the start finishes it |
-| Removing a push subscription writes the Portolan outbox | The outbox row is written as "owed" in `auth.sqlite3` and handed over later |
-| Adding a user | First the row with the name, then auth. A crash leaves a name that cannot sign in; the next try takes it over |
+| Changing a push subscription or its preferences writes the journal (`portolan_audit` and outbox) | The journal rows are prepared in the main Store, the file commits first and keeps them as "owed" (`auth_owed`), then the main Store commits. After a crash between them, the next change or start hands them over, once |
+| Adding a user | First the row with the name, then auth. A crash leaves a name that cannot sign in; the next user of that name replaces the row and does not get what the old one owned |
+
+Locks are taken in one order: main Store, gate, file. If a request is dropped while
+its commit in the main Store is running, the gate opens a moment early. That sign-in
+was valid when it was asked.
+
+If the file is lost, the start goes on without the passkeys of the core, and the
+journal keeps the preferences of browsers as it has them.
 
 A second process cannot take the gate. No command of the CLI writes these tables
 today, and none may be added.
@@ -4689,8 +4697,11 @@ today, and none may be added.
 
 1. This slice: one source, no change.
 2. `auth.sqlite3` with its schema, import and comparison, on made-up data only. File
-   mode 0600, WAL, `synchronous=FULL` and foreign keys on, checked at start as for the
-   main Store. It takes part in "Recognising a restore".
+   mode 0600, WAL, `synchronous=FULL` and foreign keys on. It takes part in
+   "Recognising a restore". Built in `store/auth/file.rs`.
+   The statements choose their database in `store/auth/place.rs`. The recorded
+   answers are the same from the file, with poisoned rows left behind. Each start
+   asks for the mark (`Store::locate_auth`); nothing sets it yet.
 3. A backup of its own and a restore drill. Before that, no switch.
 4. A release that reads the file. It serves the main tables. Then the host's floor.
 5. The move, at a start and at the request of the owner. No request is served
@@ -4706,6 +4717,41 @@ today, and none may be added.
 | After the commit, before the mark is complete | Completes the mark. File |
 | Mark complete, file gone or an older one | Lost: refused |
 
+The rows, their number, their digest and the move ID are one commit in the file, so
+an unequal copy is never committed. An error during the move ends it the same way as
+the next start would.
+
+"Lost" names its reason. Beside the rows of the table above it is: a link or a file
+that others can read; damage; another database; a newer format; a file whose move the
+main Store does not know, because the main Store is a copy of before the move; and a
+file whose origin cannot be told, because the witness cannot be read or written.
+Nothing in the file is changed then. With the right file back, everybody is still
+signed in.
+
+**What a restore of the file ends**, in the commit that takes its mark away:
+sign-ins, devices with their refresh tokens, API tokens, connected and waiting
+clients, passkey ceremonies that had begun, and push subscriptions with their
+preferences. The journal learns at the same start that these preferences are gone,
+also those that are younger than the backup. What stays, and so is as old as the backup: users with password and
+"disabled", passkeys, the audit, the list of used sign-in receipts.
+
+The sign-ins of administrators, the token of the first setup and the invitations for
+registration are in the settings of the main Store, so a restore of either file ends
+them. An invitation that was used up would work again. The accounts and the rule who
+may register stay. The main Store keeps the restore epochs of both files that they have survived (`auth.admin`
+beside the mark), in the commit that ends them. A crash after the commit in the file
+is made good at the next start, and if this fails, the start does not go on. If the
+start cannot tell where the main Store comes from, that counts as a restore, with one
+exception: a lock of another process is no sign of one, so such a start ends with that
+reason and changes nothing. Before
+the move, a restored main Store keeps them, as today.
+
+The place is found out right after the migrations. A start is refused if something
+asked for a sign-in before that and so got the rows left behind.
+
+While the mark is there, the main Store refuses new and changed rows in the tables
+left behind. Only the row of a user can still be added and deleted.
+
 **The way back** is the release from step 4, which reads the file. An older release is
 refused by the host's floor. The rows are not copied back, and the mark is not
 removed by hand: the main rows are as old as the move, so every sign-out,
@@ -4713,8 +4759,13 @@ revocation, removed passkey and disabled user since then would be undone. If the
 is damaged, the way is its backup.
 
 **A restored `auth.sqlite3`** has the same fault in small: what was revoked after the
-backup is valid again. So all of them are void after a
-restore, see the first answer below.
+backup is valid again. So all of them are void after a restore, see the first answer
+below.
+
+**The drill** uses `matrix auth-move-drill --database <copy> --home <copy>`, which does
+only the move, on a private copy. It refuses the directories of a Service (known by
+their inode), a copy that a Controller holds, one without the mark of a backup, and one
+that has an `auth.sqlite3`. It prints the number of rows per table.
 
 **What has to be proven:** both recordings give the same answers from the file; the
 same requests against a file that is gone, locked, of another move or of a newer
