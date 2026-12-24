@@ -262,6 +262,7 @@ async fn queue_changes_in_the_window_keep_the_accepted_prompt() {
         id: &row,
         text: "edited",
         content: &[],
+        by: &crate::prompt_origin::DeliveryOrigin::Owner,
     };
     assert!(matches!(
         first

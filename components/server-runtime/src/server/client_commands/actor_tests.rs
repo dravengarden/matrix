@@ -263,10 +263,11 @@ impl Desk {
             .collect()
     }
 
-    /// Who wrote the queued row that this command changes. Only the actor makes
-    /// somebody else who changes it its author, as `Hub::edit_queued` does. The
-    /// way of the clients to the Hub's rows leaves the old author. The name is
-    /// "nobody" if somebody else than the author sent it.
+    /// Who wrote the queued row that this command changes. A change by somebody
+    /// else differs: the actor makes them the author and drops the message ID.
+    /// The way of the clients to the Hub's rows keeps the ID, and the author too
+    /// unless somebody else than the owner edits. The name is "nobody" if
+    /// somebody else than the author sent it.
     fn author(&self, command: &Value) -> Option<String> {
         let kind = command["type"].as_str().unwrap();
         if !matches!(kind, "edit_queued" | "queued_to_draft") {

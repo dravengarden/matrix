@@ -892,7 +892,10 @@ impl Hub {
                 let settled = submit::extract_notice_settlements(std::iter::once(&*m));
                 let authority_changed =
                     m.origin.as_ref() != Some(&editor) || m.initiator.as_ref() != Some(&editor);
-                if !settled.is_empty() || authority_changed {
+                // A timer stays one, so that it still waits after a failed
+                // automatic start.
+                let timer = m.cmid.as_deref().is_some_and(automatic_restart::is_timer);
+                if !settled.is_empty() || (authority_changed && !timer) {
                     m.cmid = None;
                 }
                 m.text = text;

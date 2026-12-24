@@ -173,8 +173,10 @@ impl Turn<'_> {
             let before = self.s.queue[at].clone();
             let settled = self.settle_notice(&before);
             let item = &mut self.s.queue[at];
-            // Another author's text is another prompt.
-            if settled || item.origin.as_ref() != Some(&by) || item.by.as_ref() != Some(&by) {
+            // Another author's text is another prompt. A timer stays one, so
+            // that it still waits after a failed automatic start.
+            let foreign = item.origin.as_ref() != Some(&by) || item.by.as_ref() != Some(&by);
+            if settled || (foreign && item.kind != Kind::Timer) {
                 item.detach();
             }
             item.origin = Some(by.clone());

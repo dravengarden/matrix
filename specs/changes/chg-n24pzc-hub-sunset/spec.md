@@ -1344,9 +1344,12 @@ Conditions for the tests and for the lane, decided on 2026-12-23:
 
     - A prompt that comes back keeps its item ID.
     - Somebody who changes a queued prompt of another author, or makes a draft of
-      it, becomes its author, and it loses its message ID. `Hub::edit_queued` and
-      `Hub::queued_to_draft` do the same, but clients take another way in the Hub
-      (`apply_or_preview_owner_notice_withdrawal`), which keeps the old author.
+      it, becomes its author, and it loses its message ID. Clients take another
+      way in the Hub (`apply_or_preview_owner_notice_withdrawal`). There an edit
+      by somebody else than the owner changes the author too, but the message ID
+      stays. An edit by the owner and a move to the drafts keep the old author.
+      An edited wakeup or scheduled draft keeps its ID on every way, so it still
+      waits after a failed automatic start.
     - Cancelling the row that is open in an editor closes that editor.
     - A queued prompt that may have joined a turn cannot be edited. The Hub lets
       a client change its text, and holds the row all the same. Test:
