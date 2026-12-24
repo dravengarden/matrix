@@ -1077,9 +1077,9 @@ the first proposal:
     A cycle is the only difference it may have, named and with its own count: there
     the Hub names the last session before the repeat.
   - A purge of a session in the middle, with A replaced by B and B by C, goes in
-    this order: B passes on what it still holds, and C has taken it; A is told its
-    new direct successor C, with a higher revision, and has answered; only then B
-    is purged. A crash at any point repeats the step and loses or doubles nothing.
+    this order: A is told its new direct successor C, with a higher revision, and
+    has answered, so nothing new reaches B; B passes on what it still holds, and C
+    has taken it; only then B is purged. A crash at any point repeats the step and loses or doubles nothing.
     While a step cannot finish, the purge waits; it never drops a notice.
     Uncertain notices are recorded as uncertain and not passed on. Without a
     successor, the notices of B end as today.
