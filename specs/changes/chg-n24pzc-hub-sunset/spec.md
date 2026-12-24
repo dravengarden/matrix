@@ -2422,7 +2422,8 @@ the row. The triage is in the digest's own file.
 ### Moving widgets and pinned documents
 
 They look alike and are not: a widget belongs to a transcript, a pinned document
-to a user. Slices 1 to 5 are built and not in use; the rest is design.
+to a user. Slices 1 to 5 and the first part of 6 are built and not in use; the rest
+is design.
 
 **Widgets go with their session.** Rows of 2026-12-23: 12 widgets with 18 kB, 4
 clears, no interactions and no HTML versions.
@@ -2449,9 +2450,9 @@ is an actor, its widgets stay in the main Store under its ID.
   so all Claude sessions, keep their path.
 
 Later the widgets move into `session:<id>`. The documents and the interactions are
-rows of its commit, HTML versions are Objects. The `doc:<id>` actor is not needed for
-them. The Clear itself stays in the main Store, so the number of its commits is
-what counts: `ClearOver` brings the generation of the main Store, the actor keeps the
+rows of its commit, and a large document is an Object. The `doc:<id>` actor is not
+needed for them, and nothing writes the tables for HTML versions any more. The
+Clear itself stays in the main Store, so the number of its commits is what counts: `ClearOver` brings the generation of the main Store, the actor keeps the
 highest one it has seen, and widgets of a lower one are cleared. That can be repeated,
 and a start can send it again without knowing how the Clear ended.
 
@@ -2546,7 +2547,14 @@ what a start would deliver. The session actor has to give the same answers.
 
 - Verified-by: `test:components/store/src/store/session_widgets/sequence.rs::the_answers_about_widgets_are_unchanged`
 
-Slice 6 comes after the switch of the
+**Widgets, slice 6, first part.** The rules (`session_widgets/rules.rs`) and the rows
+(`session_widgets/home.rs`, tables `core_widgets_*`) give every recorded answer. The
+actor can ask what a write would get before it stores images and commits. Nothing
+uses them outside tests, and they have no ledger format yet.
+
+- Verified-by: `test:components/store/src/store/session_widgets/sequence.rs::the_recorded_answers_about_widgets_come_from_the_ledger_too`
+
+The commands of the actor, the import and the return come after the switch of the
 sessions. Agents present documents and widgets by tools, and a click sends
 a prompt, so slice 6 also needs the comparison of what Claude observes.
 
