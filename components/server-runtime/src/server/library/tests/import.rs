@@ -257,7 +257,7 @@ async fn every_kind_of_row_is_imported() {
 #[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
 async fn postgres_every_kind_of_row_is_imported() {
     let dir = tempfile::tempdir().unwrap();
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("an isolated empty database");
+    let url = std::env::var("MATRIX_TEST_POSTGRES_URL").expect("an isolated empty database");
     import_contract(&url, dir.path()).await;
 }
 
