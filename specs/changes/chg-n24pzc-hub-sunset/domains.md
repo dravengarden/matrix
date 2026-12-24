@@ -400,8 +400,9 @@ refuse the call.
 
 ## Built, and what a release does
 
-A release serves each of the three domains, formats 3 to 5, and the catalog, whose
-format is provisional, from where it is (`rt/home_domains.rs`). A start only looks: `locate` before anything reads,
+A release serves each of the three domains, formats 3 to 5, the catalog, the pinned
+documents, the incidents and the deliveries of notifications from where they are
+(`rt/home_domains.rs`). A start only looks: `locate` before anything reads,
 `connect` once the Home is open. It never moves one. A person does that through the
 local operator endpoint of the running Controller, or takes one back. The library is
 the exception: the endpoint only notes the wish, and the next start carries it out
@@ -424,11 +425,14 @@ decides, and the domain is served from the place that commit left it in. A regul
 stop refuses new requests of the operator and waits for a move that runs, up to the
 seven seconds that `StopDeadline` has for serving. After that it is cut like a crash.
 
-The acknowledgements and the incidents use the same common code.
-They are not among the four: their own `locate` and `connect` find them in the main
-Store.
+The acknowledgements use the same common code. They are not among these: their own
+`locate` and `connect` find them in the main Store. The deliveries have no `locate`,
+because nothing uses them before the Home is open, and no way back
+([spec.md](spec.md#switching-notification-deliveries)).
 
 - Verified-by: `test:components/server-runtime/src/server/home_domains/tests.rs::every_mix_of_places_is_served_over_restarts`
+- Verified-by: `test:components/server-runtime/src/server/home_domains/tests/startup.rs::a_controller_start_finds_each_domain_where_it_is`
+- Verified-by: `test:components/server-runtime/src/server/home_domains/tests/startup.rs::a_controller_start_finds_the_waiting_pushes_where_they_are`
 - Verified-by: `test:components/server-runtime/src/server/home_domains/tests.rs::only_what_this_release_writes_can_move`
 - Verified-by: `test:components/server-runtime/src/server/home_domains/tests.rs::a_caller_who_goes_away_does_not_cut_a_move`
 - Verified-by: `test:components/server-runtime/src/server/home_domains/tests.rs::a_stop_during_a_move_is_settled_by_the_next_start`
@@ -686,6 +690,44 @@ new, so nothing is sent twice. If only the answer cannot be stored, the operatio
 main Store with the mark and a Home from before the move is `lost`: every request that
 needs a receipt is refused until the right ledger is back.
 
+## Switching the experiments
+
+In the first release that has 5 in `WRITES`. The steps are those of [the placement](#switching-the-placement). This section holds only
+what differs.
+
+**Before the release.** The receipts are in the ledger, were seen there after a restart,
+and that release is accepted. It and the bootstrap release must read 5. The floor
+must be 5 or more, which it is since the library.
+
+**What moves.** The definitions, revisions, proposals, audit log and snapshots. The
+assignments stay with their sessions in the main Store, and so does a copy of the
+definitions that each later change updates.
+
+**No experiment may run.** Otherwise the command answers HTTP 409 with its ID. The
+move itself could cope, but nothing should be assigned while a person compares.
+
+| Read | Before | After |
+| --- | --- | --- |
+| `$M home-domains` | `floor` 5 or more, 5 in `writes`, experiments `main` with `may_move` true | experiments `home`, the others unchanged |
+| `core_experiments_moved` in the ledger, read-only | No such table | One row: the number of experiments, and the last ID of the audit log |
+| Mark in the main Store: `agent_api_operations` with owner `matrix.moved` and operation `experiments` | No row | `request_hash` is `moved` |
+| `SELECT reader FROM ledger_use` | | At least 5 |
+| The experiments in the app | | As before |
+
+**Command**, and the way back at any time:
+
+    $M home-domains --domain experiments --to home
+    $M home-domains --domain experiments --to main
+
+The way back takes along every change made since. It does not ask whether an experiment
+runs.
+
+**If the ledger cannot be read** after the move, the start goes on, and sessions are
+created as before from the copy. Reading or changing an experiment is refused until the
+ledger can be read again.
+
+- Verified-by: `test:components/store/src/store/experiments/ledger_tests.rs::nothing_moves_before_the_host_allows_it_or_while_an_experiment_runs`
+
 ## Switching the library
 
 Folders, places, drafts and Trash, format 7 (`LIBRARY`), and the two orders of the
@@ -860,8 +902,9 @@ one after it would move. Take the wish back first if that is not wanted.
 
 ## Switching the catalog
 
-Later than the three, and not possible yet: no release has `CATALOG` in `WRITES`. How
-the catalog is served is in `spec.md`, "Moving the catalog".
+Later than the three, and not possible yet: no release has `CATALOG` in `WRITES`. Its
+number is 11. How the catalog
+is served is in `spec.md`, "Moving the catalog".
 
 ### Before `WRITES` may have the format
 
@@ -875,28 +918,29 @@ the catalog is served is in `spec.md`, "Moving the catalog".
    split. Its move waits for Stage 8.
 3. **A restore.** The reader release must have the refusal of
    [After a restore](#after-a-restore), because a rollback selects it too.
-4. **An alarm.** A copy that cannot be repaired, and a profile that does not follow its
-   defaults, are only lines in the journal. A signal needs the approval of the owner.
-5. **PostgreSQL.** The tests with a moved catalog have to pass there too.
+4. **No alarm.** A copy that cannot be repaired, and a profile that does not follow its
+   defaults, are only lines in the journal. Decided on 2026-12-24: it stays so.
+5. **PostgreSQL.** The tests with a moved catalog pass there too (`postgres_*` in
+   `catalog/tests/served.rs`).
 6. **A new trial** of all rows on a private copy with the release that will move them
    (`real_rows_move_unchanged`). The number of rows changes with each release that
    brings Skills.
 
 Then, as for the placement: the reader release is activated and accepted, and only a
-later one adds 10 to `WRITES`.
+later one adds 11 to `WRITES`.
 
 ### Raising the floor
 
 The steps and commands are those of the placement. The reader release must show
-`readerSchema` 10 or more. The release to activate must show the same and `writerSchema`
-10, and the floor is 10 afterwards. From then on no release that reads less than 10 can
+`readerSchema` 11 or more. The release to activate must show the same and `writerSchema`
+11, and the floor is 11 afterwards. From then on no release that reads less than 11 can
 run on this host, also if nothing ever moves.
 
 ### The move
 
 **Preconditions**
 
-1. The floor is 10, and the release with 10 in `WRITES` serves.
+1. The floor is 11, and the release with 11 in `WRITES` serves.
 2. The newest backup set is complete and younger than a day, with the main Store and
    the ledger in it.
 3. Nobody edits Agents, routes, resources or defaults meanwhile, and no Agent is being
@@ -907,7 +951,7 @@ run on this host, also if nothing ever moves.
 
 | Read | Expected |
 | --- | --- |
-| `$M home-domains` | `floor` 10, 10 in `writes`, catalog `main` with `may_move` true |
+| `$M home-domains` | `floor` 11, 11 in `writes`, catalog `main` with `may_move` true |
 | The Agents in the app, one of each Provider | Keep name, model, tools and Skills |
 | Journal of `matrix.service` since its start | No error that names the catalog |
 
@@ -926,7 +970,7 @@ starts. No restart is needed.
 | `$M home-domains` | catalog `home`, the others unchanged |
 | `SELECT rows FROM core_catalog_moved` in the ledger, read-only | The number of all rows at the move |
 | `SELECT count(*) FROM core_catalog_owed` | 0. During a change it can be 1 for a moment |
-| `SELECT reader FROM ledger_use` | At least 10 |
+| `SELECT reader FROM ledger_use` | At least 11 |
 | The comparison below | For each table two equal numbers, then `0` and `0` |
 | The Agents in the app | As before |
 | Journal of `matrix.service` | `a domain was moved`, with `took_ms`; no `the copy of the catalog is not up to date` |
@@ -968,7 +1012,7 @@ compare again. Look once more after the next ordinary restart. No restart only f
 It took 8 ms. It first settles what the ledger owes, then makes the tables equal to the
 ledger, clears the ledger's rows and removes the mark. Expected: catalog `main`, no row
 in `core_catalog_moved` and in the other `core_catalog_*` tables, and the Agents as they
-were last. `ledger_use` and the floor stay at 10.
+were last. `ledger_use` and the floor stay at 11.
 
 **If it stops halfway.** Never edit a row, the mark or the copy by hand, and do not
 restart in order to repair. The table of the placement holds for the answers of the
@@ -1050,6 +1094,37 @@ that a large future came back: `Box::pin` it.
 - Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored.rs::a_ledger_from_before_the_move_is_lost_until_a_person_chooses`
 - Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored.rs::both_files_from_one_backup_belong_together`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/launch.rs::a_session_whose_agent_the_restored_ledger_lacks_sends_nothing`
+
+## Switching the pinned documents
+
+Not possible yet: no release has `PINS` in `WRITES`. The steps are those of
+[the placement](#switching-the-placement), with N for its number, 10.
+How they are served is in `spec.md`, "Moving widgets and pinned documents".
+
+**Reader.** The release that gives `PINS` the number after `READER` and raises `READER`
+to it. It must have the refusal after a restore, because a rollback selects it.
+
+**Writer.** A later release with N in `WRITES`. The reader release is accepted, and the
+bootstrap release reads N. The activation raises the floor to N.
+
+| Read | Before | After |
+| --- | --- | --- |
+| `$M home-domains` | `floor` N, pinned_documents `main` with `may_move` true | pinned_documents `home`, the others unchanged, no `difference` |
+| Mark in the main Store: `agent_api_operations` with owner `matrix.moved` and operation `pins` | No row | `request_hash` is `moved` |
+| `SELECT count(*) FROM core_pins_documents` in the ledger, read-only | No such table | As in `session_pinned_docs` |
+| The pinned documents in the app | | As before, with their texts |
+
+**Command**, and the way back at any time:
+
+    $M home-domains --domain pinned_documents --to home
+    $M home-domains --domain pinned_documents --to main
+
+The way back first removes the documents of purged sessions and takes along every change
+made since. If a session is purged at that moment it is refused, and can be repeated.
+
+**If it says `pins_differ_after_restore`**, the main Store and the ledger are from
+different times. Nothing is removed. Restore the two files of one backup set, or accept
+the list that the status shows.
 
 ## Slices
 

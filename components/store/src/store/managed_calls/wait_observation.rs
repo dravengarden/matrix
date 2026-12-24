@@ -1,11 +1,14 @@
 //! Compare the terminal Call ledger and the receiver's durable prompt echo.
 //! The echo precedes native acceptance. A missing echo can reflect a queue
 //! hold, transcript clear, or write-behind gap.
-use super::{Result, StorageBackend, Store};
+use super::{
+    Result, StorageBackend, Store,
+    ledger::{CallTables, reads},
+};
 use crate::agent_model::CALL_NOTICE_PREFIX;
-use crate::store::observed_sql as sql;
 use crate::store::transcript_steps::PROMPT;
 use crate::store::transcripts::Find;
+use crate::store::{ledger_place::from_place, observed_sql as sql};
 use anyhow::Context as _;
 use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
@@ -46,10 +49,15 @@ impl Store {
                     .await?
             };
         }
-        let calls: Vec<(String, String)> = match &self.backend {
-            StorageBackend::Postgres(db) => calls!(db),
-            StorageBackend::Sqlite(db) => calls!(db),
-        };
+        let calls: Vec<(String, String)> = from_place!(
+            self,
+            CallTables,
+            Ok(match &self.backend {
+                StorageBackend::Postgres(db) => calls!(db),
+                StorageBackend::Sqlite(db) => calls!(db),
+            }),
+            move |db| reads::told_between(db, from_ms, to_ms, SCAN_LIMIT + 1)
+        )?;
         let terminal_calls = u64::try_from(calls.len())?;
         let mut notices: BTreeMap<String, HashSet<String>> = BTreeMap::new();
         for (parent, call) in calls {

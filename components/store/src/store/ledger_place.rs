@@ -5,7 +5,7 @@
 use std::{
     path::{Path, PathBuf},
     pin::Pin,
-    sync::{Arc, OnceLock},
+    sync::{Arc, OnceLock, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -179,12 +179,60 @@ fn rows_of<D: Domain>(store: &Store) -> Read<'_> {
     })
 }
 
+/// The actors of one domain in the open Home. Set at each opening of one.
+pub(in crate::store) struct Commands<T: ?Sized>(std::sync::RwLock<Option<Arc<T>>>);
+
+impl<T: ?Sized> Default for Commands<T> {
+    fn default() -> Self {
+        Self(std::sync::RwLock::new(None))
+    }
+}
+
+impl<T: ?Sized> Commands<T> {
+    pub(in crate::store) fn set(&self, commands: Arc<T>) {
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = Some(commands);
+    }
+
+    /// # Errors
+    /// When the Home is not open.
+    pub(in crate::store) fn get(&self) -> Result<Arc<T>> {
+        let commands = self.0.read().unwrap_or_else(PoisonError::into_inner);
+        commands.clone().context("the Home is not open")
+    }
+}
+
+/// Whether anything asked where a domain is before that was known. It would have
+/// got the old rows of the main Store.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Default)]
+pub(in crate::store) struct Order {
+    located: std::sync::atomic::AtomicBool,
+    asked_early: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Order {
+    fn asked(&self) {
+        use std::sync::atomic::Ordering::SeqCst;
+        if !self.located.load(SeqCst) {
+            self.asked_early.store(true, SeqCst);
+        }
+    }
+
+    pub(in crate::store) fn forget(&self) {
+        self.asked_early
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 /// The one place of a process. Every view of its Store shares it.
 pub(in crate::store) struct Place<D> {
     source: RwLock<Source>,
     ledger: Opened,
     /// Held while one request looks again, with the time of the next look.
     next_look: Mutex<Option<Instant>>,
+    #[cfg(any(test, feature = "test-support"))]
+    pub(in crate::store) order: Order,
     domain: std::marker::PhantomData<fn() -> D>,
 }
 
@@ -194,6 +242,8 @@ impl<D> Default for Place<D> {
             source: RwLock::new(Source::Main),
             ledger: Opened::default(),
             next_look: Mutex::new(None),
+            #[cfg(any(test, feature = "test-support"))]
+            order: Order::default(),
             domain: std::marker::PhantomData,
         }
     }
@@ -226,7 +276,11 @@ pub(in crate::store) struct Places {
     pub(super) notices: super::notices::start::Notices,
     pub(super) watches: Place<super::notices::watches::WatchTables>,
     pub(super) tasks: Place<super::tasks::TaskTables>,
+    pub(super) task_commands: Commands<dyn super::tasks::TaskCommands>,
     pub(super) workflows: Place<super::workflows::ledger::WorkflowTables>,
+    pub(super) workflow_commands: Commands<dyn super::workflows::ledger::WorkflowCommands>,
+    /// Held while the actors are told of Clears.
+    pub(super) clears: Mutex<()>,
     pub(super) calls: super::managed_calls::place::Calls,
     /// Held during the deletion of a user, and while finishing an earlier one.
     pub(super) deletions: Mutex<()>,
@@ -323,6 +377,19 @@ impl Home {
             .await
     }
 }
+
+/// Ask the ledger if it has the domain, and otherwise the main Store. The place is
+/// held meanwhile, so a move waits.
+macro_rules! from_place {
+    ($store:expr, $tables:ty, $main:expr, $read:expr $(,)?) => {{
+        let stay = $store.stay::<$tables>().await?;
+        match stay.home() {
+            Some(home) => home.read::<$tables, _>($read).await,
+            None => $main,
+        }
+    }};
+}
+pub(in crate::store) use from_place;
 
 /// Run one query on either kind of main Store.
 macro_rules! main {
@@ -453,8 +520,40 @@ impl Store {
     ) -> Result<()> {
         let mut place = D::place(self).source.write().await;
         *place = self.find_domain::<D>(home).await?;
+        #[cfg(any(test, feature = "test-support"))]
+        let located = &D::place(self).order.located;
+        #[cfg(any(test, feature = "test-support"))]
+        located.store(true, std::sync::atomic::Ordering::SeqCst);
         if let Source::Lost(reason) | Source::Unreadable { reason, .. } = &*place {
             tracing::error!(%reason, domain = D::NAME, "a moved domain is unavailable");
+        }
+        Ok(())
+    }
+
+    /// Like `locate_domain`, for a domain that nothing could have moved yet on most
+    /// hosts. A ledger that cannot be read says nothing about it then: without a mark,
+    /// and while the host still activates releases that cannot read the format, the
+    /// rows of the main Store are the only ones.
+    ///
+    /// # Errors
+    /// When the main Store cannot be read.
+    pub(in crate::store) async fn locate_new_domain<D: Domain>(
+        &self,
+        home: Option<PathBuf>,
+        floor: Option<&Path>,
+    ) -> Result<()> {
+        self.locate_domain::<D>(home).await?;
+        let never = floor.is_none_or(|floor| {
+            // A damaged record says nothing.
+            !ledger_format::floor_recorded(floor)
+                || (1..D::FORMAT).contains(&ledger_format::reader_floor(floor))
+        });
+        let mut place = D::place(self).source.write().await;
+        if matches!(&*place, Source::Unreadable { .. })
+            && never
+            && self.moved_mark::<D>().await?.is_none()
+        {
+            *place = Source::Main;
         }
         Ok(())
     }
@@ -509,6 +608,8 @@ impl Store {
     /// When the domain is lost, and `LedgerUnavailable` while its ledger cannot
     /// be read.
     pub(in crate::store) async fn stay<D: Domain>(&self) -> Result<Stay<'_>> {
+        #[cfg(any(test, feature = "test-support"))]
+        D::place(self).order.asked();
         let place = &D::place(self).source;
         let mut source = place.read().await;
         if matches!(&*source, Source::Unreadable { .. }) {
@@ -527,11 +628,66 @@ impl Store {
         }
     }
 
+    /// The main Store, for a change of its rows. Those of the ledger are changed by
+    /// their actors only, so the change is refused, and does not look like one that
+    /// found nothing to do.
+    ///
+    /// # Errors
+    /// When the ledger has the domain, and like `stay`.
+    pub(in crate::store) async fn change_in_main<D: Domain>(&self) -> Result<Stay<'_>> {
+        let stay = self.stay::<D>().await?;
+        ensure!(
+            stay.home().is_none(),
+            "{} have moved to the Home ledger",
+            D::NAME
+        );
+        Ok(stay)
+    }
+
     /// The main Store, if the domain is there. Unlike `stay` it never asks a
     /// ledger, so only a move can hold it up.
     pub(in crate::store) async fn stay_in_main<D: Domain>(&self) -> Option<Stay<'_>> {
+        #[cfg(any(test, feature = "test-support"))]
+        D::place(self).order.asked();
         let source = D::place(self).source.read().await;
         matches!(&*source, Source::Main).then(|| Stay(source))
+    }
+
+    /// The Hub is restored from now on, so every domain has to be located. This
+    /// does not depend on what the restore happens to ask for.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn hub_restore_begins(&self) {
+        for (_, order) in self.orders() {
+            order.asked();
+        }
+    }
+
+    /// The domains that something asked for, or that the Hub was restored
+    /// without, before a start had located them.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn asked_too_early(&self) -> Vec<&'static str> {
+        let early = |order: &Order| order.asked_early.load(std::sync::atomic::Ordering::SeqCst);
+        let orders = self.orders().into_iter();
+        orders
+            .filter(|(_, order)| early(order))
+            .map(|(name, _)| name)
+            .collect()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    fn orders(&self) -> [(&'static str, &Order); 6] {
+        fn of<D: Domain>(store: &Store) -> (&'static str, &Order) {
+            (D::NAME, &D::place(store).order)
+        }
+        [
+            of::<ReceiptTables>(self),
+            of::<ExperimentTables>(self),
+            of::<super::agents::home::rows::CatalogTables>(self),
+            of::<super::session_pinned_docs::home::PinTables>(self),
+            of::<super::runtime_incidents::SignalTables>(self),
+            of::<super::task_notifications::acknowledgements::AcknowledgementTables>(self),
+        ]
     }
 
     /// Whether the ledger has the domain and the Home is open.

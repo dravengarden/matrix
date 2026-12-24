@@ -41,10 +41,10 @@ pub fn home_directory(args: &ServeArgs) -> anyhow::Result<Option<std::path::Path
 }
 
 /// Tell the Store where the receipts of the Agent API, the experiments, the
-/// catalog, the pinned documents and the library are. Before the Hub restores
-/// the sessions with their assignments, folders and Trash marks: later it would
-/// have the old rows of the main Store, and store them again. A ledger that
-/// cannot be read now makes them unavailable, not the start.
+/// catalog, the pinned documents, the notices with all that writes them, and the
+/// library are. Before the Hub restores the sessions with their assignments, folders
+/// and Trash marks: later it would have the old rows of the main Store, and store them
+/// again. A ledger that cannot be read now makes them unavailable, not the start.
 pub(in crate::server) async fn locate_moved(args: &ServeArgs, store: &Store) -> anyhow::Result<()> {
     let home = home_directory(args)?;
     store
@@ -63,6 +63,10 @@ pub(in crate::server) async fn locate_moved(args: &ServeArgs, store: &Store) -> 
         .locate_pins(home.clone())
         .await
         .context("locating the pinned documents")?;
+    store
+        .locate_notices(home.as_deref(), args.ledger_reader_floor.as_deref())
+        .await
+        .context("locating the notices and what writes them")?;
     store
         .locate_library(home, args.ledger_reader_floor.clone())
         .await
@@ -132,7 +136,10 @@ pub(super) async fn keep_moved_output(store: &Store, hub: &Hub) -> anyhow::Resul
 
 /// Tell the Store where the incidents and the acknowledgements are. Before the
 /// rows of moved sessions are applied, which writes incidents.
-pub(super) async fn locate_records(args: &ServeArgs, store: &Store) -> anyhow::Result<()> {
+pub(in crate::server) async fn locate_records(
+    args: &ServeArgs,
+    store: &Store,
+) -> anyhow::Result<()> {
     let home = args.home_admission_config.as_deref().map(state_dir);
     let home = home.transpose()?;
     store

@@ -9,20 +9,29 @@ use crate::{
         principal::tests::{open, state, store},
     },
     store::{
-        agent_api_operations::Admission, fixtures::session, reader_floor::AgentRevision,
+        RuntimeIncidentWrite,
+        agent_api_operations::Admission,
+        experiments::{ExperimentActorKind, ExperimentPolicyFloors, ExperimentSpec},
+        fixtures::{leave_one_connection, session},
+        reader_floor::AgentRevision,
         session_pinned_docs::PinnedDocInput,
     },
 };
 
-const REFUSED: &str = "rollback_release_unverified";
-/// Those that move while the Controller runs. Only a start moves the library.
-const LIVE: [Domain; 5] = [
+mod real_rows;
+mod startup;
+
+/// Those that a person can move there and back while the Controller runs. The deliveries have tests of their own
+/// (`notifications_delivery_tests.rs`).
+const DOMAINS: [Domain; 6] = [
     Domain::Placement,
     Domain::Receipts,
     Domain::Experiments,
     Domain::Catalog,
     Domain::PinnedDocuments,
+    Domain::Incidents,
 ];
+const REFUSED: &str = "rollback_release_unverified";
 
 struct Server {
     store: Store,
@@ -38,6 +47,25 @@ fn args(dir: &Path) -> ServeArgs {
     args.home_admission_config = Some(config);
     args.ledger_reader_floor = Some(dir.join("floor"));
     args
+}
+
+async fn locate(args: &ServeArgs, store: &Store) {
+    use super::super::startup_restore::{locate_moved, locate_records};
+    locate_moved(args, store).await.unwrap();
+    locate_records(args, store).await.unwrap();
+}
+
+async fn connected(
+    store: &Store,
+    placement: &project_placement::Store,
+    files: Files,
+    home: &OpenedHomeAdmission,
+) -> Arc<HomeDomains> {
+    let deliveries = Arc::<Deliveries>::default();
+    let home = &home.service;
+    let domains = connect(Some(store), placement, files, &deliveries, home).await;
+    deliveries.connect(Some(store), Some(home)).await.unwrap();
+    domains.unwrap()
 }
 
 /// The database with its log.
@@ -61,18 +89,16 @@ impl Server {
     async fn start(dir: &Path) -> Self {
         let args = args(dir);
         let store = store(dir).await;
-        super::super::startup_restore::locate_moved(&args, &store)
-            .await
-            .unwrap();
+        locate(&args, &store).await;
         let (placement, files) = open_placement(&args).unwrap();
         let before = answers(&store, &placement).await;
         let home = open(dir).await;
-        let domains = connect(Some(&store), &placement, files, &home.service).await;
+        let domains = connected(&store, &placement, files, &home).await;
         assert_eq!(answers(&store, &placement).await, before);
         Self {
             store,
             placement,
-            domains: domains.unwrap(),
+            domains,
             home,
         }
     }
@@ -125,13 +151,23 @@ impl Server {
                 .move_pins_for_test(&home, ledger, &floor)
                 .await
                 .unwrap(),
+            Domain::Incidents => store
+                .move_incidents_for_test(&home, ledger, &floor)
+                .await
+                .unwrap(),
+            Domain::Notifications => {
+                let service = parts.home.upgrade().unwrap();
+                let moving = store.move_notifications_for_test(ledger, &floor);
+                let moved = parts.deliveries.move_there(store, &service, moving).await;
+                moved.unwrap();
+            }
             Domain::Library => unreachable!("only a start moves it"),
         }
     }
 
-    async fn places(&self) -> [DomainPlace; 5] {
-        let mut places = [DomainPlace::Lost; 5];
-        for (at, domain) in LIVE.into_iter().enumerate() {
+    async fn places(&self) -> [DomainPlace; 6] {
+        let mut places = [DomainPlace::Lost; 6];
+        for (at, domain) in DOMAINS.into_iter().enumerate() {
             places[at] = self.domains.parts.place(domain).await.unwrap();
         }
         places
@@ -155,10 +191,27 @@ impl Server {
             .create_agent("owner", &name, &definition(), None)
             .await
             .unwrap();
+        self.store
+            .create_experiment(
+                "owner",
+                &experiment(number),
+                ExperimentPolicyFloors::default(),
+                ExperimentActorKind::HumanUi,
+                None,
+                r#"{"kind":"human"}"#,
+                None,
+                "one more",
+            )
+            .await
+            .unwrap();
         let text = format!("text {number}");
         let pin = pin(&text);
         self.store
             .create_or_update_pinned_doc("owner", "one", None, &pin, &text, 1)
+            .await
+            .unwrap();
+        self.store
+            .upsert_runtime_incident(&incident(number))
             .await
             .unwrap();
         let placement = self.placement.clone();
@@ -182,6 +235,47 @@ fn definition() -> AgentRevision {
     .unwrap()
 }
 
+fn experiment(number: usize) -> ExperimentSpec {
+    let arm = |id: &str, role: &str| {
+        json!({
+            "id": id, "role": role, "weight_bps": 5000,
+            "overrides": {"prompt": {"call_profile_id": id, "guidance_digest": "d"}}
+        })
+    };
+    serde_json::from_value(json!({
+        "schema": 1, "id": format!("experiment-{number}"), "name": "Moves",
+        "layer": "prompt", "seed": "seed",
+        "preregistration": {
+            "primary_metric": "tokens_per_turn_ratio",
+            "planned_cells": [{"provider": "codex", "model": "*"}]
+        },
+        "arms": [arm("control", "control"), arm("treatment", "treatment")],
+        "targeting": {"providers": ["codex"]}
+    }))
+    .unwrap()
+}
+
+fn incident(number: usize) -> RuntimeIncidentWrite {
+    RuntimeIncidentWrite {
+        id: format!("incident-{number}"),
+        occurred_at_ms: i64::try_from(number).unwrap(),
+        source: "controller".into(),
+        classification: "crash".into(),
+        severity: "error".into(),
+        state: "active".into(),
+        summary: "it ended".into(),
+        fingerprint: "f".into(),
+        session_id: Some("one".into()),
+        client_id: None,
+        machine_id: None,
+        trace_id: None,
+        build: None,
+        evidence_start_ms: 0,
+        evidence_end_ms: 1,
+        detail: json!({"number": number}),
+    }
+}
+
 fn pin(title: &str) -> PinnedDocInput {
     serde_json::from_value(json!({
         "presented_by": "agent", "source_kind": "workspace_file", "title": title,
@@ -193,7 +287,7 @@ fn pin(title: &str) -> PinnedDocInput {
 
 async fn answers(store: &Store, placement: &project_placement::Store) -> Value {
     let mut receipts = Vec::new();
-    for number in 0..13 {
+    for number in 0..15 {
         let operation = format!("operation-{number}");
         let receipt = store
             .agent_operation_receipt("owner", "one", &operation)
@@ -201,7 +295,7 @@ async fn answers(store: &Store, placement: &project_placement::Store) -> Value {
             .unwrap();
         receipts.push(json!([receipt.is_some(), receipt.flatten()]));
     }
-    let experiments = store.list_experiments("owner", None, None, 10, 0).await;
+    let experiments = store.list_experiments("owner", None, None, 50, 0).await;
     let mut agents = Vec::new();
     for (id, agent) in store.agents("owner").await.unwrap() {
         let pins = store.agent_resources("owner", &id, 1).await.unwrap();
@@ -220,6 +314,7 @@ async fn answers(store: &Store, placement: &project_placement::Store) -> Value {
     }
     json!({
         "pins": pins,
+        "incidents": store.runtime_incidents(500).await.unwrap(),
         "agents": agents,
         "heads": store.resource_heads("owner").await.unwrap(),
         "receipts": receipts,
@@ -228,8 +323,13 @@ async fn answers(store: &Store, placement: &project_placement::Store) -> Value {
     })
 }
 
+/// Covers all of them, also those that have only a provisional number.
+fn newest() -> u32 {
+    Domain::ALL.into_iter().map(Domain::format).max().unwrap()
+}
+
 async fn seeded(dir: &Path) -> Server {
-    set_floor(dir, ledger_format::PINS);
+    set_floor(dir, newest());
     let first = store(dir).await;
     first
         .execute_sql_for_test(
@@ -255,8 +355,8 @@ async fn every_mix_of_places_is_served_over_restarts() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
     let mut server = seeded(dir).await;
-    let mut places = [Main; 5];
-    for (at, domain) in LIVE.into_iter().enumerate() {
+    let mut places = [Main; 6];
+    for (at, domain) in DOMAINS.into_iter().enumerate() {
         server.move_there(domain).await;
         places[at] = Home;
         server.change(at + 1).await;
@@ -266,8 +366,8 @@ async fn every_mix_of_places_is_served_over_restarts() {
         assert_eq!(server.places().await, places);
         assert_eq!(server.answers().await, answers);
     }
-    server.change(6).await;
-    for (at, domain) in LIVE.into_iter().enumerate() {
+    server.change(7).await;
+    for (at, domain) in DOMAINS.into_iter().enumerate() {
         let answers = server.answers().await;
         // The way back needs neither a format in `WRITES` nor a floor.
         set_floor(dir, 0);
@@ -281,8 +381,31 @@ async fn every_mix_of_places_is_served_over_restarts() {
         server = Server::start(dir).await;
         assert_eq!(server.places().await, places);
         assert_eq!(server.answers().await, answers);
-        server.change(at + 7).await;
+        server.change(at + 8).await;
     }
+    server.stop().await;
+}
+
+/// Work that needs a second connection while it holds one waits for itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_a_change_and_the_way_back_need_one_connection() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = seeded(dir.path()).await;
+    for (at, domain) in DOMAINS.into_iter().enumerate() {
+        let taken = leave_one_connection(&server.store).await;
+        server.move_there(domain).await;
+        server.change(at + 1).await;
+        let answers = server.answers().await;
+        let back = server.domains.move_to(domain, Target::Main).await;
+        back.unwrap()
+            .unwrap_or_else(|error| panic!("{domain:?}: {error:#}"));
+        assert_eq!(server.answers().await, answers, "{domain:?}");
+        drop(taken);
+    }
+    // They have no way back.
+    let taken = leave_one_connection(&server.store).await;
+    server.move_there(Domain::Notifications).await;
+    drop(taken);
     server.stop().await;
 }
 
@@ -292,13 +415,15 @@ async fn only_what_this_release_writes_can_move() {
     let server = seeded(dir.path()).await;
     let answers = server.answers().await;
     let status = server.domains.status().await.unwrap();
-    assert_eq!(status["floor"], ledger_format::PINS);
-    for (domain, name) in LIVE.into_iter().zip([
+    assert_eq!(status["floor"], newest());
+    for (domain, name) in Domain::ALL.into_iter().zip([
         "placement",
         "receipts",
         "experiments",
         "catalog",
         "pinned_documents",
+        "incidents",
+        "notifications",
     ]) {
         let may_move = ledger_format::WRITES.contains(&domain.format());
         assert_eq!(
@@ -331,13 +456,9 @@ async fn only_what_this_release_writes_can_move() {
     assert_eq!(status["domains"]["library"], library, "it is taken back");
     // Without the floor nothing moves, whatever this release writes.
     set_floor(dir.path(), ledger_format::PREFERENCES);
-    for domain in LIVE {
-        server
-            .domains
-            .move_to(domain, Target::Main)
-            .await
-            .unwrap()
-            .unwrap();
+    for domain in DOMAINS {
+        let back = server.domains.move_to(domain, Target::Main).await;
+        back.unwrap().unwrap();
         let moved = server.domains.move_to(domain, Target::Home).await.unwrap();
         assert_eq!(moved.unwrap_err().to_string(), REFUSED);
     }
@@ -353,7 +474,7 @@ async fn only_what_this_release_writes_can_move() {
 async fn a_caller_who_goes_away_does_not_cut_a_move() {
     let dir = tempfile::tempdir().unwrap();
     let server = seeded(dir.path()).await;
-    for domain in LIVE {
+    for domain in DOMAINS {
         server.move_there(domain).await;
         let answers = server.answers().await;
         {
@@ -376,7 +497,7 @@ async fn a_ledger_that_cannot_be_read_for_a_moment_is_connected_once_it_can() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
     let server = seeded(dir).await;
-    for domain in LIVE {
+    for domain in DOMAINS {
         server.move_there(domain).await;
     }
     let answers = server.answers().await;
@@ -391,9 +512,7 @@ async fn a_ledger_that_cannot_be_read_for_a_moment_is_connected_once_it_can() {
     move_ledger(&state(dir), &aside);
     std::fs::write(&ledger, b"damaged".repeat(1_000)).unwrap();
     let store = store(dir).await;
-    super::super::startup_restore::locate_moved(&args, &store)
-        .await
-        .unwrap();
+    locate(&args, &store).await;
     let (placement, files) = open_placement(&args).unwrap();
     // Nothing is taken for new, and no Machine may do anything.
     assert!(placement.snapshot().unavailable);
@@ -408,10 +527,8 @@ async fn a_ledger_that_cannot_be_read_for_a_moment_is_connected_once_it_can() {
     move_ledger(&aside, &state(dir));
 
     let home = open(dir).await;
-    let domains = connect(Some(&store), &placement, files, &home.service)
-        .await
-        .unwrap();
-    for domain in LIVE {
+    let domains = connected(&store, &placement, files, &home).await;
+    for domain in DOMAINS {
         // Asked for the place it already has, a move only looks again.
         for wait in [0, 1_100] {
             tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
@@ -510,7 +627,7 @@ fn stop_during_a_move(dir: &Path, domain: Domain, target: Target, cut: bool) -> 
 
 #[test]
 fn a_stop_during_a_move_is_settled_by_the_next_start() {
-    for domain in LIVE {
+    for domain in DOMAINS {
         for target in [Target::Main, Target::Home] {
             for cut in [false, true] {
                 let case = format!("{domain:?} to {target:?}, cut {cut}");

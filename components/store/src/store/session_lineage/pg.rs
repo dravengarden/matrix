@@ -701,7 +701,9 @@ pub(in crate::store) async fn purge_deleted_pg(
 ) -> Result<u64> {
     let now_ms = Utc::now().timestamp_millis();
     let days = i32::try_from(retention_days).unwrap_or(3);
-    let guards = crate::store::session_work::work_purge_guards();
+    let guards = crate::store::session_work::work_purge_guards(
+        &crate::store::session_work::MovedWork::default(),
+    );
     let (mut tx, purging, prepared) =
         lock_purge_candidates_pg(store, storage, days, &guards, now_ms).await?;
 
