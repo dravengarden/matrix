@@ -132,9 +132,10 @@ impl Hub {
         !by.is_owner() && self.unasked(s, cmid) == Unasked::Held
     }
 
-    /// Whether a program retries a prompt that nobody asked for. Such a retry
+    /// Whether a program retries a prompt that nobody asked for, or has nothing
+    /// to retry, for example while the prompt still counts as on its way. That
     /// is decided on before anything prepares a worker for it.
-    pub fn retries_unasked(
+    pub fn retry_decides_first(
         &self,
         session_id: &str,
         caller: &crate::prompt_origin::RequestCaller,
@@ -155,12 +156,13 @@ impl Hub {
                 .cmid
         };
         let cmid = match self.plan_retry(session_id, caller, resolved_original.cloned()) {
-            Retry::Nothing => None,
+            Retry::Nothing => return true,
             Retry::SendHead => queued(None),
             Retry::SendQueued(id) => queued(Some(id)),
             Retry::Again { cmid, .. } => Some(cmid),
         };
-        cmid.as_deref().is_some_and(is_unasked)
+        // Without a prompt in the queue there is nothing to retry either.
+        cmid.as_deref().is_none_or(is_unasked)
     }
 
     /// The end of the message ID of a retry by `caller` of the prompt `cmid`:

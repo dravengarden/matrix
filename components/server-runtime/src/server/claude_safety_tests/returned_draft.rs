@@ -145,6 +145,19 @@ async fn a_program_does_not_restart_a_failing_session_from_its_queue() {
     assert_eq!(machine.overlapping(), 0);
 }
 
+/// The agent repeats the last prompt that it got, as every agent does.
+async fn shows(controller: &HubController, machine: &Machine) {
+    let last = machine.delivered().pop().unwrap();
+    machine.echo("claude", &last.id, &last.text);
+    let shown = async {
+        while controller.hub().last_user_prompt_cmid("claude") != Some(last.id.clone()) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let limit = Duration::from_secs(30);
+    tokio::time::timeout(limit, shown).await.unwrap();
+}
+
 #[tokio::test]
 async fn a_program_does_not_retry_a_failing_automatic_prompt_again_and_again() {
     let directory = tempfile::tempdir().unwrap();
@@ -154,17 +167,41 @@ async fn a_program_does_not_retry_a_failing_automatic_prompt_again_and_again() {
     controller.submit("claude", "hello", "hello").await;
     assert!(machine.wait_for(1).await, "{}", controller.explain().await);
     let hub = &controller.hub();
-    due(hub, "timer").await;
-    machine.finish("claude");
-    assert!(machine.wait_for(2).await, "{}", controller.explain().await);
     fails(&controller, &machine).await;
 
     let retry = |caller: &RequestCaller| {
         let retried = retry_turn_command(controller.state(), caller, "claude", None);
         assert_eq!(retried, Ok(()));
     };
-    retry(&RequestCaller::Automation);
+    // The agent did not show the prompt, so nothing is there to retry.
+    let launches = machine.launches();
+    for _ in 0..3 {
+        retry(&RequestCaller::Automation);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    assert_eq!(machine.launches(), launches, "no worker without a prompt");
+
+    controller.submit("claude", "again", "again").await;
+    assert!(machine.wait_for(2).await, "{}", controller.explain().await);
+    due(hub, "timer").await;
+    machine.finish("claude");
     assert!(machine.wait_for(3).await, "{}", controller.explain().await);
+    shows(&controller, &machine).await;
+    fails(&controller, &machine).await;
+
+    // It asks again and again.
+    let asks_until = async |caller: &RequestCaller, count: usize| {
+        for _ in 0..600 {
+            retry(caller);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            if machine.delivered().len() >= count {
+                return;
+            }
+        }
+        panic!("{}", controller.explain().await);
+    };
+    asks_until(&RequestCaller::Automation, 4).await;
+    shows(&controller, &machine).await;
     fails(&controller, &machine).await;
 
     let launches = machine.launches();
@@ -174,12 +211,11 @@ async fn a_program_does_not_retry_a_failing_automatic_prompt_again_and_again() {
     }
     assert_eq!(
         (machine.launches(), machine.settled().await.len()),
-        (launches, 3)
+        (launches, 4)
     );
-    retry(&RequestCaller::Person);
-    assert!(machine.wait_for(4).await, "{}", controller.explain().await);
+    asks_until(&RequestCaller::Person, 5).await;
     let sent = machine.settled().await;
     let texts: Vec<_> = sent.iter().map(|sent| sent.text.as_str()).collect();
-    assert_eq!(texts, ["hello", "timer", "timer", "timer"]);
+    assert_eq!(texts, ["hello", "again", "timer", "timer", "timer"]);
     assert_eq!(machine.overlapping(), 0);
 }

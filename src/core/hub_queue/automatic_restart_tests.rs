@@ -528,15 +528,18 @@ fn only_a_queued_automatic_prompt_of_a_failed_claude_session_is_limited() {
 /// The worker takes the prompt, shows it, and fails. Returns its text.
 fn fails_with(hub: &Hub, rx: &mut Sent) -> Option<String> {
     let req = rx.try_recv().ok()?;
+    let (text, cmid) = (req.text.clone(), req.cmid.clone());
+    // The dispatcher is done with it before the turn ends.
+    drop(req);
     hub.set_status(S, Status::Starting, None);
     hub.set_status(S, Status::Busy, None);
     let update = serde_json::json!({
         "sessionUpdate": "user_message_chunk",
-        "content": {"type": "text", "text": req.text},
+        "content": {"type": "text", "text": text},
     });
-    hub.push_tagged(S, Event::Update { update }, req.cmid.clone());
+    hub.push_tagged(S, Event::Update { update }, cmid);
     hub.set_status(S, Status::Crashed, Some("exit 1".into()));
-    Some(req.text.clone())
+    Some(text)
 }
 
 /// Who retried it before does not hide what the prompt is.
@@ -556,7 +559,7 @@ fn a_program_retries_an_automatic_prompt_of_a_failed_session_once() {
         let text = fails_with(&hub, &mut rx);
         assert!(text.is_some() && hub.automatic_restart(S).is_none());
         for _ in 0..2 {
-            assert!(hub.retries_unasked(S, program, None));
+            assert!(hub.retry_decides_first(S, program, None));
             hub.retry_turn(S, program, None);
             assert_eq!(fails_with(&hub, &mut rx), text, "the one start");
             assert!(!wake(&hub, 9), "it counts for all others");
@@ -566,7 +569,7 @@ fn a_program_retries_an_automatic_prompt_of_a_failed_session_once() {
             }
             assert!(rx.try_recv().is_err());
             assert!(queued(&hub).is_empty(), "what is refused is not queued");
-            assert!(!hub.retries_unasked(S, PERSON, None));
+            assert!(!hub.retry_decides_first(S, PERSON, None));
             hub.retry_turn(S, PERSON, None);
             hub.lift_automatic_hold(S);
             assert_eq!(fails_with(&hub, &mut rx), text, "the owner's retry");
@@ -586,9 +589,31 @@ fn a_retry_of_a_message_or_by_another_provider_is_not_limited() {
         }
         let text = fails_with(&hub, &mut rx);
         for _ in 0..3 {
-            assert!(!hub.retries_unasked(S, &RequestCaller::Automation, None));
+            assert!(!hub.retry_decides_first(S, &RequestCaller::Automation, None));
             hub.retry_turn(S, &RequestCaller::Automation, None);
             assert_eq!(fails_with(&hub, &mut rx), text, "{provider}");
         }
     }
+}
+
+/// The failure can be known before the dispatcher is done with the prompt.
+/// Then there is nothing to retry yet, and no worker is prepared for that.
+#[test]
+fn a_retry_by_a_program_that_has_nothing_to_send_prepares_no_worker() {
+    let program = &RequestCaller::Automation;
+    let (hub, mut rx) = session("claude-code");
+    // The agent has not shown any prompt, and none waits.
+    assert!(hub.retry_decides_first(S, program, None));
+    send(&hub, "hello");
+    let on_its_way = rx.try_recv().unwrap();
+    let update = serde_json::json!({
+        "sessionUpdate": "user_message_chunk",
+        "content": {"type": "text", "text": "hello"},
+    });
+    hub.push_tagged(S, Event::Update { update }, on_its_way.cmid.clone());
+    hub.set_status(S, Status::Crashed, Some("exit 1".into()));
+    assert!(hub.retry_decides_first(S, program, None));
+    assert!(!hub.retry_decides_first(S, PERSON, None));
+    hub.retry_turn(S, program, None);
+    assert!(rx.try_recv().is_err());
 }

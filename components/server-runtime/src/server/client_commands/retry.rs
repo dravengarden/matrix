@@ -3,14 +3,15 @@ use super::*;
 use crate::prompt_origin::{DeliveryOrigin, RequestCaller};
 
 /// Prepare a worker for the retry. If a program retries a prompt that nobody
-/// asked for, the dispatcher does it, once the retry is not refused.
+/// asked for, the dispatcher does it, once the retry is not refused. A retry
+/// by a program that finds nothing to send starts no worker either.
 pub(super) fn prepare(
     state: &AppState,
     caller: &RequestCaller,
     session_id: &str,
     original: Option<&(String, DeliveryOrigin)>,
 ) -> Result<(), String> {
-    if !(state.hub).retries_unasked(session_id, caller, original) {
+    if !(state.hub).retry_decides_first(session_id, caller, original) {
         state.supervisor.prepare_session(session_id)?;
     }
     Ok(())
