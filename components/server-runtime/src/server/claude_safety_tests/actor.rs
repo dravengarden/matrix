@@ -2,6 +2,7 @@
 //! the real Hub, a real ledger and the Machine of these tests. Sessions of
 //! Claude do not leave through the lane, so their cases ask the handler itself.
 mod evidence;
+mod notices;
 mod refusals;
 mod renamed;
 mod supervised;
@@ -33,7 +34,8 @@ use super::{
 use crate::{
     actor_ledger::EffectOutcome,
     actor_runtime::{
-        ACCOUNT_REFUSED, EffectHandler as _, EffectHandlers, EffectReply, EffectRequest, Turn,
+        ACCOUNT_REFUSED, EffectHandler as _, EffectHandlers, EffectReply, EffectRequest, PASSES,
+        Turn,
         tests::{Backend, Executor, Host, open, request},
     },
     machine_protocol::MachineCapacity,
@@ -393,8 +395,8 @@ async fn a_notice_of_a_session_that_was_taken_over_waits() {
     assert!(machine.settled().await.is_empty());
 
     hub.set_handoff_resumed("s", true);
-    // Now it is offered. The handler refuses notices for good until
-    // the actor has their leases.
+    // Now it is offered. The handler refuses it for good, because no work has
+    // told it.
     for _ in 0..500 {
         if state(&actors.host, "s").came_back.is_some() {
             break;
@@ -756,12 +758,17 @@ async fn a_prompt_cut_at_any_step_is_never_sent_twice() {
 /// One prompt of `session` that the actor decided to send, for the handler.
 async fn decided(host: &Host, session: &str, id: &str) -> EffectRequest {
     give(host, session, &format!("client/{id}"), &submit(id)).await;
+    leaving(host, session, Origin::Owner)
+}
+
+/// The prompt that leaves now, as `by` sends it.
+fn leaving(host: &Host, session: &str, by: Origin) -> EffectRequest {
     let state = state(host, session);
     let sent = state.sent.expect("the prompt leaves");
     let payload = json!({
         "kind": KIND, "session": session, "generation": 1, "epoch": sent.epoch,
         "item": sent.item.id, "cmid": sent.item.cmid, "requested": sent.requested,
-        "origin": sent.item.origin, "by": Origin::Owner,
+        "origin": sent.item.origin, "by": by,
     });
     EffectRequest {
         effect_id: format!("session/{session}/prompt/1/{}", sent.epoch),
