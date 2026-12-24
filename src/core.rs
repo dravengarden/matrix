@@ -3282,14 +3282,7 @@ impl Hub {
                 .provider_reload_rollbacks
                 .lock()
                 .remove(session_id);
-            // The per-session sync states die with the session. Their dedupe
-            // sets must not keep growing for ids no client can replay any more.
-            {
-                let mut sync = self.inner.sync.lock();
-                sync.remove(&format!("queue:{session_id}"));
-                sync.remove(&format!("mobile-review:{session_id}"));
-                self.forget_stored_rows(session_id);
-            }
+            self.forget_sync_states(session_id);
             if persist && let Some(tx) = self.inner.store_tx.as_ref() {
                 if self.output_is_abandoned(session_id) {
                     self.mark_output(session_id, MovedMark::Abandon);
