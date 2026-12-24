@@ -866,7 +866,8 @@ actor, and forgets them after 30 days. So every ID starts with
 
 | Command | Operation ID after the prefix |
 | --- | --- |
-| Send, steer, interrupt, edit, reorder, hold, cancel, answer a question | `client/<cmid or request ID>` |
+| Send, steer, interrupt, edit, reorder, hold, cancel, answer a question | `client/<command>/<cmid>`: one message ID can name a draft and then a prompt. Without one `request/<new ID>` |
+| Prompt of the superagent | `client/<cmid>` |
 | Rename, configure, clear, fork, handoff | `request/<ID>`; a Controller-made ID if the client has none |
 | Decision of the transcript | `inbox/<source>` |
 | Observation of a worker | `worker/<epoch>/<number>` |
@@ -1168,7 +1169,7 @@ Where the actor checks it:
 | H1 | The worker is starting, crashed or in a turn; it stopped, and nobody may revive it | `hub_queue::gate`, `drain_head_inner` | Rules | `Gate::status`, `revive` | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, `random_commands_decide_the_same_as_in_the_hub` |
 | H2 | Another prompt is in flight or on its way | `gate` | Rules | `Gate::free`; an unconfirmed prompt counts as well | `random_commands_decide_the_same_as_in_the_hub`, `an_unconfirmed_prompt_holds_the_queue_until_there_is_evidence` |
 | H3 | In the Trash, or on its way there | `gate`, `refuse_trashed` | Rules | `Gate::trashed`; the handler asks again | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, `a_session_reserved_for_the_trash_sends_nothing` |
-| H4 | An interrupting message owns the next turn | `gate`, `dispatch_interrupt_once` | Rules | `Gate::delivery_hold` | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, `random_commands_decide_the_same_as_in_the_hub` |
+| H4 | An interrupting message owns the next turn | `gate`, `dispatch_interrupt_once` | Rules | `Gate::delivery_hold` | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, `random_commands_decide_the_same_as_in_the_hub`, `an_interrupt_that_nobody_confirms_holds_the_queue_until_a_person_releases_it` |
 | H5 | A Clear runs | `gate` | Rules | `Gate::clearing` | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, Slice 5 `a_clear_holds_the_queue_until_the_transcript_is_empty` |
 | H6 | The conversation moves to another session | `gate` | Rules | `Gate::moving` | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, Slice 5 `a_handoff_holds_the_queue_until_it_ends` |
 | H7 | A native fork is being prepared | `gate`, `dispatch_interrupt_once` | Rules | `Gate::fork_staging` | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, Slice 5 `a_fork_holds_the_queue_until_it_ends` |
@@ -1333,8 +1334,10 @@ session lists and the Agent API ask it, most of them through `session_info`.
   for the main Store.
 - `nobody_takes_the_session_of_an_actor_for_idle` compares the readers for a
   session of the Hub and one of an actor in the same state.
-- The rows themselves are not in the view. The Agent API refuses to read them, and
-  a client gets no queue instead of an empty one (condition 11).
+- The rows themselves, with their texts, are beside the view (`ActorRows`). The
+  Agent API and the clients read them there (condition 11). While they are not
+  known, the Agent API refuses to read them, and a client gets no queue instead of
+  an empty one.
 - A child that failed to start is not retired by itself while an actor has it.
 
 The retry has no path of its own: it takes one turn of H25 and H28 and passes
@@ -1359,8 +1362,9 @@ Conditions for the tests and for the lane, decided on 2026-12-23:
    settlement of a handoff (`session_context::settlement`) moves the notices of
    the Hub's queue and does not see those of an actor. Until Slice 5 moves them,
    a session that was taken over must not have its original retired while its
-   actor has a notice, so this prevents the first move. The calls that steer, the Trash of `library` and the superagent do not
-   give it their commands yet; `session_actor::reports::supervise` is the way for
+   actor has a notice, so this prevents the first move. The calls that steer give
+   it their commands. The Trash of `library` and the superagent do not yet;
+   `session_actor::reports::supervise` is the way for
    the superagent.
 6. A prompt that the worker returns after the Machine accepted it goes back to
    the actor, not into the Hub's queue. The worker's report is acknowledged only
@@ -1403,6 +1407,113 @@ Conditions for the tests and for the lane, decided on 2026-12-23:
     the Hub. Before the first move each one goes to the actor or refuses its
     session, and none can send a prompt past the actor. The client and the Agent API
     then show the actor's rows with their texts.
+
+    The inventory, decided on 2026-12-24. A command of a client is turned into a
+    command of the actor where it enters (`client_commands::actor`: the socket, the
+    Agent API and the prompt route of a session). Behind that, each function of the
+    Hub that changes rows refuses the session itself, whoever calls it, so a
+    forgotten caller queues and sends nothing.
+
+    | Functions of the Hub | What a client's command becomes | Why |
+    | --- | --- | --- |
+    | `submit_inner` (`submit`), `add_draft_with_origin`, `edit_queued`, `remove_queued`, `clear_queue`, `reorder_queue`, `queued_to_draft`, `edit_draft`, `remove_draft`, `clear_drafts`, `reorder_drafts`, `schedule_draft`, `unschedule_draft`, `activate_draft_with_front`, `stage_regular_draft_activation`, `activate_all_drafts`, `set_paused`, `set_queue_editing_with_token`, `release_queue_editing_if_epoch` | The command of the same name | The rules have each of them, compared with the Hub at random |
+    | `force_submit_with_provenance`, `drain_now`, `retry_turn` | `SubmitFirst` | Placing and sending are one commit, where the Hub takes two steps |
+    | `promote_queued`, `request_send_queued_as`, `hold_queued`, `held_send_replay` | `SendNow` | A send that has to wait comes back to the front with its request |
+    | `withdraw_queued_by_cmid`, `cancel_steered`, `drop_unsteered` | `CancelQueued` | One command also finds a prompt on its way |
+    | `reserve_recovery_draft_activation`, `begin_durable_recovery_draft_activation`, `commit_recovery_draft_activation` | `SendDraft` | One commit needs no reservation |
+    | `fire_scheduled_draft_at`, `take_due_deferred_drafts`, `lift_hold` | None: the actor's own wakes and reports | The Hub has no timer for these drafts |
+    | `wrap_up_queued_row`, `activate_draft_wrap_up`, `front_submit_with_outcome`, `try_enqueue_wrap_up_hint`, `validate_recovery_draft_for_wrap_up` | Refused | The actor cannot fence a hint to a turn yet. Only Antigravity has wrap-up, so none of its sessions moves before that |
+    | `reserve_steer_source`, `commit_steer_reservation` | `Steer`, then `Steered` | The row is held under the ID of the operation until the worker has answered |
+    | `publish_delivery_hold`, `dispatch_interrupt_once` | `HoldDelivery`, `ReplaceTurn`, `ReleaseDelivery` | The hold and the prompt that ends it are commits of the actor |
+    | `move_draft`, `with_restored_draft`, `reserve_draft_for_transfer`, `stage_atomic_draft_removal`, `stage_atomic_draft_restore`, `snapshot_for_staged_transfer`, `commit_durable_draft_transfer`, `remove_draft_if_unchanged` | Refused | Two owners take part: another session or `library` (Slice 5) |
+    | `submit_context`, managed prompts, `submit_plain`, wakeups and notices through `submit_inner`, `remove_queued_by_cmid` | Refused | They move with the leases (Slice 5) |
+    | `requeue_dispatch_inner`, `retry_held_for_editing`, `end_explicit_intent`, `explicit_head` | None | A returned prompt goes to the actor by `end_actor_prompt`; maintenance has the actor's own heads |
+    | `queue_facts`, `drain_decision`, `drain_head_inner`, `only_unasked_rows`, `queue_row`, `head_command`, `restore_dispatch_intent`, `prompt_already_accepted_excluding_draft`, `settle_restored_cancels`, `drop` (two) | None | Parts of the functions above, or no rows are left to find |
+
+    A refusal has a plain reason and changes nothing. Widgets, the external intake
+    and automations that add a prompt or a draft themselves are refused as well
+    until Slice 5 gives them the actor.
+
+    **What a client hears.** The answer comes after the commit. A command that the
+    ledger could not store is refused, and the text stays in the composer. If the
+    answer of the actor was lost, the Controller asks once more with the same
+    operation ID, and after that whether the ledger has the ID. If nobody can say,
+    the client hears that the result is not known, and nothing is confirmed. A
+    repeat shows the rows again, so a client also sees a commit whose answer was
+    lost. The prompt route answers 503 then and keeps no result, so the same
+    request can be made again.
+
+    **A message for the running turn.** The actor remembers what the Controller
+    does with the worker, so that no message goes two ways:
+
+    - *Steer.* `Steer` uses up the message ID and holds the queued row, if there
+      is one, before the worker hears of it. After the answer the row leaves, or
+      it is free again. If the answer is not known, the row stays held. Nothing
+      sends it again; a person can remove it.
+    - *Interrupt.* `HoldDelivery` stops the queue before the turn is cancelled.
+      `ReplaceTurn` ends the hold and sends the message in one commit, also in a
+      pause. It is refused until the actor has heard that the turn ended, and the
+      Controller asks again for ten seconds. If the cancel was not confirmed, the
+      queue stays held until somebody releases it, as in the Hub. A crash between
+      both leaves it held too.
+    - A second operation is refused while one holds the session.
+    - If the ledger does not store the first of these commits, the worker hears
+      nothing.
+
+    **Known differences from the Hub:**
+
+    - A prompt that comes back keeps its item ID.
+    - Somebody who changes a queued prompt of another author, or makes a draft of
+      it, becomes its author, and it loses its message ID. Clients take another
+      way in the Hub (`apply_or_preview_owner_notice_withdrawal`). There an edit
+      by somebody else than the owner changes the author too, but the message ID
+      stays. An edit by the owner and a move to the drafts keep the old author.
+      An edited wakeup or scheduled draft keeps its ID on every way, so it still
+      waits after a failed automatic start.
+    - Cancelling the row that is open in an editor closes that editor.
+    - A queued prompt that may have joined a turn cannot be edited. The Hub lets
+      a client change its text, and holds the row all the same. Test:
+      `a_queued_prompt_joins_the_turn_once_or_stays_where_it_was`.
+    - A repeated Send of a prompt that the actor had and that is gone is confirmed.
+      It does not run again.
+    - Send now for an account that is held leaves the queue, is refused by the
+      dispatcher and comes back to the front with its request.
+    - A Send now that is repeated after it took effect is answered as handled. The
+      Hub has a receipt only for one that was held.
+    - If the running turn cannot be stopped for a prompt, the client hears that,
+      but the command is not refused: the prompt is stored.
+    - A Send now that is too old is refused as too old, also when it was handled
+      before.
+
+    Tests:
+
+    - `no_command_of_the_hub_touches_the_rows_of_an_actors_session` calls each
+      function that refuses with rows that somebody left in the Hub, and once more
+      for a session of the Hub, where the same call has to do something.
+      `every_function_that_refuses_is_called_here` keeps its list complete, and
+      `every_command_of_the_hub_refuses_the_session_of_an_actor` compares it with
+      the list of the readers.
+    - `random_commands_of_a_client_do_the_same_for_both_kinds_of_session` gives the
+      same commands of a client to a session of the Hub and one of an actor, for
+      `codex` and `claude-code`, and compares the rows that a client sees and the
+      prompts that leave.
+    - `a_new_process_shows_the_same_rows`, `a_repeated_command_has_one_effect`,
+      `many_clients_at_once_send_one_prompt_and_queue_each_other_once`,
+      `a_send_now_for_a_held_account_waits_with_its_request`,
+      `a_ledger_that_fails_queues_nothing_anywhere_and_the_client_hears_so`,
+      `a_repeat_shows_the_rows_that_the_hub_did_not_hear_of`,
+      `a_prompt_waits_in_a_pause_until_somebody_sends_it`,
+      `what_an_actor_does_not_offer_is_refused_with_a_reason`,
+      `a_saved_prompt_is_not_kept_twice_and_leaves_only_as_a_new_one`,
+      `without_a_way_to_the_actor_nothing_is_queued`.
+    - For both kinds of session, with a fake worker:
+      `a_queued_prompt_joins_the_turn_once_or_stays_where_it_was`,
+      `a_row_that_did_not_join_the_turn_is_free_again`,
+      `a_message_id_reaches_the_agent_in_one_way`,
+      `a_message_that_ends_the_turn_is_next_and_passes_a_pause`,
+      `an_interrupt_that_nobody_confirms_holds_the_queue_until_a_person_releases_it`;
+      and `nothing_reaches_the_turn_if_the_ledger_does_not_take_it`.
+    - `the_rows_of_an_actors_session_read_like_those_of_the_hub` for the Agent API.
 
 What the drains of an actor do not cover yet, each to be closed before the first
 move:

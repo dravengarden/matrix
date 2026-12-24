@@ -301,6 +301,13 @@ async fn dispatch(
                 )
                     .into_response();
             }
+            if service.state.hub.is_actor_session(&existing_id) {
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({"error": crate::core::ACTOR_REFUSAL})),
+                )
+                    .into_response();
+            }
             service.state.hub.submit(
                 &existing_id,
                 prompt,

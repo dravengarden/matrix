@@ -155,6 +155,9 @@ impl Hub {
         content_origin: Option<crate::prompt_origin::DeliveryOrigin>,
         initiator: crate::prompt_origin::DeliveryOrigin,
     ) -> PromptAdmission {
+        if self.refuses_actor(session_id, cmid.as_deref()) {
+            return PromptAdmission::Rejected;
+        }
         if self.is_managed_child(session_id)
             || self.is_automation_run(session_id)
             || self.reject_reserved_notice_cmid(session_id, cmid.as_deref())
@@ -343,7 +346,9 @@ impl Hub {
         initiator: crate::prompt_origin::DeliveryOrigin,
         wakeup: Option<hub_wakeup::FiredWakeup>,
     ) -> PromptAdmission {
-        if !managed && self.refuse_controlled_session(session_id) {
+        if self.refuses_actor(session_id, cmid.as_deref())
+            || !managed && self.refuse_controlled_session(session_id)
+        {
             return PromptAdmission::Rejected;
         }
 
@@ -355,6 +360,10 @@ impl Hub {
         // automation, delegated agents, legacy rows, and internal notices stay
         // in the unattended streak.
         let owner_turn = dispatch_origin.is_owner();
+        let own = matches!(
+            initiator,
+            crate::prompt_origin::DeliveryOrigin::Cowboy { .. }
+        );
         let wired = self.inner.dispatch_tx.lock().is_some();
         let mut dispatch = None;
         let mut tell_hold = false;
@@ -372,11 +381,7 @@ impl Hub {
                 tracing::error!(session_id, "prompt ingress requires resident admission");
                 return PromptAdmission::Rejected;
             }
-            if !matches!(
-                &initiator,
-                crate::prompt_origin::DeliveryOrigin::Cowboy { .. }
-            ) && self.reject_reserved_trash_mutation(s, cmid.as_deref())
-            {
+            if !own && self.reject_reserved_trash_mutation(s, cmid.as_deref()) {
                 return PromptAdmission::Rejected;
             }
             if wakeup.is_some_and(|fired| !fired.is_current(s)) {
@@ -430,11 +435,7 @@ impl Hub {
                 // Never an owner send (account gates); a prompt Cowboy
                 // submitted by itself (a wakeup, a notice) is no user
                 // request either and never gains a Pause bypass.
-                let explicit = !managed
-                    && !matches!(
-                        initiator,
-                        crate::prompt_origin::DeliveryOrigin::Cowboy { .. }
-                    );
+                let explicit = !managed && !own;
                 dispatch =
                     Some(self.begin_direct_dispatch(session_id, s, row, explicit, initiator));
                 if managed {
@@ -487,6 +488,9 @@ impl Hub {
     /// interleaved removal or reorder can never wake the worker for another
     /// prompt.
     pub fn wake_queued_call_notice(&self, session_id: &str, completion_id: &str) -> bool {
+        if self.refuses_actor(session_id, None) {
+            return false;
+        }
         if self.inner.dispatch_tx.lock().is_none() {
             return false;
         }
@@ -547,6 +551,9 @@ impl Hub {
     /// the queue update so startup recovery does not replay it. A row being
     /// steered into the running turn stays: it may already be delivered.
     pub fn withdraw_queued_by_cmid(&self, session_id: &str, cmid: &str) -> bool {
+        if self.refuses_actor(session_id, None) {
+            return false;
+        }
         let (removed, settled) = {
             let mut sessions = self.inner.sessions.lock();
             let Some(s) = sessions.get_mut(session_id) else {

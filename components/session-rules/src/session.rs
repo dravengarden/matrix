@@ -5,6 +5,7 @@
 //! The state keeps no text. An item is named by its ID, and its text is a row
 //! that the caller stores in the same commit ([`Effect::Put`], [`Effect::Drop`]).
 
+mod delivery;
 mod items;
 mod lists;
 mod sending;
@@ -220,6 +221,14 @@ pub enum Command {
         /// Given by the call or run that owns the conversation.
         managed: bool,
     },
+    /// Put a new prompt first, whatever waits. It may leave through a pause.
+    SubmitFirst {
+        new: New,
+        origin: Option<Origin>,
+        by: Origin,
+        /// Send it at once if no turn runs. The caller stops one that does.
+        now: bool,
+    },
     EditQueued {
         id: String,
         text: Text,
@@ -299,12 +308,24 @@ pub enum Command {
     Pause {
         on: bool,
     },
+    /// Nothing else leaves until the message of this operation, which ends the
+    /// running turn, did. The operation is its message ID.
     HoldDelivery {
-        operation: Option<String>,
+        operation: String,
+    },
+    /// The turn goes on, or a person decided so.
+    ReleaseDelivery {
+        operation: String,
+    },
+    /// The turn is over: the message that ended it takes the next one.
+    ReplaceTurn {
+        new: New,
+        by: Origin,
     },
     /// Hold an item for the operation that steers it into the running turn.
+    /// Without an item, a message of its own joins the turn.
     Steer {
-        id: String,
+        id: Option<String>,
         operation: String,
     },
     /// The operation ended. The agent has the text, or certainly not.
@@ -462,6 +483,8 @@ pub enum Event {
     Parked { id: String },
     /// Scheduled drafts came due in the Trash. They are ordinary drafts now.
     TimersMissed,
+    /// Whoever holds an item for editing gives it back with this number.
+    Editing { epoch: u64 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -578,6 +601,12 @@ impl Turn<'_> {
                 front,
                 managed,
             } => self.submit(new, origin, by, front, managed),
+            Command::SubmitFirst {
+                new,
+                origin,
+                by,
+                now,
+            } => self.submit_first(new, origin, by, now),
             Command::EditQueued { id, text, by } => self.edit_queued(&id, text, by),
             Command::RemoveQueued { id } => self.remove_queued(&id),
             Command::CancelQueued { cmid } => self.cancel_queued(&cmid),
@@ -612,14 +641,17 @@ impl Turn<'_> {
                 self.pause(on);
                 Ok(())
             }
-            Command::HoldDelivery { operation } => {
-                self.s.delivery_hold = operation;
-                if self.s.delivery_hold.is_none() {
-                    self.drain_automatic();
-                }
-                Ok(())
-            }
-            Command::Steer { id, operation } => self.steer(&id, operation),
+            Command::HoldDelivery { operation } => self.hold_delivery(operation),
+            Command::ReleaseDelivery { operation } => self.release_delivery(&operation),
+            Command::ReplaceTurn { new, by } => self.replace_turn(new, by),
+            Command::Steer {
+                id: Some(id),
+                operation,
+            } => self.steer_item(&id, operation),
+            Command::Steer {
+                id: None,
+                operation,
+            } => self.steer_new(&operation),
             Command::Steered {
                 operation,
                 delivered,

@@ -13,11 +13,12 @@ use tokio::{
     time::{Instant, sleep_until},
 };
 
-use super::{Command, PREFIX, Refused, Reply, Text, give, load, queue::now_ms, view};
+use super::{Command, PREFIX, Refused, Reply, State, Text, give, load, queue::now_ms, shown, view};
 use crate::{
     actor_runtime::{ActorPackExecutor, ActorRuntimeHost},
     core::{ActorFacts, ActorReport, Hub, Late},
     matrix_session_rules::session::Command as Rule,
+    server::QUEUE_EDIT_RECONNECT_GRACE,
     session_rows as rows,
     superagent::DispatchContext,
 };
@@ -125,13 +126,39 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Reports<B, E> {
             let actor = format!("{PREFIX}{session}");
             match self.host.actor_state(&actor, &self.scope).and_then(load) {
                 Ok(state) => {
-                    let view = view(&session, generation, &state);
-                    self.hub.show_read_actor(&session, view);
+                    let seen = view(&session, generation, &state);
+                    self.hub.show_read_actor(&session, seen);
+                    self.release_edit(&session, &state);
+                    let texts = |db: &_| shown::texts(db, self.host.cas(), &session);
+                    // Clients get no queue rather than one without its texts.
+                    match self.host.ledger().read(texts) {
+                        Ok(texts) => {
+                            let rows = shown::rows(&state, texts);
+                            self.hub.show_read_actor_rows(&session, rows);
+                        }
+                        Err(error) => {
+                            tracing::error!(session, %error, "texts cannot be read");
+                        }
+                    }
                 }
                 Err(error) => tracing::error!(session, %error, "a session actor cannot be read"),
             }
         }
         Ok(())
+    }
+
+    /// No client of the process before holds an item any more, unless it comes
+    /// back and takes it again.
+    fn release_edit(&self, session: &str, state: &State) {
+        let Some(open) = &state.editing else {
+            return;
+        };
+        let (hub, session) = (self.hub.clone(), session.to_owned());
+        let (id, epoch) = (open.id.clone(), state.editing_epoch);
+        tokio::spawn(async move {
+            tokio::time::sleep(QUEUE_EDIT_RECONNECT_GRACE).await;
+            hub.release_actor_edit(&session, id, epoch);
+        });
     }
 
     fn hear(&mut self, heard: ActorReport) {

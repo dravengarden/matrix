@@ -56,7 +56,9 @@ pub use hub_actor_evidence::ActorEvidence;
 pub use hub_actor_prompt::{
     ATTEMPT_TAKEN, ActorPrompt, ActorPromptEnd, ActorPromptWait, Of, attempt_cmid, is_attempt_cmid,
 };
-pub use hub_actor_sessions::{ActorFacts, ActorReport, ActorView, ActorWay, Late};
+pub use hub_actor_sessions::{
+    ACTOR_REFUSAL, ActorFacts, ActorReport, ActorRow, ActorRows, ActorView, ActorWay, Late,
+};
 mod hub_dispatch_origin;
 pub use hub_dispatch_origin::RetainedOwnerPrompts;
 mod hub_in_flight;
@@ -95,8 +97,8 @@ mod hub_queue;
 pub use context_rollover::{KeepaliveInactiveProof, status_allows_sleep};
 pub use hub_queue::{
     HELD_SEND_CLOCK_SKEW_MS, HELD_SEND_REPLAY_HORIZON_MS, HoldOutcome, MAX_HELD_COMMAND_BYTES,
-    PROMPT_CANCEL_UNCERTAIN, PROMPT_CANCELLED, SteerSource, SteerSourceKind, TARGET_RETRY_FIELD,
-    TARGET_WAIT_REASON, next_wait, wait_awaits_target,
+    PROMPT_CANCEL_UNCERTAIN, PROMPT_CANCELLED, Retry, SteerSource, SteerSourceKind,
+    TARGET_RETRY_FIELD, TARGET_WAIT_REASON, next_wait, wait_awaits_target,
 };
 mod hub_superagent;
 mod hub_sync;
@@ -3489,6 +3491,9 @@ impl Hub {
     /// in-flight turn to end, then advances). Persisted and broadcast so every
     /// terminal and a restarted Controller retain the user's decision.
     pub fn set_paused(&self, session_id: &str, paused: bool) {
+        if self.refuses_actor(session_id, None) {
+            return;
+        }
         let (changed, revive_hibernated) = {
             let mut sessions = self.inner.sessions.lock();
             match sessions.get_mut(session_id) {

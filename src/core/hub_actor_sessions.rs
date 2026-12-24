@@ -13,6 +13,11 @@ use crate::{
     prompt_origin::DeliveryOrigin,
 };
 
+#[path = "hub_actor_rows.rs"]
+mod rows;
+pub(in crate::core) use rows::ShownRows;
+pub use rows::{ACTOR_REFUSAL, ActorRow, ActorRows};
+
 /// What the Hub knows of an actor's session.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ActorView {
@@ -27,6 +32,8 @@ pub struct ActorView {
     pub leaving: bool,
     /// The message ID of that prompt.
     pub sent: Option<String>,
+    /// The message that ends the running turn and takes the next one.
+    pub delivery_hold: Option<String>,
     /// The prompt whose turn is not over for the actor.
     pub way: Option<ActorWay>,
     /// Its slot is taken, by that prompt or by one that the worker had.
@@ -84,6 +91,10 @@ pub struct Late {
 pub(super) struct ActorSessions {
     /// None while nobody could read the actor's state yet.
     pub(super) views: HashMap<String, Option<ActorView>>,
+    rows: HashMap<String, ActorRows>,
+    /// See [`Hub::keep_rows_beside_actor`].
+    #[cfg(test)]
+    beside: bool,
     reports: Option<mpsc::UnboundedSender<ActorReport>>,
     /// The Hub's number of what holds a session's slot, and the actor's number
     /// of the same prompt. None: the worker had it before this process.
