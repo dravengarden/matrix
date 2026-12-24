@@ -191,6 +191,7 @@ impl Store {
     async fn complete_index(&self, index: &mut [RestoreIndexRow]) -> Result<()> {
         self.index_moved_transcripts(index).await?;
         self.arrange_sessions(index).await;
+        self.place_restored(index).await?;
         Ok(())
     }
 

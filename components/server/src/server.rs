@@ -952,7 +952,7 @@ async fn start_home_actors(
         principal::start(state.store.as_ref(), &home.service).await;
         matrix_server_runtime::server::doc_translation::start(state.store.as_ref(), &home.service)
             .await;
-        library::start(state.store.as_ref(), &home.service).await;
+        library::start(state.store.as_ref(), &home.service, &state.hub).await;
     }
     matrix_server_runtime::server::session_supervisor::start(
         state,
@@ -972,6 +972,10 @@ async fn start_home_actors(
     let mut effects = notifications::handlers(effects, state);
     if let Some(sessions) = &home.service.sessions {
         effects = sessions.begin(state, effects).await;
+        if let Some(store) = &state.store {
+            let actors = &state.session_maintenance.commands;
+            library::settle_transfers(store, &home.service, &state.hub, actors).await;
+        }
     }
     home.service
         .start_actors(effects, state.shutdown.clone())

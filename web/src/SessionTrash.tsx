@@ -238,7 +238,11 @@ function SessionTrashRow({
           secondary: { noWrap: true, sx: { fontSize: "0.75rem" } },
         }}
       />
-      {!row.sharesDeadline && (
+      {row.kind === "trash-session" && row.session.trash_kept ? (
+        <Typography variant="caption" color="warning.main" sx={{ flexShrink: 0 }}>
+          Kept
+        </Typography>
+      ) : !row.sharesDeadline && (
         <Countdown trashedAt={row.trashedAt} retentionDays={retentionDays} now={now} />
       )}
       <IconButton

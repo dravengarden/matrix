@@ -57,6 +57,7 @@ session_swarm_identity:
 session_swarm_policy:
 session_timer_restart:
 session_tools:
+session_trash_kept:
 session_trashed_with:
 session_trigger:
 session_turn_budget:

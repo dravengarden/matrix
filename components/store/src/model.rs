@@ -306,6 +306,10 @@ pub struct SessionMeta {
     /// Absent for independent Trash moves and cleared on Restore.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trashed_with: Option<String>,
+    /// After a restore from backups only one side had it in the Trash. Nothing
+    /// deletes it until its user has restored it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trash_kept: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_relation: Option<SessionParentRelation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

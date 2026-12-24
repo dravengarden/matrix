@@ -156,6 +156,7 @@ impl Session {
         self.trash_pending = moving;
         (self.meta.trashed_at_ms, self.meta.trashed_with) =
             trashed.map_or((None, None), |trashed| (Some(trashed.at_ms), trashed.with));
+        self.meta.trash_kept &= self.meta.trashed_at_ms.is_some();
         self.meta.closing = closing;
     }
 }
@@ -258,6 +259,15 @@ fn expand_restored_sessions(
     }
     targets.extend(additional);
     Ok(())
+}
+
+/// What is refused until the next start, and why.
+#[derive(Default)]
+pub(super) struct UntilRestart {
+    /// Every change of a folder: nobody knows the folders.
+    folders: std::sync::OnceLock<std::sync::Arc<str>>,
+    /// Every permanent deletion of a session in the Trash.
+    trash: std::sync::OnceLock<std::sync::Arc<str>>,
 }
 
 impl Hub {
@@ -639,10 +649,12 @@ impl Hub {
             {
                 let mut settings = self.inner.settings.lock();
                 for id in &targets {
-                    settings.remove(&format!(
-                        "{}{id}",
-                        settings_keys::SESSION_TRASHED_WITH_PREFIX
-                    ));
+                    for prefix in [
+                        settings_keys::SESSION_TRASHED_WITH_PREFIX,
+                        settings_keys::SESSION_TRASH_KEPT_PREFIX,
+                    ] {
+                        settings.remove(&format!("{prefix}{id}"));
+                    }
                     let session = sessions.get_mut(id).expect("locked session");
                     let _restored = session.settle_trash(Command::Restore);
                 }
@@ -747,6 +759,7 @@ impl Hub {
         }) else {
             return Ok(Vec::new());
         };
+        self.trash_deletion_allowed(&root.meta)?;
         let mut targets = Vec::new();
         for member in cascade_members(&sessions, &root.meta) {
             if !member.closing {
@@ -766,6 +779,37 @@ impl Hub {
             self.broadcast_session_locked(&sessions, id);
         }
         Ok(targets)
+    }
+
+    /// The Trash marks of the sessions could not be compared with the library.
+    /// Until the next start none of them leads to a deletion.
+    pub fn refuse_trash_deletion(&self, reason: std::sync::Arc<str>) {
+        let _ = self.inner.until_restart.trash.set(reason);
+    }
+
+    fn trash_deletion_allowed(&self, meta: &SessionMeta) -> Result<(), String> {
+        if let Some(reason) = self.inner.until_restart.trash.get() {
+            return Err(format!(
+                "Sessions in Trash cannot be deleted permanently until Matrix has restarted \
+                 and checked them: {reason}"
+            ));
+        }
+        if meta.trash_kept {
+            return Err(format!(
+                "\"{}\" cannot be deleted permanently yet: after a backup was restored, only \
+                 one copy had it in Trash. Restore it first, then delete it.",
+                meta.title
+            ));
+        }
+        Ok(())
+    }
+
+    /// Why this session of the Trash may not be deleted permanently now.
+    pub fn check_trash_deletion(&self, session_id: &str) -> Result<(), String> {
+        let sessions = self.inner.sessions.lock();
+        sessions
+            .get(session_id)
+            .map_or(Ok(()), |session| self.trash_deletion_allowed(&session.meta))
     }
 
     pub fn claim_trash_deletion(
@@ -873,9 +917,24 @@ impl Hub {
         self.inner.folder_tx_lock.clone()
     }
 
+    /// The stored folders cannot be read, so the empty tree here is not true.
+    /// Every change of a folder, a place or the Trash is refused until the next
+    /// start: it would overwrite them, or wait in the write queue for ever.
+    pub fn lose_folders(&self, reason: std::sync::Arc<str>) {
+        let _ = self.inner.until_restart.folders.set(reason);
+    }
+
+    pub(super) fn ensure_folders_known(&self) -> Result<(), String> {
+        match self.inner.until_restart.folders.get() {
+            Some(reason) => Err(format!("Folders are unavailable: {reason}")),
+            None => Ok(()),
+        }
+    }
+
     /// Install the Hub-wide folder-transaction fence before draining the store
     /// barrier and running a single-transaction folder-only Trash or Undo.
     pub fn begin_folder_tx(&self) -> Result<FolderTxGuard, String> {
+        self.ensure_folders_known()?;
         let mut active = self.inner.folder_tx_in_flight.lock();
         if *active {
             return Err("Another folder Trash operation is in progress; try again".into());

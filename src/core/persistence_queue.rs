@@ -175,6 +175,7 @@ impl StoreWrite {
                     keys::SESSION_SUBAGENT_PARENT_PREFIX,
                     keys::SESSION_FORK_PREFIX,
                     keys::SESSION_TRASHED_WITH_PREFIX,
+                    keys::SESSION_TRASH_KEPT_PREFIX,
                     keys::SESSION_SIDEBAR_DETACHED_PREFIX,
                 ]
                 .iter()
