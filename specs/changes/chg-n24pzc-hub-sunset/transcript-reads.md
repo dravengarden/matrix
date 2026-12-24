@@ -29,7 +29,7 @@ so every way into the ledger refuses. No release raises either in this slice.
 | 3 | The conditions for a move (idle, position of the worker known, no fork, no Clear) and the open rows are not collected anywhere | `finish` trusts its caller |
 | 4 | No command and no status. The check exists: `matrix transcript-check` | |
 | 5 | No way back | |
-| 6 | Done: `import::MOVABLE` is the list of providers a release may move. It names `codex` only | |
+| 6 | Done: `transcript_source::MOVABLE` is the list of providers a release may move. It names `codex` only | |
 | 7 | `TranscriptTables` are installed in tests only, and the collector of images is not connected to the ledger | |
 | 8 | Done: the anchor reads ask the ledger for a moved session. When it cannot answer, an anchor counts as unknown, not as missing | |
 | 9 | Done: an advance to another agent is refused for a moved session, when it is planned and when it is committed | |

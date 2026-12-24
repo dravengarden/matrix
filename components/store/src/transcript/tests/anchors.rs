@@ -8,15 +8,16 @@ use super::{directory, open_home};
 use crate::actor_ledger::Ledger;
 use crate::store::Store;
 use crate::store::fixtures::{session, try_advance_agent};
-use crate::transcript::import::{Handover, MOVABLE, check_rows, copy, finish};
-use crate::transcript_anchors::anchor_key;
+use crate::store::transcript_source::MOVABLE;
+use crate::transcript::import::{Handover, check_rows, copy, finish};
+use crate::transcript_anchors::{CALL_ANCHOR_UPDATE, SUBAGENT_UPDATE, anchor_key};
 
 fn call(id: &str) -> Value {
-    json!({"sessionUpdate": "cowboy_call", "callId": id})
+    json!({"sessionUpdate": CALL_ANCHOR_UPDATE, "callId": id})
 }
 
 fn child(id: &str, state: &str) -> Value {
-    json!({"sessionUpdate": "cowboy_subagent", "sessionId": id, "state": state, "observedSeq": 3})
+    json!({"sessionUpdate": SUBAGENT_UPDATE, "sessionId": id, "state": state, "observedSeq": 3})
 }
 
 /// Rows with their anchors, as the store writer leaves them.

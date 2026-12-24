@@ -7,7 +7,20 @@ use anyhow::{Context as _, Result, bail};
 use futures::TryStreamExt as _;
 
 use super::{SqliteStorage, StorageBackend, Store, sql};
-use crate::transcript::import::staying;
+
+/// The Providers whose sessions this release may move. A session counts with
+/// every Provider that it ever used. A later release adds the next one.
+/// Everything on Anthropic accounts, and everything that runs the same agent,
+/// comes last and only on the owner's word: `claude-code`,
+/// `matrix-pi-anthropic`, `claude-deepseek`.
+pub const MOVABLE: &[&str] = &["codex"];
+
+/// The first of these Providers that keeps a session in the main Store.
+#[must_use]
+pub fn staying(providers: &[String]) -> Option<&str> {
+    let mut providers = providers.iter().map(String::as_str);
+    providers.find(|provider| !MOVABLE.contains(provider))
+}
 
 /// Everything about a session's transcript beside its rows.
 #[derive(Debug, Clone, PartialEq, Eq)]

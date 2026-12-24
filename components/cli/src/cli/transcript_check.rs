@@ -8,8 +8,8 @@ use serde_json::{Value, json};
 
 use super::model_audit::{StoresArgs, open};
 use crate::store::Store;
-use crate::store::transcript_source::Candidate;
-use cowboy::transcript::import;
+use crate::store::transcript_source::{Candidate, MOVABLE};
+use crate::transcript::import;
 
 #[derive(Args)]
 pub struct TranscriptCheckArgs {
@@ -81,7 +81,7 @@ pub async fn check(args: &TranscriptCheckArgs) -> anyhow::Result<Value> {
     let providers: serde_json::Map<_, _> = providers.collect();
     let mut answer = json!({
         "schema": 1,
-        "movable_providers": import::MOVABLE,
+        "movable_providers": MOVABLE,
         "providers": providers,
     });
     if args.rows {

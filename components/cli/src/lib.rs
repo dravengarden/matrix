@@ -23,7 +23,7 @@ pub use cowboy::{
     provider_info, provider_service, remote_runtime, review_directory, runtime, runtime_router,
     runtime_telemetry, scheduler, send_delivery, serve_args, session_context, session_folders,
     store, subagent_transcripts, superagent, supervisor, task_notifications, telemetry_binding,
-    telemetry_file, transcript_anchors, usage, web_push, worker, worker_execution,
+    telemetry_file, transcript, transcript_anchors, usage, web_push, worker, worker_execution,
     worker_telemetry, workspace,
 };
 #[cfg(any(feature = "full", feature = "machine-host"))]

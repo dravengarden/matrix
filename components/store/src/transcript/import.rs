@@ -27,25 +27,11 @@ use crate::ledger_format::{self, TRANSCRIPTS};
 use crate::persistence::blocks::OpenKind;
 use crate::persistence::take_persisted_cmid;
 use crate::store::Store;
-use crate::store::transcript_source::{OldRow, TranscriptHead};
+use crate::store::transcript_source::{OldRow, TranscriptHead, staying};
 use crate::transcript_anchors::anchor_key;
 
 /// How much of the old rows one step reads, compares and writes.
 const STEP_BYTES: usize = 1024 * 1024;
-
-/// The Providers whose sessions this release may move. A session counts with
-/// every Provider that it ever used. A later release adds the next one.
-/// Everything on Anthropic accounts, and everything that runs the same agent,
-/// comes last and only on the owner's word: `claude-code`,
-/// `matrix-pi-anthropic`, `claude-deepseek`.
-pub const MOVABLE: &[&str] = &["codex"];
-
-/// The first of these Providers that keeps a session in the main Store.
-#[must_use]
-pub fn staying(providers: &[String]) -> Option<&str> {
-    let mut providers = providers.iter().map(String::as_str);
-    providers.find(|provider| !MOVABLE.contains(provider))
-}
 
 type Tx<'a> = CoreTx<'a, TranscriptTables>;
 
