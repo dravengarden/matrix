@@ -403,8 +403,8 @@ another release writes it. The numbers are in `components/store/src/ledger_forma
 | 6 | `TRANSCRIPTS` | Transcripts of the sessions that moved | 6 |
 | 7 | `LIBRARY` | Library: folders, places, draft documents, Trash | 7 |
 | 8 | `LIBRARY_ORDERS` | Library: the two orders of the sidebar | 7 |
+| 9 | `NOTIFICATIONS` | Notification deliveries | 10 |
 | Provisional | `ACKNOWLEDGEMENTS` | Task acknowledgements | 9 |
-| Provisional | `NOTIFICATIONS` | Notification deliveries | 10 |
 | Provisional | `INCIDENTS` | Incidents | 10 |
 | Provisional | `CATALOG` | Catalog | 10 |
 | Provisional | `SESSIONS` | Sessions are actors | 7 |
@@ -2387,7 +2387,7 @@ ledger holds, therefore the host has to refuse it.
 
 The code is in place, and only a command moves them. No start does. Until a release
 writes `NOTIFICATIONS` and the host's floor covers it, the command answers
-`rollback_release_unverified`. N is the number that the format gets.
+`rollback_release_unverified`. N is 9.
 
 1. **Reader.** A release that gives `NOTIFICATIONS` the number after `READER`,
    raises `READER` to it, and does not name it in `WRITES`. It must be accepted, and so must the release the host would fall back
