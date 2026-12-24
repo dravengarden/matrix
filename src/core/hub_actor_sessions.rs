@@ -302,7 +302,10 @@ impl Hub {
         let unread = self.inspect_session(session_id, |s| s.history_unavailable);
         let allows = |cmid: Option<&str>| self.context_allows_dispatch(session_id, cmid);
         let context = if allows(None) {
-            Context::Open
+            match self.handoff_successor(session_id) {
+                Some(_) => Context::TakenOver,
+                None => Context::Open,
+            }
         } else {
             let own = crate::session_context::read(self, session_id).ok();
             let own = own.and_then(|context| Some(context.injection?.cmid));

@@ -5,6 +5,7 @@ mod reports;
 use super::*;
 use crate::{
     actor_ledger::EffectClass,
+    core::Hub,
     matrix_session_rules::{
         Status,
         queue::Drain,
@@ -641,7 +642,7 @@ async fn the_heads_of_many_sessions_are_read_quickly() -> Result<()> {
         give_to(session, "pause", &pause).await?;
         give_to(session, "submit", &submit("i", "c", "text")).await?;
     }
-    let queues = Queues::new(host.clone(), AUTH.owner_scope.to_owned());
+    let queues = Queues::new(host.clone(), AUTH.owner_scope.to_owned(), Hub::new());
     queues.heads().await?;
     let began = Instant::now();
     let heads = queues.heads().await?;

@@ -10,6 +10,7 @@ use matrix_codeact_runtime::bluegreen_pool::PoolBackend;
 use super::{Command, PREFIX, give, load};
 use crate::{
     actor_runtime::{ActorPackExecutor, ActorRuntimeHost},
+    core::Hub,
     matrix_session_rules::{
         Now, Rules as _,
         queue::Drain,
@@ -22,6 +23,7 @@ use crate::{
 pub struct Queues<B, E> {
     host: Arc<ActorRuntimeHost<B, E>>,
     scope: String,
+    hub: Hub,
 }
 
 fn rule(by: Drain, row: &str) -> Rule {
@@ -33,17 +35,15 @@ fn rule(by: Drain, row: &str) -> Rule {
     }
 }
 
-/// Maintenance asks the Controller itself about the conversation.
-const FACTS: Facts = Facts {
-    open: true,
-    unread: false,
-    context: Context::Open,
-    known: Vec::new(),
-};
-
-fn leaves(state: &State, by: Drain, row: &str) -> bool {
+fn leaves(state: &State, context: &Context, by: Drain, row: &str) -> bool {
     let input = Input {
-        facts: FACTS,
+        facts: Facts {
+            // Maintenance itself asks for the way, and for the history.
+            open: true,
+            unread: false,
+            context: context.clone(),
+            known: Vec::new(),
+        },
         command: rule(by, row),
     };
     let decided = Session::decide(state, input, Now::from_unix_ms(now_ms()));
@@ -55,7 +55,7 @@ pub(super) fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
-fn head(state: &State) -> Option<ActorHead> {
+fn head(state: &State, context: &Context) -> Option<ActorHead> {
     let first = state.queue.first()?;
     let requested = first.request.is_some();
     let after = if requested {
@@ -69,8 +69,8 @@ fn head(state: &State) -> Option<ActorHead> {
         requested,
         came_back: state.returned_head().is_some_and(|back| back.passes),
         refused: state.returned_head().is_some_and(|back| !back.passes),
-        after_wait: leaves(state, after, &first.id),
-        by_itself: leaves(state, Drain::Automatic, &first.id),
+        after_wait: leaves(state, context, after, &first.id),
+        by_itself: leaves(state, context, Drain::Automatic, &first.id),
         awaits_target: state.requests.awaits_target,
         reason: state.returned_head().and_then(|back| back.reason.clone()),
         cut_off: state.cut_off(),
@@ -80,11 +80,11 @@ fn head(state: &State) -> Option<ActorHead> {
 
 impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Queues<B, E> {
     #[must_use]
-    pub const fn new(host: Arc<ActorRuntimeHost<B, E>>, scope: String) -> Self {
-        Self { host, scope }
+    pub const fn new(host: Arc<ActorRuntimeHost<B, E>>, scope: String, hub: Hub) -> Self {
+        Self { host, scope, hub }
     }
 
-    fn read(host: &ActorRuntimeHost<B, E>, scope: &str) -> Result<Heads> {
+    fn read(host: &ActorRuntimeHost<B, E>, scope: &str, hub: &Hub) -> Result<Heads> {
         let owned = host.ledger().read(rows::owned)?;
         let mut heads = Heads::with_capacity(owned.len());
         for (session, has_items) in owned {
@@ -96,7 +96,7 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Queues<B, E> {
             let state = host.actor_state(&format!("{PREFIX}{session}"), scope)?;
             // One session that cannot be read must not stop the others.
             let first = match load(state) {
-                Ok(state) => head(&state),
+                Ok(state) => head(&state, &hub.actor_facts(&session).context),
                 Err(error) => {
                     tracing::error!(session, %error, "a session actor cannot be read");
                     None
@@ -111,9 +111,10 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Queues<B, E> {
 impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> ActorQueues for Queues<B, E> {
     fn heads(&self) -> BoxFuture<'_, Result<Heads>> {
         let (host, scope) = (Arc::clone(&self.host), self.scope.clone());
-        Box::pin(
-            async move { tokio::task::spawn_blocking(move || Self::read(&host, &scope)).await? },
-        )
+        let hub = self.hub.clone();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || Self::read(&host, &scope, &hub)).await?
+        })
     }
 
     fn go_on(&self, drain: ActorDrain) -> BoxFuture<'_, Result<()>> {
@@ -124,9 +125,9 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> ActorQueues for Q
             let op = format!("drain/{row}/{at}");
             let command = Command::Decide {
                 rule: rule(by, &row),
-                open: FACTS.open,
-                unread: FACTS.unread,
-                context: FACTS.context,
+                open: true,
+                unread: false,
+                context: self.hub.actor_facts(&session).context,
                 text: None,
                 request: None,
                 again: false,
