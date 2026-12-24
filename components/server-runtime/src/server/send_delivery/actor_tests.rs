@@ -206,22 +206,26 @@ async fn a_queued_prompt_joins_the_turn_once_or_stays_where_it_was() {
         let lost = turn.steer_of(session, 0, "lost");
         let receipt = turn.send(session, lost, Some("unknown"), false).await;
         assert_eq!(receipt["status"], "unknown", "{session}: {receipt}");
-        // It may be with the agent: it stays, and nobody sends it. The Hub
-        // still lets a client change what the held row says.
-        if session == ACTOR {
-            let id = turn.desk.ids(session, "queue")[0].clone();
-            let edit = json!({"type": "edit_queued", "id": id, "text": "other", "cmid": "edit"});
-            turn.desk.ask(session, &edit).await;
-        }
+        // It may be with the agent, so it is held. The Hub lets a client change
+        // what the held row says, and holds it all the same.
+        let id = turn.desk.ids(session, "queue")[0].clone();
+        let edit = json!({"type": "edit_queued", "id": id, "text": "other", "cmid": "edit"});
+        turn.desk.ask(session, &edit).await;
+        let says = if session == HUB { "other" } else { "text of b" };
         let other = turn.steer_of(session, 0, "other");
         let receipt = turn.send(session, other, None, false).await;
         assert_eq!(receipt["status"], "not_delivered", "{session}: {receipt}");
-        assert_eq!(turn.texts(session), ["text of b", "text of c"]);
+        assert_eq!(turn.texts(session), [says, "text of c"]);
     }
-    turn.same();
     turn.desk
         .both(Status::Running, None, stop::Reason::Other)
         .await;
+    for session in [HUB, ACTOR] {
+        let go = json!({"type": "set_paused", "paused": false});
+        assert!(turn.desk.ask(session, &go).await);
+        assert_eq!(turn.texts(session).len(), 2, "{session}");
+    }
+    turn.desk.drain().await;
     assert!(turn.desk.left.try_recv().is_err());
     assert_eq!(turn.desk.scalar("SELECT count(*) FROM effects"), 0);
     assert!(turn.quiet());
