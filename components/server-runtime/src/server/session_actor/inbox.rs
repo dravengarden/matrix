@@ -402,7 +402,7 @@ impl SessionActor {
                 let Some(generation) = known.generation else {
                     return match command {
                         ToSession::Untell { notice } => {
-                            let used = known.messages.contains(&notice);
+                            let used = facts.known.contains(&notice);
                             taken_back(id, notice, known.work.notice, used, now_ms)
                         }
                         command => refuse(id, &command, NoWork::Reserved),
