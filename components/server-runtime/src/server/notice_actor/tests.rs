@@ -326,28 +326,28 @@ fn late_is_not_the_last_word() {
         tell: None,
         ..standing()
     };
+    // It carries the revision of a state that it does not name. The report of
+    // that state may come later, and still counts.
     let late = Report::Untold {
         notice: NOTICE.into(),
         answer: Answer::Late,
         revision: 3,
     };
+    let state = |state| Report::State {
+        notice: NOTICE.into(),
+        state,
+        revision: 3,
+    };
     let mut turn = Turn::new(call(), Notices::default()).unwrap();
     turn.reported(asked.clone(), late).unwrap();
+    assert!(turn.changes.is_empty() && turn.out.messages.is_empty());
+    turn.reported(asked.clone(), state(NoticeState::Unconfirmed))
+        .unwrap();
     let Some(Change::Update(entry)) = turn.changes.pop() else {
-        panic!("the revision is kept")
+        panic!("nobody knows whether it left")
     };
-    let expected = Entry {
-        revision: 3,
-        ..asked
-    };
-    assert_eq!(entry, expected);
-    let mut turn = Turn::new(call(), Notices::default()).unwrap();
-    let withdrawn = Report::State {
-        notice: NOTICE.into(),
-        state: NoticeState::Withdrawn,
-        revision: 4,
-    };
-    turn.reported(entry, withdrawn).unwrap();
+    assert_eq!(entry.notice.state, State::Unknown);
+    turn.reported(asked, state(NoticeState::Withdrawn)).unwrap();
     let Some(Change::Update(entry)) = turn.changes.pop() else {
         panic!("it ended")
     };

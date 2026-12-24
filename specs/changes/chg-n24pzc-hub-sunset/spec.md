@@ -2475,8 +2475,10 @@ believed.
 
 - **Revision.** It counts per notice and rises with each change of the session's
   row. Reports may overtake each other, so a report that is not newer than the last
-  one taken says nothing. `refused` is not stored and has no revision of its own:
-  it always counts.
+  one taken says nothing. The revision of `refused` and `late` does not count and is
+  not kept, because they do not name a state. Otherwise a `late` that overtakes
+  `unconfirmed` with the same revision would make that report look old, and the
+  notice would stay open.
 - **Once.** The first command that is not refused is answered, and a repeat of it
   gets no answer. `Untell` before `Tell` is remembered, so the `Tell` answers
   `withdrawn` and queues nothing.

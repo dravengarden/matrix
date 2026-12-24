@@ -113,7 +113,8 @@ pub struct Message {
 
 /// What `session:<id>` says about a notice. The revision counts the changes of
 /// the notice in the session. A report that is not newer than the last one says
-/// nothing. A refusal changes nothing there, so its revision does not count.
+/// nothing. `refused` and `late` do not name a state, so their revision does not
+/// count: a report of that state may still be on its way.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "about", rename_all = "snake_case")]
 pub enum Report {
@@ -577,6 +578,12 @@ impl<'a> Turn<'a> {
                 answer: Answer::Refused { reason },
                 ..
             } => return self.ask_again(entry.id, reason),
+            // It is on its way or was sent. The session remembers the command:
+            // if the notice did not leave, it is withdrawn then.
+            Report::Untold {
+                answer: Answer::Late,
+                ..
+            } => return Ok(()),
             Report::Told { revision, .. }
             | Report::Untold { revision, .. }
             | Report::State { revision, .. } => revision,
@@ -593,12 +600,6 @@ impl<'a> Turn<'a> {
             },
             Report::Untold { answer, .. } => match answer {
                 Answer::Withdrawn => NoticeState::Withdrawn,
-                // It is on its way or was sent. The session remembers the
-                // command: if the notice did not leave, it is withdrawn then.
-                Answer::Late => {
-                    self.update(&before, entry);
-                    return Ok(());
-                }
                 other => bail!("unexpected answer to untell: {other:?}"),
             },
             Report::State { state, .. } => state,
