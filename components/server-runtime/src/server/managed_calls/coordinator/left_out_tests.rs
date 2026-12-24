@@ -34,7 +34,7 @@ async fn a_child_goes_only_when_its_parent_is_really_gone() {
     let mark = SessionMark::Unavailable("no ledger".into());
     state.hub.leave_out("parent-that-left", None, mark);
     assert!(!given_up().await);
-    state.hub.admit_left_out("parent-that-left");
+    state.hub.admit_left_out(["parent-that-left"]);
     assert!(given_up().await);
     state.managed_calls.retiring.lock().clear();
     state.hub.hold_every_session("no ledger".into());

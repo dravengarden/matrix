@@ -52,7 +52,7 @@ async fn a_command_for_a_session_that_was_left_out_is_refused_with_the_reason() 
     assert_eq!(refusal(state, submit.clone()).await, refused);
 
     // The same for one that can be read while every session is held.
-    state.hub.admit_left_out(SESSION);
+    state.hub.admit_left_out([SESSION]);
     assert!(state.hub.project_persisted_session(meta));
     state.hub.hold_every_session(REASON.into());
     state.hub.show_held(SESSION);
