@@ -155,8 +155,17 @@ async fn a_domain_is_shown_and_moved_only_with_a_grant() {
             .json(&serde_json::json!({"to": to}));
         (shown, moved.send().await.unwrap().status())
     };
+    // Old copies of deleted drafts are counted and erased under the same rule.
+    let drafts = async || {
+        let path = "http://localhost/v1/deleted-drafts";
+        let counted = client.get(path).send().await.unwrap().status();
+        let erase = client.post(format!("{path}/erase"));
+        let erase = erase.json(&serde_json::json!({"drafts": 0}));
+        (counted, erase.send().await.unwrap().status())
+    };
     let refused = (StatusCode::FORBIDDEN, StatusCode::FORBIDDEN);
     assert_eq!(ask("placement", "main").await, refused);
+    assert_eq!(drafts().await, refused);
     private_file(&directory.join("grant.json"), true)
         .unwrap()
         .write_all(
@@ -168,6 +177,8 @@ async fn a_domain_is_shown_and_moved_only_with_a_grant() {
     // This fixture has no Home, so both say so.
     let no_home = StatusCode::CONFLICT;
     assert_eq!(ask("placement", "main").await, (no_home, no_home));
+    // Its library has not moved, so there is nothing to count.
+    assert_eq!(drafts().await, (no_home, no_home));
     let unknown = (no_home, StatusCode::BAD_REQUEST);
     assert_eq!(ask("transcripts", "home").await, unknown);
     let unknown = (no_home, StatusCode::UNPROCESSABLE_ENTITY);
