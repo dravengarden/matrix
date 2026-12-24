@@ -24,6 +24,10 @@ impl LockedDrafts {
         self.all || self.ids.contains(id)
     }
 
+    pub fn locks_any(&self) -> bool {
+        self.all || !self.ids.is_empty()
+    }
+
     pub fn insert(&mut self, id: String) {
         self.ids.insert(id);
     }
