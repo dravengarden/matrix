@@ -3639,10 +3639,9 @@ What follows for the design, still to be worked out and reviewed before a merge:
     dealt with; nothing marks it so silently. The text of the setting says this.
   - The default account of the Service has no control record, so nothing holds it.
     On 2026-12-23 no Claude session used it.
-  - Not covered: the usage reading every five minutes and scheduled resets ask no
-    hold, today as well. A restored main Store can have a reset schedule as due
-    that was already spent. Both are part of the Claude boundary, so changing
-    them needs a decision before this is switched on.
+  - The usage reading and scheduled resets stop for such a hold as well, see
+    "A held account is not asked". That also holds until this start has dealt with
+    the restore.
 - *Enrolment tokens* are hashes of secrets and so auth data, but consuming one
   writes the Machine in the same transaction today. With two files this needs an
   order that is safe to repeat. It has to be settled before group C.
@@ -3652,8 +3651,8 @@ What follows for the design, still to be worked out and reviewed before a merge:
 Built in `store/restored_resets.rs`; the start calls it. A scheduled reset is a row
 in the main Store. The timer deletes the row, then sends the reset. A main Store
 restored from a backup of before that has the row again. The timer would then send
-the reset a second time, if the start is at most one hour after its time. An
-account that is held is no exception, because the timer asks no hold. The same
+the reset a second time, if the start is at most one hour after its time. A
+held account waits first, but the reset is sent if it is released in time. The same
 holds for a schedule the owner cancelled or moved after the backup. The second
 request has the same request ID, but takes the next free grant. Whether the
 Provider refuses it is not known and must not be tried out.
@@ -3675,12 +3674,28 @@ Provider refuses it is not known and must not be tried out.
 5. The timers are not changed, only whether they are started. This can only make
    fewer resets happen.
 
-Whether a hold should also stop a due reset and the usage reading is a question of
-its own. It changes the timer and the poller, also without a restore.
+#### A held account is not asked
+
+Decided by the owner on 2026-12-24, built in `controls::usage_held`. While an account
+is on hold for a verification or a suspension, nothing is asked of its Provider: no
+usage reading, neither by the poller nor by a person's Refresh, and no due reset.
+
+- A refusal that is still being stored, a Store that does not answer and an open
+  restore count as such a hold. It is asked before anything is reserved, and once
+  more from memory when the request is handed to the Machine.
+- The last figures stay, are marked as old and name the hold as the reason
+  (`account_on_hold`).
+- A due reset waits without counting as a try. It is sent if the hold ends within
+  its hour, and otherwise withdrawn with the hold as the reason.
+- The release starts nothing by itself. The next pass reads once, under the usual
+  limits.
+- Every other state is read as before, also a blocked account with a native login.
+  A reset that a person confirms by hand is not stopped either. Neither was part
+  of the decision.
 
 #### Moving auth
 
-A design for the owner. Nothing of it is built, and there is no switch. The rows go
+Agreed by the owner on 2026-12-24, see the answers below. There is no switch yet. The rows go
 to `auth.sqlite3`, as decided, and not into the ledger. What is said here about a
 source that does not answer holds for either.
 
@@ -3720,9 +3735,7 @@ nobody asks this row whether a person may sign in or is disabled.
 5. "Lost" or an empty file does not mean a new instance. The first setup
    (`instance_needs_setup`) opens only if the main Store has no user row and no mark.
    Otherwise losing the file would let whoever has the setup token become owner.
-   Today the check counts an error of the Store as "needs setup" (`http_policy.rs`,
-   `unwrap_or(true)`). What still protects then is that the setup token is erased with
-   the first owner. This has to be changed before the move.
+   An error of the Store refuses with 503 and is never "needs setup".
 6. A request that needs no sign-in today needs none then. No other request is added
    to that list, also not for the repair.
 7. The Controller starts without the file, so that health and logs can be read.
@@ -3768,7 +3781,8 @@ revocation, removed passkey and disabled user since then would be undone. If the
 is damaged, the way is its backup.
 
 **A restored `auth.sqlite3`** has the same fault in small: what was revoked after the
-backup is valid again. See the first question below.
+backup is valid again. So all of them are void after a
+restore, see the first answer below.
 
 **What has to be proven:** both recordings give the same answers from the file; the
 same requests against a file that is gone, locked, of another move or of a newer
@@ -3776,24 +3790,23 @@ format, and none of them passes; a kill at each point of the table; a revocation
 against a confirmation at the same time; the old rows changed on purpose after the
 move, and no answer changes.
 
-**Questions for the owner**, each a change of access or of stored secrets:
+**Answers of the owner** (2026-12-24):
 
-1. *After a restore of this file, do all sign-ins, devices and API tokens end?*
-   Proposed: yes. Everybody signs in again. Passwords and passkeys come from the
-   backup, so a passkey removed since then is back; the start says so and names the
-   time of the backup.
-2. *If the file is lost and there is no backup, how does the owner get in?* Proposed:
-   no new way. Setting up a user again is work at the host. The alternative is a local
-   command on Workshop, logged, like the one of decision 5.
-3. *Where do the tokens for enrolling a Machine go?* Proposed: with the Machines into
-   the ledger. Consuming a token and writing the Machine then stay one commit. In
-   `auth.sqlite3` it would be two, and a crash between them would cost a token or
-   allow it twice. Against it: they are hashes of secrets and would be in the backup
-   of the ledger.
-4. *May an error in the check for the first setup close the setup instead of opening
-   it?* Proposed: yes, and now, without waiting for the move.
-5. *May the move run at all*, once 1 to 4 are answered and the restore drill has
-   passed?
+1. After a restore of this file, all sign-ins, devices and API tokens are void.
+   Everybody signs in again. Passwords and passkeys come from the backup, so a
+   passkey removed since then is back; the start says so and names the time of the
+   backup.
+2. If the file is lost and there is no backup, there is no new way in. Setting up a
+   user again is work at the host.
+3. The tokens for enrolling a Machine move with the Machines, so consuming one and
+   writing the Machine stay one commit.
+4. An error in the check for the first setup closes the setup. Built.
+5. A full restore drill with a real backup is allowed: in an isolated place, without
+   network and Machines, with private file modes, and all copies are deleted
+   afterwards. The script is tried with made-up data first and shown before the run.
+6. The move may run once 1 to 5 are done and the drill has passed.
+
+Not decided: enrolling and revoking a Machine from the command line.
 
 #### Open points
 

@@ -22,6 +22,9 @@
 //!   successful observation, at most [`FRESH_MS`] old (refreshed through the
 //!   ordinary budgeted read first when older than [`REFRESH_AFTER_MS`]);
 //!   without one nothing is reserved and it waits, uncounted.
+//! - While the account is on hold for a verification or a suspension it waits as
+//!   well, uncounted, and reads no usage. The cutoff withdraws it with that
+//!   reason.
 //! - Only then is the row claimed (deleted under its key), before the audit
 //!   row and the dispatch: it fires at most once, even across a restart.
 //!   After the claim it is never retried. Until the claim an admitted start
@@ -52,6 +55,7 @@ const BATCH: i64 = 32;
 /// How long the timer waits for one pre-admission refresh.
 const REFRESH_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 const GONE: &str = "The account's sign-in changed or it is no longer available; no reset was sent.";
+const HELD: &str = "The account was on hold when the scheduled reset was due; no reset was sent.";
 const LATE: &str = "The scheduled reset was more than an hour overdue; no reset was sent.";
 
 #[derive(Deserialize)]
@@ -329,6 +333,26 @@ impl Due<'_> {
         &self.schedule.idempotency_key
     }
 
+    /// Whether its account is on hold. An unknown account is not.
+    async fn held(&self) -> Result<bool, &'static str> {
+        match available_account(self.store, self.owner(), &self.id).await {
+            Ok(account) => controls::usage_held(self.state, &account.provider_id, &self.id).await,
+            Err("unavailable") => Err("unavailable"),
+            Err(_) => Ok(false),
+        }
+    }
+
+    /// While its account is on hold, look again in a minute; not a refusal.
+    /// If that cannot be read, the next tick asks again.
+    async fn waits_for_hold(&self) -> bool {
+        let held = self.held().await;
+        if held == Ok(true) {
+            let next = now_ms().saturating_add(PREFLIGHT_RETRY_MS);
+            self.defer(next, false).await;
+        }
+        held != Ok(false)
+    }
+
     /// The checks before admission: withdraw it if its owner or account no
     /// longer holds, and make sure a fresh observation exists. False when the
     /// attempt ends here.
@@ -344,6 +368,9 @@ impl Due<'_> {
                 self.withdraw(GONE).await;
                 return false;
             }
+        }
+        if self.waits_for_hold().await {
+            return false;
         }
         // Pick the grant from a recent observation. The refresh is budgeted like
         // any read and never waits behind a spend holding the account; without a
@@ -505,7 +532,8 @@ async fn fire(state: &Arc<AppState>, store: &crate::store::Store, schedule: &Acc
     };
     let owner = due.owner();
     if due.overdue() {
-        return due.withdraw(LATE).await;
+        let held = due.held().await == Ok(true);
+        return due.withdraw(if held { HELD } else { LATE }).await;
     }
     if !due.prepared().await {
         return;
@@ -590,6 +618,9 @@ async fn fire(state: &Arc<AppState>, store: &crate::store::Store, schedule: &Acc
             return due.withdraw(GONE).await;
         }
         Err(()) => return,
+    }
+    if due.waits_for_hold().await {
+        return;
     }
     if due.overdue() {
         drop(admitted);
