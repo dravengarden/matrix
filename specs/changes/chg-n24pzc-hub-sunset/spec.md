@@ -2393,6 +2393,10 @@ ledger holds, therefore the host has to refuse it.
 
 #### Switching notification deliveries
 
+Moved on the live host on 2026-12-24 at 20:19 UTC, with b7891cec7, in 3 ms and without an
+error. No delivery was pending, so none was carried over: the move of a waiting push is
+proven by tests only.
+
 Only a command moves them. No start and no release does. The format is 9.
 
 1. **Reader.** A release with `readerSchema` 9 or more. It must be accepted, and the

@@ -1097,6 +1097,9 @@ that a large future came back: `Box::pin` it.
 
 ## Switching the pinned documents
 
+Moved on the live host on 2026-12-24 at 20:19 UTC, with b7891cec7: 52 documents and 69
+snapshots in 48 ms, without an error.
+
 In a release with 10 (`PINS`) in `WRITES`, and only by the command. The steps are those
 of [the placement](#switching-the-placement). How they are served is in `spec.md`, "Moving widgets and pinned documents".
 
