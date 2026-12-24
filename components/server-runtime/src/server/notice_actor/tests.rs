@@ -346,7 +346,8 @@ fn late_is_not_the_last_word() {
     let Some(Change::Update(entry)) = turn.changes.pop() else {
         panic!("nobody knows whether it left")
     };
-    assert_eq!(entry.notice.state, State::Unknown);
+    // The result was read, so it does not matter whether the notice arrived.
+    assert_eq!(entry.notice.state, State::Consumed);
     turn.reported(asked, state(NoticeState::Withdrawn)).unwrap();
     let Some(Change::Update(entry)) = turn.changes.pop() else {
         panic!("it ended")
