@@ -27,6 +27,7 @@ use crate::{
 mod agents;
 mod draft_routes;
 mod drafts;
+mod erase;
 mod fence;
 mod folder_only;
 mod folders;

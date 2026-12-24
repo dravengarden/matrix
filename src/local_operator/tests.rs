@@ -152,6 +152,29 @@ fn a_broken_session_is_deleted_only_with_the_confirmation() {
 }
 
 #[test]
+fn old_copies_are_erased_only_with_their_number() {
+    let command = |args: &[&str]| {
+        let args = ["operator"].iter().chain(args);
+        TestCli::try_parse_from(args).map(|cli| cli.args.command)
+    };
+    let counted = command(&["deleted-drafts"]);
+    assert!(matches!(counted, Ok(OperatorCommand::DeletedDrafts)));
+    assert!(command(&["erase-deleted-drafts"]).is_err());
+    let erase = command(&["erase-deleted-drafts", "--drafts", "2"]);
+    assert!(matches!(
+        erase,
+        Ok(OperatorCommand::EraseDeletedDrafts { drafts: 2 })
+    ));
+    let (method, path, body, _) = deleted_drafts(None);
+    assert_eq!((method, body), (reqwest::Method::GET, None));
+    assert_eq!(path, ["deleted-drafts"]);
+    let (method, path, body, _) = deleted_drafts(Some(2));
+    assert_eq!(method, reqwest::Method::POST);
+    assert_eq!(path, ["deleted-drafts", "erase"]);
+    assert_eq!(body, Some(json!({"drafts": 2})));
+}
+
+#[test]
 fn transcripts_move_only_with_a_place() {
     let request = |args: &[&str]| {
         let args = ["operator", "transcript-moves"].iter().chain(args);

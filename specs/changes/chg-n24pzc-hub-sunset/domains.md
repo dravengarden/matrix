@@ -916,6 +916,7 @@ of the files, so a statement in another one is noticed.
 | The mark of the orders (`library/place.rs`) | One row of `workspace_item_order` | **In use.** It says that the ledger has the orders |
 | The mark of the contents (`library_moved`) | Its row | **In use**, also by the triggers |
 | The way back (`library/fence.rs`) | All | Replaces them by those of the ledger |
+| Erasing old copies (`library/erase.rs`) | Drafts deleted for ever | Only when a person asks, see below |
 | `store-copy` (`copy.rs`) | All | Refuses a main Store with the mark |
 | Portolan (`sqlite.txt`, `postgres.txt`) | Names only | A list of the tables |
 | Backups | The whole file | They need the Home too, see step 2 |
@@ -949,11 +950,27 @@ of the files, so a statement in another one is noticed.
 
 **Open: a draft deleted for ever keeps its old copy.** The ledger erases its text. The
 old rows still have the text from before the move, and the triggers keep it there until
-the tables go. Before the move, only backups had it. To erase it, the sweep would delete
-such a draft from the old rows too, in one transaction that opens the fence for it. That
-cannot be undone, so the owner decides. The way back does not need those rows, because it
-takes everything from the ledger.
+the tables go. Before the move, only backups had it. Erasing it cannot be undone, so the
+owner decides. Until then nothing erases a copy: no start, no sweep and no later deletion.
+Two commands are there for it, with `$M` as for the placement:
 
+| Command | What it does |
+| --- | --- |
+| `$M deleted-drafts` | Counts, and changes nothing. `drafts` are those whose permanent deletion the ledger has recorded and that still have old rows, with their `documents`, `versions` and `trash_rows`. `restored` went back into a session. They were not deleted, and their old rows stay |
+| `$M erase-deleted-drafts --drafts <n>` | Erases exactly those rows. `<n>` is the `drafts` that a person has seen. With any other number nothing is erased |
+
+The erasing is one transaction of the main Store: the mark goes from `moved` to
+`returned`, the rows go, and the mark is `moved` again. Nobody else sees the fence open,
+and a process that ends in between has erased nothing. No other row changes, neither
+does the ledger. The way back does not need the erased rows, because it takes everything
+from the ledger. SQLite also overwrites the space of these rows. The text can remain in
+free space that earlier changes of the draft left, in the write-ahead log until its next
+checkpoint, and in backups until they expire.
+
+- Verified-by: `test:components/server-runtime/src/server/library/tests/erase.rs::only_old_copies_of_deleted_drafts_are_erased`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/erase.rs::the_file_loses_the_text_and_no_other_row`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/erase.rs::a_killed_erasing_leaves_the_fence_closed_and_all_or_nothing`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/erase.rs::a_lost_library_erases_nothing`
 - Verified-by: `test:components/store/src/store/library.rs::only_these_files_use_the_stored_library`
 
 ### After a restore of the library

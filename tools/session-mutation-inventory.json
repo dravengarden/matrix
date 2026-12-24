@@ -1700,6 +1700,11 @@
   "components/store/src/store/library/documents/transfers.rs": {
     "ordering:folders": 1
   },
+  "components/store/src/store/library/erase.rs": {
+    "sql:delete_from:draft_document_history": 1,
+    "sql:delete_from:draft_document_trash_meta": 1,
+    "sql:delete_from:draft_documents": 1
+  },
   "components/store/src/store/library/fence.rs": {
     "call:put_library_back": 1,
     "call:remove_fence": 3,
