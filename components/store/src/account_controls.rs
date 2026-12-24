@@ -154,11 +154,18 @@ impl AccountState {
         matches!(self, Self::Suspended | Self::Blocked | Self::NeedsAttention)
     }
 
-    /// Whether nothing at all is asked of the Provider for the account: no usage
-    /// reading and no due reset (owner's decision of 2026-12-24).
+    /// Whether nothing at all is asked of the Provider for the account, not even a
+    /// usage reading (owner's decision of 2026-12-24).
     #[must_use]
     pub const fn stops_usage(self) -> bool {
         matches!(self, Self::VerificationRequired | Self::Suspended)
+    }
+
+    /// Whether a due automatic reset waits. A rate limit is what a reset is for;
+    /// every other refusal, and one that is added later, keeps it back.
+    #[must_use]
+    pub const fn stops_scheduled_resets(self) -> bool {
+        !matches!(self, Self::Ok | Self::RateLimited)
     }
 
     /// The owner-facing explanation of a parked queue.
