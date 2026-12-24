@@ -13,6 +13,7 @@ mod hub;
 mod interrupted;
 mod launch;
 mod library;
+mod live_move;
 mod login;
 mod machine;
 mod moved_session;

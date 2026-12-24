@@ -21,8 +21,8 @@ use crate::server::{client_commands, session_reclaim, session_trash};
 use crate::store::fixtures::TranscriptHome;
 use crate::transcript::record::{Commit, StoredSession};
 
-const WORKS: u8 = 0;
-const FAILS: u8 = 1;
+pub(super) const WORKS: u8 = 0;
+pub(super) const FAILS: u8 = 1;
 /// Rows are stored, but no position of a worker.
 const FAILS_POSITIONS: u8 = 2;
 /// Rows are stored, but no Clear.
@@ -30,8 +30,8 @@ const FAILS_CLEARS: u8 = 3;
 
 /// Its default account is not retired, as those of the large providers are.
 const PROVIDER: &str = "matrix-pi-openai";
-const MOVED: &str = "moved";
-const OTHER: &str = "other";
+pub(super) const MOVED: &str = "moved";
+pub(super) const OTHER: &str = "other";
 
 struct Failing(Ledger, Arc<AtomicU8>);
 
@@ -55,7 +55,7 @@ impl Record for Failing {
     }
 }
 
-async fn until(what: &str, mut done: impl AsyncFnMut() -> bool) {
+pub(super) async fn until(what: &str, mut done: impl AsyncFnMut() -> bool) {
     // The longest wait is for a loss to be told: up to 40 s until the next
     // request is due, and then 70 s until the one after it, which both go out
     // with a heartbeat.
@@ -68,19 +68,24 @@ async fn until(what: &str, mut done: impl AsyncFnMut() -> bool) {
     panic!("never: {what}");
 }
 
-struct Scene {
+pub(super) struct Scene {
     directory: tempfile::TempDir,
-    machine: Machine,
+    pub(super) machine: Machine,
     gate: Gate,
     mode: Arc<AtomicU8>,
-    home: TranscriptHome,
-    controller: HubController,
+    pub(super) home: TranscriptHome,
+    pub(super) controller: HubController,
 }
 
 impl Scene {
     /// Both sessions had one turn, and then one of them moved while no
     /// Controller ran.
     async fn new() -> Self {
+        Self::with(true).await
+    }
+
+    /// With a Controller that has the ledger, and `moved` in it or not yet.
+    pub(super) async fn with(moved: bool) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let machine = Machine::default();
         let controller = HubController::start(directory.path(), &machine).await;
@@ -108,7 +113,9 @@ impl Scene {
         let store = crate::store::Store::connect(&url, directory.path().join("artifacts"));
         let store = store.await.unwrap();
         let home = TranscriptHome::new(&store).await;
-        home.take(&store, MOVED, &[("worker-0", taken)]).await;
+        if moved {
+            home.take(&store, MOVED, &[("worker-0", taken)]).await;
+        }
         drop(store);
         let mode = Arc::new(AtomicU8::new(WORKS));
         let mut gate = Gate::default();
@@ -118,7 +125,7 @@ impl Scene {
             record: Arc::new(Failing(home.ledger.clone(), mode.clone())),
         });
         let controller = HubController::start_held(directory.path(), &machine, None, &gate).await;
-        assert!(controller.hub().output_is_in_ledger(MOVED));
+        assert_eq!(controller.hub().output_is_in_ledger(MOVED), moved);
         assert!(!controller.hub().output_is_in_ledger(OTHER));
         Self {
             directory,
@@ -130,18 +137,18 @@ impl Scene {
         }
     }
 
-    fn mode(&self, mode: u8) {
+    pub(super) fn mode(&self, mode: u8) {
         self.mode.store(mode, Ordering::SeqCst);
     }
 
-    async fn crash(self) -> Self {
+    pub(super) async fn crash(self) -> Self {
         self.controller.end(End::Crash).await;
         let path = self.directory.path();
         let controller = HubController::start_held(path, &self.machine, None, &self.gate).await;
         Self { controller, ..self }
     }
 
-    async fn taken(&self, session: &str) {
+    pub(super) async fn taken(&self, session: &str) {
         let taken = async || self.machine.unread(session) == 0;
         for _ in 0..6_000 {
             if taken().await {
@@ -154,7 +161,7 @@ impl Scene {
     }
 
     /// How often `text` is in the stored transcript.
-    async fn stored(&self, session: &str, text: &str) -> usize {
+    pub(super) async fn stored(&self, session: &str, text: &str) -> usize {
         let store = self.controller.store();
         let tail = store.load_restore_tail(session, 1_000).await.unwrap();
         let has = |event: &Event| matches!(event, Event::Update { update } if update["content"]["text"] == text);
@@ -162,12 +169,12 @@ impl Scene {
     }
 
     /// The texts of the agent, in the order in which the transcript has them.
-    async fn messages(&self) -> Vec<String> {
+    pub(super) async fn messages(&self) -> Vec<String> {
         self.texts("agent_message_chunk").await
     }
 
     /// How often the transcript has `text` as a message of the owner.
-    async fn said(&self, text: &str) -> usize {
+    pub(super) async fn said(&self, text: &str) -> usize {
         let said = self.texts("user_message_chunk").await;
         said.iter().filter(|one| *one == text).count()
     }
@@ -229,7 +236,7 @@ impl Scene {
             if value.get("saving").is_some())
     }
 
-    fn queued(&self, session: &str) -> usize {
+    pub(super) fn queued(&self, session: &str) -> usize {
         let rows = self.controller.hub().queue_and_drafts(session, |_| true);
         rows.unwrap().0.len()
     }

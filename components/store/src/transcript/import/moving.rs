@@ -6,12 +6,15 @@
 //! new ones are left.
 
 use std::collections::BTreeSet;
+use std::time::Duration;
 
 use super::*;
 use crate::store::transcript_watch::Watch;
 
 /// Rows that are read again at a time.
 const AGAIN: usize = 64;
+/// How long the session waits for the commit that moves it.
+const ANSWER: Duration = Duration::from_secs(10);
 
 /// A session whose rows were copied and compared, and that the Hub still
 /// keeps. Dropped, it leaves a copy that counts for nothing.
@@ -391,8 +394,18 @@ impl Moving {
                 return Err(Unsealed::Kept(error));
             }
         }
-        let Err(error) = ledger.core(WriteClass::Command, seal).await else {
-            return Ok(copied);
+        #[cfg(any(test, feature = "test-support"))]
+        crate::store::fixtures::SqliteWriteLatch::pause("transcript::marked").await;
+        let sealed = ledger.core(WriteClass::Command, seal);
+        let error = match tokio::time::timeout(ANSWER, sealed).await {
+            Ok(Ok(())) => {
+                #[cfg(any(test, feature = "test-support"))]
+                crate::store::fixtures::SqliteWriteLatch::pause("transcript::sealed").await;
+                return Ok(copied);
+            }
+            Ok(Err(error)) => error,
+            // It can still commit, whatever the ledger says now.
+            Err(late) => return Err(Unsealed::Unknown(late.into())),
         };
         match asks_moved(&ledger, &session_id).await {
             // Only the reply was lost.

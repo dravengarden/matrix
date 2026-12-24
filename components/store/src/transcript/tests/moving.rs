@@ -21,7 +21,7 @@ struct Home {
 }
 
 impl Home {
-    /// With the session "s" of three rows.
+    /// With the session "s" of four rows.
     async fn new() -> Self {
         let (old, dir) = (Old::new().await, directory());
         let ledger = Ledger::start(open_home(dir.path()));

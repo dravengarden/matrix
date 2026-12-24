@@ -130,6 +130,7 @@ pub mod managed_calls;
 pub mod moved_rows;
 pub mod native_configuration;
 pub mod notifications;
+pub mod transcript_moves;
 pub use matrix_server_auth::server::operator_approval;
 pub mod peer_notices;
 #[cfg(test)]

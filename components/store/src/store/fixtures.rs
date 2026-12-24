@@ -50,7 +50,7 @@ impl SqliteWriteLatch {
         self.release.notify_one();
     }
 
-    pub(crate) fn current() -> Option<std::sync::Arc<Self>> {
+    pub fn current() -> Option<std::sync::Arc<Self>> {
         SQLITE_WRITE_LATCH.try_with(std::sync::Arc::clone).ok()
     }
 
@@ -58,7 +58,7 @@ impl SqliteWriteLatch {
         SQLITE_WRITE_LATCH.scope(self.clone(), work).await
     }
 
-    pub(crate) async fn scope_optional<T>(
+    pub async fn scope_optional<T>(
         latch: Option<std::sync::Arc<Self>>,
         work: impl Future<Output = T>,
     ) -> T {
@@ -397,15 +397,22 @@ impl TranscriptHome {
         self.dir.path().to_owned()
     }
 
-    /// Move the transcript of `id`, with the last worker events that the main
-    /// Store has taken.
-    pub async fn take(&self, store: &Store, id: &str, positions: &[(&str, u64)]) {
-        use crate::transcript::import::{Gate, Handover, finish};
-        use crate::transcript::position::Position;
+    /// What a release checks that moves transcripts.
+    #[must_use]
+    pub fn gate(&self) -> crate::transcript::import::Gate {
         let floor = self.dir.path().join("floor.json");
         let reader = crate::ledger_format::TRANSCRIPTS;
         let text = format!(r#"{{"schema":1,"readerSchema":{reader}}}"#);
         std::fs::write(&floor, text).unwrap();
+        // The second has an account in a whole Controller without a login.
+        crate::transcript::import::Gate::switched(floor).moving(&["codex", "matrix-pi-openai"])
+    }
+
+    /// Move the transcript of `id`, with the last worker events that the main
+    /// Store has taken.
+    pub async fn take(&self, store: &Store, id: &str, positions: &[(&str, u64)]) {
+        use crate::transcript::import::{Handover, finish};
+        use crate::transcript::position::Position;
         let positions = positions.iter().map(|(epoch, durable)| Position {
             worker_epoch: (*epoch).to_owned(),
             durable: *durable,
@@ -414,9 +421,7 @@ impl TranscriptHome {
             positions: positions.collect(),
             open_rows: Vec::new(),
         };
-        // The second has an account in a whole Controller without a login.
-        let gate = Gate::switched(floor).moving(&["codex", "matrix-pi-openai"]);
-        finish(&gate, store, &self.ledger, id, handover, 1)
+        finish(&self.gate(), store, &self.ledger, id, handover, 1)
             .await
             .unwrap();
     }
