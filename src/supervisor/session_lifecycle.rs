@@ -130,6 +130,7 @@ impl Supervisor {
         {
             return Ok(false);
         }
+        self.refuse_unprepared_workspace(session_id)?;
         self.resolve_and_persist_cwd(session_id)?;
         self.recycle_session_inner(session_id)?;
         Ok(true)
