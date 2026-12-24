@@ -8,11 +8,12 @@ use std::process::Stdio;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::core::NamedReleaseCarry;
+use crate::core::{NamedReleaseCarry, PromptAdmission};
 use crate::matrix_session_rules::session::{Command as Rule, Release};
 use crate::prompt_origin::RequestCaller;
 use crate::server::actor_commands::{ActorCommand, Answer};
 use crate::server::claude_safety_tests::moved_session::owner;
+use crate::server::client_commands::actor::{Admission, Place, submit};
 use crate::server::session_actor::deleting;
 use crate::server::session_actor::import::rehearsal::rehearse_copy;
 use crate::server::session_actor::returning::Draft;
@@ -252,6 +253,77 @@ fn a_session_stays_with_its_actor_over_restarts_and_comes_back() {
             (&already["already"], &already["ended"]),
             (&json!(1), &json!("done"))
         );
+        nothing_leaves(&machine, 0).await;
+        controller.end(End::Release).await;
+    });
+    gone(dir);
+}
+
+/// A widget gives a click again under the same message ID, after a restart or when
+/// the person clicks once more. No move may turn that into a second prompt.
+#[test]
+fn a_click_that_is_given_again_after_a_move_is_no_second_prompt() {
+    async fn at_the_actor(controller: &HubController, cmid: &str) -> Admission {
+        let text = (cmid.to_owned(), Vec::new());
+        let (caller, cmid) = (RequestCaller::Person, Some(cmid.to_owned()));
+        submit(controller.state(), &caller, MOVED, text, cmid, Place::Back).await
+    }
+    async fn repeats_at_the_actor(controller: &HubController) {
+        for cmid in ["waits", "click"] {
+            assert_eq!(at_the_actor(controller, cmid).await, Admission::Repeated);
+        }
+    }
+    fn repeats_in_the_hub(controller: &HubController) {
+        for cmid in ["waits", "click"] {
+            let (text, id) = (cmid.to_owned(), Some(cmid.to_owned()));
+            let caller = RequestCaller::Person;
+            let said = (controller.hub()).submit(MOVED, text, Vec::new(), id, &caller);
+            assert_eq!(said, PromptAdmission::Duplicate, "{cmid}");
+        }
+    }
+    let directory = tempfile::tempdir().unwrap();
+    let (dir, machine) = (directory.path(), Machine::default());
+    process(seeded(dir, &machine));
+    process(prepared(dir, &machine, true));
+    process(async {
+        let controller = runs(dir, &machine).await;
+        shifts(&controller, dir, "home").await;
+        assert_eq!(
+            at_the_actor(&controller, "click").await,
+            Admission::Accepted
+        );
+        repeats_at_the_actor(&controller).await;
+        assert_eq!(items(&controller)[0], ["waits", "click"]);
+        controller.end(End::Crash).await;
+    });
+    gone(dir);
+    process(async {
+        let controller = runs(dir, &machine).await;
+        repeats_at_the_actor(&controller).await;
+        // The person takes it out. It is still no new one.
+        let hub = controller.hub();
+        let (queue, _) = hub.queue_and_drafts(MOVED, |_| true).unwrap();
+        let id = hub.actor_item(MOVED, &queue[1].id);
+        give(&controller, Rule::RemoveQueued { id }).await;
+        repeats_at_the_actor(&controller).await;
+        shifts(&controller, dir, "main").await;
+        repeats_in_the_hub(&controller);
+        controller.end(End::Crash).await;
+    });
+    gone(dir);
+    process(async {
+        let controller = runs(dir, &machine).await;
+        assert!(
+            controller
+                .hub()
+                .ensure_resident(MOVED, "test")
+                .await
+                .unwrap()
+        );
+        repeats_in_the_hub(&controller);
+        shifts(&controller, dir, "home").await;
+        repeats_at_the_actor(&controller).await;
+        assert_eq!(items(&controller), waiting());
         nothing_leaves(&machine, 0).await;
         controller.end(End::Release).await;
     });
@@ -640,7 +712,8 @@ fn a_session_whose_actor_cannot_be_read_is_unavailable_and_the_others_work() {
 
 const ASKS_TO_PAUSE: &str = "session_ledger:pause_actor:";
 
-/// As `held-session --keep actor` leaves it behind.
+/// As `held-session --keep actor` leaves it behind. The numbers of these tests are
+/// times long ago, as of a session that was held for months.
 fn ask_to_pause(dir: &Path, request: &str) {
     let db = Connection::open(dir.join("matrix.sqlite")).unwrap();
     let write = "INSERT INTO settings(key,value) VALUES(?,?)
