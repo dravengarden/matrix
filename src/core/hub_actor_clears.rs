@@ -14,12 +14,12 @@ impl Hub {
     pub fn end_actor_clear(&self, session_id: &str) {
         let operation = self.inner.actor_sessions.lock().clears.remove(session_id);
         if let Some(operation) = operation {
-            self.tell_actor(session_id, Command::ClearOver { operation });
+            self.give_up_actor_clear(session_id, operation);
         }
     }
 
-    /// Nobody knows whether the actor holds its queue for this Clear, which
-    /// does not begin.
+    /// End the hold also when nobody knows whether the actor has it. Nothing
+    /// else tells the actor that a Clear is over.
     pub fn give_up_actor_clear(&self, session_id: &str, operation: String) {
         self.tell_actor(session_id, Command::ClearOver { operation });
     }

@@ -378,6 +378,13 @@ is a commit with a later time. While a Machine is away the actor looks again aft
 a tenth of the delay, at least one second and at most one minute. The wakeups that
 an agent asks for (`__wake__`) are not part of this; they move with the leases.
 
+**Clicks in widgets, still open.** `Hub::submit` refuses an actor's session, so a
+click in a widget there is recorded but its prompt is not queued, and the recovery
+at a start (`recover_pending_decisions`) tries again in vain. Both must give the
+prompt to the actor under its message ID. Before the first session moves, a test
+must show that a click whose prompt is unconfirmed, was removed or became a draft
+does not send again, also when that prompt came with the import.
+
 **Managed calls** use fixed operation IDs from the call ID for creating the
 child, sending the prompt and telling the parent.
 
