@@ -213,13 +213,14 @@ pub(super) fn check(args: &ServeArgs) -> Option<LedgerCheck> {
 
 /// The same decision at an actual start, before anything is migrated or
 /// written. Only a newer ledger stops here: the Home recovers what a crash
-/// left behind, and refuses what it cannot open itself.
-pub(super) fn refuse_newer(args: &ServeArgs) -> anyhow::Result<()> {
+/// left behind, and refuses what it cannot open itself. `reader` is the newest
+/// format that this release reads.
+pub(super) fn refuse_newer(args: &ServeArgs, reader: u32) -> anyhow::Result<()> {
     let Some(config) = args.home_admission_config.as_deref() else {
         return Ok(());
     };
     if let Ok(dir) = state_dir(config)
-        && let LedgerState::TooNew(reason) = ledger_format::inspect(&dir)
+        && let LedgerState::TooNew(reason) = ledger_format::inspect_as(&dir, reader)
     {
         anyhow::bail!("this release cannot read the Home ledger: {reason}");
     }
@@ -267,7 +268,7 @@ mod tests {
         assert_eq!(status(&args), ("missing".into(), true));
         std::fs::write(&config, "{").unwrap();
         assert_eq!(status(&args), ("unreadable".into(), true));
-        refuse_newer(&args).unwrap();
+        refuse_newer(&args, ledger_format::READER).unwrap();
     }
 
     #[test]
@@ -298,9 +299,9 @@ mod tests {
         bytes[60..64].copy_from_slice(&u32::MAX.wrapping_shr(1).to_be_bytes());
         std::fs::write(&path, bytes).unwrap();
         let mut args = ServeArgs::test_plugin_check(root.path());
-        refuse_newer(&args).unwrap();
+        refuse_newer(&args, ledger_format::READER).unwrap();
         args.home_admission_config = Some(config);
         assert!(check(&args).unwrap().refusal.is_some());
-        assert!(refuse_newer(&args).is_err());
+        assert!(refuse_newer(&args, ledger_format::READER).is_err());
     }
 }

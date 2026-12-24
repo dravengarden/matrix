@@ -8,11 +8,12 @@ use std::process::Stdio;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::matrix_session_rules::session::Command as Rule;
+use crate::matrix_session_rules::session::{Command as Rule, Kind, New, Origin, Text};
 use crate::prompt_origin::RequestCaller;
 use crate::server::actor_commands::{ActorCommand, Answer};
 use crate::server::claude_safety_tests::moved_session::owner;
 use crate::server::session_actor::deleting;
+use crate::server::session_actor::import::rehearsal::rehearse_copy;
 use crate::server::session_actor::returning::Draft;
 use crate::server::session_actor::service::runs::SessionMoves;
 use crate::server::session_trash;
@@ -110,7 +111,10 @@ async fn prepared(dir: &Path, machine: &Machine, paused: bool) {
     // They are shown when they are stored.
     assert!(hub.store_barrier().unwrap().await.unwrap().unwrap());
     let there = [usize::from(paused), 1];
-    assert_eq!(items(&controller).map(|rows| rows.len()), there);
+    until("the rows are shown", async || {
+        items(&controller).map(|rows| rows.len()) == there
+    })
+    .await;
     controller.end(End::Release).await;
 }
 
@@ -146,12 +150,34 @@ fn first_draft(controller: &HubController) -> String {
     hub.actor_item(MOVED, &drafts[0].id)
 }
 
+/// A person sends a prompt to the actor.
+async fn submit(controller: &HubController, id: &str) {
+    let new = New {
+        id: id.to_owned(),
+        cmid: Some(id.to_owned()),
+        kind: Kind::Prompt,
+        text: Text::Given,
+    };
+    let rule = Rule::Submit {
+        new,
+        origin: Some(Origin::Owner),
+        by: Origin::Owner,
+        front: false,
+        managed: false,
+    };
+    give_text(controller, rule, Some((id.to_owned(), Vec::new()))).await;
+}
+
 async fn give(controller: &HubController, rule: Rule) {
+    give_text(controller, rule, None).await;
+}
+
+async fn give_text(controller: &HubController, rule: Rule, text: Option<(String, Vec<Value>)>) {
     let command = ActorCommand {
         session: MOVED.into(),
         op: format!("test/{}", uuid::Uuid::new_v4()),
         rule,
-        text: None,
+        text,
         request: None,
         again: false,
     };
@@ -345,7 +371,7 @@ fn a_draft_waits_for_the_end_of_a_turn_and_then_moves_in_the_hub() {
     process(async {
         let controller = runs(dir, &machine).await;
         shifts(&controller, dir, "home").await;
-        controller.submit(MOVED, "turn", "turn").await;
+        submit(&controller, "turn").await;
         let sent = machine.wait_for(1).await;
         assert!(sent, "{}", controller.explain().await);
         assert!(!move_draft(&controller, MOVED, OTHER).await);
@@ -616,7 +642,7 @@ fn a_session_with_its_actor_still_gets_the_release_that_it_waits_for() {
         let controller = runs(dir, &machine).await;
         let hub = controller.hub();
         shifts(&controller, dir, "home").await;
-        controller.submit(MOVED, "turn", "turn").await;
+        submit(&controller, "turn").await;
         assert!(machine.wait_for(1).await);
         hub.set_provider_update_when_idle(MOVED, true);
         assert!(repin(&controller).is_err(), "a turn runs");
@@ -650,4 +676,46 @@ fn a_session_with_its_actor_still_gets_the_release_that_it_waits_for() {
         controller.end(End::Release).await;
     });
     gone(dir);
+}
+
+/// Where [`the_rehearsal_reads_a_transcript_from_the_copied_ledger`] leaves its
+/// Store, to try the script that copies one.
+const MADE_UP: &str = "MATRIX_REHEARSAL_MADE_UP";
+
+/// One session has its transcript in the ledger and the other one in the main
+/// Store. Both go out and in on a copy, and a start finds both at their actors.
+#[test]
+fn the_rehearsal_reads_a_transcript_from_the_copied_ledger() {
+    let directory = tempfile::tempdir().unwrap();
+    let kept = std::env::var_os(MADE_UP).map(PathBuf::from);
+    let dir = kept.as_deref().unwrap_or(directory.path());
+    let machine = Machine::default();
+    process(seeded(dir, &machine));
+    process(prepared(dir, &machine, true));
+    gone(dir);
+    if kept.is_some() {
+        return;
+    }
+    let copy = tempfile::tempdir().unwrap();
+    let ledger = copy.path().join("ledger");
+    std::fs::create_dir(&ledger).unwrap();
+    let copied = |from: &Path, to: &Path| {
+        let db = Connection::open(from).unwrap();
+        db.execute("VACUUM INTO ?", [to.to_str().unwrap()]).unwrap();
+    };
+    let main = copy.path().join("main.sqlite");
+    copied(&dir.join("matrix.sqlite"), &main);
+    let without = process(rehearse_copy(copy.path()));
+    assert_eq!(without.left_out_without_ledger, 1);
+    assert_eq!((without.sessions, without.moved_and_returned), (2, 1));
+    assert!(without.is_good(), "{without:?}");
+    std::fs::remove_file(&main).unwrap();
+    copied(&dir.join("matrix.sqlite"), &main);
+    let home = state(dir);
+    copied(&home.join("home.sqlite3"), &ledger.join("home.sqlite3"));
+    let report = process(rehearse_copy(copy.path()));
+    assert_eq!((report.sessions, report.moved_and_returned), (2, 2));
+    assert_eq!(report.transcript_in_ledger, 1);
+    assert_eq!(report.left_out_without_ledger, 0);
+    assert!(report.is_good(), "{report:?}");
 }

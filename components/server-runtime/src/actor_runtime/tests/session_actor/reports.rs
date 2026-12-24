@@ -475,7 +475,9 @@ async fn a_deleted_session_leaves_nothing_behind() -> Result<()> {
     let heard = reports(&host, &hub);
     hub.set_status(S, Seen::Running, None);
     assert!(hub.is_actor_session(S));
-    assert!(hub.delete_session(S));
+    // Only the way of a deletion that brings it back first deletes its rows.
+    assert!(!hub.delete_session(S) && hub.is_actor_session(S));
+    assert!(hub.detach_session(S));
     assert_eq!(hub.actor_sessions(), ["s2"]);
     let (_stop, stopped) = watch::channel(false);
     let task = tokio::spawn(heard.run(stopped));

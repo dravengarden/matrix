@@ -1,6 +1,10 @@
 //! A session goes from a real Hub and Store to its actor and back. No prompt
 //! leaves: the effects have no handler, and the Hub's dispatcher is the test.
-use std::{path::Path, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Instant,
+};
 
 use serde_json::{Value, json};
 use tokio::{
@@ -8,7 +12,7 @@ use tokio::{
     task::JoinHandle,
 };
 
-use super::{moves::Moves, *};
+use super::{moves::Moves, rehearsal::Start, *};
 use crate::{
     actor_runtime::{
         Turn,
@@ -31,7 +35,7 @@ use crate::{
         peer_notices::tests::worker,
         principal::tests::store,
         restore_hub_from_store,
-        session_actor::{Command, SessionActor, sought},
+        session_actor::{Command, SessionActor, reports::Reports, sought},
     },
     session_import::StoredSession,
     store::Store,
@@ -51,7 +55,30 @@ pub(super) struct Desk {
     stop: watch::Sender<bool>,
     writer: JoinHandle<()>,
     ops: u64,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
+    /// The Home whose ledger has the transcripts that moved before.
+    pub ledger_copy: Option<PathBuf>,
+}
+
+/// The copy of the Home, if there is one.
+fn ledger_in(copy: &Path) -> Option<PathBuf> {
+    let home = copy.join("ledger");
+    home.join("home.sqlite3").exists().then_some(home)
+}
+
+/// A Hub whose changes are stored.
+fn hub_of(store: &Store, stopped: watch::Receiver<bool>) -> (Hub, JoinHandle<()>) {
+    let health = Arc::new(PersistenceHealth::default());
+    let (sink, writes) = StoreSink::channel(1_024, health.clone());
+    let hub = Hub::with_store(Some(sink));
+    let writer = background_jobs::run_store_writer_with_acks(
+        store.clone(),
+        writes,
+        health,
+        stopped,
+        Some(hub.store_ack_sink()),
+    );
+    (hub, tokio::spawn(writer))
 }
 
 fn row(id: &str, cmid: Option<&str>) -> Value {
@@ -99,7 +126,13 @@ impl Desk {
     /// The Hub of a real start, without any Machine.
     pub async fn on_copy(copy: &Path) -> Self {
         let dir = tempfile::tempdir_in(copy).unwrap();
-        let desk = Self::open(store(copy).await, dir).await;
+        let ledger = ledger_in(copy);
+        let store = store(copy).await;
+        if let Some(home) = &ledger {
+            store.locate_transcripts(home.clone()).await.unwrap();
+        }
+        let mut desk = Self::open(store, dir).await;
+        desk.ledger_copy = ledger;
         restore_hub_from_store(&desk.store, &desk.hub)
             .await
             .unwrap();
@@ -107,18 +140,49 @@ impl Desk {
         desk
     }
 
-    async fn open(store: Store, dir: tempfile::TempDir) -> Self {
-        let health = Arc::new(PersistenceHealth::default());
-        let (sink, writes) = StoreSink::channel(1_024, health.clone());
-        let hub = Hub::with_store(Some(sink));
+    /// The Store as a second start sees it, with the ledger of this test, until
+    /// every session is there. No Machine connects.
+    pub async fn start(&self, copy: &Path) -> Start {
+        self.flushed().await;
+        let clock = Instant::now();
+        let store = store(copy).await;
+        store.runs_session_actors();
+        if let Some(home) = &self.ledger_copy {
+            store.locate_transcripts(home.clone()).await.unwrap();
+        }
+        let home = self.dir.path().join("home");
+        store.settle_session_marks(Some(home)).await.unwrap();
         let (stop, stopped) = watch::channel(false);
-        let writer = tokio::spawn(background_jobs::run_store_writer_with_acks(
-            store.clone(),
-            writes,
-            health,
-            stopped,
-            Some(hub.store_ack_sink()),
-        ));
+        let (hub, writer) = hub_of(&store, stopped);
+        restore_hub_from_store(&store, &hub).await.unwrap();
+        let reports = Reports::new(Arc::clone(&self.host), SCOPE.to_owned(), hub.clone());
+        reports.show_all().unwrap();
+        let awaited = hub.awaited_actors();
+        let there = awaited.iter().filter(|(_, there)| *there);
+        for (session, _) in there.clone() {
+            hub.admit_left_out(session);
+        }
+        let start = Start {
+            ms: clock.elapsed().as_millis(),
+            with_actors: there.count(),
+            unavailable: awaited.iter().filter(|(_, there)| !there).count(),
+        };
+        drop(reports);
+        assert!(hub.store_barrier().unwrap().await.unwrap().unwrap());
+        stop.send_replace(true);
+        drop(hub);
+        writer.await.unwrap();
+        start
+    }
+
+    /// Where the main Store is, if this test has made it.
+    pub fn directory(&self) -> PathBuf {
+        self.dir.path().to_owned()
+    }
+
+    async fn open(store: Store, dir: tempfile::TempDir) -> Self {
+        let (stop, stopped) = watch::channel(false);
+        let (hub, writer) = hub_of(&store, stopped);
         let (tx, left) = mpsc::channel(8);
         hub.set_dispatch_tx(tx);
         let home = dir.path().join("home");
@@ -137,7 +201,8 @@ impl Desk {
             stop,
             writer,
             ops: 0,
-            _dir: dir,
+            dir,
+            ledger_copy: None,
         }
     }
 
@@ -170,6 +235,13 @@ impl Desk {
         let value = value.to_string().replace('\'', "''");
         self.sql(&format!(
             "INSERT OR REPLACE INTO settings(key,value) VALUES('{prefix}{session}','{value}')"
+        ))
+        .await;
+    }
+
+    pub async fn forget_setting(&self, session: &str, prefix: &str) {
+        self.sql(&format!(
+            "DELETE FROM settings WHERE key='{prefix}{session}'"
         ))
         .await;
     }

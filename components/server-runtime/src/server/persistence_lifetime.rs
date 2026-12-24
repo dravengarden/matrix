@@ -100,6 +100,17 @@ impl PersistenceLifetime {
         self.runs_session_actors
     }
 
+    /// The newest ledger format that this release reads. Outside of tests that
+    /// is `READER`: only a release that reads `SESSIONS` runs the actors.
+    pub(super) const fn ledger_reader(&self) -> u32 {
+        use crate::ledger_format::{READER, SESSIONS};
+        if self.runs_session_actors && READER < SESSIONS {
+            SESSIONS
+        } else {
+            READER
+        }
+    }
+
     pub fn store_shutdown(&self) -> watch::Receiver<bool> {
         self.store_shutdown.subscribe()
     }

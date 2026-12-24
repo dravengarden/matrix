@@ -116,8 +116,15 @@ impl SessionMoves {
             self.shared.gate.check()?;
         }
         let mut task = self.task.lock().await;
-        match &*task {
-            Some(task) => ensure!(task.is_finished(), "another run goes on"),
+        // Its end is told a moment before its task is over.
+        let runs = (self.shared.run.lock().as_ref()).is_some_and(|run| run.ended.is_none());
+        match &mut *task {
+            Some(task) if runs => ensure!(task.is_finished(), "another run goes on"),
+            Some(task) => {
+                if let Err(error) = task.await {
+                    tracing::error!(%error, "a run that moves sessions failed");
+                }
+            }
             None => bail!("the Controller stops"),
         }
         self.shared.stop.send_replace(false);
