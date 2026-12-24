@@ -34,6 +34,9 @@ use super::{
     submit_workflow_notice_if_enqueued,
 };
 
+#[cfg(test)]
+mod notice_tests;
+
 const RECONCILE_INTERVAL: Duration = Duration::from_secs(10);
 const HEARTBEAT_LEASE_INTERVAL: Duration = Duration::from_secs(45);
 const NOTICE_PAGE_SIZE: i64 = 100;
