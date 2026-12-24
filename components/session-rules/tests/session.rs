@@ -1010,6 +1010,77 @@ fn a_normal_turn_a_stop_or_a_retry_of_a_person_lifts_the_hold() {
     }
 }
 
+/// A timer that came due stays one when it goes back to the drafts, also when a
+/// program sends that draft.
+#[test]
+fn a_program_that_sends_a_draft_of_a_timer_does_not_pass_the_hold() {
+    let identity = Identity {
+        counts_restarts: true,
+        ..Identity::default()
+    };
+    let mut state = State::new(identity, Status::Crashed);
+    state.stop.failed = true;
+    state.paused = true;
+    let due = |id: &str| Command::Submit {
+        new: New {
+            kind: Kind::Timer,
+            ..new(id)
+        },
+        origin: Some(Origin::Owner),
+        by: Origin::controller("draft"),
+        front: false,
+        managed: false,
+    };
+    let back = |id: &str| Command::QueuedToDraft {
+        id: id.into(),
+        by: Origin::Owner,
+    };
+    let send = |id: &str, cmid: Option<&str>, by| Command::SendDraft {
+        id: id.into(),
+        cmid: cmid.map(str::to_owned),
+        front: false,
+        by,
+    };
+    let status = |to| Command::StatusChanged {
+        to,
+        reason: stop::Reason::Other,
+        by_restart: false,
+    };
+    for command in [due("a"), back("a"), due("b"), back("b")] {
+        state = decide(&state, command).unwrap().state;
+    }
+    let all = Command::SendAllDrafts {
+        by: Origin::Automation,
+    };
+    // In the queue a new ID would hide what it is, so it leaves now or stays.
+    for cmid in [None, Some("new")] {
+        let waits = decide(&state, send("a", cmid, Origin::Automation));
+        assert_eq!(waits, Err(Refusal::StartsFail));
+    }
+    assert_eq!(decide(&state, all.clone()).unwrap().state, state);
+    state = decide(&state, Command::Pause { on: false }).unwrap().state;
+
+    for cmid in [None, Some("new")] {
+        let first = decide(&state, send("a", cmid, Origin::Automation)).unwrap();
+        assert_eq!(sends(&first), 1);
+        assert_eq!(first.state.restart.as_ref().unwrap().cmid, "c-a");
+        let mut state = first.state;
+        for to in [Status::Starting, Status::Crashed] {
+            state = decide(&state, status(to)).unwrap().state;
+        }
+        for cmid in [None, Some("other")] {
+            let second = decide(&state, send("b", cmid, Origin::Automation));
+            assert_eq!(second, Err(Refusal::StartsFail));
+            let person = decide(&state, send("b", cmid, Origin::Owner)).unwrap();
+            assert_eq!(person.state.restart, None);
+        }
+        assert_eq!(decide(&state, all.clone()).unwrap().state, state);
+        state.drafts[0].kind = Kind::Recovery;
+        let parked = decide(&state, send("b", Some("other"), Origin::Automation));
+        assert_eq!(parked, Err(Refusal::StartsFail));
+    }
+}
+
 /// They wait for the session that took over, whoever asks for the queue.
 #[test]
 fn notices_of_a_session_that_was_taken_over_stay() {

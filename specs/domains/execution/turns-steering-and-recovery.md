@@ -239,7 +239,9 @@ too, all three wait, and the timeline says so once. Wakeups and drafts keep
 their schedule, notices stay queued and undelivered. A message, a retry or a
 cancel by the owner, or a turn that ends normally, starts the count again. The
 owner's message goes first; the notices follow one per turn, and overdue timers
-fire in turn. The count is stored with the session and survives a restart. An
+fire in turn. A scheduled draft that came due and went back to the drafts counts
+too when a program and not the owner sends it: it is the one start, or the program
+is refused and the draft stays. The owner can always send it. The count is stored with the session and survives a restart. An
 older Controller ignores it. Other providers have no such limit.
 
 The prompt API answers 202 only after the Store commit. If the commit is
@@ -280,6 +282,9 @@ Source: `src/core/hub_in_flight.rs`, `src/core/dispatch_wait.rs`,
 - Verified-by: `test:src/core/hub_queue/automatic_restart_tests.rs::a_failed_claude_session_restarts_once_for_everything_nobody_asked_for`
 - Verified-by: `test:src/core/hub_queue/automatic_restart_tests.rs::a_message_of_the_owner_goes_first_and_the_rest_follows`
 - Verified-by: `test:src/core/hub_queue/automatic_restart_tests.rs::the_count_survives_a_restart_and_an_older_controller_ignores_it`
+- Verified-by: `test:src/core/hub_queue/automatic_restart_tests.rs::a_program_starts_a_failed_session_once_with_a_returned_timer`
+- Verified-by: `test:src/core/hub_queue/automatic_restart_tests.rs::a_program_does_not_start_a_failed_session_with_a_parked_timer`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/returned_draft.rs::a_program_does_not_restart_a_failing_session_again_and_again`
 - Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests.rs::a_handed_off_prompt_is_not_restored_to_the_queue`
 - Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests.rs::a_restart_never_resends_a_claude_prompt_that_may_have_been_sent`
 - Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests.rs::a_claude_handoff_during_another_queue_commit_is_not_sent_again`
