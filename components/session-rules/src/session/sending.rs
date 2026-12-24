@@ -444,6 +444,14 @@ impl Turn<'_> {
     /// Only the head keeps a request. The rows and the receipts are one commit
     /// here, so the order of their writes does not matter.
     pub(super) fn settle_requests(&mut self) {
+        // A prompt that came back with a request waits for it alone.
+        if let Some(back) = &self.s.came_back
+            && (self.s.queue.iter().skip(1))
+                .chain(&self.s.drafts)
+                .any(|item| item.id == back.id && item.request.is_some())
+        {
+            self.s.came_back = None;
+        }
         let displaced = (self.s.queue.iter_mut().skip(1))
             .chain(&mut self.s.drafts)
             .filter_map(|item| item.request.take()?.command)
