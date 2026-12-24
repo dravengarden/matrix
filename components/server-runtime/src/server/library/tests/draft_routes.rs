@@ -72,6 +72,11 @@ impl Plain {
                 .into_iter()
                 .map(|(name, value)| {
                     let time = name.ends_with("_at_ms") && value.is_number();
+                    let mut value = value;
+                    // Today these come from a hash map, in any order.
+                    if let ("moved_sessions", Value::Array(list)) = (&*name, &mut value) {
+                        list.sort_by_key(|moved| moved["session_id"].to_string());
+                    }
                     let value = if time { json!(0) } else { self.value(value) };
                     (name, value)
                 })
