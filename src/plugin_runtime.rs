@@ -552,7 +552,7 @@ impl PluginRuntime {
             crate::core_passkeys_contract::validate_legacy_host(spec)?;
         }
         for (plugin_id, spec) in default_specs {
-            if let Some(storage_spec) = &spec.storage {
+            if let Some(storage_spec) = storage.of_host(&spec) {
                 let namespace = storage
                     .migrate_plugin(&plugin_id, storage_spec)
                     .await

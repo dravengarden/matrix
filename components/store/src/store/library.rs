@@ -7,6 +7,7 @@ use super::{StorageBackend, Store, observed_sql as sql};
 pub mod agent_folders;
 pub mod agents;
 pub mod documents;
+pub mod erase;
 pub mod fence;
 pub mod folder_only;
 pub mod folders;
@@ -124,6 +125,7 @@ mod tests {
                 "store/library.rs",
                 // The move and the way back.
                 "store/library/documents/copy.rs",
+                "store/library/erase.rs",
                 "store/library/fence.rs",
                 "store/library/folders.rs",
                 "store/library/import.rs",

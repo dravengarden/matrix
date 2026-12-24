@@ -103,13 +103,17 @@ impl Hub {
         self.is_left_out(session_id) && !self.is_actor_session(session_id)
     }
 
-    /// Someone who has read the ledger restores the session after all.
-    pub fn admit_left_out(&self, session_id: &str) {
-        let removed = {
-            let moved = &mut self.inner.actor_sessions.lock().moved;
-            moved.left_out.remove(session_id)
-        };
-        if removed.is_some() {
+    /// Someone who has read the ledger restores these sessions after all. Clients get
+    /// one new list for all of them: one for each takes longer than the whole start.
+    pub fn admit_left_out<'a>(&self, sessions: impl IntoIterator<Item = &'a str>) {
+        let mut removed = false;
+        {
+            let left_out = &mut self.inner.actor_sessions.lock().moved.left_out;
+            for session in sessions {
+                removed |= left_out.remove(session).is_some();
+            }
+        }
+        if removed {
             self.broadcast_sessions();
         }
     }
@@ -188,7 +192,21 @@ mod tests {
         assert!(hub.is_left_out("s") && hub.is_left_out("gone"));
         assert!(hub.actor_may_act("s").is_err());
         assert!(hub.actor_may_act("gone").is_ok());
-        hub.admit_left_out("s");
+        hub.admit_left_out(["s"]);
         assert!(hub.session_list_for_client(|_| true).is_empty());
+    }
+
+    #[test]
+    fn a_start_that_restores_many_sessions_shows_one_list() {
+        let hub = Hub::new();
+        for session in ["a", "b", "c"] {
+            hub.leave_out(session, None, SessionMark::Moved);
+        }
+        let mut heard = hub.subscribe();
+        hub.admit_left_out(["a", "b", "never left out"]);
+        assert!(!hub.is_left_out("a") && !hub.is_left_out("b") && hub.is_left_out("c"));
+        assert_eq!(std::iter::from_fn(|| heard.try_recv().ok()).count(), 1);
+        hub.admit_left_out(["a"]);
+        assert!(heard.try_recv().is_err(), "nothing changed");
     }
 }

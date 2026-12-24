@@ -29,11 +29,11 @@ const TABLES: [&str; 10] = [
     "folder_trash_only_receipts",
 ];
 
-fn sqlite(dir: &Path) -> String {
+pub(super) fn sqlite(dir: &Path) -> String {
     format!("sqlite://{}?mode=rwc", dir.join("main.sqlite").display())
 }
 
-fn postgres() -> String {
+pub(super) fn postgres() -> String {
     std::env::var("MATRIX_TEST_POSTGRES_URL").expect("an isolated empty database")
 }
 
@@ -46,7 +46,7 @@ fn first_column(table: &str) -> &'static str {
     }
 }
 
-fn is_refused(result: Result<()>, what: &str) {
+pub(super) fn is_refused(result: Result<()>, what: &str) {
     let error = result.expect_err(what);
     assert!(
         format!("{error:#}").contains("library_moved"),

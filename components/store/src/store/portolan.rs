@@ -1,5 +1,7 @@
 //! Single journal sequence shared by owner writers. Never acknowledge an
 //! export until the caller has durably published the corresponding ref.
+use super::auth::push::PushDocuments;
+use super::push_subscriptions::{PushChange, PushEdit, PushSettings};
 use super::{
     PostgresStorage, SqliteStorage, StorageBackend, Store, observed_sql as sql,
     preferences::Preferences,
@@ -8,7 +10,7 @@ use crate::digest::hex_sha256;
 use anyhow::{Result, ensure};
 use serde_json::json;
 pub mod authorization;
-mod baseline;
+pub(super) mod baseline;
 type Validator = fn(&str) -> Result<()>;
 static VALIDATE: std::sync::OnceLock<Validator> = std::sync::OnceLock::new();
 pub(super) fn tombstone(kind: &str, id: &str) -> String {
@@ -212,20 +214,40 @@ macro_rules! journal {
                 Ok(())
             }
 
-            pub(super) async fn capture_removed(&self,tx:&mut sqlx::Transaction<'_,$db>,capture:bool,endpoint:Option<&str>,generation:Option<i64>,session:Option<&str>,new_owner:Option<&str>)->Result<()> {
-                if !capture {return Ok(())}
+            /// What the journal has to learn when these push rows go.
+            pub(super) async fn removed_push_edits(
+                tx: &mut sqlx::Transaction<'_, $db>,
+                (endpoint, generation): (Option<&str>, Option<i64>),
+                session: Option<&str>,
+                new_owner: Option<&str>,
+            ) -> Result<Vec<PushEdit>> {
                 let rows:Vec<(String,String)>=sql::query_as("SELECT p.owner_user_id,p.binding_id FROM automation_notification_prefs p JOIN web_push_subscriptions s ON s.endpoint_sha256=p.endpoint_sha256 AND s.owner_user_id=p.owner_user_id
                     WHERE p.binding_id IS NOT NULL AND (s.endpoint_sha256=$1 OR s.enrolled_session_id=$2)
                     AND s.subscription_generation=COALESCE($3,s.subscription_generation) AND p.owner_user_id<>COALESCE($4,'') ORDER BY p.binding_id")
                     .bind(endpoint).bind(session).bind(generation).bind(new_owner).fetch_all(&mut **tx).await?;
-                for (owner,id) in rows {
-                    let projection=tombstone("notifications",&id);
-                    let digest=hex_sha256(projection.as_bytes());
-                    self.append_portolan(tx,Edit{owner:&owner,operation:&crate::model::short_id::mint_l("remove"),digest:&digest,agent_session:None,base:None,projection,privileged:false}).await?;
-                }
-                Ok(())
+                Ok(rows.into_iter().map(|(owner,id)| PushEdit::removed(owner,&id)).collect())
             }
-            async fn baseline(&self,prefs:Vec<(String,String)>,defaults_owner:Option<&str>,reconcile:bool,shadow:bool) -> Result<()> {
+            /// The preferences of each browser as the journal has them.
+            pub(super) async fn push_documents(tx:&mut sqlx::Transaction<'_,$db>)->Result<Vec<(String,String)>>{
+                let mut documents=Vec::new();
+                let notifications:Vec<(String,String,bool,bool,bool)>=sql::query_as(
+                    "SELECT p.owner_user_id,p.endpoint_sha256,p.completed,p.needs_attention,p.failed
+                     FROM automation_notification_prefs p JOIN web_push_subscriptions s
+                     ON s.endpoint_sha256=p.endpoint_sha256 AND s.owner_user_id=p.owner_user_id
+                     ORDER BY p.owner_user_id,p.endpoint_sha256"
+                ).fetch_all(&mut **tx).await?;
+                for (owner,endpoint,completed,attention,failed) in notifications {
+                    let id:String=sql::query_scalar("UPDATE automation_notification_prefs
+                        SET binding_id=COALESCE(binding_id,$3) WHERE owner_user_id=$1 AND endpoint_sha256=$2 RETURNING binding_id")
+                        .bind(&owner).bind(endpoint).bind(crate::model::short_id::mint_l("notify"))
+                        .fetch_one(&mut **tx).await?;
+                    let doc=json!({"version":1,"kind":"notifications","id":id,
+                        "fields":{"completed":completed,"needs_attention":attention,"failed":failed}});
+                    documents.push((owner,doc.to_string()));
+                }
+                Ok(documents)
+            }
+            async fn baseline(&self,prefs:Vec<(String,String)>,defaults_owner:Option<&str>,reconcile:bool,shadow:bool,push:PushDocuments) -> Result<()> {
                 let mut tx=sql::begin(&self.pool).await?;
                 let inserted=sql::query("INSERT INTO portolan_watermark(singleton) VALUES(1)
                     ON CONFLICT(singleton) DO NOTHING").execute(&mut *tx).await?;
@@ -233,6 +255,10 @@ macro_rules! journal {
                 ensure!(!gap || reconcile,"capture_gap: verify DB state then start once with --config-reconcile");
                 sql::query("UPDATE portolan_watermark SET capture_gap=FALSE WHERE singleton=1").execute(&mut *tx).await?;
                 let history:Vec<(String,String)>=sql::query_as("SELECT owner_id,projection FROM portolan_audit ORDER BY revision").fetch_all(&mut *tx).await?;
+                let known=match &push{
+                    PushDocuments::Unknown=>baseline::notifications(history.clone())?.into_iter().map(|((owner,_),doc)|(owner,doc)).collect(),
+                    _=>Vec::new(),
+                };
                 let mut documents=Vec::new();
                 for (owner,raw) in prefs {
                     if let Some(doc)=project(&serde_json::from_str(&raw)?)? {
@@ -265,21 +291,11 @@ macro_rules! journal {
                     let ids:Vec<String>=serde_json::from_str(&members)?;
                     documents.push((owner,routes::document(&id,&ids,overlay.as_deref())?));
                 }
-                let notifications:Vec<(String,String,bool,bool,bool)>=sql::query_as(
-                    "SELECT p.owner_user_id,p.endpoint_sha256,p.completed,p.needs_attention,p.failed
-                     FROM automation_notification_prefs p JOIN web_push_subscriptions s
-                     ON s.endpoint_sha256=p.endpoint_sha256 AND s.owner_user_id=p.owner_user_id
-                     ORDER BY p.owner_user_id,p.endpoint_sha256"
-                ).fetch_all(&mut *tx).await?;
-                for (owner,endpoint,completed,attention,failed) in notifications {
-                    let id:String=sql::query_scalar("UPDATE automation_notification_prefs
-                        SET binding_id=COALESCE(binding_id,$3) WHERE owner_user_id=$1 AND endpoint_sha256=$2 RETURNING binding_id")
-                        .bind(&owner).bind(endpoint).bind(crate::model::short_id::mint_l("notify"))
-                        .fetch_one(&mut *tx).await?;
-                    let doc=json!({"version":1,"kind":"notifications","id":id,
-                        "fields":{"completed":completed,"needs_attention":attention,"failed":failed}});
-                    documents.push((owner,doc.to_string()));
-                }
+                documents.extend(match push {
+                    PushDocuments::InMain=>Self::push_documents(&mut tx).await?,
+                    PushDocuments::Moved(push)=>push,
+                    PushDocuments::Unknown=>known,
+                });
                 let settings:Vec<(String,serde_json::Value)>=sql::query_as("SELECT key,value FROM settings WHERE substr(key,1,12)='agent_tools:' OR substr(key,1,20)='agent_review_effort:' OR substr(key,1,18)='agent_turn_budget:'").fetch_all(&mut *tx).await?;
                 if let Some(owner)=defaults_owner.filter(|_| shadow) {
                     let providers=settings.iter().filter_map(|(key,_)|key.split_once(':').map(|(_,p)|p)).collect::<std::collections::BTreeSet<_>>();
@@ -319,12 +335,17 @@ macro_rules! journal {
 }
 journal!(SqliteStorage, sqlx::Sqlite);
 journal!(PostgresStorage, sqlx::Postgres);
-macro_rules! both {
-    ($store:expr,$db:ident,$body:block) => {
-        match &$store.backend {
+macro_rules! rows {
+    ($backend:expr,$db:ident,$body:block) => {
+        match $backend {
             StorageBackend::Postgres($db) => $body,
             StorageBackend::Sqlite($db) => $body,
         }
+    };
+}
+macro_rules! both {
+    ($store:expr,$db:ident,$body:block) => {
+        rows!(&$store.backend, $db, $body)
     };
 }
 impl Store {
@@ -363,8 +384,9 @@ impl Store {
         let prefs = self.preference_documents(None).await?;
         // The profiles in the ledger follow the defaults once the Home is open.
         let shadow = self.catalog_domain_place().await == super::DomainPlace::Main;
+        let push = self.moved_push_documents().await?;
         both!(self, db, {
-            db.baseline(prefs, defaults_owner, reconcile, shadow)
+            db.baseline(prefs, defaults_owner, reconcile, shadow, push)
                 .await?;
         });
         guard.defaults_owner = defaults_owner.map(String::from);
@@ -459,22 +481,21 @@ impl Store {
             guard.enabled && crate::managed_calls::valid_id(&edit.operation),
             "invalid_notification_operation"
         );
-        both!(self, db, {
-            let endpoint:String=sql::query_scalar("SELECT endpoint_sha256 FROM automation_notification_prefs WHERE owner_user_id=$1 AND binding_id=$2")
- .bind(owner).bind(&edit.binding).fetch_one(&db.pool).await?;
-            db.upsert_automation_push_settings(
-                &endpoint,
-                owner,
-                None,
-                edit.completed,
-                edit.needs_attention,
-                edit.failed,
-                chrono::Utc::now().timestamp_millis(),
-                true,
-                Some(edit),
-            )
-            .await?;
+        let endpoint: String = rows!(self.auth_rows()?, db, {
+            sql::query_scalar("SELECT endpoint_sha256 FROM automation_notification_prefs WHERE owner_user_id=$1 AND binding_id=$2")
+                .bind(owner).bind(&edit.binding).fetch_one(&db.pool).await?
         });
+        let change = PushChange::Settings(PushSettings {
+            endpoint: &endpoint,
+            owner,
+            max_payload_version: None,
+            completed: edit.completed,
+            needs_attention: edit.needs_attention,
+            failed: edit.failed,
+            now_ms: chrono::Utc::now().timestamp_millis(),
+            expected: Some(edit),
+        });
+        self.change_push(&change, true).await?;
         self.portolan.notify.notify_one();
         Ok(())
     }
@@ -510,7 +531,7 @@ impl Store {
         owner: &str,
         binding: &str,
     ) -> Result<Option<(i64, i64)>> {
-        Ok(both!(self, db, {
+        Ok(rows!(self.auth_rows()?, db, {
             sql::query_as("SELECT p.revision,s.subscription_generation FROM automation_notification_prefs p JOIN web_push_subscriptions s
                 ON p.endpoint_sha256=s.endpoint_sha256 AND p.owner_user_id=s.owner_user_id
                 WHERE p.owner_user_id=$1 AND p.binding_id=$2")
@@ -558,7 +579,7 @@ pub mod routes;
 pub mod defaults;
 
 macro_rules! confirm {
-    ($store:ty,$db:ty,$query:literal) => {
+    ($store:ty,$db:ty) => {
         impl $store {
             // Lock the same owner row as policy writers, even when capture is off.
             pub(super) async fn confirm_agent_patch(
@@ -625,11 +646,7 @@ macro_rules! confirm {
                 owner: &str,
                 session: &super::ProductUserSession,
             ) -> Result<()> {
-                let current: Option<String> = sql::query_scalar($query)
-                    .bind(&session.token_hash)
-                    .bind(owner)
-                    .fetch_optional(&mut **tx)
-                    .await?;
+                let current = self.live_session(tx, owner, &session.token_hash).await?;
                 ensure!(
                     current.as_deref() == Some(&session.session_id),
                     "stale_confirmation"
@@ -639,16 +656,47 @@ macro_rules! confirm {
         }
     };
 }
-confirm!(
-    SqliteStorage,
-    sqlx::Sqlite,
-    "SELECT session_id FROM user_sessions WHERE token_hash=$1 AND user_id=$2 AND revoked_at_ms IS NULL AND expires_at_ms > CAST(strftime('%s','now') AS INTEGER)*1000 AND EXISTS (SELECT 1 FROM users WHERE id=$2 AND disabled_at_ms IS NULL)"
-);
-confirm!(
-    PostgresStorage,
-    sqlx::Postgres,
-    "SELECT session_id FROM user_sessions WHERE token_hash=$1 AND user_id=$2 AND revoked_at IS NULL AND expires_at>clock_timestamp() AND EXISTS (SELECT 1 FROM users WHERE id=$2 AND disabled_at IS NULL FOR UPDATE) FOR UPDATE"
-);
+confirm!(SqliteStorage, sqlx::Sqlite);
+confirm!(PostgresStorage, sqlx::Postgres);
+
+impl SqliteStorage {
+    /// The ID of a sign-in that is valid now, and stays so until this request
+    /// has committed: in the same transaction, or behind the gate if the
+    /// sign-ins are in a file of their own.
+    async fn live_session(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        owner: &str,
+        token_hash: &str,
+    ) -> Result<Option<String>> {
+        let live = sql::query_scalar(
+            "SELECT session_id FROM user_sessions WHERE token_hash=$1 AND user_id=$2 AND revoked_at_ms IS NULL AND expires_at_ms > CAST(strftime('%s','now') AS INTEGER)*1000 AND EXISTS (SELECT 1 FROM users WHERE id=$2 AND disabled_at_ms IS NULL)",
+        )
+        .bind(token_hash)
+        .bind(owner);
+        Ok(match self.auth.confirming().await? {
+            Some(file) => live.fetch_optional(&file.pool).await?,
+            None => live.fetch_optional(&mut **tx).await?,
+        })
+    }
+}
+
+impl PostgresStorage {
+    async fn live_session(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        owner: &str,
+        token_hash: &str,
+    ) -> Result<Option<String>> {
+        Ok(sql::query_scalar(
+            "SELECT session_id FROM user_sessions WHERE token_hash=$1 AND user_id=$2 AND revoked_at IS NULL AND expires_at>clock_timestamp() AND EXISTS (SELECT 1 FROM users WHERE id=$2 AND disabled_at IS NULL FOR UPDATE) FOR UPDATE",
+        )
+        .bind(token_hash)
+        .bind(owner)
+        .fetch_optional(&mut **tx)
+        .await?)
+    }
+}
 
 impl Store {
     /// The completeness gate checks the real catalog after applying every

@@ -94,6 +94,22 @@ impl PluginStorage {
         self
     }
 
+    /// What the host stores. Nothing for the one with the passkeys while the sign-ins
+    /// are lost: who owns its namespace is then unknown, so nobody opens it.
+    #[must_use]
+    pub fn of_host<'a>(
+        &self,
+        host: &'a crate::plugin_host::PluginHostSpec,
+    ) -> Option<&'a PluginStorageSpec> {
+        let closed = self.sign_ins_lost() && crate::core_passkeys_contract::keeps_passkeys(host);
+        host.storage.as_ref().filter(|_| !closed)
+    }
+
+    fn sign_ins_lost(&self) -> bool {
+        let store = self.core_store.as_ref();
+        store.is_some_and(crate::store::Store::sign_ins_lost)
+    }
+
     /// Apply the plugin's dialect-matching migrations.
     ///
     /// # Errors
@@ -104,7 +120,9 @@ impl PluginStorage {
         storage: &PluginStorageSpec,
     ) -> Result<PluginNamespace> {
         validate_plugin_id(plugin_id)?;
-        if let Some(store) = &self.core_store
+        // `of_host` leaves out the Plugin with the passkeys then.
+        if !self.sign_ins_lost()
+            && let Some(store) = &self.core_store
             && let Some((authority, _)) = store.security_authority().await?
         {
             ensure!(
