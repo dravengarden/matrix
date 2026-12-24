@@ -151,10 +151,7 @@ async fn the_owners_edit_changes_no_author() {
 
 #[tokio::test]
 async fn an_edit_of_a_notice_settles_it_and_takes_the_author() {
-    for (editor, author) in [
-        (OWNER.clone(), DeliveryOrigin::cowboy("managed_call")),
-        (peer(), DeliveryOrigin::peer("peer-a")),
-    ] {
+    for editor in [OWNER.clone(), peer()] {
         let desk = Desk::new("codex").await;
         desk.hub().submit_call_notice(S, "one", "it ended".into());
         let before = desk.row();
@@ -164,7 +161,7 @@ async fn an_edit_of_a_notice_settles_it_and_takes_the_author() {
         // An edit by the owner leaves whatever author the notice had.
         let expected = match editor.is_person() {
             true => before.origin.unwrap(),
-            false => author,
+            false => DeliveryOrigin::from_caller(&editor),
         };
         assert_eq!(desk.row().origin, Some(expected));
     }
@@ -219,7 +216,7 @@ async fn an_edited_wakeup_still_waits_after_a_failed_restart() {
             let mut desk = Desk::new("claude-code").await;
             let hub = desk.hub();
             let cmid = format!("{prefix}{S}-1");
-            let timer = RequestCaller::cowboy("schedule");
+            let timer = RequestCaller::Automation;
             desk.submit(&cmid, &timer);
             hub.set_status(S, Status::Crashed, Some("exit 1".into()));
             let key = format!(
@@ -246,7 +243,7 @@ async fn an_edited_wakeup_still_waits_after_a_failed_restart() {
 async fn an_edit_in_the_hub_leaves_a_timer_a_timer() {
     for (cmid, stays) in [("__wake__1", true), ("__sched__1", true), ("own", false)] {
         let desk = Desk::new("claude-code").await;
-        desk.submit(cmid, &RequestCaller::cowboy("schedule"));
+        desk.submit(cmid, &RequestCaller::Automation);
         let id = desk.row().id;
         let edited = desk
             .hub()
