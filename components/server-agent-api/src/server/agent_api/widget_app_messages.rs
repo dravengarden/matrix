@@ -95,6 +95,9 @@ pub(in crate::server) async fn api_widget_app_message(
         &request.code_sha256,
         &request.occurrence,
     );
+    if state.hub.is_actor_session(&session_id) {
+        return unavailable();
+    }
     let queue = || {
         state.hub.submit(
             &session_id,

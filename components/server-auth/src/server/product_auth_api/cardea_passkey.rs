@@ -75,12 +75,16 @@ pub async fn api_auth_oidc_passkey_options(
     {
         return rejected;
     }
-    if instance_needs_setup(&state).await {
-        return json_with_cookies(
-            StatusCode::CONFLICT,
-            serde_json::json!({ "error": "setup_required" }),
-            &[],
-        );
+    match instance_needs_setup(&state).await {
+        Ok(false) => {}
+        Ok(true) => {
+            return json_with_cookies(
+                StatusCode::CONFLICT,
+                serde_json::json!({ "error": "setup_required" }),
+                &[],
+            );
+        }
+        Err(error) => return product_session_policy_unavailable(error),
     }
     let Some(store) = durable_store(&state.store) else {
         return missing_store();
@@ -174,12 +178,16 @@ pub async fn api_auth_oidc_passkey_verify(
     {
         return rejected;
     }
-    if instance_needs_setup(&state).await {
-        return json_with_cookies(
-            StatusCode::CONFLICT,
-            serde_json::json!({ "error": "setup_required" }),
-            &[&clear_cookie],
-        );
+    match instance_needs_setup(&state).await {
+        Ok(false) => {}
+        Ok(true) => {
+            return json_with_cookies(
+                StatusCode::CONFLICT,
+                serde_json::json!({ "error": "setup_required" }),
+                &[&clear_cookie],
+            );
+        }
+        Err(error) => return product_session_policy_unavailable(error),
     }
     let Some(store) = durable_store(&state.store).cloned() else {
         return missing_store();

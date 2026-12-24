@@ -166,6 +166,9 @@ impl Hub {
         cmid: Option<String>,
         origin: Option<crate::prompt_origin::DeliveryOrigin>,
     ) {
+        if self.refuses_actor(session_id, cmid.as_deref()) {
+            return;
+        }
         if self.is_automation_run(session_id) {
             self.broadcast_error(
                 Some(session_id.to_owned()),
@@ -254,6 +257,9 @@ impl Hub {
         delivery: Delivery,
         caller: &crate::prompt_origin::RequestCaller,
     ) {
+        if self.refuses_actor(session_id, cmid.as_deref()) {
+            return;
+        }
         if self.is_automation_run(session_id) {
             self.broadcast_error(
                 Some(session_id.to_owned()),
@@ -342,6 +348,9 @@ impl Hub {
     /// Strip the schedule off a draft, leaving it a plain parked draft, and cancel
     /// its timer. No-op if the draft is gone or wasn't scheduled.
     pub fn unschedule_draft(&self, session_id: &str, id: &str) {
+        if self.refuses_actor(session_id, None) {
+            return;
+        }
         let cleared = {
             let mut sessions = self.inner.sessions.lock();
             let Some(s) = sessions.get_mut(session_id) else {
@@ -388,6 +397,9 @@ impl Hub {
         draft_id: &str,
         expected_fire_at_ms: Option<i64>,
     ) {
+        if self.refuses_actor(session_id, None) {
+            return;
+        }
         if self.is_managed_child(session_id)
             || self.is_automation_run(session_id)
             || draft_id.starts_with("recovery-")
@@ -511,6 +523,9 @@ impl Hub {
         content: Vec<serde_json::Value>,
         caller: &crate::prompt_origin::RequestCaller,
     ) -> bool {
+        if self.refuses_actor(session_id, None) {
+            return false;
+        }
         let editor = crate::prompt_origin::DeliveryOrigin::from_caller(caller);
         let (found, unscheduled) = {
             let mut sessions = self.inner.sessions.lock();
@@ -565,6 +580,9 @@ impl Hub {
         text: &str,
         content: &[serde_json::Value],
     ) -> bool {
+        if self.refuses_actor(session_id, None) {
+            return false;
+        }
         {
             let mut sessions = self.inner.sessions.lock();
             let Some(session) = sessions.get_mut(session_id) else {
@@ -601,6 +619,9 @@ impl Hub {
 
     /// Drop one draft. Returns whether the draft still existed.
     pub fn remove_draft(&self, session_id: &str, id: &str) -> bool {
+        if self.refuses_actor(session_id, None) {
+            return false;
+        }
         let (removed, unscheduled, dropped_reservation) = {
             let mut sessions = self.inner.sessions.lock();
             let Some(s) = sessions.get_mut(session_id) else {
@@ -651,6 +672,9 @@ impl Hub {
         to: &str,
         caller: &crate::prompt_origin::RequestCaller,
     ) {
+        if self.refuses_actor(from, None) || self.refuses_actor(to, None) {
+            return;
+        }
         if from == to || self.is_managed_child(to) {
             return;
         }
@@ -715,6 +739,9 @@ impl Hub {
 
     /// Drop a session's whole draft list (preserving drafts held by active steer reservations).
     pub fn clear_drafts(&self, session_id: &str) {
+        if self.refuses_actor(session_id, None) {
+            return;
+        }
         let scheduled_ids: Vec<String> = {
             let mut sessions = self.inner.sessions.lock();
             let Some(s) = sessions.get_mut(session_id) else {
@@ -801,6 +828,9 @@ impl Hub {
         draft_id: &str,
         op: &str,
     ) -> Result<RecoveryActivationReservation, RecoveryReserveErr> {
+        if self.refuses_actor(session_id, None) {
+            return Err(RecoveryReserveErr::InvalidOperationId(ACTOR_REFUSAL));
+        }
         if !draft_id.starts_with("recovery-") {
             return Err(RecoveryReserveErr::NotFound);
         }
@@ -1060,6 +1090,9 @@ impl Hub {
         front: bool,
         caller: &crate::prompt_origin::RequestCaller,
     ) {
+        if self.refuses_actor(session_id, cmid.as_deref()) {
+            return;
+        }
         if self.is_managed_child(session_id)
             || self.reject_reserved_notice_cmid(session_id, cmid.as_deref())
         {
@@ -1254,6 +1287,9 @@ impl Hub {
         session_id: &str,
         caller: &crate::prompt_origin::RequestCaller,
     ) {
+        if self.refuses_actor(session_id, None) {
+            return;
+        }
         if self.is_managed_child(session_id) || self.is_automation_run(session_id) {
             return;
         }

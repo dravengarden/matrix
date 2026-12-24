@@ -999,3 +999,71 @@ async fn invalid_home_pins_never_execute_workerd() -> Result<()> {
     assert!(!tmp.path().join("state").exists());
     Ok(())
 }
+
+#[tokio::test]
+async fn the_stop_waits_for_effects_but_not_without_a_bound() -> Result<()> {
+    use std::time::{Duration, Instant};
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("config");
+    fs::write(&path, serde_json::to_vec(&config(tmp.path()))?)?;
+    let service = open(&path).await?;
+    let (ended, end) = tokio::sync::oneshot::channel();
+    let (_signal, stopping) = tokio::sync::watch::channel(true);
+    let late = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let _ = ended.send(());
+    });
+    *service.effects.lock() = Some((late, stopping.clone()));
+    service.shutdown().await?;
+    end.await?;
+    // One that ignores the signal is given up.
+    *service.effects.lock() = Some((tokio::spawn(std::future::pending()), stopping));
+    let began = Instant::now();
+    service.shutdown().await?;
+    let bound = crate::actor_runtime::STOP_WAIT + Duration::from_secs(3);
+    assert!(began.elapsed() < bound, "{:?}", began.elapsed());
+    Ok(())
+}
+
+/// systemd kills the Controller 30 seconds after it asked it to stop
+/// (`TimeoutStopSec`). One prompt of a session actor hangs, and the Hub's
+/// dispatcher needs all the time after which it is reported as late.
+#[tokio::test]
+async fn a_late_lane_and_a_late_dispatcher_leave_half_the_time_to_stop() -> Result<()> {
+    use crate::server::stop_deadline::{SERVING, TASKS};
+    use std::time::{Duration, Instant};
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("config");
+    fs::write(&path, serde_json::to_vec(&config(tmp.path()))?)?;
+    let service = open(&path).await?;
+    let fixture = crate::server::peer_notices::tests::fixture().await;
+    let state = &fixture.state;
+    let (signal, stopping, stop) = crate::server::stop_deadline::channel();
+    signal.send_replace(true);
+    *service.effects.lock() = Some((tokio::spawn(std::future::pending()), stopping));
+    let idle = || tokio::spawn(std::future::pending::<()>());
+    // In the order of `serve`.
+    let began = Instant::now();
+    let served = stop.within(SERVING, "serving", service.shutdown()).await;
+    served.context("the lane kept its own bound")??;
+    let tasks = crate::server::startup_tasks::ControllerTasks {
+        hub: state.hub.clone(),
+        scheduler_task: idle(),
+        automations_task: idle(),
+        reset_task: idle(),
+        runtime_reconciliation_task: idle(),
+        web_push_task: idle(),
+        dispatcher_task: tokio::spawn(tokio::time::sleep(Duration::from_millis(5_500))),
+        machine_presence_task: Some(idle()),
+        telemetry_shutdown: state.observability.clone(),
+    };
+    tasks.shutdown(&stop).await;
+    let took = began.elapsed();
+    // Both were late, and the shared deadline cut the dispatcher.
+    assert!(
+        took > TASKS - Duration::from_millis(100),
+        "nothing was late: {took:?}"
+    );
+    assert!(took < Duration::from_secs(15), "{took:?}");
+    Ok(())
+}

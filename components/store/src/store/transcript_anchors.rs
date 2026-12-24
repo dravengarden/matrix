@@ -158,6 +158,7 @@ impl Store {
         &self,
         session_id: &str,
     ) -> Result<Option<usize>> {
+        let _changing = self.rebuilding(session_id);
         let found = dispatch!(self, backfill_subagent_anchors(session_id))?;
         if let Some(count) = found {
             METRICS

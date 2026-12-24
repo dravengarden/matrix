@@ -14,6 +14,11 @@ pub const START_TURN: &str = "other sessions of this account start first";
 /// session: nobody but a person sends it.
 pub const STOPPED: &str = "this session was interrupted; send the queued message to go on";
 
+/// An automatic prompt waits because the session failed again after an automatic
+/// restart: nobody but a person sends it.
+pub const FAILED_AGAIN: &str =
+    "this session failed again after an automatic restart; send the queued message to go on";
+
 pub const DISPATCH_FULL: &str = "the dispatch queue is full";
 /// A held send whose wait record was lost.
 pub const EXPLICIT_RETRY: &str = "waiting to send";
@@ -62,7 +67,7 @@ const TRANSIENT: &[&str] = &[
 pub fn kind(reason: &str) -> Option<ResourceWaitKind> {
     if reason == START_TURN {
         Some(ResourceWaitKind::StartTurn)
-    } else if reason == STOPPED {
+    } else if [STOPPED, FAILED_AGAIN].contains(&reason) {
         Some(ResourceWaitKind::Stopped)
     } else if TRANSIENT.contains(&reason) {
         Some(ResourceWaitKind::Transient)
@@ -81,6 +86,7 @@ mod tests {
     fn a_turn_to_start_is_no_hold_of_the_account() {
         assert_eq!(kind(START_TURN), Some(ResourceWaitKind::StartTurn));
         assert_eq!(kind(STOPPED), Some(ResourceWaitKind::Stopped));
+        assert_eq!(kind(FAILED_AGAIN), Some(ResourceWaitKind::Stopped));
         assert_eq!(kind(MEMORY), Some(ResourceWaitKind::Transient));
         assert_eq!(kind(CONTROLS_LOADING), Some(ResourceWaitKind::Transient));
     }

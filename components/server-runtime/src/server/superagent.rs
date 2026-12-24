@@ -19,6 +19,16 @@ mod wake;
 
 pub use actions::execute;
 pub use wake::run;
+
+/// The marker of what the coordinator saw last of a session.
+#[cfg(test)]
+pub(in crate::server) async fn marker(
+    state: &AppState,
+    session: &str,
+) -> Result<String, &'static str> {
+    Ok(scope::current_evidence(state, session).await?.marker)
+}
+
 /// Serializes configuration admission with the last policy check and dispatch.
 /// No model/tool turn or remote command holds this lock.
 pub static WRITES: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync::Mutex::new(()));
@@ -181,7 +191,7 @@ fn model_ready(
     }
     use crate::superagent::Preset;
     let (provider, preset) = match preset {
-        Preset::AstraMax => ("codex", "astra-max"),
+        Preset::AstraMedium => ("codex", super::codex_models::DEFAULT_PRESET),
         Preset::FableMax => ("claude-code", "fable-max"),
     };
     let package = state
@@ -207,7 +217,7 @@ fn model_ready(
             &json!(values),
         )
     {
-        return Err("superagent_requires_selected_max_model");
+        return Err("superagent_requires_selected_model");
     }
     Ok(())
 }

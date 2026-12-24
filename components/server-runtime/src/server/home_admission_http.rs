@@ -182,7 +182,6 @@ impl HomeAdmissionHttpService {
         host: Arc<dyn HomeAdmissionHost>,
     ) -> Self {
         Self {
-            effects: parking_lot::Mutex::default(),
             home: Arc::new(tokio::sync::Mutex::new(Home {
                 service: Arc::new(service),
                 deployers: Vec::new(),
@@ -192,6 +191,7 @@ impl HomeAdmissionHttpService {
                 host,
                 origins: None,
             })),
+            effects: parking_lot::Mutex::default(),
             drafts: Default::default(),
         }
     }
