@@ -1238,6 +1238,15 @@ test("an agent's idle time and context come from its native transcript", async (
   const idle = await tools.agentIdle("a1b2c3");
   assert.equal(idle.contextTokens, 91002);
   assert.equal(Math.floor(idle.idleMs / 60000), 90);
+  // An older answer never stands in for a newest one that cannot be read.
+  for (const newest of [
+    row(5, undefined),
+    row(5, { input_tokens: "900" }),
+    JSON.stringify({ type: "assistant", message: { usage: { input_tokens: 9 } } }),
+  ]) {
+    await writeFile(outputFile, [row(90, { input_tokens: 90000 }), newest, ""].join("\n"));
+    assert.equal(await tools.agentIdle("a1b2c3"), null);
+  }
 });
 
 test("a resume past the renewal policy is declined once, only for its sender", async () => {
@@ -1268,9 +1277,11 @@ test("a resume past the renewal policy is declined once, only for its sender", a
   const send = () =>
     hooks
       .get("tool.call")
-      .handler(api, { tool: "SendMessage", to: "resumed", message: "more" }, async () => ({
-        result: await resume(),
-      }));
+      .handler(
+        api,
+        { tool: "SendMessage", tool_use_id: "toolu_send", to: "resumed", message: "more" },
+        async () => ({ result: await resume() }),
+      );
   const paths = () => posts.splice(0).map(({ path }) => path);
 
   const declined = await send();
@@ -1279,6 +1290,23 @@ test("a resume past the renewal policy is declined once, only for its sender", a
   assert.deepEqual(paths(), ["/agent-idle", "/hook"]);
   assert.deepEqual((await send()).result, { model: "native" });
   assert.deepEqual(paths(), ["/agent-resume"]);
+
+  // Its own background work wakes a declined agent; a message then queued to
+  // it is delivered, and the next due resume is judged afresh.
+  assert.match((await send()).result.deny, /Start a new Agent/);
+  assert.deepEqual(await resume({ tool_use_id: "" }), { model: "native" });
+  posts.length = 0;
+  await hooks
+    .get("tool.call")
+    .handler(
+      api,
+      { tool: "SendMessage", tool_use_id: "toolu_queued", to: "resumed", message: "more" },
+      () => ({ result: { success: true } }),
+    );
+  assert.deepEqual(paths(), ["/agent-resume"]);
+  assert.match((await send()).result.deny, /Start a new Agent/);
+  assert.deepEqual((await send()).result, { model: "native" });
+  posts.length = 0;
 
   // A new agent, and one its own background work wakes, never ask.
   assert.deepEqual(await resume({ resume: undefined }), { model: "native" });
@@ -1302,4 +1330,12 @@ test("a resume past the renewal policy is declined once, only for its sender", a
   posts.length = 0;
   assert.deepEqual(await resume(), native);
   assert.deepEqual(paths(), ["/agent-idle"]);
+  idle = { idleMs: 75 * 60000, contextTokens: 240000 };
+  for (const path of ["/hook", "/agent-idle"]) {
+    responses.set(path, () => ({ ok: true, status: 200, text: "not json" }));
+    assert.deepEqual(await resume(), native);
+    responses.set(path, () => Promise.reject(new Error("bridge closed")));
+    assert.deepEqual(await resume(), native);
+    responses.set(path, () => reply(idle));
+  }
 });

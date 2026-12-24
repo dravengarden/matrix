@@ -23,7 +23,7 @@
       }
     },
     "plugin": {
-      "reason": "Subagent resumes follow the session's context renewal policy; a due SendMessage resume is declined with a reason",
+      "reason": "Subagent resumes follow the session context renewal policy; review fixes for failure handling and resume bookkeeping",
       "entries": {
         "components/memory-client/index.mjs": "8c0d92b3766461c5a992696524b358bc801682728347d58ca61bd04554e46cb0",
         "components/provider-runtime/diagnostics-client.mjs": "36562d5750f91e589e6e98030f92b37cb011d932e20abd06c9527421e199b2d9",
@@ -47,7 +47,7 @@
         "plugins/claude-code/runtime/build.ts": "091215a6ac0b788aa34e11071785901034da6469bc48caf38f81198ced763b71",
         "plugins/claude-code/runtime/configuration.mjs": "37f11c0b441c7c962c66f2d40397ffbba09d4181edf94b55562abb1a58314a95",
         "plugins/claude-code/runtime/connection.mjs": "0c06d2edd73194e4bcc4c13435d7873aaedf05d85c577c41d624274de7c4bc55",
-        "plugins/claude-code/runtime/context-mod.js": "b80a118266fb4ed9395286c823481a1db8cbf5c3ea551e43b3012170815cda13",
+        "plugins/claude-code/runtime/context-mod.js": "56cd391b8ae96e2f44de8ebe89b613a7f4219c58abf1f9ca8185bb06deffffab",
         "plugins/claude-code/runtime/hook-proxy.mjs": "b2cc99be34d74e446c5194a560c7de22c98d2f9049b5b33de92fe7b2ccdec69a",
         "plugins/claude-code/runtime/idle-compaction.mjs": "d2a99b4c27033de7e7649181331e80d5b5d99e47a7814beb24d353cf49ff4b77",
         "plugins/claude-code/runtime/instructions.mjs": "eddf87b016e557a7fd834d91b6f8bca2c319a24c30f497437a508c737ea8ed13",
@@ -63,7 +63,7 @@
         "plugins/claude-code/runtime/skills.mjs": "2789f74de9f09dfde7437932cad79af49eb3654e8fadf8b395bc1349bb9fba1a",
         "plugins/claude-code/runtime/steering.mjs": "b72b1027fcec723cc541ff9f5746d1e4e3a6559f7b42daed501a3d76306fe829",
         "plugins/claude-code/runtime/task-wait.mjs": "906d2f3ae74585be54bf8820c5f485b08ef171baf9076fbedc98f6055db18b20",
-        "plugins/claude-code/runtime/tools.mjs": "879273b9a41e7cdd6d38d960a7974d686aa3116f5a59c79a2ff47e4bc675bcc5",
+        "plugins/claude-code/runtime/tools.mjs": "72eacb6431137a6d42b0577f53a5581709d29d23ae314599267d6b31294d8184",
         "third_party/claude-agent-acp/patches/0001-cowboy-v2-hooks.patch": "d1b38e4f529becc78654ab51dda674f83b87e47438e96322ae13beaddf1e8574",
         "third_party/claude-agent-acp/patches/0002-keeper-task-stops.patch": "4292fdcf2ab136783fd87fbfab00689101c19b758a1476d2543a7d06ad19f532",
         "third_party/claude-agent-acp/patches/0003-portable-subagent-stop-test.patch": "60361ae4abe7f759b9fecd9087c523e8cf848bc320b43c6d901d21d72fac523f",

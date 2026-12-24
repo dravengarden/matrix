@@ -888,6 +888,8 @@ async function agent($, event, next) {
 
 // Agents whose last resume was declined; sending again resumes them.
 const declinedResumes = new Set();
+// The SendMessage calls those declines answered, until each call returns.
+const declinedCalls = new Set();
 
 // The session's own context renewal policy (docs/context-rollover.md), read
 // when it is needed so a changed preference applies at once.
@@ -939,14 +941,17 @@ export function renewalReason(idle, policy) {
 // background work wakes always resumes: native tells nobody about that refusal.
 async function declineResume($, event) {
   const agentId = event.resume?.agentId;
-  if (!agentId || !event.tool_use_id || !agentOutputs.has(agentId)) return null;
-  if (declinedResumes.delete(agentId)) return null;
+  if (!agentId || !agentOutputs.has(agentId)) return null;
+  if (declinedResumes.delete(agentId) || !event.tool_use_id) return null;
   const response = await bridgePost($, "/agent-idle", { agentId });
   const idle = response.ok ? JSON.parse(response.text) : {};
   // Below the smallest values the policy accepts, it need not be read.
   if (!(idle.idleMs >= 60000) || !(idle.contextTokens >= 8000)) return null;
   const reason = renewalReason(idle, await renewalPolicy($));
-  if (reason) declinedResumes.add(agentId);
+  if (reason) {
+    declinedResumes.add(agentId);
+    declinedCalls.add(event.tool_use_id);
+  }
   return reason;
 }
 
@@ -1883,7 +1888,7 @@ export function register(on) {
         await previous;
         const result = await next(event);
         // A declined resume left the agent as it was.
-        if (result?.isError !== true && !declinedResumes.has(event.to)) {
+        if (!declinedCalls.delete(event.tool_use_id) && result?.isError !== true) {
           stoppedAgents.delete(event.to);
           await bridgePost($, "/agent-resume", { agentId: event.to }).catch(() => {});
         }
@@ -2144,7 +2149,7 @@ export function register(on) {
   // Refuses only the resume a SendMessage asked for: its caller reads the
   // reason. A failure resumes the agent, as without this hook.
   on("agent.spawn", async ($, event, next) => {
-    const reason = await declineResume($, event);
+    const reason = await declineResume($, event).catch(() => null);
     return reason ? { deny: reason } : next(event);
   });
   on("turn.complete", async ($, event, next) => {

@@ -4554,20 +4554,27 @@ Command is still running (ID: ${id}). Read ${TASK_OUTPUT_PREFIX}${id} for its fu
       const { buffer, bytesRead } = await file.read(Buffer.alloc(length), 0, length, size - length);
       const rows = buffer.toString("utf8", 0, bytesRead).split("\n");
       for (const row of rows.reverse()) {
-        if (!row.includes('"usage"')) continue;
+        if (!row.includes('"assistant"')) continue;
         let entry;
         try {
           entry = JSON.parse(row);
         } catch {
           continue; // The tail can start inside a row.
         }
-        const usage = entry.type === "assistant" ? entry.message?.usage : undefined;
-        const contextTokens =
-          (usage?.input_tokens ?? 0) +
-          (usage?.cache_read_input_tokens ?? 0) +
-          (usage?.cache_creation_input_tokens ?? 0);
+        if (entry.type !== "assistant") continue;
+        const usage = entry.message?.usage;
+        const counts = [
+          usage?.input_tokens,
+          usage?.cache_read_input_tokens ?? 0,
+          usage?.cache_creation_input_tokens ?? 0,
+        ];
         const idleMs = Date.now() - Date.parse(entry.timestamp);
-        if (contextTokens > 0 && Number.isFinite(idleMs)) return { idleMs, contextTokens };
+        // The newest answer decides; an older one would overstate the idle time.
+        if (!counts.every((n) => Number.isSafeInteger(n) && n >= 0) || !Number.isFinite(idleMs))
+          return null;
+        const contextTokens = counts.reduce((sum, n) => sum + n, 0);
+        // Native writes its own notices as answers with zero usage.
+        if (contextTokens > 0) return { idleMs, contextTokens };
       }
       return null;
     } catch {
