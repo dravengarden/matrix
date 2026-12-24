@@ -290,6 +290,11 @@ impl Hub {
             }
             member["root"].as_str().map(str::to_owned)
         });
+        let kept = format!("{}{}", settings_keys::SESSION_TRASH_KEPT_PREFIX, meta.id);
+        meta.trash_kept = meta.trashed_at_ms.is_some()
+            && settings
+                .get(&kept)
+                .is_some_and(|kept| kept["trashed_at_ms"].as_i64() == meta.trashed_at_ms);
     }
 
     /// Once an Agent API creation records its creator/delegation, project that

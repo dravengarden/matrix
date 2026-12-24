@@ -1829,6 +1829,7 @@ struct HubInner {
     folder_tx_in_flight: Mutex<bool>,
     /// Why no folder can change until the next start: nobody knows the folders.
     folders_lost: std::sync::OnceLock<Arc<str>>,
+    trash_unchecked: std::sync::OnceLock<Arc<str>>,
     subagent_start_leases: Mutex<HashMap<String, usize>>,
     folder_tx_lock: Arc<tokio::sync::Mutex<()>>,
     draft_transfer_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
@@ -1976,6 +1977,7 @@ impl Hub {
                 purging_draft_folders: Mutex::new(HashMap::new()),
                 folder_tx_in_flight: Mutex::new(false),
                 folders_lost: std::sync::OnceLock::new(),
+                trash_unchecked: std::sync::OnceLock::new(),
                 subagent_start_leases: Mutex::new(HashMap::new()),
                 folder_tx_lock: Arc::new(tokio::sync::Mutex::new(())),
                 draft_transfer_locks: Mutex::new(HashMap::new()),
@@ -3033,6 +3035,7 @@ impl Hub {
             parent_session_id: None,
             sidebar_parent_id: None,
             trashed_with: None,
+            trash_kept: false,
             parent_relation: None,
             delegation_task_id: None,
             startup_failed: false,

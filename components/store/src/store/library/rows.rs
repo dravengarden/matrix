@@ -198,6 +198,16 @@ impl CoreTables for LibraryTables {
         CREATE UNIQUE INDEX core_library_agent_changes_open
             ON core_library_agent_changes(phase) WHERE phase='open';
     ",
+        "
+        -- Sessions in the Trash, as the main Store has them too. Only to compare
+        -- both after one of them came back from a backup.
+        CREATE TABLE core_library_trashed(
+            session TEXT PRIMARY KEY,
+            at_ms INTEGER NOT NULL,
+            -- 1 if only one side had it there: nothing deletes it.
+            kept INTEGER NOT NULL CHECK(kept IN (0,1))
+        ) STRICT;
+    ",
     ];
 }
 
@@ -258,6 +268,10 @@ pub enum Command {
     Put {
         owners: Vec<(Option<String>, Vec<SessionFolder>)>,
         places: Vec<(String, Option<String>)>,
+    },
+    /// Sessions that went into the Trash without folders, or came out of it.
+    Mark {
+        marks: super::marks::Marks,
     },
     /// These sessions no longer exist.
     Forget {

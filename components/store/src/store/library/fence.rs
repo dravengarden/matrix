@@ -267,6 +267,7 @@ fn clear(tx: &CoreTx<'_, LibraryTables>, expected: &Library) -> Result<()> {
         "folder_imports",
         "receipts",
         "drafts_moved",
+        "trashed",
     ] {
         tx.execute(&format!("DELETE FROM core_library_{table}"), [])?;
     }

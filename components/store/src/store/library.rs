@@ -11,6 +11,7 @@ pub mod fence;
 pub mod folder_only;
 pub mod folders;
 pub mod import;
+pub mod marks;
 pub(in crate::store) mod moves;
 mod place;
 pub mod purge;

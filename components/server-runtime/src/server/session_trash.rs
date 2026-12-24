@@ -465,6 +465,10 @@ pub fn purge(
             access.admit(&member, true)?;
         }
     }
+    // All or nothing: a folder must not lose only some of its sessions.
+    for id in &doomed {
+        state.hub.check_trash_deletion(id)?;
+    }
     let mut first_error = None;
     for session_id in &doomed {
         if handoff_cancel_pinned(state, session_id) {
@@ -743,7 +747,10 @@ pub async fn retention_pass(state: &Arc<AppState>, now_ms: i64) {
     };
     let (sessions, folders) = state.hub.trash_contents();
     for (session_id, owner, trashed_at_ms) in sessions {
-        if !expired(&owner, trashed_at_ms) || handoff_cancel_pinned(state, &session_id) {
+        if !expired(&owner, trashed_at_ms)
+            || handoff_cancel_pinned(state, &session_id)
+            || state.hub.check_trash_deletion(&session_id).is_err()
+        {
             continue;
         }
         match delete_claimed(
@@ -830,6 +837,7 @@ pub(crate) fn validate_purge_sessions(
     let ids: Vec<String> = sessions.iter().map(|(id, _)| id.clone()).collect();
     mutable_sessions(state, principal, &ids)?;
     for (session_id, _) in sessions {
+        state.hub.check_trash_deletion(session_id)?;
         if handoff_cancel_pinned(state, session_id)
             || state
                 .hub
@@ -975,6 +983,41 @@ mod tests {
             assert!(state.hub.session_info("keep").is_some(), "{path}");
             assert!(!state.hub.session_is_trashed("keep"), "{path}");
         }
+    }
+
+    #[tokio::test]
+    async fn no_path_deletes_a_kept_session_or_only_a_part_of_its_folder() {
+        let fixture = super::super::peer_notices::tests::fixture().await;
+        let state = &fixture.state;
+        let other = fixture.add("other", "codex", false).await;
+        let mut kept = other.clone();
+        (kept.id, kept.trashed_at_ms, kept.trash_kept) = ("kept".into(), Some(1), true);
+        assert!(state.hub.project_persisted_session(kept));
+        trash(state, &owner(), &[], &["other".into()])
+            .await
+            .unwrap();
+
+        delete_now(state, "kept").unwrap_err();
+        let both = ["other".into(), "kept".into()];
+        purge(state, &owner(), &RequestCaller::Person, &[], &both).unwrap_err();
+        let (sessions, _) = state.hub.trash_contents();
+        let seen: Vec<_> = sessions.into_iter().map(|(id, _, at)| (id, at)).collect();
+        validate_purge_sessions(state, &owner(), &seen).unwrap_err();
+        assert!(state.hub.session_info("other").is_some());
+        execute_guarded_purge(state, &FolderActor::local(), &[], &[("kept".into(), 1)])
+            .unwrap_err();
+        retention_pass(state, i64::MAX).await;
+        assert!(state.hub.session_info("other").is_none());
+        assert!(state.hub.session_is_trashed("kept"));
+
+        // After its user has restored it, it is a session like any other.
+        state
+            .hub
+            .restore_items(&FolderActor::local(), &[], &["kept".into()])
+            .unwrap();
+        trash(state, &owner(), &[], &["kept".into()]).await.unwrap();
+        delete_now(state, "kept").unwrap();
+        assert!(state.hub.session_info("kept").is_none());
     }
 
     #[tokio::test]

@@ -26,6 +26,13 @@ pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<
             phase = now;
         }};
     }
+    // Before the marks and what belongs to them are read.
+    if let Err(error) = store.check_trash_marks().await {
+        // Sessions of a move show as in the Trash and take no work.
+        let error = format!("{error:#}");
+        tracing::error!(%error, "nothing in the Trash is deleted until the next start");
+        hub.refuse_trash_deletion(error.into());
+    }
     let settings = store
         .load_settings()
         .await
@@ -47,13 +54,6 @@ pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<
             .await
             .context("loading session folders")?;
         hub.restore_session_folders(folders);
-    }
-    if let Err(error) = store.settle_trash_moves().await {
-        // They show as in the Trash and take no work.
-        tracing::error!(
-            error = format!("{error:#}"),
-            "a move into the Trash still holds its sessions"
-        );
     }
     // Restore the identity index before admitting any client or Machine.
     hub.remember_session_ids(

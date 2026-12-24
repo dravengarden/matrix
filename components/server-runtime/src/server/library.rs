@@ -21,7 +21,7 @@ use crate::store::library::{
     LibraryCommands, agents,
     documents::{self, Began, Beside, Draft, Transfer, draft_folders},
     folder_only::{self, Moved, Receipt},
-    folders, purge, removal,
+    folders, marks, purge, removal,
     rows::{self, Command, LibraryTables, Reply},
     trash::{self, Operation, Phase},
 };
@@ -44,6 +44,8 @@ pub enum Facts {
     None,
     /// The list that the command replaces.
     Order(Option<String>),
+    /// Only the operation that holds the folders.
+    Open(Option<Box<Operation>>),
     Folders {
         tree: SessionFolders,
         /// The operation that the command names.
@@ -289,6 +291,9 @@ impl RustActor for LibraryActor {
             ActorInput::Command(Command::Agent(step)) => {
                 Facts::Agent(Box::new(agents::Facts::read(db, step)?))
             }
+            ActorInput::Command(Command::Mark { .. } | Command::Forget { .. }) => {
+                Facts::Open(trash::open_operation(db)?.map(Box::new))
+            }
             ActorInput::Command(command) => Facts::Folders {
                 tree: folders::read(db)?.tree()?,
                 named: match command {
@@ -342,12 +347,19 @@ impl RustActor for LibraryActor {
                 let written = folders::Written::decided(owners, places);
                 write(move |tx| folders::write(tx, &written, now))
             }
-            (Command::Forget { sessions }, Facts::Folders { open, .. }) => {
+            (Command::Mark { marks }, Facts::Open(open)) => {
+                let sessions: Vec<_> = marks.iter().map(|(id, _)| id.clone()).collect();
+                trash::refuse_held(open.as_deref(), &sessions)?;
+                write(move |tx| marks::write(tx, &marks))
+            }
+            (Command::Forget { sessions }, Facts::Open(open)) => {
                 trash::refuse_held(open.as_deref(), &sessions)?;
                 write(move |tx| {
-                    sessions
-                        .iter()
-                        .try_for_each(|session| folders::forget(tx, session).map(drop))
+                    for session in &sessions {
+                        folders::forget(tx, session)?;
+                    }
+                    let gone = sessions.into_iter().map(|session| (session, None));
+                    marks::write(tx, &gone.collect())
                 })
             }
             (Command::Record { operation, request }, Facts::Folders { tree, named, open }) => {
@@ -372,9 +384,11 @@ impl RustActor for LibraryActor {
                     .transpose()?;
                 let phase = if commit { Phase::Final } else { Phase::Aborted };
                 decision.reply = if commit { Reply::Final } else { Reply::Aborted };
+                let request = named.request;
                 write(move |tx| {
                     if let Some(written) = &written {
                         folders::write(tx, written, now)?;
+                        marks::write(tx, &request.marks())?;
                     }
                     trash::end(tx, &operation, phase, now)
                 })
@@ -497,6 +511,12 @@ pub async fn start(store: Option<&Store>, home: &Arc<HomeAdmissionHttpService>, 
         tracing::error!(
             error = format!("{error:#}"),
             "a move into the Trash still holds the folders"
+        );
+    }
+    if let Err(error) = store.store_corrected_marks().await {
+        tracing::error!(
+            error = format!("{error:#}"),
+            "the library gets the corrected Trash marks at the next start"
         );
     }
     if !matches!(store.library_writer().await, Ok(Some(_))) {

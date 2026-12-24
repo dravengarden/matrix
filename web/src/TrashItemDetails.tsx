@@ -53,13 +53,20 @@ export function TrashItemDetails({
   onRestoreAsDraft: () => void;
   onConfirmDelete: () => void;
 }): React.JSX.Element {
+  const kept = row.kind === "trash-session" && row.session.trash_kept === true;
   return (
     <Stack spacing={1}>
       <Typography variant="body2" color="text.secondary">
         {row.trashedAt !== null ? `Deleted ${describeTrashAge(now - row.trashedAt)}` : "In Trash"}
         {row.origin ? ` from ${row.origin}` : parentTrashed ? " with its folder" : ""}.
       </Typography>
-      {deadline !== null && (
+      {kept && (
+        <Typography variant="body2" color="warning.main">
+          Kept: a backup was restored, and only one copy had this session in Trash. It is not
+          deleted automatically. Restore it to use it or to delete it.
+        </Typography>
+      )}
+      {deadline !== null && !kept && (
         <Typography
           variant="body2"
           color={deadline - now < TRASH_URGENT_MS ? "warning.main" : "text.secondary"}
@@ -104,9 +111,11 @@ export function TrashItemDetails({
             </Button>
           )}
         {row.kind === "trash-pinned-doc" && onOpenPinnedDoc && <Button size="small" disabled={busy} onClick={onOpenPinnedDoc}>Open snapshot</Button>}
-        <Button size="small" color="error" disabled={busy} onClick={onConfirmDelete}>
-          Delete permanently…
-        </Button>
+        {!kept && (
+          <Button size="small" color="error" disabled={busy} onClick={onConfirmDelete}>
+            Delete permanently…
+          </Button>
+        )}
       </Stack>
     </Stack>
   );

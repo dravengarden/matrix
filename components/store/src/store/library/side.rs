@@ -19,6 +19,7 @@ use super::{
     documents::{Draft, Named},
     fence::Fence,
     folders,
+    marks::Corrected,
     rows::{Command, LibraryTables, Reply},
 };
 use crate::{
@@ -39,6 +40,9 @@ pub struct HomeLibrary {
     open: OnceLock<(Ledger, Arc<dyn LibraryCommands>)>,
     /// Held while this process decides an Agent whose folders are held.
     pub(super) live: Arc<tokio::sync::Mutex<()>>,
+    /// What the ledger still has to store of a correction. Held while a mark
+    /// changes on both sides.
+    pub(super) corrected: Arc<tokio::sync::Mutex<Corrected>>,
 }
 
 #[derive(Clone, Default)]
@@ -56,6 +60,12 @@ pub enum Side {
 /// Folders, drafts and Trash cannot be read or changed now.
 #[derive(Debug)]
 pub struct LibraryUnavailable(Arc<str>);
+
+impl LibraryUnavailable {
+    pub(super) const fn new(reason: Arc<str>) -> Self {
+        Self(reason)
+    }
+}
 
 impl std::fmt::Display for LibraryUnavailable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -97,6 +107,7 @@ impl HomeLibrary {
             path,
             open: OnceLock::new(),
             live: Arc::default(),
+            corrected: Arc::default(),
         }
     }
 

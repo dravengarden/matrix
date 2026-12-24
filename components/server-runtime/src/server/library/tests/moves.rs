@@ -9,10 +9,13 @@ use super::{
 };
 use crate::store::{
     TrashIdleResult,
-    library::trash::{Sessions, open_operation},
+    library::{
+        marks as library_marks,
+        trash::{Sessions, open_operation},
+    },
 };
 
-async fn quiet(server: &Server) {
+pub(super) async fn quiet(server: &Server) {
     let ledger = server.home.service.ledger().await.unwrap();
     let ended = async {
         while !server.store.reserved_sessions().await.unwrap().is_empty() {
@@ -87,6 +90,15 @@ async fn both_sides_have_the_same_trash_over_random_requests_and_restarts() {
                 let theirs = old.store.main_folders().await.unwrap();
                 let ours = ledger_folders(&new.home).await;
                 assert_eq!(timeless(ours), timeless(theirs), "{kind} {folders:?}");
+                let ledger = new.home.service.ledger().await.unwrap();
+                let ours = ledger.read(library_marks::read).unwrap();
+                let ours = ours.into_iter().map(|(id, mark)| {
+                    assert!(!mark.kept);
+                    vec![id, mark.at_ms.to_string()]
+                });
+                let mut theirs = marks(new_dir.path())[0].clone();
+                theirs.retain(|row| !row[1].is_empty());
+                assert_eq!(ours.collect::<Vec<_>>(), theirs);
             }
             if round == 1 {
                 old.stop().await;

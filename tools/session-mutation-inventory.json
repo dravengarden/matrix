@@ -1112,7 +1112,6 @@
     "call:retire_legacy_card_rows": 1,
     "call:set_artifacts": 1,
     "call:set_residency_store": 1,
-    "call:settle_trash_moves": 1,
     "call:update_pending": 1,
     "call:withdraw_unclaimed_peer_reminder": 1
   },
@@ -1334,6 +1333,7 @@
     "setting:SESSION_SWARM_IDENTITY_PREFIX": 3,
     "setting:SESSION_SWARM_POLICY_PREFIX": 3,
     "setting:SESSION_TOOLS_PREFIX": 3,
+    "setting:SESSION_TRASH_KEPT_PREFIX": 3,
     "setting:SESSION_TRASHED_WITH_PREFIX": 3,
     "setting:SESSION_TRIGGER_PREFIX": 3,
     "setting:SESSION_TURN_BUDGET_PREFIX": 3,
@@ -1664,6 +1664,9 @@
   },
   "components/store/src/store/library/import.rs": {
     "ordering:folders": 2
+  },
+  "components/store/src/store/library/marks.rs": {
+    "call:settle_trash_moves": 1
   },
   "components/store/src/store/library/moves.rs": {
     "call:release_move": 3,
@@ -2093,11 +2096,19 @@
     "call:trash_idle_sessions_checked": 1,
     "call:trash_idle_sessions_with_cascade": 1,
     "call:write_trash_state": 2,
+    "setting:SESSION_TRASH_KEPT_PREFIX": 1,
     "setting:SESSION_TRASHED_WITH_PREFIX": 1,
-    "sql:delete_from:settings": 1,
+    "sql:delete_from:settings": 2,
     "sql:insert_into:settings": 1,
     "sql:update:session_folders": 1,
     "sql:update:sessions": 2
+  },
+  "components/store/src/store/session_trash/marks.rs": {
+    "call:write_trash_state": 1,
+    "setting:SESSION_TRASH_KEPT_PREFIX": 1,
+    "setting:SESSION_TRASHED_WITH_PREFIX": 1,
+    "sql:delete_from:settings": 1,
+    "sql:insert_into:settings": 1
   },
   "components/store/src/store/session_trash/reservations.rs": {
     "call:release_sessions": 2,
@@ -2729,6 +2740,7 @@
     "setting:SESSION_SIDEBAR_DETACHED_PREFIX": 1,
     "setting:SESSION_SPAWNED_FROM_PREFIX": 1,
     "setting:SESSION_SUBAGENT_PARENT_PREFIX": 1,
+    "setting:SESSION_TRASH_KEPT_PREFIX": 1,
     "setting:SESSION_TRASHED_WITH_PREFIX": 1,
     "store_write:AppendEvent": 3,
     "store_write:Barrier": 1,
@@ -2853,6 +2865,7 @@
     "setting:SESSION_CREATED_BY_PREFIX": 1,
     "setting:SESSION_SIDEBAR_DETACHED_PREFIX": 2,
     "setting:SESSION_SPAWNED_FROM_PREFIX": 1,
+    "setting:SESSION_TRASH_KEPT_PREFIX": 1,
     "setting:SESSION_TRASHED_WITH_PREFIX": 1
   },
   "src/core/session_residency.rs": {
@@ -2878,11 +2891,13 @@
     "call:settle_trash": 4,
     "call:sync_broadcast": 3,
     "call:sync_emit": 2,
+    "call:trash_deletion_allowed": 2,
     "call:trash_standing": 1,
     "call:trash_state": 6,
     "ordering:folders": 15,
-    "ordering:sessions": 11,
+    "ordering:sessions": 12,
     "ordering:settings": 2,
+    "setting:SESSION_TRASH_KEPT_PREFIX": 1,
     "setting:SESSION_TRASHED_WITH_PREFIX": 2,
     "store_write:ReplaceSessionFolders": 1,
     "store_write:SetSessionsTrashed": 1,

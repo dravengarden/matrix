@@ -15,6 +15,7 @@ import {
   TRASH_RETENTION_CHOICES,
   type TrashRow,
   type TrashTree,
+  emptiableTrash,
   trashDeadline,
 } from "./trashModel";
 import { openUndoHistory } from "./UndoHistorySheet";
@@ -301,7 +302,7 @@ export function TrashItemSheet({
 
 /** Trash-wide actions: retention and Empty Trash. */
 export function TrashMenuSheet({
-  tree,
+  tree: all,
   retention,
   onClose,
 }: {
@@ -315,16 +316,18 @@ export function TrashMenuSheet({
   useEffect(() => setDays(retention.days), [retention.days]);
   // Top-level trashed folders take their subtrees; every trashed session is
   // named so one outside any folder goes too.
+  const trashFolders = useTrashFolders();
+  const tree = emptiableTrash(all, trashFolders);
+  const kept = all.sessions.filter((session) => session.trash_kept).length;
   const rootFolders = tree.folders
     .filter((folder) => !tree.folders.some((other) => other.id === folder.parent))
     .map((folder) => folder.id);
-  const trashFolders = useTrashFolders();
   const empty = (): void => {
     setBusy(true);
     void emptyTrashTree(tree, rootFolders, trashFolders)
       .then(() => {
         onClose();
-        documentNotice("Trash emptied");
+        documentNotice(kept > 0 ? "Trash emptied, except what is kept" : "Trash emptied");
       })
       .catch((error: unknown) =>
         documentNotice(error instanceof Error ? error.message : "Could not empty Trash."),
@@ -376,6 +379,7 @@ export function TrashMenuSheet({
         {confirming ? (
           <Typography variant="body2" color="text.secondary">
             {`${String(count)} sessions, ${String(tree.drafts.length)} drafts, ${String(tree.pinnedDocs?.length ?? 0)} pinned documents and ${String(tree.folders.length)} folders are deleted now. This cannot be undone.`}
+            {kept > 0 && ` ${String(kept)} kept sessions and the folders that hold them stay.`}
           </Typography>
         ) : (
           <Stack spacing={2}>

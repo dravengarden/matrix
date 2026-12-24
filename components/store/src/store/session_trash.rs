@@ -1,10 +1,11 @@
-use crate::model::settings_keys::SESSION_TRASHED_WITH_PREFIX;
+use crate::model::settings_keys::{SESSION_TRASH_KEPT_PREFIX, SESSION_TRASHED_WITH_PREFIX};
 use crate::store::observed_sql as sql;
 use anyhow::Result;
 use std::collections::HashMap;
 
 use super::{PostgresStorage, SqliteStorage, StorageBackend, Store, library::moves::IntoTrash};
 
+mod marks;
 pub mod reservations;
 
 /// Exact pending-work / history snapshot captured by the Hub's automatic
@@ -120,6 +121,14 @@ impl Store {
         let mut sessions = sessions.to_vec();
         sessions.sort_unstable();
         sessions.dedup();
+        // The library first: a crash in between leaves them in the Trash, where
+        // nothing deletes them. If the library is lost, no deletion happens
+        // before both have been compared.
+        let home = self.library_home().await.unwrap_or_default();
+        let _turn = match &home {
+            Some(home) => Some(home.mark(&sessions, trashed_at_ms).await?),
+            None => None,
+        };
         match &self.backend {
             StorageBackend::Postgres(db) => {
                 db.set_sessions_trashed(&sessions, trashed_at_ms, cascade)
@@ -215,6 +224,9 @@ macro_rules! queries {
                         "UPDATE sessions SET trashed_at_ms = $2, ", $updated,
                         " WHERE id = $1 AND ", $deleted, " IS NULL",
                     )).bind(id).bind(trashed_at_ms).execute(&mut **tx).await?;
+                    sql::query("DELETE FROM settings WHERE key = $1")
+                        .bind(format!("{SESSION_TRASH_KEPT_PREFIX}{id}"))
+                        .execute(&mut **tx).await?;
                     let key = format!("{SESSION_TRASHED_WITH_PREFIX}{id}");
                     if let Some(root) = memberships.get(id.as_str())
                         && trashed_at_ms.is_some()

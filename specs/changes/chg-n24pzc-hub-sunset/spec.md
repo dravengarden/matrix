@@ -1514,8 +1514,43 @@ that and before any timer is armed (see "Timers"). One that is still open or unk
 aborted.
 If the ledger cannot be read, the members stay reserved and take no work.
 A backup copies the main Store first, so a Trash move between the two copies
-leaves the marks behind the ledger. After a restore the start therefore corrects
-the marks from `_places`.
+leaves the marks behind the ledger. After a restore either side can be the older
+one, and nothing says which. So the ledger has the marks too, in
+`core_library_trashed` (session, time, kept): from the import, from *Decide*, and
+from a way out of the Trash, which the ledger stores before the main Store.
+
+**Marks after a restore.** While the library is in the ledger, each start
+compares both lists before the Hub reads anything, once the reservations are
+settled:
+
+| The session is in the Trash | Correction |
+| --- | --- |
+| In both, since the same time | None |
+| In both, since different times | The later time counts |
+| Only in the main Store | It stays there and is *kept* |
+| Only in the ledger | It goes there with that time and is *kept*. With open work, or if it was busy, it stays live and the ledger drops its mark |
+| Only in the ledger, and it was deleted | The ledger drops its mark |
+
+No permanent deletion takes a *kept* session: not the retention, not the
+deletion of its folder or of the session it went with, and not a direct one. This
+is an exception to the retention time, and only a restore can cause it. The list
+shows it as kept, with the reason. Once its user has restored it, it is like any
+other session. A mark is never taken away, so no timer becomes due and nothing is
+sent; no worker starts.
+
+The main Store is corrected in one transaction, which also stores who is kept
+(`session_trash_kept:<session>` with the time). The ledger follows once the Home is
+open. A start that ends in between repeats the comparison and comes to the same
+result. If both sides cannot be compared, or the library is lost, nothing in the
+Trash is deleted until the next start.
+
+What this cannot know: a session that its user has restored since the older
+backup goes back to the Trash, or stays there, until it is restored once more. And
+a kept session has left the group it was moved with.
+
+An older release would not know that a session is kept, and could delete it. The
+format of the library already keeps every release out that lacks this comparison,
+so it has to be in the release that first reads the format.
 
 Restore uses the same steps and clears the marks in *Apply*. A reservation is
 refused while a deletion has claimed the member. When a session becomes an
@@ -1893,6 +1928,13 @@ Claude session sends the same single stop to its idle worker as today.
 - Verified-by: `test:components/server-runtime/src/server/library/tests/moves.rs::both_sides_have_the_same_trash_over_random_requests_and_restarts`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/moves.rs::a_refusal_of_either_side_holds_and_moves_nothing`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/moves.rs::a_killed_move_into_the_trash_moves_all_or_nothing`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/marks.rs::a_mark_that_only_one_backup_has_never_leads_to_a_deletion`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/marks.rs::a_killed_correction_ends_the_same_at_the_next_start`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/marks.rs::a_killed_way_out_of_the_trash_deletes_nothing`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/marks.rs::a_session_with_work_stays_out_of_the_trash`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/marks.rs::nothing_is_deleted_while_the_marks_cannot_be_compared`
+- Verified-by: `test:components/server-runtime/src/server/session_trash.rs::no_path_deletes_a_kept_session_or_only_a_part_of_its_folder`
+- Verified-by: `test:components/store/src/store/storage_contract_tests/trash_cascade.rs::sqlite_marks_that_only_one_side_has_are_kept`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/draft_routes.rs::both_sides_answer_the_same_requests_the_same_way`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/draft_routes.rs::a_killed_request_is_ended_by_the_next_start`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/draft_routes.rs::without_a_ledger_every_request_gives_the_reason_and_sessions_start`
