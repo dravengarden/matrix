@@ -1097,19 +1097,17 @@ that a large future came back: `Box::pin` it.
 
 ## Switching the pinned documents
 
-Not possible yet: no release has `PINS` in `WRITES`. The steps are those of
-[the placement](#switching-the-placement), with N for its number, 10.
-How they are served is in `spec.md`, "Moving widgets and pinned documents".
+In a release with 10 (`PINS`) in `WRITES`, and only by the command. The steps are those
+of [the placement](#switching-the-placement). How they are served is in `spec.md`, "Moving widgets and pinned documents".
 
-**Reader.** The release that gives `PINS` the number after `READER` and raises `READER`
-to it. It must have the refusal after a restore, because a rollback selects it.
-
-**Writer.** A later release with N in `WRITES`. The reader release is accepted, and the
-bootstrap release reads N. The activation raises the floor to N.
+**Before the release.** A release that reads 10 is accepted, and the bootstrap release
+reads 10 as well. It must have the refusal after a restore, because a rollback selects
+it. The activation raises the floor to 10. While the floor is lower, the command answers
+`rollback_release_unverified` and nothing changes.
 
 | Read | Before | After |
 | --- | --- | --- |
-| `$M home-domains` | `floor` N, pinned_documents `main` with `may_move` true | pinned_documents `home`, the others unchanged, no `difference` |
+| `$M home-domains` | `floor` 10, 10 in `writes`, pinned_documents `main` with `may_move` true | pinned_documents `home`, the others unchanged, no `difference` |
 | Mark in the main Store: `agent_api_operations` with owner `matrix.moved` and operation `pins` | No row | `request_hash` is `moved` |
 | `SELECT count(*) FROM core_pins_documents` in the ledger, read-only | No such table | As in `session_pinned_docs` |
 | The pinned documents in the app | | As before, with their texts |
