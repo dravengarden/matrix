@@ -201,7 +201,9 @@ runs on the single Machine that host policy pins.
 - Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/tests.rs::a_rejected_sign_in_of_unknown_generation_is_held_for_a_person`
 - Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/claude_pace.rs::a_released_account_starts_one_session_per_gap`
 - Verified-by: `test:components/server-accounts/src/server/provider_accounts/controls/claude_pace.rs::a_new_process_starts_one_session_per_gap_and_then_delays_nothing`
-- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::after_an_outage_the_sessions_of_an_account_start_in_turn`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::after_an_outage_the_sessions_of_an_account_start_in_turn_crash`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::after_an_outage_the_sessions_of_an_account_start_in_turn_release`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/mod.rs::after_an_outage_the_sessions_of_an_account_start_in_turn_connection`
 - Verified-by: `test:src/project_placement.rs::controller_rejects_repeated_anthropic_pins_before_rollback`
 - Verified-by: `test:src/supervisor.rs::claude_reader_floor_rollback_preserves_host_pin`
 
