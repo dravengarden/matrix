@@ -153,6 +153,15 @@ impl Hub {
         actors.refusal(session_id).is_some()
     }
 
+    /// The sessions that a loop may look after by itself. One that was left out
+    /// stays as it is: whatever is tried for it is refused, on every round.
+    #[must_use]
+    pub fn sessions_to_look_after(&self) -> Vec<SessionMeta> {
+        let mut sessions = self.session_list();
+        sessions.retain(|session| !self.is_left_out(&session.id));
+        sessions
+    }
+
     /// Nobody has this session any more: it is not only left out.
     #[must_use]
     pub fn session_is_gone(&self, session_id: &str) -> bool {
@@ -204,6 +213,27 @@ mod tests {
         assert_eq!(hub.actor_may_act("s"), Ok(()));
         hub.unmark_session("s");
         assert!(hub.actor_may_act("s").is_err());
+    }
+
+    #[test]
+    fn no_loop_looks_after_a_session_that_was_left_out() {
+        let hub = Hub::new();
+        for id in ["s", "waits-for-its-actor"] {
+            assert!(hub.project_persisted_session(crate::store::fixtures::session(id)));
+        }
+        let ids = || {
+            let sessions = hub.sessions_to_look_after().into_iter();
+            sessions.map(|session| session.id).collect::<Vec<_>>()
+        };
+        assert_eq!(ids().len(), 2);
+        hub.await_actor("waits-for-its-actor");
+        assert_eq!(hub.session_list().len(), 2);
+        assert_eq!(ids(), ["s"]);
+        hub.admit_left_out("waits-for-its-actor");
+        assert_eq!(ids().len(), 2);
+        hub.hold_every_session("no ledger".to_owned());
+        assert!(ids().is_empty());
+        assert_eq!(hub.session_list().len(), 2);
     }
 
     #[test]

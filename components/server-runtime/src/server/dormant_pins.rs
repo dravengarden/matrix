@@ -87,7 +87,7 @@ pub async fn repin(state: &Arc<AppState>) {
             continue;
         };
         // Managed children keep their claimed generation; see the Hub refusal.
-        if state.hub.is_managed_child(&meta.id) {
+        if state.hub.is_managed_child(&meta.id) || state.hub.is_left_out(&meta.id) {
             continue;
         }
         if !due(*since, now, after) {

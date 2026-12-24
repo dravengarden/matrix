@@ -313,6 +313,7 @@ async fn repin_missing(state: &Arc<AppState>) {
         }
         // Keep the note while something transient blocks the move.
         if meta.closing
+            || state.hub.is_left_out(&meta.id)
             || !matches!(meta.status, Status::Exited | Status::Crashed)
             || !state.runtime_router.connected(&meta.machine_id)
             || state.hub.session_has_in_flight_prompt(&meta.id)
@@ -427,7 +428,7 @@ async fn pass(
     starting_since: &mut HashMap<String, (Instant, bool)>,
 ) {
     repin_missing(state).await;
-    let sessions = state.hub.session_list();
+    let sessions = state.hub.sessions_to_look_after();
     let stalled = stalled_starts(
         starting_since,
         sessions.iter().map(|meta| (meta.id.as_str(), meta.status)),
