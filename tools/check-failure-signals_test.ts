@@ -511,7 +511,9 @@ fields = {}
 });
 
 test("routed evaluator reads the explicit review root from a separate launch directory", async () => {
-  const temp = await mkdtemp(join(tmpdir(), "signal-review-root-"));
+  // The evaluator reads every directory above the root. A CI job may pass
+  // through those above its TMPDIR, but not read them.
+  const temp = await mkdtemp("/tmp/signal-review-root-");
   try {
     const root = join(temp, "review-root");
     const cwd = join(temp, "package");
