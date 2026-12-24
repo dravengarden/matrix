@@ -22,8 +22,9 @@ impl Scene {
         self.controller.store().texts(deleted).await
     }
 
+    /// About single sessions. That the ledger names images is noted for good.
     async fn notes(&self) -> Vec<String> {
-        let notes = "SELECT key FROM settings WHERE key LIKE 'transcript_ledger:%' ORDER BY key";
+        let notes = "SELECT key FROM settings WHERE key LIKE 'transcript_ledger:%:%' ORDER BY key";
         self.controller.store().texts(notes).await
     }
 
