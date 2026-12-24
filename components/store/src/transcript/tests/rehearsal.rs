@@ -3,7 +3,7 @@
 //! It needs `MATRIX_REHEARSAL_FROM`, the file of a main Store, which it only reads,
 //! and `MATRIX_REHEARSAL_DIR`, an empty private directory, which the caller deletes.
 //! It prints counts, sizes and times, and nothing of a session: no ID, no text and
-//! no error message, only which of [`KNOWN`] an error contains.
+//! no error message, only its [`kind`].
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -45,8 +45,45 @@ const KNOWN: &[&str] = &[
     "differ from the ledger",
     "transcript_unavailable",
     "deadline has elapsed",
+    "reads no rows of",
+    "no transcript of",
+    "is being cleared",
+    "an import is unfinished",
+    "the ledger already keeps",
+    "the ledger is not open yet",
+    "the ledger is not located",
+    "the ledger does not hold",
+    "the Hub keeps the transcript",
+    "the session is deleted",
+    "no such session",
+    "has not moved",
+    "has no position",
+    "has no content",
+    "Object of row",
+    "pool timed out",
+    "database is locked",
+    "disk is full",
+    "malformed",
+    "constraint failed",
     "busy",
 ];
+
+/// Why something failed, without its message. A message that is not in [`KNOWN`] gets a
+/// digest of its words, without those that can name something, so that two kinds never
+/// count as one.
+fn kind(error: &anyhow::Error) -> String {
+    let error = format!("{error:#}");
+    if let Some(known) = KNOWN.iter().find(|known| error.contains(**known)) {
+        return (*known).to_owned();
+    }
+    let plain = |word: &&str| word.bytes().all(|c| c.is_ascii_alphabetic() || c == b':');
+    let words: Vec<_> = error.split_whitespace().filter(plain).collect();
+    let digest = Sha256::digest(words.join(" "));
+    format!(
+        "unknown {:02x}{:02x}{:02x}",
+        digest[0], digest[1], digest[2]
+    )
+}
 /// What the session gets while it is copied, and is left for the gate.
 const NEW_ROWS: usize = 20;
 /// As the Controller allows it.
@@ -61,7 +98,7 @@ fn say(line: &str) {
 struct Seen {
     times: BTreeMap<&'static str, Vec<Duration>>,
     last: BTreeMap<&'static str, Duration>,
-    failures: BTreeMap<(&'static str, &'static str), usize>,
+    failures: BTreeMap<(&'static str, String), usize>,
     compared: BTreeMap<(&'static str, &'static str), usize>,
     unequal: BTreeMap<(&'static str, &'static str), usize>,
 }
@@ -76,10 +113,7 @@ impl Seen {
     }
 
     fn failed(&mut self, stage: &'static str, error: &anyhow::Error) {
-        let error = format!("{error:#}");
-        let known = KNOWN.iter().find(|known| error.contains(**known));
-        let known = known.copied().unwrap_or("other");
-        *self.failures.entry((stage, known)).or_default() += 1;
+        *self.failures.entry((stage, kind(error))).or_default() += 1;
     }
 
     fn done<T, E: Into<anyhow::Error>>(
@@ -533,6 +567,14 @@ impl World {
         say(&format!("{kept} purged sessions have a fork"));
         for (session, fork, before) in &beginnings {
             let shown = beginning(&self.store, session, fork).await;
+            // One that was purged as well shows nothing any more.
+            if ids.contains(fork) {
+                let refused = shown.map_err(|error| kind(&error)).err();
+                let expected = Some("reads no rows of".to_owned());
+                self.seen
+                    .compare("a fork purged with its parent", &refused, &expected);
+                continue;
+            }
             if let Some(after) = self.seen.done("read a fork after a purge", shown) {
                 self.seen.compare("a fork after a purge", before, &after);
             }
@@ -701,7 +743,7 @@ async fn real_transcripts_move_there_and_back() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_rehearsal_takes_codex_only_and_finds_no_difference() {
     let old = Old::new().await;
-    let taking_part = ["one", "two", "trashed", "deleted"];
+    let taking_part = ["one", "two", "trashed", "deleted", "deleted-fork"];
     let others = [
         "claude",
         "was-claude",
@@ -717,7 +759,7 @@ async fn the_rehearsal_takes_codex_only_and_finds_no_difference() {
                   WHERE id='claude' OR id LIKE 'fork-%';
                   UPDATE session_agents SET provider='claude-code' WHERE session_id='was-claude';
                   UPDATE sessions SET trashed_at_ms=1 WHERE id='trashed';
-                  UPDATE sessions SET deleted_at_ms=1 WHERE id='deleted'";
+                  UPDATE sessions SET deleted_at_ms=1 WHERE id LIKE 'deleted%'";
     old.db.execute_batch(others).unwrap();
     // More forks than the ledger has connections for readers. Those of another
     // Provider take no part.
@@ -727,25 +769,26 @@ async fn the_rehearsal_takes_codex_only_and_finds_no_difference() {
     }
     let parents = "UPDATE session_lineage_edges SET parent_session_id='two';
                    UPDATE session_lineage_edges SET parent_session_id='trashed'
-                   WHERE child_session_id='fork-4'";
-    old.store
-        .upsert_lineage_edge(&edge("fork-4", 2))
-        .await
-        .unwrap();
+                   WHERE child_session_id IN ('fork-4','deleted-fork')";
+    // One that is purged together with its parent, and one that lives on.
+    for fork in ["fork-4", "deleted-fork"] {
+        old.store.upsert_lineage_edge(&edge(fork, 2)).await.unwrap();
+    }
     old.db.execute_batch(parents).unwrap();
     let dir = directory();
     let from = old.db.path().unwrap().to_owned();
     let seen = rehearse(from, dir.path(), 10).await;
     assert!(seen.is_clean(), "{:?}", (&seen.unequal, &seen.failures));
     for what in ["gate to the ledger", "gate to the main Store"] {
-        let again = if what == "gate to the ledger" { 2 } else { 0 };
-        assert_eq!(seen.times[what].len(), 4 + again);
+        let again = if what == "gate to the ledger" { 3 } else { 0 };
+        assert_eq!(seen.times[what].len(), 5 + again);
     }
     for (what, count) in [
-        (("after a restore", "rows"), 2),
-        // The other one has a fork.
-        (("rows left after a purge", ""), 1),
+        (("after a restore", "rows"), 3),
+        // The third has a fork that lives on.
+        (("rows left after a purge", ""), 2),
         (("a fork after a purge", ""), 1),
+        (("a fork purged with its parent", ""), 1),
         (("the others after a purge", "rows"), 2),
     ] {
         assert_eq!(seen.compared.get(&what), Some(&count), "{what:?}");
