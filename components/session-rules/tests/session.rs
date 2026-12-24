@@ -178,6 +178,7 @@ fn a_prompt_that_may_have_left_needs_a_new_message_id() {
         by: Origin::Owner,
     };
     assert_eq!(decide(&state, send(None)), Err(Refusal::IdInUse));
+    assert_eq!(decide(&state, send(Some("c-a"))), Err(Refusal::IdInUse));
     let all = decide(&state, Command::SendAllDrafts { by: Origin::Owner });
     assert_eq!(sends(&all.unwrap()), 0);
     let schedule = Command::ScheduleDraft {

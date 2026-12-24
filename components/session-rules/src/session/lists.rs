@@ -429,7 +429,7 @@ impl Turn<'_> {
         self.refuse_steered(id)?;
         let at = position(&self.s.drafts, id).ok_or(Refusal::Missing)?;
         let recovery = self.s.drafts[at].kind == Kind::Recovery;
-        if recovery && cmid.is_none() {
+        if recovery && (cmid.is_none() || cmid == self.s.drafts[at].cmid) {
             // Its own ID names the prompt that may have been sent.
             return Err(Refusal::IdInUse);
         }
