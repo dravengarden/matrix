@@ -1739,6 +1739,13 @@ Conditions for the tests and for the lane, decided on 2026-12-23:
       but the command is not refused: the prompt is stored.
     - A Send now that is too old is refused as too old, also when it was handled
       before.
+    - One operation joins one message to a turn. If its ID comes with another row,
+      the actor refuses it and keeps the first row held. The Hub's function
+      (`reserve_steer_source`) takes the new row and frees the first, which might
+      reach the agent twice, and it forgets on that row that a client took it
+      back. No client gets there: both kinds of sessions refuse such an ID before
+      (`send_native`). The Hub is not changed. The random comparison found this
+      (seed 53438).
 
     Tests:
 
