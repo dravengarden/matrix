@@ -2,6 +2,7 @@
 //! (`background_commands` and `background_command_notices`).
 
 mod queries;
+pub mod rules;
 #[cfg(test)]
 mod tests;
 pub mod types;

@@ -158,6 +158,7 @@ pub use restore::{
 };
 mod sqlite;
 pub mod task_notifications;
+pub mod tasks;
 mod telemetry_bindings;
 pub mod transcript_anchors;
 pub mod transcript_source;

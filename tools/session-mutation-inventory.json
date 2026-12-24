@@ -1208,6 +1208,9 @@
     "call:reset_work_leases": 1,
     "call:take_work_lease": 2
   },
+  "components/server-runtime/src/server/task_actor/browsers.rs": {
+    "call:begin_delete": 1
+  },
   "components/server-runtime/src/server/usage_api.rs": {
     "call:delete_provider_reset": 1,
     "call:upsert_provider_reset": 1
@@ -2090,6 +2093,7 @@
     "call:restore_index_row": 1
   },
   "components/store/src/store/standalone_browsers.rs": {
+    "call:begin_delete": 1,
     "call:mutate_row": 2
   },
   "components/store/src/store/subagents/cancel.rs": {
@@ -2118,6 +2122,10 @@
     "call:note_notifications_moved": 1,
     "sql:delete_from:settings": 1,
     "sql:insert_into:settings": 1
+  },
+  "components/store/src/store/tasks.rs": {
+    "call:move_domain": 1,
+    "call:move_tasks_as": 2
   },
   "components/store/src/store/transcript_anchors.rs": {
     "sql:update:events": 1

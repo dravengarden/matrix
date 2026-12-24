@@ -57,8 +57,10 @@ pub const LIBRARY: u32 = 12;
 pub const NOTICES: u32 = 14;
 /// New watches are kept by the actor of the session that waits.
 pub const WATCHES: u32 = 15;
-// 16 is for background commands and browsers (`task:<id>`), 17 for calls, 18
-// for workflows.
+/// Background commands and standalone browsers are in the ledger. They move
+/// after the notices and sessions, which they send messages to.
+pub const TASKS: u32 = 16;
+// 17 is for calls, 18 for workflows.
 
 /// The newest format this release reads.
 pub const READER: u32 = EXPERIMENTS;
