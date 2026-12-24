@@ -12,6 +12,13 @@ use crate::{
 };
 
 const REFUSED: &str = "rollback_release_unverified";
+/// Those that move while the Controller runs. Only a start moves the library.
+const LIVE: [Domain; 4] = [
+    Domain::Placement,
+    Domain::Receipts,
+    Domain::Experiments,
+    Domain::Catalog,
+];
 
 struct Server {
     store: Store,
@@ -110,12 +117,13 @@ impl Server {
                 .move_catalog_for_test(&home, ledger, &floor)
                 .await
                 .unwrap(),
+            Domain::Library => unreachable!("only a start moves it"),
         }
     }
 
     async fn places(&self) -> [DomainPlace; 4] {
         let mut places = [DomainPlace::Lost; 4];
-        for (at, domain) in Domain::ALL.into_iter().enumerate() {
+        for (at, domain) in LIVE.into_iter().enumerate() {
             places[at] = self.domains.parts.place(domain).await.unwrap();
         }
         places
@@ -204,7 +212,7 @@ async fn every_mix_of_places_is_served_over_restarts() {
     let dir = dir.path();
     let mut server = seeded(dir).await;
     let mut places = [Main; 4];
-    for (at, domain) in Domain::ALL.into_iter().enumerate() {
+    for (at, domain) in LIVE.into_iter().enumerate() {
         server.move_there(domain).await;
         places[at] = Home;
         server.change(at + 1).await;
@@ -215,7 +223,7 @@ async fn every_mix_of_places_is_served_over_restarts() {
         assert_eq!(server.answers().await, answers);
     }
     server.change(5).await;
-    for (at, domain) in Domain::ALL.into_iter().enumerate() {
+    for (at, domain) in LIVE.into_iter().enumerate() {
         let answers = server.answers().await;
         // The way back needs neither a format in `WRITES` nor a floor.
         set_floor(dir, 0);
@@ -241,10 +249,9 @@ async fn only_what_this_release_writes_can_move() {
     let answers = server.answers().await;
     let status = server.domains.status().await.unwrap();
     assert_eq!(status["floor"], ledger_format::CATALOG);
-    for (domain, name) in
-        Domain::ALL
-            .into_iter()
-            .zip(["placement", "receipts", "experiments", "catalog"])
+    for (domain, name) in LIVE
+        .into_iter()
+        .zip(["placement", "receipts", "experiments", "catalog"])
     {
         let may_move = ledger_format::WRITES.contains(&domain.format());
         assert_eq!(
@@ -258,9 +265,15 @@ async fn only_what_this_release_writes_can_move() {
         assert_eq!(moved.is_ok(), may_move, "{name}");
     }
     assert_eq!(server.answers().await, answers);
+    let library = json!({"place": "main", "format": ledger_format::LIBRARY, "may_move": false});
+    assert_eq!(status["domains"]["library"], library);
+    let asked = server.domains.move_to(Domain::Library, Target::Home).await;
+    assert_eq!(asked.unwrap().unwrap_err().to_string(), REFUSED);
+    let status = server.domains.status().await.unwrap();
+    assert_eq!(status["domains"]["library"], library, "nothing is asked");
     // Without the floor nothing moves, whatever this release writes.
     set_floor(dir.path(), ledger_format::PREFERENCES);
-    for domain in Domain::ALL {
+    for domain in LIVE {
         server
             .domains
             .move_to(domain, Target::Main)
@@ -277,7 +290,7 @@ async fn only_what_this_release_writes_can_move() {
 async fn a_caller_who_goes_away_does_not_cut_a_move() {
     let dir = tempfile::tempdir().unwrap();
     let server = seeded(dir.path()).await;
-    for domain in Domain::ALL {
+    for domain in LIVE {
         server.move_there(domain).await;
         let answers = server.answers().await;
         {
@@ -300,7 +313,7 @@ async fn a_ledger_that_cannot_be_read_for_a_moment_is_connected_once_it_can() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
     let server = seeded(dir).await;
-    for domain in Domain::ALL {
+    for domain in LIVE {
         server.move_there(domain).await;
     }
     let answers = server.answers().await;
@@ -335,7 +348,7 @@ async fn a_ledger_that_cannot_be_read_for_a_moment_is_connected_once_it_can() {
     let domains = connect(Some(&store), &placement, files, &home.service)
         .await
         .unwrap();
-    for domain in Domain::ALL {
+    for domain in LIVE {
         // Asked for the place it already has, a move only looks again.
         for wait in [0, 1_100] {
             tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
@@ -434,7 +447,7 @@ fn stop_during_a_move(dir: &Path, domain: Domain, target: Target, cut: bool) -> 
 
 #[test]
 fn a_stop_during_a_move_is_settled_by_the_next_start() {
-    for domain in Domain::ALL {
+    for domain in LIVE {
         for target in [Target::Main, Target::Home] {
             for cut in [false, true] {
                 let case = format!("{domain:?} to {target:?}, cut {cut}");

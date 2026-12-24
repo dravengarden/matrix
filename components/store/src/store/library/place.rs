@@ -89,7 +89,7 @@ pub(in crate::store) struct Place {
     source: tokio::sync::RwLock<Source>,
     /// Folders, places, drafts and Trash.
     pub(super) side: tokio::sync::RwLock<super::side::Side>,
-    files: OnceLock<(PathBuf, Option<PathBuf>)>,
+    pub(super) files: OnceLock<(PathBuf, Option<PathBuf>)>,
 }
 
 impl Home {

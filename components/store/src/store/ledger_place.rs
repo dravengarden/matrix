@@ -86,7 +86,7 @@ impl std::fmt::Display for LedgerUnavailable {
 impl std::error::Error for LedgerUnavailable {}
 
 /// Where a domain is, as a person sees it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DomainPlace {
     /// Where it always was: the main Store, or a file of the Controller.

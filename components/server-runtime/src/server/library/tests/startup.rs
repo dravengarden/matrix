@@ -15,7 +15,7 @@ use crate::{
     service_identity,
 };
 
-fn args(dir: &Path) -> ServeArgs {
+pub(super) fn args(dir: &Path) -> ServeArgs {
     let mut args = ServeArgs::test_plugin_check(&dir.join("data"));
     let config = dir.join("home.json");
     std::fs::write(&config, json!({"state_dir": state(dir)}).to_string()).unwrap();

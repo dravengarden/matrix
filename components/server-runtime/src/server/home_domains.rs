@@ -3,7 +3,8 @@
 //!
 //! A start only finds out where each of them is and serves it from there. A
 //! person moves one, or takes it back, through the local operator endpoint of
-//! the running Controller.
+//! the running Controller. The library is moved by the next start, which the
+//! endpoint only asks for it.
 use std::{path::PathBuf, sync::Arc, time::Instant};
 
 use serde::{Deserialize, Serialize};
@@ -30,14 +31,17 @@ pub enum Domain {
     Experiments,
     /// Agents, what they may use, and routes.
     Catalog,
+    /// Folders, places, drafts and Trash. Only a start moves them.
+    Library,
 }
 
 impl Domain {
-    const ALL: [Self; 4] = [
+    const ALL: [Self; 5] = [
         Self::Placement,
         Self::Receipts,
         Self::Experiments,
         Self::Catalog,
+        Self::Library,
     ];
 
     const fn format(self) -> u32 {
@@ -46,6 +50,7 @@ impl Domain {
             Self::Receipts => ledger_format::RECEIPTS,
             Self::Experiments => ledger_format::EXPERIMENTS,
             Self::Catalog => ledger_format::CATALOG,
+            Self::Library => ledger_format::LIBRARY,
         }
     }
 }
@@ -157,6 +162,8 @@ impl Parts {
                 let commands = Arc::clone(&self.catalogs);
                 self.store.connect_catalog(&self.ledger, commands).await
             }
+            // `library::start` does it, once everything else is connected.
+            Domain::Library => Ok(()),
         }
     }
 
@@ -166,6 +173,7 @@ impl Parts {
             Domain::Receipts => self.store.receipts_place().await,
             Domain::Experiments => self.store.definitions_place().await,
             Domain::Catalog => self.store.catalog_domain_place().await,
+            Domain::Library => self.store.library_place().await,
         })
     }
 
@@ -182,6 +190,9 @@ impl Parts {
                 Target::Home => Keep::Home,
             };
             return self.store.settle_catalog(&self.ledger, keep, &accept).await;
+        }
+        if domain == Domain::Library {
+            return self.store.ask_library(target.place()).await;
         }
         let mut place = self.place(domain).await?;
         if place == DomainPlace::Unreadable {
@@ -202,6 +213,7 @@ impl Parts {
                 Domain::Receipts => self.store.return_receipts(ledger).await,
                 Domain::Experiments => self.store.return_experiments(ledger).await,
                 Domain::Catalog => self.store.return_catalog(ledger).await,
+                Domain::Library => unreachable!("a start moves the library"),
             };
         }
         let (Some(home), Some(floor)) = (&self.files.places.home, &self.files.floor) else {
@@ -223,6 +235,7 @@ impl Parts {
             }
             Domain::Experiments => self.store.move_experiments(home, ledger, floor).await,
             Domain::Catalog => self.store.move_catalog(home, ledger, floor).await,
+            Domain::Library => unreachable!("a start moves the library"),
         }
     }
 }
@@ -251,6 +264,11 @@ impl HomeDomains {
                 && let Some(difference) = self.parts.store.catalog_difference().await?
             {
                 shown["difference"] = difference;
+            }
+            if domain == Domain::Library
+                && let Some(asked) = self.parts.store.library_asked().await?
+            {
+                shown["asked"] = serde_json::to_value(asked)?;
             }
             let name = serde_json::to_value(domain)?;
             domains.insert(name.as_str().unwrap_or_default().to_owned(), shown);
@@ -307,6 +325,7 @@ impl HomeDomains {
             let moved = parts.move_to(domain, target, accept).await;
             let took_ms = started.elapsed().as_millis();
             match &moved {
+                Ok(()) if domain == Domain::Library => {}
                 Ok(()) => tracing::info!(?domain, ?target, took_ms, "a domain was moved"),
                 Err(error) => tracing::error!(
                     ?domain,
