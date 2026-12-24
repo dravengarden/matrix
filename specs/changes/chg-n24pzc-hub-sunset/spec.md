@@ -404,6 +404,7 @@ another release writes it. The numbers are in `components/store/src/ledger_forma
 | 7 | `LIBRARY` | Library: folders, places, draft documents, Trash | 7 |
 | 8 | `LIBRARY_ORDERS` | Library: the two orders of the sidebar | 7 |
 | 9 | `NOTIFICATIONS` | Notification deliveries | 10 |
+| 10 | `PINS` | Pinned documents and their snapshots | 7 |
 | Provisional | `ACKNOWLEDGEMENTS` | Task acknowledgements | 9 |
 | Provisional | `INCIDENTS` | Incidents | 10 |
 | Provisional | `CATALOG` | Catalog | 10 |
@@ -413,7 +414,6 @@ another release writes it. The numbers are in `components/store/src/ledger_forma
 | Provisional | `TASKS` | Background commands and browsers | 9 |
 | Provisional | `CALLS` | Calls and their approvals | 9 |
 | Provisional | `WORKFLOWS` | Workflows | 9 |
-| Provisional | `PINS` | Pinned documents and their snapshots | 7 |
 
 Reader N reads every format up to N, so a kind gets its number only when its reader
 ships: the one after `READER`, which rises with it. Until then it has a provisional

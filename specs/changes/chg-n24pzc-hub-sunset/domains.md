@@ -924,8 +924,8 @@ that a large future came back: `Box::pin` it.
 
 ## Switching the pinned documents
 
-Not possible yet: no release reads `PINS` or has it in `WRITES`. The steps are those of
-[the placement](#switching-the-placement), with N for the number that the format gets.
+Not possible yet: no release has `PINS` in `WRITES`. The steps are those of
+[the placement](#switching-the-placement), with N for its number, 10.
 How they are served is in `spec.md`, "Moving widgets and pinned documents".
 
 **Reader.** The release that gives `PINS` the number after `READER` and raises `READER`

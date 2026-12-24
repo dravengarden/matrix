@@ -42,6 +42,9 @@ pub const LIBRARY: u32 = 7;
 pub const LIBRARY_ORDERS: u32 = 8;
 /// The deliveries of notifications are in the ledger.
 pub const NOTIFICATIONS: u32 = 9;
+/// The pinned documents and their snapshots are in the ledger, no longer in the
+/// main Store.
+pub const PINS: u32 = 10;
 /// Formats from here on have no reader in any release, so their numbers mean
 /// nothing outside this source and may change. A release that reads one of
 /// these kinds completely gives it the number `READER + 1`, and raises `READER`
@@ -69,9 +72,6 @@ pub const TASKS: u32 = 1011;
 pub const CALLS: u32 = 1012;
 /// Workflows are in the ledger. They move in the one commit with the notices.
 pub const WORKFLOWS: u32 = 1013;
-/// The pinned documents and their snapshots are in the ledger, no longer in the
-/// main Store.
-pub const PINS: u32 = 1014;
 /// Everything that writes notices. A release writes all of them or none, and they
 /// move in one commit: once the notices are gone, no other row of the main Store
 /// could commit its end.
@@ -87,6 +87,7 @@ const KINDS: &[u32] = &[
     LIBRARY,
     LIBRARY_ORDERS,
     NOTIFICATIONS,
+    PINS,
     ACKNOWLEDGEMENTS,
     INCIDENTS,
     CATALOG,
@@ -96,11 +97,10 @@ const KINDS: &[u32] = &[
     TASKS,
     CALLS,
     WORKFLOWS,
-    PINS,
 ];
 
 /// The newest format this release reads.
-pub const READER: u32 = NOTIFICATIONS;
+pub const READER: u32 = PINS;
 /// The formats this release puts in use. A newer one does not imply an older.
 pub const WRITES: &[u32] = &[PREFERENCES, PLACEMENT, RECEIPTS, EXPERIMENTS];
 /// The newest of `WRITES`; 0 while there is none.
