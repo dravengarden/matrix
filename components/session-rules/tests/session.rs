@@ -1116,6 +1116,61 @@ fn a_normal_turn_a_stop_or_a_retry_of_a_person_lifts_the_hold() {
     }
 }
 
+/// A timer that came due stays one when it goes back to the drafts, also when a
+/// program sends that draft.
+#[test]
+fn a_program_that_sends_a_draft_of_a_timer_does_not_pass_the_hold() {
+    let identity = Identity {
+        counts_restarts: true,
+        ..Identity::default()
+    };
+    let mut state = State::new(identity, Status::Crashed);
+    state.stop.failed = true;
+    state.paused = true;
+    let due = |id: &str| Command::Submit {
+        new: New {
+            kind: Kind::Timer,
+            ..new(id)
+        },
+        origin: Some(Origin::Owner),
+        by: Origin::controller("draft"),
+        front: false,
+        managed: false,
+    };
+    let back = |id: &str| Command::QueuedToDraft {
+        id: id.into(),
+        by: Origin::Owner,
+    };
+    let send = |id: &str, by| Command::SendDraft {
+        id: id.into(),
+        cmid: None,
+        front: false,
+        by,
+    };
+    let status = |to| Command::StatusChanged {
+        to,
+        reason: stop::Reason::Other,
+        by_restart: false,
+    };
+    for command in [due("a"), back("a"), due("b"), back("b")] {
+        state = decide(&state, command).unwrap().state;
+    }
+    state = decide(&state, Command::Pause { on: false }).unwrap().state;
+
+    let first = decide(&state, send("a", Origin::Automation)).unwrap();
+    assert_eq!(sends(&first), 1);
+    assert_eq!(first.state.restart.as_ref().unwrap().cmid, "c-a");
+    state = first.state;
+    for to in [Status::Starting, Status::Crashed] {
+        state = decide(&state, status(to)).unwrap().state;
+    }
+    let second = decide(&state, send("b", Origin::Automation)).unwrap();
+    assert_eq!((sends(&second), second.state.queue.len()), (0, 1));
+    assert!(second.events.contains(&Event::AutomaticPromptsWait));
+    let person = decide(&state, send("b", Origin::Owner)).unwrap();
+    assert_eq!(person.state.restart, None);
+}
+
 /// They wait for the session that took over, whoever asks for the queue.
 #[test]
 fn notices_of_a_session_that_was_taken_over_stay() {
