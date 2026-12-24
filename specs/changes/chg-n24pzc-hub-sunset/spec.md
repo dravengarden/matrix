@@ -2671,6 +2671,195 @@ Before either is switched on:
 - Verified-by: `test:components/store/src/store/notices/ledger_tests.rs::settled_notices_move_with_every_column`
 - Verified-by: `test:components/store/src/store/notices/watch_tests.rs::old_watches_end_in_the_main_store_and_new_ones_do_not_begin_there`
 
+##### Messages between `notices:<session>` and `session:<id>`
+
+Agreed with the session track, except for what is marked as proposed. The calls
+side is built for everything up to the replacement; the session side is not. The
+types are `Message` and `Report` in `notice_actor.rs`, around those of
+`components/session-rules/src/work.rs`.
+
+**To the session:** `{operation, command}`. The operation ID is
+`session/<id>/<verb>/<kind>/<item>`, for example
+`session/s1/tell/notice/call-notice:c1`. The ledger gives each delivery an ID of
+its own, so the session tells a repeat by its row in `core_session_work`, never by
+the ID of the turn.
+
+| Command | Answer |
+| --- | --- |
+| `Tell`: notice, text, source, clear generation, lease that ends with it | `Told` with `queued`, `cleared`, `withdrawn` or `refused` |
+| `Untell`: notice | `Untold` with `withdrawn`, `late` or `refused` |
+| `Lease`, `Keep`, `Cleanup`, `End` | None |
+
+**From the session:** `Told {notice, answer, revision}`,
+`Untold {notice, answer, revision}`, and `State {notice, state, revision}` when a
+notice that it took changes: `waiting`, `sending`, `sent` with or without
+`turn_over`, `unconfirmed`, `dropped`, `withdrawn`. Only `session:<id>` itself is
+believed.
+
+- **Revision.** It counts per notice and rises with each change of the session's
+  row. Reports may overtake each other, so a report that is not newer than the last
+  one taken says nothing. The revision of `refused` and `late` does not count and is
+  not kept, because they do not name a state. Otherwise a `late` that overtakes
+  `unconfirmed` with the same revision would make that report look old, and the
+  notice would stay open.
+- **Once.** The first command that is not refused is answered, and a repeat of it
+  gets no answer. `Untell` before `Tell` is remembered, so the `Tell` answers
+  `withdrawn` and queues nothing.
+- **"Did not take it"** is an explicit answer `refused`, and nothing else. A refusal
+  is not stored, and nothing was queued. The actor gives the same command again
+  under the same operation ID: after 2 s for `reserved`, after 60 s for `trashed`,
+  `closing` and `no_lease`. A session in the Trash takes a notice, so `trashed` is
+  not expected for `Tell`.
+- **Back to `waiting`** means that the notice certainly did not leave. The session
+  still has it and sends it itself. It never asks for the `Tell` again.
+- **`late` is not the last word.** The notice was being sent or was sent. The actor
+  keeps its mark that it wants the notice back, and the session remembers the
+  `Untell`. If the notice then certainly did not leave, the session reports
+  `withdrawn` instead of `waiting`, and that counts as the withdrawal.
+- **Silence is not a refusal.** Without an answer the actor waits. It has no timer
+  that repeats a command.
+- **A deleted session.** `refused: deleted`, or a `Tell` that cannot be delivered,
+  ends the notice as `unknown`, reason `withdrawn`. After an `Untell` it changes
+  nothing, because the session may have sent the notice before.
+- **Until the leases exist**, the session answers every `Tell` and `Untell` with
+  `refused: no_lease` and queues nothing. That is safe with the rules above, but no
+  notice arrives. So nobody registers this actor in a Home before then.
+
+**When the session is replaced.** Not built on either side; the types come with
+Slice 5. Agreed:
+
+1. The turn of `session:<old>` that records the accepted handoff sends
+   `Replaced {by, revision}` to `notices:<old>`. `by` is the direct successor only,
+   and `revision` is that of the handoff. `by: None` means "Continue here". An older
+   revision changes nothing.
+2. From then on the old session starts no turn for a notice. It still takes a
+   `Tell` and holds it (hold H13), and it answers an `Untell`.
+3. The old actor takes each open notice back with `Untell`.
+4. Only `withdrawn`, as an answer or as a later `State`, passes a notice on. It
+   **keeps its ID** in every session, so a repeat is the same notice. A reminder is
+   not passed on, because its watch moves and reminds again. The actor drops the
+   text today once the session took it, so Slice 5 has to keep it until the notice
+   settles.
+5. `sent`, `unconfirmed` and `late` pass nothing on. The notice settles in the old
+   session, and the new one is not told: nobody can prove that the old agent did
+   not get it.
+6. Each session passes on its own notices. In a chain A, B, C, the actor of A knows
+   only B, and the actor of B passes on what it got from A.
+7. A notice carries the sessions that had it. If the successor is one of them, the
+   notice is **held** in the session where it is. This is decided before the
+   `Untell`, since a withdrawn notice cannot be told to the same session again. The
+   comparison with the Hub names and counts these cycles separately. They are the
+   only difference that it allows; random chains of handoffs test it in Slice 5.
+8. Open watches go to `notices:<new>`, which takes the lease of its own session.
+
+Proposed, for the session track to confirm:
+
+| Message | From, to | Meaning |
+| --- | --- | --- |
+| `Pass {notice, subject, text, source, had}` | `notices:<old>`, `notices:<new>` | The notice is yours. `had` are the sessions that had it |
+| `Taken {notice}` or `Taken {watch}` | `notices:<new>`, `notices:<old>` | It is in my rows. Only now does the old actor end its row, which said "moving to" until then |
+| `Following {revision}` | `notices:<old>`, `session:<old>` | The answer to `Replaced`. It is given once nothing that was passed to an earlier successor lacks its `Taken` |
+| `Drain {revision}` | `session:<old>`, `notices:<old>` | The session is to be purged. Say when nothing is left |
+| `Drained {revision}` | `notices:<old>`, `session:<old>` | Everything passed on is `Taken`, and no `Untell` is open. Held and uncertain notices do not count |
+
+- **Why `Taken`.** The ledger drops the messages of a deleted sender. Without it, a
+  purge right after `Pass` could lose the notice.
+- **Purge of B in a chain A, B, C.** First A gets `Replaced {by: C}` with a higher
+  revision and answers `Following`. From then on nothing new reaches B from A. Then
+  B gets `Drain` and answers `Drained`, and only then is B purged. A crash repeats
+  the step it was in. While a step cannot finish, the purge waits.
+- **What was passed is never passed again** to another successor. The actor of A
+  waits for `Taken` from B instead, because B may already have sent the notice.
+- **Purge with held or uncertain notices.** They are recorded and end as `unknown`,
+  as every open notice of a purged session does today. Otherwise a cycle would
+  block the purge for ever.
+- **Clear generation.** A `Tell` for a passed notice has `ends: None`. The generation
+  of the old conversation means nothing in the new one, and the actor may know an
+  older one. So `clear_generation` becomes optional in `work.rs`, and `None` is the
+  conversation as it is when the `Tell` arrives. Reminders can use the same, since
+  today they take the generation at the time of sending.
+
+Open questions for the session track:
+
+- "Continue here" can arrive while an `Untell` is open. The notice is then withdrawn
+  in the old session and cannot be told there again. Proposed: it still goes to the
+  successor that was named last.
+- A handoff back to an earlier session leaves two sessions that name each other.
+  Watches need the same rule as notices then: held if the successor had them.
+
+##### The actor `task:<id>`
+
+Built, and not in use: no Home has it, and no release reads or writes format 16
+yet. The code is `components/server-runtime/src/server/task_actor.rs` with
+`task_actor/`, and the rows are `components/store/src/store/tasks.rs` with `tasks/`.
+The ID is that of a background command or of a standalone browser.
+
+**A background command**
+
+- **It cannot prompt.** The end goes as one message to `notices:<session>`. That
+  actor believes a task only about its own end.
+- **The start is its only effect,** and goes out once. `Begin` records the command,
+  the session keeps its lease, and `Start` proposes the effect. If no answer comes,
+  the command stays `starting`, and the next question to its Machine tells. A
+  command that was stopped or found missing before `Start` never starts.
+- **The ledger never has the whole command,** only its first 512 bytes, as today.
+  They are shown and never executed. The whole start is in memory (`starts.rs`), and
+  the effect names only the ID. After a restart there is nothing to send, so the
+  command ends as `failed`. Its session gets the usual notice with the reason
+  "Matrix was restarted before this command was sent. It did not run."
+- **The host asks the Machine as today:** one request every 30 s for all commands of
+  a Machine, and the stop that a caller waits for. It gives each answer to the
+  actor. There are no new questions. A command whose start is on its way is left out
+  of the list, which replaces `inflight_starts`.
+- **A refused start** is told to the session only if the caller does not say within
+  5 s that it knows. Today the same is decided by whether the caller still waits. So
+  this notice comes up to 5 s later than today.
+- **Limits** are the same three. They are counted again in the commit of `Begin`,
+  and only there.
+- **Lease.** It ends when the command is over and its cleanup is confirmed, in the
+  same commit as the notice if there is one. Over without that, it becomes
+  `Cleanup`.
+
+**A standalone browser**
+
+- Requests of the owner keep their operation ID, answer and revision check. The
+  limit is 8 for each owner, and is counted again in the commit.
+- A deletion and a Clear data request stay in the row with their ID until the
+  Machine has confirmed them. The host drives them under the lifecycle lock, as
+  today. The start page is claimed once.
+
+What moves with format 16: all commands, browsers and receipts. The move is refused
+while a command is not over, its cleanup is not confirmed, or a browser has
+unfinished work. Afterwards the main Store takes no new row and no change. Rows are
+still deleted with their session.
+
+Before it is switched on:
+
+1. Formats 13 (sessions) and 14 (notices). The session takes `Cleanup` and `End` as
+   messages. This needs Slice 3 of the session actor.
+2. The handler of `command.start`. It checks the account again right before it
+   sends. The account registry stays in the main Store, so a revocation that began
+   after `Begin` is seen there, and one that begins later finds the row.
+3. The callers of today use the actor: `background_commands.rs`,
+   `background_commands/reconcile.rs`, `machine_control/background_command.rs`,
+   `standalone_browsers/lifecycle.rs`. Clear, purge and revocation do too.
+4. Readers of the old tables read the ledger: the task list, `session_work`,
+   `commands.list`, the browser inventory of a Machine.
+5. A private read-only proof, with counts only, that no two owners have a browser
+   with the same ID. The ledger finds a browser by its ID alone. A duplicate would
+   fail the import, which leaves everything in the main Store.
+
+`task:<session>:native`, the tasks that a Provider reports itself, is not built yet.
+
+- Verified-by: `test:components/store/src/store/tasks/tests.rs::the_rules_do_what_the_statements_do`
+- Verified-by: `test:components/store/src/store/tasks/tests.rs::the_commit_counts_again`
+- Verified-by: `test:components/store/src/store/tasks/tests.rs::only_finished_tasks_move`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/tasks.rs::a_command_does_what_it_does_today`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/tasks.rs::a_command_starts_once_or_never`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/tasks.rs::a_cut_command_is_never_started`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/tasks.rs::a_task_speaks_for_itself`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/tasks/browsers.rs::a_browser_does_what_it_does_today`
+
 #### Crash points
 
 | The Controller stops after | State | What a start does |

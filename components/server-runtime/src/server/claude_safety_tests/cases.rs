@@ -322,6 +322,27 @@ pub(super) async fn a_rejected_sign_in_holds_the_account_until_the_next_one<C: C
     released(&controller, &machine, 2).await;
 }
 
+/// The record of a hold is gone from the store while the Controller runs. The
+/// new sign-in ends the hold of a rejected one, a person every other.
+pub(super) async fn a_lost_hold_sends_nothing_until_it_is_really_released<C: Controller>() {
+    let [login, person, _] = refusals();
+    for (error, by_sign_in) in [(login, true), (person, false)] {
+        let directory = tempfile::tempdir().unwrap();
+        let machine = Machine::default();
+        let controller: C = held(directory.path(), &machine, &error).await;
+        machine.finish(HELD[3]);
+        controller.lose_holds().await;
+        tokio::time::sleep(RELEASES_OVER).await;
+        assert_eq!(machine.settled().await.len(), SENT, "sent while held");
+        if by_sign_in {
+            controller.sign_in_again().await;
+        } else {
+            controller.release_account().await;
+        }
+        released(&controller, &machine, 3).await;
+    }
+}
+
 pub(super) async fn a_requested_verification_holds_until_a_person_releases_it<C: Controller>() {
     let [_, error, _] = &refusals();
     let directory = tempfile::tempdir().unwrap();

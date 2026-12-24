@@ -32,6 +32,7 @@ pub mod pinned_docs;
 pub mod principal;
 pub mod quota_actor;
 pub mod spec_review;
+pub mod task_actor;
 pub use agent_tools::launch_extensions;
 pub use mcp_bindings::defaults::launch_mcp;
 pub mod dormant_pins;
