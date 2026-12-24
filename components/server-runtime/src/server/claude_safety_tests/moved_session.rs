@@ -21,17 +21,17 @@ use crate::server::{client_commands, session_reclaim, session_trash};
 use crate::store::fixtures::TranscriptHome;
 use crate::transcript::record::{Commit, StoredSession};
 
-const WORKS: u8 = 0;
-const FAILS: u8 = 1;
+pub(super) const WORKS: u8 = 0;
+pub(super) const FAILS: u8 = 1;
 /// Rows are stored, but no position of a worker.
 const FAILS_POSITIONS: u8 = 2;
 /// Rows are stored, but no Clear.
 const FAILS_CLEARS: u8 = 3;
 
 /// Its default account is not retired, as those of the large providers are.
-const PROVIDER: &str = "matrix-pi-openai";
-const MOVED: &str = "moved";
-const OTHER: &str = "other";
+pub(super) const PROVIDER: &str = "matrix-pi-openai";
+pub(super) const MOVED: &str = "moved";
+pub(super) const OTHER: &str = "other";
 
 struct Failing(Ledger, Arc<AtomicU8>);
 
@@ -55,7 +55,7 @@ impl Record for Failing {
     }
 }
 
-async fn until(what: &str, mut done: impl AsyncFnMut() -> bool) {
+pub(super) async fn until(what: &str, mut done: impl AsyncFnMut() -> bool) {
     // The longest wait is for a loss to be told: up to 40 s until the next
     // request is due, and then 70 s until the one after it, which both go out
     // with a heartbeat.
@@ -68,19 +68,46 @@ async fn until(what: &str, mut done: impl AsyncFnMut() -> bool) {
     panic!("never: {what}");
 }
 
-struct Scene {
+/// The texts of one kind in the stored transcript of `moved`.
+pub(super) async fn texts(store: &crate::store::Store, kind: &str) -> Vec<String> {
+    let (mut texts, mut before) = (Vec::new(), u64::MAX);
+    loop {
+        let page = store.history_page(MOVED, before, 200).await.unwrap();
+        for row in page.0.iter().rev() {
+            if let Event::Update { update } = &row.event
+                && update["sessionUpdate"] == kind
+                && let Some(text) = update["content"]["text"].as_str()
+            {
+                texts.push(text.to_owned());
+            }
+        }
+        match page.0.first() {
+            Some(first) if first.seq < before && !page.2 => before = first.seq,
+            _ => break,
+        }
+    }
+    texts.reverse();
+    texts
+}
+
+pub(super) struct Scene {
     directory: tempfile::TempDir,
-    machine: Machine,
+    pub(super) machine: Machine,
     gate: Gate,
     mode: Arc<AtomicU8>,
-    home: TranscriptHome,
-    controller: HubController,
+    pub(super) home: TranscriptHome,
+    pub(super) controller: HubController,
 }
 
 impl Scene {
     /// Both sessions had one turn, and then one of them moved while no
     /// Controller ran.
-    async fn new() -> Self {
+    pub(super) async fn new() -> Self {
+        Self::with(true).await
+    }
+
+    /// With a Controller that has the ledger, and `moved` in it or not yet.
+    pub(super) async fn with(moved: bool) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let machine = Machine::default();
         let controller = HubController::start(directory.path(), &machine).await;
@@ -108,7 +135,9 @@ impl Scene {
         let store = crate::store::Store::connect(&url, directory.path().join("artifacts"));
         let store = store.await.unwrap();
         let home = TranscriptHome::new(&store).await;
-        home.take(&store, MOVED, &[("worker-0", taken)]).await;
+        if moved {
+            home.take(&store, MOVED, &[("worker-0", taken)]).await;
+        }
         drop(store);
         let mode = Arc::new(AtomicU8::new(WORKS));
         let mut gate = Gate::default();
@@ -118,7 +147,7 @@ impl Scene {
             record: Arc::new(Failing(home.ledger.clone(), mode.clone())),
         });
         let controller = HubController::start_held(directory.path(), &machine, None, &gate).await;
-        assert!(controller.hub().output_is_in_ledger(MOVED));
+        assert_eq!(controller.hub().output_is_in_ledger(MOVED), moved);
         assert!(!controller.hub().output_is_in_ledger(OTHER));
         Self {
             directory,
@@ -130,18 +159,27 @@ impl Scene {
         }
     }
 
-    fn mode(&self, mode: u8) {
+    pub(super) fn mode(&self, mode: u8) {
         self.mode.store(mode, Ordering::SeqCst);
     }
 
-    async fn crash(self) -> Self {
+    pub(super) async fn crash(self) -> Self {
         self.controller.end(End::Crash).await;
         let path = self.directory.path();
         let controller = HubController::start_held(path, &self.machine, None, &self.gate).await;
         Self { controller, ..self }
     }
 
-    async fn taken(&self, session: &str) {
+    /// Stop, and give the moved session so many old rows of so many bytes.
+    pub(super) async fn filled(self, rows: i64, bytes: i64) -> Self {
+        self.controller.end(End::Release).await;
+        let path = self.directory.path();
+        crate::store::fixtures::fill_transcript(&path.join("matrix.sqlite"), MOVED, rows, bytes);
+        let controller = HubController::start_held(path, &self.machine, None, &self.gate).await;
+        Self { controller, ..self }
+    }
+
+    pub(super) async fn taken(&self, session: &str) {
         let taken = async || self.machine.unread(session) == 0;
         for _ in 0..6_000 {
             if taken().await {
@@ -154,7 +192,7 @@ impl Scene {
     }
 
     /// How often `text` is in the stored transcript.
-    async fn stored(&self, session: &str, text: &str) -> usize {
+    pub(super) async fn stored(&self, session: &str, text: &str) -> usize {
         let store = self.controller.store();
         let tail = store.load_restore_tail(session, 1_000).await.unwrap();
         let has = |event: &Event| matches!(event, Event::Update { update } if update["content"]["text"] == text);
@@ -162,36 +200,18 @@ impl Scene {
     }
 
     /// The texts of the agent, in the order in which the transcript has them.
-    async fn messages(&self) -> Vec<String> {
+    pub(super) async fn messages(&self) -> Vec<String> {
         self.texts("agent_message_chunk").await
     }
 
     /// How often the transcript has `text` as a message of the owner.
-    async fn said(&self, text: &str) -> usize {
+    pub(super) async fn said(&self, text: &str) -> usize {
         let said = self.texts("user_message_chunk").await;
         said.iter().filter(|one| *one == text).count()
     }
 
     async fn texts(&self, kind: &str) -> Vec<String> {
-        let store = self.controller.store();
-        let (mut texts, mut before) = (Vec::new(), u64::MAX);
-        loop {
-            let page = store.history_page(MOVED, before, 200).await.unwrap();
-            for row in page.0.iter().rev() {
-                if let Event::Update { update } = &row.event
-                    && update["sessionUpdate"] == kind
-                    && let Some(text) = update["content"]["text"].as_str()
-                {
-                    texts.push(text.to_owned());
-                }
-            }
-            match page.0.first() {
-                Some(first) if first.seq < before && !page.2 => before = first.seq,
-                _ => break,
-            }
-        }
-        texts.reverse();
-        texts
+        texts(&self.controller.store(), kind).await
     }
 
     /// How often the stored transcript says that output was lost.
@@ -229,7 +249,7 @@ impl Scene {
             if value.get("saving").is_some())
     }
 
-    fn queued(&self, session: &str) -> usize {
+    pub(super) fn queued(&self, session: &str) -> usize {
         let rows = self.controller.hub().queue_and_drafts(session, |_| true);
         rows.unwrap().0.len()
     }
@@ -790,6 +810,82 @@ async fn output_lost_with_its_worker_is_told_once_and_the_queue_waits() {
     assert_eq!(scene.lost_lines().await, 1);
 }
 
+/// What becomes of output that the Machine kept over a restart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kept {
+    Arrives,
+    /// The worker is lost after the Machine sent it. The connection keeps the
+    /// order, so the Controller still takes it before it hears of the loss.
+    OnItsWay,
+    /// The worker is lost before the Machine sent any of it.
+    Lost,
+}
+
+/// The Controller restarts during the pause. The Machine has the echo of a prompt
+/// whose agent ended, so nobody may take that prompt for lost before the output is
+/// here, or the worker is gone with it. Afterwards the prompt is in the transcript
+/// or it is a draft, and never both.
+async fn a_prompt_with_its_echo_at_the_machine(kept: Kept) {
+    let mut scene = Scene::new().await;
+    let machine = scene.machine.clone();
+    scene.controller.submit(MOVED, "second", "second").await;
+    assert!(machine.wait_for(3).await);
+    scene.taken(MOVED).await;
+    scene.mode(FAILS);
+    say_many(&machine, 0..1_100);
+    until("it is paused", async || scene.reason().is_some()).await;
+    // From here on the Machine sends no output, whatever is asked of it.
+    machine.hold_events(true);
+    machine.answer_commands(true);
+    machine.drop_replays(usize::MAX);
+    machine.echo(MOVED, "second", "second");
+    // No worker with a turn is left that could still have the prompt.
+    machine.finish(MOVED);
+    machine.end_agent(MOVED);
+    assert!(scene.is_marked().await);
+    // What was taken is stored, so the rest fits at once later.
+    scene.mode(WORKS);
+    until("the backlog is stored", async || {
+        machine.unread(MOVED) < 1_000
+    })
+    .await;
+    scene = scene.crash().await;
+
+    assert!(scene.controller.settle_handoffs(true).await, "too early");
+    assert_eq!(scene.controller.drafts(MOVED), 0);
+    assert!(scene.reason().is_some(), "a person sees why");
+    assert_eq!(scene.said("second").await, 0, "{kept:?}: it is held");
+    if kept != Kept::Lost {
+        machine.send_held(MOVED);
+    }
+    if kept != Kept::Arrives {
+        machine.lose_worker(MOVED);
+    }
+    machine.drop_replays(0);
+    until("the pause is over", async || scene.reason().is_none()).await;
+    assert!(!scene.controller.settle_handoffs(true).await);
+    let (said, drafts) = if kept == Kept::Lost { (0, 1) } else { (1, 0) };
+    assert_eq!(scene.said("second").await, said, "{kept:?}");
+    assert_eq!(scene.controller.drafts(MOVED), drafts, "{kept:?}");
+    assert_eq!(scene.lost_lines().await, drafts, "{kept:?}");
+    assert_eq!(machine.settled().await.len(), 3, "nothing by itself");
+}
+
+#[tokio::test]
+async fn a_prompt_whose_echo_the_machine_keeps_is_not_taken_for_lost() {
+    a_prompt_with_its_echo_at_the_machine(Kept::Arrives).await;
+}
+
+#[tokio::test]
+async fn a_prompt_whose_echo_the_machine_keeps_arrives_before_the_loss() {
+    a_prompt_with_its_echo_at_the_machine(Kept::OnItsWay).await;
+}
+
+#[tokio::test]
+async fn a_prompt_whose_echo_the_machine_keeps_is_a_draft_once_that_is_lost() {
+    a_prompt_with_its_echo_at_the_machine(Kept::Lost).await;
+}
+
 /// The Machine leaves time between two replays of a session and drops a request
 /// that comes too early. The Controller asks again by itself.
 #[tokio::test]
@@ -850,7 +946,7 @@ async fn a_prompt_returned_in_an_outage_is_sent_once_after_it() {
     assert_eq!((scene.queued(MOVED), controller.drafts(MOVED)), (0, 0));
 }
 
-fn owner() -> ProductPrincipal {
+pub(super) fn owner() -> ProductPrincipal {
     ProductPrincipal {
         user_id: OWNER_ID.into(),
         username: "owner".into(),

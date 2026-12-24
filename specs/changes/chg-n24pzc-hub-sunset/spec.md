@@ -111,7 +111,8 @@ then. Today that is the incident of a broken usage event
 | `call:<id>`, `task:<id>` | Managed call; background command, subagent or browser job | Rust, taken from existing code |
 | `doc:<id>`, `principal:<user>` | Widget bodies; preferences | Rust |
 | `catalog`, `plugin:<machine>/<plugin>`, `agent:<id>`, `signal`, `experiment:<id>` | Models, routes, installs, agent definitions, incidents, experiments | Rust |
-| `quota:<account>`, `swarm:<id>`, `workflow:<id>`, `automation:<id>` | Policy and orchestration at a low rate | TypeScript Pack |
+| `workflow:<id>` | A script, its agents, requests and events | Rust, taken from existing code |
+| `quota:<account>`, `swarm:<id>`, `automation:<id>` | Policy and orchestration at a low rate | TypeScript Pack |
 | Accounts, auth, Machines, Home admission | Credentials references, grants, identity, lanes | Core record |
 
 The rule: extract rules that already work in Rust; use a Pack for policy that
@@ -391,27 +392,34 @@ by one release before another writes it; the startup check also opens the ledger
 the NixOS bootstrap release is moved past the floor first.
 
 Each format number says what the ledger holds. A release reads a number before
-another release writes it.
+another release writes it. The numbers are in `components/store/src/ledger_format.rs`.
 
-| Format | Means | Stage |
-| --- | --- | --- |
-| 2 | Preferences are in the ledger | 10 |
-| 3 | Project placement | 10 |
-| 4 | Receipts of the Agent API | 10 |
-| 5 | Definitions of the experiments. Their assignments stay with the sessions | 10 |
-| 6 | Task acknowledgements | 9 |
-| 7 | Library: order of sessions | 7 |
-| 8 | Notification deliveries | 10 |
-| 9 | Incidents | 10 |
-| 10 | Catalog | 10 |
-| 11 | Transcripts | 6 |
-| 12 | Library: folders, places, draft documents, Trash | 7 |
-| 13 | Sessions are actors | 7 |
-| 14 | Notices of calls, commands, workflows, watches and approvals | 9 |
-| 15 | New watches | 9 |
-| 16 | Reserved: background commands and browsers | 9 |
-| 17 | Reserved: calls | 9 |
-| 18 | Reserved: workflows | 9 |
+| Format | Constant | Means | Stage |
+| --- | --- | --- | --- |
+| 2 | `PREFERENCES` | Preferences are in the ledger | 10 |
+| 3 | `PLACEMENT` | Project placement | 10 |
+| 4 | `RECEIPTS` | Receipts of the Agent API | 10 |
+| 5 | `EXPERIMENTS` | Definitions of the experiments. Their assignments stay with the sessions | 10 |
+| 6 | `TRANSCRIPTS` | Transcripts of the sessions that moved | 6 |
+| Provisional | `ACKNOWLEDGEMENTS` | Task acknowledgements | 9 |
+| Provisional | `LIBRARY_ORDERS` | Library: order of sessions | 7 |
+| Provisional | `NOTIFICATIONS` | Notification deliveries | 10 |
+| Provisional | `INCIDENTS` | Incidents | 10 |
+| Provisional | `CATALOG` | Catalog | 10 |
+| Provisional | `LIBRARY` | Library: folders, places, draft documents, Trash | 7 |
+| Provisional | `SESSIONS` | Sessions are actors | 7 |
+| Provisional | `NOTICES` | Notices of calls, commands, workflows, watches and approvals | 9 |
+| Provisional | `WATCHES` | Watches | 9 |
+| Provisional | `TASKS` | Background commands and browsers | 9 |
+| Provisional | `CALLS` | Calls and their approvals | 9 |
+| Provisional | `WORKFLOWS` | Workflows | 9 |
+| Provisional | `PINS` | Pinned documents and their snapshots | 7 |
+
+Reader N reads every format up to N, so a kind gets its number only when its reader
+ships: the one after `READER`, which rises with it. Until then it has a provisional
+number from `ledger_format::PROVISIONAL` up, which no release reads or writes. So no
+kind has to wait for another one. The compiler refuses a release with a provisional
+number or a gap.
 
 | Situation | Way back |
 | --- | --- |
@@ -858,7 +866,8 @@ actor, and forgets them after 30 days. So every ID starts with
 
 | Command | Operation ID after the prefix |
 | --- | --- |
-| Send, steer, interrupt, edit, reorder, hold, cancel, answer a question | `client/<cmid or request ID>` |
+| Send, steer, interrupt, edit, reorder, hold, cancel, answer a question | `client/<command>/<cmid>`: one message ID can name a draft and then a prompt. Without one `request/<new ID>` |
+| Prompt of the superagent | `client/<cmid>` |
 | Rename, configure, clear, fork, handoff | `request/<ID>`; a Controller-made ID if the client has none |
 | Decision of the transcript | `inbox/<source>` |
 | Observation of a worker | `worker/<epoch>/<number>` |
@@ -890,6 +899,29 @@ waiting costs nothing. The handler then:
    with its account gate.
 4. Settles on the worker's `CommandAck`: accepted is applied, refused is not
    applied and withdraws the echo. No answer is unknown.
+
+**The lane** (`actor_runtime/session_lane.rs`) stands between the ledger and the
+handler:
+
+- One prompt at a time for each session. Hub and actor sessions together have
+  the 32 places of today. The pause between the prompts of Packs does not apply.
+- It offers a prompt to the handler once. What it does not offer, or what the
+  handler refuses, is "not applied", and only a new `Drain` proposes it again.
+  This includes every unsent prompt from before a start of the Controller, so a
+  start sends nothing by itself.
+- After a refusal it does not ask the handler again for two seconds, for that
+  session. If the account refused, this holds for all sessions of the account.
+  Two seconds is the tick of session maintenance, which retries today. Only one
+  thing is slower than today: somebody who presses "send now" within two seconds
+  after a refusal waits for the next tick.
+- It refuses every provider of the vendor Anthropic, and a session that the
+  handler does not know.
+- At a stop it offers nothing more. A prompt that waits for a place is not
+  claimed and stays unsent. One that is claimed but not yet with the handler is
+  "not applied". What the handler already has gets five seconds to end with its
+  real outcome, the time after which the Hub's stop reports its dispatcher as
+  late. The rest is cut and stays uncertain. The Home's stop waits for this
+  before its ledger closes, while the Machines are still connected.
 
 **An unconfirmed prompt** holds the queue. Three things end that: its echo or
 turn in the transcript (it was sent), the worker's `PromptUndelivered` (it was
@@ -939,7 +971,7 @@ with its experiment assignment and the row that other tables refer to. It moves
 before its first prompt. So new and old sessions use the same import. If the
 Controller stops in between, it is an ordinary Hub session.
 
-1. Its transcript is in the ledger already (format 11).
+1. Its transcript is in the ledger already (`TRANSCRIPTS`).
 2. No turn, no open effect, no unconfirmed prompt, no open operation and no
    reservation. No row in `session_work` either, which also lists watches and
    unsettled notices: work that began under the Hub ends under the Hub. Only
@@ -958,7 +990,26 @@ back as a draft with its dispatch row, so the Hub refuses its `cmid` as a
 repeat. The actor stays behind as "returned" and refuses every command; a later
 import replaces its state under a higher generation.
 
-**Rollback of a release:** ledger format 13 means "sessions are actors". A
+**The first moves.** Decided by the coordinator on 2026-12-24, for the time in which
+Slice 4 exists and Slice 5 does not:
+
+- Only Codex, by an allow list. Every Provider that uses Claude is refused in the
+  code of the import itself, not only by its caller.
+- The import also refuses a session with a queue row that is not stored yet or a
+  prompt that waits for that (`stored_queue.rs`), with a record of a prompt in
+  flight or a command in the transport of its Machine, or with output that is paused
+  or missing. The checks run again in the transaction that sets the fence.
+- A command of Slice 5 given to a moved session first brings the session back to the
+  Hub and then runs there. It is stored before it is accepted, so a restart does not
+  lose it. While a turn runs it waits, and the owner sees that.
+- The return never sends, wakes or retries a prompt. An unconfirmed prompt becomes a
+  draft and stays one.
+- A session that came back does not move again by itself. Only an explicit command
+  moves sessions, one or a counted number at a time, and it can be stopped.
+- The way back is proven before the first move: a crash at every step, and every
+  eligible session in and out again on a private copy of the live database.
+
+**Rollback of a release:** ledger format `SESSIONS` means "sessions are actors". A
 release reads it before another one writes it, and the floor excludes older ones.
 
 #### Clear, fork, Trash and purge
@@ -1014,6 +1065,33 @@ the first proposal:
   round as never started, or the notice as withdrawn, and a later `Round` or
   `Tell` queues nothing. A lease that such a `Tell` ends still ends. The Trash
   and a reservation refuse neither command.
+- **After a handoff** (Slice 5, decided by the coordinator on 2026-12-24). The turn
+  that records an accepted handoff sends `Replaced {by, revision}` to
+  `notices:<old>`. `by` is the direct successor only, with the revision of that
+  handoff. "Continue here" sends it with no successor and a higher revision. Each
+  hop passes its notices on by itself, because one hop in the middle can be taken
+  back, and nobody could correct a name from the end of the chain.
+  - The old session starts no turn for a notice, neither for one that waits nor for
+    a new `Tell`. It still answers `Untell`.
+  - Only a notice that is `withdrawn` is passed on. That includes one whose
+    `Untell` came while it was being sent, if it certainly did not leave. An
+    uncertain one is never passed on.
+  - It keeps its notice ID through all hops, so the last session takes it once.
+  - A cycle ends in "held": the notice stays where it is and the owner sees it.
+    This is decided before the notice is withdrawn, because a session that gave a
+    notice away answers a second `Tell` of it with `withdrawn`. The Hub has no
+    limit for the length of a chain today, only this check for a cycle.
+  - Test: random chains of handoffs, with hops taken back in between, end at the
+    session that the Hub derives today (`Continuations::taken_over_by`).
+    A cycle is the only difference it may have, named and with its own count: there
+    the Hub names the last session before the repeat.
+  - A purge of a session in the middle, with A replaced by B and B by C, goes in
+    this order: A is told its new direct successor C, with a higher revision, and
+    has answered, so nothing new reaches B; B passes on what it still holds, and C
+    has taken it; only then B is purged. A crash at any point repeats the step and loses or doubles nothing.
+    While a step cannot finish, the purge waits; it never drops a notice.
+    Uncertain notices are recorded as uncertain and not passed on. Without a
+    successor, the notices of B end as today.
 - A notice names its origin (one of the seven of today), and its ID is the `cmid`
   of its prompt and echo. A client's `cmid` may not start like a notice's, as
   today. The actor writes nothing to `prompt_dispatches`; the calls side takes
@@ -1090,49 +1168,49 @@ Where the actor checks it:
 | --- | --- | --- | --- | --- | --- |
 | H1 | The worker is starting, crashed or in a turn; it stopped, and nobody may revive it | `hub_queue::gate`, `drain_head_inner` | Rules | `Gate::status`, `revive` | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, `random_commands_decide_the_same_as_in_the_hub` |
 | H2 | Another prompt is in flight or on its way | `gate` | Rules | `Gate::free`; an unconfirmed prompt counts as well | `random_commands_decide_the_same_as_in_the_hub`, `an_unconfirmed_prompt_holds_the_queue_until_there_is_evidence` |
-| H3 | In the Trash, or on its way there | `gate`, `refuse_trashed` | Rules | `Gate::trashed`; the handler asks again | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, Slice 3 `a_session_reserved_for_the_trash_sends_nothing` |
-| H4 | An interrupting message owns the next turn | `gate`, `dispatch_interrupt_once` | Rules | `Gate::delivery_hold` | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, `random_commands_decide_the_same_as_in_the_hub` |
+| H3 | In the Trash, or on its way there | `gate`, `refuse_trashed` | Rules | `Gate::trashed`; the handler asks again | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, `a_session_reserved_for_the_trash_sends_nothing` |
+| H4 | An interrupting message owns the next turn | `gate`, `dispatch_interrupt_once` | Rules | `Gate::delivery_hold` | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, `random_commands_decide_the_same_as_in_the_hub`, `an_interrupt_that_nobody_confirms_holds_the_queue_until_a_person_releases_it` |
 | H5 | A Clear runs | `gate` | Rules | `Gate::clearing` | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, Slice 5 `a_clear_holds_the_queue_until_the_transcript_is_empty` |
 | H6 | The conversation moves to another session | `gate` | Rules | `Gate::moving` | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, Slice 5 `a_handoff_holds_the_queue_until_it_ends` |
 | H7 | A native fork is being prepared | `gate`, `dispatch_interrupt_once` | Rules | `Gate::fork_staging` | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, Slice 5 `a_fork_holds_the_queue_until_it_ends` |
 | H8 | The stored history cannot be read | `gate` | Rules | `Facts::unread` | `nothing_leaves_while_the_history_cannot_be_read`, `random_commands_decide_the_same_as_in_the_hub` |
 | H9 | Paused | `queue::drain` | Rules | The same rule | `random_commands_decide_the_same_as_in_the_hub` |
 | H10 | Somebody edits the head or a row | `queue::drain` | Rules | The same rule | `random_commands_decide_the_same_as_in_the_hub` |
-| H11 | The head was requested and waits for its retry, or for its Machine | `queue::drain` | Rules | The same rule. `awaits_target` is set by nothing yet | `random_commands_decide_the_same_as_in_the_hub`, Slice 2 `a_prompt_that_waits_for_its_machine_leaves_by_a_retry_only` |
-| H12 | The row is being withdrawn or steered | `drain_decision` | Rules | Not there yet: the call to `drain` passes "not reserved" | Slice 2 `a_row_that_is_steered_or_withdrawn_does_not_leave` |
-| H13 | A completion notice that belongs to the session that took over | `holds_notice` in `drain_decision` | Rules | Not there yet: `Context::Held` for notices | Slice 5 `notices_of_a_session_that_was_taken_over_stay` |
+| H11 | The head was requested and waits for its retry, or for its Machine | `queue::drain` | Rules | The same rule. The reason that sent the prompt back sets `awaits_target`; an arrival, a lasting refusal or an empty queue ends it | `random_commands_decide_the_same_as_in_the_hub`, `a_prompt_that_waits_for_its_machine_leaves_by_a_retry_only`, `the_wait_for_the_machine_lasts_until_an_arrival`, `an_actor_shows_what_it_waits_for` |
+| H12 | The row is being withdrawn or steered | `drain_decision` | Rules | `State::steered` holds the row for its operation. A withdrawal is one turn, so no row is held for it. A cancel of a steered prompt, or of one on its way, is remembered: it is dropped if it was certainly not delivered | `random_commands_decide_the_same_as_in_the_hub`, `a_row_that_is_steered_or_withdrawn_does_not_leave`, `a_cancelled_prompt_that_was_not_delivered_does_not_leave_again` |
+| H13 | A completion notice that belongs to the session that took over | `holds_notice` in `drain_decision` | Rules | `Context::TakenOver`: a notice that waits stays, everything else leaves. Moving it to the other session is Slice 5 (condition 5) | `notices_of_a_session_that_was_taken_over_stay`, `a_session_that_was_taken_over_keeps_its_notices_as_in_the_hub`, `a_notice_of_a_session_that_was_taken_over_waits` |
 | H14 | A context change is not applied, or its delivery is preparing or unknown | `session_context::allows_dispatch` | Rules | `Facts::context` | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, Slice 5 `an_open_context_change_lets_only_its_own_message_leave` |
 | H15 | Somebody edits the context, or the agent is being advanced | `context_allows_dispatch` | Rules | `Facts::context`; both become operations of the actor | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, Slice 5 `an_open_context_change_lets_only_its_own_message_leave` |
 | H16 | A second automatic restart after a failure (`claude-code`) | `automatic_restart::start_unasked` | Rules | The same rule | `random_commands_hold_automatic_restarts_as_in_the_hub` |
-| H17 | The session closes | `wake_queued_call_notice`, `dispatch_superagent_once` | Rules | Not there yet: "reserved" of the Trash covers it | Slice 3 `a_session_reserved_for_the_trash_sends_nothing` |
-| H18 | A scheduled draft is edited, steered or came due in the Trash | `fire_scheduled_draft_at` | Rules | The same rule for the editor. Trash and steering follow | `random_commands_decide_the_same_as_in_the_hub`, Slice 5 `a_timer_missed_in_the_trash_sends_nothing` |
+| H17 | The session closes | `wake_queued_call_notice`, `dispatch_superagent_once` | Rules | `Gate::trashed` is true from `Reserve` on, in the Trash, and while the session is deleted (`Close`) | `a_session_reserved_for_the_trash_sends_nothing`, `a_session_that_works_cannot_be_reserved` |
+| H18 | A scheduled draft is edited, steered or came due in the Trash | `fire_scheduled_draft_at` | Rules | The same rules. A timer that comes due in the Trash is refused; a restore makes it an ordinary draft, and a move that was given up wakes it | `random_commands_decide_the_same_as_in_the_hub`, `a_timer_missed_in_the_trash_sends_nothing` |
 | H19 | A draft of a transfer that has not ended | Being built for the Hub | Rules | `transfer::touch_held` | Slice 5 `a_restored_draft_waits_for_the_end_of_its_transfer` |
-| H20 | A super-agent prompt: the two sessions must be idle, unpaused and of one owner | `dispatch_superagent_once` | Rules | Not there yet: a command that is refused and never queued | Slice 3 `a_supervised_prompt_is_refused_unless_both_sessions_are_idle` |
-| H21 | The dispatcher is not running yet, or stops | `drain_head_inner`, `dispatch_preflight` | Controller | `Facts::open` | `nothing_leaves_while_the_controller_sees_no_way`, Slice 2 `the_queue_goes_on_only_when_the_controller_sees_a_way` |
-| H22 | 32 prompts are being prepared | `run_dispatcher` | Controller | The lane has a limit of its own, not above 32 | Slice 2 `many_sessions_of_one_account_leave_as_through_the_hub` |
-| H23 | The Machine is not connected, or was not heard yet | `resource_block`, `cut_off` | Controller | The same functions decide `Facts::open` | Slice 2 `the_queue_goes_on_only_when_the_controller_sees_a_way` |
-| H24 | No capacity known, draining, all slots taken, or too little memory | `resource_block`, `memory_wait`, `admit` | Controller | The same functions, again in the handler | Slice 2 `the_queue_goes_on_only_when_the_controller_sees_a_way`, Slice 2 `a_refusal_before_the_frame_brings_the_prompt_back` |
-| H25 | One start for each Machine and tick; maintenance decides on it now | `retry_waiting_sessions`, `admit`, `reload_lease` | Controller | The same loop gives the drains of both kinds of sessions | Slice 2 `hub_and_actor_sessions_share_one_start_per_tick` |
-| H26 | The workspace is being prepared | `retry_blocked`, `workspace_preparation::resume`, `refuse_unprepared_workspace`, also before `replace_cleared_worker` | Controller | The same functions, again in the handler | Slice 2 `the_queue_goes_on_only_when_the_controller_sees_a_way`, Slice 2 `a_refusal_before_the_frame_brings_the_prompt_back` |
-| H27 | The Provider is removed or repaired on the Machine | `retry_blocked`, `check_sync_dispatch_gates_locked` | Controller | The same functions, again in the handler | Slice 2 `the_queue_goes_on_only_when_the_controller_sees_a_way`, Slice 2 `a_refusal_before_the_frame_brings_the_prompt_back` |
-| H28 | Sessions of a released account, or after an outage, start in turn | `start_waits`, `start_wait` | Controller | The same pace for both kinds of sessions. The handler takes the turn | Slice 2 `many_sessions_of_one_account_leave_as_through_the_hub` |
-| H29 | The colocated workspace is not ready or not admitted | `dispatch_one`, `refuse_colocated_launch` | Handler | The same functions | Slice 2 `a_refusal_before_the_frame_brings_the_prompt_back` |
-| H30 | The policy of the session refuses, or waits for evidence | `admit_dispatch`, `verify_required` | Handler | The same functions | Slice 2 `a_refusal_before_the_frame_brings_the_prompt_back` |
-| H31 | The account is retired, held, limited, not admitted, still loading, or a signal is being stored; with `accounts.hold_after_restore`, a restore is not dealt with yet | `before_dispatch`, `handoff_refusal`, `revival_gate` | Handler | The same functions, in this order, the last one next to the frame | Slice 2 `a_refusal_before_the_frame_brings_the_prompt_back`, Slice 2 `a_hold_that_comes_during_the_preflight_stops_the_prompt` |
-| H32 | The execution environment is lost, being recovered or not permitted | `recovery::preflight`, `start_session`, `try_queue` | Handler | The same functions | Slice 2 `a_refusal_before_the_frame_brings_the_prompt_back` |
-| H33 | The linked context cannot be recorded | `claim_carrier_in` | Handler | The same function until Slice 5; then part of the turn | Slice 2 `a_refusal_before_the_frame_brings_the_prompt_back`, Slice 5 `an_open_context_change_lets_only_its_own_message_leave` |
-| H34 | A notice is being settled, was read, or its claim is not clear | `before_notice_dispatch_in` | Rules | A notice is taken by its row. `Drop`, `Untell` and `sent` replace the claim | Slice 3 `a_notice_that_was_read_or_withdrawn_does_not_leave` |
+| H20 | A super-agent prompt: the two sessions must be idle, unpaused and of one owner | `dispatch_superagent_once` | Rules | `Supervise` leaves in its own turn or is refused. The Hub says whether the other session takes part, and asks both again next to the frame. A prompt that comes back is gone | `a_supervised_prompt_is_refused_unless_both_sessions_are_idle`, `a_supervised_prompt_leaves_only_while_its_peer_takes_part`, `a_supervised_prompt_that_is_refused_on_its_way_is_gone` |
+| H21 | The dispatcher is not running yet, or stops | `drain_head_inner`, `dispatch_preflight` | Controller | `Facts::open` | `nothing_leaves_while_the_controller_sees_no_way`, `the_queue_goes_on_only_when_the_controller_sees_a_way` |
+| H22 | 32 prompts are being prepared | `run_dispatcher` | Controller | `Hub::dispatch_places`: the dispatcher and the lane take their places from the same 32 | `sessions_share_the_places_and_each_sends_one_prompt_at_a_time`, `the_dispatcher_waits_while_others_have_every_place`, `many_sessions_of_one_account_leave_as_through_the_hub` |
+| H23 | The Machine is not connected, or was not heard yet | `resource_block`, `cut_off` | Controller | The same functions decide `Facts::open` | `the_queue_goes_on_only_when_the_controller_sees_a_way`, `an_actor_waits_for_its_machine_its_workspace_and_its_provider` |
+| H24 | No capacity known, draining, all slots taken, or too little memory | `resource_block`, `memory_wait`, `admit` | Controller | The same functions, again in the handler | `the_queue_goes_on_only_when_the_controller_sees_a_way`, `an_actor_is_asked_only_when_its_way_is_free`, `a_refusal_before_the_frame_brings_the_prompt_back` |
+| H25 | One start for each Machine and tick; maintenance decides on it now | `retry_waiting_sessions`, `admit`, `reload_lease` | Controller | The same loop gives the drains of both kinds of sessions: one order by the time they wait, one set of started Machines | `sessions_of_the_hub_go_on_as_before_there_were_actors`, `hub_and_actor_sessions_share_one_start_per_tick` |
+| H26 | The workspace is being prepared | `retry_blocked`, `workspace_preparation::resume`, `refuse_unprepared_workspace`, also before a cleared worker is replaced | Controller | The same functions, again in the handler | `the_queue_goes_on_only_when_the_controller_sees_a_way`, `an_actor_waits_for_its_machine_its_workspace_and_its_provider`, `a_refusal_before_the_frame_brings_the_prompt_back` |
+| H27 | The Provider is removed or repaired on the Machine | `retry_blocked`, `check_sync_dispatch_gates_locked` | Controller | The same functions, again in the handler | `the_queue_goes_on_only_when_the_controller_sees_a_way`, `an_actor_waits_for_its_machine_its_workspace_and_its_provider`, `a_refusal_before_the_frame_brings_the_prompt_back` |
+| H28 | Sessions of a released account, or after an outage, start in turn | `start_waits`, `start_wait` | Controller | The same pace for both kinds of sessions. The handler takes the turn | `many_sessions_of_one_account_leave_as_through_the_hub` |
+| H29 | The colocated workspace is not ready or not admitted | `dispatch_one`, `refuse_colocated_launch` | Handler | The same functions | `a_refusal_before_the_frame_brings_the_prompt_back` |
+| H30 | The policy of the session refuses, or waits for evidence | `admit_dispatch`, `verify_required` | Handler | The same functions | `a_refusal_before_the_frame_brings_the_prompt_back` |
+| H31 | The account is retired, held, limited, not admitted, still loading, or a signal is being stored; with `accounts.hold_after_restore`, a restore is not dealt with yet | `before_dispatch`, `handoff_refusal`, `revival_gate` | Handler | The same functions, in this order, the last one next to the frame | `a_refusal_before_the_frame_brings_the_prompt_back`, `a_hold_that_comes_during_the_preflight_stops_the_prompt` |
+| H32 | The execution environment is lost, being recovered or not permitted | `recovery::preflight`, `start_session`, `try_queue` | Handler | The same functions | `a_refusal_before_the_frame_brings_the_prompt_back` |
+| H33 | The linked context cannot be recorded | `claim_carrier_in` | Handler | The same function until Slice 5; then part of the turn | `a_refusal_before_the_frame_brings_the_prompt_back`, Slice 5 `an_open_context_change_lets_only_its_own_message_leave` |
+| H34 | A notice is being settled, was read, or its claim is not clear | `before_notice_dispatch_in` | Rules | A notice is taken by its row. `Drop`, `Untell` and `sent` replace the claim. While a start moves the notices into the Home, all of them wait | Slice 3 `a_notice_that_was_read_or_withdrawn_does_not_leave` |
 | H35 | The message ID was used, is reserved or belongs to somebody else | `record_dispatch_provenance_in` | Rules | `core_session_prompts` and `core_session_commands` | `a_very_old_repeat_is_seen_and_a_returned_prompt_is_not_a_repeat`, `an_id_the_controller_makes_again_is_refused_only_while_it_is_open` |
 | H36 | The old delegation setting is not settled | `sol_delegation::delivery::reconcile` | None | Import refuses a session with that setting | Slice 4 `a_session_with_an_unknown_setting_is_refused` |
-| H37 | The P10 admission refuses, or an earlier attempt is uncertain | `dispatch_with_p10_guard` | Handler | The same functions; the attempt is named by the effect | Slice 2 `a_refusal_before_the_frame_brings_the_prompt_back`, Slice 2 `an_uncertain_attempt_of_the_admission_is_not_sent_again` |
-| H38 | The first message of a continued session has no live worker | `waits_for_agent` | Handler | The same function: start the worker and give the prompt back | Slice 2 `a_refusal_before_the_frame_brings_the_prompt_back` |
-| H39 | Restoring the native conversation timed out | `check_delivery_readiness` | Handler | The same function; only a Reload ends it | Slice 2 `a_refusal_before_the_frame_brings_the_prompt_back` |
-| H40 | The worker is going to sleep | `check_delivery_readiness` | Handler | The same function | Slice 2 `a_refusal_before_the_frame_brings_the_prompt_back` |
-| H41 | The placement is not permitted, or the session is controlled by a call or run | `authorize_prompt_delivery` | Handler | The same function | Slice 2 `a_refusal_before_the_frame_brings_the_prompt_back` |
-| H42 | The configuration of the worker is not applied yet | `reserve_for_write` | Handler | The same function | Slice 2 `a_hold_that_comes_during_the_preflight_stops_the_prompt` |
-| H43 | The account closes, or its turn is not there, when the frame is written | `account_gate::admits` | Handler | The same function. The command waits in the transport as today | Slice 2 `the_claude_safety_suite_passes_on_the_actor` |
+| H37 | The P10 admission refuses, or an earlier attempt is uncertain | `dispatch_with_p10_guard` | Handler | The same functions; the attempt is named by the effect | `a_refusal_before_the_frame_brings_the_prompt_back`, `an_uncertain_attempt_of_the_admission_is_not_sent_again` |
+| H38 | The first message of a continued session has no live worker | `waits_for_agent` | Handler | The same function: start the worker and give the prompt back | `a_refusal_before_the_frame_brings_the_prompt_back` |
+| H39 | Restoring the native conversation timed out | `check_delivery_readiness` | Handler | The same function; only a Reload ends it | `a_refusal_before_the_frame_brings_the_prompt_back` |
+| H40 | The worker is going to sleep | `check_delivery_readiness` | Handler | The same function | `a_refusal_before_the_frame_brings_the_prompt_back` |
+| H41 | The placement is not permitted, or the session is controlled by a call or run | `authorize_prompt_delivery` | Handler | The same function | `a_refusal_before_the_frame_brings_the_prompt_back` |
+| H42 | The configuration of the worker is not applied yet | `reserve_for_write` | Handler | The same function | `a_hold_that_comes_during_the_preflight_stops_the_prompt` |
+| H43 | The account closes, or its turn is not there, when the frame is written | `account_gate::admits` | Handler | The same function. The command waits in the transport as today | `a_command_that_waits_while_the_account_closes_is_never_written` |
 | H44 | The prompt cannot be stored before it is sent | `admit_and_track_prompt` | Handler | The effect is stored in the turn, before the handler runs | `a_prompt_its_text_and_its_effect_are_one_commit` |
-| H45 | The session was interrupted by more than a restart, and an automatic prompt came back | `retry_waiting_sessions`, `returned_dispatch_head`, `cut_off_by_restart` | Rules | Not there yet: see "After an interruption" | `a_session_that_was_stopped_waits_for_a_person`, Slice 2 `an_interrupted_session_retries_as_in_the_hub` |
+| H45 | The session was interrupted by more than a restart, and an automatic prompt came back | `retry_waiting_sessions`, `returned_dispatch_head`, `cut_off_by_restart` | Rules | `State::waits_for_a_person`; maintenance shows the reason. See "After an interruption" | `a_session_that_was_stopped_waits_for_a_person`, `a_stop_is_over_when_its_turn_ends_or_the_session_starts_anew`, `an_interrupted_actor_goes_on_only_after_a_restart`, `an_interrupted_session_retries_as_in_the_hub`, `random_commands_decide_the_same_as_in_the_hub` |
 
 **After an interruption** (H45). An automatic prompt that certainly did not
 leave starts an interrupted session again only when nothing but a restart ended
@@ -1162,6 +1240,106 @@ The actor copies these parts:
 5. A stop also ends the right to the retry of the execution Machine
    (`awaits_target`) for an automatic prompt.
 
+The actor hears of an interruption, a stop and a resume from the Hub, as the next
+part says. Test, on an actor: `a_stop_that_the_restart_overtook_still_holds`.
+
+**What the Hub tells an actor.** The Hub keeps on projecting the worker. At each
+place where it decides something about it, it also gives the decision to the
+actor (`Hub::tell_actor`), under the same lock, so the actor hears everything in
+the order in which the Hub decided it. The report is a command of the rules:
+
+| Report | Given by |
+| --- | --- |
+| `StatusChanged` | `set_status_if_revision`, with the reason the Hub gives to its own rule. A repeated `Busy`, or a repeated `Running` while nothing waits, is left out |
+| `Reloading` | `begin_provider_auth_recovery`: only the status changes |
+| `TurnStarted`, `TurnObserved`, `TurnEnded` | `note_turn_started`, `sync_active_turn_id`, `end_turn` |
+| `Over` | Each place where the Hub's slot comes free after a prompt was handed over. It names the actor's own epoch |
+| `WorkerHoldsPrompt` | `adopt_worker_pending_prompt` |
+| `AskStop`, `LiftHold`, `StopOver` | `note_stop_asked`, `lift_automatic_hold`, `end_stop` |
+
+`session_actor::reports::Reports` brings them to the actors, one after another for
+each session. A report that the ledger does not take is given again every two
+seconds under the same operation ID. It holds back its own session and no other.
+A stop does not wait for any of this: the worker is told at once, as today. A
+report that is lost with the process is made up for after the next start, as
+"After a start" says.
+
+`Over` can come before the Machine's word that the prompt arrived. Then the actor
+remembers it, and `Delivered` frees the session. It never confirms an uncertain
+prompt. Tests: `an_actor_that_hears_of_its_worker_decides_the_same_as_the_hub`
+(the random comparison, with nothing but these reports),
+`the_next_prompt_leaves_when_the_hub_sees_the_turn_end`,
+`a_report_that_fails_is_brought_again_and_holds_only_its_session`.
+
+For its own readers the Hub keeps a copy of what an actor committed last
+(`ActorView`: the message IDs of its prompts and drafts, when its timers are due,
+paused, and the prompt that leaves). A session that is deleted for good takes its
+copy, its slot and its waiting reports with it
+(`a_deleted_session_leaves_nothing_behind`). The copy changes after the commit and
+before the actor's next turn. A new process shows the state of every actor
+(`Reports::show_all`) before one takes a command. An actor that nobody could read
+yet counts as paused and busy.
+
+**After a start.** Reports that the ledger did not take are gone with the
+process. The next one brings each actor to the real state of its worker
+(`session_actor::evidence`), once per session, after the Machine of the session
+reported everything it has. It sends nothing. In this order:
+
+1. *The open prompt.* An uncertain prompt, or one that arrived and whose turn the
+   Hub does not see any more, is searched under every message ID it may have had:
+   in the transcript, in the transport and in what the worker holds. If it is
+   found, the actor hears `Delivered`, and then `Over` when its turn is over. If
+   everything could be read and there is no trace, it hears `NoTrace`, and the
+   text becomes a draft that only a person sends. While something cannot be read
+   or the worker may still have it, nothing is decided and the queue waits.
+2. *The rest.* The actor hears the status, a stop that the Hub has stored, the
+   prompt or turn that the worker is in, or, if the worker is in none, that the
+   turn is over. So a missed turn end cannot hold the queue for ever. None of
+   these confirms an uncertain prompt; only step 1 does, by evidence.
+3. *Records of prompts that the actor has forgotten.* The turn seemed over, but
+   the worker never confirmed the prompt. If the transcript shows it, the record
+   is retired. Otherwise the text becomes a draft that only a person sends.
+
+While the Machine keeps output that is not stored yet, none of the three decides
+anything: the echo may be in it
+(`an_open_prompt_waits_for_the_output_that_the_machine_keeps`).
+
+A record is retired only after the actor has stored the result, so a crash at any
+point repeats the comparison. One limit stays: if the report of a normal turn end
+or of `LiftHold` is lost, automatic prompts stay held until a person writes or the
+next turn ends normally. That is too strict, never too loose. The queue shows why:
+`wait_reason::FAILED_AGAIN`, or `STOPPED` for an interrupted session
+(`an_actor_whose_session_failed_again_shows_why_its_prompt_waits`). It is only
+shown and changes nothing about what leaves. Still missing: the line in the
+transcript that the Hub writes once for the first prompt it holds
+(`Event::AutomaticPromptsWait` has no reader yet). A stop that was lost
+comes from the Hub's stored note.
+
+At the live start `Reports::show_all` runs before a Machine connects and before an
+actor takes a command. Tests: `reports_lost_with_the_process_are_made_up_for_after_the_start`,
+`the_next_process_finds_that_a_prompt_arrived`,
+`a_prompt_of_an_earlier_process_stays_with_the_actor`.
+
+**The readers of the Hub's queue.** The Hub's own queue of an actor's session is
+empty, and nobody may take that for idle. `Hub::waiting` answers for both kinds of
+session: paused, how many prompts wait, and whether one is on its way. A prompt
+that left the actor's queue counts as in flight before the Hub has its slot, as in
+the Hub, where both happen at once. Fork, rollover, hibernation, wrap-up,
+triggers, superagent, intake, re-pin, reclaim, Trash, the change of an agent,
+session lists and the Agent API ask it, most of them through `session_info`.
+
+- `every_reader_of_the_hubs_queue_knows_of_the_actors` finds each function of the
+  Hub that looks at its own queue, drafts, pause or slot. A new one asks, or is
+  listed with its reason. `every_reader_of_the_stored_queue_is_known` does the same
+  for the main Store.
+- `nobody_takes_the_session_of_an_actor_for_idle` compares the readers for a
+  session of the Hub and one of an actor in the same state.
+- The rows themselves, with their texts, are beside the view (`ActorRows`). The
+  Agent API and the clients read them there (condition 11). While they are not
+  known, the Agent API refuses to read them, and a client gets no queue instead of
+  an empty one.
+- A child that failed to start is not retired by itself while an actor has it.
+
 The retry has no path of its own: it takes one turn of H25 and H28 and passes
 H23 to H44. A refusal before the worker starts is tried again at each tick of
 2 seconds at most, without a start. A start that fails makes the session
@@ -1180,11 +1358,206 @@ Conditions for the tests and for the lane, decided on 2026-12-23:
    and does not go through its other sessions. Tested with the Claude fake.
 4. A command that waits in the transport while its account closes (H43) is not
    written after a restart of the Controller either.
-5. H11 (`awaits_target`), H12, H13, H17 and H20 have no complete counterpart yet.
-   Each of them prevents the first move. H12 comes with Slice 2.
+5. H12, H13, H17 and H20 have a counterpart. For H13 it only holds: the
+   settlement of a handoff (`session_context::settlement`) moves the notices of
+   the Hub's queue and does not see those of an actor. Until Slice 5 moves them,
+   a session that was taken over must not have its original retired while its
+   actor has a notice, so this prevents the first move. The calls that steer give
+   it their commands. The Trash of `library` and the superagent do not yet;
+   `session_actor::reports::supervise` is the way for
+   the superagent.
+6. A prompt that the worker returns after the Machine accepted it goes back to
+   the actor, not into the Hub's queue. The worker's report is acknowledged only
+   after the actor's turn is stored. If that takes longer than a moment (250 ms,
+   once for each return), the output of this session stays with the Machine and
+   the session is paused, as when the ledger takes nothing. The connection stays,
+   and so do the other sessions on it. The Machine is asked for the return again
+   until the actor has stored it. Test:
+   `an_actor_that_cannot_be_read_stops_no_other_session_of_its_machine`. A pause
+   needs a session whose transcript is in the ledger, which the import asks for.
+   If the turn had already ended for the actor, `CameBack` takes the text once.
+   Test: `a_prompt_returned_after_its_acceptance_goes_back_to_the_actor`.
+7. A prompt of an earlier process belongs to the actor as well. The Hub makes no
+   draft of its own from it; the actor keeps it as unconfirmed until there is
+   evidence ("After a start"). The record of a prompt in flight names the actor's
+   attempt, which identifies it exactly, also in the next process. Tests:
+   `a_prompt_of_an_earlier_process_stays_with_the_actor`,
+   `the_next_process_finds_that_a_prompt_arrived`.
+   A prompt that the Hub sent before the actor had the session has a record
+   without an attempt. When it comes back or leaves no trace, `Inherited` makes it
+   a draft of the actor, once, and never a prompt in the queue. Test:
+   `a_prompt_the_hub_sent_before_the_actor_had_the_session_becomes_a_draft`. The
+   import still refuses a session with such a record, and one with a command in
+   the transport of its Machine (Slice 4): the Hub's ways for a command that was
+   refused or not written before a disconnect do not know the actor.
+
+8. A turn that ends before its acceptance is heard frees the session. Test:
+   `a_turn_that_ends_before_its_acceptance_is_heard_frees_the_session`.
+
+9. Maintenance asks for the heads of all sessions every two seconds. It loads
+   only sessions that have an item; one without has an empty queue. On
+   2026-12-23 that was 14 of 1,318. Test, with 1,500 owned sessions:
+   `the_heads_of_many_sessions_are_read_quickly`.
+
+10. A drain that the ledger fails waits for the next round. It sends nothing
+    twice, and no other session of the Machine starts in its place in that round.
+    Test: `a_drain_that_the_ledger_fails_neither_repeats_a_prompt_nor_gives_its_turn_away`.
+
+11. The functions that `readers_tests.rs` lists as `Command` change or read rows of
+    the Hub. Before the first move each one goes to the actor or refuses its
+    session, and none can send a prompt past the actor. The client and the Agent API
+    then show the actor's rows with their texts.
+
+    The inventory, decided on 2026-12-24. A command of a client is turned into a
+    command of the actor where it enters (`client_commands::actor`: the socket, the
+    Agent API and the prompt route of a session). Behind that, each function of the
+    Hub that changes rows refuses the session itself, whoever calls it, so a
+    forgotten caller queues and sends nothing.
+
+    | Functions of the Hub | What a client's command becomes | Why |
+    | --- | --- | --- |
+    | `submit_inner` (`submit`), `add_draft_with_origin`, `edit_queued`, `remove_queued`, `clear_queue`, `reorder_queue`, `queued_to_draft`, `edit_draft`, `remove_draft`, `clear_drafts`, `reorder_drafts`, `schedule_draft`, `unschedule_draft`, `activate_draft_with_front`, `stage_regular_draft_activation`, `activate_all_drafts`, `set_paused`, `set_queue_editing_with_token`, `release_queue_editing_if_epoch` | The command of the same name | The rules have each of them, compared with the Hub at random |
+    | `force_submit_with_provenance`, `drain_now`, `retry_turn` | `SubmitFirst` | Placing and sending are one commit, where the Hub takes two steps |
+    | `promote_queued`, `request_send_queued_as`, `hold_queued`, `held_send_replay` | `SendNow` | A send that has to wait comes back to the front with its request |
+    | `withdraw_queued_by_cmid`, `cancel_steered`, `drop_unsteered` | `CancelQueued` | One command also finds a prompt on its way |
+    | `reserve_recovery_draft_activation`, `begin_durable_recovery_draft_activation`, `commit_recovery_draft_activation` | `SendDraft` | One commit needs no reservation |
+    | `fire_scheduled_draft_at`, `take_due_deferred_drafts`, `lift_hold` | None: the actor's own wakes and reports | The Hub has no timer for these drafts |
+    | `wrap_up_queued_row`, `activate_draft_wrap_up`, `front_submit_with_outcome`, `try_enqueue_wrap_up_hint`, `validate_recovery_draft_for_wrap_up` | Refused | The actor cannot fence a hint to a turn yet. Only Antigravity has wrap-up, so none of its sessions moves before that |
+    | `reserve_steer_source`, `commit_steer_reservation` | `Steer`, then `Steered` | The row is held under the ID of the operation until the worker has answered |
+    | `publish_delivery_hold`, `dispatch_interrupt_once` | `HoldDelivery`, `ReplaceTurn`, `ReleaseDelivery` | The hold and the prompt that ends it are commits of the actor |
+    | `move_draft`, `with_restored_draft`, `reserve_draft_for_transfer`, `stage_atomic_draft_removal`, `stage_atomic_draft_restore`, `snapshot_for_staged_transfer`, `commit_durable_draft_transfer`, `remove_draft_if_unchanged` | Refused | Two owners take part: another session or `library` (Slice 5) |
+    | `submit_context`, managed prompts, `submit_plain`, wakeups and notices through `submit_inner`, `remove_queued_by_cmid` | Refused | They move with the leases (Slice 5) |
+    | `requeue_dispatch_inner`, `retry_held_for_editing`, `end_explicit_intent`, `explicit_head` | None | A returned prompt goes to the actor by `end_actor_prompt`; maintenance has the actor's own heads |
+    | `queue_facts`, `drain_decision`, `drain_head_inner`, `only_unasked_rows`, `queue_row`, `head_command`, `restore_dispatch_intent`, `prompt_already_accepted_excluding_draft`, `settle_restored_cancels`, `drop` (two) | None | Parts of the functions above, or no rows are left to find |
+
+    A refusal has a plain reason and changes nothing. Widgets, the external intake
+    and automations that add a prompt or a draft themselves are refused as well
+    until Slice 5 gives them the actor.
+
+    **What a client hears.** The answer comes after the commit. A command that the
+    ledger could not store is refused, and the text stays in the composer. If the
+    answer of the actor was lost, the Controller asks once more with the same
+    operation ID, and after that whether the ledger has the ID. If nobody can say,
+    the client hears that the result is not known, and nothing is confirmed. A
+    repeat shows the rows again, so a client also sees a commit whose answer was
+    lost. The prompt route answers 503 then and keeps no result, so the same
+    request can be made again.
+
+    **A message for the running turn.** The actor remembers what the Controller
+    does with the worker, so that no message goes two ways:
+
+    - *Steer.* `Steer` uses up the message ID and holds the queued row, if there
+      is one, before the worker hears of it. After the answer the row leaves, or
+      it is free again. If the answer is not known, the row stays held. Nothing
+      sends it again; a person can remove it.
+    - *Interrupt.* `HoldDelivery` stops the queue before the turn is cancelled.
+      `ReplaceTurn` ends the hold and sends the message in one commit, also in a
+      pause. It is refused until the actor has heard that the turn ended, and the
+      Controller asks again for ten seconds. If the cancel was not confirmed, the
+      queue stays held until somebody releases it, as in the Hub. A crash between
+      both leaves it held too.
+    - A second operation is refused while one holds the session.
+    - If the ledger does not store the first of these commits, the worker hears
+      nothing.
+
+    **Known differences from the Hub:**
+
+    - A prompt that comes back keeps its item ID.
+    - Somebody who changes a queued prompt of another author, or makes a draft of
+      it, becomes its author, and it loses its message ID. Clients take another
+      way in the Hub (`apply_or_preview_owner_notice_withdrawal`). There an edit
+      by somebody else than the owner changes the author too, but the message ID
+      stays. An edit by the owner and a move to the drafts keep the old author.
+      An edited wakeup or scheduled draft keeps its ID on every way, so it still
+      waits after a failed automatic start.
+    - Cancelling the row that is open in an editor closes that editor.
+    - A queued prompt that may have joined a turn cannot be edited. The Hub lets
+      a client change its text, and holds the row all the same. Test:
+      `a_queued_prompt_joins_the_turn_once_or_stays_where_it_was`.
+    - A repeated Send of a prompt that the actor had and that is gone is confirmed.
+      It does not run again.
+    - Send now for an account that is held leaves the queue, is refused by the
+      dispatcher and comes back to the front with its request.
+    - A Send now that is repeated after it took effect is answered as handled. The
+      Hub has a receipt only for one that was held.
+    - If the running turn cannot be stopped for a prompt, the client hears that,
+      but the command is not refused: the prompt is stored.
+    - A Send now that is too old is refused as too old, also when it was handled
+      before.
+
+    Tests:
+
+    - `no_command_of_the_hub_touches_the_rows_of_an_actors_session` calls each
+      function that refuses with rows that somebody left in the Hub, and once more
+      for a session of the Hub, where the same call has to do something.
+      `every_function_that_refuses_is_called_here` keeps its list complete, and
+      `every_command_of_the_hub_refuses_the_session_of_an_actor` compares it with
+      the list of the readers.
+    - `random_commands_of_a_client_do_the_same_for_both_kinds_of_session` gives the
+      same commands of a client to a session of the Hub and one of an actor, for
+      `codex` and `claude-code`, and compares the rows that a client sees and the
+      prompts that leave.
+    - `a_new_process_shows_the_same_rows`, `a_repeated_command_has_one_effect`,
+      `many_clients_at_once_send_one_prompt_and_queue_each_other_once`,
+      `a_send_now_for_a_held_account_waits_with_its_request`,
+      `a_ledger_that_fails_queues_nothing_anywhere_and_the_client_hears_so`,
+      `a_repeat_shows_the_rows_that_the_hub_did_not_hear_of`,
+      `a_prompt_waits_in_a_pause_until_somebody_sends_it`,
+      `what_an_actor_does_not_offer_is_refused_with_a_reason`,
+      `a_saved_prompt_is_not_kept_twice_and_leaves_only_as_a_new_one`,
+      `without_a_way_to_the_actor_nothing_is_queued`.
+    - For both kinds of session, with a fake worker:
+      `a_queued_prompt_joins_the_turn_once_or_stays_where_it_was`,
+      `a_row_that_did_not_join_the_turn_is_free_again`,
+      `a_message_id_reaches_the_agent_in_one_way`,
+      `a_message_that_ends_the_turn_is_next_and_passes_a_pause`,
+      `an_interrupt_that_nobody_confirms_holds_the_queue_until_a_person_releases_it`;
+      and `nothing_reaches_the_turn_if_the_ledger_does_not_take_it`.
+    - `the_rows_of_an_actors_session_read_like_those_of_the_hub` for the Agent API.
+
+What the drains of an actor do not cover yet, each to be closed before the first
+move:
+
+- Other code still takes the Hub's queue for the queue of the session, which is
+  empty for an actor: a fork, a context rollover, a wrap-up, a trigger, the
+  superagent, the external intake, the re-pin of a missing Provider and the
+  Agent API. Some of them start work when a session looks idle. **No session moves before
+  this is closed.** Slice 3 gives
+  each of them the actor's queue, with a list that a test keeps complete.
+- While the ledger cannot be read, sessions of actors are left alone. If it could
+  never be read since the start, the Hub's own waiting sessions stay as well,
+  because nobody can tell which are its own.
+
+`has_waiters` and the Machine page count an actor's prompt as it was last read, at
+most one round ago. Test: `a_waiting_actor_counts_for_its_machine`. The normal
+end of a turn, and a person's stop or retry, lift the hold on automatic starts
+(H16) as `lift_automatic_hold` does, and wake the drafts that waited. Test:
+`a_normal_turn_a_stop_or_a_retry_of_a_person_lifts_the_hold`.
+
+**A message ID that is taken.** The dispatcher sends a prompt under a new message
+ID when its own belongs to a prompt of another origin. For a prompt of an actor
+that ID is not random but `attempt_cmid(session, generation, epoch)`, so a search
+after a crash can compute it. The epoch is new for each send. No client can give
+a message an ID of this form. If the ID of the attempt is on record already, that
+attempt was made before: the prompt does not leave and gets no third ID, it is
+uncertain and waits for a person. "No trace" is accepted only from somebody who
+looked for every ID in `sought`. The Hub's own prompts keep random IDs. Tests:
+`a_taken_message_id_gives_way_to_that_of_the_attempt`,
+`a_renamed_claude_prompt_is_not_sent_again_after_a_crash`,
+`a_search_for_a_renamed_prompt_needs_both_message_ids`,
+`a_client_cannot_give_the_id_of_an_attempt`.
 
 What a refusal means does not change: some are shown as a wait and tried again,
-others stay until a person acts (`retain_failed_dispatch`). The actor's handler
+others stay until a person acts (`retain_failed_dispatch`). The actor learns
+which it was from the same function, as `passes`, and stores that with the prompt
+that came back. Maintenance offers only one that `passes`, or that nothing
+refused: after a start above all. A lasting refusal, or one of an unknown kind,
+stays one after a restart. A person's send, the end of a turn or a change of the
+queue offers it again, as in the Hub. Until 2026-12-23 the drains did not match
+the Hub here: they offered every prompt that came back once in two seconds.
+Tests: `a_lasting_refusal_is_not_offered_again_by_itself`,
+`a_lasting_refusal_is_not_retried_but_a_person_can_send`, and both random
+comparisons. The actor's handler
 calls the same functions as `dispatch_one`, in the same order, so a new condition
 inside one of them holds for both. A new condition beside them does not, and
 that is what the fingerprints are for.
@@ -1195,8 +1568,12 @@ Each is dark: nothing outside tests calls it.
 
 1. State, rows and transitions of queue, drafts, turn and holds. The same random
    commands go to the Hub and to the actor, and both must show the same queue,
-   drafts, flight and dispatches. One difference is intended: a prompt that
-   comes back keeps its item ID, so an open editor stays with it.
+   drafts, flight and dispatches. Two differences are intended. A prompt that
+   comes back keeps its item ID, so an open editor stays with it. A client's
+   cancel of the row that is open in the editor closes that editor; the Hub
+   leaves it, and the queue then waits for an edit of a row that is gone. An
+   editor of any other row still holds the queue. Test:
+   `cancelling_the_edited_row_closes_only_its_own_editor`.
 2. Dispatch with its handler and a fake Machine. Crash tests before and after
    each step, and the `claude_safety` suite on the actor.
 3. Leases, notices, rounds, reservation; the fence with its triggers.
@@ -1314,7 +1691,7 @@ and refuses every release that cannot read format 2; without that floor the move
 is refused. From the move on, the way back is a release that reads format 2. A
 release from before that would show the old rows, so the host does not
 activate it. If one must run, a person has to export the rows first. No such
-export is built. The transcripts have a format of their own, 11. Reader 1 and 2 are
+export is built. The transcripts have a format of their own. Reader 1 and 2 are
 claimed by releases that cannot read transcripts.
 
 **Known gap.** The host's floor file must stay. If it is deleted after the move,
@@ -1362,10 +1739,10 @@ come before the first session becomes an actor.
 
 | Switch | Moves | Needs | Format |
 | --- | --- | --- | --- |
-| **A. Orders** | The mixed sidebar order (`workspace_item_order`) and the session order (`sessions.position`) | Nothing else | 7 |
-| **B. Folders and Trash** | Folders, places, draft documents, Trash operations and their receipts | The Hub as a member that can reserve (below) | 12 |
+| **A. Orders** | The mixed sidebar order (`workspace_item_order`) and the session order (`sessions.position`) | Nothing else | `LIBRARY_ORDERS` |
+| **B. Folders and Trash** | Folders, places, draft documents, Trash operations and their receipts | The Hub as a member that can reserve (below) | `LIBRARY` |
 
-The table under [Rollback floor](#rollback-floor) has all numbers.
+The table under [Rollback floor](#rollback-floor) has all formats.
 
 **Why folders cannot go with the orders.** Four transactions of the main Store
 write folders together with something else. Splitting one of them without an
@@ -1473,9 +1850,16 @@ of its session or an owner's Clear does.
 
 **The import** copies folders, places, drafts with their history and receipts, and
 the folder receipts in one commit, compares them with their source, and marks the
-ledger with format 12 in the same commit. It is refused while a session is
+ledger with format `LIBRARY` in the same commit. It is refused while a session is
 reserved or a draft transfer is open. It only copies: the switch, which is not
 built, stops every writer of the main Store first and leaves a mark there.
+
+The import checks for reserved sessions and open transfers before it reads, not
+inside its commit. So the switch checks both again once every writer of the main
+Store has stopped, and gives up if one is there. Then nothing can start one before
+the commit. At each start, before the first permanent deletion, it ends the
+reservations and draft transfers that an earlier process left open. Open removals of folders are resumed at each start, those recorded
+before the process started, and from time to time after that.
 
 **Members in the Hub.** While a session is still in the main Store, the Hub
 answers for it, for all members of one operation at once:
@@ -1565,9 +1949,16 @@ transaction of the agent decides a replacement, and the folder part is a step of
 request can be dropped or time out while that transaction still runs and commits
 later. Ending the operation then would replace the agent and leave its folders
 behind. So steps 2 and 3 run in a task of their own that a dropped request does
-not stop. The question for the receipt also takes the row lock that the agent
-transaction takes first, and so waits for one that still runs, also after a lost
-connection or a restart. Until the answer is there the operation stays open.
+not stop. The question for the receipt also waits for a transaction that still
+runs: it takes the turn of the catalog, begins a write transaction, locks the row
+of the owner in `provider_account_registries`, and only then reads the receipt.
+On SQLite the write transaction is the wait, on PostgreSQL that row. Until the
+answer is there the operation stays open.
+
+No lock covers the time between step 1 and the begin of that transaction. So
+step 3 of an operation never runs while its steps 1 and 2 are live in this
+process, also not from a sweep. After a restart none is live. The same holds for
+archiving, which has no receipt.
 
 A trigger raises `folder_revision` on every update of a folder row, also for a
 replacement. The rows of one owner are always written together, so each folder
@@ -1601,16 +1992,40 @@ is refused when it is sent again.
 The agent side provides the question for the receipt, and takes the two lists as
 input. When agents move later, only the place of the decision changes.
 
-These tests do not exist yet; they come with the folders in `library`:
+While `library` has the folders, a change of the catalog owes the main Store no
+folder: it must not read or repair that table. What an earlier change still owes
+is repaired before the folders are imported. The preview of a replacement and the
+list that is published afterwards come from `library` too.
 
-- An operation ID that comes back with another digest gets `agent_conflict`, before
-  and after the first one has ended, and changes no folder.
-- After a second try with a new agent ID the folders name the agent of the receipt.
-- A request dropped while the agent transaction is held open, which then commits:
-  the operation stays open until then, and the folders get the new agent. If the
-  transaction rolls back, the operation ends and no folder changes.
-- A kill after each of the three steps, and between the commit of the agent and
-  step 3: after the start, agent and folders agree.
+The step is `store/library/agents.rs` and `server/library/agent_folders.rs`.
+Nothing calls it yet. One operation is open at a time in a Home. An operation
+that ended without a receipt does not use up its ID, so the user can try again.
+While the main Store has the mark "moved", replacing or archiving without the
+list of `library` is refused with `library_moved`: the old rows never decide.
+Without the mark a list is refused with `library_not_moved`, because `library`
+does not have all folders yet.
+
+Step 1 refuses a chosen folder that does not use the agent at the named revision,
+because the main Store does not see that choice. If a folder differs in step 3
+all the same, it keeps its agent, the error is logged, and the operation ends:
+the agent is decided, and an error would hold all folders for ever. A receipt is
+looked for when no other change is open any more, so the second of two equal
+requests gets the answer of the first. The question for the receipt also locks
+the row of the agent, which every archiving takes.
+
+`fence_library` takes the turn of the catalog before it sets the mark. That
+writes the folders which a replacement still owes, and none is owed again
+afterwards. A later repair of the catalog would otherwise meet the trigger and
+fail. The turn needs the catalog connected, so the switch, and the end of open
+operations at a start, come after `connect_catalog`.
+
+What still uses the old folder rows for agents, and changes with the switch:
+
+- `server/agents/replace.rs` loads and publishes the folders after a replacement.
+- `server/agents/migration.rs` reads them as references of old agents, writes
+  them with `translate_agent_folder`, and **gives all of them to the Hub at each
+  start**. With the old rows that would undo the state of `library` in the Hub.
+- Archiving with `revise_agent` or `revise_agent_blueprint` has to pass the list.
 
 **What B needs from the session side.** One interface, answered by the Hub now
 and by the session actors later:
@@ -1712,10 +2127,40 @@ is therefore never replaced by one that started empty.
 
 **Both moves** work like the preferences: a mark closes the old tables, the
 rows are read, and one ledger commit stores and compares them, records counts
-and digest, and marks the format. That commit decides. `position` and
-`folder_id` are columns of `sessions`, which stays open. One function writes
-each of them, and it refuses when the mark is set. A test names the files that
-may contain such SQL.
+and digest, and marks the format. That commit decides. `position` is a column of
+`sessions`, which stays open. One function writes it, and it refuses when the
+mark is set. A test names the files that may contain such SQL.
+
+**The fence of switch B.** Folders, places and drafts have more than thirty
+statements that write them. So triggers in the main Store refuse them all while
+`library_moved` has a row with the state `moved`: every insert, update and
+deletion in the ten tables, and in `sessions` only a real change of `folder_id`
+or a new row that has one. Any other write of a session stays possible, also
+Trash, restore and permanent deletion. The triggers also bind a release that does
+not know the move. Without the row nothing changes.
+
+- The migration runs live for at least one release before the switch.
+- The switch first repairs drafts of an earlier release, because a read cannot
+  do that later. Then it sets the mark and imports. In PostgreSQL the mark waits
+  for changes that have passed their trigger; SQLite has one writer anyway.
+- If the import did not happen, the mark is removed. That is only allowed while
+  the ledger has no library.
+- **The way back** needs stopped writers and no open transfer, Trash operation or
+  removal. One transaction of the main Store sets the state `returned`, replaces
+  the rows of nine tables with those of the ledger and sets the places. Owners
+  keep their row, and the times of the sessions stay. Then both are compared. If
+  they differ, the state goes back to `moved` and the ledger counts. Otherwise one
+  ledger commit removes the library there, and then the mark goes. It can end
+  anywhere and is called again. A place whose session no longer exists is counted
+  and left out.
+- After the way back the ledger keeps its format, so an older release still does
+  not start. The IDs of ended operations stay used.
+- A library in the ledger without a mark is an error, for example after a restore
+  of the main Store. Nothing then clears the ledger.
+- `store-copy` refuses a main Store with a mark.
+
+A write to a folder row pays one lookup of an empty table. The test
+`the_cost_of_the_triggers` measures it.
 
 **Claude.** Both orders and the places name Claude sessions, so the whole list
 moves at once. Nothing of the session itself moves: no transcript, prompt,
@@ -1756,6 +2201,21 @@ Claude session sends the same single stop to its idle worker as today.
 - Verified-by: `test:components/server-runtime/src/server/library/tests/removals.rs::a_folder_that_changes_meanwhile_stays`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/import.rs::the_library_is_imported_once_as_a_whole_and_an_undo_still_works`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/import.rs::a_killed_import_stores_nothing_and_can_be_repeated`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/fence.rs::only_the_mark_refuses_changes_and_only_of_the_library`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/fence.rs::the_way_back_returns_every_row`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/fence.rs::a_killed_way_back_loses_nothing_and_can_be_repeated`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/fence.rs::a_difference_leaves_the_library_in_the_ledger`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/agents.rs::a_replacement_changes_the_same_folders_as_today`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/agents.rs::an_operation_id_stands_for_one_request`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/agents.rs::a_refused_replacement_changes_no_folder_and_can_be_tried_again`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/agents.rs::a_live_replacement_is_never_ended_by_another`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/agents.rs::nothing_changes_a_folder_while_it_is_held`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/agents.rs::only_an_agent_without_folders_is_archived`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/agents.rs::an_early_folder_gets_its_agent_once`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/agents.rs::a_list_of_the_library_counts_only_after_the_mark`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/agents.rs::the_mark_waits_for_folders_that_a_replacement_owes`
+- Verified-by: `test:components/store/src/store/library/agents.rs::a_folder_that_differs_never_keeps_the_hold`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/agents.rs::a_kill_leaves_agent_and_folders_in_agreement`
 - Verified-by: `test:components/store/src/store/storage_contract_tests/session_reservations.rs::sqlite_a_hold_writes_todays_marks_and_an_abort_removes_them`
 - Verified-by: `test:components/store/src/store/storage_contract_tests/session_reservations.rs::sqlite_two_operations_never_hold_one_session`
 - Verified-by: `test:components/store/src/store/storage_contract_tests/session_reservations.rs::sqlite_work_refuses_a_hold`
@@ -1790,8 +2250,7 @@ effects. Delivery starts once the Home is open.
 
 **The move** copies the pending deliveries, with their attempts, in one ledger
 commit. That commit decides. The old rows are not read again and end with their
-retention. The move needs format 8, `NOTIFICATIONS`. `READER` rises to 8 only
-after the readers of 3 to 7 have landed. An older release would not send what the
+retention. The move needs the format `NOTIFICATIONS`. An older release would not send what the
 ledger holds, therefore the host has to refuse it.
 
 - Verified-by: `test:components/server-runtime/src/server/notifications_delivery_tests.rs::a_push_is_repeated_until_it_is_accepted`
@@ -1807,16 +2266,15 @@ ledger holds, therefore the host has to refuse it.
 
 #### Switching notification deliveries
 
-The code is in place and does nothing until a release writes format 8.
+The code is in place and does nothing until a release writes `NOTIFICATIONS`.
 
-1. **Reader.** A release with `READER` of at least 8, and `WRITES` without 8. It
-   may come only after the readers of 3 to 7, because a reader of 8 has to read
-   them as well. It must be accepted, and so must the release the host would fall back
+1. **Reader.** A release that gives `NOTIFICATIONS` the number after `READER`,
+   raises `READER` to it, and does not name it in `WRITES`. It must be accepted, and so must the release the host would fall back
    to. Otherwise the host does not raise its floor and step 2 changes nothing.
 2. **Writer.** The next release adds `NOTIFICATIONS` to `WRITES` and sets
-   `writer` to 8 in `ledger_format.json`. A lower format that is not switched on
-   yet stays out of `WRITES`; the number 8 only says what a reader must know. The
-   activation raises the floor to 8 before it starts the release, so the first
+   `writer` to its number in `ledger_format.json`. A lower format that is not
+   switched on yet stays out of `WRITES`; the number only says what a reader must
+   know. The activation raises the floor to it before it starts the release, so the first
    start moves the deliveries, before the first pass.
 
 A move that fails is logged and leaves delivery in the main Store. The next start
@@ -1876,7 +2334,7 @@ What a user has seen of a session's tasks moves from `task_acknowledgements` to
 API, the session bootstrap and the check before each push ask the same three
 methods of the Store as before.
 
-- **Format 6**, `ACKNOWLEDGEMENTS`. A release that does not know it would report
+- **Format** `ACKNOWLEDGEMENTS`. A release that does not know it would report
   seen failures as new and push them again, so the host has to refuse it. Built, and neither read nor written by a release yet:
   `READER` and `WRITES` are unchanged.
 - **The move** has the common steps of `store/ledger_place.rs`
@@ -1901,7 +2359,7 @@ overview, the digest, the performance query, the diagnostic log and Evals, and
 none of them acts. The push about a crash comes from the event itself, not from
 the row. The triage is in the digest's own file.
 
-- **Format 9**, `INCIDENTS`. An older release would show old incidents as if they
+- **Format** `INCIDENTS`. An older release would show old incidents as if they
   were all. Built, and neither read nor written by a release yet.
 - **The move** has the same steps as that of the acknowledgements, and no way
   back either. It takes 7,700 rows with 2.5 MB of detail. It refuses PostgreSQL,
@@ -1918,7 +2376,7 @@ the row. The triage is in the digest's own file.
   Store has the incidents, a failed write is repeated with the batch, as before.
 - **Moved sessions: a condition for this move.** Each start applies the last rows
   of moved sessions (`moved_rows::catch_up`) before the Home is open, and would
-  pass over their incidents for good. So with formats 9 and 11 both in use, the
+  pass over their incidents for good. So with `INCIDENTS` and `TRANSCRIPTS` both in use, the
   ledger commit of a row also stores its incident. Not built. Whichever of the two
   formats is switched on second needs a release that does this:
   - Recoveries go into the same commit, in the order of the rows.
@@ -1963,8 +2421,9 @@ the row. The triage is in the digest's own file.
 
 ### Moving widgets and pinned documents
 
-Design only. They look alike and are not: a widget belongs to a transcript, a
-pinned document to a user.
+They look alike and are not: a widget belongs to a transcript, a pinned document
+to a user. Slices 1 to 5 and the first part of 6 are built and not in use; the rest
+is design.
 
 **Widgets go with their session.** Rows of 2026-12-23: 12 widgets with 18 kB, 4
 clears, no interactions and no HTML versions.
@@ -1976,26 +2435,42 @@ clears, no interactions and no HTML versions.
 | A click becomes a prompt; its row says whether that prompt was delivered | `session_widgets/interactions.rs`, `managed_calls/notice_delivery.rs` |
 | Background commands and worker tasks read the generation | `background_commands/queries.rs`, `worker_tasks.rs` |
 
-A move on its own would split Clear over two databases, and could deliver a
-decision of a cleared widget as a prompt. So the generation and the index of
-widgets are state of `session:<id>`, and Clear stays one commit. The documents and
-the interactions are rows of that commit, HTML versions are Objects. The
-`doc:<id>` actor is not needed for them.
+They do not hold up the sessions (decision 2 on the Session actor): while a session
+is an actor, its widgets stay in the main Store under its ID.
+
+- **Clear** still commits in the main Store for such a session, and raises the
+  generation and tombstones the widgets in that transaction. A stop after it leaves
+  no widget behind.
+- **Purge** deletes the row in `sessions`, and the widgets, their generation and
+  their HTML versions go with it (`ON DELETE CASCADE`). A purge that starts in the
+  ledger repeats that deletion at each start and sweep until the row is gone.
+- **A click** is recorded here, and its prompt goes to the actor under the same
+  message ID. The recovery after a start may offer it again, and the actor must know
+  the ID. This has to be tested before the first session moves. Sessions of the Hub,
+  so all Claude sessions, keep their path.
+
+Later the widgets move into `session:<id>`. The documents and the interactions are
+rows of its commit, and a large document is an Object. The `doc:<id>` actor is not
+needed for them, and nothing writes the tables for HTML versions any more. The
+Clear itself stays in the main Store, so the number of its commits is what counts: `ClearOver` brings the generation of the main Store, the actor keeps the
+highest one it has seen, and widgets of a lower one are cleared. That can be repeated,
+and a start can send it again without knowing how the Clear ended.
 
 **Pinned documents go to `principal:<user>`.** 46 documents, 60 snapshots with
 1.8 MB, the largest 181 kB. Their rules are per user: at most 32 MB of referenced
 snapshots, at most 24 active pins per session, and a snapshot goes when no pin
 names it. Every write already takes a lock on the owner.
 
-- Rows `core_pins_documents`; each snapshot, up to 4 MB, is an Object that its
-  document holds. The Object goes with its last holder, which replaces
-  `gc_snapshots_tx`.
+- Rows `core_pins_documents` and `core_pins_snapshots`. Each text, up to 4 MB, is
+  an Object that its snapshot row holds. The row goes with the last document that
+  names it, as `gc_snapshots_tx` does today.
 - Three questions reach outside: the message a pin points to (`events`, by
   `Store::transcript`), whether the origin session was deleted (`sessions`), and
   the sidebar folder (`library`).
 - Two foreign transactions change pins today: the purge of sessions
   (`purge_session_pins_*`) and the removal of a folder. The purge becomes a command
-  after the deletion, repeated at each start, as for acknowledgements. The folder
+  after the deletion, repeated at each start and sweep, as for acknowledgements
+  (`Store::forget_pins_of_purged_sessions`). The folder
   removal belongs to the operation of `library`, which already treats it as a step
   of its own.
 
@@ -2012,28 +2487,106 @@ names it. Every write already takes a lock on the owner.
 5. Widgets: the same record of answers, including Clear against a late write and
    a late click.
 6. Widgets: into the rules of `session`, and into its import. This is part of
-   Stage 7 and 8, not a move of its own. **No Claude session before Stage 8.**
+   the session actor, after its switch. **No Claude session before Stage 8.**
 
-Slice 3 waits for the transcript reader (slice 1). Slice 6 waits for the
-session actor. Agents present documents and widgets by tools, and a click sends
+**How slice 3 works.** The caller decides first on the committed rows, so that a
+refusal and a change of nothing never reach the ledger. It stages the text as an
+Object and sends the actor only its digest and length. The actor decides again,
+over all documents of the user, and its commit stores the rows and holds the
+Object. The ledger format `PINS` means "pinned documents are in the ledger". No release reads or writes it yet, so the move answers
+`rollback_release_unverified`. `home_domains` moves the documents and brings them
+back like the catalog; the way back refuses a document whose session was purged
+meanwhile and can be repeated.
+
+Requests before the Home is open can read moved documents, and a change is refused
+as unavailable. Without the ledger every method is refused: the rows that a move
+leaves behind never answer.
+
+- Verified-by: `test:components/store/src/store/session_pinned_docs/sequence.rs::the_answers_of_the_pinned_documents_are_unchanged`
+- Verified-by: `test:components/store/src/store/session_pinned_docs/sequence.rs::only_these_files_name_the_tables_of_the_pinned_documents`
+- Verified-by: `test:components/server-runtime/src/server/principal/tests/pins.rs::the_recorded_answers_of_the_pinned_documents_come_from_the_ledger_too`
+- Verified-by: `test:components/server-runtime/src/server/principal/tests/pins.rs::a_move_and_the_way_back_change_no_answer_about_pinned_documents`
+- Verified-by: `test:components/server-runtime/src/server/principal/tests/pins.rs::pins_at_the_same_time_do_not_pass_the_limit`
+- Verified-by: `test:components/server-runtime/src/server/principal/tests/pins.rs::a_late_command_does_not_write_to_a_ledger_without_the_documents`
+- Verified-by: `test:components/server-runtime/src/server/principal/tests/pins.rs::without_the_ledger_no_old_pinned_document_answers`
+
+**How slice 4 works.** Both foreign changes are commands that change nothing when
+they are repeated. A purge that ended before the ledger heard of it is finished by
+the next start or sweep. A folder removal clears the pins first, so a stop leaves
+them at the top level and the folder in place. For `library` the step is
+`clear_sidebar_folder_for_pinned_docs`, once for each removed folder with its
+subfolders, between recording the operation and deciding it, under
+`order_placements`. An error leaves the operation open. That lock stays after the
+switch, and a placement then asks `library` whether the folder accepts it.
+Moving only the folder to the Trash clears after its commit, as today.
+
+- Verified-by: `test:components/server-runtime/src/server/principal/tests/pins.rs::a_purge_that_the_ledger_has_not_heard_of_is_finished_by_the_next_start`
+- Verified-by: `test:components/server-runtime/src/server/principal/tests/pins.rs::a_folder_removal_that_ends_between_its_two_commits_can_be_repeated`
+
+**After a restore from backups of different times.** A missing session does not prove
+a purge: an older main Store has never heard of it. So a trigger of the main Store
+notes every deleted session in `session_purges`, and a document goes only with that
+note. If the ledger has documents of a session that is missing without one, all
+pinned documents are refused (`pins_differ_after_restore`) and nothing is removed.
+`matrix operator home-domains` lists the documents concerned. A person restores the
+main Store that belongs to the ledger, or accepts exactly that list: then those
+sessions count as purged. The notes stay for ever, so an older ledger is brought up
+to date without a question. A choice for the old rows of the main Store does not exist,
+because they lack every later change.
+
+- Verified-by: `test:components/server-runtime/src/server/principal/tests/pins/restored.rs::an_older_main_store_removes_no_pinned_document`
+- Verified-by: `test:components/server-runtime/src/server/principal/tests/pins/restored.rs::an_older_ledger_forgets_the_purged_sessions_again`
+
+The copy from PostgreSQL to SQLite needs no change: only a SQLite Store has a ledger,
+so nothing has moved away from its source.
+
+**Widgets, slice 5.** Three random runs record every answer about widgets: what a
+publish, an update and a click get back, also when they were admitted before a
+Clear and arrive after it, the limits, whether a prompt may still be queued, and
+what a start would deliver. The session actor has to give the same answers.
+
+- Verified-by: `test:components/store/src/store/session_widgets/sequence.rs::the_answers_about_widgets_are_unchanged`
+
+**Widgets, slice 6, first part.** The rules (`session_widgets/rules.rs`) and the rows
+(`session_widgets/home.rs`, tables `core_widgets_*`) give every recorded answer. The
+actor can ask what a write would get before it stores images and commits. Nothing
+uses them outside tests, and they have no ledger format yet.
+
+- Verified-by: `test:components/store/src/store/session_widgets/sequence.rs::the_recorded_answers_about_widgets_come_from_the_ledger_too`
+
+The commands of the actor, the import and the return come after the switch of the
+sessions. Agents present documents and widgets by tools, and a click sends
 a prompt, so slice 6 also needs the comparison of what Claude observes.
 
 ### Artifacts and cache facts
 
-Who should own what is left. A proposal; nothing is built.
+Who should own what is left. The last two rows are built, the others are a proposal.
 
 | Data | Owner | Why, and what it takes |
 | --- | --- | --- |
 | `artifacts/`, 2,400 files with 467 MB | The CAS. Each reference is held by the row that names it: transcript, managed call, widget, archived lineage | Today a sweep reads every payload to find what is still named. With holders the sweep ends. Three steps: new images go to the CAS while `/api/artifacts/<name>` reads both places; the import of each domain takes its images along; the directory goes with the last domain. The name is a hash of the content, so URLs in old transcripts stay valid. Owner of the first step: the transcript track, which writes nearly all of them |
 | `turn_cache_facts` | Evals, projected from the transcript | As in `transcript-reads.md` |
-| `turn_cache_backfill_state`, 1 row | Nobody. It ends | The cursor of the projection replaces it. Not imported: a new projection starts from the beginning |
+| `turn_cache_backfill_state`, 1 row | Nobody. It has ended | Every start began the reconciliation again, so the cursor is in memory. The table stays for older releases, and nothing reads or writes it |
 | `session_cache_events`, 74,000 rows with 49 MB, 30 days | Evals | Observations of requests, in no transaction with anything else. They already pass through a queue that may drop them, and no decision reads them. So they belong in `evals.sqlite`, not in the Home ledger, where they would be its largest table after the transcripts. The report for the cache heartbeat reads them there. Rows of the last 30 days are copied once |
 
-`next_session_number` looks for used session numbers in both `turn_cache_facts`
-and `session_cache_events`. It has to stop, or ask Evals, before they leave.
+**`session_cache_events` in `evals.sqlite`.** The table has the same columns and
+keys there. On PostgreSQL the facts of Evals are in the main database, so
+nothing changes. After each start the collector copies, in the background, the
+rows of the last 30 days from the main database, and rows that are already there stay as they
+are. Until that has succeeded there is no answer: a report with missing events
+would be wrong, so it is an error, and the next use tries again. New events are
+written only to `evals.sqlite`. The old rows expire in the main database, and
+its table stays.
 
-Moving `session_cache_events` needs no ledger format. An older release would
-see a gap in the heartbeat report until the rows it writes itself fill it.
+It needs no ledger format. An older release sees a gap in the heartbeat report
+until the rows it writes itself fill it. The next start of a newer release
+copies those rows.
+
+The search for used session ids, `retained_session_ids` and
+`next_session_number`, asks both places.
+
+- Verified-by: `test:components/store/src/store/cache_events/tests.rs::the_cache_events_of_an_older_release_are_in_the_report`
+- Verified-by: `test:components/store/src/store/cache_events/tests.rs::a_copy_that_fails_is_no_report_with_missing_events`
 
 ### Moving the translation cache
 
@@ -2205,11 +2758,11 @@ that commit decides. It can be repeated until then. The old rows stay. A person
 starts it; no release or restart does. The way back first
 settles what the ledger owes and then does the same in the other direction.
 
-**Ledger format 10** means "the catalog is in the ledger". The number is reserved
-as `ledger_format::CATALOG`, see the table under "Rollback floor".
+**Ledger format** `CATALOG` means "the catalog is in the ledger". Its number is
+provisional, see the table under "Rollback floor".
 The move records it in its commit. It is not in `WRITES`, and `READER` stays
 below it, so the move refuses with `rollback_release_unverified`. It also
-refuses until the host's rollback floor reaches 10.
+refuses until the host's rollback floor reaches it.
 
 **Order.**
 
@@ -2260,7 +2813,7 @@ from the live database of 2026-12-23. Paths below `store/` mean
 
 | Tables | Rows | Goes to |
 | --- | --- | --- |
-| `managed_agent_calls` | 823, all ended. A document has 16 KB on average and 116 KB at most | `call:<id>`. Request and result are Objects; what is left fits in 8 KiB |
+| `managed_agent_calls` | 823, all ended. A document has 16 KB on average and 116 KB at most | `call:<id>`, as a Core row with the documents of today. The state of the actor stays empty |
 | `managed_call_approvals`, `managed_call_approval_revisions` | 0 | `call:<id>`, as the state before `queued` |
 | `managed_review_inputs`, `managed_review_sources` | 312, 312 | A Core row, input identity → call |
 | `managed_call_notices`, `peer_notices`, `approval_notices`, `background_command_notices` | 812, 559, 0, 37, all settled | A row in the queue of the `session:<id>` that is told |
@@ -2268,7 +2821,7 @@ from the live database of 2026-12-23. Paths below `store/` mean
 | `background_commands` | 38, all ended | `task:<id>` |
 | `standalone_browsers`, `standalone_browser_operations` | 0, 6 | `task:<id>` with a K3 binding |
 | `session_worker_task_observations` | 1944 | `task:<session>:native`. Reports of the session's current clear generation, also those of exited workers: the task list shows them. Of all other rows only the worker's ID, which refuses a late report |
-| `workflows` and its four tables | 0 | `workflow:<id>`, a Pack |
+| `workflows` and its four tables | 0 | `workflow:<id>` |
 
 #### Who owns what
 
@@ -2642,8 +3195,8 @@ queue a notice that the actor has sent.
 
 ##### The actor `notices:<session>`
 
-Built, and not in use: no Home has it, and no release reads or writes formats 14
-and 15 yet. The code is `components/server-runtime/src/server/notice_actor.rs`
+Built, and not in use: no Home has it, and no release reads or writes `NOTICES`
+and `WATCHES` yet. The code is `components/server-runtime/src/server/notice_actor.rs`
 with `notice_actor/`, and the rows are `components/store/src/store/notices/`.
 
 It is an actor of its own and not a part of `session:<id>`. The session decides
@@ -2672,29 +3225,93 @@ What moves:
 
 | Format | Moves | Refused while | Afterwards the main Store |
 | --- | --- | --- | --- |
-| 14 | All settled notices of the five kinds, with every column | One is `enqueued`, `accepted` or `pending_sync` | Takes no new row and no change |
-| 15 | Nothing. Old watches end where they are | | Takes no new watch. Old ones change and end |
+| `NOTICES` | All notices of the five kinds, with every column, each as it is | One cannot be taken over as it is | Takes no new row and no change |
+| `WATCHES` | All watches, open ones and results that wait for others | One has a state that the ledger has no place for | Takes no new row and no change |
+
+**One commit for all.** The formats of `ledger_format::NOTICE_WRITERS` move together, in one ledger commit
+(`components/store/src/store/notices/moving.rs`). Either all of them move, or none
+does and the old tables stay in charge. Once the notices are gone, no row of the main
+Store could commit its end any more, because its notice is written in the same commit.
+Nothing is handed over from the main Store to an actor later. Each kind keeps its own
+format number, and one release writes all five. If one of them is not ready, the switch
+waits. No release writes the five formats yet, so the move is always refused today.
+
+The move happens while a Controller starts, before `Coordinator::start`. From then on
+this process may have a call, a command or a watch in hand, and the move is refused.
 
 Notices of subagents and swarms move with their owners in Stage 10.
 
+**Open watches move as they are.** What the last Controller had only in memory is gone,
+as today: who still waits in a call, and which reminders are still in a queue. After
+the move each session with a watch gets `Resume`, once somebody has checked that both
+sessions are still the same. A result that waited for others is then told at once, as
+today. Each watch still ends a day after it began. The move is refused for a watch
+that has already ended without a result, a result with another ID (a wave of an old
+release, or a catch-up text), a failed first start that waits for its cleanup, a
+reminder that is not about an idle target, or two watches of the same prompt. Today's
+recovery ends all of these, so the next start can move.
+
+- **Differs from today.** Several results of one session that waited arrive as one
+  notice after a restart. Today each is a notice of its own.
+
+**Open notices move at a start.** One ledger commit takes all of them, and the
+import sends nothing. Then the recovery of the same start decides about each open
+one as it does today, but the actor carries it out:
+
+| Main Store | In the ledger | What the recovery does |
+| --- | --- | --- |
+| `enqueued`, never claimed | `unsent` | The actor tells the session, once, under the same ID. First those in the queue of the session, as they stand there, then the others by age |
+| `enqueued` and claimed | `handed_out` | Ends as `dispatch_unconfirmed`, unless its echo is in the transcript. It is never told again |
+| `accepted` | `arrived` | What the transcript says |
+| `consumed`, `unknown` | As it is | Nothing |
+
+- **All or nothing.** The move is refused, and the old tables stay in charge, when
+  one notice is `pending_sync`, has columns that contradict its state, has a prompt
+  with another ID, has no text, belongs to a call that is not over, or shares its ID
+  with a message of a client.
+- **The order of a start.** `hold_notices` comes before the dispatcher, the
+  scheduler and `spawn_runtime_reconciliation`. While it is held, no notice is
+  claimed, and neither the end of a turn that was cut off nor a history that is read
+  again settles one. They wait as long as the Home needs to open. The import takes
+  the hold, so it cannot run later. Without a hold nothing waits, as today.
+- **Copies in the queue of the Hub** cannot be sent any more, because their claim
+  is refused. The recovery removes each copy after the actor has decided, and the
+  copy of a notice that arrived. After a
+  crash between the two, the next start does it.
+- **The main Store** still takes the events of a transcript. It no longer settles the
+  moved notices by them (`Kinds` in `notice_delivery/projection.rs`).
+- A result that is read before the recovery: an unsent notice is taken back from the
+  session as usual. One that was handed out is not asked for, because the session
+  does not know it and would say that it never left.
+- **Differs from today.** An unconfirmed notice stays `dispatch_unconfirmed`. The main
+  Store later calls it `dispatch_irrecoverable`.
+
 Before either is switched on:
 
-1. The session's side: it takes `Tell` and `Untell` as messages, answers them, and
+1. The start: `hold_notices`, `connect_notices`, the move and the end of the hold are
+   not called by the server yet, and the way from the Store to the actors
+   (`NoticeCommands`) exists only in tests. Every session with an open notice needs
+   somebody who reads its transcript to the actor (`follow`). The import of a session
+   has to leave out the queued copies of moved notices.
+2. The session's side: it takes `Tell` and `Untell` as messages, answers them, and
    reports later states. The messages are `Message` and `Report` in
    `notice_actor.rs`. It also takes `Lease`, `Keep`, `Cleanup` and `End` as
    messages, and nobody waits for those answers. This needs Slice 3 of the session
    actor.
-2. Calls, commands, workflows and watches that are still rows of the main Store
-   give their notices to this actor. Otherwise their last commit is refused.
-3. The readers of the old tables, and the check of `notice_closed`, read the
+3. What the actors of tasks, calls and workflows need before their switch, as listed
+   with each of them.
+4. The readers of the old tables, and the check of `notice_closed`, read the
    ledger.
-4. Notices that a replaced session never got go to the new one. Today
+5. Notices that a replaced session never got go to the new one. Today
    `peer_notices/handoff.rs::relay_notices` does this. The actor does not yet.
-5. For format 14, a private read-only proof on the live Store that no ID occurs
+6. For `NOTICES`, a private read-only proof on the live Store that no ID occurs
    twice, with counts only. In the ledger one key spans the five old tables: the
    notice ID everywhere, and the delivery ID within a session. A duplicate would
    fail the import, which leaves the notices in the main Store.
-6. A failed first start is still tidied up through the Hub
+7. Whoever looks at the target of a watch (`peer_notices.rs::watch_prompt`, and its
+   recovery) says what it saw to the actor, and sends `Resume` at a start. The slots of
+   Codex delegations count the watches of the ledger.
+8. A failed first start is still tidied up through the Hub
    (`note_startup_failure_cleanup`). Whoever gives the result arms it, as today.
 
 - Verified-by: `test:components/store/src/transcript/tests/notices.rs::the_rules_settle_the_notices_as_the_main_store_does`
@@ -2708,12 +3325,26 @@ Before either is switched on:
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices.rs::time_ends_what_waits`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices.rs::an_idle_target_is_told_once`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices.rs::a_watch_is_not_lost_on_its_way`
+- Verified-by: `test:components/store/src/store/notices/ledger_tests.rs::open_notices_move_as_they_are`
+- Verified-by: `test:components/store/src/store/notices/ledger_tests.rs::a_notice_that_does_not_fit_keeps_all_in_the_main_store`
+- Verified-by: `test:components/store/src/store/notices/ledger_tests.rs::notices_are_held_only_before_anything_has_one`
+- Verified-by: `test:components/store/src/store/notices/ledger_tests.rs::a_move_that_fails_leaves_the_main_store_as_it_was`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/moved_tests.rs::imported_call_notices_are_recovered_as_recorded`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/moved_tests.rs::imported_peer_notices_are_recovered_as_recorded`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/moved_tests.rs::unsent_notices_keep_their_order_and_uncertain_ones_are_never_told`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/moved_tests.rs::a_notice_read_before_the_recovery_is_not_told`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/moved_tests.rs::a_home_that_opens_slowly_gets_the_notices_first`
 - Verified-by: `test:components/store/src/store/notices/ledger_tests.rs::settled_notices_move_with_every_column`
-- Verified-by: `test:components/store/src/store/notices/watch_tests.rs::old_watches_end_in_the_main_store_and_new_ones_do_not_begin_there`
+- Verified-by: `test:components/store/src/store/notices/watch_tests.rs::a_watch_moves_as_it_is`
+- Verified-by: `test:components/store/src/store/notices/watch_tests.rs::a_watch_that_the_ledger_cannot_say_does_not_move`
+- Verified-by: `test:components/store/src/store/notices/moving_tests.rs::all_that_writes_notices_moves_in_one_commit`
+- Verified-by: `test:components/store/src/store/notices/moving_tests.rs::one_row_that_does_not_fit_keeps_everything_where_it_is`
+- Verified-by: `test:components/store/src/store/notices/moving_tests.rs::one_format_alone_moves_nothing`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/moved.rs::open_watches_go_on`
 
 ##### Messages between `notices:<session>` and `session:<id>`
 
-Agreed with the session track, except for what is marked as proposed. The calls
+Agreed with the session track, except for what is marked as open. The calls
 side is built for everything up to the replacement; the session side is not. The
 types are `Message` and `Report` in `notice_actor.rs`, around those of
 `components/session-rules/src/work.rs`.
@@ -2756,6 +3387,9 @@ believed.
   keeps its mark that it wants the notice back, and the session remembers the
   `Untell`. If the notice then certainly did not leave, the session reports
   `withdrawn` instead of `waiting`, and that counts as the withdrawal.
+- **A result that was read** settles its notice as `consumed`, as today, also when
+  it is not known whether the notice arrived. Nothing is sent for that. A notice
+  that may still leave is taken back first.
 - **Silence is not a refusal.** Without an answer the actor waits. It has no timer
   that repeats a command.
 - **A deleted session.** `refused: deleted`, or a `Tell` that cannot be delivered,
@@ -2792,7 +3426,7 @@ Slice 5. Agreed:
    only difference that it allows; random chains of handoffs test it in Slice 5.
 8. Open watches go to `notices:<new>`, which takes the lease of its own session.
 
-Proposed, for the session track to confirm:
+Agreed for Slice 5:
 
 | Message | From, to | Meaning |
 | --- | --- | --- |
@@ -2816,20 +3450,24 @@ Proposed, for the session track to confirm:
 - **Clear generation.** A `Tell` for a passed notice has `ends: None`. The generation
   of the old conversation means nothing in the new one, and the actor may know an
   older one. So `clear_generation` becomes optional in `work.rs`, and `None` is the
-  conversation as it is when the `Tell` arrives. Reminders can use the same, since
+  conversation as it is when the `Tell` first arrives. A repeat finds its row and
+  does not read the generation again. Reminders can use the same, since
   today they take the generation at the time of sending.
 
-Open questions for the session track:
+- **Watches** follow the rule of notices: held if the successor had them.
 
-- "Continue here" can arrive while an `Untell` is open. The notice is then withdrawn
-  in the old session and cannot be told there again. Proposed: it still goes to the
-  successor that was named last.
-- A handoff back to an earlier session leaves two sessions that name each other.
-  Watches need the same rule as notices then: held if the successor had them.
+- **"Continue here" while an `Untell` is open.** The notice does not go to the
+  successor that was named last: a notice never starts a turn in a session that the
+  user just left. It is held unsent, and the user sees it.
+
+Open, to be decided in Slice 5 with the comparison against the Hub: whether the old
+session may take such a notice again. It could do so only from `withdrawn`, which
+proves that the notice did not leave, and only with a `Tell` that names a newer
+handoff than the withdrawal. Every other `Tell` stays a repeat.
 
 ##### The actor `task:<id>`
 
-Built, and not in use: no Home has it, and no release reads or writes format 16
+Built, and not in use: no Home has it, and no release reads or writes `TASKS`
 yet. The code is `components/server-runtime/src/server/task_actor.rs` with
 `task_actor/`, and the rows are `components/store/src/store/tasks.rs` with `tasks/`.
 The ID is that of a background command or of a standalone browser.
@@ -2868,14 +3506,24 @@ The ID is that of a background command or of a standalone browser.
   Machine has confirmed them. The host drives them under the lifecycle lock, as
   today. The start page is claimed once.
 
-What moves with format 16: all commands, browsers and receipts. The move is refused
-while a command is not over, its cleanup is not confirmed, or a browser has
-unfinished work. Afterwards the main Store takes no new row and no change. Rows are
-still deleted with their session.
+What moves with `TASKS`, in the one commit with the notices: all commands, browsers
+and receipts, open ones too, each as it is. Nothing is started, stopped or asked by
+the move. Afterwards the main Store takes no new row and no change. Rows are still
+deleted with their session.
+
+- **A command that is `starting`** may or may not have reached its Machine. It counts
+  as asked, so `Start` never sends it again. It stays `starting` until the next
+  question to the Machine, as today.
+- **A running, stopping or not yet cleaned command** goes on with the next answer of
+  its Machine.
+- **A browser** keeps its open deletion or Clear data request with its ID. The host
+  repeats that request, as today.
+- **Refused:** a command that is not over although its session has a notice of its end,
+  or two owners who have a browser with the same ID.
 
 Before it is switched on:
 
-1. Formats 13 (sessions) and 14 (notices). The session takes `Cleanup` and `End` as
+1. Formats `SESSIONS` and `NOTICES`. The session takes `Cleanup` and `End` as
    messages. This needs Slice 3 of the session actor.
 2. The handler of `command.start`. It checks the account again right before it
    sends. The account registry stays in the main Store, so a revocation that began
@@ -2893,12 +3541,160 @@ Before it is switched on:
 
 - Verified-by: `test:components/store/src/store/tasks/tests.rs::the_rules_do_what_the_statements_do`
 - Verified-by: `test:components/store/src/store/tasks/tests.rs::the_commit_counts_again`
-- Verified-by: `test:components/store/src/store/tasks/tests.rs::only_finished_tasks_move`
+- Verified-by: `test:components/store/src/store/tasks/tests.rs::open_tasks_move_as_they_are`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/moved.rs::open_commands_end_as_they_do_today`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/tasks.rs::a_command_does_what_it_does_today`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/tasks.rs::a_command_starts_once_or_never`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/tasks.rs::a_cut_command_is_never_started`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/tasks.rs::a_task_speaks_for_itself`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/tasks/browsers.rs::a_browser_does_what_it_does_today`
+
+##### The actor `call:<id>`
+
+Built, and not in use: no Home has it, and no release reads or writes `CALLS`
+yet. The code is `components/server-runtime/src/server/call_actor.rs`, the rows are
+`components/store/src/store/managed_calls/ledger.rs`, and the decisions that today's
+code shares are in `managed_calls/rules.rs`.
+
+- **It only records.** The host runs the call as today and says what happened. The
+  actor has no effects and no wakes, so it can never prompt, launch or ask again. An
+  unknown outcome stays as it is until the host or a person says more.
+- **A change names what it saw:** revision and digest of the call. If the call is
+  different now, nothing changes and the caller hears `stale`. Several steps commit
+  together or not at all. The rules are `Record::accepts`, as today.
+- **The end is one commit:** the result, the message to `notices:<parent>`, the end of
+  the parent's lease (with the notice if there is one) and of the child's lease, and
+  the push for the owner. Today the row for the push is written into the outbox of the
+  main Store. Here it is a row in `core_calls_occurrences`, and the notifications have
+  to take it from there.
+- **An admission** needs both leases. The same request again gets the first call. A
+  child has one active call. A refusal writes nothing.
+- **Review inputs** are reserved in the turn of the review and read again in its
+  commit. If two reviews ask at once, the later one is refused and asks again.
+- **Reading the result** takes the notice back once.
+- **A clear** hides the same calls as today. A call that still runs gets the new clear
+  generation, because its parent hears of the end today too. An earlier version of
+  this plan said that such a notice is dropped. That would have changed what users
+  see.
+- **Documents stay in the row,** not in Objects. A change replaces them together with
+  the revision, readers need no second lookup, and all calls together have about
+  13 MB. A result of 1 MiB was tested.
+
+What moves with `CALLS`, in the one commit with the notices: calls, review inputs
+and their sources, with the bytes of their documents, and all approvals with the prompt
+revision of each parent. Afterwards the main Store takes no new row and no change.
+
+**Open calls move too, in the state that they have.** They move while a Controller
+starts. At that moment an open call is only a row: no runner has it in hand. One
+ledger commit takes all calls. The import sends and runs nothing. An approval that is
+still asked, or allowed and not used yet, moves as it is, and no call is made for it. Then the recovery
+of the same start finds the calls in the ledger and goes on as today. What is
+uncertain stays uncertain. There are no readers that merge both places: every
+question goes to the one place that has the calls.
+
+- **When:** in `start_home_actors` (`components/server/src/server.rs`), before
+  `agents::startup` and `start_session_recovery`.
+- **All or nothing.** The main Store keeps all calls, and stays in charge, if one call
+  cannot be read, is open although its parent has a notice of its end, or has a
+  document that this release would write in another way.
+- **An open call also gets** the owner who gets the push (nobody for a system session)
+  and the clear generation that its parent has now. The parent hears of a call that
+  outlives a clear, as today.
+- **The parent is told once.** The actor tells it in the commit of the end, so
+  `notify_parent` does nothing for a call in the ledger, or if its place is unknown.
+- **No answer about the place is an error**, never an empty list.
+
+Before it is switched on:
+
+1. `SESSIONS` and `NOTICES`, and the leases of both sessions (Slice 3).
+   The import of the sessions has to give parent and child of every open call their
+   lease, because the import of the calls sends nothing. It leaves out the queued copy
+   of a notice only if the ledger has that notice. Otherwise it refuses the session.
+2. A call that has ended with an open notice counts as told. Only the recovery of the
+   notices goes on with it.
+3. The start looks for the place of the calls, connects the actors and calls the
+   import. Runner, cancel, the list and `dismiss` use `store/managed_calls/place.rs`,
+   which asks the right place. Admission, `result` (`Read`), Clear and purge are not
+   connected yet. Until then Clear fails for a session with moved calls, and a new call
+   is refused.
+4. The notifications take the ends from the ledger. `Take` may be repeated.
+5. These readers of the old tables read the ledger: `session_work`, the audit's
+   `completed-calls`, Evals, retained session IDs and artifacts, purges of native
+   conversations, the cards, the open calls of the cache advice, and the call anchors.
+6. Approvals move, but nothing reads or changes them in the ledger yet. Asking,
+   deciding, expiry, the recovery of allowed calls and the notice of a declined one
+   have to go through actors first. Route receipts do not move yet.
+
+- Verified-by: `test:components/store/src/store/managed_calls/ledger/tests.rs::open_calls_move_as_they_are`
+- Verified-by: `test:components/store/src/store/managed_calls/ledger/tests.rs::a_call_that_does_not_fit_keeps_all_in_the_main_store`
+- Verified-by: `test:components/store/src/store/managed_calls/ledger/tests.rs::a_killed_move_leaves_all_calls_or_none`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/runner/recovery/import_tests.rs::imported_calls_recover_as_they_do_today`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/runner/recovery/import_tests.rs::calls_move_only_before_the_first_runner`
+- Verified-by: `test:components/store/src/store/managed_calls/ledger/tests.rs::the_commit_looks_again`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/calls.rs::a_call_does_what_it_does_today`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/calls.rs::a_call_outlives_a_clear`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/calls.rs::a_call_speaks_for_itself`
+
+##### The actor `workflow:<id>`
+
+Built, and not in use: no Home has it, and no release reads or writes `WORKFLOWS`
+yet. The code is `components/server-runtime/src/server/workflow_actor.rs`, the rows
+are `components/store/src/store/workflows/ledger.rs`, and the decisions of today's SQL
+are in `workflows/rules.rs`. It is a Rust slot and not a Pack, because the rules
+already work in Rust and a test can compare them with the statements of today.
+
+- **It only records and allows.** The host runs the script and the agents as today,
+  and says what happened. The actor has no effects and no wakes, so it can never
+  prompt or start anything.
+- **A start is allowed once.** If the answer of the Machine is lost, nobody asks it to
+  start again. The next question to the Machine tells what became of it.
+- **A prompt of an agent is allowed once per turn.** Today a second request for the
+  same turn is allowed too, but nothing makes one. The other conditions are those of
+  today: the script runs, was not cleared or fenced, and still wants the answer.
+- **The end is one commit:** the end itself, the stop of its agents and the message to
+  `notices:<parent>`. If a caller waits for the result, the text stays in the row until
+  the caller has the result or waits no more. The parent hears of the end from one of
+  the two, never from both. A result that a caller took leaves no notice.
+- **The lease of the parent** ends when nothing is left to clean up.
+- **Limits** are counted over the rows in the turn, and again in its commit. Children
+  that are not agents of a workflow are in other tables, and the host passes their
+  count.
+- **Large bodies stay in rows,** not in Objects. The trajectory and the definitions
+  have columns of their own that a change does not write again.
+
+What moves with `WORKFLOWS`, in the one commit with the notices: workflows, agents,
+receipts of requests, and events. Open ones move in the state that they have, and the
+import sends and starts nothing. Whether the last Controller had asked the Machine to
+start one is not known, so each counts as asked. The move is refused if a caller may
+still take a result, a workflow has a notice but is not over, an agent belongs to
+another session, or an event is missing. The error names every such workflow, its
+session and the reason, so the next attempt needs no guess.
+
+Before it is switched on:
+
+1. The host uses the actor: `server/workflows.rs` and its `rpc.rs`, `spawn.rs`,
+   `reconcile.rs`, the end of a turn, and the echo. Nothing asks for the place of the
+   workflows yet.
+2. The parent grants a lease before the start (Slice 3), and the import of a session
+   gives it one for each open workflow.
+3. The account is checked in the commit of the caller (Stage 10). Until then the host
+   checks it before.
+4. Subagents and swarms stay in the main Store until Stage 10. The room on a Machine
+   is then counted over both places. Without more, two starts at the same moment could
+   go past the limit. So the switch has one condition: all admissions of children, in
+   both places, take one lock in the Controller. It is built with the switch.
+5. The end of an account revocation, Clear, purge and Trash read or change the old
+   tables.
+6. The agents are sessions, and move with the sessions.
+
+- Verified-by: `test:components/store/src/store/workflows/rules_tests.rs::the_rules_do_what_the_statements_do`
+- Verified-by: `test:components/store/src/store/workflows/ledger_tests.rs::workflows_move_as_they_are`
+- Verified-by: `test:components/store/src/store/workflows/ledger_tests.rs::what_does_not_fit_is_refused`
+- Verified-by: `test:components/store/src/store/notices/moving_tests.rs::all_that_writes_notices_moves_in_one_commit`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/workflows.rs::a_workflow_does_what_it_does_today`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/workflows.rs::others_take_room_too`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/workflows.rs::a_workflow_speaks_for_itself`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/workflows.rs::a_lost_caller_is_replaced_by_a_notice`
 
 #### Crash points
 
@@ -2915,19 +3711,21 @@ Before it is switched on:
 | Result read by the parent while the notice waits | One turn: read and withdrawn | Nothing |
 | Cancel stored in the call, not at the child | Message waits | Delivers it. If the prompt still waits in the queue, the child removes it and says "never started" |
 | Start of a background command, no answer | Effect unknown | Asks the Machine by command ID, as `background_commands/reconcile.rs` does. It never starts a second one |
-| Clear of the parent before the result | Older clear generation in the call | The result is stored; the notice is recorded as read |
+| Clear of the parent before the result | The call gets the new clear generation | The result is stored, and the parent is told, as today |
 
 The unclear case of today, "claimed but not confirmed", exists in only one place
 afterwards: a prompt with `MayHaveSent`.
 
 #### Move and return
 
-A running call has no idle point like a session, and new calls start all the time.
-So its owner is decided **when it is created and never changes**:
+Notices and managed calls move at once, at a start, as described for the actors
+`notices:<session>` and `call:<id>`. So do watches, commands and browsers. The steps
+below are the plan for kinds that cannot move open. A running one has no idle point like a session,
+and new ones start all the time. So its owner is decided **when it is created and
+never changes**:
 
 1. One release can read and write calls, tasks and watches in the ledger. The
-   floor is set. The ledger gets a new format number, the next free one when this
-   is built.
+   floor is set. The format `CALLS` gets its number with that reader.
 2. One ledger commit records "new calls are actors". Before it, a mark in the
    main Store closes the old tables for inserts. The mark is taken under the
    admission lock, so no old admission is under way.
@@ -3313,10 +4111,9 @@ What follows for the design, still to be worked out and reviewed before a merge:
     dealt with; nothing marks it so silently. The text of the setting says this.
   - The default account of the Service has no control record, so nothing holds it.
     On 2026-12-23 no Claude session used it.
-  - Not covered: the usage reading every five minutes and scheduled resets ask no
-    hold, today as well. A restored main Store can have a reset schedule as due
-    that was already spent. Both are part of the Claude boundary, so changing
-    them needs a decision before this is switched on.
+  - The usage reading and scheduled resets stop for such a hold as well, see
+    "A held account is not asked". That also holds until this start has dealt with
+    the restore.
 - *Enrolment tokens* are hashes of secrets and so auth data, but consuming one
   writes the Machine in the same transaction today. With two files this needs an
   order that is safe to repeat. It has to be settled before group C.
@@ -3326,8 +4123,8 @@ What follows for the design, still to be worked out and reviewed before a merge:
 Built in `store/restored_resets.rs`; the start calls it. A scheduled reset is a row
 in the main Store. The timer deletes the row, then sends the reset. A main Store
 restored from a backup of before that has the row again. The timer would then send
-the reset a second time, if the start is at most one hour after its time. An
-account that is held is no exception, because the timer asks no hold. The same
+the reset a second time, if the start is at most one hour after its time. A
+held account waits first, but the reset is sent if it is released in time. The same
 holds for a schedule the owner cancelled or moved after the backup. The second
 request has the same request ID, but takes the next free grant. Whether the
 Provider refuses it is not known and must not be tried out.
@@ -3349,12 +4146,28 @@ Provider refuses it is not known and must not be tried out.
 5. The timers are not changed, only whether they are started. This can only make
    fewer resets happen.
 
-Whether a hold should also stop a due reset and the usage reading is a question of
-its own. It changes the timer and the poller, also without a restore.
+#### A held account is not asked
+
+Decided by the owner on 2026-12-24, built in `controls::usage_held`. While an account
+is on hold for a verification or a suspension, nothing is asked of its Provider: no
+usage reading, neither by the poller nor by a person's Refresh, and no due reset.
+
+- A refusal that is still being stored, a Store that does not answer and an open
+  restore count as such a hold. It is asked before anything is reserved, and once
+  more from memory when the request is handed to the Machine.
+- The last figures stay, are marked as old and name the hold as the reason
+  (`account_on_hold`).
+- A due reset waits without counting as a try. It is sent if the hold ends within
+  its hour, and otherwise withdrawn with the hold as the reason.
+- The release starts nothing by itself. The next pass reads once, under the usual
+  limits.
+- Every other state is read as before, also a blocked account with a native login.
+  A reset that a person confirms by hand is not stopped either. Neither was part
+  of the decision.
 
 #### Moving auth
 
-A design for the owner. Nothing of it is built, and there is no switch. The rows go
+Agreed by the owner on 2026-12-24, see the answers below. There is no switch yet. The rows go
 to `auth.sqlite3`, as decided, and not into the ledger. What is said here about a
 source that does not answer holds for either.
 
@@ -3394,9 +4207,7 @@ nobody asks this row whether a person may sign in or is disabled.
 5. "Lost" or an empty file does not mean a new instance. The first setup
    (`instance_needs_setup`) opens only if the main Store has no user row and no mark.
    Otherwise losing the file would let whoever has the setup token become owner.
-   Today the check counts an error of the Store as "needs setup" (`http_policy.rs`,
-   `unwrap_or(true)`). What still protects then is that the setup token is erased with
-   the first owner. This has to be changed before the move.
+   An error of the Store refuses with 503 and is never "needs setup".
 6. A request that needs no sign-in today needs none then. No other request is added
    to that list, also not for the repair.
 7. The Controller starts without the file, so that health and logs can be read.
@@ -3442,7 +4253,8 @@ revocation, removed passkey and disabled user since then would be undone. If the
 is damaged, the way is its backup.
 
 **A restored `auth.sqlite3`** has the same fault in small: what was revoked after the
-backup is valid again. See the first question below.
+backup is valid again. So all of them are void after a
+restore, see the first answer below.
 
 **What has to be proven:** both recordings give the same answers from the file; the
 same requests against a file that is gone, locked, of another move or of a newer
@@ -3450,24 +4262,23 @@ format, and none of them passes; a kill at each point of the table; a revocation
 against a confirmation at the same time; the old rows changed on purpose after the
 move, and no answer changes.
 
-**Questions for the owner**, each a change of access or of stored secrets:
+**Answers of the owner** (2026-12-24):
 
-1. *After a restore of this file, do all sign-ins, devices and API tokens end?*
-   Proposed: yes. Everybody signs in again. Passwords and passkeys come from the
-   backup, so a passkey removed since then is back; the start says so and names the
-   time of the backup.
-2. *If the file is lost and there is no backup, how does the owner get in?* Proposed:
-   no new way. Setting up a user again is work at the host. The alternative is a local
-   command on Workshop, logged, like the one of decision 5.
-3. *Where do the tokens for enrolling a Machine go?* Proposed: with the Machines into
-   the ledger. Consuming a token and writing the Machine then stay one commit. In
-   `auth.sqlite3` it would be two, and a crash between them would cost a token or
-   allow it twice. Against it: they are hashes of secrets and would be in the backup
-   of the ledger.
-4. *May an error in the check for the first setup close the setup instead of opening
-   it?* Proposed: yes, and now, without waiting for the move.
-5. *May the move run at all*, once 1 to 4 are answered and the restore drill has
-   passed?
+1. After a restore of this file, all sign-ins, devices and API tokens are void.
+   Everybody signs in again. Passwords and passkeys come from the backup, so a
+   passkey removed since then is back; the start says so and names the time of the
+   backup.
+2. If the file is lost and there is no backup, there is no new way in. Setting up a
+   user again is work at the host.
+3. The tokens for enrolling a Machine move with the Machines, so consuming one and
+   writing the Machine stay one commit.
+4. An error in the check for the first setup closes the setup. Built.
+5. A full restore drill with a real backup is allowed: in an isolated place, without
+   network and Machines, with private file modes, and all copies are deleted
+   afterwards. The script is tried with made-up data first and shown before the run.
+6. The move may run once 1 to 5 are done and the drill has passed.
+
+Not decided: enrolling and revoking a Machine from the command line.
 
 #### Open points
 
@@ -3601,11 +4412,10 @@ decision in the commit of its turn.
   session goes through `finish` as well, before its first output: that commit is
   the record that the ledger keeps its transcript.
 
-**Ledger format 11** means "transcripts are in the ledger". `finish` records it in
+**Ledger format** `TRANSCRIPTS` means "transcripts are in the ledger". `finish` records it in
 the commit that moves the first session, and `copy` and `finish` refuse until the
-release lists 11 in `WRITES` and the host's floor is 11. `READER` stays below 11
-until a release can serve a moved session completely, because the host allows a
-rollback to every release that claims it. That release, with nothing moved yet:
+release lists it in `WRITES` and the host's floor covers it. The host allows a rollback
+to every release that claims it. Such a release, with nothing moved yet:
 
 - opens a moved session at start from the ledger and stores its new output there;
 - reads pages, forks, search, exports, widgets and every other query of `events`
@@ -3613,7 +4423,7 @@ rollback to every release that claims it. That release, with nothing moved yet:
   answers from the old rows;
 - connects the image collector.
 
-Both the running and the rollback release must read format 11 before the first
+Both the running and the rollback release must read this format before the first
 session moves.
 
 **Condition for the first move:** the model audit gets the answer of
@@ -3635,6 +4445,12 @@ queries that still go to `events` directly. A session that uses or used
 - Verified-by: `test:components/store/src/transcript/tests/reads.rs::a_failed_move_keeps_the_session_readable`
 - Verified-by: `test:components/store/src/transcript/tests/lineage.rs::a_fork_of_a_moved_session_shows_the_same_beginning`
 - Verified-by: `test:components/store/src/transcript/tests/reads.rs::a_session_that_used_claude_code_does_not_move`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start.rs::a_controller_start_finds_a_transcript_in_the_ledger`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start.rs::a_controller_start_finds_a_transcript_that_came_back`
+- Verified-by: `test:components/store/src/transcript/tests/purges.rs::a_crash_at_any_step_is_finished_by_the_next_pass`
+- Verified-by: `test:components/store/src/transcript/tests/purges.rs::a_missing_session_without_a_purge_keeps_its_rows`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/broken.rs::a_session_that_a_restart_holds_again_can_be_given_up`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/broken.rs::a_session_that_the_ledger_lost_can_be_given_up`
 
 **Still open in this track:**
 
@@ -3650,24 +4466,16 @@ queries that still go to `events` directly. A session that uses or used
   its beginning cannot be read, and a fork of it is refused.
 - A Clear while the Controller does not know the worker of the session cannot name
   its epoch. After a restart only its native ID keeps such a worker out.
-- The rows of a purged session stay in the ledger.
-- A session that moves while the Controller runs. Today the queue, the Hub and the
-  holds for forks learn of it at the next start.
+- A purged transcript stays in the ledger, with a warning at each pass, when the
+  ledger does not hold the rows of one of its forks.
 - No session moves with a Controller from before the pause (batch 18 and older):
   there a large replay can overrun the store queue, and the lost row holds the
   session.
-- Before any session moves: the owner can delete a held session whose history
-  stays broken. Only after a start of the Controller has read it again and failed,
-  and only after an explicit confirmation that its unapplied rows are lost; never
-  automatically, also not by the retention of the Trash. Its worker must still get
-  the stop. With a test for the refusal without the confirmation, before such a
-  start, and by the retention.
 - The Hub changes a status before the projection (refusal hold, clean recycle,
   lost sandbox). A replay has to give the same answer, so its inputs must be in
   the event or in stored state, not in the Hub's memory.
 - A scheduled wakeup and a rejected command also have an effect outside the
   transcript, and have no inbox entry.
-- The way back from the ledger to the main Store.
 - Archived rows of deleted parents stay in the main Store, and forks read them
   there.
 
@@ -3766,7 +4574,7 @@ Three domains wait, although their tables are empty or small:
 - **Workflow moves with calls in Stage 9.** The end of a workflow and the notice
   to its parent are one SQL transaction today, and the notice uses the delivery
   of call notices. Capacity and account checks share transactions with
-  subagents and calls, and large bodies need Objects. Moving it earlier would
+  subagents and calls. Moving it earlier would
   need a bridge that Stage 9 deletes again. Clearing a transcript also updates
   workflow rows, in the transaction that clears every session, Claude's
   included. Account revocation counts them too. All five tables are empty and

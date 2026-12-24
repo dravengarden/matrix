@@ -8,10 +8,10 @@
 //! `ledger_format.json` carries both numbers into the release metadata.
 //!
 //! The numbers are one sequence: reader N reads every format up to N, because
-//! the host only compares numbers. So each new kind of data takes the next free
-//! number, in the order in which the readers ship, and never one that a
-//! released reader already claims. Whether a format is in use is a separate
-//! choice: `WRITES` names each one, so they can be switched on in any order.
+//! the host only compares numbers. So a kind of data takes the next number only
+//! in the release whose reader has it, and until then a provisional one from
+//! [`PROVISIONAL`] up. Whether a format is in use is a separate choice:
+//! `WRITES` names each one, so they can be switched on in any order.
 //! Format 1 was claimed by releases that read no such data. It stays unused.
 
 use std::path::Path;
@@ -31,44 +31,113 @@ pub const RECEIPTS: u32 = 4;
 /// The definitions of the experiments are in the ledger, no longer in the main
 /// Store. The assignments stay with their sessions.
 pub const EXPERIMENTS: u32 = 5;
+/// Transcripts of sessions are in the ledger, no longer in the main Store. Its
+/// reader shows, continues and forks such a session.
+pub const TRANSCRIPTS: u32 = 6;
+/// Formats from here on have no reader in any release, so their numbers mean
+/// nothing outside this source and may change. A release that reads one of
+/// these kinds completely gives it the number `READER + 1`, and raises `READER`
+/// to it.
+pub const PROVISIONAL: u32 = 1001;
 /// What users have seen of their sessions' tasks is in the ledger.
-pub const ACKNOWLEDGEMENTS: u32 = 6;
+pub const ACKNOWLEDGEMENTS: u32 = 1001;
 /// The orders of the sidebar are in the ledger, no longer in the main Store.
-pub const LIBRARY_ORDERS: u32 = 7;
+pub const LIBRARY_ORDERS: u32 = 1002;
 /// The deliveries of notifications are in the ledger.
-pub const NOTIFICATIONS: u32 = 8;
+pub const NOTIFICATIONS: u32 = 1003;
 /// The incidents are in the ledger.
-pub const INCIDENTS: u32 = 9;
-/// Agents, what they may use, and routes are in the ledger. Nothing puts it in
-/// use yet: `READER` reaches this number only in a release that starts sessions
-/// from there.
-pub const CATALOG: u32 = 10;
-/// Transcripts of sessions are in the ledger, no longer in the main Store.
-/// `READER` reaches this number only in a release that shows, continues and
-/// forks such a session. Until then nothing may put it in use.
-pub const TRANSCRIPTS: u32 = 11;
+pub const INCIDENTS: u32 = 1004;
+/// Agents, what they may use, and routes are in the ledger. Its reader starts
+/// sessions from there.
+pub const CATALOG: u32 = 1005;
 /// Folders, places, drafts and Trash of the library are in the ledger, no longer
-/// in the main Store. `READER` reaches this number only in a release that keeps
-/// the hold of restored drafts and serves all of it from there.
-pub const LIBRARY: u32 = 12;
-// 13 is for sessions that are actors.
-/// Settled notices of calls, commands, workflows, watches and approvals are in
-/// the ledger, and new ones are written there only.
-pub const NOTICES: u32 = 14;
-/// New watches are kept by the actor of the session that waits.
-pub const WATCHES: u32 = 15;
+/// in the main Store. Its reader keeps the hold of restored drafts and serves
+/// all of it from there.
+pub const LIBRARY: u32 = 1007;
+/// Sessions are actors.
+pub const SESSIONS: u32 = 1008;
+/// The notices of calls, commands, workflows, watches and approvals are in the
+/// ledger. This format and the four after it move in one commit (`NOTICE_WRITERS`).
+pub const NOTICES: u32 = 1009;
+/// Watches are kept by the actor of the session that waits.
+pub const WATCHES: u32 = 1010;
 /// Background commands and standalone browsers are in the ledger. They move
 /// after the notices and sessions, which they send messages to.
-pub const TASKS: u32 = 16;
-// 17 is for calls, 18 for workflows.
+pub const TASKS: u32 = 1011;
+/// Managed calls, the review inputs that they reserve and their approvals are in the
+/// ledger. They move after the sessions, which they send messages to.
+pub const CALLS: u32 = 1012;
+/// Workflows are in the ledger. They move in the one commit with the notices.
+pub const WORKFLOWS: u32 = 1013;
+/// The pinned documents and their snapshots are in the ledger, no longer in the
+/// main Store.
+pub const PINS: u32 = 1014;
+/// Everything that writes notices. A release writes all of them or none, and they
+/// move in one commit: once the notices are gone, no other row of the main Store
+/// could commit its end.
+pub const NOTICE_WRITERS: &[u32] = &[NOTICES, WATCHES, TASKS, CALLS, WORKFLOWS];
+
+/// Every kind, once.
+const KINDS: &[u32] = &[
+    PREFERENCES,
+    PLACEMENT,
+    RECEIPTS,
+    EXPERIMENTS,
+    TRANSCRIPTS,
+    ACKNOWLEDGEMENTS,
+    LIBRARY_ORDERS,
+    NOTIFICATIONS,
+    INCIDENTS,
+    CATALOG,
+    LIBRARY,
+    SESSIONS,
+    NOTICES,
+    WATCHES,
+    TASKS,
+    CALLS,
+    WORKFLOWS,
+    PINS,
+];
 
 /// The newest format this release reads.
-pub const READER: u32 = EXPERIMENTS;
+pub const READER: u32 = TRANSCRIPTS;
 /// The formats this release puts in use. A newer one does not imply an older.
 pub const WRITES: &[u32] = &[PREFERENCES, PLACEMENT, RECEIPTS];
 /// The newest of `WRITES`; 0 while there is none.
 pub const WRITER: u32 = newest(WRITES);
 const _: () = assert!(WRITER <= READER, "a release reads every format it writes");
+const _: () = assert!(
+    READER < PROVISIONAL && WRITER < PROVISIONAL,
+    "a provisional format is in no release"
+);
+const _: () = assert!(
+    is_sequence(KINDS, READER),
+    "the released formats are 2 to READER, and no two kinds have the same"
+);
+
+/// Whether the kinds that a reader has are numbered without a gap after the
+/// unused format 1, the others are provisional, and no number comes twice.
+const fn is_sequence(kinds: &[u32], reader: u32) -> bool {
+    let (mut released, mut at) = (0, 0);
+    while at < kinds.len() {
+        let kind = kinds[at];
+        if kind <= reader {
+            released += 1;
+        }
+        if kind < 2 || (kind > reader && kind < PROVISIONAL) {
+            return false;
+        }
+        let mut other = 0;
+        while other < at {
+            if kinds[other] == kind {
+                return false;
+            }
+            other += 1;
+        }
+        at += 1;
+    }
+    released + 1 == reader
+}
 
 const fn newest(formats: &[u32]) -> u32 {
     let (mut newest, mut at) = (0, 0);

@@ -6,8 +6,9 @@ use super::StoredWidget;
 use crate::store::observed_sql as sql;
 use crate::store::transcripts::Find;
 use anyhow::Result;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredInteraction {
     pub cmid: String,
     pub revision: i64,

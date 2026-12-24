@@ -17,6 +17,7 @@ pub mod artifact_browser;
 pub mod automations;
 pub mod background_commands;
 pub mod cache_metrics_api;
+pub mod call_actor;
 pub mod capability_exposure;
 pub mod catalog;
 pub mod codex_models;
@@ -33,6 +34,7 @@ pub mod principal;
 pub mod quota_actor;
 pub mod spec_review;
 pub mod task_actor;
+pub mod workflow_actor;
 pub use agent_tools::launch_extensions;
 pub use mcp_bindings::defaults::launch_mcp;
 pub mod dormant_pins;
@@ -44,6 +46,7 @@ pub mod memory_reclaim;
 pub mod memory_relay;
 pub mod native_conversation_gc;
 pub use matrix_server_auth::server::secure_transport;
+pub mod actor_commands;
 pub mod colocated_preparation;
 pub mod send_delivery;
 pub mod session_actor;
@@ -118,6 +121,7 @@ mod c_auth_tests;
 pub mod cardea_authorization;
 pub mod session_tasks;
 pub use matrix_server_code_buffers::server::code_buffers;
+mod broken_session;
 pub mod draft_documents;
 pub mod execution;
 pub mod external_intake;
@@ -130,6 +134,7 @@ pub mod managed_calls;
 pub mod moved_rows;
 pub mod native_configuration;
 pub mod notifications;
+pub mod transcript_moves;
 pub use matrix_server_auth::server::operator_approval;
 pub mod peer_notices;
 #[cfg(test)]
@@ -471,6 +476,16 @@ pub async fn run_purge_sweeper(store: Store, config: crate::config::Handle) {
         }
         if let Err(error) = store.forget_acknowledgements_of_purged_sessions().await {
             tracing::warn!(%error, "acknowledgements of purged sessions stay for now");
+        }
+        if let Err(error) = store.forget_pins_of_purged_sessions().await {
+            tracing::warn!(%error, "pinned documents of purged sessions stay for now");
+        }
+        match store.forget_purged_transcripts().await {
+            Ok(0) => {}
+            Ok(sessions) => tracing::info!(sessions, "purged transcripts left the ledger"),
+            Err(error) => {
+                tracing::warn!(error = %format!("{error:#}"), "transcripts of purged sessions stay for now");
+            }
         }
         let unpinned_cutoff = chrono::Utc::now().timestamp_millis()
             - crate::store::session_pinned_docs::UNPINNED_RETENTION_MS;

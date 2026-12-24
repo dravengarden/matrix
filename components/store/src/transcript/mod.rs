@@ -22,6 +22,7 @@ pub mod images;
 pub mod import;
 pub mod position;
 pub mod projection;
+mod purge;
 pub mod record;
 pub mod sqlite;
 pub mod writer;

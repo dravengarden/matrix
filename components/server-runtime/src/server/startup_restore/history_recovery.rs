@@ -39,7 +39,29 @@ async fn read_again(hub: &Hub, store: Option<&Store>, id: &str) -> anyhow::Resul
     Ok(())
 }
 
+/// Whether a session that this start could not read is still like that. Reads
+/// what the start read, and changes nothing that the recovery would not.
+pub async fn still_broken(hub: &Hub, store: &Store, id: &str) -> anyhow::Result<bool> {
+    if !hub.session_is_cold(id) {
+        return Ok(false);
+    }
+    store.notices_ready().await;
+    if let Err(error) = moved_rows::apply(store, id, Seen::AtStart).await {
+        tracing::warn!(session = %id, error = %format!("{error:#}"), "the last rows are still not applied");
+        return Ok(true);
+    }
+    match hub.ensure_resident(id, "broken_session").await {
+        Ok(_) => Ok(false),
+        Err(error) if error.is::<crate::store::TranscriptUnavailable>() => Ok(true),
+        Err(error) => Err(error),
+    }
+}
+
 async fn recover(hub: &Hub, store: Option<&Store>, retry: Duration, gap: Duration) {
+    // The rows settle notices, which may be on their way to the Home.
+    if let Some(store) = store {
+        store.notices_ready().await;
+    }
     loop {
         tokio::time::sleep(retry).await;
         for id in hub.paused_cold_sessions() {

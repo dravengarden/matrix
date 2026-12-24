@@ -24,7 +24,9 @@ use crate::{
     store::preferences::faults::{KILL_AT, failing_at},
 };
 
+mod agents;
 mod drafts;
+mod fence;
 mod folder_only;
 mod folders;
 mod futures;

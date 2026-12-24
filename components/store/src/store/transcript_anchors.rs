@@ -4,6 +4,7 @@
 //! never moved. Rows are written in the same transaction as their event batch
 //! (see `upsert_event_batch_with_anchors`) and deleted with the transcript.
 
+use super::transcripts::{MovedAnchor, Row};
 use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
 use crate::agent_model::Event;
 use crate::model::Envelope;
@@ -73,16 +74,48 @@ fn anchored(
     })
 }
 
+/// The same from a row of the ledger.
+fn moved(session_id: &str, key: String, row: Row) -> Option<AnchoredRow> {
+    anchored(session_id, key, i64::try_from(row.seq).ok()?, row.payload)
+}
+
+/// The newest of both places. Each comes with the newest first.
+fn newest<T>(
+    main: Vec<(i64, T)>,
+    moved: impl IntoIterator<Item = (i64, T)>,
+    limit: usize,
+) -> Vec<T> {
+    let mut all = main;
+    all.extend(moved);
+    all.sort_by_key(|(at_ms, _)| std::cmp::Reverse(*at_ms));
+    all.truncate(limit);
+    all.into_iter().map(|(_, one)| one).collect()
+}
+
 impl Store {
     /// The durable anchor seq of one key.
     pub async fn transcript_anchor(&self, session_id: &str, key: &str) -> Result<Option<u64>> {
         METRICS.store_lookups.fetch_add(1, Ordering::Relaxed);
+        if let Some(row) = self.moved_anchor(session_id, key).await? {
+            return Ok(row.map(|row| row.seq));
+        }
         dispatch!(self, transcript_anchor(session_id, key))
     }
 
     /// Anchors for the Hub to warm at start, newest first.
     pub async fn recent_transcript_anchors(&self, limit: usize) -> Result<Vec<AnchorWrite>> {
-        dispatch!(self, recent_transcript_anchors(limit))
+        let main = dispatch!(self, recent_transcript_anchors(limit))?;
+        let moved = self.moved_or_none("", limit, false).await;
+        let moved = moved.into_iter().map(|one| {
+            let anchor = AnchorWrite {
+                session_id: one.session_id,
+                key: one.key,
+                seq: one.row.seq,
+                rebase: false,
+            };
+            (one.row.at_ms, anchor)
+        });
+        Ok(newest(main, moved, limit))
     }
 
     /// Scan a session's rows from before the table existed once: the earliest
@@ -104,6 +137,10 @@ impl Store {
     }
 
     pub(super) async fn has_sqlite_backfill_marker(&self, session_id: &str) -> Result<bool> {
+        // The import has settled the anchors of a moved session.
+        if self.is_in_ledger(session_id).await? {
+            return Ok(true);
+        }
         if let StorageBackend::Sqlite(db) = &self.backend {
             return Ok(db
                 .transcript_anchor(session_id, BACKFILL_SENTINEL)
@@ -117,6 +154,7 @@ impl Store {
         &self,
         session_id: &str,
     ) -> Result<Option<usize>> {
+        let _changing = self.rebuilding(session_id);
         let found = dispatch!(self, backfill_subagent_anchors(session_id))?;
         if let Some(count) = found {
             METRICS
@@ -135,6 +173,21 @@ impl Store {
         keep: impl Fn(&AnchoredRow) -> bool,
     ) -> Result<Vec<AnchoredRow>> {
         let mut rows = Vec::new();
+        let mut from = 0;
+        while let Some(page) = self
+            .moved_anchored(session_id, SUBAGENT_PREFIX, from, ANCHOR_PAGE_ROWS)
+            .await?
+        {
+            let full = page.len() == ANCHOR_PAGE_ROWS;
+            for (key, row) in page {
+                from = row.seq + 1;
+                rows.extend(moved(session_id, key, row).filter(|row| keep(row)));
+            }
+            if !full {
+                return Ok(rows);
+            }
+        }
+        rows.clear();
         let mut after = -1;
         loop {
             let page = dispatch!(
@@ -156,6 +209,22 @@ impl Store {
         }
     }
 
+    /// The anchors of moved sessions, for what a start only warms. Without the
+    /// ledger the other sessions keep theirs, and a moved one is unavailable
+    /// anyway.
+    async fn moved_or_none(
+        &self,
+        prefix: &str,
+        limit: usize,
+        with_content: bool,
+    ) -> Vec<MovedAnchor> {
+        let moved = self.all_moved_anchors(prefix, limit, with_content).await;
+        moved.unwrap_or_else(|error| {
+            tracing::warn!(error = %format!("{error:#}"), "the anchors of moved sessions cannot be read");
+            Vec::new()
+        })
+    }
+
     /// The anchored rows of the named children only.
     pub async fn subagent_anchor_rows_for(
         &self,
@@ -165,6 +234,10 @@ impl Store {
         let mut rows = Vec::with_capacity(children.len());
         for child in children {
             let key = format!("{SUBAGENT_PREFIX}{child}");
+            if let Some(row) = self.moved_anchor(session_id, &key).await? {
+                rows.extend(row.and_then(|row| moved(session_id, key, row)));
+                continue;
+            }
             if let Some((seq, payload)) = dispatch!(self, subagent_anchor_row(session_id, &key))?
                 && let Some(row) = anchored(session_id, key, seq, payload)
             {
@@ -180,14 +253,20 @@ impl Store {
         &self,
         limit: usize,
     ) -> Result<Vec<(String, AnchoredRow)>> {
-        let rows = dispatch!(self, recent_subagent_snapshots(limit))?;
-        Ok(rows
+        let main = dispatch!(self, recent_subagent_snapshots(limit))?;
+        let main = main
             .into_iter()
-            .filter_map(|(session_id, key, seq, payload)| {
+            .filter_map(|(at_ms, session_id, key, seq, payload)| {
                 let row = anchored(&session_id, key, seq, payload)?;
-                Some((session_id, row))
-            })
-            .collect())
+                Some((at_ms, (session_id, row)))
+            });
+        let moved_rows = self.moved_or_none(SUBAGENT_PREFIX, limit, true).await;
+        let moved_rows = moved_rows.into_iter().filter_map(|one| {
+            let at_ms = one.row.at_ms;
+            let row = moved(&one.session_id, one.key, one.row)?;
+            Some((at_ms, (one.session_id, row)))
+        });
+        Ok(newest(main.collect(), moved_rows, limit))
     }
 
     /// The newest admitted Call. Calls at or below it when anchors first ran
@@ -204,7 +283,38 @@ impl Store {
         since_admission: i64,
         limit: usize,
     ) -> Result<Vec<(String, String)>> {
-        dispatch!(self, calls_missing_anchor(since_admission, limit))
+        let mut missing = Vec::new();
+        let mut after = -1;
+        while missing.len() < limit {
+            let page = dispatch!(self, calls_missing_anchor(since_admission, after, limit))?;
+            let full = page.len() == limit;
+            for (order, parent, call, is_moved) in page {
+                after = order;
+                if missing.len() < limit
+                    && (!is_moved || self.moved_call_lacks(&parent, &call).await)
+                {
+                    missing.push((parent, call));
+                }
+            }
+            if !full {
+                break;
+            }
+        }
+        Ok(missing)
+    }
+
+    /// Whether the parent has moved and has no row of the Call. An answer that
+    /// cannot be had now is no: a second row would stay, and the next start asks
+    /// again.
+    async fn moved_call_lacks(&self, parent: &str, call: &str) -> bool {
+        let key = format!("{CALL_PREFIX}{call}");
+        match self.transcript_anchor(parent, &key).await {
+            Ok(row) => row.is_none(),
+            Err(error) => {
+                tracing::warn!(session = parent, error = %format!("{error:#}"), "the Call rows of a moved session cannot be read");
+                false
+            }
+        }
     }
 }
 
@@ -223,10 +333,16 @@ macro_rules! implementation {
                 Ok(seq.and_then(|seq| u64::try_from(seq).ok()))
             }
 
-            async fn recent_transcript_anchors(&self, limit: usize) -> Result<Vec<AnchorWrite>> {
-                let rows: Vec<(String, String, i64)> = sql::query_as(
-                    "SELECT session_id, anchor_key, seq FROM transcript_anchors \
-                     WHERE anchor_key <> $1 ORDER BY created_at_ms DESC LIMIT $2",
+            /// The old anchors of a session with a mark no longer count.
+            async fn recent_transcript_anchors(
+                &self,
+                limit: usize,
+            ) -> Result<Vec<(i64, AnchorWrite)>> {
+                let rows: Vec<(i64, String, String, i64)> = sql::query_as(
+                    "SELECT a.created_at_ms, a.session_id, a.anchor_key, a.seq FROM transcript_anchors a \
+                     WHERE a.anchor_key <> $1 AND NOT EXISTS (SELECT 1 FROM settings \
+                       WHERE key = 'transcript_ledger:session:' || a.session_id) \
+                     ORDER BY a.created_at_ms DESC LIMIT $2",
                 )
                 .bind(BACKFILL_SENTINEL)
                 .bind(i64::try_from(limit).unwrap_or(i64::MAX))
@@ -235,8 +351,9 @@ macro_rules! implementation {
                 .context("SELECT recent transcript anchors")?;
                 Ok(rows
                     .into_iter()
-                    .filter_map(|(session_id, key, seq)| {
-                        Some(AnchorWrite { session_id, key, seq: u64::try_from(seq).ok()?, rebase: false })
+                    .filter_map(|(at_ms, session_id, key, seq)| {
+                        let seq = u64::try_from(seq).ok()?;
+                        Some((at_ms, AnchorWrite { session_id, key, seq, rebase: false }))
                     })
                     .collect())
             }
@@ -382,11 +499,13 @@ macro_rules! implementation {
             async fn recent_subagent_snapshots(
                 &self,
                 limit: usize,
-            ) -> Result<Vec<(String, String, i64, serde_json::Value)>> {
+            ) -> Result<Vec<(i64, String, String, i64, serde_json::Value)>> {
                 sql::query_as(
-                    "SELECT a.session_id, a.anchor_key, a.seq, e.payload FROM transcript_anchors a \
+                    "SELECT a.created_at_ms, a.session_id, a.anchor_key, a.seq, e.payload \
+                     FROM transcript_anchors a \
                      JOIN events e ON e.session_id = a.session_id AND e.seq = a.seq \
-                     WHERE a.anchor_key LIKE $1 ORDER BY a.created_at_ms DESC LIMIT $2",
+                     WHERE a.anchor_key LIKE $1 AND NOT EXISTS (SELECT 1 FROM settings \
+                       WHERE key = 'transcript_ledger:session:' || a.session_id) ORDER BY a.created_at_ms DESC LIMIT $2",
                 )
                 .bind(format!("{SUBAGENT_PREFIX}%"))
                 .bind(i64::try_from(limit).unwrap_or(i64::MAX))
@@ -405,25 +524,29 @@ macro_rules! implementation {
             async fn calls_missing_anchor(
                 &self,
                 since_admission: i64,
+                after: i64,
                 limit: usize,
-            ) -> Result<Vec<(String, String)>> {
-                let rows: Vec<(String, String)> = sql::query_as(
-                    "SELECT c.parent_session_id, c.call_id FROM managed_agent_calls c \
+            ) -> Result<Vec<(i64, String, String, bool)>> {
+                // The old anchors of a parent with a mark tell nothing.
+                sql::query_as(
+                    "SELECT c.admission_order, c.parent_session_id, c.call_id, m.key IS NOT NULL \
+                     FROM managed_agent_calls c \
                      JOIN sessions s ON s.id = c.parent_session_id \
-                     WHERE c.dismissed = FALSE \
+                     LEFT JOIN settings m ON m.key = 'transcript_ledger:session:' || c.parent_session_id \
+                     WHERE c.dismissed = FALSE AND c.admission_order > $4 \
                        AND (c.admission_order > $2 OR c.state IN \
                          ('queued', 'starting', 'running', 'waiting_input', 'stopping')) \
-                       AND NOT EXISTS (SELECT 1 FROM transcript_anchors a \
-                         WHERE a.session_id = c.parent_session_id AND a.anchor_key = $1 || c.call_id) \
+                       AND (m.key IS NOT NULL OR NOT EXISTS (SELECT 1 FROM transcript_anchors a \
+                         WHERE a.session_id = c.parent_session_id AND a.anchor_key = $1 || c.call_id)) \
                      ORDER BY c.admission_order LIMIT $3",
                 )
                 .bind(CALL_PREFIX)
                 .bind(since_admission)
                 .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+                .bind(after)
                 .fetch_all(&self.pool)
                 .await
-                .context("SELECT calls missing transcript anchors")?;
-                Ok(rows)
+                .context("SELECT calls missing transcript anchors")
             }
         }
     };

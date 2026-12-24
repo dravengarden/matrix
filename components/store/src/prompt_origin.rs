@@ -1,6 +1,6 @@
 //! Durable origin of a user-role timeline prompt.
 //!
-//! Cowboy stores every prompt as `user_message_chunk`. That role is not the
+//! Matrix stores every prompt as `user_message_chunk`. That role is not the
 //! same as "the human typed this". Future senders add a `source` string; they
 //! do not invent another actor.
 
@@ -16,6 +16,11 @@ pub use crate::delivery_origin::{
 };
 
 impl DeliveryOrigin {
+    #[must_use]
+    pub const fn controller(source: String) -> Self {
+        Self::Cowboy { source }
+    }
+
     /// Map this authoritative dispatch origin onto the timeline `PromptOrigin`
     /// stamped on `user_message_chunk` echoes.
     #[must_use]

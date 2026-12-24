@@ -2600,6 +2600,46 @@ async fn in_memory_store_returns_503() {
     server.abort();
 }
 
+/// With the right setup token, and already with a setup cookie from before.
+#[tokio::test]
+async fn a_store_that_does_not_answer_never_opens_the_setup() {
+    let (store, root) = test_store().await;
+    let state = auth_state(Hub::new(), Some(store.clone()));
+    let token = setup_token_from(&state);
+    let (base, server) = spawn_auth(state).await;
+    let origin = origin_for(&base);
+    let cookie = prove_setup(&base, &origin, &token).await;
+    let person = serde_json::json!({"account": "draven", "password": "long-enough-password"});
+    let steps = async |expected: StatusCode| {
+        let status = reqwest::get(format!("{base}/api/auth/status")).await;
+        let url = format!("{base}/api/auth/setup");
+        let setup = post_json(&url, &origin, None, serde_json::json!({"token": token}));
+        for response in [status.unwrap(), setup.await] {
+            assert_eq!(response.status(), expected);
+            let body = response.text().await.unwrap();
+            assert_eq!(body.contains("setup_required"), expected.is_success());
+        }
+    };
+    steps(StatusCode::OK).await;
+    store
+        .execute_for_test("ALTER TABLE users RENAME TO gone")
+        .await
+        .unwrap();
+    steps(StatusCode::SERVICE_UNAVAILABLE).await;
+    let register = format!("{base}/api/auth/register");
+    let refused = post_json(&register, &origin, Some(&cookie), person.clone()).await;
+    assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+    // Once it answers again, a new instance can still be set up.
+    store
+        .execute_for_test("ALTER TABLE gone RENAME TO users")
+        .await
+        .unwrap();
+    let registered = post_json(&register, &origin, Some(&cookie), person).await;
+    assert!(registered.status().is_success());
+    server.abort();
+    let _ = std::fs::remove_dir_all(root);
+}
+
 async fn open_mode_ignores_token_and_login_sets_cookie_body() {
     let (store, root) = test_store().await;
     let hub = Hub::new();

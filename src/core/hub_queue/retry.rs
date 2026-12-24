@@ -1,8 +1,27 @@
 //! Authoritative turn retry: re-dispatches the last prompt using its proven
 //! original dispatch origin and the retrying caller as trigger.
 
+use std::borrow::Cow;
+
 use super::*;
 use crate::prompt_origin::{DeliveryOrigin, RequestCaller, compute_dispatch_origin};
+
+/// What a retry of the last turn has to do.
+pub enum Retry {
+    Nothing,
+    /// The first prompt never reached the agent, so it still waits.
+    SendHead,
+    /// The prompt came back and waits under this ID.
+    SendQueued(String),
+    /// Send the last prompt again, under a message ID that the same retry
+    /// always gets.
+    Again {
+        text: String,
+        content: Vec<serde_json::Value>,
+        cmid: String,
+        origin: Option<DeliveryOrigin>,
+    },
+}
 
 impl Hub {
     /// Overlay "Retry" for an errored/crashed turn: re-run the last user prompt
@@ -19,15 +38,50 @@ impl Hub {
         caller: &RequestCaller,
         resolved_original: Option<(String, DeliveryOrigin)>,
     ) {
-        if self.is_managed_child(session_id) || self.is_automation_run(session_id) {
+        if self.refuses_actor(session_id, None) {
             return;
+        }
+        match self.plan_retry(session_id, caller, resolved_original) {
+            Retry::Nothing => {}
+            Retry::SendHead => self.drain_head(session_id, true, true, Some(caller)),
+            Retry::SendQueued(id) => self.request_send_queued(session_id, &id, caller),
+            Retry::Again {
+                text,
+                content,
+                cmid,
+                origin,
+            } => {
+                let trigger = DeliveryOrigin::from_caller(caller);
+                let _ = self.force_submit_with_provenance(
+                    session_id,
+                    text,
+                    content,
+                    Some(cmid),
+                    true,
+                    origin,
+                    trigger,
+                );
+                self.drain_head(session_id, true, true, Some(caller));
+            }
+        }
+    }
+
+    /// Find the prompt to retry, for whoever has the queue of the session.
+    pub fn plan_retry(
+        &self,
+        session_id: &str,
+        caller: &RequestCaller,
+        resolved_original: Option<(String, DeliveryOrigin)>,
+    ) -> Retry {
+        if self.is_managed_child(session_id) || self.is_automation_run(session_id) {
+            return Retry::Nothing;
         }
         let trigger = DeliveryOrigin::from_caller(caller);
         let (prompt, mut content, status, retry_cmid, already_queued, original_origin) = {
             let sessions = self.inner.sessions.lock();
             let Some(s) = sessions.get(session_id) else {
                 tracing::warn!(session = %session_id, "retry_turn: unknown session — no-op");
-                return;
+                return Retry::Nothing;
             };
             let Some(last_user_seq) = s.log.iter().rev().find_map(|envelope| {
                 let Event::Update { update } = &envelope.event else {
@@ -41,9 +95,7 @@ impl Hub {
             }) else {
                 // Startup can fail before the first prompt reaches the native
                 // agent. That prompt is still queued, with its original origin.
-                drop(sessions);
-                self.drain_head(session_id, true, true, Some(caller));
-                return;
+                return Retry::SendHead;
             };
             // Before text-only echoes collapse to a string, strip a pending
             // delegation carrier by its original cmid. Retry uses a new
@@ -78,16 +130,23 @@ impl Hub {
             } else {
                 base_cmid
             };
-            if s.in_flight
-                || s.queue
+            let queue = if self.actor_has_rows(session_id) {
+                let Some((queue, _)) = self.actor_rows(session_id) else {
+                    return Retry::Nothing;
+                };
+                Cow::Owned(queue)
+            } else {
+                Cow::Borrowed(&s.queue)
+            };
+            if self.waiting(s).in_flight
+                || queue
                     .iter()
                     .any(|message| message.cmid.as_deref() == Some(retry_cmid.as_str()))
             {
                 tracing::info!(session = %session_id, "retry_turn: identical retry already pending — no-op");
-                return;
+                return Retry::Nothing;
             }
-            let already_queued = s
-                .queue
+            let already_queued = queue
                 .iter()
                 .find(|message| {
                     if echoed_cmid.is_some() && message.cmid == echoed_cmid {
@@ -111,12 +170,11 @@ impl Hub {
         };
         if prompt.trim().is_empty() && content.is_empty() {
             tracing::warn!(session = %session_id, ?status, "retry_turn: no prior prompt to retry — no-op");
-            return;
+            return Retry::Nothing;
         }
         if let Some(id) = already_queued {
             tracing::info!(session = %session_id, "retry_turn: rejected prompt already queued — sending it without duplication");
-            self.request_send_queued(session_id, &id, caller);
-            return;
+            return Retry::SendQueued(id);
         }
         if let Err(reference) = self.restore_externalized_images(&mut content) {
             tracing::warn!(session = %session_id, ?status, %reference, "retry_turn: attachment no longer stored — not retrying");
@@ -133,18 +191,14 @@ impl Hub {
                     ),
                 );
             }
-            return;
+            return Retry::Nothing;
         }
         tracing::info!(session = %session_id, ?status, prompt_len = prompt.len(), blocks = content.len(), "retry_turn: re-submitting last prompt");
-        let _ = self.force_submit_with_provenance(
-            session_id,
-            prompt,
+        Retry::Again {
+            text: prompt,
             content,
-            Some(retry_cmid),
-            true,
-            original_origin,
-            trigger,
-        );
-        self.drain_head(session_id, true, true, Some(caller));
+            cmid: retry_cmid,
+            origin: original_origin,
+        }
     }
 }

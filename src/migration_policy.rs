@@ -12,6 +12,14 @@ use sha2::Digest as _;
 
 const PUBLISHED_POSTGRES_MIGRATIONS: &[(&str, &str)] = &[
     (
+        "0160_session_purges.sql",
+        "4d6ff53ec8d707d3a893ece1242a9d7fcfa5e70fb017de561924d0a16e90c01e",
+    ),
+    (
+        "0159_library_moved.sql",
+        "a52f555610f9e7a8b596cc4955e6361b7bbbd2a9ab8eb53c7cec863e181c3ea5",
+    ),
+    (
         "0158_provider_account_unobserved_files.sql",
         "c752bc224362b733fba772be20015b3f0471d3dd7331079cdcf667670dc601b9",
     ),
@@ -513,6 +521,14 @@ const PUBLISHED_POSTGRES_MIGRATIONS: &[(&str, &str)] = &[
     ),
 ];
 const PUBLISHED_SQLITE_MIGRATIONS: &[(&str, &str)] = &[
+    (
+        "0132_session_purges.sql",
+        "77f97dad156bc73d4aa6c99567ec9dad8f74244f6469726d254f75c2fe3f3cf0",
+    ),
+    (
+        "0131_library_moved.sql",
+        "3ed6d73166837412062a1ef5eae0e058362e5378bf01b6999cde076b8c6b2325",
+    ),
     (
         "0130_provider_account_unobserved_files.sql",
         "c752bc224362b733fba772be20015b3f0471d3dd7331079cdcf667670dc601b9",
@@ -1453,6 +1469,10 @@ const PUBLISHED_EVALS_SQLITE_MIGRATIONS: &[(&str, &str)] = &[
     (
         "0003_evals_read_vela.sql",
         "e9d7eb9a284ada132f04f3aaf854eccf134090eca6dcf0166392311a7fcae056",
+    ),
+    (
+        "0004_session_cache_events.sql",
+        "d4de81c498f8451fc7ec180a9a467f76e52ca4172d3c270ee56ed1bfb318f144",
     ),
 ];
 

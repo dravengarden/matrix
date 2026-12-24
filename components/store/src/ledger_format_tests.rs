@@ -41,6 +41,26 @@ fn release_metadata_declares_these_formats() {
     );
 }
 
+#[test]
+fn a_kind_is_released_with_the_next_number_or_is_provisional() {
+    let (first, second) = (PROVISIONAL, PROVISIONAL + 1);
+    let kinds = [2, 3, first, second];
+    assert!(is_sequence(&kinds, 3));
+    // The next release reads one of the others.
+    assert!(is_sequence(&[2, 3, first, 4], 4));
+    for (wrong, reader) in [
+        (kinds, 2),
+        (kinds, 4),
+        ([2, 3, first, 5], 5),
+        ([2, 3, first, 4], 3),
+        ([2, 3, 3, first], 4),
+        ([2, 3, first, first], 3),
+        ([1, 2, 3, first], 3),
+    ] {
+        assert!(!is_sequence(&wrong, reader), "{wrong:?} {reader}");
+    }
+}
+
 /// Fails when the writer starts to create a schema this check does not know.
 #[test]
 fn a_serving_ledger_is_read_without_changing_it() {

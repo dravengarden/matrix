@@ -125,14 +125,8 @@ impl Hub {
 
     #[must_use]
     pub fn pending_scheduled_drafts(&self, session_id: &str) -> usize {
-        self.inspect_session(session_id, |session| {
-            session
-                .drafts
-                .iter()
-                .filter(|draft| draft.schedule.is_some())
-                .count()
-        })
-        .unwrap_or(0)
+        self.inspect_session(session_id, |session| self.schedules(session).len())
+            .unwrap_or(0)
     }
 
     /// Submit a prompt no human sent (call notice, peer notice, scheduled wakeup).
@@ -189,10 +183,11 @@ impl Hub {
         if self.initial_prompt_auto_trashed(s, cmid) {
             return PromptProgress::Stopped(Status::Crashed);
         }
-        if s.queue.iter().any(|m| m.cmid.as_deref() == Some(cmid)) {
+        if self.has_in_queue(s, |queued| queued == cmid) {
             return PromptProgress::Queued;
         }
-        let busy = s.in_flight || matches!(s.meta.status, Status::Busy | Status::Starting);
+        let busy =
+            self.waiting(s).in_flight || matches!(s.meta.status, Status::Busy | Status::Starting);
         let echo = s
             .log
             .iter()
@@ -200,7 +195,9 @@ impl Hub {
         let Some(echo) = echo else {
             // Dispatched but not echoed: still starting, or the dispatch
             // never reached the worker (a preflight requeue or failure).
-            let dispatched = s.dispatched_cmids.iter().any(|p| p.cmid == cmid)
+            let leaves = self.actor_sends(s, cmid);
+            let dispatched = leaves
+                || s.dispatched_cmids.iter().any(|p| p.cmid == cmid)
                 || s.dispatched_origins
                     .get(cmid)
                     .is_some_and(|record| !record.undelivered_retired);
@@ -208,7 +205,8 @@ impl Hub {
             // this prompt already echoed and finished before a later Busy
             // turn. Only an un-echoed dispatch in this process's current
             // epoch is conclusive; otherwise let the durable reader decide.
-            let echo_absent = s.reached_start
+            let echo_absent = leaves
+                || s.reached_start
                 || s.dispatched_cmids
                     .iter()
                     .any(|p| p.cmid == cmid && p.epoch == s.in_flight_epoch && !p.echoed);

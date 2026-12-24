@@ -122,6 +122,18 @@ impl LocalCas {
         })
     }
 
+    /// Pin an Object that was published before, without writing or reading it.
+    pub(super) fn pin(&self, digest: &str) -> Result<ObjectRef> {
+        let _dir = self.snapshot_pin()?;
+        let pin = self.object(digest)?;
+        pin.lock_shared()?;
+        Ok(ObjectRef {
+            root: self.root.clone(),
+            digest: digest.to_owned(),
+            pin,
+        })
+    }
+
     pub(super) fn check_home(&self, object: &ObjectRef) -> Result<()> {
         ensure!(object.root == self.root, "object staged in another Home");
         // A restore can replace the directory at the same pathname while

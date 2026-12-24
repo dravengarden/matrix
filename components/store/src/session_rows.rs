@@ -105,6 +105,21 @@ pub fn generation(db: &Connection, session: &str) -> Result<Option<u64>> {
         .optional()?)
 }
 
+/// All sessions that the actor owns, and whether each has an item. One without
+/// has an empty queue, because an item and its place there are one commit.
+///
+/// # Errors
+/// When the ledger cannot be read.
+pub fn owned(db: &Connection) -> Result<Vec<(String, bool)>> {
+    let mut query = db.prepare(
+        "SELECT session_id, EXISTS(
+             SELECT 1 FROM core_session_items AS item WHERE item.session_id=owner.session_id)
+         FROM core_session_owners AS owner WHERE owner='actor'",
+    )?;
+    let ids = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(ids.collect::<rusqlite::Result<_>>()?)
+}
+
 /// The actor owns the session from this commit on.
 ///
 /// # Errors
@@ -280,6 +295,22 @@ pub fn set_prompt(
     )?;
     ensure!(changed == 1, "unknown prompt");
     Ok(())
+}
+
+/// Whether the turn of this prompt ended, so that its text is gone.
+///
+/// # Errors
+/// When the ledger cannot be read.
+pub fn ended(db: &Connection, key: PromptKey<'_>) -> Result<bool> {
+    let stage: Option<String> = db
+        .query_row(
+            "SELECT stage FROM core_session_prompts
+             WHERE session_id=? AND generation=? AND epoch=?",
+            params![key.session, key.generation, key.epoch],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(stage.as_deref() == Some(Stage::Ended.code()))
 }
 
 /// Which prompts count as a use of their message ID. One that returned never

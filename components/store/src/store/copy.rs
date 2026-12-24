@@ -55,6 +55,7 @@ const TABLES: &[&str] = &[
     "draft_document_tombstones",
     "draft_document_purged_ops",
     "folder_trash_only_receipts",
+    "library_moved",
     "core_security_authority",
     "cardea_operation_capacity",
     "cardea_operations",
@@ -79,6 +80,7 @@ const TABLES: &[&str] = &[
     "external_passkey_ceremonies",
     "session_folders",
     "sessions",
+    "session_purges",
     "session_agents",
     "session_reservations",
     "session_draft_transfers",
@@ -220,6 +222,9 @@ const TABLES: &[&str] = &[
     "p10_profile_bindings",
 ];
 
+/// The main database keeps this table as well. Its rows are copied there, and
+/// the first start takes them over.
+const CACHE_EVENTS: &str = "session_cache_events";
 const EVAL_LEDGER_TABLES: &[&str] = &[
     "eval_facts",
     "eval_digests",
@@ -671,6 +676,7 @@ async fn check_source(snapshot: &mut PgConnection) -> Result<SourceEras> {
         (&["session_work_leases"][..], 156_i64),
         (&["provider_account_restores"][..], 157_i64),
         (&["provider_account_unobserved_files"][..], 158_i64),
+        (&["library_moved"][..], 159_i64),
     ] {
         let missing = tables.iter().all(|name| !available.contains(*name));
         if missing
@@ -711,6 +717,21 @@ async fn check_source(snapshot: &mut PgConnection) -> Result<SourceEras> {
     Ok(eras)
 }
 
+/// Once the library has moved, the rows here are old.
+async fn check_library(snapshot: &mut PgConnection, eras: &SourceEras) -> Result<()> {
+    if eras.skips("library_moved") {
+        return Ok(());
+    }
+    let marks: i64 = sql::query_scalar("SELECT COUNT(*) FROM library_moved")
+        .fetch_one(snapshot)
+        .await?;
+    anyhow::ensure!(
+        marks == 0,
+        "store-copy cannot copy folders and drafts that have moved to the home ledger"
+    );
+    Ok(())
+}
+
 async fn copy_snapshot(
     source: &mut PgConnection,
     main: &mut SqliteConnection,
@@ -732,7 +753,7 @@ async fn copy_snapshot(
     )?;
     require_tables(
         &sqlite_tables(evals).await?,
-        EVAL_LEDGER_TABLES.iter().copied(),
+        EVAL_LEDGER_TABLES.iter().copied().chain([CACHE_EVENTS]),
         "evals.sqlite",
     )?;
 
@@ -752,6 +773,7 @@ async fn copy_snapshot(
         moved == 0,
         "store-copy cannot copy transcripts that have moved to the home ledger: {moved} sessions"
     );
+    check_library(&mut snapshot, &eras).await?;
 
     let mut main_tx = sql::begin_conn(main)
         .await
@@ -1595,7 +1617,7 @@ mod tests {
                 .unwrap();
                 require_tables(
                     &sqlite_tables(&mut evals).await.unwrap(),
-                    EVAL_LEDGER_TABLES.iter().copied(),
+                    EVAL_LEDGER_TABLES.iter().copied().chain([CACHE_EVENTS]),
                     "evals.sqlite",
                 )
                 .unwrap();

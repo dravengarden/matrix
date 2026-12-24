@@ -145,6 +145,14 @@ impl Seen {
         *self.0.entry(case.to_owned()).or_default() += times;
     }
 
+    /// Go on after four rounds only while a case is missing.
+    pub(super) fn enough(&self, round: u64, cases: &[&str]) -> bool {
+        round >= 4
+            && cases
+                .iter()
+                .all(|case| self.0.get(*case).is_some_and(|times| *times > 0))
+    }
+
     /// Every one of these cases came up.
     pub(super) fn require(&self, cases: &[&str]) {
         println!("seen {:?}", self.0);
@@ -470,8 +478,26 @@ pub(super) fn new_draft(folder: &str) -> DraftChange {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_folder_goes_alone_and_comes_back_like_today_over_random_changes() {
+    const CASES: &[&str] = &[
+        "trashed",
+        "sessions by project",
+        "placed sessions",
+        "moved_folders",
+        "moved_drafts",
+        "undone",
+        "drafts back",
+        "Folder is already in Trash",
+        "not allowed to change this folder",
+        "Not allowed to move another user's session in this folder",
+        "This folder Trash action was already undone",
+        "Undo receipt does not match this folder",
+        "Not allowed to restore another user's drafts",
+    ];
     let mut seen = Seen::default();
-    for seed in 0..4 {
+    for seed in 0..20 {
+        if seen.enough(seed, CASES) {
+            break;
+        }
         let (old, new) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let mut pair = Box::pin(Pair::new(old.path(), new.path())).await;
         let mut random = StdRng::seed_from_u64(seed);
@@ -573,21 +599,7 @@ async fn a_folder_goes_alone_and_comes_back_like_today_over_random_changes() {
         );
         assert_eq!(kept[0][0], "0");
     }
-    seen.require(&[
-        "trashed",
-        "sessions by project",
-        "placed sessions",
-        "moved_folders",
-        "moved_drafts",
-        "undone",
-        "drafts back",
-        "Folder is already in Trash",
-        "not allowed to change this folder",
-        "Not allowed to move another user's session in this folder",
-        "This folder Trash action was already undone",
-        "Undo receipt does not match this folder",
-        "Not allowed to restore another user's drafts",
-    ]);
+    seen.require(CASES);
 }
 
 /// Sessions and drafts of two owners in one shared folder, with folders of both.

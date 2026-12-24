@@ -12,6 +12,7 @@ use super::writer::Observed;
 use crate::actor_ledger::{CoreTx, HomeWriter, RecoveryEvidence, Startup};
 use crate::agent_model::Event;
 
+mod anchors;
 mod crash;
 mod decided;
 mod deletes;
@@ -23,11 +24,14 @@ mod ledger;
 mod legacy_projection;
 mod lifetime;
 mod lineage;
+mod moving;
 mod notices;
 mod position;
 mod projection;
+mod purges;
 mod readers;
 mod reads;
+mod returning;
 mod writer;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

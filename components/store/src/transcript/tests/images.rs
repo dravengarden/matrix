@@ -146,6 +146,26 @@ async fn an_image_that_only_the_ledger_names_is_kept() {
     assert!(!fixture.exists(&unnamed), "named by neither");
 }
 
+/// As a started Controller has it: it only knows where the ledger is.
+#[tokio::test]
+async fn a_located_ledger_is_asked_once_it_is_in_use() {
+    let fixture = Fixture::new().await;
+    let home = fixture.dir.path().join("home");
+    fixture.store.locate_transcripts(home).await.unwrap();
+    // There is no ledger yet, and nobody has to ask it.
+    let unnamed = fixture.old_image(3);
+    fixture.sweep().await;
+    assert!(!fixture.exists(&unnamed));
+
+    let (named, unnamed) = (fixture.old_image(1), fixture.old_image(2));
+    fixture.store.expect_ledger_images().await.unwrap();
+    fixture.sweep().await;
+    assert!(fixture.exists(&unnamed), "the ledger is missing");
+    store(&fixture.ledger(), "row", naming(&named).into());
+    fixture.sweep().await;
+    assert!(fixture.exists(&named) && !fixture.exists(&unnamed));
+}
+
 #[tokio::test]
 async fn an_unreadable_ledger_deletes_nothing() {
     let fixture = Fixture::new().await;
@@ -177,6 +197,7 @@ async fn an_unreadable_ledger_deletes_nothing() {
 #[tokio::test]
 async fn an_image_named_right_after_the_read_is_kept() {
     let fixture = Fixture::new().await;
+    fixture.store.expect_ledger_images().await.unwrap();
     let ledger = fixture.ledger();
     // The first event waited two days for the ledger, with its pin. The second
     // comes during the sweep and names an image of two days ago.

@@ -987,37 +987,11 @@ async fn connect_incidents(
     }
 }
 
-async fn serve_axum(
-    (bind, home_config, home_files): (SocketAddr, Option<PathBuf>, home_domains::Files),
-    data_dir: PathBuf,
-    state: Arc<AppState>,
-    shutdown_tx: watch::Sender<bool>,
-    mirror: Option<Mirror>,
-    intake_config: external_intake::Config,
-    lifetime: &mut PersistenceLifetime,
-) -> anyhow::Result<()> {
-    startup_phases::done("runtime");
-    let home = open_home_service(home_config.as_deref(), &state).await?;
-    lifetime.connect_ledger(home.as_deref(), &state).await;
-    let home_domains = start_home_actors(home.as_deref(), &state, home_files).await;
-    agents::policy::install(&state);
-    agents::startup(&state).await;
-    provider_accounts::browser::install_observer(&state.accounts);
-    standalone_browsers::start(&state.accounts);
-    session_maintenance::start(&state);
-    session_maintenance::crashed_workers::start(&state);
-    session_reclaim::listen_for_wakes(&state);
-    memory_reclaim::start(&state);
-    let secure_transport = Arc::new(secure_transport::SecureTransport::new(
-        state
-            .store
-            .clone()
-            .context("Device authentication requires durable storage")?,
-        state.public_origins.as_ref().clone(),
-    )?);
-    start_session_recovery(&state);
-    let setup = prepare_admin_setup(&state, data_dir.clone()).await?;
-    let auth_state = ProductAuthState {
+fn product_auth_state(
+    state: &AppState,
+    setup: Arc<crate::admin::AdminSetupState>,
+) -> ProductAuthState {
+    ProductAuthState {
         service_config: state.service_config.clone(),
         hub: state.hub.clone(),
         store: state.store.clone(),
@@ -1039,8 +1013,44 @@ async fn serve_axum(
         device_authorizations: state.device_authorizations.clone(),
         device_access: state.device_access.clone(),
         capacity_runtime: state.capacity_runtime.clone(),
-    };
+    }
+}
 
+async fn serve_axum(
+    (bind, home_config, home_files): (SocketAddr, Option<PathBuf>, home_domains::Files),
+    data_dir: PathBuf,
+    state: Arc<AppState>,
+    shutdown_tx: watch::Sender<bool>,
+    mirror: Option<Mirror>,
+    intake_config: external_intake::Config,
+    lifetime: &mut PersistenceLifetime,
+) -> anyhow::Result<()> {
+    startup_phases::done("runtime");
+    let home = open_home_service(home_config.as_deref(), &state).await?;
+    lifetime.connect_ledger(home.as_deref(), &state).await;
+    let home_domains = start_home_actors(home.as_deref(), &state, home_files).await;
+    let transcript_moves = home_domains.as_ref().and_then(|domains| {
+        let (ledger, floor) = domains.ledger();
+        transcript_moves::TranscriptMoves::new(&state, ledger, floor)
+    });
+    agents::policy::install(&state);
+    agents::startup(&state).await;
+    provider_accounts::browser::install_observer(&state.accounts);
+    standalone_browsers::start(&state.accounts);
+    session_maintenance::start(&state);
+    session_maintenance::crashed_workers::start(&state);
+    session_reclaim::listen_for_wakes(&state);
+    memory_reclaim::start(&state);
+    let secure_transport = Arc::new(secure_transport::SecureTransport::new(
+        state
+            .store
+            .clone()
+            .context("Device authentication requires durable storage")?,
+        state.public_origins.as_ref().clone(),
+    )?);
+    start_session_recovery(&state);
+    let setup = prepare_admin_setup(&state, data_dir.clone()).await?;
+    let auth_state = product_auth_state(&state, setup);
     let home_layer =
         middleware::from_fn_with_state((secure_transport.clone(), home.clone()), home_transport);
     let app = Router::new()
@@ -1083,7 +1093,12 @@ async fn serve_axum(
     startup_phases::finish("routes");
 
     #[cfg(unix)]
-    let local_operator = local_operator::start(&data_dir, Arc::clone(&state), home_domains)?;
+    let local_operator = local_operator::start(
+        &data_dir,
+        Arc::clone(&state),
+        home_domains,
+        transcript_moves.clone(),
+    )?;
 
     lifetime.spawn_native_gc(&state)?;
     // Start retention only once the HTTP/WS listener exists. Its first sweep
@@ -1116,6 +1131,10 @@ async fn serve_axum(
     .context("axum serve");
     if home.is_some() {
         library::settle(state.store.as_ref(), &state.hub).await;
+    }
+    // It writes to the ledger.
+    if let Some(moves) = &transcript_moves {
+        moves.shutdown().await;
     }
     if let Some(home) = home
         && let Err(error) = home.shutdown().await

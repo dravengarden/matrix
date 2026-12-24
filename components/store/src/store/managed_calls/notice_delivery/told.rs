@@ -5,7 +5,7 @@
 use anyhow::ensure;
 
 use super::super::{Record, Request, State, matches_request};
-use super::projection::notice_tables;
+use super::projection::{Kinds, notice_tables};
 use super::{NoticeDeliveryState, Result, notice_table};
 use crate::store::{StorageBackend, Store, observed_sql as sql};
 
@@ -54,7 +54,13 @@ impl Store {
     /// The notices of a moved session that neither its answer nor its transcript
     /// has settled, oldest first.
     pub async fn waiting_notices(&self, session: &str) -> Result<Vec<String>> {
-        let each = notice_tables()
+        // The actors ask about their own.
+        let kinds = if self.notices_tell_themselves().await? {
+            Kinds::Rest
+        } else {
+            Kinds::All
+        };
+        let each = notice_tables(kinds)
             .map(|(table, ..)| {
                 format!(
                     "SELECT completion_id, created_at_ms FROM {table} \

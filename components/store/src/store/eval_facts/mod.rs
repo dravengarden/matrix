@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
+use super::turn_cache_facts::BackfillState;
 use super::{ObservedStorageMetrics, StorageBackend, Store};
 pub use copy_out::{EvalCopyCursor, EvalStoredFact, EvalUnsent};
 pub use families::{DimSpec, Family, FamilySpec};
@@ -250,9 +251,11 @@ pub(super) struct StoreObservation {
     pub(super) metrics: tokio::sync::Mutex<Option<ObservedStorageMetrics>>,
     eval_ledger: Option<EvalLedger>,
     evals_mode: AtomicU8,
+    cache_events_copied: tokio::sync::OnceCell<()>,
+    turn_cache_backfill: parking_lot::Mutex<BackfillState>,
 }
 
-enum EvalLedger {
+pub(super) enum EvalLedger {
     Postgres(sqlx::PgPool),
     Sqlite(sqlite::SqliteLedger),
 }
@@ -308,7 +311,16 @@ impl Store {
         }
     }
 
-    fn eval_ledger(&self) -> Result<&EvalLedger> {
+    /// Whether this process has copied the cache events of the main database.
+    pub(super) fn cache_events_copied(&self) -> &tokio::sync::OnceCell<()> {
+        &self.observed_storage_metrics.cache_events_copied
+    }
+
+    pub(super) fn turn_cache_backfill(&self) -> &parking_lot::Mutex<BackfillState> {
+        &self.observed_storage_metrics.turn_cache_backfill
+    }
+
+    pub(super) fn eval_ledger(&self) -> Result<&EvalLedger> {
         self.observed_storage_metrics
             .eval_ledger
             .as_ref()
@@ -375,4 +387,5 @@ macro_rules! write_ledger {
     }};
 }
 
-use {read_ledger, write_ledger};
+pub(super) use read_ledger;
+use write_ledger;

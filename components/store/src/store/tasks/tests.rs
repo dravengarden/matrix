@@ -1,8 +1,10 @@
+use std::path::Path;
+
 use rand::{Rng as _, SeedableRng as _, rngs::StdRng};
 
 use super::*;
 use crate::{
-    actor_ledger::{HomeWriter, RecoveryEvidence, Startup, WriteClass},
+    actor_ledger::{HomeWriter, Ledger, RecoveryEvidence, Startup, WriteClass},
     store::{
         background_commands::{
             AdmitBackgroundCommand, AdmitBackgroundCommandOutcome as Outcome,
@@ -197,101 +199,87 @@ fn the_commit_counts_again() {
 }
 
 #[tokio::test]
-async fn only_finished_tasks_move() {
+async fn open_tasks_move_as_they_are() {
     let dir = tempfile::tempdir().unwrap();
     let store = store(dir.path()).await;
     let ledger = home(dir.path());
     let (path, floor) = (dir.path().join("home"), dir.path().join("floor"));
-    let reads = |reader: u32| {
-        let text = format!(r#"{{"schema":1,"readerSchema":{reader}}}"#);
-        std::fs::write(&floor, text).unwrap();
-    };
+    let reader = ledger_format::WORKFLOWS;
+    std::fs::write(&floor, format!(r#"{{"schema":1,"readerSchema":{reader}}}"#)).unwrap();
     let mut rng = StdRng::seed_from_u64(1);
-    for n in 0..3 {
-        store
-            .admit_background_command(new(n, "a", 1))
-            .await
-            .unwrap();
-        let mut end = end(&mut rng, &format!("bg-{n:03}"), 5);
-        end.cleanup_state = Cleanup::Confirmed;
-        (end.enqueue_notice, end.notice_text) = (n > 0, Some("over".into()));
-        if n < 2 {
-            store.settle_background_command(end).await.unwrap();
-        }
+    let id = |n: usize| format!("bg-{n:03}");
+    for n in 0..5 {
+        let new = store.admit_background_command(new(n, ["a", "b"][n % 2], 1));
+        new.await.unwrap();
     }
-    let browser = NewBrowser {
-        browser_id: "brw-abc123".into(),
-        label: "one".into(),
-        machine_id: "host-b".into(),
-        instance_id: "i".into(),
-        start_url: None,
-        folder_id: None,
-        position: 1,
-    };
+    // Nobody knows whether the first one was sent. The second one runs, and the
+    // third one was asked to stop.
+    for n in [1, 2] {
+        let id = id(n);
+        let runs = store.mark_background_command_running(&id, 2, 99, 2);
+        runs.await.unwrap();
+    }
     store
-        .create_standalone_browser("owner", ("op", "hash"), &browser, 7)
+        .mark_background_command_stopping(&id(2), 3)
         .await
         .unwrap();
+    // The last two are over, one of them with its cleanup open.
+    for (n, cleanup) in [(3, Cleanup::Unconfirmed), (4, Cleanup::Confirmed)] {
+        let mut end = end(&mut rng, &id(n), 5);
+        end.cleanup_state = cleanup;
+        (end.enqueue_notice, end.notice_text) = (true, Some("over".into()));
+        store.settle_background_command(end).await.unwrap();
+    }
+    for (n, name) in ["brw-aaaaaa", "brw-bbbbbb"].into_iter().enumerate() {
+        let browser = NewBrowser {
+            browser_id: name.into(),
+            label: name.into(),
+            machine_id: "host-b".into(),
+            instance_id: "i".into(),
+            start_url: None,
+            folder_id: None,
+            position: 1,
+        };
+        let operation = format!("op-{n}");
+        let new = store.create_standalone_browser("owner", (&operation, "hash"), &browser, 7);
+        new.await.unwrap();
+    }
     let reset = ("request", 0);
-    let reset = store.begin_standalone_browser_reset("owner", "brw-abc123", reset);
+    let reset = store.begin_standalone_browser_reset("owner", "brw-aaaaaa", reset);
     reset.await.unwrap().unwrap();
 
-    reads(ledger_format::TASKS);
-    assert!(store.move_tasks(&path, &ledger, &floor).await.is_err());
-    reads(ledger_format::TASKS - 1);
-    let early = store.move_tasks_for_test(&path, &ledger, &floor).await;
-    assert!(early.is_err());
-    reads(ledger_format::TASKS);
-    let open = store.move_tasks_for_test(&path, &ledger, &floor).await;
-    assert!(format!("{:#}", open.unwrap_err()).contains("1 background commands"));
-    let mut last = end(&mut rng, "bg-002", 5);
-    last.cleanup_state = Cleanup::Unconfirmed;
-    store.settle_background_command(last).await.unwrap();
-    let open = store.move_tasks_for_test(&path, &ledger, &floor).await;
-    assert!(format!("{:#}", open.unwrap_err()).contains("1 background commands"));
-    let clean = store.confirm_background_command_cleanup("bg-002", 6).await;
-    assert!(clean.unwrap(), "nothing is held up by a refused move");
-    let open = store.move_tasks_for_test(&path, &ledger, &floor).await;
-    assert!(format!("{:#}", open.unwrap_err()).contains("1 browsers"));
-    let settled = store.settle_standalone_browser_reset("owner", "brw-abc123", "request", Some(1));
-    settled.await.unwrap();
+    let main = TaskTables::read_main(&store).await.unwrap();
+    let commands: Vec<_> = main
+        .commands
+        .iter()
+        .map(|entry| (entry.record.state, entry.record.is_held(), entry.told))
+        .collect();
+    assert_eq!(commands[0], (State::Starting, true, false));
+    assert_eq!(commands[1], (State::Running, true, false));
+    assert_eq!(commands[2], (State::Stopping, true, false));
+    assert_eq!((commands[3].1, commands[3].2), (true, true));
+    assert_eq!((commands[4].1, commands[4].2), (false, true));
+    // Whether a start was sent is not known. So it counts as asked.
+    assert!(main.commands.iter().all(|one| one.asked && !one.starting));
+    let pending: Vec<_> = main.browsers.iter().map(|(_, one)| one.pending()).collect();
+    assert_eq!((pending, main.receipts.len()), (vec![true, false], 2));
 
-    let main = TaskTables::read_main(&store).await.unwrap();
-    assert_eq!(main.commands.len(), 3);
-    assert_eq!((main.browsers.len(), main.receipts.len()), (1, 1));
-    let told: Vec<_> = main.commands.iter().map(|entry| entry.told).collect();
-    assert_eq!(told, [false, true, false]);
+    let hold = store.hold_notices().unwrap();
+    let moves = || store.move_notices_for_test(&hold, &path, &ledger, &floor);
     for point in ["after the mark", "before the ledger commit"] {
-        let moved = failing_at(point, store.move_tasks_for_test(&path, &ledger, &floor));
-        assert!(moved.await.is_err(), "{point}");
-        let label = format!("after {point}");
-        let update = crate::store::standalone_browsers::Update {
-            label: Some(label.clone()),
-            ..Default::default()
-        };
-        let row = store.standalone_browser("owner", "brw-abc123").await;
-        let revision = row.unwrap().unwrap().revision;
-        let changed = store.update_standalone_browser(
-            "owner",
-            (&label, "hash"),
-            ("brw-abc123", revision),
-            &update,
-            8,
-        );
-        changed.await.unwrap();
+        assert!(failing_at(point, moves()).await.is_err(), "{point}");
+        assert!(ledger.read(TaskTables::read).unwrap().commands.is_empty());
     }
-    let main = TaskTables::read_main(&store).await.unwrap();
     for _ in 0..2 {
-        store
-            .move_tasks_for_test(&path, &ledger, &floor)
-            .await
-            .unwrap();
+        moves().await.unwrap();
         assert_eq!(ledger.read(TaskTables::read).unwrap(), main);
-        let late = store.admit_background_command(new(9, "b", 9)).await;
+        let to_ask = ledger.read(|db| commands::to_reconcile(db, "host-b"));
+        assert_eq!(to_ask.unwrap().len(), 4, "the Machine is asked about each");
+        let late = store.admit_background_command(new(9, "c", 9)).await;
         assert!(late.is_err());
-        let late = store.settle_standalone_browser_reset("owner", "brw-abc123", "x", None);
-        late.await.unwrap();
-        let late = store.record_standalone_profile_revision("owner", "brw-abc123", 5);
+        let late = store.settle_background_command(end(&mut rng, &id(1), 9));
+        assert!(late.await.is_err());
+        let late = store.record_standalone_profile_revision("owner", "brw-aaaaaa", 5);
         assert!(late.await.is_err());
     }
 }

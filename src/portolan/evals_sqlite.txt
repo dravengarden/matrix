@@ -12,3 +12,4 @@ eval_session_cursors
 eval_session_rollup_days
 eval_session_rollup_dirty
 eval_user_text_keys
+session_cache_events

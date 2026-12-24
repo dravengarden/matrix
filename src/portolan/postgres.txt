@@ -75,6 +75,7 @@ folder_trash_only_receipts
 identities
 identity_link_operations
 identity_links
+library_moved
 machine_enrollment_tokens
 machines
 managed_agent_calls
@@ -159,6 +160,7 @@ session_mutation_receipts
 session_native_conversations
 session_pinned_docs
 session_policy_intents
+session_purges
 session_reservations
 session_turn_completions
 session_widget_clears

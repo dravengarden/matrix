@@ -1,3 +1,135 @@
+# The transcript switch (Stage 6)
+
+## Plan
+
+State of 2026-12-24, on top of `19ffec329`. The rules are in "Moving a transcript"
+and "Worker output of a moved session" of [spec.md](spec.md). This section says what
+exists, what is missing and in which order it is built.
+
+**Nothing has moved.** This release reads `TRANSCRIPTS` (6), so it serves sessions that
+have moved, but `WRITES` does not name the format, so every way into the ledger
+refuses. That needs two more steps, in this order: every host records a reader floor of
+6, and then a later release names the format in `WRITES`.
+
+### What exists
+
+| Part | Where |
+| --- | --- |
+| Tables, writer, durable worker positions | `transcript/sqlite.rs`, `transcript/writer.rs` |
+| Ownership: `importing=0` in the ledger decides, a mark in the main Store closes the old rows | `transcript/import.rs`, `store/transcripts.rs` |
+| Copy in steps of 1 MiB, comparison by digest, the deciding commit | `import::copy`, `import::finish` |
+| One writer for the output of a moved session, with pause, hold, Clear and fork | `store_writer/moved_lane.rs`, `src/core/moved_output.rs` |
+| Effects in the main Store after a commit, catch-up at a start | `moved_rows.rs` |
+| Reads of a moved session | The tables below |
+| The move and the way back while the Controller runs | `import/moving.rs`, `import/returning.rs`, `src/core/output_handover.rs` |
+
+### What is missing
+
+| | Gap | Why it blocks |
+| --- | --- | --- |
+| 1 | Every Machine with moved sessions needs `Frame::Replay` and the snapshot answer | A pause could last until the next connection |
+
+### The command
+
+`matrix operator transcript-moves` shows what moved and how the last run ended.
+`--to home` or `--to main` with `--count N` or `--session ID` begins a run, and
+`--stop` ends it (`transcript_moves.rs`, `transcript_moves/service.rs`).
+
+A session's worker waits at its gate, and with it the connection of its Machine. So a
+run takes one session at a time and rests two seconds between two gates. It ends by
+itself, and only a new command goes on, when a gate was held for more than a second, a
+decision got no answer in three seconds, or several sessions failed in a row. A
+session that is not idle, or whose worker has said nothing since the Controller
+started, stays and is counted. Nothing is sent to a worker for this.
+
+With 68 MB in a debug build and a fake Machine the gate was held for 36 to 106 ms on
+the way in and 149 to 401 ms on the way back, which reads all rows again.
+
+### A purge
+
+The main Store purges a session first and notes it in `session_purges`. After each
+purge pass `forget_purged_transcripts` (`store/transcripts/purges.rs`) deletes from
+the ledger what has this note, 500 rows per commit, and then its notes in the main
+Store. A pass that a crash stopped is repeated. A session that is missing without the
+note stays: the main Store can be an older copy. Rows that a fork shows stay until the
+fork goes.
+
+### A session that stays broken
+
+A held session refuses every deletion, also by the retention. When a start has tried
+it in vain, its owner can give it up:
+
+`matrix operator delete-broken-session --session ID --lose-unstored-output`
+
+"In vain" means that its history still cannot be read, while the ledger itself can, or
+that its output was held by the Controller before and is held again. The worker gets
+the stop of every deletion. No worker is started and no prompt sent. The confirmation
+is noted in the main Store, so the later purge may take a transcript that cannot be
+read; the facts of its last turns and its child conversations are then not collected.
+
+### At a start
+
+`open_persistence` finds the ledger and settles the marks right after the migrations,
+before anything reads or writes a transcript, and before the Hub is restored. So:
+
+- The SQL migrations of the main Store run before that. One that changes `events` or
+  `transcript_anchors` does not reach the rows of a moved session.
+- Until the Home is open the rows of moved sessions wait in the lane. No Machine
+  is connected then. The tables of the ledger are prepared before the first row.
+
+### The move of one session
+
+1. **Check**, without writing anything: provider, transcript, reasons against a move.
+2. **Copy** in steps, without any gate and while the Hub goes on. The store queue
+   notes from the beginning of the copy which old sequences it writes.
+3. **Verify** the copy by reading all rows again, also without a gate.
+4. **Take the gate** of the session, check that it is idle, and let the store queue
+   set aside its writes for the session. All earlier ones are stored then.
+5. **Catch up.** Only rows after the verified end are copied and compared. When an
+   older row was changed, or too much is new, the move gives up here, the
+   writes that were set aside go to the main Store, and it starts again at 2, at most three times.
+6. **One commit decides.** Then the queue hands the session to its lane, the Hub
+   counts from the ledger, and the gate opens.
+
+An error before 6 leaves everything with the Hub. When nobody can say whether 6
+happened, the session is held, and the next start asks the ledger.
+
+### The way back
+
+The same with the sides exchanged. The rows go to `events` in steps while the mark
+still hides them, and are compared. Under the gate the lane writes its last commit and
+the rest is copied. The main Store then notes "returning" in the transaction that
+makes its rows complete, the ledger gives the session up in the commit that
+decides, and the note goes. After a crash the ledger tells which it is. A
+restored older ledger cannot bring the session back to it: the note is only
+written when the main Store has everything.
+
+A return is refused while a fork reads rows that the session has cleared since,
+because only the ledger has them.
+
+### Order by provider
+
+Possible, because each session moves alone. The Hub still owns the session, so
+**no transcript has to wait for the state of its session** (Stage 7). Forks work across
+both places: a fork reads its parent where the parent is.
+
+A release names the providers it may move, and refuses all others. A session counts
+with every provider it ever used. First Codex, then Antigravity, then the smaller
+ones, each in a release of its own. `claude-code`, `matrix-pi-anthropic` and
+`claude-deepseek` are not on the list before Stage 8.
+
+Live on 2026-12-24, content only:
+
+| Provider | Sessions | Rows | MB | Largest MB |
+| --- | --- | --- | --- | --- |
+| Codex | 807 | 287,514 | 396 | 24 |
+| Antigravity | 215 | 131,929 | 1,151 | 68 |
+| Claude Code | 266 | 139,255 | 200 | 9 |
+| All others | 44 | 3,479 | 11 | 1 |
+
+`subagent_events` stay in the main Store in this slice and are written as today.
+Their second timeline in the ledger follows as a step of its own.
+
 # Queries of `events` and `transcript_anchors`
 
 Every query of the two tables outside `store/transcripts.rs`, as of the commit

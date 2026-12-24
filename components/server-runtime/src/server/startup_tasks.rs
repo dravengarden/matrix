@@ -244,6 +244,19 @@ pub fn spawn_runtime_reconciliation(
 ) -> tokio::task::JoinHandle<()> {
     // A turn whose history cannot be read is judged after that is back.
     super::startup_restore::spawn_history_recovery(hub, store, shutdown);
+    let grace = RUNTIME_RECONCILIATION_GRACE;
+    reconcile_runtimes(hub, store, machine_control, router, shutdown, grace)
+}
+
+/// [`spawn_runtime_reconciliation`] with the time that workers have to come back.
+pub(super) fn reconcile_runtimes(
+    hub: &Hub,
+    store: Option<&Store>,
+    machine_control: &Arc<MachineControl>,
+    router: &Arc<crate::runtime_router::RuntimeRouter>,
+    shutdown: &watch::Receiver<bool>,
+    grace: std::time::Duration,
+) -> tokio::task::JoinHandle<()> {
     let store = store.cloned();
     let (hub, machine_control, router, mut shutdown) = (
         hub.clone(),
@@ -251,9 +264,12 @@ pub fn spawn_runtime_reconciliation(
         Arc::clone(router),
         shutdown.clone(),
     );
+    let started = tokio::time::Instant::now();
     tokio::spawn(async move {
-        let started = tokio::time::Instant::now();
-        let mut wait = RUNTIME_RECONCILIATION_GRACE;
+        if !notices_ready(store.as_ref(), &mut shutdown).await {
+            return;
+        }
+        let mut wait = grace.saturating_sub(started.elapsed());
         let mut handoffs = lost_handoffs::LostHandoffs::default();
         loop {
             tokio::select! {
@@ -292,6 +308,18 @@ pub fn spawn_runtime_reconciliation(
             };
         }
     })
+}
+
+/// The end of a turn settles notices, so it is judged only after a Home that opens
+/// slowly has them. `false` on shutdown.
+async fn notices_ready(store: Option<&Store>, shutdown: &mut watch::Receiver<bool>) -> bool {
+    let Some(store) = store else {
+        return true;
+    };
+    tokio::select! {
+        () = store.notices_ready() => true,
+        _ = shutdown.wait_for(|stop| *stop) => false,
+    }
 }
 
 pub(super) fn runtime_machine_settled(

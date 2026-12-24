@@ -502,6 +502,12 @@ pub(in crate::server::managed_calls) async fn notify_parent_in(
     if !super::super::wait_observation::wants_notice(record) {
         return;
     }
+    // A call in the ledger told its parent together with its end.
+    if let Some(store) = store
+        && !matches!(store.calls_tell_themselves().await, Ok(false))
+    {
+        return;
+    }
     let parent = &record.placement.parent_session_id;
     if let Err(error) = hub.ensure_resident(parent, "managed_call_outcome").await {
         tracing::warn!(%error, "completion notice recipient hydration failed");

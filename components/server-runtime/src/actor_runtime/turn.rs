@@ -212,6 +212,9 @@ impl<B: PoolBackend, E: ActorPackExecutor> ActorRuntimeHost<B, E> {
                 now_ms,
                 rows,
             )?;
+            if let Some(after) = made.after.filter(|_| !receipt.replay) {
+                after();
+            }
             let reply = (!receipt.replay).then_some(made.reply);
             Ok(TurnOutcome { receipt, reply })
         })
