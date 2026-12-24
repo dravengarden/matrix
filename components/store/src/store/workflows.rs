@@ -4,6 +4,7 @@
 
 mod agent_queries;
 mod queries;
+pub mod rules;
 #[cfg(test)]
 mod tests;
 pub mod types;
