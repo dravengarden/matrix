@@ -63,6 +63,10 @@ pub struct Candidate {
     pub reasons: Vec<&'static str>,
 }
 
+/// The session, its providers, rows and bytes, and whether it moved, is
+/// cleared, copied, or changes its agent.
+type Facts = (String, String, i64, i64, bool, bool, bool, bool);
+
 fn unsigned(value: i64) -> Result<u64> {
     u64::try_from(value).context("negative stored sequence")
 }
@@ -81,7 +85,6 @@ impl Store {
     /// Outside SQLite, or when the Store cannot be read.
     pub async fn transcript_candidates(&self) -> Result<Vec<Candidate>> {
         let db = self.transcript_source()?;
-        type Facts = (String, String, i64, i64, bool, bool, bool, bool);
         let facts: Vec<Facts> = sql::query_as(
             "SELECT s.id, \
              (SELECT group_concat(provider, ',') FROM (SELECT s.provider AS provider UNION \
