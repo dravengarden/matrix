@@ -805,7 +805,10 @@ async fn a_prompt_whose_echo_the_machine_keeps_is_not_taken_for_lost() {
         say_many(&machine, 0..1_500);
         until("it is paused", async || scene.reason().is_some()).await;
         machine.echo(MOVED, "second", "second");
+        // No worker with a turn is left that could still have the prompt.
+        machine.finish(MOVED);
         machine.end_agent(MOVED);
+        assert!(scene.is_marked().await);
         scene = scene.crash().await;
 
         assert!(scene.controller.settle_handoffs(true).await, "too early");
