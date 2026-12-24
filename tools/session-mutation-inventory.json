@@ -485,7 +485,7 @@
   },
   "components/server-runtime/src/server/background_jobs/store_writer.rs": {
     "call:apply_session_metadata_batch": 2,
-    "call:mark_failed_batch": 8,
+    "call:mark_failed_batch": 9,
     "call:remove_session": 2,
     "call:set_limited_lanes": 1,
     "call:set_writer_backlog": 3,
@@ -493,6 +493,7 @@
     "store_write:Barrier": 2,
     "store_write:ClearEvents": 1,
     "store_write:FreezeLineagePrefix": 2,
+    "store_write:Moved": 1,
     "store_write:RecordOccurrence": 1,
     "store_write:SetAgentSessionId": 2,
     "store_write:SetSessionsTrashed": 2,
@@ -513,10 +514,16 @@
     "store_write:AppendEvent": 2,
     "store_write:Barrier": 2,
     "store_write:ClearEvents": 4,
-    "store_write:DeleteSession": 2,
+    "store_write:DeleteSession": 3,
     "store_write:FreezeLineagePrefix": 2,
-    "store_write:Moved": 3,
+    "store_write:Moved": 5,
     "store_write:UpdateSessionUsage": 2
+  },
+  "components/server-runtime/src/server/background_jobs/store_writer/moved_lane/hand_over.rs": {
+    "store_write:Barrier": 1,
+    "store_write:DeleteSession": 1,
+    "store_write:Moved": 4,
+    "store_write:SetSessionsTrashed": 1
   },
   "components/server-runtime/src/server/background_jobs/wakeup_writes.rs": {
     "call:upsert_wakeup": 1,
@@ -528,6 +535,9 @@
     "call:push_sequenced": 1,
     "call:put_setting": 1,
     "ordering:order_widget_write": 1
+  },
+  "components/server-runtime/src/server/broken_session.rs": {
+    "call:note_abandoned": 1
   },
   "components/server-runtime/src/server/capability_exposure.rs": {
     "call:commit_setting_locked": 1,
@@ -1144,7 +1154,8 @@
     "call:observe_origin": 1,
     "call:restore_clear": 1,
     "call:restore_pause": 1,
-    "call:settle_transcript_marks": 1
+    "call:settle_transcript_marks": 1,
+    "call:take_held_notes": 1
   },
   "components/server-runtime/src/server/startup_restore/residency.rs": {
     "setting:SESSION_CANCELLED_PROMPTS_PREFIX": 1,
@@ -1240,6 +1251,13 @@
   },
   "components/server-runtime/src/server/task_actor/browsers.rs": {
     "call:begin_delete": 1
+  },
+  "components/server-runtime/src/server/transcript_moves.rs": {
+    "call:reserve_execution_maintenance": 2,
+    "call:set_output_aside": 1
+  },
+  "components/server-runtime/src/server/transcript_moves/service.rs": {
+    "ordering:sessions": 2
   },
   "components/server-runtime/src/server/usage_api.rs": {
     "call:delete_provider_reset": 1,
@@ -2169,16 +2187,18 @@
   },
   "components/store/src/store/session_widgets/sequence.rs": {
     "call:admit_widget_write": 1,
-    "call:clear_events": 1,
     "call:delete_session": 1,
     "call:insert_session": 1,
-    "call:publish_session_widget": 2,
     "call:purge_deleted": 1,
+    "call:upsert_event_batch": 1,
+    "ordering:order_widget_write": 2
+  },
+  "components/store/src/store/session_widgets/sequence/place.rs": {
+    "call:clear_events": 1,
+    "call:publish_session_widget": 1,
     "call:record_widget_interaction": 1,
     "call:retire_widget_interactions": 1,
     "call:update_session_widget": 1,
-    "call:upsert_event_batch": 1,
-    "ordering:order_widget_write": 2,
     "sql:update:session_widget_interactions": 1
   },
   "components/store/src/store/session_work/leases.rs": {
@@ -2248,8 +2268,13 @@
   "components/store/src/store/transcripts.rs": {
     "call:begin_with": 1,
     "call:clear_key": 1,
-    "call:mark_transcript": 1,
-    "sql:delete_from:settings": 1,
+    "call:finish_return": 1,
+    "call:mark_transcript": 2,
+    "sql:delete_from:settings": 2,
+    "sql:insert_into:settings": 1
+  },
+  "components/store/src/store/transcripts/abandoned.rs": {
+    "sql:delete_from:settings": 2,
     "sql:insert_into:settings": 1
   },
   "components/store/src/store/transcripts/clears.rs": {
@@ -2264,6 +2289,17 @@
     "call:note_restore": 2,
     "sql:insert_into:settings": 1,
     "sql:update:sessions": 1
+  },
+  "components/store/src/store/transcripts/purges.rs": {
+    "ordering:sessions": 2,
+    "sql:delete_from:settings": 1
+  },
+  "components/store/src/store/transcripts/returns.rs": {
+    "sql:delete_from:events": 1,
+    "sql:delete_from:settings": 1,
+    "sql:insert_into:events": 1,
+    "sql:insert_into:settings": 1,
+    "sql:update:settings": 1
   },
   "components/store/src/store/turn_cache_facts/queries.rs": {
     "call:repair_unmetered_cache_writes": 2,
@@ -2307,8 +2343,13 @@
     "sql:update:draft_document_trash_meta": 1,
     "sql:update:draft_documents": 2
   },
-  "components/store/src/transcript/import.rs": {
+  "components/store/src/transcript/import/moving.rs": {
     "call:mark_transcript": 2
+  },
+  "components/store/src/transcript/import/returning.rs": {
+    "call:begin_return": 1,
+    "call:finish_return": 1,
+    "call:mark_transcript": 1
   },
   "src/acp.rs": {
     "call:push_tagged": 2,
@@ -2349,6 +2390,7 @@
     "call:create_session": 1,
     "call:drain_head": 2,
     "call:emit_pending": 1,
+    "call:mark_output": 1,
     "call:observe_provider_auth_recovery_transition": 1,
     "call:persist_restored_config_preferences": 1,
     "call:project_new_session": 2,
@@ -2783,8 +2825,15 @@
   "src/core/moved_output.rs": {
     "call:begin_output": 1,
     "call:mark_output": 3,
+    "call:note_held": 1,
+    "call:note_hold": 2,
     "ordering:sessions": 2,
     "store_write:Moved": 2
+  },
+  "src/core/output_handover.rs": {
+    "call:mark_output": 1,
+    "ordering:sessions": 1,
+    "store_write:Moved": 1
   },
   "src/core/output_pause.rs": {
     "call:mark_pause": 4,

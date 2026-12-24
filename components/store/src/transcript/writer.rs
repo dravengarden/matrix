@@ -585,6 +585,13 @@ impl TranscriptWriter {
         idle
     }
 
+    /// Release a session that somebody else writes from now on, with the rows
+    /// that it still changes. It has nothing unsaved.
+    pub fn give_up(&mut self, session_id: &str) -> Option<OpenBlocks> {
+        let session = self.sessions.remove(session_id)?;
+        Some(session.blocks)
+    }
+
     /// Drop a session that is about to be deleted, with everything unsaved.
     /// Returns `false`, and keeps it, while its commit is in flight.
     pub fn discard(&mut self, session_id: &str) -> bool {

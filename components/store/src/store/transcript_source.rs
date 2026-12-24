@@ -72,7 +72,7 @@ fn unsigned(value: i64) -> Result<u64> {
 }
 
 impl Store {
-    fn transcript_source(&self) -> Result<&SqliteStorage> {
+    pub(super) fn transcript_source(&self) -> Result<&SqliteStorage> {
         match &self.backend {
             StorageBackend::Sqlite(db) => Ok(db),
             StorageBackend::Postgres(_) => bail!("the ledger takes transcripts only from SQLite"),
@@ -197,6 +197,39 @@ impl Store {
             forking: forking != 0,
             advancing,
         }))
+    }
+
+    /// These rows, as far as they are there.
+    pub async fn transcript_rows_at(&self, session_id: &str, at: &[u64]) -> Result<Vec<OldRow>> {
+        let db = self.transcript_source()?;
+        let rows: Vec<(i64, i64, String)> = sql::query_as(
+            "SELECT seq, ts_ms, payload FROM events WHERE session_id = ?1 \
+             AND seq IN (SELECT value FROM json_each(?2)) ORDER BY seq",
+        )
+        .bind(session_id)
+        .bind(serde_json::to_string(at)?)
+        .fetch_all(&db.pool)
+        .await
+        .context("SELECT SQLite transcript rows again")?;
+        rows.into_iter()
+            .map(|(seq, at_ms, payload)| {
+                Ok(OldRow {
+                    seq: unsigned(seq)?,
+                    at_ms,
+                    payload,
+                })
+            })
+            .collect()
+    }
+
+    pub async fn transcript_row_count(&self, session_id: &str) -> Result<u64> {
+        let db = self.transcript_source()?;
+        let rows: i64 = sql::query_scalar("SELECT count(*) FROM events WHERE session_id = ?1")
+            .bind(session_id)
+            .fetch_one(&db.pool)
+            .await
+            .context("count SQLite transcript rows")?;
+        unsigned(rows)
     }
 
     /// The rows from `from` on, up to about `bytes` of JSON and at least one.

@@ -9,12 +9,15 @@ use super::{
 };
 use crate::{
     model::Envelope,
-    store::{StorageBackend, Store, fixtures, observed_sql as sql},
+    store::{Store, fixtures},
 };
 use anyhow::{Result, bail};
+use place::Place;
 use rand::{Rng as _, SeedableRng as _, rngs::StdRng, seq::SliceRandom as _};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
+
+pub mod place;
 
 /// Seed and digest, recorded with the tables of the main Store. A new digest
 /// means that an answer or a stored row changed.
@@ -37,9 +40,10 @@ pub const ANSWERS: [(u64, &str); 3] = [
 ///
 /// # Errors
 /// When the database fails. A refusal is an answer.
-pub async fn run(store: &Store, seed: u64) -> Result<Vec<String>> {
+pub async fn run(place: Place<'_>, seed: u64) -> Result<Vec<String>> {
     let mut run = Sequence {
-        store,
+        store: place.store,
+        place,
         rng: StdRng::seed_from_u64(seed),
         now: 1_000,
         created: 0,
@@ -65,6 +69,7 @@ pub async fn run(store: &Store, seed: u64) -> Result<Vec<String>> {
 
 struct Sequence<'a> {
     store: &'a Store,
+    place: Place<'a>,
     rng: StdRng,
     now: i64,
     created: usize,
@@ -183,8 +188,8 @@ impl Sequence<'_> {
         let extras = WriteExtras {
             before_commit: Some(&mut install),
         };
-        let store = self.store;
-        let done = store.publish_session_widget(&write, &id, &document, self.now, extras);
+        let place = self.place;
+        let done = place.publish(&write, &id, &document, self.now, extras);
         let answer = done.await.map_err(|error| error.to_string());
         if matches!(answer, Ok(PublishOutcome::Committed(_))) {
             self.published.push((write.session_id().into(), id.clone()));
@@ -195,7 +200,7 @@ impl Sequence<'_> {
     async fn update(&mut self) -> Result<String> {
         let write = self.write().await?;
         let id = self.widget_of(write.session_id());
-        let current = self.store.session_widget(write.session_id(), &id).await?;
+        let current = self.place.widget(write.session_id(), &id).await?;
         let mut revision = current.map_or(1, |widget| widget.revision);
         revision += i64::from(self.rng.gen_bool(0.1));
         let change = if self.rng.gen_bool(0.8) {
@@ -212,8 +217,8 @@ impl Sequence<'_> {
         let extras = WriteExtras {
             before_commit: Some(&mut install),
         };
-        let store = self.store;
-        let done = store.update_session_widget(&write, &id, revision, change, self.now, extras);
+        let place = self.place;
+        let done = place.update(&write, &id, revision, change, self.now, extras);
         let answer = done.await.map_err(|error| error.to_string());
         Ok(format!(
             "update: {write:?} {id} {revision} {asked} {answer:?}"
@@ -240,10 +245,10 @@ impl Sequence<'_> {
             message: format!("Message {}", self.now),
             created_at_ms: self.now,
         };
-        let done = self.store.record_widget_interaction(&write, &id, &record);
+        let done = self.place.click(&write, &id, &record);
         let answer = done.await.map_err(|error| error.to_string());
         // The next question of the request, before it queues the prompt.
-        let queue = self.store.widget_prompt_deliverable(&write, &cmid).await?;
+        let queue = self.place.deliverable(&write, &cmid).await?;
         Ok(format!("click: {write:?} {id} {cmid} {answer:?} {queue}"))
     }
 
@@ -251,9 +256,7 @@ impl Sequence<'_> {
         let write = self.write().await?;
         let id = self.widget_of(write.session_id());
         let clicks = [self.any_click(), self.any_click()];
-        self.store
-            .retire_widget_interactions(&write, &id, &clicks)
-            .await?;
+        self.place.retire(&write, &id, &clicks).await?;
         Ok(format!("retire: {write:?} {id} {clicks:?}"))
     }
 
@@ -277,25 +280,9 @@ impl Sequence<'_> {
         Ok(format!("echo: {session} {cmid}"))
     }
 
-    /// What a commit of `managed_calls/notice_delivery.rs` does to the click.
     async fn settle(&mut self) -> Result<String> {
-        const SETTLE: &str = "UPDATE session_widget_interactions SET delivery_settled = TRUE \
-             WHERE session_id = $1 AND cmid = $2";
         let (session, cmid) = (self.any_session(), self.any_click());
-        macro_rules! settle {
-            ($db:expr) => {
-                sql::query(SETTLE)
-                    .bind(&session)
-                    .bind(&cmid)
-                    .execute(&$db.pool)
-                    .await?
-                    .rows_affected()
-            };
-        }
-        let count = match &self.store.backend {
-            StorageBackend::Postgres(db) => settle!(db),
-            StorageBackend::Sqlite(db) => settle!(db),
-        };
+        let count = self.place.settle(&session, &cmid).await?;
         Ok(format!("settle: {session} {cmid} {count}"))
     }
 
@@ -304,8 +291,7 @@ impl Sequence<'_> {
         if self.gone.contains(&session) {
             return Ok(format!("clear: {session} is gone"));
         }
-        self.store.clear_events(&session, 0).await?;
-        let settled = self.store.settled_widget_generation(&session).await?;
+        let settled = self.place.clear(&session).await?;
         Ok(format!("clear: {session} {settled:?}"))
     }
 
@@ -318,9 +304,7 @@ impl Sequence<'_> {
             let id = format!("widget-{}", self.widgets);
             let write = self.store.widget_write_now(&session).await?;
             let (document, extras) = (json!({"title": "One of many"}), WriteExtras::default());
-            let done = self
-                .store
-                .publish_session_widget(&write, &id, &document, self.now, extras);
+            let done = self.place.publish(&write, &id, &document, self.now, extras);
             answers.push(match done.await {
                 Ok(PublishOutcome::Committed(widget)) => widget.handle,
                 other => format!("{:?}", other.map_err(|error| error.to_string())),
@@ -340,12 +324,13 @@ impl Sequence<'_> {
         } else {
             0
         };
+        self.place.forget(self.gone.iter()).await?;
         self.session().await?;
         Ok(format!("delete: {session} {purged}"))
     }
 
     async fn read(&mut self, session: &str) -> Result<()> {
-        let store = self.store;
+        let (store, place) = (self.store, self.place);
         let mut found = vec![format!(
             "generation {} settled {:?}",
             store.session_widget_generation(session).await?,
@@ -353,39 +338,29 @@ impl Sequence<'_> {
         )];
         let mut after = None;
         loop {
-            let page = store
-                .session_widgets(session, after.as_deref(), true, 50)
-                .await?;
+            let page = place.widgets(session, after.as_deref(), true, 50).await?;
             let Some(last) = page.last() else { break };
             after = Some(last.widget_id.clone());
             for widget in page {
                 let id = &widget.widget_id;
-                let all = store.widget_interactions(session, id, false, 5).await?;
-                let active = store.widget_interactions(session, id, true, i64::MAX);
+                let all = place.interactions(session, id, false, 5).await?;
+                let active = place.interactions(session, id, true, i64::MAX);
                 let active: Vec<_> = active.await?.into_iter().map(|click| click.cmid).collect();
                 found.push(format!("{widget:?} {all:?} {active:?}"));
             }
         }
-        let open = store.session_widgets(session, None, false, 1_000).await?;
+        let open = place.widgets(session, None, false, 1_000).await?;
         found.push(format!("open {}", open.len()));
         let click = self.any_click();
-        let known = store.widget_interaction(session, &click).await?;
+        let known = place.interaction(session, &click).await?;
         found.push(format!("{click} {known:?}"));
-        for (admission, cmid, message) in store.undelivered_widget_decisions(0).await? {
+        for (admission, cmid, message) in place.undelivered().await? {
             // As a start does it: under the admission of the record.
             let write = store.order_widget_write(&admission).await;
-            let queue = store.widget_prompt_deliverable(&write, &cmid).await?;
+            let queue = place.deliverable(&write, &cmid).await?;
             found.push(format!("undelivered {write:?} {cmid} {message} {queue}"));
         }
-        let mut images = HashSet::new();
-        match &store.backend {
-            StorageBackend::Postgres(db) => {
-                super::collect_live_widget_references_pg(&db.pool, &mut images).await?;
-            }
-            StorageBackend::Sqlite(db) => {
-                super::collect_live_widget_references_sqlite(&db.pool, &mut images).await?;
-            }
-        }
+        let images = place.images().await?;
         let mut images: Vec<_> = images.into_iter().collect();
         images.sort_unstable();
         found.push(format!("images {images:?}"));
@@ -398,12 +373,20 @@ impl Sequence<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        actor_ledger::{Connection, HomeWriter, Ledger, RecoveryEvidence, Startup},
+        store::session_widgets::home::WidgetTables,
+    };
     use std::path::Path;
 
-    async fn answers(seed: u64, url: &str, dir: &Path) -> Vec<String> {
+    async fn answers(seed: u64, url: &str, dir: &Path, ledger: Option<&Ledger>) -> Vec<String> {
         let store = Store::connect(url, dir.into()).await.unwrap();
         store.migrate().await.unwrap();
-        let lines = run(&store, seed).await.unwrap();
+        let place = Place {
+            store: &store,
+            ledger,
+        };
+        let lines = run(place, seed).await.unwrap();
         // To compare them line by line.
         if let Some(dir) = std::env::var_os("WIDGET_ANSWERS") {
             let name = Path::new(&dir).join(format!("{seed}.txt"));
@@ -468,7 +451,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("widgets.sqlite");
             let url = format!("sqlite://{}?mode=rwc", path.display());
-            found.push(answers(seed, &url, dir.path()).await);
+            found.push(answers(seed, &url, dir.path(), None).await);
         }
         // Too rare for every seed: a click that came twice.
         let twice = |line: &String| line.starts_with("click: ") && line.contains("Ok(None) true");
@@ -481,13 +464,48 @@ mod tests {
         assert_eq!(found, ANSWERS.map(|(_, digest)| digest));
     }
 
+    /// The rows and rules for the session actor give every recorded answer too.
+    #[tokio::test]
+    async fn the_recorded_answers_about_widgets_come_from_the_ledger_too() {
+        for (seed, digest) in ANSWERS {
+            let dir = tempfile::tempdir().unwrap();
+            let url = format!("sqlite://{}/main.sqlite?mode=rwc", dir.path().display());
+            let home = dir.path().join("home");
+            std::fs::create_dir(&home).unwrap();
+            let evidence = RecoveryEvidence {
+                deleted: &[],
+                revoked: &[],
+            };
+            let writer = HomeWriter::open(&home, 10, 1024, Startup::Live, evidence);
+            let ledger = Ledger::start(writer.unwrap());
+            ledger.install_core::<WidgetTables>().unwrap();
+            let lines = answers(seed, &url, dir.path(), Some(&ledger)).await;
+            let count = |db: &str, table: &str| -> i64 {
+                let db = Connection::open(dir.path().join(db)).unwrap();
+                let count = format!("SELECT count(*) FROM {table}");
+                db.query_row(&count, [], |row| row.get(0)).unwrap()
+            };
+            assert_eq!(count("main.sqlite", "session_widgets"), 0);
+            assert!(count("home/home.sqlite3", "core_widgets_documents") > 0);
+            // Each Object is held by one document, and every other was let go.
+            let held = "core_objects WHERE domain='widgets'";
+            let large = "core_widgets_documents WHERE object IS NOT NULL";
+            assert!(count("home/home.sqlite3", held) > 0);
+            assert_eq!(
+                count("home/home.sqlite3", held),
+                count("home/home.sqlite3", large)
+            );
+            assert_eq!(recorded(seed, &lines), digest, "seed {seed}");
+        }
+    }
+
     #[tokio::test]
     #[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
     async fn postgres_widget_answers_are_unchanged() {
         let url = std::env::var("MATRIX_TEST_POSTGRES_URL").expect("isolated database URL");
         let dir = tempfile::tempdir().unwrap();
         let (seed, digest) = ANSWERS[0];
-        let lines = answers(seed, &url, dir.path()).await;
+        let lines = answers(seed, &url, dir.path(), None).await;
         assert_eq!(recorded(seed, &lines), digest);
     }
 }

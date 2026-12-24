@@ -13,6 +13,8 @@ const OWN: &[&str] = &[
     // The interface, and the import that reads the old rows.
     "store/transcripts.rs",
     "store/transcript_source.rs",
+    // The way back, which writes them behind the mark.
+    "store/transcripts/returns.rs",
 ];
 
 /// How often each file names the tables. Lower a number, or remove the line,
