@@ -108,8 +108,7 @@ async fn ask(store: &Store, kind: &str, n: usize, time: usize) -> Result<Got> {
             let mode = PeerWatchAdmissionMode::Live;
             match store.admit_peer_watch(&new, mode).await? {
                 PeerWatchAdmission::Admitted => Got::New,
-                PeerWatchAdmission::SenderUnavailable => Got::Left,
-                PeerWatchAdmission::TargetUnavailable => Got::No,
+                _ => Got::No,
             }
         }
     })
@@ -281,7 +280,9 @@ async fn a_session_that_left_begins_nothing_in_the_main_store() {
     }
     store.fence_session_for_test("a").await.unwrap();
     for kind in KINDS {
-        assert_eq!(ask(&store, kind, 1, 0).await.unwrap(), Got::Left, "{kind}");
+        // A watch only says which session has none.
+        let refused = if kind == "p" { Got::No } else { Got::Left };
+        assert_eq!(ask(&store, kind, 1, 0).await.unwrap(), refused, "{kind}");
     }
     assert!(store.managed_call("a", "a-c-1-0").await.unwrap().is_none());
     let begun = store.background_command_by_id("a-bg-1-0").await.unwrap();

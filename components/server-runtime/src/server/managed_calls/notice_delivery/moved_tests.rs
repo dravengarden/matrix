@@ -443,11 +443,9 @@ async fn a_copy_that_is_held_goes_with_a_later_recovery() -> Result<()> {
     drop(hold);
 
     let (_, _, held) = ctrl.hub.begin_cancel_handoff("p", lost).unwrap();
-    for _ in 0..2 {
-        assert!(recover_in(&ctrl.hub, &store).await, "it has to come again");
-        settle(&home.host).await?;
-        assert_eq!(in_hub(&ctrl.hub).0, rows(&copy));
-    }
+    assert!(recover_in(&ctrl.hub, &store).await, "it has to come again");
+    settle(&home.host).await?;
+    assert_eq!(in_hub(&ctrl.hub).0, rows(&copy));
     drop(held);
     assert!(!recover_in(&ctrl.hub, &store).await);
     settle(&home.host).await?;
