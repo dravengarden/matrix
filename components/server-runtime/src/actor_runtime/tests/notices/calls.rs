@@ -291,13 +291,14 @@ impl Pair {
                 self.store
                     .mark_call_notice_unknown(parent, &notice, "dispatch_unconfirmed", None, now)
                     .await?;
+                let (actor, turn) = (format!("session:{parent}"), format!("lose/{now}"));
                 let turn = Turn {
                     component: Some("fake-session"),
                     input: json!(Does::Lose(notice)),
                     ..request(
                         self.host.ledger().epoch(),
-                        &format!("session:{parent}"),
-                        &format!("lose/{now}"),
+                        &actor,
+                        &turn,
                         0,
                     )
                 };

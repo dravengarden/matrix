@@ -27,6 +27,7 @@ pub mod outcome;
 mod recovery;
 mod refused_child;
 mod registration;
+pub use recovery::recover;
 use refused_child::release_refused_child;
 use registration::{classify_registration_error, reserve_child};
 

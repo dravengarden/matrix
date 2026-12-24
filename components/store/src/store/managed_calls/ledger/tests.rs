@@ -399,17 +399,17 @@ async fn a_killed_move_leaves_all_calls_or_none() {
     }
 }
 
+/// Write and commit, or leave no trace.
+fn write(ledger: &Ledger, write: impl Fn(&Tx<'_>) -> Result<()> + Send + 'static) -> Result<()> {
+    ledger.write(WriteClass::Control, |home| home.core::<CallTables, _>(write))
+}
+
 /// Another call may have changed the rows between the decision and its commit.
 #[test]
 fn the_commit_looks_again() {
     let dir = tempfile::tempdir().unwrap();
     let ledger = home(dir.path());
     ledger.install_core::<CallTables>().unwrap();
-    let write = |write: &dyn Fn(&Tx<'_>) -> Result<()>| {
-        ledger.write(WriteClass::Control, |home| {
-            home.core::<CallTables, _>(write)
-        })
-    };
     let new = |ids: [&str; 4]| {
         let (record, request) = managed_call(ids, "look", true, 1);
         Entry {
@@ -425,15 +425,16 @@ fn the_commit_looks_again() {
     };
     let one = new(["a", "c1", "k1", "r1"]);
     let two = new(["a", "c2", "k2", "r2"]);
-    write(&|tx| admit(tx, &one)).unwrap();
+    let put = |entry: Entry| move |tx: &Tx<'_>| admit(tx, &entry);
+    write(&ledger, put(one.clone())).unwrap();
     for taken in [
         ["a", "c1", "k9", "r9"],
         ["a", "c9", "k1", "r9"],
         ["a", "c9", "k9", "r1"],
     ] {
-        assert!(write(&|tx| admit(tx, &new(taken))).is_err(), "{taken:?}");
+        assert!(write(&ledger, put(new(taken))).is_err(), "{taken:?}");
     }
-    write(&|tx| admit(tx, &two)).unwrap();
+    write(&ledger, put(two.clone())).unwrap();
     // Both reviews want to run for the same input. The second one is told so.
     let said = |entry: &Entry| {
         ledger
@@ -442,17 +443,25 @@ fn the_commit_looks_again() {
     };
     let (first, second) = (said(&one), said(&two));
     assert_eq!((first.call.as_str(), second.call.as_str()), ("c1", "c2"));
-    write(&|tx| reserve(tx, &one.record, "input", &first)).unwrap();
-    assert!(write(&|tx| reserve(tx, &two.record, "input", &second)).is_err());
+    let take = |entry: &Entry, said: &Source| {
+        let (entry, said) = (entry.clone(), said.clone());
+        move |tx: &Tx<'_>| reserve(tx, &entry.record, "input", &said)
+    };
+    write(&ledger, take(&one, &first)).unwrap();
+    assert!(write(&ledger, take(&two, &second)).is_err());
     let second = said(&two);
     assert_eq!(second.call, "c1");
-    write(&|tx| reserve(tx, &two.record, "input", &second)).unwrap();
-    assert!(write(&|tx| forget(tx, "c1")).is_err());
+    write(&ledger, take(&two, &second)).unwrap();
+    assert!(write(&ledger, |tx| forget(tx, "c1")).is_err());
     let mut ended = one.clone();
     ended.record = managed_call_in(&one.record, State::Failed, 2);
-    write(&|tx| change(tx, 1, &ended)).unwrap();
-    assert!(write(&|tx| change(tx, 1, &ended)).is_err());
-    write(&|tx| forget(tx, "c1")).unwrap();
+    let end = || {
+        let ended = ended.clone();
+        move |tx: &Tx<'_>| change(tx, 1, &ended)
+    };
+    write(&ledger, end()).unwrap();
+    assert!(write(&ledger, end()).is_err());
+    write(&ledger, |tx| forget(tx, "c1")).unwrap();
     assert!(ledger.read(|db| reads::one(db, "c1")).unwrap().is_none());
     assert_eq!(
         said(&two).call,
