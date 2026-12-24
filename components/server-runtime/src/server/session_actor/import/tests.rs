@@ -831,7 +831,7 @@ async fn a_session_with_a_running_turn_stays_until_that_is_over() {
         .unwrap();
     desk.moves().to_hub(S).await.unwrap();
     assert_eq!(desk.owned(), None);
-    desk.nothing_left();
+    assert_eq!(desk.sent(), 1, "only the prompt that ran");
     desk.end().await;
 }
 
