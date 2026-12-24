@@ -1,0 +1,289 @@
+//! A session goes to its actor and back while Controllers start, stop and are
+//! killed. Every Controller here begins as `serve` does, and moves the session
+//! as the operator's endpoint does.
+use std::os::unix::process::ExitStatusExt as _;
+use std::path::PathBuf;
+use std::process::Stdio;
+
+use serde_json::{Value, json};
+
+use super::*;
+use crate::matrix_session_rules::session::Command as Rule;
+use crate::prompt_origin::RequestCaller;
+use crate::server::actor_commands::{ActorCommand, Answer};
+use crate::server::session_actor::service::runs::SessionMoves;
+use crate::session_rows::Gate as SessionGate;
+use crate::store::preferences::faults::KILL_AT;
+
+/// The only Provider whose sessions may move.
+const CODEX: &str = "codex";
+const ACCOUNT: &str = "00000000-0000-4000-8000-000000000001";
+const DIR: &str = "MATRIX_TEST_SESSION_MOVES_DIR";
+const TO: &str = "MATRIX_TEST_SESSION_MOVES_TO";
+
+/// A release that runs the actors of sessions.
+async fn runs(dir: &Path, machine: &Machine) -> HubController {
+    serve_as(dir, machine, true, true).await
+}
+
+/// The operator's endpoint, in a release and on a host that move sessions.
+fn moves(controller: &HubController, dir: &Path) -> Arc<SessionMoves> {
+    let floor = dir.join("sessions-floor.json");
+    let reader = crate::ledger_format::SESSIONS;
+    let text = json!({"schema": 1, "readerSchema": reader}).to_string();
+    std::fs::write(&floor, text).unwrap();
+    let home = &controller.served.as_ref().unwrap().home;
+    let actors = Arc::clone(home.service.sessions.as_ref().unwrap());
+    let gate = SessionGate::switched(floor);
+    SessionMoves::new(Arc::clone(controller.state()), actors, gate)
+}
+
+/// What the run did.
+async fn run(moves: &Arc<SessionMoves>, request: Value) -> Value {
+    let request = serde_json::from_value(request).unwrap();
+    moves.start(request).await.unwrap();
+    until("the run ends", async || {
+        !moves.status()["run"]["ended"].is_null()
+    })
+    .await;
+    moves.status()["run"].clone()
+}
+
+async fn shifts(controller: &HubController, dir: &Path, to: &str) {
+    let moves = moves(controller, dir);
+    let done = run(&moves, json!({"to": to, "sessions": [MOVED]})).await;
+    assert_eq!(done["moved"], json!([MOVED]), "{done}");
+    assert_eq!(done["ended"], "done");
+    moves.shutdown().await;
+}
+
+/// The message IDs of what waits, for a client.
+fn items(controller: &HubController) -> [Vec<String>; 2] {
+    let (queue, drafts) = (controller.hub())
+        .queue_and_drafts(MOVED, |_| true)
+        .expect("the session is there");
+    [queue, drafts].map(|rows| rows.into_iter().filter_map(|row| row.cmid).collect())
+}
+
+/// Two sessions with a transcript in the ledger, whose queues are paused.
+async fn seeded(dir: &Path, machine: &Machine) {
+    let controller = HubController::start(dir, machine).await;
+    for id in [MOVED, OTHER] {
+        let named = |meta: &mut crate::core::SessionMeta| {
+            meta.provider_account_id = ACCOUNT.to_owned().try_into().unwrap();
+        };
+        controller.add_changed_session(CODEX, id, named).await;
+    }
+    controller.end(End::Release).await;
+}
+
+async fn prepared(dir: &Path, machine: &Machine) {
+    let controller = serve(dir, machine, true).await;
+    shift(&controller, dir, "home").await;
+    let hub = controller.hub();
+    assert!(hub.ensure_resident(MOVED, "test").await.unwrap());
+    hub.set_paused(MOVED, true);
+    controller.submit(MOVED, "waits", "waits").await;
+    let draft = ("a draft".to_owned(), Some("draft".to_owned()));
+    let caller = RequestCaller::Person;
+    hub.add_draft(MOVED, draft.0, Vec::new(), draft.1, &caller);
+    assert_eq!(items(&controller), waiting());
+    assert!(hub.store_barrier().unwrap().await.unwrap().unwrap());
+    controller.end(End::Release).await;
+}
+
+fn waiting() -> [Vec<String>; 2] {
+    [vec!["waits".to_owned()], vec!["draft".to_owned()]]
+}
+
+/// What the main Store has in the rows that the owner of the queue writes.
+fn stored(dir: &Path) -> (String, String, Option<String>) {
+    let db = Connection::open(dir.join("matrix.sqlite")).unwrap();
+    let query = "SELECT queue, drafts, (SELECT value FROM settings
+         WHERE key='session_ledger:session:' || sessions.id) FROM sessions WHERE id=?";
+    db.query_row(query, [MOVED], |row| {
+        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+    })
+    .unwrap()
+}
+
+/// Nothing leaves in this time, also from the timers of a start.
+async fn nothing_leaves(machine: &Machine, before: usize) {
+    assert_eq!(machine.settled().await.len(), before, "something was sent");
+}
+
+/// A person takes the draft out through whoever has the session.
+async fn remove_draft(controller: &HubController) {
+    let hub = controller.hub();
+    let (_, drafts) = hub.queue_and_drafts(MOVED, |_| true).unwrap();
+    let id = hub.actor_item(MOVED, &drafts[0].id);
+    let command = ActorCommand {
+        session: MOVED.into(),
+        op: format!("test/{}", uuid::Uuid::new_v4()),
+        rule: Rule::RemoveDraft { id },
+        text: None,
+        request: None,
+        again: false,
+    };
+    let commands = &controller.state().session_maintenance.commands;
+    let said = commands.give(command).await;
+    assert!(matches!(said, Answer::Done { .. }), "{said:?}");
+}
+
+/// Its actor has the session, over restarts of every kind. A release without
+/// actors leaves it alone. It comes back with what the actor made of it.
+#[test]
+fn a_session_stays_with_its_actor_over_restarts_and_comes_back() {
+    let directory = tempfile::tempdir().unwrap();
+    let (dir, machine) = (directory.path(), Machine::default());
+    process(seeded(dir, &machine));
+    process(prepared(dir, &machine));
+    process(async {
+        let controller = runs(dir, &machine).await;
+        assert!(!controller.hub().is_actor_session(MOVED));
+        shifts(&controller, dir, "home").await;
+        assert!(controller.hub().is_actor_session(MOVED));
+        assert_eq!(items(&controller), waiting());
+        nothing_leaves(&machine, 0).await;
+        controller.end(End::Crash).await;
+    });
+    let old = stored(dir);
+    assert!(old.2.as_deref().is_some_and(|mark| mark.contains("moved")));
+    for how in [End::Release, End::Crash] {
+        gone(dir);
+        process(async {
+            let controller = runs(dir, &machine).await;
+            let hub = controller.hub();
+            assert!(hub.is_actor_session(MOVED) && !hub.is_left_out(MOVED));
+            assert!(!hub.is_actor_session(OTHER));
+            assert_eq!(items(&controller), waiting());
+            assert_eq!(hub.actor_view(MOVED).unwrap().queue.len(), 1);
+            nothing_leaves(&machine, 0).await;
+            controller.end(how).await;
+        });
+        assert_eq!(stored(dir), old, "nobody writes the old rows");
+    }
+    gone(dir);
+    process(async {
+        let controller = serve(dir, &machine, true).await;
+        let hub = controller.hub();
+        assert!(hub.is_left_out(MOVED) && hub.session_info(MOVED).is_none());
+        assert!(hub.session_info(OTHER).is_some());
+        nothing_leaves(&machine, 0).await;
+        controller.end(End::Release).await;
+    });
+    assert_eq!(stored(dir), old);
+    gone(dir);
+    process(async {
+        let controller = runs(dir, &machine).await;
+        remove_draft(&controller).await;
+        shifts(&controller, dir, "main").await;
+        assert!(!controller.hub().is_actor_session(MOVED));
+        assert_eq!(items(&controller), [waiting()[0].clone(), Vec::new()]);
+        nothing_leaves(&machine, 0).await;
+        controller.end(End::Crash).await;
+    });
+    assert_eq!(stored(dir).2, None);
+    gone(dir);
+    process(async {
+        let controller = runs(dir, &machine).await;
+        let hub = controller.hub();
+        assert!(!hub.is_actor_session(MOVED) && !hub.is_left_out(MOVED));
+        assert_eq!(items(&controller), [waiting()[0].clone(), Vec::new()]);
+        // It does not go again by itself, but a person can name it.
+        let moves = moves(&controller, dir);
+        let done = run(&moves, json!({"to": "home", "count": 5})).await;
+        assert_eq!(done["moved"], json!([]), "{done}");
+        shifts(&controller, dir, "home").await;
+        let already = run(&moves, json!({"to": "home", "sessions": [MOVED]})).await;
+        assert_eq!(
+            (&already["already"], &already["ended"]),
+            (&json!(1), &json!("done"))
+        );
+        nothing_leaves(&machine, 0).await;
+        controller.end(End::Release).await;
+    });
+    gone(dir);
+}
+
+/// The process that a kill ends.
+#[test]
+#[ignore = "the child process of the test below"]
+fn child() {
+    let dir = PathBuf::from(std::env::var_os(DIR).expect(DIR));
+    let to = std::env::var(TO).expect(TO);
+    let machine = Machine::default();
+    process(async {
+        let controller = runs(&dir, &machine).await;
+        shifts(&controller, &dir, &to).await;
+        unreachable!("the kill comes first");
+    });
+}
+
+fn killed(dir: &Path, to: &str, point: &str) {
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([&format!("{module}::child"), "--exact", "--ignored"])
+        .env(DIR, dir)
+        .env(TO, to)
+        .env(KILL_AT, point)
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    assert_eq!(status.signal(), Some(9), "{to}, {point}: {status}");
+}
+
+/// Whatever step a kill hits, one side has the session with everything in it,
+/// nothing is sent, and the same move works afterwards.
+#[test]
+fn a_kill_at_any_step_of_a_move_leaves_a_whole_session() {
+    // The step, and whether the actor has the session after it.
+    let there = [
+        ("after the session mark", false),
+        ("after the session commit", true),
+    ];
+    let back = [
+        ("after the session export", true),
+        ("after the return mark", true),
+        ("after the return commit", false),
+    ];
+    let steps = there.map(|step| ("home", step)).into_iter();
+    for (to, (point, actor)) in steps.chain(back.map(|step| ("main", step))) {
+        let directory = tempfile::tempdir().unwrap();
+        let (dir, machine) = (directory.path(), Machine::default());
+        process(seeded(dir, &machine));
+        process(prepared(dir, &machine));
+        if to == "main" {
+            process(async {
+                let controller = runs(dir, &machine).await;
+                shifts(&controller, dir, "home").await;
+                controller.end(End::Release).await;
+            });
+        }
+        gone(dir);
+        killed(dir, to, point);
+        for start in 0..2 {
+            gone(dir);
+            process(async {
+                let controller = runs(dir, &machine).await;
+                let hub = controller.hub();
+                let case = format!("{to}, {point}, start {start}");
+                assert_eq!(hub.is_actor_session(MOVED), actor, "{case}");
+                assert!(!hub.is_left_out(MOVED), "{case}");
+                assert_eq!(items(&controller), waiting(), "{case}");
+                nothing_leaves(&machine, 0).await;
+                controller.end(End::Crash).await;
+            });
+        }
+        gone(dir);
+        process(async {
+            let controller = runs(dir, &machine).await;
+            let other = if actor { "main" } else { "home" };
+            shifts(&controller, dir, other).await;
+            assert_eq!(items(&controller), waiting());
+            nothing_leaves(&machine, 0).await;
+            controller.end(End::Release).await;
+        });
+        gone(dir);
+    }
+}

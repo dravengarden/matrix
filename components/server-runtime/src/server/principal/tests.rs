@@ -7,7 +7,9 @@ use crate::ledger_format::{self, LedgerState};
 use crate::server::{
     capability_exposure::test_support::{OWNER_ID, register},
     doc_translation,
-    home_admission_http::startup::{OpenedHomeAdmission, netmap_fixture, open_from_config_json},
+    home_admission_http::startup::{
+        Disconnect, OpenedHomeAdmission, netmap_fixture, open_from_config_json, open_with_sessions,
+    },
     peer_notices,
     session_context::rollover,
     session_trash, superagent,
@@ -43,6 +45,14 @@ fn floor(dir: &Path) -> PathBuf {
 }
 
 pub(in crate::server) async fn open(dir: &Path) -> OpenedHomeAdmission {
+    open_with(dir, None).await
+}
+
+/// With a Hub, the Home runs the actors of its sessions.
+pub(in crate::server) async fn open_with(
+    dir: &Path,
+    sessions: Option<crate::core::Hub>,
+) -> OpenedHomeAdmission {
     let config = json!({
         "schema": "dravengarden.matrix.home-admission/v1", "home_id": "home",
         "state_dir": state(dir), "daily_budget_cap_minor": 10, "owner_keys": [OWNER_KEY],
@@ -51,7 +61,13 @@ pub(in crate::server) async fn open(dir: &Path) -> OpenedHomeAdmission {
     let config = serde_json::to_vec(&config).unwrap();
     // Its keys need most of a stack in a debug build. A task starts on an empty
     // one, also when the test is deep in its own calls.
-    let opened = async move { open_from_config_json(&config, Arc::new(|_| Ok(()))).await };
+    let opened = async move {
+        let disconnect: Disconnect = Arc::new(|_| Ok(()));
+        match sessions {
+            Some(hub) => open_with_sessions(&config, disconnect, hub).await,
+            None => open_from_config_json(&config, disconnect).await,
+        }
+    };
     tokio::spawn(opened).await.unwrap().unwrap()
 }
 
