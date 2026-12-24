@@ -22,6 +22,8 @@ use crate::session_rows::Gate as SessionGate;
 use crate::store::fixtures::leave_one_connection;
 use crate::store::preferences::faults::KILL_AT;
 
+mod widgets;
+
 /// The only Provider whose sessions may move.
 const CODEX: &str = "codex";
 const ACCOUNT: &str = "00000000-0000-4000-8000-000000000001";
