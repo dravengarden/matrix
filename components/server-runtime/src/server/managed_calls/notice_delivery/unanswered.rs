@@ -1,7 +1,6 @@
 //! A notice that was handed over and never showed up in its session.
 use super::{
-    Hub, LiveNotice, NoticeDeliveryState, Store, carry_out, decision,
-    decision::Live as _,
+    Hub, LiveNotice, NoticeDeliveryState, Store, carry_out, decision, decision::Live as _,
 };
 use crate::store::CallNoticeDelivery;
 

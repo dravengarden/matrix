@@ -160,10 +160,7 @@ async fn a_refused_notice_goes_back_and_is_submitted_again() {
         request.initiator,
         request.explicit,
     );
-    parent
-        .state()
-        .hub
-        .set_status(PARENT, Status::Running, None);
+    parent.state().hub.set_status(PARENT, Status::Running, None);
     assert_eq!(
         parent.notice().await,
         (NoticeDeliveryState::Enqueued, None),
