@@ -659,3 +659,28 @@ async fn the_heads_of_many_sessions_are_read_quickly() -> Result<()> {
     assert!(took < Duration::from_millis(500), "{took:?}");
     Ok(())
 }
+
+#[tokio::test]
+async fn a_session_remembers_its_transfers_and_an_ended_one_never_opens_again() -> Result<()> {
+    let dir = tempdir()?;
+    let host = sessions(dir.path()).await?;
+    let set = |session: &'static str, id: &'static str, record: &'static str, ended: bool| {
+        host.ledger()
+            .core::<SessionTables, _>(crate::actor_ledger::WriteClass::Control, move |tx| {
+                rows::set_transfer(tx, session, id, record, ended)
+            })
+    };
+    set(S, "t2", "two", false).await?;
+    set(S, "t1", "one", false).await?;
+    set("another", "t1", "other", false).await?;
+    let open = || host.ledger().read(|db| rows::open_transfers(db, S));
+    let row = |id: &str, record: &str| (id.to_owned(), record.to_owned());
+    assert_eq!(open()?, [row("t1", "one"), row("t2", "two")]);
+    set(S, "t1", "one, ended", true).await?;
+    assert_eq!(open()?, [row("t2", "two")]);
+    assert!(set(S, "t1", "open again", false).await.is_err());
+    let known = |id: &'static str| host.ledger().read(move |db| rows::transfer(db, S, id));
+    assert_eq!(known("t1")?.as_deref(), Some("one, ended"));
+    assert_eq!(known("t3")?, None);
+    Ok(())
+}
