@@ -50,15 +50,15 @@ fn origin(from: &DeliveryOrigin) -> Origin {
     }
 }
 
-fn kind(cmid: Option<&str>) -> Kind {
+/// What a prompt with this message ID is.
+#[must_use]
+pub fn prompt_kind(cmid: Option<&str>) -> Kind {
     let Some(cmid) = cmid else {
         return Kind::Prompt;
     };
     if cmid.starts_with(crate::superagent::PROMPT_PREFIX) {
         Kind::Supervised
-    } else if cmid.starts_with(crate::agent_model::WAKEUP_PREFIX)
-        || cmid.starts_with(crate::agent_model::SCHED_PREFIX)
-    {
+    } else if super::hub_queue::is_timer(cmid) {
         Kind::Timer
     } else if crate::agent_model::is_runtime_reserved_notice_cmid(cmid) {
         Kind::Notice
@@ -338,7 +338,7 @@ impl Hub {
                 new: New {
                     id: prompt.attempt.clone(),
                     cmid: own.map(str::to_owned),
-                    kind: kind(own),
+                    kind: prompt_kind(own),
                     text: if empty { Text::Empty } else { Text::Given },
                 },
                 origin: prompt.origin.as_ref().map(origin),

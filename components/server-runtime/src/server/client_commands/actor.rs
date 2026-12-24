@@ -244,7 +244,11 @@ impl Client<'_> {
         } else {
             self.op("submit")
         };
-        let new = self.new_item(&op, Kind::Prompt, Text::Given);
+        let kind = match prompt.again {
+            true => crate::core::prompt_kind(self.cmid),
+            false => Kind::Prompt,
+        };
+        let new = self.new_item(&op, kind, Text::Given);
         let (origin, by) = (prompt.origin, actor_commands::by(self.caller));
         let now = place == Place::Now;
         let rule = if place == Place::Back {
@@ -470,7 +474,7 @@ impl Client<'_> {
             crate::server::colocated_preparation::retry_admitted(state, session);
             return true;
         }
-        if let Err(error) = state.supervisor.prepare_session(session) {
+        if let Err(error) = super::retry::prepare(state, self.caller, session, resolved.as_ref()) {
             return self.refuse(&format!("command failed: {error}"));
         }
         let done = match state.hub.plan_retry(session, self.caller, resolved) {
