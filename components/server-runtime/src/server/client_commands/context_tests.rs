@@ -21,7 +21,7 @@ async fn two(provider: &str) -> Desk {
     desk
 }
 
-async fn post<T: serde::de::DeserializeOwned, F: Future<Output = Response>>(
+pub(super) async fn post<T: serde::de::DeserializeOwned, F: Future<Output = Response>>(
     desk: &Desk,
     session: &str,
     body: Value,

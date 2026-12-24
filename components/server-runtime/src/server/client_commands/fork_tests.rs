@@ -1,12 +1,16 @@
 //! Copies of a session, taken from both kinds of sessions.
+use super::contexts::post;
 use super::*;
 use crate::{
     server::{
         client_commands::folder_actor,
-        session_context::fork::{admit_point, finish_duplicate_session},
+        session_context::fork::{self, admit_point, finish_duplicate_session},
     },
     session_context::NextAgent,
 };
+use axum::http::StatusCode;
+
+use crate::core::{ForkRecord, ForkState, PersistenceHealth, StoreSink};
 
 /// Add the session that the product creates for a copy, on a release of the
 /// catalog, whose options the copy checks its own against.
@@ -20,6 +24,8 @@ async fn add_copy(fixture: &Fixture, id: &str, provider: &str) {
         provider,
         false,
     );
+    let like = fixture.state.hub.session_info(HUB).unwrap().meta;
+    meta.provider_account_id = like.provider_account_id;
     meta.provider_version = version;
     meta.provider_generation_digest = digest;
     add_meta(fixture, meta).await;
@@ -88,6 +94,182 @@ async fn a_copy_of_an_actors_session_is_like_one_of_the_hubs() {
             copies.push((free, busy, drafts, hub.config_preferences(&copy)));
         }
         assert_eq!(copies[0], copies[1], "{provider}");
+        desk.host.shutdown().await.unwrap();
+    }
+}
+
+/// Two sessions with an answer in a turn that is over, over a Hub whose writes
+/// reach the main Store as in a Controller.
+async fn with_a_store(account: &str, provider: &str) -> (Desk, tokio::sync::watch::Sender<bool>) {
+    let health = Arc::new(PersistenceHealth::default());
+    let (sink, writes) = StoreSink::channel(4096, health.clone());
+    let fixture = document_fixture_with_hub(Hub::with_store(Some(sink))).await;
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    tokio::spawn(crate::server::background_jobs::run_store_writer_with_acks(
+        fixture.state.store.as_ref().unwrap().clone(),
+        writes,
+        health,
+        stopped,
+        Some(fixture.state.hub.store_ack_sink()),
+    ));
+    let desk = Desk::with(fixture, account, provider).await;
+    for session in [HUB, ACTOR] {
+        desk.hub().set_agent_session_id(session, "native".into());
+        for (kind, text) in [("user", "question"), ("agent", "answer")] {
+            let update = json!({"sessionUpdate": format!("{kind}_message_chunk"),
+                "content": {"type": "text", "text": text}});
+            desk.hub()
+                .push(session, crate::agent_model::Event::Update { update });
+        }
+    }
+    (desk, stop)
+}
+
+/// The sessions that a client sees.
+fn sessions(desk: &Desk) -> usize {
+    desk.hub().session_list().len()
+}
+
+/// What a copy has, without the names that only say which session it is of.
+fn copied(desk: &Desk, copy: &str, source: &str) -> Value {
+    let hub = desk.hub();
+    assert!(!hub.is_actor_session(copy), "a copy starts in the Hub");
+    let meta = hub.session_info(copy).unwrap().meta;
+    assert_eq!(meta.forked_from.as_deref(), Some(source));
+    let value = desk.value(copy);
+    assert_eq!(value["queue"], json!([]));
+    let drafts = value["drafts"].as_array().unwrap().iter();
+    let drafts: Vec<_> = drafts
+        .map(|row| {
+            let cmid = row["cmid"].as_str().unwrap();
+            assert!(cmid.starts_with(&format!("fork-draft:{source}:")));
+            json!([row["text"], row["origin"], row["schedule"]])
+        })
+        .collect();
+    json!([
+        meta.title,
+        meta.provider,
+        drafts,
+        hub.config_preferences(copy)
+    ])
+}
+
+/// The whole of a copy, from the request to the session that it makes. The
+/// Provider needs no login here, so that a session can be made without one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_over_http_is_the_same_for_both_kinds_of_sessions() {
+    const PROVIDER: &str = "test-native";
+    let (mut desk, stop) = with_a_store("default", PROVIDER).await;
+    let state = Arc::clone(&desk.fixture.state);
+    let mut package = crate::server::agents::tests_support::package("codex");
+    package.manifest.id = PROVIDER.into();
+    package.manifest.authentication.required = false;
+    let fingerprint = package.contract_fingerprint.clone();
+    let (version, digest) = state.provider_catalog.install_fixture_package(package);
+    let meta = desk.hub().session_info(HUB).unwrap().meta;
+    let project = meta.workspace_id.unwrap();
+    let inventory = json!({
+        "workspaces": [{"id": project, "display_name": project,
+            "canonical_path": meta.workspace_source_path}],
+        "plugins": [{"plugin_id": PROVIDER, "plugin_version": version, "state": "active",
+            "generation_digest": digest, "contract_fingerprint": fingerprint}],
+    });
+    let machine = format!(
+        "INSERT INTO machines(id, display_name, connection_mode, platform, architecture, \
+         status, inventory) VALUES ('{0}', '{0}', 'outbound_wss', 'linux', 'x86_64', 'online', \
+         '{inventory}')",
+        meta.machine_id
+    );
+    let store = state.store.as_ref().unwrap();
+    store.execute_for_test(&machine).await.unwrap();
+
+    let mut seen = Vec::new();
+    for source in [HUB, ACTOR] {
+        for command in [
+            json!({"type": "rename_session", "title": "mine"}),
+            json!({"type": "add_draft", "text": "one", "cmid": "d1"}),
+            submit("a"),
+            submit("b"),
+        ] {
+            assert!(desk.ask(source, &command).await, "{command}");
+        }
+        let (before, others) = (desk.seen(source), sessions(&desk));
+        while desk.left.try_recv().is_ok() {}
+        let request = json!({"operation": "copy", "provider": PROVIDER});
+        let mut copies = Vec::new();
+        for _ in 0..2 {
+            let (status, body) = post(&desk, source, request.clone(), fork::duplicate).await;
+            assert_eq!(status, StatusCode::CREATED, "{source}: {body}");
+            let body: Value = serde_json::from_str(&body).unwrap();
+            copies.push(body["session_id"].as_str().unwrap().to_owned());
+        }
+        assert_eq!(copies[0], copies[1], "a repeat gives the same copy");
+        assert_eq!(sessions(&desk), others + 1);
+        assert_eq!(desk.seen(source), before, "the source keeps what waits");
+        let edge = store.lineage_edge(&copies[0]).await.unwrap().unwrap();
+        assert_eq!(edge.parent_session_id, source);
+        assert!(desk.left.try_recv().is_err(), "a copy sends nothing");
+        seen.push((copied(&desk, &copies[0], source), edge.before_seq));
+    }
+    assert_eq!(seen[0], seen[1], "left is the Hub, right the actor");
+    assert_eq!(seen[0].0[0], json!("mine (copy)"));
+    assert_eq!(seen[0].0[2][0][0], json!("one"));
+    assert!(seen[0].1 > 0, "it has the conversation");
+    stop.send_replace(true);
+    desk.host.shutdown().await.unwrap();
+}
+
+/// A native fork waits for the turn and the queue. One whose session exists but
+/// was not finished is finished by a repeat of the request.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_native_fork_over_http_is_the_same_for_both_kinds_of_sessions() {
+    let account = "00000000-0000-4000-8000-000000000001";
+    for provider in ["codex", "claude-code"] {
+        let (mut desk, stop) = with_a_store(account, provider).await;
+        let state = Arc::clone(&desk.fixture.state);
+        let mut seen = Vec::new();
+        for source in [HUB, ACTOR] {
+            let draft = json!({"type": "add_draft", "text": "one", "cmid": "d1"});
+            assert!(desk.ask(source, &draft).await);
+            assert!(desk.ask(source, &submit("a")).await);
+            let (before, others) = (desk.seen(source), sessions(&desk));
+            let request = |operation: &str| json!({"operation": operation});
+            let (status, busy) = post(&desk, source, request("busy"), fork::fork).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{busy}");
+            assert!(busy.contains("finish its turn and queue"), "{busy}");
+            assert_eq!(sessions(&desk), others, "nothing is made");
+
+            let copy = format!("fork-of-{source}");
+            add_copy(&desk.fixture, &copy, provider).await;
+            let (thread, generation) = desk.hub().snapshot_native_source_identity(source).unwrap();
+            let record = ForkRecord {
+                staged_agent: None,
+                source_agent_no: None,
+                source_session_id: source.into(),
+                source_agent_session_id: thread,
+                message_id: None,
+                point: None,
+                before_seq: Some(2),
+                source_context_generation: generation,
+                config: Some(serde_json::Map::new()),
+                operation: "fork".into(),
+                state: ForkState::Staging,
+            };
+            state.hub.stage_fork(&copy, &record);
+            for _ in 0..2 {
+                let (status, body) = post(&desk, source, request("fork"), fork::fork).await;
+                assert_eq!(status, StatusCode::OK, "{provider} {source}: {body}");
+                let body: Value = serde_json::from_str(&body).unwrap();
+                assert_eq!(body["session_id"], json!(copy));
+            }
+            assert_eq!(sessions(&desk), others + 1);
+            assert_eq!(desk.seen(source), before);
+            let record = desk.hub().session_fork(&copy).unwrap();
+            assert_eq!(record.state, ForkState::Pending);
+            seen.push((busy, copied(&desk, &copy, source)));
+        }
+        assert_eq!(seen[0], seen[1], "{provider}");
+        stop.send_replace(true);
         desk.host.shutdown().await.unwrap();
     }
 }
