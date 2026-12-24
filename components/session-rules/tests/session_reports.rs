@@ -189,6 +189,53 @@ fn a_prompt_that_the_worker_already_has_holds_the_queue() {
     assert_eq!(decide(&over.state, own), Err(Refusal::NotCurrent));
 }
 
+/// Neither a request, which passes a pause, nor a prompt that was on its way when
+/// the ledger was copied.
+#[test]
+fn a_session_that_a_person_left_to_its_actor_sends_nothing_before_they_resume() {
+    let asked = Command::SendNow {
+        id: "b".into(),
+        by: Origin::Owner,
+        command: Some("send b".into()),
+    };
+    let pause = Command::Pause { on: true };
+    let old = after([pause, submit("b"), submit("c"), asked]);
+    assert_eq!(old.sent.as_ref().unwrap().stage, Stage::Leaving);
+    // What was asked for waits, because the prompt came back.
+    let back = Command::Returned {
+        epoch: old.sent.as_ref().unwrap().epoch,
+        keeps_request: true,
+        passes: true,
+        reason: None,
+    };
+    let waits = decide(&old, back).unwrap().state;
+    assert!(waits.sent.is_none() && waits.queue[0].request.is_some());
+    for (before, stage) in [(&old, Some(Stage::Unconfirmed)), (&waits, None)] {
+        let held = decide(before, Command::AfterHold).unwrap();
+        assert_eq!(sent(&held), [""; 0]);
+        let ended = Effect::CommandEnded {
+            command: "send b".into(),
+        };
+        // The one on its way ended its request when it left.
+        assert_eq!(held.effects.contains(&ended), stage.is_none());
+        let held = held.state;
+        assert_eq!(held.sent.as_ref().map(|sent| sent.stage), stage);
+        assert!(held.paused && held.queue.iter().all(|item| item.request.is_none()));
+        assert_eq!(decide(&held, Command::AfterHold).unwrap().state, held);
+        for by in [Drain::Automatic, Drain::Retry, Drain::RepeatedRequest] {
+            let drain = Command::Drain {
+                by,
+                row: None,
+                revive: true,
+            };
+            assert_eq!(sent(&decide(&held, drain).unwrap()), [""; 0], "{by:?}");
+        }
+        let resumed = decide(&held, Command::Pause { on: false }).unwrap();
+        // The other one waits until its own prompt has an end.
+        assert_eq!(sent(&resumed).len(), usize::from(stage.is_none()));
+    }
+}
+
 /// H3 and H17.
 #[test]
 fn a_session_reserved_for_the_trash_sends_nothing() {

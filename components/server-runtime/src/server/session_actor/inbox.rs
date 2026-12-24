@@ -14,7 +14,8 @@ use crate::{
     core::MANAGED_CALL_CMID_PREFIX,
     matrix_session_rules::{
         session::{
-            Command as Rule, Context, Event, Facts, Input, LeaseAsk, NoticeRow, Refusal, State,
+            Command as Rule, Context, Event, Facts, Input, LeaseAsk, NoticeRow, Refusal, Sent,
+            Stage, State,
         },
         work::{Answer, Command as ToSession, LeaseState, NoticeState, Refusal as NoWork, Work},
     },
@@ -38,14 +39,17 @@ struct Ended {
 }
 
 impl Ended {
-    /// Only a clear word counts as "not sent".
-    fn rule(&self, epoch: u64) -> Rule {
+    /// Only a clear word counts as "not sent", and only for a prompt that still
+    /// `leaves`: the actor of a held session already knows that it may have left
+    /// before this ledger was copied, which the lane cannot see.
+    fn rule(&self, epoch: u64, leaves: bool) -> Rule {
         let says = |name| self.result.get(name).and_then(Value::as_bool);
         match self.outcome.as_str() {
             "applied" => Rule::Delivered {
                 epoch,
                 from_seq: self.result.get(dispatch::FROM_SEQ).and_then(Value::as_u64),
             },
+            _ if !leaves => Rule::Unconfirmed { epoch },
             "not_applied" if says(dispatch::DROPPED) == Some(true) => Rule::Dropped { epoch },
             "not_applied" => Rule::Returned {
                 epoch,
@@ -390,7 +394,11 @@ impl SessionActor {
                 else {
                     return Ok(Decision::keep(done()));
                 };
-                (turn(generation, None)?, ended.rule(epoch), None)
+                let turn = turn(generation, None)?;
+                let sent = turn.before.sent.as_ref();
+                let leaves = |sent: &Sent| sent.epoch == epoch && sent.stage == Stage::Leaving;
+                let rule = ended.rule(epoch, sent.is_some_and(leaves));
+                (turn, rule, None)
             }
             Delivered::Message { from, payload } => {
                 let command = Message::deserialize(&payload)?.command;

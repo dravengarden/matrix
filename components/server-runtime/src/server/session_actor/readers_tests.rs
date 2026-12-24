@@ -116,6 +116,12 @@ const OWN: &[(&str, Why, &str)] = &[
 const STORED: &[(&str, &str)] = &[
     // A child that never started, whose actor does not retire it.
     ("components/store/src/store/session_trash.rs", "SELECT"),
+    // Counts for a person who settles what a start left out. No text.
+    ("components/store/src/store/session_marks/hold.rs", "SELECT"),
+    (
+        "components/store/src/store/session_marks/settle.rs",
+        "SELECT",
+    ),
     // Notices of a session at a start, which move with the leases.
     (
         "components/server-runtime/src/server/managed_calls/notice_delivery.rs",

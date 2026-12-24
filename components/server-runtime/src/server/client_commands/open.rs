@@ -16,6 +16,10 @@ pub fn open_session_command(
     // interrupted, the client shows the "last turn was interrupted — send
     // a message to start a new one" bar and no spinner; submitting a
     // message revives it via the drain. Exited sessions also stay asleep.
+    if state.hub.is_left_out(&session_id) {
+        // Only to read. The list says why it does not run.
+        return Ok(());
+    }
     let meta = state.hub.session_info(&session_id).map(|info| info.meta);
     let terminal_provider_error = meta.as_ref().is_some_and(|meta| {
         meta.status == Status::Crashed

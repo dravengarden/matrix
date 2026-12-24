@@ -154,7 +154,7 @@ impl Desk {
             store.locate_transcripts(home.clone()).await.unwrap();
         }
         let home = self.dir.path().join("home");
-        store.settle_session_marks(Some(home)).await.unwrap();
+        store.settle_session_marks(Some(home), None).await.unwrap();
         let (stop, stopped) = watch::channel(false);
         let (hub, writer) = hub_of(&store, stopped);
         restore_hub_from_store(&store, &hub).await.unwrap();

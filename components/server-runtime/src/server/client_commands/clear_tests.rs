@@ -137,6 +137,11 @@ async fn a_clear_holds_the_queue_until_the_transcript_is_empty() {
     assert_eq!(first.unwrap().text, "text of a");
     let sent = || test.desk.state().sent.and_then(|sent| sent.item.cmid);
     until("the actor sends it", || sent().as_deref() == Some("a")).await;
+    // The Hub shows it only after the actor has it.
+    until("the Hub shows it", || {
+        test.desk.ids(ACTOR, "queue").len() == 2
+    })
+    .await;
     assert_eq!(test.desk.seen(HUB), test.desk.seen(ACTOR));
     assert_eq!(test.desk.scalar("SELECT count(*) FROM effects"), 1);
     test.end().await;
@@ -239,6 +244,11 @@ async fn a_reload_ends_the_turn_and_the_queue_goes_on_with_the_new_worker() {
     assert_eq!(first.unwrap().text, "text of a");
     let sent = || test.desk.state().sent.and_then(|sent| sent.item.cmid);
     until("the actor sends it", || sent().as_deref() == Some("a")).await;
+    // The Hub shows it only after the actor has it.
+    until("the Hub shows it", || {
+        test.desk.ids(ACTOR, "queue").len() == 2
+    })
+    .await;
     assert_eq!(test.desk.seen(HUB), test.desk.seen(ACTOR));
     test.end().await;
 }

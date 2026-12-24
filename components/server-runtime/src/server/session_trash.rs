@@ -725,6 +725,9 @@ pub(super) async fn retention_days(
 /// trashed again) meanwhile is never deleted.
 pub async fn retention_pass(state: &Arc<AppState>, now_ms: i64) {
     const DAY_MS: i64 = 86_400_000;
+    if state.hub.every_session_held().is_some() {
+        return;
+    }
     reap_startup_failures(state, None).await;
     deleting::retry(state);
     for session_id in state.hub.expired_trigger_sessions(now_ms) {

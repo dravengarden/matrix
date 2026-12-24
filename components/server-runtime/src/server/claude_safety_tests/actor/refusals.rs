@@ -537,6 +537,39 @@ async fn a_refused_prompt_waits_at_the_front_of_the_actors_queue() {
     actors.end(End::Release).await;
 }
 
+/// The ledger was a copy, and a person left the session to its actor. The prompt
+/// in it may have left long ago, so the lane does not send it, and it becomes a
+/// draft. The next one waits for the person.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prompt_from_before_a_hold_is_not_sent() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let mut actors = Actors::start(directory.path(), &machine).await;
+    actors.add_session(S).await;
+    actors.stop_effects().await;
+    give(&actors.host, S, "client/a", &submit("a")).await;
+    give(&actors.host, S, "client/b", &submit("b")).await;
+    actors.stage(S, Some(Stage::Leaving)).await;
+    give(
+        &actors.host,
+        S,
+        "after_hold/7",
+        &decide(Rule::AfterHold, None),
+    )
+    .await;
+    actors.stage(S, Some(Stage::Unconfirmed)).await;
+    actors.stop = watch::channel(false).0;
+    actors.run();
+    assert!(machine.settled().await.is_empty());
+    assert!(machine.asked_to_start().is_empty());
+    let after = state(&actors.host, S);
+    assert!(after.paused);
+    assert_eq!(after.sent.unwrap().stage, Stage::Unconfirmed);
+    assert_eq!(after.queue.len(), 1);
+    assert_not_in_the_hub(&actors, S, "a");
+    actors.end(End::Release).await;
+}
+
 /// An earlier attempt with this message ID has no known end, so the admission
 /// refuses, and nothing sends the prompt again.
 #[tokio::test]
