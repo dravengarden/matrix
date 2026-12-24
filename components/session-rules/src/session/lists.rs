@@ -1,9 +1,10 @@
 //! Edits of the queue and the drafts.
 
 use super::super::{queue, schedule};
-use super::items::{has_cmid, position, reorder};
+use super::items::{Steered, has_cmid, position, reorder};
 use super::{
-    Delivery, Editor, Effect, Event, Item, Kind, New, Origin, Refusal, Schedule, Text, Turn,
+    Delivery, Editor, Effect, Event, Item, Kind, New, Origin, Refusal, Schedule, Sent, Stage, Text,
+    Turn,
 };
 
 type Done = Result<(), Refusal>;
@@ -23,18 +24,72 @@ impl Turn<'_> {
         self.s.editing.take_if(|editor| editor.id == id);
     }
 
-    fn refuse(&self, edit: queue::Edit) -> Done {
-        // The other two things an edit respects come with the steer and the
-        // handoff, which this module does not know yet.
-        if edit.respects().trash {
+    pub(super) fn refuse(&self, edit: queue::Edit, id: Option<&str>) -> Done {
+        // The third thing an edit respects comes with the handoff, which this
+        // module does not know yet.
+        let respects = edit.respects();
+        if respects.trash {
             self.refuse_trashed()?;
+        }
+        match id.filter(|_| respects.steered) {
+            Some(id) => self.refuse_steered(id),
+            None => Ok(()),
+        }
+    }
+
+    fn refuse_steered(&self, id: &str) -> Done {
+        if self.s.is_steered(id) {
+            return Err(Refusal::Steered);
         }
         Ok(())
     }
 
-    pub(super) const fn refuse_trashed(&self) -> Done {
-        if self.s.trashed {
-            return Err(Refusal::Trashed);
+    /// Hold an item for `operation`, so that neither the queue, a timer nor an
+    /// edit takes it meanwhile.
+    pub(super) fn steer(&mut self, id: &str, operation: String) -> Done {
+        self.refuse_trashed()?;
+        let other = |held: &Steered| held.id == id && held.operation != operation;
+        if self.s.steered.iter().any(other) {
+            return Err(Refusal::Steered);
+        }
+        let known = |items: &[Item]| position(items, id).is_some();
+        if !known(&self.s.queue) && !known(&self.s.drafts) {
+            return Err(Refusal::Missing);
+        }
+        let same = |held: &Steered| held.id == id && held.cancelled;
+        let cancelled = self.s.steered.iter().any(same);
+        self.s.steered.retain(|held| held.operation != operation);
+        self.s.steered.push(Steered {
+            id: id.to_owned(),
+            operation,
+            cancelled,
+        });
+        Ok(())
+    }
+
+    pub(super) fn steer_ended(&mut self, operation: &str, delivered: bool) -> Done {
+        let found = |held: &Steered| held.operation == operation;
+        let at = self.s.steered.iter().position(found);
+        let Steered { id, cancelled, .. } = self.s.steered.remove(at.ok_or(Refusal::NotCurrent)?);
+        let queued = position(&self.s.queue, &id);
+        if delivered {
+            if let Some(at) = queued {
+                self.take_queued(at);
+            } else if let Some(at) = position(&self.s.drafts, &id) {
+                let item = self.take_draft(at);
+                self.dropped(&item);
+            }
+        } else if let Some(at) = queued.filter(|_| cancelled) {
+            let cmid = self.s.queue[at].cmid.clone();
+            self.take_queued(at);
+            self.cancelled(cmid);
+        }
+        if queued.is_some() {
+            self.settle_requests();
+            self.drain_automatic();
+        }
+        if !delivered {
+            self.fire_deferred();
         }
         Ok(())
     }
@@ -52,11 +107,12 @@ impl Turn<'_> {
         let item = self.s.queue.remove(at);
         self.settle_notice(&item);
         self.stop_editing(&item.id);
+        self.s.steered.retain(|held| held.id != item.id);
         self.dropped(&item);
     }
 
     pub(super) fn remove_queued(&mut self, id: &str) -> Done {
-        self.refuse(queue::Edit::Remove)?;
+        self.refuse(queue::Edit::Remove, Some(id))?;
         let at = position(&self.s.queue, id).ok_or(Refusal::Missing)?;
         self.take_queued(at);
         self.drain_automatic();
@@ -64,16 +120,52 @@ impl Turn<'_> {
     }
 
     pub(super) fn cancel_queued(&mut self, cmid: &str) -> Done {
-        self.refuse(queue::Edit::Cancel)?;
         let found = |item: &Item| item.cmid.as_deref() == Some(cmid);
         let at = self.s.queue.iter().position(found);
-        self.take_queued(at.ok_or(Refusal::Missing)?);
+        let Some(at) = at else {
+            return self.cancel_sent(cmid);
+        };
+        self.refuse(queue::Edit::Cancel, None)?;
+        let item = &self.s.queue[at];
+        let (id, prompt) = (&item.id, item.kind == Kind::Prompt);
+        if let Some(held) = self.s.steered.iter_mut().find(|held| held.id == *id) {
+            if !prompt {
+                return Err(Refusal::Steered);
+            }
+            held.cancelled = true;
+            let cmid = cmid.to_owned();
+            self.events.push(Event::CancelNoted { cmid });
+            return Ok(());
+        }
+        self.take_queued(at);
         self.drain_automatic();
         Ok(())
     }
 
+    /// The prompt is on its way and cannot be taken back there, but it may come
+    /// back unsent.
+    fn cancel_sent(&mut self, cmid: &str) -> Done {
+        let this = |sent: &&mut Sent| sent.item.cmid.as_deref() == Some(cmid);
+        let sent = self.s.sent.as_mut().filter(this).ok_or(Refusal::Missing)?;
+        match sent.stage {
+            _ if sent.item.kind != Kind::Prompt => Err(Refusal::Missing),
+            Stage::Delivered => Err(Refusal::Missing),
+            Stage::Unconfirmed => Err(Refusal::TooLate),
+            Stage::Leaving => {
+                sent.cancelled = true;
+                let cmid = cmid.to_owned();
+                self.events.push(Event::CancelNoted { cmid });
+                Ok(())
+            }
+        }
+    }
+
+    pub(super) fn cancelled(&mut self, cmid: Option<String>) {
+        (self.events).extend(cmid.map(|cmid| Event::Cancelled { cmid }));
+    }
+
     pub(super) fn edit_queued(&mut self, id: &str, text: Text, by: Origin) -> Done {
-        self.refuse(queue::Edit::Rewrite)?;
+        self.refuse(queue::Edit::Rewrite, Some(id))?;
         let at = position(&self.s.queue, id).ok_or(Refusal::Missing)?;
         if text == Text::Empty {
             self.take_queued(at);
@@ -95,21 +187,26 @@ impl Turn<'_> {
         Ok(())
     }
 
+    /// The first item that no steer holds.
+    fn first_free(&self, items: &[Item]) -> Option<usize> {
+        items.iter().position(|item| !self.s.is_steered(&item.id))
+    }
+
     pub(super) fn clear_queue(&mut self) -> Done {
-        self.refuse(queue::Edit::ClearAll)?;
-        while !self.s.queue.is_empty() {
-            self.take_queued(0);
+        self.refuse(queue::Edit::ClearAll, None)?;
+        while let Some(at) = self.first_free(&self.s.queue) {
+            self.take_queued(at);
         }
-        // An editor of a scheduled draft stays.
-        let drafts = &self.s.drafts;
-        self.s
-            .editing
-            .take_if(|editor| position(drafts, &editor.id).is_none());
+        // An editor of a scheduled draft or a steered row stays.
+        let (queue, drafts) = (&self.s.queue, &self.s.drafts);
+        self.s.editing.take_if(|editor| {
+            position(drafts, &editor.id).is_none() && position(queue, &editor.id).is_none()
+        });
         Ok(())
     }
 
     pub(super) fn reorder_queue(&mut self, order: &[String]) -> Done {
-        self.refuse(queue::Edit::Reorder)?;
+        self.refuse(queue::Edit::Reorder, None)?;
         reorder(&mut self.s.queue, order);
         self.settle_requests();
         self.drain_automatic();
@@ -117,7 +214,7 @@ impl Turn<'_> {
     }
 
     pub(super) fn queued_to_draft(&mut self, id: &str, by: Origin) -> Done {
-        self.refuse(queue::Edit::MoveToDrafts)?;
+        self.refuse(queue::Edit::MoveToDrafts, Some(id))?;
         let at = position(&self.s.queue, id).ok_or(Refusal::Missing)?;
         let mut item = self.s.queue.remove(at);
         if self.settle_notice(&item) {
@@ -168,12 +265,14 @@ impl Turn<'_> {
     fn take_draft(&mut self, at: usize) -> Item {
         let item = self.s.drafts.remove(at);
         self.s.deferred.retain(|id| *id != item.id);
+        self.s.steered.retain(|held| held.id != item.id);
         self.stop_editing(&item.id);
         item
     }
 
     pub(super) fn edit_draft(&mut self, id: &str, text: Text, by: Origin) -> Done {
         self.refuse_trashed()?;
+        self.refuse_steered(id)?;
         let at = position(&self.s.drafts, id).ok_or(Refusal::Missing)?;
         if text == Text::Empty {
             let item = self.take_draft(at);
@@ -200,8 +299,8 @@ impl Turn<'_> {
 
     pub(super) fn clear_drafts(&mut self) -> Done {
         self.refuse_trashed()?;
-        while !self.s.drafts.is_empty() {
-            let item = self.take_draft(0);
+        while let Some(at) = self.first_free(&self.s.drafts) {
+            let item = self.take_draft(at);
             self.dropped(&item);
         }
         Ok(())
@@ -237,6 +336,7 @@ impl Turn<'_> {
             self.s.drafts.iter().position(found)
         });
         let id = if let Some(at) = at {
+            self.refuse_steered(&self.s.drafts[at].id)?;
             let item = &mut self.s.drafts[at];
             if item.kind == Kind::Recovery {
                 return Err(Refusal::Missing);
@@ -261,6 +361,7 @@ impl Turn<'_> {
 
     pub(super) fn unschedule_draft(&mut self, id: &str) -> Done {
         self.refuse_trashed()?;
+        self.refuse_steered(id)?;
         let at = position(&self.s.drafts, id).ok_or(Refusal::Missing)?;
         if self.s.drafts[at].schedule.take().is_none() {
             return Err(Refusal::Missing);
@@ -273,7 +374,8 @@ impl Turn<'_> {
         let draft = position(&self.s.drafts, id).map(|at| &self.s.drafts[at]);
         schedule::Draft {
             fire_at_ms: draft.and_then(|item| Some(item.schedule.as_ref()?.at_ms)),
-            in_use: self.s.editing.as_ref().is_some_and(|open| open.id == id),
+            in_use: self.s.editing.as_ref().is_some_and(|open| open.id == id)
+                || self.s.is_steered(id),
         }
     }
 
@@ -284,8 +386,9 @@ impl Turn<'_> {
         self.refuse_trashed()?;
         let draft = self.draft_facts(id);
         let due = draft.due(at_ms, self.now);
-        self.s.deferred.retain(|deferred| deferred != id);
-        if due == schedule::DraftDue::Defer {
+        if due != schedule::DraftDue::Defer {
+            self.s.deferred.retain(|deferred| deferred != id);
+        } else if !self.s.deferred.iter().any(|deferred| deferred == id) {
             self.s.deferred.push(id.to_owned());
         }
         let at = position(&self.s.drafts, id);
@@ -325,6 +428,7 @@ impl Turn<'_> {
             return Err(Refusal::Controlled);
         }
         self.refuse_trashed()?;
+        self.refuse_steered(id)?;
         let at = position(&self.s.drafts, id).ok_or(Refusal::Missing)?;
         let recovery = self.s.drafts[at].kind == Kind::Recovery;
         if recovery && cmid.is_none() {
@@ -361,6 +465,7 @@ impl Turn<'_> {
             let item = &self.s.drafts[at];
             let cmid = item.cmid.clone();
             if item.kind == Kind::Recovery
+                || self.s.is_steered(&item.id)
                 || cmid.as_deref().is_some_and(|cmid| self.taken(cmid, at))
             {
                 at += 1;
@@ -409,6 +514,11 @@ impl Turn<'_> {
         if open.is_none_or(|open| position(&self.s.drafts, &open.id).is_some()) {
             self.drain_automatic();
         }
+        self.fire_deferred();
+    }
+
+    /// Scheduled drafts that came due while they were in use.
+    fn fire_deferred(&mut self) {
         for id in std::mem::take(&mut self.s.deferred) {
             match self.draft_facts(&id).released(self.now) {
                 schedule::DraftDue::Defer => self.s.deferred.push(id),

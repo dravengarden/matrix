@@ -582,6 +582,9 @@ impl Hub {
             let Some(s) = sessions.get(session_id) else {
                 return;
             };
+            if self.is_actor_session(session_id) {
+                return;
+            }
             let claims = self.inner.notice_claims.lock();
             let mut queues = self.inner.stored_queues.lock();
             let listening = queues.tell.is_some();
@@ -653,13 +656,17 @@ impl Hub {
     /// A resync `SyncPatch` for one session's queue+drafts state — `resync: true`
     /// so a (re)connecting client adopts it as ground truth. Confirmed = the cmids
     /// present in the value, so any optimistic add that landed while the client was
-    /// away is dropped from its pending. `None` for an unknown session.
+    /// away is dropped from its pending. `None` for an unknown session, and for one
+    /// whose rows an actor has: an empty value would remove them from the client.
     #[must_use]
     pub fn queue_resync(&self, session_id: &str) -> Option<Outbound> {
         let state = format!("queue:{session_id}");
         let reg = self.inner.sync.lock();
         let sessions = self.inner.sessions.lock();
         let s = sessions.get(session_id)?;
+        if self.is_actor_session(session_id) {
+            return None;
+        }
         let version = reg.get(&state).map_or(0, |e| e.version);
         let (rows, unsaved) = self.stored_rows(session_id, s);
         Some(Outbound::SyncPatch {

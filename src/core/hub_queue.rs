@@ -140,6 +140,7 @@ impl Hub {
             req.cmid,
             req.origin,
             req.initiator,
+            true,
             req.explicit,
             Some(expected_epoch),
             false,
@@ -518,12 +519,19 @@ impl Hub {
     /// Clear the in-flight guard (used by the dispatcher when a send fails) and
     /// try the next queued prompt.
     pub fn clear_in_flight(&self, session_id: &str) {
+        if self.end_actor_prompt(session_id, Of::Uncarried, ActorPromptEnd::Dropped) {
+            return;
+        }
         self.free_slot(session_id, flight::Owner::Current);
     }
 
     /// Drop a dispatch that must not run. The slot is freed only if this
     /// dispatch still holds it, never for the prompt that has it now.
     pub fn drop_dispatch(&self, dispatch: &DispatchOwnership) {
+        let of = Of::Epoch(dispatch.epoch);
+        if self.end_actor_prompt(&dispatch.session, of, ActorPromptEnd::Dropped) {
+            return;
+        }
         self.free_slot(&dispatch.session, flight::Owner::Epoch(dispatch.epoch));
     }
 
@@ -568,7 +576,9 @@ impl Hub {
         origin: Option<crate::prompt_origin::DeliveryOrigin>,
         initiator: Option<crate::prompt_origin::DeliveryOrigin>,
     ) {
-        self.requeue_dispatch(session_id, text, content, cmid, origin, initiator, false);
+        self.requeue_dispatch_inner(
+            session_id, text, content, cmid, origin, initiator, false, false, None, true,
+        );
     }
 
     /// [`Self::requeue_prompt`] for a dispatch a transient condition returned:
@@ -586,7 +596,7 @@ impl Hub {
         explicit: bool,
     ) {
         self.requeue_dispatch_inner(
-            session_id, text, content, cmid, origin, initiator, explicit, None, true,
+            session_id, text, content, cmid, origin, initiator, true, explicit, None, true,
         );
     }
 
@@ -611,6 +621,7 @@ impl Hub {
             origin,
             initiator,
             false,
+            false,
             expected_in_flight_epoch,
             false,
         );
@@ -625,10 +636,22 @@ impl Hub {
         cmid: Option<String>,
         origin: Option<crate::prompt_origin::DeliveryOrigin>,
         initiator: Option<crate::prompt_origin::DeliveryOrigin>,
+        transient: bool,
         explicit: bool,
         expected_in_flight_epoch: Option<u64>,
         unconditional_clear: bool,
     ) {
+        if let Some(id) = cmid.as_deref() {
+            let of = Of::Message(id, expected_in_flight_epoch);
+            let end = ActorPromptEnd::Returned {
+                reason: "the prompt came back before it reached the agent".into(),
+                keeps_request: explicit,
+                passes: transient,
+            };
+            if self.end_actor_prompt(session_id, of, end) {
+                return;
+            }
+        }
         if let Some(id) = cmid
             .as_deref()
             .filter(|id| id.starts_with("cowboy-superagent:"))

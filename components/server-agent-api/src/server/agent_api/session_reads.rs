@@ -222,6 +222,11 @@ pub(super) async fn read(
             } else {
                 only_keys(&args, &["after", "limit", "chars"])?;
             }
+            if hub.is_actor_session(&id)
+                && (hub.session_info(&id)).is_some_and(|info| visible(&info.meta, owner))
+            {
+                return Err("queue_unavailable: another part of Matrix keeps this queue".into());
+            }
             let (queue, drafts) = hub
                 .queue_and_drafts(&id, |meta| visible(meta, owner))
                 .ok_or("not_found")?;

@@ -12,17 +12,18 @@ use tokio::task::JoinHandle;
 
 use super::login::{self, MACHINE};
 use super::machine::Machine;
-use super::{Controller, End};
+use super::{Controller, End, cases};
 use crate::account_controls::{AccountState, Transition};
 use crate::acp::AgentCommand;
 use crate::agent_model::Status;
 use crate::core::{
-    AutomationDispatchToken, DispatchReq, Hub, Outbound, PersistenceHealth, SessionOrigin,
-    SessionRegistration, StoreSink,
+    AutomationDispatchToken, DispatchReq, Hub, Outbound, PersistenceHealth, SessionMeta,
+    SessionOrigin, SessionRegistration, StoreSink,
 };
 use crate::execution_environment::ExecutionBinding;
 use crate::machine_protocol::{MACHINE_PROTOCOL_VERSION, MachineCapacity};
 use crate::prompt_origin::RequestCaller;
+use crate::remote_runtime::account_gate::{Admission, Failure};
 use crate::remote_runtime::{RemoteBootstrap, RemoteRuntime};
 use crate::server::background_jobs::moved_lane;
 use crate::server::capability_exposure::test_support::{Fixture, OWNER_ID};
@@ -84,9 +85,85 @@ pub(super) struct HubController {
     reconciler: Option<JoinHandle<()>>,
 }
 
+fn registration(provider: &str, session: &str) -> SessionRegistration {
+    SessionRegistration {
+        id: session.into(),
+        provider: provider.into(),
+        provider_version: "1.0.0".into(),
+        provider_generation_digest: format!("sha256:{}", "a".repeat(64)),
+        provider_account_id: crate::provider_account::ProviderAccountId::default(),
+        provider_auth_generation: None,
+        provider_behavior: Some(crate::provider::legacy_behavior(provider)),
+        machine_id: MACHINE.into(),
+        workspace_id: None,
+        workspace_name: None,
+        workspace_source_path: None,
+        execution_binding: None,
+        cwd: "/tasks/matrix".into(),
+        title: session.into(),
+        origin: SessionOrigin::Api,
+        system: false,
+        owner_user_id: Some(OWNER_ID.into()),
+        owner_username: None,
+    }
+}
+
+/// The account of `session` is refused, as in the cases of the Hub: through the
+/// recorder that the Machine's connection calls when a worker reports it. Here
+/// no turn has to fail first. Returns once the production gate holds.
+pub(super) async fn hold_account(state: &Arc<crate::server::AppState>, session: &str) {
+    let [_, error, _] = cases::refusals();
+    let failure = Failure {
+        session_id: session.into(),
+        ending: format!("error: {error}"),
+        auth_generation: None,
+    };
+    let recorder = provider_accounts::controls::refusal_recorder(&state.accounts);
+    let stored = recorder(failure).expect("the account was refused");
+    stored.await.unwrap();
+
+    let store = state.store.as_ref().unwrap();
+    let account = login::profile(store).await.account_id;
+    let control = store.account_control(account.as_str()).await.unwrap();
+    let held = control.expect("the hold is stored").state;
+    assert_eq!(held, AccountState::VerificationRequired);
+    let meta = state.hub.session_info(session).unwrap().meta;
+    let gate = provider_accounts::controls::send_gate(&state.accounts);
+    assert!(gate(&meta, false) == Admission::Held, "the gate is open");
+    let parked = provider_accounts::controls::parked_reason(&state.accounts, &meta);
+    assert!(parked.is_some(), "the queue goes on");
+}
+
 impl HubController {
     pub(super) fn state(&self) -> &Arc<crate::server::AppState> {
         &self.fixture.state
+    }
+
+    /// The Machine comes back: every session that exists starts in turn.
+    pub(super) fn pace_starts(&self, gap: Duration) {
+        let accounts = &self.fixture.state.accounts;
+        provider_accounts::controls::set_start_gap(accounts, gap);
+        provider_accounts::controls::machine_connects(accounts, MACHINE);
+    }
+
+    /// The signal of a release. What it stops is waited for by `end`.
+    pub(super) fn begin_stop(&self) {
+        self.stop.send_replace(true);
+    }
+
+    /// A session of another Provider, changed before anybody knows it.
+    pub(super) async fn add_changed_session(
+        &self,
+        provider: &str,
+        session: &str,
+        change: impl FnOnce(&mut SessionMeta),
+    ) {
+        let hub = self.hub();
+        let mut meta = Hub::prepare_session(registration(provider, session));
+        change(&mut meta);
+        self.store().insert_session(&meta).await.unwrap();
+        assert!(hub.project_persisted_session(meta));
+        hub.set_status(session, Status::Exited, None);
     }
 
     pub(super) fn hub(&self) -> Hub {
@@ -413,26 +490,7 @@ impl Controller for HubController {
 
     async fn add_session_of(&self, provider: &str, session: &str) {
         let state = &self.fixture.state;
-        state.hub.create_session(SessionRegistration {
-            id: session.into(),
-            provider: provider.into(),
-            provider_version: "1.0.0".into(),
-            provider_generation_digest: format!("sha256:{}", "a".repeat(64)),
-            provider_account_id: crate::provider_account::ProviderAccountId::default(),
-            provider_auth_generation: None,
-            provider_behavior: Some(crate::provider::legacy_behavior(provider)),
-            machine_id: MACHINE.into(),
-            workspace_id: None,
-            workspace_name: None,
-            workspace_source_path: None,
-            execution_binding: None,
-            cwd: "/tasks/matrix".into(),
-            title: session.into(),
-            origin: SessionOrigin::Api,
-            system: false,
-            owner_user_id: Some(OWNER_ID.into()),
-            owner_username: None,
-        });
+        state.hub.create_session(registration(provider, session));
         let meta = state.hub.session_info(session).unwrap().meta;
         let store = state.store.as_ref().unwrap();
         store.insert_session(&meta).await.unwrap();

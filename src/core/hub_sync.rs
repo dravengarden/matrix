@@ -796,7 +796,8 @@ impl Hub {
             .collect()
     }
 
-    /// The session's queued prompts and parked drafts, in order, as stored.
+    /// The session's queued prompts and parked drafts, in order, as stored. `None`
+    /// as well when an actor has them: an empty list would be wrong.
     /// Authorize and copy under the same lock so an ownership change cannot
     /// expose a different user's messages between admission and observation.
     #[must_use]
@@ -807,6 +808,9 @@ impl Hub {
     ) -> Option<(Vec<QueuedMessage>, Vec<QueuedMessage>)> {
         let sessions = self.inner.sessions.lock();
         let s = sessions.get(session_id)?;
+        if self.is_actor_session(session_id) {
+            return None;
+        }
         visible(&s.meta).then(|| self.stored_queue_and_drafts(session_id, s))
     }
 

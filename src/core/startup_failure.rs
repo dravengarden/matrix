@@ -59,7 +59,7 @@ impl Session {
         self.launch().failed(self.startup_history_only)
     }
 
-    pub(super) fn can_auto_trash_startup_failure(&self) -> bool {
+    fn can_auto_trash_startup_failure(&self) -> bool {
         // The common case, before any prompt is described.
         if !self.startup_failed() {
             return false;
@@ -167,6 +167,12 @@ fn state(session: &Session, settings: &HashMap<String, Value>) -> startup::State
 }
 
 impl Hub {
+    /// Its actor alone could say so of a session that has one, and no actor
+    /// retires a session yet.
+    pub(super) fn can_auto_trash_startup_failure(&self, session: &Session) -> bool {
+        !self.is_actor_session(&session.meta.id) && session.can_auto_trash_startup_failure()
+    }
+
     pub(super) fn restored_startup_history(
         &self,
         meta: &SessionMeta,
@@ -281,7 +287,7 @@ impl Hub {
             return;
         };
         if session.next_seq != next_seq
-            || !session.can_auto_trash_startup_failure()
+            || !self.can_auto_trash_startup_failure(session)
             || session.meta.parent_session_id.as_deref() != Some(parent)
             || session.meta.owner_user_id.as_deref() != owner
             || !sessions
@@ -313,7 +319,7 @@ impl Hub {
         let mut armed = false;
         for session in sessions.values() {
             if replacement.supersedes(&session.attempt())
-                && session.can_auto_trash_startup_failure()
+                && self.can_auto_trash_startup_failure(session)
             {
                 armed |= self.arm_startup_cleanup(session, parent, None);
             }
@@ -369,7 +375,7 @@ impl Hub {
         sessions
             .values()
             .filter_map(|session| {
-                if !session.can_auto_trash_startup_failure()
+                if !self.can_auto_trash_startup_failure(session)
                     || parent.is_some_and(|parent| {
                         session.meta.parent_session_id.as_deref() != Some(parent)
                     })
@@ -436,13 +442,8 @@ impl Hub {
                 _ => {}
             }
         }
-        (echoed
-            || session.reached_start
-            || session
-                .queue
-                .iter()
-                .any(|row| row.cmid.as_deref() == Some(cmid)))
-        .then_some(false)
+        (echoed || session.reached_start || self.has_in_queue(session, |queued| queued == cmid))
+            .then_some(false)
     }
 }
 

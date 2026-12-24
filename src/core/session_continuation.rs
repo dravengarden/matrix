@@ -208,12 +208,9 @@ impl Hub {
     /// Whether `session_id` still has a queued runtime ledger completion notice.
     #[must_use]
     pub fn has_runtime_ledger_notice_queued(&self, session_id: &str) -> bool {
-        self.inner.sessions.lock().get(session_id).is_some_and(|s| {
-            s.queue.iter().any(|row| {
-                row.cmid
-                    .as_deref()
-                    .is_some_and(crate::agent_model::is_runtime_ledger_notice_cmid)
-            })
+        let sessions = self.inner.sessions.lock();
+        (sessions.get(session_id)).is_some_and(|s| {
+            self.has_in_queue(s, crate::agent_model::is_runtime_ledger_notice_cmid)
         })
     }
 

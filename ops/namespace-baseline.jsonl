@@ -614,6 +614,7 @@
 ["W2-test","components/server-runtime/src/server/capability_exposure/tests.rs",{"cowboy":2,"cowboy_provider_sdk":1}]
 ["W2-core","components/server-runtime/src/server/cardea_authorization.rs",{"COWBOY_CARDEA_OPERATIONS_ENABLED":1,"Cowboy":1,"cowboy_plugin_sdk":1,"dravengarden.cowboy.cardea-capabilities":1}]
 ["W2-test","components/server-runtime/src/server/cardea_authorization/tests.rs",{"cowboy-production":4,"cowboy.example":1}]
+["W2-test","components/server-runtime/src/server/claude_safety_tests/actor/supervised.rs",{"cowboy.pattern":1,"cowboy.pattern-profile":1}]
 ["W2-test","components/server-runtime/src/server/clear_order_tests.rs",{"_cowboy":1,"clear_fails_closed_on_unverified_cowboy_mcp_and_incomplete_matrix_row":1,"cowboy_mcp":1,"cowboy_mcp_profile":1}]
 ["W2-core","components/server-runtime/src/server/client_commands.rs",{"cowboy":1,"cowboy-dispatch":1}]
 ["W2-core","components/server-runtime/src/server/client_commands/trace.rs",{"cowboy":1}]
