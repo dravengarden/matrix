@@ -61,6 +61,7 @@ struct Seen {
     times: BTreeMap<&'static str, Vec<Duration>>,
     last: BTreeMap<&'static str, Duration>,
     failures: BTreeMap<(&'static str, &'static str), usize>,
+    compared: BTreeMap<(&'static str, &'static str), usize>,
     unequal: BTreeMap<(&'static str, &'static str), usize>,
 }
 
@@ -91,13 +92,18 @@ impl Seen {
     }
 
     fn compare<T: PartialEq>(&mut self, stage: &'static str, one: &T, other: &T) {
-        *self.unequal.entry((stage, "")).or_default() += usize::from(one != other);
+        self.count((stage, ""), one != other);
     }
 
     fn compare_shown(&mut self, stage: &'static str, one: &Shown, other: &Shown) {
         for (part, (one, other)) in PARTS.iter().zip(one.iter().zip(other)) {
-            *self.unequal.entry((stage, part)).or_default() += usize::from(one != other);
+            self.count((stage, part), one != other);
         }
+    }
+
+    fn count(&mut self, what: (&'static str, &'static str), unequal: bool) {
+        *self.compared.entry(what).or_default() += 1;
+        *self.unequal.entry(what).or_default() += usize::from(unequal);
     }
 
     fn is_clean(&self) -> bool {
@@ -127,7 +133,8 @@ impl Seen {
             ));
         }
         for ((stage, part), count) in &self.unequal {
-            say(&format!("unequal {stage}, {part}: {count}"));
+            let of = self.compared[&(*stage, *part)];
+            say(&format!("unequal {stage}, {part}: {count} of {of}"));
         }
         say(&format!(
             "failures: {}",
@@ -144,6 +151,8 @@ struct Session {
     rows: u64,
     bytes: u64,
     forks: Vec<String>,
+    /// In the Trash, or deleted and not purged yet.
+    gone: bool,
 }
 
 /// Copy the sessions that used nothing but Codex. The columns with names, paths,
@@ -173,9 +182,9 @@ fn copy_sessions(from: &str, to: &Path, limit: usize) -> Result<Vec<Session>> {
         let tx = db.unchecked_transaction()?;
         for copy in [
             "INSERT INTO main.sessions(id,provider,machine_id,cwd,title,origin,status,next_seq,
-                 created_at_ms,updated_at_ms,deleted_at_ms)
+                 created_at_ms,updated_at_ms,deleted_at_ms,trashed_at_ms)
              SELECT id,provider,'rehearsal','/','',origin,status,next_seq,
-                 created_at_ms,updated_at_ms,deleted_at_ms
+                 created_at_ms,updated_at_ms,deleted_at_ms,trashed_at_ms
              FROM live.sessions WHERE id=?1",
             "INSERT INTO main.session_agents(session_id,agent_no,state,provider,
                  provider_account_id,provider_version,provider_generation_digest,
@@ -202,12 +211,16 @@ fn copy_sessions(from: &str, to: &Path, limit: usize) -> Result<Vec<Session>> {
                    WHERE session_id=?1";
         let (rows, bytes): (i64, i64) =
             tx.query_row(sql, [&id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let sql = "SELECT trashed_at_ms IS NOT NULL OR deleted_at_ms IS NOT NULL
+                   FROM main.sessions WHERE id=?1";
+        let gone = tx.query_row(sql, [&id], |row| row.get(0))?;
         tx.commit()?;
         sessions.push(Session {
             id,
             rows: u64::try_from(rows)?,
             bytes: u64::try_from(bytes)?,
             forks: Vec::new(),
+            gone,
         });
     }
     db.execute("DETACH live", [])?;
@@ -392,6 +405,99 @@ impl World {
         Ok(())
     }
 
+    /// Move those of the Trash once more, restore them, and purge them then.
+    async fn trash(&mut self, sessions: &[Session]) {
+        let mut there = Vec::new();
+        for session in sessions.iter().filter(|session| session.gone) {
+            if let Some(digest) = self.there(session).await {
+                there.push((session, digest));
+            }
+        }
+        let ids: Vec<_> = there.iter().map(|(one, _)| one.id.clone()).collect();
+        say(&format!("{} from the Trash moved again", ids.len()));
+        // The main Store alone could not show them.
+        let main = Connection::open(&self.file).unwrap();
+        main.busy_timeout(Duration::from_secs(10)).unwrap();
+        for id in &ids {
+            for sql in [
+                "DELETE FROM events WHERE session_id=?1",
+                "UPDATE sessions SET deleted_at_ms=NULL WHERE id=?1",
+            ] {
+                main.execute(sql, [id]).unwrap();
+            }
+        }
+        self.store.set_sessions_trashed(&ids, None).await.unwrap();
+        self.start("start after the restore").await.unwrap();
+        for (session, digest) in &there {
+            match shown(&self.store, session).await {
+                Ok(again) => self.seen.compare_shown("after a restore", digest, &again),
+                Err(error) => self.seen.failed("read after a restore", &error),
+            }
+        }
+
+        // The others show the same after the purge.
+        let others: Vec<_> = sessions.iter().filter(|one| !one.gone).collect();
+        let mut before = Vec::new();
+        for other in &others {
+            let shown = shown(&self.store, other).await;
+            before.extend(self.seen.done("read before a purge", shown));
+        }
+        for id in &ids {
+            self.store.delete_session(id).await.unwrap();
+            let long_ago = "UPDATE sessions SET deleted_at_ms=1 WHERE id=?1";
+            assert_eq!(main.execute(long_ago, [id]).unwrap(), 1);
+        }
+        let store = self.store.clone();
+        let purge = async {
+            let purged = store.purge_deleted(1).await?;
+            anyhow::Ok((purged, store.forget_purged_transcripts().await?))
+        };
+        let purged = self.seen.timed("purge", purge).await;
+        if let Some((purged, forgotten)) = self.seen.done("purge", purged) {
+            say(&format!("{purged} purged, {forgotten} left the ledger"));
+        }
+        // A living fork keeps the rows that it shows.
+        let forked = |id: &String| {
+            let sql = "SELECT EXISTS(SELECT 1 FROM session_lineage_edges e JOIN sessions s
+                       ON s.id=e.child_session_id WHERE e.parent_session_id=?1)";
+            main.query_row(sql, [id], |row| row.get::<_, bool>(0))
+                .unwrap()
+        };
+        let mut kept = 0;
+        for id in &ids {
+            if forked(id) {
+                kept += 1;
+                continue;
+            }
+            let count = |db: &Connection, tables: &[&str]| {
+                let count = |table: &&str| -> i64 {
+                    let sql = format!("SELECT count(*) FROM {table} WHERE session_id=?1");
+                    db.query_row(&sql, [id], |row| row.get(0)).unwrap()
+                };
+                tables.iter().map(count).sum::<i64>()
+            };
+            let in_main = count(&main, &["events", "transcript_anchors", "session_agents"]);
+            let home = Connection::open(self.home.path().join("home.sqlite3")).unwrap();
+            let in_home = count(&home, &["core_transcript_rows", "core_transcript_sessions"]);
+            let sql = "SELECT count(*) FROM settings WHERE key LIKE 'transcript_ledger:%:' || ?1";
+            let notes: i64 = main.query_row(sql, [id], |row| row.get(0)).unwrap();
+            let left = [in_main, in_home, notes];
+            self.seen
+                .compare("rows left after a purge", &left, &[0, 0, 0]);
+        }
+        say(&format!("{kept} purged sessions have a fork"));
+        let mut read = 0;
+        for (other, before) in others.iter().zip(&before) {
+            let shown = shown(&self.store, other).await;
+            if let Some(after) = self.seen.done("read after a purge", shown) {
+                self.seen
+                    .compare_shown("the others after a purge", before, &after);
+                read += 1;
+            }
+        }
+        say(&format!("{read} others were read again"));
+    }
+
     fn sizes(&self, when: &str) {
         fn size(path: &Path) -> u64 {
             let Ok(info) = std::fs::metadata(path) else {
@@ -515,6 +621,8 @@ async fn rehearse(from: String, dir: &Path, limit: usize) -> Seen {
         );
     }
     world.sizes("after the return");
+    let sessions: Vec<_> = there.into_iter().map(|(session, _)| session).collect();
+    world.trash(&sessions).await;
     world.seen.report();
     world.seen
 }
@@ -536,11 +644,13 @@ async fn real_transcripts_move_there_and_back() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_rehearsal_takes_codex_only_and_finds_no_difference() {
     let old = Old::new().await;
-    for id in ["one", "two", "claude", "was-claude"] {
+    for id in ["one", "two", "trashed", "deleted", "claude", "was-claude"] {
         small(&old, id).await;
     }
     let others = "UPDATE sessions SET provider='claude-code' WHERE id='claude';
-                  UPDATE session_agents SET provider='claude-code' WHERE session_id='was-claude'";
+                  UPDATE session_agents SET provider='claude-code' WHERE session_id='was-claude';
+                  UPDATE sessions SET trashed_at_ms=1 WHERE id='trashed';
+                  UPDATE sessions SET deleted_at_ms=1 WHERE id='deleted'";
     old.db.execute_batch(others).unwrap();
     old.store
         .upsert_lineage_edge(&edge("one", 2))
@@ -553,6 +663,14 @@ async fn the_rehearsal_takes_codex_only_and_finds_no_difference() {
     let seen = rehearse(from, dir.path(), 10).await;
     assert!(seen.is_clean(), "{:?}", (&seen.unequal, &seen.failures));
     for what in ["gate to the ledger", "gate to the main Store"] {
-        assert_eq!(seen.times[what].len(), 2);
+        let again = if what == "gate to the ledger" { 2 } else { 0 };
+        assert_eq!(seen.times[what].len(), 4 + again);
+    }
+    for (what, count) in [
+        (("after a restore", "rows"), 2),
+        (("rows left after a purge", ""), 2),
+        (("the others after a purge", "rows"), 2),
+    ] {
+        assert_eq!(seen.compared.get(&what), Some(&count), "{what:?}");
     }
 }
