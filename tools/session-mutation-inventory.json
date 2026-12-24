@@ -770,6 +770,11 @@
     "call:retire_irrecoverable_dispatch_unconfirmed": 1,
     "ordering:pending_commit_lock": 1
   },
+  "components/server-runtime/src/server/managed_calls/notice_delivery/unanswered.rs": {
+    "call:mark_call_notice_unknown_if": 1,
+    "call:remove_queued_by_cmid": 1,
+    "ordering:pending_commit_lock": 1
+  },
   "components/server-runtime/src/server/managed_calls/runner.rs": {
     "call:delete_session": 2,
     "call:finish_turn": 1,
@@ -1219,7 +1224,6 @@
     "call:mark_workflow_cancelling": 1,
     "call:mark_workflow_target_cleanup_confirmed": 1,
     "call:mark_workflow_target_purged": 1,
-    "call:release_stale_workflow_notice_claim": 1,
     "call:settle_workflow_terminal": 1
   },
   "components/server-runtime/src/server/workflows/rpc.rs": {
