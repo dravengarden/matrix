@@ -110,8 +110,15 @@ impl Host {
         let origins = Origins::default();
         std::fs::create_dir(host.path("witness")).unwrap();
         origins.locate(host.path("witness"));
-        origins.observe_main(&main);
-        AuthFile::beside(&main, &origins).relocate().unwrap();
+        // The dropped Stores may still roll back on this runtime, so what waits
+        // for the lock of the database must not hold its only thread.
+        tokio::task::spawn_blocking(move || {
+            origins.observe_main(&main);
+            AuthFile::beside(&main, &origins).relocate()
+        })
+        .await
+        .unwrap()
+        .unwrap();
         host.copy("", "whole-");
         host
     }

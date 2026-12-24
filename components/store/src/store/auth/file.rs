@@ -256,6 +256,11 @@ impl<'a> AuthFile<'a> {
     /// start, while nothing else has the main Store open. Afterwards
     /// [`Self::locate`] says where the sign-ins are, also after an error.
     ///
+    /// It waits for the write lock and blocks its thread: call it between
+    /// `Store::migrate` and `Store::locate_auth`, before any background work,
+    /// and with `spawn_blocking`. A transaction that was dropped rolls back on
+    /// the runtime, which must stay free for that.
+    ///
     /// # Errors
     /// When they have moved already, when the copy is not equal, or when a file
     /// cannot be written. Unless the copy was committed, all stays in the main Store.
