@@ -6,6 +6,7 @@ use crate::core::StoreWrite;
 use crate::store::Store;
 
 use super::NonEventWriteOutcome;
+use super::fenced_writes::{WriteError, answered, is_fenced};
 
 pub(super) fn store_write_session_id(write: &StoreWrite) -> Option<&str> {
     write.persistence_session_id()
@@ -116,15 +117,11 @@ pub(super) async fn apply_update_pending_in_flight(
     ack_id: Option<u64>,
 ) -> NonEventWriteOutcome {
     let outcome = retry_in_flight_pending_write(store, session_id, queue, drafts, op).await;
-    let ok = outcome.is_ok();
+    let answer = answered(&outcome);
     if let (Some(id), Some(acks)) = (ack_id, acks) {
-        acks.complete(id, outcome);
+        acks.complete(id, outcome.map_err(|error| error.reason));
     }
-    if ok {
-        NonEventWriteOutcome::Committed
-    } else {
-        NonEventWriteOutcome::RetryableFailure
-    }
+    answer
 }
 
 async fn retry_in_flight_pending_write(
@@ -133,7 +130,7 @@ async fn retry_in_flight_pending_write(
     queue: &[crate::core::QueuedMessage],
     drafts: &[crate::core::QueuedMessage],
     op: &crate::store::InFlightPromptOp,
-) -> Result<bool, String> {
+) -> Result<bool, WriteError> {
     let mut last_error = None;
     for attempt in 0..4 {
         match store
@@ -163,16 +160,18 @@ async fn retry_in_flight_pending_write(
                 }
                 return Ok(false);
             }
+            Err(e) if is_fenced(&e) => {
+                last_error = Some(e);
+                break;
+            }
             Err(e) => {
                 last_error = Some(e);
                 tokio::time::sleep(std::time::Duration::from_millis(50 * (1 << attempt))).await;
             }
         }
     }
-    let error = last_error
-        .map(|e| e.to_string())
-        .unwrap_or_else(|| "durable in-flight prompt write failed".to_owned());
-    tracing::error!(%error, session_id, "in-flight prompt pending write exhausted retries");
+    let error = WriteError::after_retries(last_error, "durable in-flight prompt write failed");
+    tracing::error!(error = %error.reason, session_id, "in-flight prompt pending write exhausted retries");
     Err(error)
 }
 

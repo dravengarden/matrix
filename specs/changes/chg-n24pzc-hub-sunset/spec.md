@@ -522,9 +522,9 @@ session can move when no turn runs and no effect is open. Queue and drafts move
 with it. A running turn never moves; the session moves right after it.
 
 1. The Hub holds new commands and empties its write queue. A fence row for the
-   session goes into the main Store. Triggers on all tables that move with a
-   session refuse every write while the fence exists, whoever writes. The same
-   transaction checks again that the session is idle.
+   session goes into the main Store. Triggers refuse every write to what moves
+   with a session while the fence exists, whoever writes. Every check that the
+   session is idle reads after that.
 2. Core loads the state from the fenced rows. It must equal the state in memory.
    If not, the fence is removed, the Hub goes on and the rollout stops.
 3. One ledger commit creates the actor and sets the owner. **This decides.**
@@ -1064,6 +1064,33 @@ Controller stops in between, it is an ordinary Hub session.
 
 Moving creates no effect and no message. An overdue timer becomes a wake and
 follows the rules for a timer found late.
+
+**The fence** is the mark that also tells the start which sessions to leave out
+(`session_marks.rs`), so the two cannot disagree. The first move creates the triggers
+(`session_fence.rs`), which stay and bind older releases as well.
+
+| Refused while the mark is there | Goes on |
+| --- | --- |
+| A changed queue, draft list, title or option in `sessions` | Status, folder, Trash, workspace, usage, Provider release of the session |
+| The deletion of its row | Transcript, and the evidence of prompts in `prompt_dispatches` |
+| A new or changed row in `session_draft_transfers` and `scheduled_wakeups` | Their deletion: all were settled before the move |
+| | Settings. The Hub still notes how a worker stopped; the way back writes them from the actor's state |
+
+- Only the transaction that writes the rows anew, or removes the session, passes. It
+  takes the mark away and puts it back before it commits, so nobody else sees the
+  session without one.
+- The writer of the Hub drops a refused write, logs it as an error and tells whoever
+  waits for it. It does not try again, and the transcript of the session, its evidence
+  and all other sessions go on.
+- A test runs every kind of `StoreWrite` for the queue against the fence. The kinds
+  come from `tools/session-mutation-inventory.json`, so a new kind fails the test
+  until somebody decides.
+
+- Verified-by: `test:components/store/src/store/session_fence_tests.rs::only_what_the_owner_of_the_queue_decides_is_fenced`
+- Verified-by: `test:components/store/src/store/session_fence_tests.rs::nothing_new_waits_in_the_rows_that_a_session_left`
+- Verified-by: `test:components/store/src/store/session_fence_tests.rs::only_the_transaction_that_opens_a_fence_passes_it`
+- Verified-by: `test:components/server-runtime/src/server/background_jobs/fenced_writes_tests.rs::a_write_for_the_old_queue_of_a_moved_session_is_dropped_and_holds_up_nothing`
+- Verified-by: `test:components/server-runtime/src/server/background_jobs/fenced_writes_tests.rs::every_kind_of_write_is_known_to_the_fence`
 
 **Back:** as in [Moving a session](#moving-a-session). An unconfirmed prompt goes
 back as a draft with its dispatch row, so the Hub refuses its `cmid` as a

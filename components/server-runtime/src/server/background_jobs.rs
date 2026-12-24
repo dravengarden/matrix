@@ -6,6 +6,7 @@ pub use auth_retention::retire_auth_generations;
 mod clear_settlement;
 pub use clear_settlement::CLEAR_OUTCOME_UNKNOWN;
 pub(in crate::server) mod dispatch;
+mod fenced_writes;
 mod in_flight_writes;
 mod provider_reload_writes;
 mod store_writer;
@@ -15,6 +16,7 @@ use super::*;
 #[cfg(test)]
 pub use dispatch::retain_failed_dispatch;
 pub use dispatch::{dispatch_one, dispatch_preflight, run_dispatcher};
+use fenced_writes::{WriteError, answered, is_fenced};
 use in_flight_writes::{apply_in_flight_store_write, apply_update_pending_in_flight};
 use provider_reload_writes::{
     retry_mark_reload_stop_attempted_write, retry_reload_provider_with_rollback_write,
@@ -420,6 +422,9 @@ pub(super) enum NonEventWriteOutcome {
     /// Positively classified terminal validation/constraint violation.
     TerminalFailure,
     SessionInsertConflict,
+    /// The session has an actor, and the write was for the queue it left behind.
+    /// Nothing is lost by dropping it.
+    Fenced,
 }
 
 fn is_session_insert_conflict(error: &anyhow::Error) -> bool {
@@ -444,6 +449,10 @@ async fn retry_store_write_classified(store: &Store, write: &StoreWrite) -> NonE
                     "store writer quarantining terminally conflicting session insert"
                 );
                 return NonEventWriteOutcome::SessionInsertConflict;
+            }
+            Err(error) if is_fenced(&error) => {
+                tracing::error!(%error, "store writer dropping a write for a session that an actor has");
+                return NonEventWriteOutcome::Fenced;
             }
             Err(error) if crate::store::is_terminal_store_write_error(&error) => {
                 tracing::error!(
@@ -579,15 +588,11 @@ async fn apply_non_event_write(
         let outcome =
             retry_conditional_pending_write(store, session_id, queue, drafts, released_claims)
                 .await;
-        let ok = outcome.is_ok();
+        let answer = answered(&outcome);
         if let (Some(id), Some(acks)) = (ack_id, acks) {
-            acks.complete(*id, outcome);
+            acks.complete(*id, outcome.map_err(|error| error.reason));
         }
-        return if ok {
-            NonEventWriteOutcome::Committed
-        } else {
-            NonEventWriteOutcome::RetryableFailure
-        };
+        return answer;
     }
     if let StoreWrite::UpdatePendingInFlight {
         session_id,
@@ -628,6 +633,7 @@ async fn apply_wakeup_write(
     match wakeup_writes::apply(store, write, ack).await {
         Ok(()) => NonEventWriteOutcome::Committed,
         Err(wakeup_writes::Failure::Terminal) => NonEventWriteOutcome::TerminalFailure,
+        Err(wakeup_writes::Failure::Fenced) => NonEventWriteOutcome::Fenced,
         Err(wakeup_writes::Failure::ForeignKey) => NonEventWriteOutcome::ForeignKeyFailure,
         Err(wakeup_writes::Failure::Retryable) => NonEventWriteOutcome::RetryableFailure,
     }
@@ -639,7 +645,7 @@ async fn retry_conditional_pending_write(
     queue: &[crate::core::QueuedMessage],
     drafts: &[crate::core::QueuedMessage],
     released_claims: &[crate::store::NoticeClaimRelease],
-) -> Result<bool, String> {
+) -> Result<bool, WriteError> {
     let mut last_error = None;
     for attempt in 0..4 {
         match store
@@ -670,16 +676,18 @@ async fn retry_conditional_pending_write(
                 }
                 return Ok(false);
             }
+            Err(e) if is_fenced(&e) => {
+                last_error = Some(e);
+                break;
+            }
             Err(e) => {
                 last_error = Some(e);
                 tokio::time::sleep(std::time::Duration::from_millis(50 * (1 << attempt))).await;
             }
         }
     }
-    let error = last_error
-        .map(|e| e.to_string())
-        .unwrap_or_else(|| "durable pending queue write failed".to_owned());
-    tracing::error!(%error, session_id, "conditional pending write exhausted retries");
+    let error = WriteError::after_retries(last_error, "durable pending queue write failed");
+    tracing::error!(error = %error.reason, session_id, "conditional pending write exhausted retries");
     Err(error)
 }
 

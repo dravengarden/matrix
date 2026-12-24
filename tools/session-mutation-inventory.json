@@ -2018,6 +2018,10 @@
     "sql:update:session_agents": 2,
     "sql:update:sessions": 2
   },
+  "components/store/src/store/session_fence.rs": {
+    "sql:delete_from:settings": 1,
+    "sql:insert_into:settings": 1
+  },
   "components/store/src/store/session_lineage/mod.rs": {
     "call:release_fork_rows": 2
   },
