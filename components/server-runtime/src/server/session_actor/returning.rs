@@ -92,6 +92,16 @@ impl Returns {
         actors: Arc<dyn SessionActors>,
         gate: Gate,
     ) -> Result<()> {
+        Self::begin_after(state, actors, gate, Duration::ZERO).await
+    }
+
+    /// The same, `absent` after the time from when the Machines could come back.
+    pub(in crate::server) async fn begin_after(
+        state: &Arc<AppState>,
+        actors: Arc<dyn SessionActors>,
+        gate: Gate,
+        absent: Duration,
+    ) -> Result<()> {
         let mut waiting = BTreeMap::new();
         let store = state.store.as_ref().context("there is no Store")?;
         for (key, value) in store.load_settings().await? {
@@ -113,11 +123,16 @@ impl Returns {
         });
         let installed = &state.session_maintenance.returns.0;
         anyhow::ensure!(installed.set(Arc::clone(&returns)).is_ok(), "begun twice");
-        tokio::spawn(returns.run(Arc::clone(state), state.shutdown.clone()));
+        tokio::spawn(returns.run(Arc::clone(state), absent, state.shutdown.clone()));
         Ok(())
     }
 
-    async fn run(self: Arc<Self>, state: Arc<AppState>, mut stopped: watch::Receiver<bool>) {
+    async fn run(
+        self: Arc<Self>,
+        state: Arc<AppState>,
+        absent: Duration,
+        mut stopped: watch::Receiver<bool>,
+    ) {
         let started = Instant::now();
         loop {
             for session in &self.open() {
@@ -126,9 +141,9 @@ impl Returns {
                 }
                 // Until then nobody knows what became of its last prompt.
                 let machine = state.hub.session_info(session).map(|it| it.meta.machine_id);
-                if machine
-                    .is_none_or(|id| controller_machine_settled(&state, &id, started.elapsed()))
-                {
+                if machine.is_none_or(|id| {
+                    controller_machine_settled(&state, &id, absent + started.elapsed())
+                }) {
                     self.try_settle(&state, session).await;
                 }
             }

@@ -116,7 +116,10 @@ async fn serve_as(dir: &Path, machine: &Machine, moves: bool, actors: bool) -> H
             &fixture.state,
             crate::session_rows::Gate::new(Default::default()),
         );
-        let returns = Returns::begin(state, Arc::clone(sessions), gate).await;
+        // The Machine here has no connection that anybody could ask, so it counts as
+        // one that was given up.
+        let absent = crate::server::startup_tasks::RUNTIME_RECONCILIATION_MACHINE_ABSENCE_LIMIT;
+        let returns = Returns::begin_after(state, Arc::clone(sessions), gate, absent).await;
         returns.unwrap();
     }
     let stops = (stop, shutdown, watch::channel(false).0);
