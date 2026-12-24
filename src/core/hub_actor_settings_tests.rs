@@ -102,7 +102,7 @@ async fn the_reload_to_an_installed_release_tells_the_actor() {
     hub.set_status(S, Status::Running, None);
     hub.set_background_tasks(S, 0);
     let mut heard = hub.listen_for_actors();
-    hub.show_actor(S, None);
+    hub.show_actor(S, Some(ActorView::default()));
     told(&mut heard);
     let before = hub.session_info(S).unwrap().meta;
     let behavior = crate::provider::legacy_behavior("codex");
