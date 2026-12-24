@@ -30,7 +30,8 @@ type Says = Option<&'static str>;
 impl Turn {
     /// Both sessions have a turn that takes messages.
     async fn new() -> Self {
-        let mut desk = Desk::new("codex").await;
+        // The Machine would first have to admit a named account.
+        let mut desk = Desk::on("default", "test-native").await;
         let workers = [HUB, ACTOR].map(|id| {
             let mut snapshot = worker(id, "busy");
             snapshot.current_turn_id = Some("turn-1".into());
@@ -68,7 +69,9 @@ impl Turn {
     /// The worker gets one steer or cancel, and answers it.
     async fn answer(&mut self, session: &str, says: &str) {
         let (command_id, cmid) = loop {
-            let frame = read_frame(&mut self.peer).await.unwrap().unwrap();
+            let next = tokio::time::timeout(Duration::from_secs(10), read_frame(&mut self.peer));
+            let frame = next.await.expect("a command for the worker");
+            let frame = frame.unwrap().unwrap();
             if let Frame::CoreCommand {
                 command:
                     CoreCommand::Steer {

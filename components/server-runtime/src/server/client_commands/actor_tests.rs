@@ -120,7 +120,7 @@ impl Desk {
         desk
     }
 
-    async fn on(account: &str, provider: &str) -> Self {
+    pub(in crate::server) async fn on(account: &str, provider: &str) -> Self {
         let fixture = document_fixture().await;
         let mut owner = None;
         for id in [HUB, ACTOR] {
