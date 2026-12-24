@@ -11,6 +11,7 @@ mod automation;
 mod cases;
 mod cleared;
 mod hub;
+mod interrupt;
 mod interrupted;
 mod launch;
 mod library;
