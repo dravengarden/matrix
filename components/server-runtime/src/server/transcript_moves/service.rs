@@ -197,6 +197,10 @@ impl TranscriptMoves {
         );
         if request.to == Target::Home {
             self.shared.mover.gate.check()?;
+            // One wrong name stops the whole request.
+            for id in &request.sessions {
+                self.shared.mover.admit(id).await?;
+            }
         }
         let mut task = self.task.lock().await;
         match &*task {

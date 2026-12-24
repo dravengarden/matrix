@@ -8,6 +8,7 @@ use super::Controller as _;
 use super::moved_session::{FAILS, MOVED, OTHER, Scene, WORKS, until};
 use crate::server::transcript_moves::{Mover, Outcome, TranscriptMoves};
 use crate::store::fixtures::SqliteWriteLatch;
+use crate::store::transcript_source::ANTHROPIC;
 use crate::transcript::import::{Pace, Unsealed};
 
 impl Scene {
@@ -412,6 +413,40 @@ async fn a_run_moves_as_many_as_asked_and_takes_them_back() {
     moves.shutdown().await;
     let late = ask(serde_json::json!({"to": "home", "count": 1}));
     assert!(moves.start(late).await.is_err());
+}
+
+/// A request that names a session on an Anthropic account does nothing at all, and
+/// one that names none leaves it out.
+#[tokio::test]
+async fn sessions_on_anthropic_accounts_are_refused_by_name() {
+    let scene = Scene::ready().await;
+    let hub = scene.controller.hub();
+    let sent = scene.machine.settled().await.len();
+    let moves = TranscriptMoves::with(scene.mover(), None);
+    let ask = |request| serde_json::from_value(request).unwrap();
+    ended(&moves).await;
+    let file = scene.directory.path().join("matrix.sqlite");
+    let main = crate::actor_ledger::Connection::open(file).unwrap();
+    for provider in ANTHROPIC {
+        let set = "UPDATE sessions SET provider=?1 WHERE id=?2";
+        assert_eq!(main.execute(set, [provider, &OTHER]).unwrap(), 1);
+        let both = ask(serde_json::json!({"to": "home", "sessions": [MOVED, OTHER]}));
+        let refused = moves.start(both).await.unwrap_err().to_string();
+        assert!(refused.contains("transcript_stays") && refused.contains(provider));
+        assert_eq!(
+            moves.status().await.unwrap()["run"],
+            serde_json::Value::Null
+        );
+        let alone = scene.mover().to_ledger(OTHER, &Pace::default()).await;
+        assert!(alone.unwrap_err().to_string().contains(provider));
+    }
+    let any = ask(serde_json::json!({"to": "home", "count": 5}));
+    moves.start(any).await.unwrap();
+    let status = ended(&moves).await;
+    assert_eq!(status["run"]["moved"], 1, "{status}");
+    assert_eq!(status["run"]["failed"], 0, "{status}");
+    assert!(hub.output_is_in_ledger(MOVED) && !hub.output_is_in_ledger(OTHER));
+    assert_eq!(scene.machine.settled().await.len(), sent, "nothing is sent");
 }
 
 /// The run ends by itself after one long pause, or one without an answer, and

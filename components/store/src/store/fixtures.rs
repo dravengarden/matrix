@@ -387,7 +387,7 @@ pub fn transcript_gate(dir: &std::path::Path) -> crate::transcript::import::Gate
     let text = format!(r#"{{"schema":1,"readerSchema":{reader}}}"#);
     std::fs::write(&floor, text).unwrap();
     // The second has an account in a whole Controller without a login.
-    crate::transcript::import::Gate::switched(floor).moving(&["codex", "matrix-pi-openai"])
+    crate::transcript::import::Gate::new(floor).moving(&["codex", "matrix-pi-openai"])
 }
 
 /// A Home ledger that keeps transcripts, as a later release will use it.

@@ -6,10 +6,10 @@ State of 2026-12-24, on top of `19ffec329`. The rules are in "Moving a transcrip
 and "Worker output of a moved session" of [spec.md](spec.md). This section says what
 exists, what is missing and in which order it is built.
 
-**Nothing has moved.** This release reads `TRANSCRIPTS` (6), so it serves sessions that
-have moved, but `WRITES` does not name the format, so every way into the ledger
-refuses. That needs two more steps, in this order: every host records a reader floor of
-6, and then a later release names the format in `WRITES`.
+**Nothing moves by itself.** This release names `TRANSCRIPTS` (6) in `WRITES`. Its
+activation raises the floor of the host to 6, and only then a person can move sessions,
+with the command below and as [The first moves](#the-first-moves) says. The release
+before it reads the format and moves nothing.
 
 ### What exists
 
@@ -118,6 +118,10 @@ with every provider it ever used. First Codex, then Antigravity, then the smalle
 ones, each in a release of its own. `claude-code`, `matrix-pi-anthropic` and
 `claude-deepseek` are not on the list before Stage 8.
 
+The three are also in a list of their own, `ANTHROPIC` in `store/transcript_source.rs`,
+which refuses them whatever else a release may move. A request that names one of their
+sessions does nothing at all, for the other sessions in it neither.
+
 Live on 2026-12-24, content only:
 
 | Provider | Sessions | Rows | MB | Largest MB |
@@ -129,6 +133,110 @@ Live on 2026-12-24, content only:
 
 `subagent_events` stay in the main Store in this slice and are written as today.
 Their second timeline in the ledger follows as a step of its own.
+
+## The first moves
+
+Codex only, on Workshop only, and each step on the owner's word. Read
+"Raising the floor" in [domains.md](domains.md#raising-the-floor) first: the same holds
+here with 6 in place of 3, and no release that reads less can run on the host again.
+
+### Before
+
+1. The reader release is accepted and has served for a while, a restart included.
+2. The Controller bootstrap release of NixOS reads 6, and so does the release that a
+   rollback selects.
+3. The writer release is active, and `actor-ledger-reader-floor.json` says 6.
+4. The newest backup set is complete and younger than a day.
+5. Every Machine that runs a Codex worker accepts `Frame::Replay` and answers a request
+   for a worker that it does not have with its snapshot. Where that is not so, only
+   sessions without a worker may move.
+6. The model audit reads `moved_turns_without_facts`.
+7. A rehearsal on a private copy of the real transcripts found no difference and no
+   failure (below).
+8. `matrix transcript-check --rows --provider codex` refuses no session.
+9. `matrix operator transcript-moves` says `may_move` true, `in_home` 0 and nothing
+   running.
+
+### Steps
+
+| | Move | Then wait |
+| --- | --- | --- |
+| 1 | One session named with `--session`: small, without a worker, done | 1 hour, with a restart of the Controller in it |
+| 2 | The same session back, `--to main`, and there again | Nothing |
+| 3 | One session named with `--session` that is used, with an idle worker. Its owner sends it a prompt | 1 hour, and three turns |
+| 4 | `--count 10` | 1 day, with a restart |
+| 5 | `--count 100`, then the largest one alone by name | 1 day |
+| 6 | `--count 1000`, at a quiet time. What waits is asked for again later | A week before the next Provider |
+
+No other release is activated between the first move and the end of step 4.
+
+After each run read `transcript-moves`: `ended` is `done`, `failed` is 0, and
+`longest_gate_ms` below 1000. Open one moved session, page back to its beginning, open a
+fork of one, and search for a word in it.
+
+### Stop
+
+A run stops by itself after a gate of more than a second, after a decision without an
+answer in three seconds, and after three failures in a row. `--stop` ends it at any
+time, between two sessions or in a copy.
+
+Move nothing more, and find out why, when one of these is seen:
+
+| Seen | Then |
+| --- | --- |
+| `ended` is `unknown_outcome` | The session is held. The next start asks the ledger; do not send it a prompt |
+| `ended` is `slow_gate`, or `longest_gate_ms` is above 500 twice in a run | Look at the load of the disk first |
+| Any `failed` | The session stayed where it was. Read its error |
+| Log: "the output of a moved session is held" or "a row of a moved session is lost" | Nothing is acknowledged, so the worker keeps it. A restart tries again |
+| Log: "the rows of a moved session are not applied" or "cannot be compared" | Notifications and cache facts of the session are late |
+| Log: "a moved session is paused" more than a few times an hour, or for longer than two minutes | The ledger is slow or full |
+| `moved_turns_without_facts` is not 0 | The audit cannot be trusted for these turns |
+| A session shows less, or something twice, or its turn does not end | Way back for this session |
+| Any Claude session behaves differently, or its Machine reconnects | Stop, and tell the owner at once |
+| Less than 100 GB free where the ledger is | The rows are there twice for now |
+
+### The way back
+
+`transcript-moves --to main --session ID` for one session, or `--count N`. It needs
+neither the format in `WRITES` nor the floor, takes the new rows along, and has the same
+limits on its pauses. It is refused for a session that is held or busy. The floor stays
+at 6, so the release that a rollback selects reads what is still in the ledger.
+
+A held session is not moved in either direction. A restart tries it again. If it is
+held again its owner can only give it up (see "A session that stays broken").
+
+### Rehearsal
+
+`transcript/tests/rehearsal.rs` moves real Codex transcripts there and back in a copy
+that nobody else can read and that is deleted afterwards. It opens the live database
+read-only and leaves out titles, paths, accounts, drafts and native IDs. Each session
+gets new rows while it is copied, in both directions, and what readers, forks and a
+start see is compared before and after. It prints counts, sizes and times only. It has
+no Hub, no worker and no Machine, so its gate times leave out the wait for the store
+queue.
+
+## Known limits
+
+- Storage metrics count the rows of a moved session once, in the ledger. The size of the
+  database is that of the main Store alone, and the old rows stay in it.
+- A moved session cannot change its agent.
+- A main Store with moved sessions cannot be copied from PostgreSQL to SQLite, and only
+  sessions of an SQLite Store can move.
+- `tools/context-rollover-report.ts` refuses to run and `cache-telemetry.ts` says that it
+  is incomplete while a session has moved.
+- A migration of the main Store that rewrites `events` or `transcript_anchors` does not
+  reach moved rows.
+- A fork recorded without a hold in the ledger cannot show its beginning.
+- While a copy is unfinished no image is collected. A Controller from before the note in
+  the main Store would delete images of the ledger; the floor excludes it.
+- There is no way back while a fork shows rows from before a Clear of its parent.
+- Archived rows of deleted parents stay in the main Store.
+- A row that is decided a second time is recognized among the last 1,024 of its session.
+  An older one is refused, and holds the session.
+- Waiting for the rows of one moved session waits for those of all moved sessions.
+- The owner's cancel or stop of a held session does not reach its worker.
+- An idle worker of an older release that does not say whether something runs in the
+  background keeps its session in the main Store.
 
 # Queries of `events` and `transcript_anchors`
 

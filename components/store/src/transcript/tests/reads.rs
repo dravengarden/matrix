@@ -11,8 +11,9 @@ use crate::actor_ledger::Ledger;
 use crate::ledger_format::TRANSCRIPTS;
 use crate::store::Store;
 use crate::store::fixtures::session;
+use crate::store::transcript_source::{ANTHROPIC, MOVABLE};
 use crate::store::transcripts::{Find, Kind, Order, Outline, Row, Transcript, Within};
-use crate::transcript::import::{Handover, copy, finish, is_moved};
+use crate::transcript::import::{Handover, Moving, copy, finish};
 
 /// What the read interface has to say about a row without its content.
 pub(super) fn labels(row: &Row) -> Outline {
@@ -442,24 +443,74 @@ async fn a_failed_move_keeps_the_session_readable() {
     assert_eq!(count(&old.store, "s").await.unwrap(), ROWS);
 }
 
+/// Not even in a release that names their Providers as movable by mistake.
 #[tokio::test]
-async fn a_session_that_used_claude_code_does_not_move() {
+async fn a_session_that_used_an_anthropic_account_does_not_move() {
+    const ALL: &[&str] = &[
+        "codex",
+        "claude-code",
+        "claude-deepseek",
+        "matrix-pi-anthropic",
+    ];
+    assert_eq!(MOVABLE, ["codex"]);
+    assert_eq!(ANTHROPIC, &ALL[1..]);
     let old = Old::new().await;
     let home = directory();
     let ledger = Ledger::start(open_home(home.path()));
     let gate = gate(home.path(), TRANSCRIPTS);
+    let mistaken = gate.clone().moving(ALL);
     small(&old, "now").await;
     small(&old, "before").await;
-    let set = "UPDATE sessions SET provider='claude-code' WHERE id='now'";
-    assert_eq!(old.db.execute(set, []).unwrap(), 1);
-    let earlier = "UPDATE session_agents SET provider='claude-code' WHERE session_id='before'";
-    assert_eq!(old.db.execute(earlier, []).unwrap(), 1);
-    for id in ["now", "before"] {
-        let copied = copy(&gate, &old.store, &ledger, id).await.unwrap_err();
-        assert!(copied.to_string().contains("transcript_stays"));
-        let moved = finish(&gate, &old.store, &ledger, id, Handover::default(), 5).await;
-        assert!(moved.unwrap_err().to_string().contains("transcript_stays"));
-        assert!(!ledger.read(|db| is_moved(db, id)).unwrap());
-        assert_eq!(count(&old.store, id).await.unwrap(), ROWS);
+    for provider in ANTHROPIC {
+        let set = "UPDATE sessions SET provider=? WHERE id='now'";
+        assert_eq!(old.db.execute(set, [provider]).unwrap(), 1);
+        let earlier = "UPDATE session_agents SET provider=? WHERE session_id='before'";
+        assert_eq!(old.db.execute(earlier, [provider]).unwrap(), 1);
+        for (gate, id) in [&gate, &mistaken]
+            .into_iter()
+            .flat_map(|gate| [(gate, "now"), (gate, "before")])
+        {
+            let refused = format!("transcript_stays: a session that used {provider} does not move");
+            let copied = copy(gate, &old.store, &ledger, id).await.unwrap_err();
+            assert_eq!(copied.to_string(), refused);
+            let begun = Moving::begin(gate, &old.store, &ledger, id).await.err();
+            assert_eq!(begun.unwrap().to_string(), refused);
+            let moved = finish(gate, &old.store, &ledger, id, Handover::default(), 5).await;
+            assert_eq!(moved.unwrap_err().to_string(), refused);
+            assert_eq!(count(&old.store, id).await.unwrap(), ROWS);
+        }
     }
+    // Neither side has noted anything.
+    let rows = "SELECT count(*) FROM core_transcript_sessions";
+    let begun = ledger.read(|db| Ok(db.query_row(rows, [], |row| row.get::<_, i64>(0))?));
+    assert_eq!(begun.unwrap(), 0);
+    let notes = "SELECT count(*) FROM settings WHERE key LIKE 'transcript_ledger:%'";
+    let notes = old
+        .db
+        .query_row(notes, [], |row| row.get::<_, i64>(0))
+        .unwrap();
+    assert_eq!(notes, 0);
+}
+
+/// The rows of a moved session count once.
+#[tokio::test]
+async fn the_number_of_stored_rows_stays_the_same_when_a_session_moves() {
+    let old = Old::new().await;
+    let home = directory();
+    let ledger = Ledger::start(open_home(home.path()));
+    small(&old, "s").await;
+    small(&old, "stays").await;
+    let rows = async |store: &Store| store.storage_metrics().await.unwrap().1;
+    let all = i64::try_from(2 * ROWS).unwrap();
+    assert_eq!(rows(&old.store).await, all);
+    let moved = finish(&old.gate, &old.store, &ledger, "s", Handover::default(), 5).await;
+    assert!(moved.unwrap().is_some());
+    // Without the ledger the old rows are the best answer.
+    assert_eq!(rows(&old.store).await, all);
+    let store = located(&old, home.path()).await;
+    assert_eq!(rows(&store).await, all);
+    old.db
+        .execute("DELETE FROM events WHERE session_id='s'", [])
+        .unwrap();
+    assert_eq!(rows(&store).await, all, "the ledger has them");
 }

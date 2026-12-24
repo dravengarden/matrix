@@ -1,0 +1,535 @@
+//! A move of real transcripts, there and back, on a private copy.
+//!
+//! It needs `MATRIX_REHEARSAL_FROM`, the file of a main Store, which it only reads,
+//! and `MATRIX_REHEARSAL_DIR`, an empty private directory, which the caller deletes.
+//! It prints counts, sizes and times, and nothing of a session: no ID, no text and
+//! no error message, only which of [`KNOWN`] an error contains.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context as _, Result, ensure};
+use rusqlite::Connection;
+use rusqlite::config::DbConfig;
+use sha2::{Digest as _, Sha256};
+
+use super::import::{Old, small};
+use super::lineage::edge;
+use super::{directory, text};
+use crate::model::Envelope;
+use crate::store::Store;
+use crate::store::fixtures::TranscriptHome;
+use crate::store::transcripts::Find;
+use crate::transcript::import::{
+    Gate, Handover, Moving, Pace, Returning, copies, drop_copy, is_moved,
+};
+
+/// The parts of our own messages that say why something failed.
+const KNOWN: &[&str] = &[
+    "transcript_stays",
+    "never given out",
+    "content of row",
+    "event of row",
+    "copy differs",
+    "were compared",
+    "changed during the move",
+    "is being made",
+    "is changing its agent",
+    "rows of the transcript are gone",
+    "shows rows from before a Clear",
+    "has applied the events before",
+    "decisions of the ledger are not applied",
+    "differ from the ledger",
+    "transcript_unavailable",
+    "deadline has elapsed",
+    "busy",
+];
+/// What the session gets while it is copied, and is left for the gate.
+const NEW_ROWS: usize = 20;
+/// As the Controller allows it.
+const AT_GATE: usize = 256 * 1024;
+
+fn say(line: &str) {
+    println!("rehearsal: {line}");
+}
+
+#[derive(Default)]
+struct Seen {
+    times: BTreeMap<&'static str, Vec<Duration>>,
+    failures: BTreeMap<(&'static str, &'static str), usize>,
+    unequal: BTreeMap<&'static str, usize>,
+}
+
+impl Seen {
+    async fn timed<T>(&mut self, what: &'static str, work: impl Future<Output = T>) -> T {
+        let began = Instant::now();
+        let done = work.await;
+        self.times.entry(what).or_default().push(began.elapsed());
+        done
+    }
+
+    fn failed(&mut self, stage: &'static str, error: &anyhow::Error) {
+        let error = format!("{error:#}");
+        let known = KNOWN.iter().find(|known| error.contains(**known));
+        let known = known.copied().unwrap_or("other");
+        *self.failures.entry((stage, known)).or_default() += 1;
+    }
+
+    fn done<T, E: Into<anyhow::Error>>(
+        &mut self,
+        stage: &'static str,
+        result: Result<T, E>,
+    ) -> Option<T> {
+        result
+            .map_err(|error| self.failed(stage, &error.into()))
+            .ok()
+    }
+
+    fn compare<T: PartialEq>(&mut self, stage: &'static str, one: &T, other: &T) {
+        *self.unequal.entry(stage).or_default() += usize::from(one != other);
+    }
+
+    fn is_clean(&self) -> bool {
+        self.failures.is_empty() && self.unequal.values().all(|count| *count == 0)
+    }
+
+    fn report(&mut self) {
+        for (what, times) in &mut self.times {
+            times.sort_unstable();
+            let at = |part: usize| times[(times.len() - 1) * part / 100].as_micros() as f64 / 1e3;
+            let sum: Duration = times.iter().sum();
+            say(&format!(
+                "time {what}: n {}, p50 {:.1} ms, p90 {:.1} ms, p99 {:.1} ms, max {:.1} ms, sum {:.1} s",
+                times.len(),
+                at(50),
+                at(90),
+                at(99),
+                at(100),
+                sum.as_secs_f64(),
+            ));
+        }
+        for (stage, count) in &self.unequal {
+            say(&format!("unequal {stage}: {count}"));
+        }
+        say(&format!(
+            "failures: {}",
+            self.failures.values().sum::<usize>()
+        ));
+        for ((stage, why), count) in &self.failures {
+            say(&format!("failure at {stage}, {why}: {count}"));
+        }
+    }
+}
+
+struct Session {
+    id: String,
+    rows: u64,
+    bytes: u64,
+    forks: Vec<String>,
+}
+
+/// Copy the sessions that used nothing but Codex. The columns with names, paths,
+/// titles, accounts, drafts and native IDs stay empty.
+fn copy_sessions(from: &str, to: &Path, limit: usize) -> Result<Vec<Session>> {
+    let db = Connection::open(to)?;
+    db.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER, false)?;
+    db.pragma_update(None, "foreign_keys", false)?;
+    db.busy_timeout(Duration::from_secs(10))?;
+    db.execute("ATTACH ?1 AS live", [format!("file:{from}?mode=ro")])?;
+    ensure!(db.is_readonly("live")?, "the source is not read-only");
+    let mut query = db.prepare(
+        "SELECT s.id, count(*), sum(octet_length(e.payload))
+         FROM live.sessions s JOIN live.events e ON e.session_id=s.id
+         WHERE s.provider='codex' AND NOT EXISTS (SELECT 1 FROM live.session_agents a
+             WHERE a.session_id=s.id AND a.provider<>'codex')
+         GROUP BY s.id ORDER BY 3 LIMIT ?1",
+    )?;
+    let found = query.query_map([i64::try_from(limit)?], |row| {
+        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+    })?;
+    let found: Vec<(String, i64, i64)> = found.collect::<Result<_, _>>()?;
+    drop(query);
+    let mut sessions = Vec::new();
+    for (id, ..) in found {
+        // One short read of the live database for each session.
+        let tx = db.unchecked_transaction()?;
+        for copy in [
+            "INSERT INTO main.sessions(id,provider,machine_id,cwd,title,origin,status,next_seq,
+                 created_at_ms,updated_at_ms,deleted_at_ms)
+             SELECT id,provider,'rehearsal','/','',origin,status,next_seq,
+                 created_at_ms,updated_at_ms,deleted_at_ms
+             FROM live.sessions WHERE id=?1",
+            "INSERT INTO main.session_agents(session_id,agent_no,state,provider,
+                 provider_account_id,provider_version,provider_generation_digest,
+                 config_preferences,created_at_ms,retired_at_ms)
+             SELECT session_id,agent_no,state,provider,'default','','','{}',
+                 created_at_ms,retired_at_ms
+             FROM live.session_agents WHERE session_id=?1",
+            "INSERT INTO main.events(session_id,seq,ts_ms,payload)
+             SELECT session_id,seq,ts_ms,payload FROM live.events WHERE session_id=?1",
+            "INSERT INTO main.transcript_anchors(session_id,anchor_key,seq,created_at_ms,agent_no)
+             SELECT session_id,anchor_key,seq,created_at_ms,agent_no
+             FROM live.transcript_anchors WHERE session_id=?1",
+            "INSERT INTO main.session_lineage_edges(child_session_id,hop_order,parent_session_id,
+                 parent_is_root,kind,before_seq,segment_id,display_detached,edge_version,
+                 created_at_ms)
+             SELECT child_session_id,hop_order,parent_session_id,parent_is_root,kind,before_seq,
+                 segment_id,display_detached,edge_version,created_at_ms
+             FROM live.session_lineage_edges WHERE parent_session_id=?1",
+        ] {
+            tx.execute(copy, [&id])?;
+        }
+        // It may have grown since it was counted.
+        let sql = "SELECT count(*),coalesce(sum(octet_length(payload)),0) FROM main.events
+                   WHERE session_id=?1";
+        let (rows, bytes): (i64, i64) =
+            tx.query_row(sql, [&id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        tx.commit()?;
+        sessions.push(Session {
+            id,
+            rows: u64::try_from(rows)?,
+            bytes: u64::try_from(bytes)?,
+            forks: Vec::new(),
+        });
+    }
+    db.execute("DETACH live", [])?;
+    Ok(sessions)
+}
+
+/// The digest of all that is shown of a session, itself and as the beginning of
+/// its forks, and the last part that a start loads.
+async fn shown(store: &Store, session: &Session) -> Result<[u8; 32]> {
+    let mut hash = Sha256::new();
+    let mut all = vec![store.transcript(&session.id).await?];
+    for fork in &session.forks {
+        all.push(store.forked_transcript(&session.id, fork).await?);
+    }
+    for mut transcript in all {
+        for row in transcript.find(&Find::default()).await? {
+            hash.update(row.seq.to_be_bytes());
+            hash.update(row.at_ms.to_be_bytes());
+            hash.update(row.payload.to_string());
+        }
+        for (key, row) in transcript.anchored("", 0, 1_000_000).await? {
+            hash.update(key);
+            hash.update(row.seq.to_be_bytes());
+        }
+        let bounds = transcript.bounds(0..u64::MAX).await?;
+        hash.update(format!("{:?}", (bounds.count, bounds.first, bounds.last)));
+    }
+    let count = store.transcript(&session.id).await?;
+    let count = { count }.bounds(0..u64::MAX).await?.count;
+    let tail = store.load_restore_tail(&session.id, count).await?;
+    hash.update(format!("{:?} {}", tail.events, tail.reached_start));
+    Ok(hash.finalize().into())
+}
+
+/// What a start learns about each session, but for its content.
+async fn index(store: &Store) -> Result<HashMap<String, String>> {
+    let rows = store.load_restore_index().await?.into_iter();
+    let rows = rows.map(|row| {
+        let known = (
+            (row.event_count, row.next_seq),
+            (row.first_event_seq, row.last_event_seq),
+            row.last_event_at_ms,
+            &row.context_marker,
+            (row.turn_control_evidence, row.awaiting_provider_recovery),
+            row.unavailable.is_some(),
+        );
+        let known = format!("{known:?}");
+        (row.meta.id, known)
+    });
+    Ok(rows.collect())
+}
+
+struct World {
+    seen: Seen,
+    file: PathBuf,
+    store: Store,
+    home: TranscriptHome,
+    gate: Gate,
+}
+
+impl World {
+    async fn connect(file: &Path) -> Result<Store> {
+        let url = format!("sqlite://{}?mode=rwc", file.display());
+        Store::connect(&url, file.with_extension("images")).await
+    }
+
+    /// Everything that a start does with the ledger before the Hub.
+    async fn start(&mut self, what: &'static str) -> Result<HashMap<String, String>> {
+        let (file, home) = (self.file.clone(), &self.home);
+        let start = async {
+            let store = Self::connect(&file).await?;
+            store.locate_transcripts(home.path()).await?;
+            store.settle_transcript_marks().await?;
+            let index = index(&store).await?;
+            store.hold_fork_rows_in(home.ledger.clone());
+            anyhow::Ok((store, index))
+        };
+        let (store, index) = self.seen.timed(what, start).await?;
+        self.store = store;
+        Ok(index)
+    }
+
+    fn new_rows(id: &str, from: u64, count: usize) -> Vec<Envelope> {
+        let rows = (from..).take(count).map(|seq| Envelope {
+            session_id: id.to_owned(),
+            seq,
+            event: text(&"x".repeat(1_000)),
+            cmid: None,
+        });
+        rows.collect()
+    }
+
+    async fn next_seq(&self, id: &str) -> Result<u64> {
+        let head = self.store.transcript_head(id).await?;
+        Ok(head.context("no such session")?.next_seq)
+    }
+
+    /// As `Mover::to_ledger` does it. The Hub and its queue are not there.
+    async fn there(&mut self, session: &Session) -> Option<[u8; 32]> {
+        let id = session.id.as_str();
+        let (gate, store) = (self.gate.clone(), self.store.clone());
+        let ledger = self.home.ledger.clone();
+        let copy = async {
+            let moving = Moving::begin(&gate, &store, &ledger, id).await?;
+            let mut moving = moving.context("moved before")?;
+            moving.catch_up(None).await?;
+            anyhow::Ok(moving)
+        };
+        let done = self.seen.timed("copy to the ledger", copy).await;
+        let mut moving = self.seen.done("copy", done)?;
+        let next = self.seen.done("more rows", self.next_seq(id).await)?;
+        let rows = Self::new_rows(id, next, NEW_ROWS);
+        let count = u64::try_from(NEW_ROWS).unwrap();
+        let next = HashMap::from([(id.to_owned(), next + count)]);
+        self.seen
+            .done("more rows", store.upsert_event_batch(&rows, &next).await)?;
+        let before = self
+            .seen
+            .done("read before", shown(&store, session).await)?;
+        let seal = async {
+            let all = moving.catch_up(Some(AT_GATE)).await?;
+            ensure!(all, "too much is left");
+            Ok(moving.seal(Handover::default(), 1).await?)
+        };
+        let done = self.seen.timed("gate to the ledger", seal).await;
+        self.seen.done("gate", done)?;
+        let after = shown(&store, session);
+        let done = self.seen.timed("read all from the ledger", after).await;
+        let after = self.seen.done("read after", done)?;
+        self.seen.compare("after the move", &before, &after);
+        Some(after)
+    }
+
+    /// As `Mover::to_main` does it, with new rows in the ledger before and during
+    /// the copy.
+    async fn back(&mut self, session: &Session) -> Option<()> {
+        let id = session.id.as_str();
+        self.seen
+            .done("new rows in the ledger", self.append(id).await)?;
+        let (store, ledger) = (self.store.clone(), self.home.ledger.clone());
+        let pace = Pace::default();
+        let copy = async {
+            let returning = Returning::begin(&pace, &store, &ledger, id).await?;
+            let mut returning = returning.context("not in the ledger")?;
+            returning.catch_up(None).await?;
+            anyhow::Ok(returning)
+        };
+        let done = self.seen.timed("copy to the main Store", copy).await;
+        let mut returning = self.seen.done("copy back", done)?;
+        self.seen
+            .done("new rows in the ledger", self.append(id).await)?;
+        let before = self
+            .seen
+            .done("read before the return", shown(&store, session).await)?;
+        let settle = async {
+            let all = returning.catch_up(Some(AT_GATE)).await?;
+            ensure!(all, "too much is left");
+            Ok(returning.settle().await?)
+        };
+        let done = self.seen.timed("gate to the main Store", settle).await;
+        self.seen.done("gate back", done)?;
+        let after = self
+            .seen
+            .done("read after the return", shown(&store, session).await)?;
+        self.seen.compare("after the return", &before, &after);
+        Some(())
+    }
+
+    /// New output in the ledger, and its effects in the main Store.
+    async fn append(&self, id: &str) -> Result<()> {
+        let rows = Self::new_rows(id, self.next_seq(id).await?, NEW_ROWS);
+        self.home.append(id, rows).await;
+        while let Some(new) = self.store.new_rows(id).await? {
+            self.store.settle_new_rows(id, &new, &[], 1, false).await?;
+        }
+        Ok(())
+    }
+
+    fn sizes(&self, when: &str) {
+        fn size(path: &Path) -> u64 {
+            let Ok(info) = std::fs::metadata(path) else {
+                return 0;
+            };
+            if !info.is_dir() {
+                return info.len();
+            }
+            let inside = std::fs::read_dir(path).unwrap();
+            inside.map(|entry| size(&entry.unwrap().path())).sum()
+        }
+        let main = size(&self.file) + size(&self.file.with_extension("sqlite3-wal"));
+        let home = self.home.path();
+        let ledger = size(&home.join("home.sqlite3")) + size(&home.join("home.sqlite3-wal"));
+        let objects = size(&home) - ledger;
+        let mb = |bytes: u64| bytes / 1_000_000;
+        say(&format!(
+            "size {when}: main {} MB, ledger {} MB, Objects {} MB",
+            mb(main),
+            mb(ledger),
+            mb(objects)
+        ));
+    }
+}
+
+async fn rehearse(from: String, dir: &Path, limit: usize) -> Seen {
+    let file = dir.join("main.sqlite3");
+    let store = World::connect(&file).await.unwrap();
+    store.migrate().await.unwrap();
+    let began = Instant::now();
+    let to = file.clone();
+    let copied = tokio::task::spawn_blocking(move || copy_sessions(&from, &to, limit));
+    let mut sessions = copied.await.unwrap().unwrap();
+    let sum = |of: fn(&Session) -> u64| sessions.iter().map(of).sum::<u64>();
+    say(&format!(
+        "{} Codex sessions, {} rows, {} MB, the largest {} MB, copied in {:.1} s",
+        sessions.len(),
+        sum(|one| one.rows),
+        sum(|one| one.bytes) / 1_000_000,
+        sessions.last().map_or(0, |last| last.bytes) / 1_000_000,
+        began.elapsed().as_secs_f64(),
+    ));
+    let mut forks = 0;
+    for session in &mut sessions {
+        let head = store.transcript_head(&session.id).await.unwrap().unwrap();
+        assert_eq!(head.providers, ["codex"]);
+        session.forks = head.forks.into_iter().map(|(fork, _)| fork).collect();
+        forks += session.forks.len();
+    }
+    say(&format!("{forks} forks read their beginning there"));
+
+    let home = TranscriptHome::new(&store).await;
+    // It writes the floor that this release asks for.
+    let _ = home.gate();
+    let gate = Gate::new(home.path().join("floor.json"));
+    let mut world = World {
+        seen: Seen::default(),
+        file,
+        store,
+        home,
+        gate,
+    };
+    world.start("start before").await.unwrap();
+    world.sizes("before");
+
+    let began = Instant::now();
+    let mut there = Vec::new();
+    for session in sessions {
+        if let Some(digest) = world.there(&session).await {
+            there.push((session, digest));
+        }
+    }
+    let took = began.elapsed().as_secs_f64();
+    say(&format!("{} sessions moved in {took:.1} s", there.len()));
+    world.sizes("after the move");
+
+    // A start finds the same, and does not need the old rows.
+    let moved_index = index(&world.store).await.unwrap();
+    let found = world.start("start with all moved").await.unwrap();
+    for (id, known) in &moved_index {
+        world
+            .seen
+            .compare("in the index of a start", &Some(known), &found.get(id));
+    }
+    for (session, digest) in &there {
+        match shown(&world.store, session).await {
+            Ok(again) => world.seen.compare("after a start", digest, &again),
+            Err(error) => world.seen.failed("read after a start", &error),
+        }
+    }
+
+    let began = Instant::now();
+    let mut returned = 0;
+    for (session, _) in &there {
+        returned += usize::from(world.back(session).await.is_some());
+    }
+    let took = began.elapsed().as_secs_f64();
+    say(&format!("{returned} sessions came back in {took:.1} s"));
+    let mut in_ledger = 0;
+    for (session, _) in &there {
+        let ledger = &world.home.ledger;
+        in_ledger += usize::from(ledger.read(|db| is_moved(db, &session.id)).unwrap());
+    }
+    say(&format!("{in_ledger} are still in the ledger"));
+    let left = world.home.ledger.read(copies).unwrap();
+    for id in left {
+        let ledger = &world.home.ledger;
+        let pace = Pace::default();
+        let dropped = drop_copy(&pace, ledger, &id);
+        if let Err(error) = world.seen.timed("drop a copy", dropped).await {
+            world.seen.failed("drop a copy", &error);
+        }
+    }
+    let here = index(&world.store).await.unwrap();
+    let found = world.start("start with all back").await.unwrap();
+    for (id, known) in &here {
+        world.seen.compare(
+            "in the index of the last start",
+            &Some(known),
+            &found.get(id),
+        );
+    }
+    world.sizes("after the return");
+    world.seen.report();
+    world.seen
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs a Store to read, and a private directory"]
+async fn real_transcripts_move_there_and_back() {
+    let from = std::env::var("MATRIX_REHEARSAL_FROM").unwrap();
+    let dir = PathBuf::from(std::env::var("MATRIX_REHEARSAL_DIR").unwrap());
+    let limit = std::env::var("MATRIX_REHEARSAL_LIMIT");
+    let limit = limit.map_or(1_000_000, |limit| limit.parse().unwrap());
+    // The ledger goes to the temporary directory, which has to be private too.
+    assert!(std::env::temp_dir().starts_with(&dir));
+    let seen = rehearse(from, &dir, limit).await;
+    assert!(seen.is_clean(), "see the lines above");
+}
+
+/// The same with a Store that is made up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_rehearsal_takes_codex_only_and_finds_no_difference() {
+    let old = Old::new().await;
+    for id in ["one", "two", "claude", "was-claude"] {
+        small(&old, id).await;
+    }
+    let others = "UPDATE sessions SET provider='claude-code' WHERE id='claude';
+                  UPDATE session_agents SET provider='claude-code' WHERE session_id='was-claude'";
+    old.db.execute_batch(others).unwrap();
+    old.store
+        .upsert_lineage_edge(&edge("one", 2))
+        .await
+        .unwrap();
+    let parent = "UPDATE session_lineage_edges SET parent_session_id='two'";
+    assert_eq!(old.db.execute(parent, []).unwrap(), 1);
+    let dir = directory();
+    let from = old.db.path().unwrap().to_owned();
+    let seen = rehearse(from, dir.path(), 10).await;
+    assert!(seen.is_clean(), "{:?}", (&seen.unequal, &seen.failures));
+    for what in ["gate to the ledger", "gate to the main Store"] {
+        assert_eq!(seen.times[what].len(), 2);
+    }
+}
