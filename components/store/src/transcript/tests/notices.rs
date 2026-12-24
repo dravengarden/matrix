@@ -671,10 +671,10 @@ async fn the_rules_settle_the_notices_as_the_main_store_does() {
         let moved = finish(&old.gate, &old.store, &ledger, &id, Handover::default(), 5).await;
         assert!(moved.unwrap().is_some());
         old.db.execute("DELETE FROM events", []).unwrap();
-        old.store
-            .locate_transcripts(home.path().to_owned())
-            .await
-            .unwrap();
+        if seed == 0 {
+            let located = old.store.locate_transcripts(home.path().to_owned());
+            located.await.unwrap();
+        }
         // The batch above settled some; begin again, in any state.
         for table in TABLES {
             let sql = format!("DELETE FROM {table} WHERE parent_session_id=?");

@@ -5,8 +5,9 @@ use crate::{
     store::{fixtures::session, preferences::faults::failing_at},
 };
 
-const ADD: &str = "INSERT INTO peer_watches(sender,target,prompt,kind,started_at_ms,generation)
-     VALUES ('a','b','new','submit',1,'g')";
+const ADD: &str = "INSERT INTO peer_watches(sender,target,prompt,kind,started_at_ms,generation,
+         sender_created_at_ms,target_created_at_ms)
+     VALUES ('a','b','new','submit',1,'g',1,1)";
 const CHANGE: &str = "UPDATE peer_watches SET terminal='{}'";
 const END: &str = "DELETE FROM peer_watches";
 

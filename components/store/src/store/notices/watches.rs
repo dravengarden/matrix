@@ -5,7 +5,7 @@
 //! end there. From the mark on, it takes no new ones.
 use std::path::Path;
 
-use anyhow::{Context as _, Result, bail, ensure};
+use anyhow::{Context as _, Result, anyhow, ensure};
 use rusqlite::{Row, params};
 use serde::{Deserialize, Serialize};
 
@@ -188,11 +188,11 @@ impl Domain for WatchTables {
         &store.moved.watches
     }
 
-    async fn read_main(store: &Store) -> Result<()> {
-        let StorageBackend::Sqlite(_) = &store.backend else {
-            bail!("only the watches of a SQLite Store move")
-        };
-        Ok(())
+    fn read_main(store: &Store) -> impl Future<Output = Result<()>> + Send {
+        std::future::ready(match &store.backend {
+            StorageBackend::Sqlite(_) => Ok(()),
+            StorageBackend::Postgres(_) => Err(anyhow!("only the watches of a SQLite Store move")),
+        })
     }
 
     fn read(_: &Connection) -> Result<()> {

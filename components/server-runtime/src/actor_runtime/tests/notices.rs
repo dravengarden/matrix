@@ -41,9 +41,10 @@ struct Sessions {
 #[serde(rename_all = "snake_case")]
 enum Does {
     Refuse(Option<Refusal>),
-    /// Take the first notice that waits a step further, or lose its worker.
+    /// Take one of the open notices a step further, or lose its worker.
     Advance {
         lost: bool,
+        nth: usize,
     },
     Clear,
 }
@@ -102,12 +103,17 @@ impl Sessions {
         })
     }
 
-    fn advance(&mut self, lost: bool) -> Option<Report> {
+    fn advance(&mut self, lost: bool, nth: usize) -> Option<Report> {
         use NoticeState::{Sending, Sent, Unconfirmed, Waiting};
-        let (notice, state) = self
+        let mut open: Vec<_> = self
             .notices
             .iter_mut()
-            .find(|(_, state)| matches!(state, Waiting | Sending | Sent { turn_over: false }))?;
+            .filter(|(_, state)| matches!(state, Waiting | Sending | Sent { turn_over: false }))
+            .collect();
+        // Counted from the last one.
+        let back = nth.checked_rem(open.len())?;
+        let nth = open.len() - 1 - back;
+        let (notice, state) = open.swap_remove(nth);
         *state = match *state {
             Waiting => {
                 self.sent.push(notice.clone());
@@ -166,7 +172,9 @@ impl RustActor for FakeSession {
                 all.refuse = reason;
                 Vec::new()
             }
-            ActorInput::Command(Does::Advance { lost }) => all.advance(lost).into_iter().collect(),
+            ActorInput::Command(Does::Advance { lost, nth }) => {
+                all.advance(lost, nth).into_iter().collect()
+            }
             ActorInput::Command(Does::Clear) => all.clear(),
             ActorInput::Delivered(Delivered::Message { from, payload }) => {
                 assert!(from.starts_with("notices:"));
@@ -254,9 +262,14 @@ fn due_now(host: &Host) -> Result<()> {
     })
 }
 
+/// The transcript settles only IDs of notices.
+fn id(n: usize) -> String {
+    format!("call-notice:{n}")
+}
+
 fn tell(n: usize, clear_generation: u64) -> Command {
     Command::Tell {
-        notice: format!("n{n}"),
+        notice: id(n),
         subject: format!("c{n}"),
         text: "done".into(),
         source: NoticeSource::ManagedCall,
@@ -270,14 +283,14 @@ fn tell(n: usize, clear_generation: u64) -> Command {
 
 fn untell(n: usize) -> Command {
     Command::Untell {
-        notice: format!("n{n}"),
+        notice: id(n),
         subject: format!("c{n}"),
         because: Because::Read,
     }
 }
 
 fn entry(host: &Host, n: usize) -> Option<Entry> {
-    let id = format!("n{n}");
+    let id = id(n);
     host.ledger().read(|db| rows::one(db, "s", &id)).unwrap()
 }
 
@@ -349,7 +362,8 @@ async fn no_order_sends_a_notice_twice() -> Result<()> {
                 }
                 4..=5 => {
                     let lost = rng.gen_bool(0.3);
-                    session_does(&host, &format!("s/{step}"), Does::Advance { lost }).await?;
+                    session_does(&host, &format!("s/{step}"), Does::Advance { lost, nth: n })
+                        .await?;
                 }
                 6 => {
                     let refused = [None, Some(Refusal::Reserved), Some(Refusal::Closing)];
@@ -377,17 +391,29 @@ async fn no_order_sends_a_notice_twice() -> Result<()> {
         }
         session_does(&host, "end", Does::Refuse(None)).await?;
         settle(&host).await?;
+        // One more notice stops at each point of its way in turn.
+        give(&host, "tell/last", &tell(4, 0)).await?;
+        told.insert(4);
+        settle(&host).await?;
+        for n in 0..seed % 4 {
+            let on = Does::Advance {
+                lost: false,
+                nth: 0,
+            };
+            session_does(&host, &format!("last/{n}"), on).await?;
+            settle(&host).await?;
+        }
         assert!(host.parked_deliveries(10)?.is_empty(), "seed {seed}");
         let all = sessions(&host);
         let once: BTreeSet<_> = all.sent.iter().collect();
         assert_eq!(once.len(), all.sent.len(), "seed {seed}: {:?}", all.sent);
-        for n in 0..4 {
+        for n in 0..5 {
             let case = format!("seed {seed} n{n}");
             let Some(entry) = entry(&host, n) else {
-                assert!(!all.notices.contains_key(&format!("n{n}")), "{case}");
+                assert!(!all.notices.contains_key(&id(n)), "{case}");
                 continue;
             };
-            let state = all.notices.get(&format!("n{n}")).copied();
+            let state = all.notices.get(&id(n)).copied();
             // Taken back before anybody told it: the session never hears of it.
             agree(&entry, state.unwrap_or(NoticeState::Withdrawn), &case);
             let ended = all.ended.contains(&format!("c{n}"));
@@ -418,12 +444,20 @@ async fn the_transcript_is_read_without_a_gap() -> Result<()> {
     }
     settle(&host).await?;
     for n in 0..6 {
-        session_does(&host, &format!("s{n}"), Does::Advance { lost: false }).await?;
+        session_does(
+            &host,
+            &format!("s{n}"),
+            Does::Advance {
+                lost: false,
+                nth: 0,
+            },
+        )
+        .await?;
     }
     settle(&host).await?;
     let echo = Step::Prompt {
         seq: 3,
-        cmid: Some("n0".into()),
+        cmid: Some(id(0)),
         proven: true,
     };
     let end = Step::TurnEnd {
@@ -444,9 +478,9 @@ async fn the_transcript_is_read_without_a_gap() -> Result<()> {
         serde_json::from_value(host.actor_state(ACTOR, AUTH.owner_scope)?.unwrap())?;
     assert_eq!(state.next, 5);
     // An old read cannot end it.
-    give(&host, "f3", &follow(0, 4, vec![], &["n1"])).await?;
+    give(&host, "f3", &follow(0, 4, vec![], &[&id(1)])).await?;
     assert_eq!(entry(&host, 1).unwrap().notice.state, State::Enqueued);
-    give(&host, "f4", &follow(5, 5, vec![], &["n1"])).await?;
+    give(&host, "f4", &follow(5, 5, vec![], &[&id(1)])).await?;
     let last = entry(&host, 1).unwrap().notice;
     assert_eq!(last.state, State::Unknown);
     assert_eq!(last.reason.as_deref(), Some(crate::store::ECHO_UNREADABLE));
