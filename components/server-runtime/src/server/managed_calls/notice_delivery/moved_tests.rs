@@ -10,7 +10,7 @@ use anyhow::Result;
 use serde_json::json;
 
 use super::recovery_tests::{
-    CALL_NOTICES, PEER_NOTICES, call_cases, call_ids, peer_cases, peer_ids, queue_row, queued,
+    CALL_NOTICES, PEER_NOTICES, call_cases, call_ids, own, peer_cases, peer_ids, queue_row, queued,
     recorded, set_parent, stored, user_chunk,
 };
 use super::tests::{TestController, admit_and_complete_call, insert_parent, setup_store};
@@ -332,6 +332,93 @@ async fn unsent_notices_keep_their_order_and_uncertain_ones_are_never_told() -> 
     );
     ctrl.stop().await;
     let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+/// The queue of "p" and its drafts: ID, message ID, text.
+type Rows = Vec<(String, Option<String>, String)>;
+
+fn rows(rows: &[crate::core::QueuedMessage]) -> Rows {
+    let row =
+        |row: &crate::core::QueuedMessage| (row.id.clone(), row.cmid.clone(), row.text.clone());
+    rows.iter().map(row).collect()
+}
+
+fn in_hub(hub: &Hub) -> (Rows, Rows) {
+    let (queue, drafts) = hub.queue_and_drafts("p", |_| true).unwrap();
+    (rows(&queue), rows(&drafts))
+}
+
+/// The copies of moved notices leave the queue, and the messages of the owner around
+/// them stay as they are, in the Hub and in the main Store. The unsent one is told once
+/// by its actor and the uncertain one never, also after a crash before the recovery.
+#[tokio::test]
+async fn only_the_copies_of_moved_notices_leave_a_queue() -> Result<()> {
+    const COPIES: [&str; 2] = ["call-notice:unsent", "call-notice:lost"];
+    for crashes in [false, true] {
+        let (store, root) = setup_store("moved-around").await;
+        insert_parent(&store, "p", "exited").await;
+        for id in ["unsent", "lost"] {
+            admit_and_complete_call(&store, "p", id, 1_000).await;
+        }
+        store
+            .begin_call_notice_dispatch("p", COPIES[1], "cmd", 2_000)
+            .await?;
+        let by_owner = |id| queue_row(id, &DeliveryOrigin::Owner);
+        let copy = |id| queue_row(id, &own("managed_call"));
+        let queue = [
+            by_owner("m1"),
+            copy(COPIES[0]),
+            by_owner("m2"),
+            copy(COPIES[1]),
+            by_owner("m3"),
+        ];
+        let drafts = [by_owner("d1")];
+        store.update_pending("p", &queue, &drafts).await?;
+        let mine = [&queue[0], &queue[2], &queue[4]].map(Clone::clone);
+        let left = (rows(&mine), rows(&drafts));
+
+        let hold = store.hold_notices()?;
+        let mut ctrl = TestController::start(&store).await;
+        ctrl.hub.set_paused("p", true);
+        let home = Home::open(&store).await?;
+        home.import(&store, &hold).await?;
+        drop(hold);
+        if crashes {
+            ctrl.stop().await;
+            ctrl = TestController::start(&store).await;
+            ctrl.hub.set_paused("p", true);
+        }
+        // Until the recovery has decided, a copy only waits.
+        for id in COPIES {
+            let gate = before_notice_dispatch_in(&ctrl.hub, Some(&store), "p", Some(id)).await;
+            assert!(matches!(gate, DispatchGate::Requeue(_)), "{id}: {gate:?}");
+        }
+        for _ in 0..2 {
+            assert!(!recover_in(&ctrl.hub, &store).await);
+            settle(&home.host).await?;
+            hub_is_quiet(&mut ctrl);
+            assert_eq!(in_hub(&ctrl.hub), left);
+            let told = home.told("p");
+            let told: Vec<_> = told.iter().map(|(id, _)| id.as_str()).collect();
+            assert_eq!(told, [COPIES[0]]);
+            let lost = home.stored("p", COPIES[1]);
+            assert_eq!(lost, "Unknown/dispatch_unconfirmed@-");
+        }
+        // A copy that shows up later is dropped by the dispatcher, and what is not a
+        // copy goes on.
+        for id in COPIES {
+            let gate = before_notice_dispatch_in(&ctrl.hub, Some(&store), "p", Some(id)).await;
+            assert_eq!(gate, DispatchGate::DropDuplicate, "{id}");
+        }
+        let gate = before_notice_dispatch_in(&ctrl.hub, Some(&store), "p", Some("m1")).await;
+        assert_eq!(gate, DispatchGate::Proceed(None));
+        ctrl.stop().await;
+        let ctrl = TestController::start(&store).await;
+        assert_eq!(in_hub(&ctrl.hub), left, "as the main Store has it");
+        ctrl.stop().await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
     Ok(())
 }
 

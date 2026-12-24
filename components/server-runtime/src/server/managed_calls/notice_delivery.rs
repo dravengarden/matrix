@@ -120,6 +120,9 @@ async fn before_notice_dispatch_in(
         }
         return DispatchGate::Proceed(None);
     };
+    if let Some(gate) = moved::gate(hub, store, session_id, completion_id).await {
+        return gate;
+    }
     if let Some(gate) =
         flush_pending_result_consumption_before_dispatch(hub, store, session_id, completion_id)
             .await
