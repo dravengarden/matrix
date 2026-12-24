@@ -40,12 +40,77 @@ fn is_current(session: &Session, generation: u64) -> bool {
 }
 
 impl Hub {
+    /// Re-arm a persisted wakeup on startup (absolute `fire_at_ms`, no re-persist
+    /// — it's already in the DB). Already-overdue ones fire one at a time per account
+    /// (catch-up for time the daemon was down).
+    pub fn rearm_wakeup(&self, session_id: &str, fire_at_ms: i64, prompt: String) {
+        // The actor has its own; that of the main Store is from before the move.
+        if self.is_actor_session(session_id) {
+            return;
+        }
+        let mut sessions = self.inner.sessions.lock();
+        let generation = if let Some(session) = sessions.get_mut(session_id) {
+            let generation = session.wakeup_generation;
+            session.committed_wakeup = Some((generation, fire_at_ms, prompt.clone()));
+            generation
+        } else {
+            0
+        };
+        if let Some(tx) = self.inner.scheduler_tx.lock().as_ref() {
+            let _ = tx.try_send(crate::scheduler::ScheduleCmd::Arm {
+                session_id: session_id.to_owned(),
+                generation,
+                fire_at_ms,
+                prompt,
+            });
+        }
+    }
+
+    /// Tell the scheduler a human turn arrived for a session, resetting its
+    /// consecutive-wakeup runaway guard. No-op if the scheduler isn't wired.
+    pub fn notify_human_turn(&self, session_id: &str) {
+        self.lift_automatic_hold(session_id);
+        let turn = crate::matrix_session_rules::session::Command::HumanTurn;
+        self.tell_actor(session_id, turn);
+        if let Some(tx) = self.inner.scheduler_tx.lock().as_ref() {
+            let _ = tx.try_send(crate::scheduler::ScheduleCmd::HumanTurn {
+                session_id: session_id.to_owned(),
+            });
+        }
+    }
+
     /// Arm (replace) a session's pending `ScheduleWakeup` — `acp.rs` calls this
     /// when it intercepts the tool. `delay_seconds` is the agent-requested delay
     /// (clamped by the scheduler); the wakeup fires `prompt` as its own turn.
     /// Also persisted in the durable baseline so it survives a restart.
     pub fn schedule_wakeup(&self, session_id: &str, delay_seconds: i64, prompt: String) {
         let fire_at_ms = crate::scheduler::fire_at_from_delay(delay_seconds);
+        self.schedule_wakeup_at(session_id, fire_at_ms, prompt);
+    }
+
+    /// The same with the time of the wakeup. An actor hears of it by a report,
+    /// which is repeated until it is stored.
+    pub fn schedule_wakeup_at(&self, session_id: &str, fire_at_ms: i64, prompt: String) {
+        if self.actor_has_rows(session_id) {
+            let rule = crate::matrix_session_rules::session::Command::ArmWakeup {
+                id: format!("w-{}", uuid::Uuid::new_v4().simple()),
+                at_ms: fire_at_ms,
+            };
+            let late = super::Late {
+                rule: rule.clone(),
+                text: prompt,
+                content: Vec::new(),
+            };
+            self.report_to_actor(super::ActorReport {
+                session: session_id.to_owned(),
+                rule,
+                generation: None,
+                quiet: false,
+                late: Some(Box::new(late)),
+                stored: None,
+            });
+            return;
+        }
         let Some(tx) = self.inner.store_tx.as_ref() else {
             let mut sessions = self.inner.sessions.lock();
             let Some(session) = sessions.get_mut(session_id) else {
@@ -96,6 +161,48 @@ impl Hub {
                 hub.release_failed_pending_wakeup(&session_id, generation);
             }
         });
+    }
+
+    /// Whether the agent of this session waits to be woken, whoever has it.
+    #[must_use]
+    pub fn has_wakeup(&self, session_id: &str) -> bool {
+        if let Some(view) = self.actor_view(session_id) {
+            return view.wakeup.is_some();
+        }
+        let sessions = self.inner.sessions.lock();
+        sessions
+            .get(session_id)
+            .is_some_and(|session| session.committed_wakeup.is_some())
+    }
+
+    /// The wakeup that a session brings back from its actor, and how many came
+    /// before it since the owner's last turn. The timer is armed anew: one from
+    /// before the move is stale.
+    pub(in crate::core) fn returned_wakeup(
+        &self,
+        session_id: &str,
+        wakeup: Option<(i64, String)>,
+        unattended: u32,
+    ) {
+        if let Some(tx) = self.inner.scheduler_tx.lock().as_ref() {
+            let _ = tx.try_send(crate::scheduler::ScheduleCmd::Unattended {
+                session_id: session_id.to_owned(),
+                count: unattended,
+            });
+        }
+        let mut sessions = self.inner.sessions.lock();
+        let Some(session) = sessions.get_mut(session_id) else {
+            return;
+        };
+        session.wakeup_generation += 1;
+        let generation = session.wakeup_generation;
+        session.pending_wakeup_generation = None;
+        session.committed_wakeup = wakeup
+            .clone()
+            .map(|(at_ms, prompt)| (generation, at_ms, prompt));
+        if let Some((at_ms, prompt)) = wakeup {
+            self.arm_wakeup_timer(session_id, generation, at_ms, prompt);
+        }
     }
 
     /// The session's current wakeup generation (`0` before any wakeup).

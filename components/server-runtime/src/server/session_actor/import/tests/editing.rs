@@ -1,0 +1,184 @@
+//! A row that a client edits, while its session changes hands.
+use std::time::Duration;
+
+use super::*;
+use crate::{core::SessionMark, matrix_session_rules::session::Editor, scheduler::ScheduleCmd};
+
+/// A recovery draft: the Hub and the actor have different IDs for it.
+const ROW: &str = "recovery-q9";
+const ITEM: &str = "q9";
+
+impl Desk {
+    fn edit(&self, row: &str) -> u64 {
+        (self.hub).set_queue_editing_with_token(S, Some(row.into()), Some("tab".into()))
+    }
+
+    /// What a client sees: the open row and its token.
+    fn open_row(&self) -> (Value, Value) {
+        let shown = json!(self.hub.queue_resync(S).unwrap());
+        let value = &shown["value"];
+        (value["editing"].clone(), value["editing_token"].clone())
+    }
+
+    /// What the Hub sees reaches the actors.
+    fn report(&self) {
+        let reports = Reports::new(Arc::clone(&self.host), SCOPE.to_owned(), self.hub.clone());
+        tokio::spawn(reports.run(self.stop.subscribe()));
+    }
+
+    async fn until_nothing_is_open(&self) {
+        let closed = async {
+            while self.open_row() != (Value::Null, Value::Null) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        let closed = tokio::time::timeout(Duration::from_secs(20), closed).await;
+        assert!(closed.is_ok(), "the row is held for good");
+    }
+}
+
+fn open() -> (Value, Value) {
+    (json!(ROW), json!("tab"))
+}
+
+#[tokio::test]
+async fn an_open_row_stays_open_on_both_ways() {
+    let mut desk = Desk::new(full()).await;
+    let number = desk.edit(ROW);
+    for _ in 0..2 {
+        desk.moves().to_actor(S).await.unwrap();
+        let state = desk.state();
+        let (id, token) = (ITEM.to_owned(), Some("tab".to_owned()));
+        assert_eq!(state.editing, Some(Editor { id, token }));
+        assert_eq!(state.editing_epoch, number);
+        assert_eq!(desk.open_row(), open());
+        desk.moves().to_hub(S).await.unwrap();
+        assert_eq!(desk.open_row(), open());
+    }
+    assert!(desk.hub.release_queue_editing_if_epoch(S, ROW, number));
+    assert_eq!(desk.open_row(), (Value::Null, Value::Null));
+    desk.nothing_left();
+    desk.end().await;
+}
+
+/// The number that a client got from one side counts on the other one.
+#[tokio::test]
+async fn a_client_that_is_gone_releases_its_row_wherever_the_session_is() {
+    let mut desk = Desk::new(full()).await;
+    desk.report();
+    let number = desk.edit(ROW);
+    desk.moves().to_actor(S).await.unwrap();
+    desk.hub.release_edit(S, ROW.into(), number);
+    desk.until_nothing_is_open().await;
+
+    let rule = Rule::Edit {
+        id: Some(ITEM.into()),
+        token: Some("tab".into()),
+    };
+    desk.give(rule, None).await.unwrap();
+    let number = desk.state().editing_epoch;
+    desk.moves().to_hub(S).await.unwrap();
+    assert_eq!(desk.open_row(), open());
+    desk.hub.release_edit(S, ITEM.into(), number);
+    assert_eq!(desk.open_row(), (Value::Null, Value::Null));
+    desk.nothing_left();
+    desk.end().await;
+}
+
+#[tokio::test]
+async fn an_old_number_never_releases_a_newer_editor() {
+    let mut desk = Desk::new(full()).await;
+    let old = desk.edit(ROW);
+    // Nothing is open when it moves, but the numbers go on.
+    assert!(desk.hub.release_queue_editing_if_epoch(S, ROW, old));
+    desk.moves().to_actor(S).await.unwrap();
+    let rule = Rule::Edit {
+        id: Some(ITEM.into()),
+        token: None,
+    };
+    desk.give(rule, None).await.unwrap();
+    let actors = desk.state().editing_epoch;
+    assert!(actors > old);
+    let late = Rule::AbandonEdit {
+        id: ITEM.into(),
+        epoch: old,
+    };
+    assert!(desk.give(late, None).await.is_err());
+    let close = Rule::AbandonEdit {
+        id: ITEM.into(),
+        epoch: actors,
+    };
+    desk.give(close, None).await.unwrap();
+    desk.moves().to_hub(S).await.unwrap();
+    assert!(desk.edit(ROW) > actors);
+    for number in [old, actors] {
+        assert!(!desk.hub.release_queue_editing_if_epoch(S, ROW, number));
+    }
+    assert_eq!(desk.open_row(), open());
+    desk.nothing_left();
+    desk.end().await;
+}
+
+/// It goes to neither side in this moment, and must not be lost.
+#[tokio::test]
+async fn a_release_during_a_move_reaches_whoever_has_the_session_then() {
+    for moves in [false, true] {
+        let mut desk = Desk::new(full()).await;
+        desk.report();
+        let number = desk.edit(ROW);
+        let fenced = desk.moves().fence(S).await.unwrap();
+        desk.hub.release_edit(S, ROW.into(), number);
+        // Its first try finds no actor.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if moves {
+            desk.moves().commit(S, &fenced, 1).await.unwrap();
+            // The main Store says so as well, as at the end of `to_actor`.
+            desk.hub.mark_session(S, SessionMark::Moved);
+        }
+        assert_eq!(desk.moves().settle(S).unwrap(), moves);
+        desk.until_nothing_is_open().await;
+        assert_eq!(desk.hub.is_actor_session(S), moves);
+        desk.nothing_left();
+        desk.end().await;
+    }
+}
+
+/// Its time came while a client had it open, on either side.
+#[tokio::test]
+async fn an_open_draft_that_came_due_waits_for_its_editor_and_is_not_lost() {
+    let mut desk = Desk::new(full()).await;
+    let (tx, mut armed) = mpsc::channel(8);
+    desk.hub.set_scheduler_tx(tx);
+    let number = desk.edit("d2");
+    desk.hub.fire_scheduled_draft(S, "d2");
+    let drafts = |state: &State| state.drafts.len();
+
+    desk.moves().to_actor(S).await.unwrap();
+    // The late wake, as `an_overdue_timer_says_that_it_is_late` finds it.
+    let due = Rule::DraftDue {
+        id: "d2".into(),
+        at_ms: Some(5),
+    };
+    desk.give(due, None).await.unwrap();
+    let state = desk.state();
+    assert_eq!((drafts(&state), state.deferred), (5, vec!["d2".to_owned()]));
+
+    while armed.try_recv().is_ok() {}
+    desk.moves().to_hub(S).await.unwrap();
+    let armed = std::iter::from_fn(|| armed.try_recv().ok()).any(
+        |timer| matches!(timer, ScheduleCmd::ArmDraft { draft_id, fire_at_ms: 5, .. } if draft_id == "d2"),
+    );
+    assert!(armed, "the Hub's timer finds it again");
+    desk.hub.fire_scheduled_draft(S, "d2");
+    let ids = |rows: Option<Vec<QueuedMessage>>| -> Vec<_> {
+        rows.unwrap().into_iter().map(|row| row.id).collect()
+    };
+    assert!(ids(desk.main().await.drafts()).contains(&"d2".to_owned()));
+    // The queue is paused, so it waits there after the release.
+    assert!(desk.hub.release_queue_editing_if_epoch(S, "d2", number));
+    let stored = desk.main().await;
+    assert!(!ids(stored.drafts()).contains(&"d2".to_owned()));
+    assert_eq!(stored.queue().unwrap().len(), 4);
+    desk.nothing_left();
+    desk.end().await;
+}

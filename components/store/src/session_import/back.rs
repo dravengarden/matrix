@@ -42,7 +42,6 @@ pub fn open(stored: &StoredSession) -> Vec<Refusal> {
         keys::SESSION_IN_FLIGHT_PROMPTS_PREFIX,
         keys::SESSION_CANCELLED_PROMPTS_PREFIX,
         keys::SESSION_STEER_RESERVATIONS_PREFIX,
-        keys::SESSION_DELIVERY_HOLD_PREFIX,
         keys::SESSION_PENDING_UNDELIVERED_NOTICES_PREFIX,
     ];
     let checks = SETTINGS.iter().filter(|(prefix, _)| OPEN.contains(prefix));

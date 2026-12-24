@@ -209,8 +209,8 @@ async fn each_open_setting_refuses_by_its_name() {
         ),
         (
             keys::SESSION_DELIVERY_HOLD_PREFIX,
-            json!("op"),
-            "delivery_hold",
+            json!({"operation": "op"}),
+            "setting_value",
         ),
         (
             keys::SESSION_PENDING_UNDELIVERED_NOTICES_PREFIX,
@@ -233,16 +233,10 @@ async fn each_open_setting_refuses_by_its_name() {
             "output_paused",
         ),
         (
-            keys::SESSION_SOL_DELEGATION_PREFIX,
-            json!(true),
-            "delegation",
+            keys::SESSION_WAITING_DELETION_PREFIX,
+            json!({"trashed_at_ms": 1, "reason": null}),
+            "waiting_deletion",
         ),
-        (
-            keys::SESSION_SOL_DELEGATION_DELIVERY_PREFIX,
-            json!({"claimed": null, "epoch": 1}),
-            "delegation",
-        ),
-        (keys::SESSION_TRASHED_WITH_PREFIX, json!("root"), "in_trash"),
         (
             keys::SESSION_FORK_PREFIX,
             json!({"state": "staging"}),
@@ -295,12 +289,40 @@ async fn each_open_setting_refuses_by_its_name() {
     assert_eq!(main.refused().await, Vec::<&str>::new());
 }
 
+/// The guidance itself stays behind, but no actor gets a row that has it.
+#[tokio::test]
+async fn a_row_with_the_retired_guidance_keeps_its_session() {
+    let main = Main::new().await;
+    let marker = json!({"schema": 1, "revision": 1, "enabled": true});
+    main.setting(keys::SESSION_SOL_DELEGATION_PREFIX, &marker)
+        .await;
+    let claim = json!({"cmid": "a", "target": true, "text": "guidance"});
+    let delivery = json!({"delivered": null, "epoch": 1, "claimed": claim});
+    main.setting(keys::SESSION_SOL_DELEGATION_DELIVERY_PREFIX, &delivery)
+        .await;
+    assert_eq!(main.refused().await, Vec::<&str>::new());
+    let text = |text: &str| json!({"type": "text", "text": text});
+    for (cmid, last, refused) in [
+        ("a", "guidance", true),
+        ("b", "guidance", false),
+        ("a", "what a person wrote", false),
+    ] {
+        for column in ["queue", "drafts"] {
+            let mut row = row("r", Some(cmid));
+            row["content"] = json!([text("t"), text(last)]);
+            let update = format!("UPDATE sessions SET queue='[]', drafts='[]', {column}='[{row}]'");
+            main.sql(&update).await;
+            let expected: &[&str] = if refused { &["delegation"] } else { &[] };
+            assert_eq!(main.refused().await, expected, "{column} {cmid} {last}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn each_open_row_refuses_by_its_name() {
     let update = |what: &str| format!("UPDATE sessions SET {what}");
     let cases = [
         (update("deleted_at_ms=1"), "deleted"),
-        (update("trashed_at_ms=1"), "in_trash"),
         (update("system=1"), "system"),
         (update("provider='claude-code'"), "provider"),
         (update("provider='claude-deepseek'"), "provider"),
@@ -338,10 +360,6 @@ async fn each_open_row_refuses_by_its_name() {
             "INSERT INTO provider_session_transitions VALUES('u','o','sess-1','{}',FALSE)"
                 .to_owned(),
             "provider_transition",
-        ),
-        (
-            "INSERT INTO scheduled_wakeups VALUES('sess-1',1,'p')".to_owned(),
-            "wakeup",
         ),
         (
             "INSERT INTO session_draft_transfers VALUES('t','sess-1','{}',1,NULL)".to_owned(),
