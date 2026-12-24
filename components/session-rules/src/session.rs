@@ -5,6 +5,7 @@
 //! The state keeps no text. An item is named by its ID, and its text is a row
 //! that the caller stores in the same commit ([`Effect::Put`], [`Effect::Drop`]).
 
+mod configuring;
 mod delivery;
 mod items;
 mod lists;
@@ -14,7 +15,11 @@ mod trashing;
 
 use serde::{Deserialize, Serialize};
 
-use super::{Now, Outcome, Rules, Status, flight, queue, request, restart, stop, transfer, trash};
+use super::{
+    Now, Outcome, Rules, Status, configuration, flight, queue, request, restart, stop, transfer,
+    trash,
+};
+pub use configuring::{Correction, Settings, corrections};
 pub use items::{CameBack, Delivery, Editor, Item, Kind, Origin, Schedule, Steered, Text};
 pub use transfers::{Ask, HeldDraft};
 
@@ -104,6 +109,8 @@ pub struct State {
     /// Drafts whose move from or to another owner has not ended.
     #[serde(default)]
     pub held_drafts: Vec<HeldDraft>,
+    #[serde(default)]
+    pub settings: Settings,
     pub editing: Option<Editor>,
     pub editing_epoch: u64,
     pub sent: Option<Sent>,
@@ -141,6 +148,7 @@ impl State {
             deferred: Vec::new(),
             steered: Vec::new(),
             held_drafts: Vec::new(),
+            settings: Settings::default(),
             editing: None,
             editing_epoch: 0,
             sent: None,
@@ -357,6 +365,25 @@ pub enum Command {
     OfferEnded {
         transfer: String,
         moved: bool,
+    },
+    Rename {
+        title: String,
+        /// Only if this is still the title.
+        #[serde(default)]
+        only: Option<String>,
+    },
+    /// Somebody chose an option of the agent.
+    Configure {
+        selection: configuration::Selection,
+        /// What the Controller remembers about the choice, beside the options.
+        #[serde(default)]
+        marks: serde_json::Map<String, serde_json::Value>,
+        /// The worker starts again for it, so no turn may run.
+        needs_idle: bool,
+    },
+    /// The agent no longer offers what was chosen.
+    Corrected {
+        corrections: Vec<Correction>,
     },
     /// Something the head may have waited for has changed. Only for this row,
     /// if one is named.
@@ -580,6 +607,10 @@ pub enum Refusal {
     NotSought,
     /// One of the two sessions is busy, paused or has something waiting.
     NotIdle,
+    /// The option cannot get this value.
+    Setting(configuration::Refusal),
+    /// More than a session keeps of its title and options.
+    TooLong,
     /// It cannot go into the Trash, or out of it, now.
     Stays(trash::Refusal),
 }
@@ -678,6 +709,9 @@ impl Turn<'_> {
                 self.pause(on);
                 Ok(())
             }
+            command @ (Command::Rename { .. }
+            | Command::Configure { .. }
+            | Command::Corrected { .. }) => self.sets(command),
             command @ (Command::HoldDelivery { .. }
             | Command::ReleaseDelivery { .. }
             | Command::ReplaceTurn { .. }

@@ -406,6 +406,18 @@ impl Hub {
         self.set_owner_config_preference(session_id, config_id, value, false)
     }
 
+    /// A choice, as the rules of the configuration take it.
+    #[must_use]
+    pub fn selection(config_id: &str, value: &serde_json::Value, by_owner: bool) -> Selection {
+        Selection {
+            id: config_id.to_owned(),
+            value: value.clone(),
+            reserved: crate::managed_config::is_internal_preference_key(config_id),
+            billable: config_id == crate::managed_config::CACHE_PROTECTION_ID,
+            by_owner,
+        }
+    }
+
     /// Write a session config preference with explicit caller authorization for
     /// billable opt-in controls (`deepseek_cache_protection`).
     pub fn set_owner_config_preference(
@@ -415,13 +427,7 @@ impl Hub {
         value: serde_json::Value,
         owner_authorized: bool,
     ) -> Result<(), String> {
-        let selection = Selection {
-            id: config_id.clone(),
-            value: value.clone(),
-            reserved: crate::managed_config::is_internal_preference_key(&config_id),
-            billable: config_id == crate::managed_config::CACHE_PROTECTION_ID,
-            by_owner: owner_authorized,
-        };
+        let selection = Self::selection(&config_id, &value, owner_authorized);
         // Before the lookup, so a bad selection is reported as such.
         selection.check().map_err(|refusal| refusal.to_string())?;
         let filter = self.inner.config_option_filter.lock().clone();
@@ -430,6 +436,7 @@ impl Hub {
             let Some(session) = sessions.get_mut(session_id) else {
                 return Err(format!("unknown session {session_id:?}"));
             };
+            let of_actor = self.actor_chose(session, &config_id, &value)?;
             let mut in_flight = self.inner.config_in_flight.lock();
             let now = rule_now();
             let state = configuration::State {
@@ -471,10 +478,12 @@ impl Hub {
             // one, and a worker snapshot replacing either (or a dormant
             // overlay) is broadcast after it.
             if let Some(tx) = self.inner.store_tx.as_ref() {
-                let _ = tx.send(StoreWrite::UpdateConfigPreferences {
-                    session_id: session_id.to_owned(),
-                    preferences: session.config_preferences.clone(),
-                });
+                if !of_actor {
+                    let _ = tx.send(StoreWrite::UpdateConfigPreferences {
+                        session_id: session_id.to_owned(),
+                        preferences: session.config_preferences.clone(),
+                    });
+                }
                 if options.is_some()
                     && let Some(stored) = session.config_options.clone()
                 {
@@ -547,6 +556,7 @@ impl Hub {
                 Some(raw_options.clone()),
             )
             .expect("agent config options remain present after projection");
+            let before = s.config_preferences.clone();
             let corrected = reconcile_config_preferences(Some(&options), &mut s.config_preferences);
             if corrected {
                 options = projected_config_options(
@@ -564,6 +574,8 @@ impl Hub {
             // may have run an earlier generation than the one now pinned.
             s.config_previews.reported_by =
                 (s.meta.status != Status::Exited).then(|| release(&s.meta));
+            let corrected =
+                corrected && !self.actor_corrects(session_id, &before, &s.config_preferences);
             (
                 s.meta.clone(),
                 options.clone(),

@@ -3299,6 +3299,9 @@ impl Hub {
     }
 
     pub fn rename_session(&self, session_id: &str, title: String) {
+        if self.actor_renames(session_id, &title, None) {
+            return;
+        }
         {
             let mut sessions = self.inner.sessions.lock();
             let Some(s) = sessions.get_mut(session_id) else {
@@ -3562,6 +3565,9 @@ impl Hub {
             if s.meta.title != default {
                 return; // manually renamed or already auto-titled
             }
+            if self.actor_renames(session_id, &title, Some(default)) {
+                return;
+            }
             s.meta.title.clone_from(&title);
         }
         if let Some(tx) = self.inner.store_tx.as_ref() {
@@ -3592,7 +3598,8 @@ impl Hub {
             }
             let default_title = format!("{} · {}", session.meta.provider, session.meta.cwd);
             let title = (session.meta.title == default_title)
-                .then(|| format!("{} · {cwd}", session.meta.provider));
+                .then(|| format!("{} · {cwd}", session.meta.provider))
+                .filter(|title| !self.actor_renames(session_id, title, Some(default_title)));
             session.meta.cwd.clone_from(&cwd);
             session.code_incarnation = code_scope::CodeIncarnation::default();
             if let Some(title) = &title {

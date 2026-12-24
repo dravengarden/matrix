@@ -971,9 +971,7 @@ pub async fn prehandle_command(
     {
         return Some(done);
     }
-    if let Some(session) = session_id_for_err
-        && actor::concerns(state, cmd, session)
-    {
+    if let Some(session) = actor::concerned(state, cmd, session_id_for_err.as_deref()) {
         return actor::handle(state, principal, caller, command_trace, held, cmd, session).await;
     }
     if let Some(done) = try_commit_recovery_draft_activation(state, caller, cmd).await {

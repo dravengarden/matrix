@@ -19,7 +19,7 @@ use crate::matrix_session_rules::{
     Now, Rules as _, Status,
     session::{
         Command as Rule, Context, Effect, Event, Facts, Identity, Input, Item, Kind, New, Origin,
-        Refusal, Sent, Session, Stage, State, Text as Given,
+        Refusal, Sent, Session, Settings, Stage, State, Text as Given,
     },
     snapshot,
     transfer::Record,
@@ -54,7 +54,12 @@ pub struct Text {
 #[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     /// The actor takes a session without prompts. The import replaces this.
-    Begin { identity: Identity, status: Status },
+    Begin {
+        identity: Identity,
+        status: Status,
+        /// What the Hub has. Without it a first choice would drop the others.
+        settings: Settings,
+    },
     Decide {
         rule: Rule,
         /// A prompt can leave now, as the Controller sees it.
@@ -197,8 +202,10 @@ impl SessionActor {
         id: &str,
         identity: Identity,
         status: Status,
+        settings: Settings,
     ) -> Result<Decision<Value, Reply>> {
-        let state = State::new(identity, status);
+        let mut state = State::new(identity, status);
+        state.settings = settings;
         let after = self.show(id, None, &state, shown::Texts::new(), Vec::new());
         let state = snapshot::encode::<Session>(&state)?;
         let mut decision = Decision::change(serde_json::from_slice(&state)?, done());
@@ -263,6 +270,7 @@ pub(crate) fn view(session: &str, generation: Option<u64>, state: &State) -> Act
         taken: state.flight.taken,
         status: Some(state.status),
         stop_asked: state.stop_asked,
+        settings: state.settings.clone(),
     }
 }
 
@@ -394,9 +402,11 @@ impl RustActor for SessionActor {
             );
         }
         match input {
-            ActorInput::Command(Command::Begin { identity, status }) => {
-                self.begin(id, identity, status)
-            }
+            ActorInput::Command(Command::Begin {
+                identity,
+                status,
+                settings,
+            }) => self.begin(id, identity, status, settings),
             ActorInput::Command(command @ Command::Supervise { .. }) => {
                 self.supervise(id, call.now_ms, state, command, known)
             }

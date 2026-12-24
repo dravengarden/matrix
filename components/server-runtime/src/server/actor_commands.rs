@@ -145,12 +145,13 @@ pub const fn reason(refusal: Refusal) -> &'static str {
             "this message is currently being delivered; try again once delivery settles"
         }
         Refusal::Held => "This draft is being moved. Try again shortly.",
+        Refusal::Setting(refusal) => refusal.reason(),
+        Refusal::TooLong => "This is more than a session keeps of its title and options.",
+        Refusal::NotIdle => "Wait for the current turn to finish before you change this.",
         Refusal::TooLate => "This prompt may have reached the agent already.",
-        Refusal::NotCurrent
-        | Refusal::NotUnconfirmed
-        | Refusal::NotSought
-        | Refusal::NotIdle
-        | Refusal::Stays(_) => ACTOR_REFUSAL,
+        Refusal::NotCurrent | Refusal::NotUnconfirmed | Refusal::NotSought | Refusal::Stays(_) => {
+            ACTOR_REFUSAL
+        }
     }
 }
 

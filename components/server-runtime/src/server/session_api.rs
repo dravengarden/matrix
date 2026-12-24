@@ -434,12 +434,19 @@ pub async fn api_session_cache_protection_disable(
             .into_response();
     }
     let owner_authorized = matches!(auth.caller, crate::prompt_origin::RequestCaller::Person);
-    if let Err(error) = state.supervisor.set_managed_config_option_for_caller(
-        &session_id,
-        crate::managed_config::CACHE_PROTECTION_ID,
-        serde_json::Value::Bool(false),
-        owner_authorized,
-    ) {
+    let id = crate::managed_config::CACHE_PROTECTION_ID;
+    let off = serde_json::Value::Bool(false);
+    let stored =
+        super::actor_settings::store(&state, &session_id, id, &off, owner_authorized).await;
+    if let Err(error) = stored.and_then(|replaced| {
+        state.supervisor.set_managed_config_option_for_caller(
+            &session_id,
+            id,
+            off,
+            owner_authorized,
+            replaced.as_ref(),
+        )
+    }) {
         return (StatusCode::CONFLICT, error).into_response();
     }
     if let Err(error) = state

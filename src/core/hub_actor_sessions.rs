@@ -8,13 +8,15 @@ use super::*;
 use crate::{
     matrix_session_rules::{
         Status as RuleStatus,
-        session::{Command, Context, Origin, Stage},
+        session::{Command, Context, Origin, Settings, Stage},
     },
     prompt_origin::DeliveryOrigin,
 };
 
 #[path = "hub_actor_rows.rs"]
 mod rows;
+#[path = "hub_actor_settings.rs"]
+mod settings;
 pub(in crate::core) use rows::ShownRows;
 pub use rows::{ACTOR_REFUSAL, ActorRow, ActorRows};
 
@@ -40,6 +42,7 @@ pub struct ActorView {
     pub taken: bool,
     pub status: Option<RuleStatus>,
     pub stop_asked: bool,
+    pub settings: Settings,
 }
 
 /// A prompt that an actor sent.
@@ -129,16 +132,20 @@ impl Hub {
             Some((view.paused, view.schedules.iter().min().copied()))
         };
         let now = row(&view);
-        let before = {
-            let sessions = self.inner.sessions.lock();
+        let (before, renamed) = {
+            let mut sessions = self.inner.sessions.lock();
             // Its actor may still finish a turn when the session is gone.
-            if !sessions.contains_key(session_id) {
+            let Some(s) = sessions.get_mut(session_id) else {
                 return;
-            }
+            };
             let views = &mut self.inner.actor_sessions.lock().views;
-            views.insert(session_id.to_owned(), view)
+            let shown = view.as_ref().map(|view| view.settings.clone());
+            let before = views.insert(session_id.to_owned(), view);
+            let known = before.iter().flatten().next().map(|view| &view.settings);
+            let renamed = shown.is_some_and(|now| settings::project(s, known, &now));
+            (before, renamed)
         };
-        if before.is_none_or(|before| row(&before) != now) {
+        if renamed || before.is_none_or(|before| row(&before) != now) {
             self.broadcast_session(session_id);
         }
     }
@@ -146,15 +153,16 @@ impl Hub {
     /// The state of an actor as it was read, unless it has shown a newer one.
     pub fn show_read_actor(&self, session_id: &str, view: ActorView) {
         {
-            let sessions = self.inner.sessions.lock();
-            if !sessions.contains_key(session_id) {
+            let mut sessions = self.inner.sessions.lock();
+            let Some(s) = sessions.get_mut(session_id) else {
                 return;
-            }
+            };
             let views = &mut self.inner.actor_sessions.lock().views;
             let known = views.entry(session_id.to_owned()).or_default();
             if known.is_some() {
                 return;
             }
+            settings::project(s, None, &view.settings);
             *known = Some(view);
         }
         self.broadcast_session(session_id);

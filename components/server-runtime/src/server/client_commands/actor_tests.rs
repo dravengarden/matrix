@@ -15,7 +15,7 @@ use crate::{
     core::{DispatchReq, FanoutFrame, Hub, Outbound},
     matrix_session_rules::{
         Status as RuleStatus,
-        session::{Identity, Session, State},
+        session::{Identity, Session, Settings, State},
         snapshot, stop,
     },
     model::SessionMeta,
@@ -78,7 +78,9 @@ async fn add(fixture: &Fixture, id: &str, provider: &str, account: &str) -> Sess
     meta
 }
 
-fn begin(session: &str, provider: &str) -> Command {
+fn begin(hub: &Hub, session: &str, provider: &str) -> Command {
+    let title = hub.session_info(session).map(|info| info.meta.title);
+    let preferences = hub.config_preferences(session);
     Command::Begin {
         identity: Identity {
             counts_restarts: provider == "claude-code",
@@ -86,6 +88,7 @@ fn begin(session: &str, provider: &str) -> Command {
             ..Identity::default()
         },
         status: RuleStatus::Running,
+        settings: Settings { title, preferences },
     }
 }
 
@@ -165,7 +168,8 @@ impl Desk {
             commands,
             left,
         };
-        desk.tell(&begin(ACTOR, provider)).await;
+        let begin = begin(desk.hub(), ACTOR, provider);
+        desk.tell(&begin).await;
         desk
     }
 
@@ -1012,3 +1016,5 @@ async fn submit_prompt(state: &Arc<AppState>, caller: &RequestCaller) -> Admissi
 
 #[path = "moved_draft_tests.rs"]
 mod moved_drafts;
+#[path = "settings_tests.rs"]
+mod settings;

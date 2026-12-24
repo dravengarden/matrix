@@ -58,6 +58,7 @@ fn begin() -> Command {
     Command::Begin {
         identity: Identity::default(),
         status: Status::Running,
+        settings: Settings::default(),
     }
 }
 

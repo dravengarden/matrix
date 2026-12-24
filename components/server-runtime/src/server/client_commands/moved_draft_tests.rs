@@ -23,7 +23,13 @@ async fn four(provider: &str) -> Desk {
     for id in [HUB_TOO, OTHER] {
         add(&desk.fixture, id, provider, account).await;
     }
-    tell_to(&desk.host, OTHER, "begin", &begin(OTHER, provider)).await;
+    tell_to(
+        &desk.host,
+        OTHER,
+        "begin",
+        &begin(desk.hub(), OTHER, provider),
+    )
+    .await;
     desk
 }
 

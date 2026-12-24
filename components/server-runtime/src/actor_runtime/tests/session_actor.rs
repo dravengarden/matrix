@@ -11,7 +11,7 @@ use crate::{
         queue::Drain,
         session::{
             Command as Rule, Context, Delivery, Event, Identity, Kind, New, Origin, Refusal,
-            Session, State, Text as Given,
+            Session, Settings, State, Text as Given,
         },
         snapshot,
     },
@@ -52,6 +52,7 @@ async fn begun(path: &Path) -> Result<Arc<Host>> {
     let begin = Command::Begin {
         identity: Identity::default(),
         status: Status::Running,
+        settings: Settings::default(),
     };
     give(&host, "request/begin", &begin).await?;
     Ok(host)
@@ -633,6 +634,7 @@ async fn the_heads_of_many_sessions_are_read_quickly() -> Result<()> {
     let begin = Command::Begin {
         identity: Identity::default(),
         status: Status::Running,
+        settings: Settings::default(),
     };
     for n in 0..OWNED {
         give_to(&format!("s{n}"), "begin", &begin).await?;

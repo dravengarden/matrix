@@ -9,7 +9,10 @@ use crate::{
     },
     model::Delivery,
     prompt_origin::{DeliveryOrigin, RequestCaller},
-    server::actor_commands::{self, ActorCommand, Answer, Moved},
+    server::{
+        actor_commands::{self, ActorCommand, Answer, Moved},
+        actor_settings,
+    },
 };
 
 type Held = HashMap<String, (String, u64)>;
@@ -40,10 +43,21 @@ pub enum Admission {
 /// The items that clients name with this prefix may have been sent before.
 const RECOVERY: &str = "recovery-";
 
-/// Whether an actor has the queue that this command is about.
-pub(super) fn concerns(state: &AppState, cmd: &Inbound, session: &str) -> bool {
+/// The session that this command is about, if an actor has it.
+pub(super) fn concerned<'a>(
+    state: &AppState,
+    cmd: &'a Inbound,
+    session: Option<&'a str>,
+) -> Option<&'a str> {
     let has = |session: &str| state.hub.is_actor_session(session);
-    has(session) || matches!(cmd, Inbound::MoveDraft { to_session, .. } if has(to_session))
+    let session = session.or(match cmd {
+        Inbound::Sync {
+            state, name, args, ..
+        } => actor_settings::renamed(state, name, args),
+        _ => None,
+    })?;
+    let other = matches!(cmd, Inbound::MoveDraft { to_session, .. } if has(to_session));
+    (other || has(session)).then_some(session)
 }
 
 struct Client<'a> {
@@ -124,6 +138,10 @@ impl Client<'_> {
             None => hub.broadcast_error(Some(self.session.to_owned()), message.to_owned()),
         }
         false
+    }
+
+    fn told(&self, done: Result<(), String>) -> bool {
+        done.map_or_else(|refusal| self.refuse(&refusal), |()| true)
     }
 
     /// What the client hears. The events, if this command did something.
@@ -531,6 +549,19 @@ pub(super) async fn handle(
     Some(match cmd.clone() {
         Inbound::Submit { wrap_up: true, .. } | Inbound::ActivateDraft { wrap_up: true, .. } => {
             client.refuse(ACTOR_REFUSAL)
+        }
+        Inbound::RenameSession { title, .. } => {
+            client.told(actor_settings::rename(state, session, &title).await)
+        }
+        Inbound::Sync { id, args, .. } => {
+            return actor_settings::sync_rename(state, principal, session, (id, &args)).await;
+        }
+        Inbound::SetConfigOption {
+            config_id, value, ..
+        } => {
+            let owner = matches!(caller, RequestCaller::Person);
+            let choice = (config_id, value);
+            client.told(config_revert::choose(state, session, choice, true, owner).await)
         }
         Inbound::MoveDraft { id, to_session, .. } => client.move_draft(&id, to_session).await,
         Inbound::Submit {

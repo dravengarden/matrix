@@ -54,6 +54,7 @@ impl Actors {
         let begin = Tell::Begin {
             identity: Identity::default(),
             status: Status::Running,
+            settings: crate::matrix_session_rules::session::Settings::default(),
         };
         let turn = Turn {
             component: Some("session"),
