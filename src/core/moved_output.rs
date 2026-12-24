@@ -115,6 +115,15 @@ impl Hub {
         moved.map_or(0, |moved| moved.durable_of(worker_epoch))
     }
 
+    /// The same for every worker that the ledger names.
+    #[must_use]
+    pub fn durable_outputs(&self, session_id: &str) -> Vec<(String, u64)> {
+        let moved = self.inner.moved.lock();
+        let durable = moved.get(session_id).and_then(|one| one.durable.as_ref());
+        let each = durable.into_iter().flatten();
+        each.map(|(epoch, seq)| (epoch.clone(), *seq)).collect()
+    }
+
     /// The ledger has the worker's events up to here.
     pub fn output_stored(&self, session_id: &str, worker_epoch: &str, runtime_seq: u64) {
         if let Some(moved) = self.inner.moved.lock().get_mut(session_id) {

@@ -173,6 +173,15 @@ impl super::RemoteRuntime {
         Ok(positions)
     }
 
+    /// The main Store has the events up to here, though this Controller did not
+    /// project them. If the Machine repeats one, it is only acknowledged.
+    pub fn adopt_positions(&self, session_id: &str, positions: Vec<(String, u64)>) {
+        let highwaters = self.shared.highwaters.lock();
+        for (epoch, seq) in positions {
+            highwaters.advance((session_id.to_owned(), epoch), seq);
+        }
+    }
+
     /// Share a per-machine highwater table across consecutive connections for
     /// that Machine before installing the runtime in `RuntimeRouter`.
     pub fn attach_highwaters(&self, highwaters: std::sync::Arc<RuntimeHighwaters>) {

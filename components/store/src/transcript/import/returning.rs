@@ -206,7 +206,7 @@ impl Returning {
         let head = state.head;
         let (id, next) = (self.session_id.clone(), head.next_seq);
         let anchors = move |db: &Connection, _: &LocalCas| {
-            check(db, &id, next)?;
+            check(db, &id, next, known)?;
             let sql = "SELECT anchor_key,max(seq) FROM core_transcript_rows
                        WHERE session_id=? AND anchor_key IS NOT NULL GROUP BY anchor_key";
             let mut query = db.prepare_cached(sql)?;
@@ -231,7 +231,7 @@ impl Returning {
         #[cfg(any(test, feature = "test-support"))]
         crate::store::fixtures::SqliteWriteLatch::pause("transcript::returning").await;
         let id = session_id.clone();
-        let give_up = move |tx: &Tx<'_>| give_up(tx, &id, next);
+        let give_up = move |tx: &Tx<'_>| give_up(tx, &id, next, known);
         let commit = ledger.core(WriteClass::Command, give_up);
         let answer = match tokio::time::timeout(super::moving::ANSWER, commit).await {
             Ok(answer) => answer,
@@ -266,10 +266,11 @@ async fn kept(store: &Store, session_id: &str, error: anyhow::Error) -> Unsealed
 
 /// Whether the ledger may give the session up, when the main Store has applied
 /// every event before `next`.
-fn check(db: &Connection, session_id: &str, next: u64) -> Result<()> {
-    let stored: Option<(i64, bool, bool)> = db
+fn check(db: &Connection, session_id: &str, next: u64, known: u64) -> Result<()> {
+    let stored: Option<(i64, i64, bool, bool)> = db
         .prepare_cached(
             "SELECT next_seq,
+                 (SELECT count(*) FROM core_transcript_rows r WHERE r.session_id=s.session_id),
                  EXISTS(SELECT 1 FROM core_transcript_forks f
                      WHERE f.session_id=s.session_id AND f.from_seq<s.cleared_before),
                  EXISTS(SELECT 1 FROM core_transcript_inbox i
@@ -278,24 +279,28 @@ fn check(db: &Connection, session_id: &str, next: u64) -> Result<()> {
              WHERE session_id=? AND NOT importing AND deleted_at_ms IS NULL",
         )?
         .query_row([session_id], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
         })
         .optional()?;
-    let (end, cleared, waiting) = stored.context("the ledger does not keep this transcript")?;
+    let (end, rows, cleared, waiting) = stored.context("the ledger does not keep this transcript")?;
     ensure!(
         seq(end)? == next,
         "the ledger ends at {end}, but the main Store has applied the events before {next}"
     );
     // The main Store has no place for them beside the session's own.
     ensure!(!cleared, "a fork shows rows from before a Clear");
+    ensure!(
+        u64::try_from(rows)? == known,
+        "the ledger has {rows} rows, and {known} were copied"
+    );
     ensure!(!waiting, "decisions of the ledger are not applied");
     Ok(())
 }
 
 /// The commit that decides. The rows stay for now, as those of an import that
 /// did not finish. What this session itself reads as a fork stays held.
-fn give_up(tx: &Tx<'_>, session_id: &str, next: u64) -> Result<()> {
-    check(tx, session_id, next)?;
+fn give_up(tx: &Tx<'_>, session_id: &str, next: u64, known: u64) -> Result<()> {
+    check(tx, session_id, next, known)?;
     sqlite::forget_progress(tx, session_id)?;
     tx.execute(
         "DELETE FROM core_transcript_forks WHERE session_id=?",

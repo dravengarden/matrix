@@ -342,6 +342,7 @@ impl HubController {
             MACHINE_PROTOCOL_VERSION,
             recipient,
         );
+        runtime.attach_highwaters(state.runtime_router.highwaters_for(MACHINE, "key"));
         runtime.attach_adoption_catalog(Arc::clone(&state.provider_catalog));
         runtime.attach_native_admission(MACHINE.into(), store.clone());
         runtime.set_turn_end_listener(provider_accounts::controls::turn_end_listener(

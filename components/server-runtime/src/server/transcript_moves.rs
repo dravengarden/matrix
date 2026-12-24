@@ -31,6 +31,8 @@ const ROWS: Duration = Duration::from_secs(2);
 const AT_GATE: usize = 256 * 1024;
 /// What the Machine has and the Hub has projected: each worker's last event.
 type Positions = Vec<(String, u64)>;
+/// What a Machine says of a worker without an event since the start.
+const UNKNOWN: &str = "worker_position_unknown";
 /// How often a move copies what came meanwhile before it gives up.
 const ROUNDS: usize = 3;
 
@@ -77,6 +79,17 @@ impl Mover {
         machine.ok_or("machine_not_connected")?.output_positions(id)
     }
 
+    /// The same for the way back. The ledger knows where each worker stands, also
+    /// right after a start.
+    fn positions_of_moved(&self, id: &str) -> Result<Positions, &'static str> {
+        match self.positions(id) {
+            Err(UNKNOWN) if !self.hub.durable_outputs(id).is_empty() => {
+                Ok(self.hub.durable_outputs(id))
+            }
+            positions => positions,
+        }
+    }
+
     /// Move one session.
     ///
     /// # Errors
@@ -106,7 +119,7 @@ impl Mover {
     /// # Errors
     /// As for [`Self::to_ledger`]; the session stays in the ledger.
     pub async fn to_main(&self, id: &str, pace: &Pace) -> anyhow::Result<Outcome> {
-        if let Err(reason) = self.positions(id) {
+        if let Err(reason) = self.positions_of_moved(id) {
             return Ok(Outcome::Waits(reason));
         }
         let returning = Returning::begin(pace, &self.store, &self.ledger, id).await?;
@@ -125,8 +138,12 @@ impl Mover {
 
     /// Everything of the session is stored where it is kept now, and what comes
     /// is set aside. Dropped before the ledger decides, that changes nothing.
-    async fn quiet(&self, id: &str) -> anyhow::Result<Result<Quiet, &'static str>> {
-        let positions = match self.positions(id) {
+    async fn quiet(
+        &self,
+        id: &str,
+        positions: Result<Positions, &'static str>,
+    ) -> anyhow::Result<Result<Quiet, &'static str>> {
+        let positions = match positions {
             Ok(positions) => positions,
             Err(reason) => return Ok(Err(reason)),
         };
@@ -155,7 +172,7 @@ impl Mover {
             mut aside,
             positions,
             open_rows,
-        } = match self.quiet(id).await? {
+        } = match self.quiet(id, self.positions(id)).await? {
             Ok(quiet) => quiet,
             Err(reason) => return Ok(waits(reason)),
         };
@@ -197,22 +214,23 @@ impl Mover {
         };
         let started = Instant::now();
         // The ledger has the rows then, and the main Store their effects.
-        let mut aside = match self.quiet(id).await? {
+        let mut aside = match self.quiet(id, self.positions_of_moved(id)).await? {
             Ok(quiet) => quiet.aside,
             Err(reason) => return Ok(waits(reason)),
         };
+        let machine = self.hub.session_machine_id(id);
+        let machine = machine.and_then(|id| self.machines.runtime(&id));
+        let machine = machine.context("the Machine is gone")?;
         if !returning.catch_up(Some(AT_GATE)).await? {
             return Ok(Round::Behind(returning));
         }
         aside.deciding();
         match returning.settle().await {
             Ok(returned) => {
+                machine.adopt_positions(id, self.hub.durable_outputs(id));
                 aside.to_main(returned.freeze_floor);
                 // The Hub acknowledges the worker's events again.
-                let machine = self.hub.session_machine_id(id);
-                if let Some(machine) = machine.and_then(|id| self.machines.runtime(&id)) {
-                    machine.output_stored();
-                }
+                machine.output_stored();
                 Ok(Round::Over(Outcome::Moved {
                     rows: returned.rows,
                     gated: started.elapsed(),

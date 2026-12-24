@@ -22,6 +22,17 @@ impl Scene {
         }
     }
 
+    /// The session is in the main Store, and its worker has said something since
+    /// the start: "hello". Without that nobody knows where it stands.
+    async fn ready() -> Self {
+        let scene = Self::with(false).await;
+        for id in [MOVED, OTHER] {
+            scene.machine.say(id, "hello", "hello");
+            scene.taken(id).await;
+        }
+        scene
+    }
+
     async fn turn(&self, id: &str, count: usize) {
         self.controller.submit(MOVED, id, id).await;
         let why = self.controller.explain();
@@ -85,7 +96,7 @@ async fn a_session_moves_between_two_turns_of_its_worker() {
 /// What the owner and the worker do while the ledger decides waits for its
 /// answer, and is then stored once.
 async fn during_the_decision(moves: bool) {
-    let scene = Scene::with(false).await;
+    let scene = Scene::ready().await;
     let latch = SqliteWriteLatch::new("transcript::marked");
     if !moves {
         latch.panic_on_release();
@@ -116,7 +127,7 @@ async fn during_the_decision(moves: bool) {
         scene.taken(MOVED).await;
         let why = scene.controller.explain();
         assert!(scene.machine.wait_for(4).await, "{}", why.await);
-        assert_eq!(scene.messages().await, ["said meanwhile"]);
+        assert_eq!(scene.messages().await, ["hello", "said meanwhile"]);
     } else {
         assert!(task.await.unwrap_err().is_panic());
         let hub = scene.controller.hub();
@@ -129,7 +140,7 @@ async fn during_the_decision(moves: bool) {
         let scene = scene.crash().await;
         assert!(!scene.controller.hub().output_is_in_ledger(MOVED));
         scene.taken(MOVED).await;
-        assert_eq!(scene.messages().await, ["said meanwhile"]);
+        assert_eq!(scene.messages().await, ["hello", "said meanwhile"]);
         assert!(scene.machine.settled().await.len() <= 4);
     }
 }
@@ -147,7 +158,7 @@ async fn an_unknown_decision_holds_the_session_until_a_start() {
 /// The commit is there, and the Controller stops before it says so.
 #[tokio::test]
 async fn a_crash_right_after_the_decision_starts_with_the_ledger() {
-    let mut scene = Scene::with(false).await;
+    let mut scene = Scene::ready().await;
     let latch = SqliteWriteLatch::new("transcript::sealed");
     let mover = scene.mover();
     let task = {
@@ -160,7 +171,7 @@ async fn a_crash_right_after_the_decision_starts_with_the_ledger() {
     task.abort();
     assert!(scene.controller.hub().output_is_in_ledger(MOVED));
     scene.taken(MOVED).await;
-    assert_eq!(scene.messages().await, ["said meanwhile"]);
+    assert_eq!(scene.messages().await, ["hello", "said meanwhile"]);
     scene.turn("second", 3).await;
     assert_eq!(scene.machine.settled().await.len(), 3);
     assert_eq!(scene.machine.launches(), 2);
@@ -212,7 +223,8 @@ async fn a_session_comes_back_between_two_turns_of_its_worker() {
     scene.taken(MOVED).await;
     scene.turn("third", 4).await;
     let said = ["answer to second", "after the return", "answer to third"];
-    assert_eq!(scene.messages().await, said);
+    // The main Store has a row some time after the Machine heard that it is taken.
+    until("all is stored", async || scene.messages().await == said).await;
     scene = scene.crash().await;
     assert!(!scene.controller.hub().output_is_in_ledger(MOVED));
     assert_eq!(scene.messages().await, said);
@@ -281,7 +293,7 @@ async fn ended(moves: &TranscriptMoves) -> serde_json::Value {
 
 #[tokio::test]
 async fn a_run_moves_as_many_as_asked_and_takes_them_back() {
-    let scene = Scene::with(false).await;
+    let scene = Scene::ready().await;
     let hub = scene.controller.hub();
     let moves = TranscriptMoves::with(scene.mover(), None);
     let ask = |request| serde_json::from_value(request).unwrap();
