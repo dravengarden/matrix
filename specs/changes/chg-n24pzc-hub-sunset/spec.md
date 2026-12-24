@@ -2393,17 +2393,14 @@ ledger holds, therefore the host has to refuse it.
 
 #### Switching notification deliveries
 
-The code is in place, and only a command moves them. No start does. Until a release
-writes `NOTIFICATIONS` and the host's floor covers it, the command answers
-`rollback_release_unverified`. N is 9.
+Only a command moves them. No start and no release does. The format is 9.
 
-1. **Reader.** A release that gives `NOTIFICATIONS` the number after `READER`,
-   raises `READER` to it, and does not name it in `WRITES`. It must be accepted, and so must the release the host would fall back
-   to. Otherwise the host does not raise its floor and step 2 changes nothing.
-2. **Writer.** The next release adds `NOTIFICATIONS` to `WRITES` and sets
-   `writer` to its number in `ledger_format.json`. A lower format that is not
-   switched on yet stays out of `WRITES`; the number only says what a reader must
-   know. The activation raises the floor to it.
+1. **Reader.** A release with `readerSchema` 9 or more. It must be accepted, and the
+   release that the host would fall back to must read 9 as well. Otherwise the host does
+   not raise its floor and step 2 changes nothing.
+2. **Writer.** The next release has `NOTIFICATIONS` in `WRITES` and `writer` 9. Its
+   activation raises the floor to 9. As long as the floor is lower, the command answers
+   `rollback_release_unverified` and nothing changes.
 3. **Move.** `matrix operator home-domains --domain notifications --to home`, with the
    steps of [the placement](domains.md#switching-the-placement). It waits for the pass
    that runs, so no push is on its way, and the next pass uses the ledger.
@@ -2428,8 +2425,8 @@ ended without a report, so the device may have had it. The repeat has the same
 topic and tag and replaces the banner. Any other double would have to pass the
 primary key of an occurrence and device.
 
-**The way back.** Any release that reads N keeps delivering from the ledger, also
-with `WRITES` without N. `notifications.delivery = false` stops all pushes at
+**The way back.** Any release that reads 9 keeps delivering from the ledger, also
+with `WRITES` without 9. `notifications.delivery = false` stops all pushes at
 once and keeps them pending. There is no move back into the main Store: a
 waiting push is worth an hour at most, and `--to main` says so. The main Store keeps a note,
 `notification_ledger:in_use`. A start that cannot open the ledger then delivers
