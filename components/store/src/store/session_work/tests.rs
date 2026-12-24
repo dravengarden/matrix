@@ -30,7 +30,7 @@ async fn exec(store: &Store, statements: &[String]) {
     }
 }
 
-fn call(id: &str, parent: &str, child: &str, state: &str) -> String {
+pub(crate) fn call(id: &str, parent: &str, child: &str, state: &str) -> String {
     format!(
         "INSERT INTO managed_agent_calls (call_id, parent_session_id, request_id, request_document, \
          child_session_id, state, revision, document, document_sha256) \
@@ -38,7 +38,7 @@ fn call(id: &str, parent: &str, child: &str, state: &str) -> String {
     )
 }
 
-fn command(id: &str, session: &str, state: &str, cleanup: &str) -> String {
+pub(crate) fn command(id: &str, session: &str, state: &str, cleanup: &str) -> String {
     format!(
         "INSERT INTO background_commands (command_id, session_id, owner_user_id, provider_account_id, \
          target_machine_id, operation_id, args_hash, clear_generation, command_preview, cwd, state, \
@@ -48,7 +48,7 @@ fn command(id: &str, session: &str, state: &str, cleanup: &str) -> String {
     )
 }
 
-fn subagent(id: &str, parent: &str, child: &str, state: &str, cleanup: &str) -> String {
+pub(crate) fn subagent(id: &str, parent: &str, child: &str, state: &str, cleanup: &str) -> String {
     format!(
         "INSERT INTO subagent_sessions (subagent_id, parent_session_id, child_session_id, operation_id, \
          args_hash, owner_user_id, provider_account_id, runtime_machine_id, target_machine_id, \
@@ -58,7 +58,7 @@ fn subagent(id: &str, parent: &str, child: &str, state: &str, cleanup: &str) -> 
     )
 }
 
-fn watch(sender: &str, target: &str, terminal: Option<&str>) -> String {
+pub(crate) fn watch(sender: &str, target: &str, terminal: Option<&str>) -> String {
     let terminal = terminal.map_or("NULL".to_owned(), |value| format!("'{value}'"));
     format!(
         "INSERT INTO peer_watches (sender, target, prompt, kind, started_at_ms, generation, \
@@ -67,7 +67,7 @@ fn watch(sender: &str, target: &str, terminal: Option<&str>) -> String {
     )
 }
 
-fn approval(id: &str, parent: &str, state: &str, extra: &str) -> String {
+pub(crate) fn approval(id: &str, parent: &str, state: &str, extra: &str) -> String {
     let (decision, deferred, dispatch) = match extra {
         "deferred_pending" => ("'once'", "'{}'", "'pending'"),
         "decided" => ("'once'", "NULL", "NULL"),
@@ -82,7 +82,13 @@ fn approval(id: &str, parent: &str, state: &str, extra: &str) -> String {
     )
 }
 
-fn bg_notice(id: &str, command: &str, parent: &str, state: &str, reason: Option<&str>) -> String {
+pub(crate) fn bg_notice(
+    id: &str,
+    command: &str,
+    parent: &str,
+    state: &str,
+    reason: Option<&str>,
+) -> String {
     let reason = reason.map_or("NULL".to_owned(), |value| format!("'{value}'"));
     format!(
         "INSERT INTO background_command_notices (completion_id, command_id, parent_session_id, \
@@ -91,7 +97,7 @@ fn bg_notice(id: &str, command: &str, parent: &str, state: &str, reason: Option<
     )
 }
 
-fn swarm(id: &str, coordinator: &str, state: &str) -> String {
+pub(crate) fn swarm(id: &str, coordinator: &str, state: &str) -> String {
     format!(
         "INSERT INTO swarms (swarm_id, coordinator_session_id, owner_user_id, provider_account_id, \
          runtime_machine_id, target_machine_id, state, last_activity_at_ms, created_at_ms, updated_at_ms) \
@@ -99,7 +105,7 @@ fn swarm(id: &str, coordinator: &str, state: &str) -> String {
     )
 }
 
-fn member(id: &str, swarm: &str, session: &str, state: &str, cleanup: &str) -> String {
+pub(crate) fn member(id: &str, swarm: &str, session: &str, state: &str, cleanup: &str) -> String {
     format!(
         "INSERT INTO swarm_members (member_id, swarm_id, name, session_id, owner_user_id, \
          provider_account_id, runtime_machine_id, target_machine_id, operation_id, args_hash, \
@@ -110,7 +116,7 @@ fn member(id: &str, swarm: &str, session: &str, state: &str, cleanup: &str) -> S
     )
 }
 
-fn swarm_notice(id: &str, swarm: &str, recipient: &str, state: &str) -> String {
+pub(crate) fn swarm_notice(id: &str, swarm: &str, recipient: &str, state: &str) -> String {
     format!(
         "INSERT INTO swarm_notices (completion_id, swarm_id, parent_session_id, target_participant_id, \
          target_seq, clear_generation, state, notice_text, created_at_ms, updated_at_ms) \

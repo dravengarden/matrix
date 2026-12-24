@@ -98,7 +98,12 @@ fn wait(state: &State, old: Option<&Value>, now_ms: i64) -> Value {
     // Nobody but a person sends one again that was refused for good.
     let passing = state.returned_head().filter(|back| back.passes);
     let target = state.requests.awaits_target;
-    if before.came_back.as_ref() == passing && before.awaits_target == target {
+    // It may name a prompt that is not the head any more.
+    let of_head = head.is_some_and(|head| {
+        let named = old.and_then(|old| old.get("retry_dispatch")?.as_str());
+        named.is_none() || named == head.cmid.as_deref()
+    });
+    if of_head && before.came_back.as_ref() == passing && before.awaits_target == target {
         return old.cloned().unwrap_or_default();
     }
     let named = passing.and_then(|_| head?.cmid.as_ref());
