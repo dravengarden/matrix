@@ -212,8 +212,8 @@ impl<'a> AuthFile<'a> {
     /// if the file was restored, the administrators also if the main Store was.
     ///
     /// # Errors
-    /// When the main Store cannot be opened, or still has sign-ins of an
-    /// administrator that a restore ends. The start must not go on then.
+    /// When the main Store cannot be opened, still has sign-ins of an administrator
+    /// that a restore ends, or was locked when the start looked where it comes from. The start must not go on then.
     pub fn locate(&self) -> Result<Place> {
         let mut main = self.open_main()?;
         let place = match self.settle(&mut main) {
@@ -229,6 +229,7 @@ impl<'a> AuthFile<'a> {
             }
         };
         if place != Place::Main {
+            ensure_not_locked(self.origins)?;
             #[cfg(any(test, feature = "test-support"))]
             crate::store::preferences::faults::hit("before administrators sign in again")?;
             admin::end_after_a_restore(&mut main, self.origins)?;
@@ -270,6 +271,7 @@ impl<'a> AuthFile<'a> {
             matches!(self.settle(&mut main)?, Ok(false)),
             "the sign-ins are not in the main Store"
         );
+        ensure_not_locked(self.origins)?;
         let id = format!("{:032x}", rand::random::<u128>());
         let moved = self.copy(&mut main, &id);
         if moved.is_err() {
@@ -548,6 +550,17 @@ fn mark(main: &Connection) -> Result<Option<Mark>> {
 
 /// Which changes of the rows left behind are refused while the mark is there. A
 /// user keeps a row with ID and name in the main Store, so one can still be added.
+/// Not knowing where the main Store comes from counts as a restore, but a lock is
+/// no sign of one. Then nothing is ended and nothing moves; the next start looks again.
+fn ensure_not_locked(origins: &Origins) -> Result<()> {
+    ensure!(
+        !origins.main_was_locked(),
+        "something else has the main Store locked, so the start cannot tell whether it \
+         was restored; nothing was changed, end the other process and start again"
+    );
+    Ok(())
+}
+
 /// A deletion is never refused, and the audit loses its user by one.
 fn fenced(table: &str) -> &'static [&'static str] {
     match table {

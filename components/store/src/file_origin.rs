@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context as _, Result, anyhow, ensure};
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _, params};
@@ -190,6 +191,7 @@ struct Observed {
 pub struct Origins {
     dir: OnceLock<PathBuf>,
     files: parking_lot::Mutex<BTreeMap<DataFile, Observed>>,
+    main_was_locked: AtomicBool,
 }
 
 impl Origins {
@@ -222,6 +224,14 @@ impl Origins {
     #[must_use]
     pub fn expects(&self, file: DataFile) -> bool {
         file == DataFile::Main || self.dir.get().is_some()
+    }
+
+    /// Whether the main Store is unobserved only because something else had it
+    /// locked. That says nothing about a restore.
+    #[must_use]
+    pub fn main_was_locked(&self) -> bool {
+        self.main_was_locked.load(Ordering::Acquire)
+            && !self.files.lock().contains_key(&DataFile::Main)
     }
 
     /// Say that `file` was observed and when it was last restored.
@@ -298,6 +308,8 @@ impl Origins {
         if self.dir.get().is_some()
             && let Err(error) = observe()
         {
+            self.main_was_locked
+                .store(is_lock(&error), Ordering::Release);
             unobserved(DataFile::Main, &error);
         }
     }
@@ -498,6 +510,16 @@ impl Observation {
             .as_ref()
             .filter(|_| matches!(finding, Finding::Restored(_)))
     }
+}
+
+fn is_lock(error: &anyhow::Error) -> bool {
+    let code = error
+        .downcast_ref::<rusqlite::Error>()
+        .and_then(rusqlite::Error::sqlite_error_code);
+    matches!(
+        code,
+        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+    )
 }
 
 fn unobserved(file: DataFile, error: &anyhow::Error) {
