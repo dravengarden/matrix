@@ -16,7 +16,7 @@ async fn withdraw_ended(state: &AppState, store: &Store) {
                 let _ = state.hub.discard_managed_prompt(&child, &call);
             }
             // Unknown: keep it; the next start checks again.
-            Err(_) => {}
+            Err(error) => tracing::warn!(%error, call, "restored call not checked"),
         }
     }
 }
