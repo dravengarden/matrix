@@ -148,6 +148,9 @@ pub(super) async fn settled(hub: &Hub, store: &Store, session_id: &str) -> Resul
     if !matches!(passed, Ok(Ok(Ok(true)))) {
         return Err(BEHIND.into());
     }
+    if !matches!(store.pending_clear(session_id).await, Ok(None)) {
+        return Err(BEHIND.into());
+    }
     match store.new_rows(session_id).await {
         Ok(None) => Ok(()),
         Ok(Some(_)) => Err(BEHIND.into()),

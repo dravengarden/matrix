@@ -525,45 +525,46 @@ pub(super) async fn released_sessions_start_in_turn_whatever_they_wait_for<C: Co
 }
 
 /// All turns end while the Controller or the Machine is away, and a wakeup
-/// comes due. Queued messages and the wakeup leave one by one.
-pub(super) async fn after_an_outage_the_sessions_of_an_account_start_in_turn<C: Controller>() {
-    for how in [Some(End::Crash), Some(End::Release), None] {
-        let directory = tempfile::tempdir().unwrap();
-        let machine = Machine::default();
-        let mut controller: C = account_in_use(directory.path(), &machine).await;
-        let finish = || HELD.iter().for_each(|session| machine.finish(session));
-        let (controller, waiting) = match how {
-            Some(how) => {
-                controller.add_session("claude-woken").await;
-                controller
-                    .store_overdue_wakeup("claude-woken", "check the build")
-                    .await;
-                controller.end(how).await;
-                finish();
-                (C::start(directory.path(), &machine).await, HELD.len() + 1)
-            }
-            None => {
-                machine.drop_connection();
-                finish();
-                controller.reconnect(&machine).await;
-                (controller, HELD.len())
-            }
-        };
-        for sent in 1..=waiting {
-            reached(&controller, &machine, SENT + sent).await;
-            assert_eq!(
-                machine.settled().await.len(),
-                SENT + sent,
-                "{how:?}: one burst"
-            );
+/// comes due. Queued messages and the wakeup leave one by one. `how` the
+/// Controller ended, or `None` when only the Machine's connection was lost.
+pub(super) async fn after_an_outage_the_sessions_of_an_account_start_in_turn<C: Controller>(
+    how: Option<End>,
+) {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let mut controller: C = account_in_use(directory.path(), &machine).await;
+    let finish = || HELD.iter().for_each(|session| machine.finish(session));
+    let (controller, waiting) = match how {
+        Some(how) => {
+            controller.add_session("claude-woken").await;
+            controller
+                .store_overdue_wakeup("claude-woken", "check the build")
+                .await;
+            controller.end(how).await;
+            finish();
+            (C::start(directory.path(), &machine).await, HELD.len() + 1)
         }
-        let delivered = machine.settled().await;
-        assert!(
-            per_message(&delivered).values().all(|count| *count == 1),
-            "{how:?}: {delivered:?}"
+        None => {
+            machine.drop_connection();
+            finish();
+            controller.reconnect(&machine).await;
+            (controller, HELD.len())
+        }
+    };
+    for sent in 1..=waiting {
+        reached(&controller, &machine, SENT + sent).await;
+        assert_eq!(
+            machine.settled().await.len(),
+            SENT + sent,
+            "{how:?}: one burst"
         );
-        assert_eq!(machine.overlapping(), 0);
     }
+    let delivered = machine.settled().await;
+    assert!(
+        per_message(&delivered).values().all(|count| *count == 1),
+        "{how:?}: {delivered:?}"
+    );
+    assert_eq!(machine.overlapping(), 0);
 }
 
 /// A quota refusal, a server error or text that quotes a code stops one

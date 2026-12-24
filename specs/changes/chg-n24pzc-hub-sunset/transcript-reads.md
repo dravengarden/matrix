@@ -34,18 +34,18 @@ tools outside the Store.
 | --- | --- | --- |
 | `restore.rs`, `sqlite/startup.rs`: `load_restore_index` | Per session at start: count, first, last, context marker, turn evidence, sign-in needed, last activity | `bounds`, `outline`, `find` newest by kind |
 | the same: `load_restore_tail` | Newest rows up to a byte limit | `find` newest with `bytes` |
-| `session_lineage/explore.rs`: summaries, bounds, `lineage_question_page_at` | Questions over a chain of forks | `forked_transcript`, then as above |
-| `session_lineage/sqlite.rs`, `pg.rs`: `session_has_live_events_before`, `read_history_page_in_tx` | Paging into a parent | `forked_transcript`, `bounds`, `find` |
-| the same: `seal_session_prefix_*` | Copy a parent's rows to the archive before a clear or delete. **T** | None: the ledger holds the rows for the fork |
+| `session_lineage/explore.rs`: summaries, bounds, `lineage_question_page_at` | Questions over a chain of forks | `Store::ledger_lineage` for a moved parent; the query stays for others (done) |
+| `session_lineage/sqlite.rs`, `pg.rs`: `session_has_live_events_before`, `read_history_page_in_tx` | Paging into a parent | The same. The edge is read again after the rows, which are in the other database (done) |
+| the same: `seal_session_prefix_*` | Copy a parent's rows to the archive before a clear or delete. **T** | None for a moved parent: the ledger holds the rows for each fork (done) |
 | the same: `prune_*_artifacts` | Images that rows name | `Store::ledger_images` (done) |
-| `session_lineage/turns_and_receipts.rs`: `find_message_turn_before_seq`, `latest_context_clear_seq` | Where a fork starts | `outline` by kind, `find` for the message ID |
-| `context_start.rs`: `latest_context_boundary`, `context_opening_prompt_rows` | Start of the current context | `find` newest by kind; `find` by kind |
+| `session_lineage/turns_and_receipts.rs`: `find_message_turn_before_seq`, `latest_context_clear_seq` | Where a fork starts | `Store::ledger_transcript`: `outline` by kind, `find` for the message ID (done) |
+| `context_start.rs`: `latest_context_boundary`, `context_opening_prompt_rows` | Start of the current context | The same: `find` newest by kind; `find` by kind (done) |
 | `transcript_anchors.rs`: `transcript_anchor`, `subagent_anchor_row`, `subagent_anchor_page` | The row of a key | `anchor`, `anchored` |
 | the same: `recent_transcript_anchors`, `recent_subagent_snapshots` | Anchor index at start, over all sessions | A method over all moved sessions is missing |
 | the same: `calls_missing_anchor` | Calls without a row, joined with calls | Two steps, `anchor` |
 | the same: `backfill_subagent_anchors` | Repair of old rows. **T** | None: the import has settled the anchors |
 | `session_widgets.rs`: `clear_transcript_projections_*` | Forget anchors on a clear. **T** | None for the anchors: the writer clears. The widget part stays |
-| `session_metadata.rs`, `sqlite/session_metadata.rs`: `clear_conversation_inner` | Delete rows on a clear. **T** | `HubChange::Clear` in the writer |
+| `session_metadata.rs`, `sqlite/session_metadata.rs`: `clear_conversation_inner` | Delete rows on a clear. **T** | The same transaction notes the Clear, and the store queue clears the ledger (done) |
 | `session_agents/advance.rs`: commit of an advance | Inserts the row of an agent switch. **T** | A writer operation with the operation's ID. An advance of a moved session to `claude-code` must be refused |
 | `../store.rs`, `sqlite.rs`: `upsert_event_batch`, `turn_cache_facts/queries.rs`: `upsert_event_row_*` | The Hub's row writer. **T** | The transcript writer, see below |
 | `transcript_source.rs` | The import reads the old rows | Stays on `events` |

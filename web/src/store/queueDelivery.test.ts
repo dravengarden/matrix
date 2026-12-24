@@ -35,6 +35,7 @@ import {
   qNativeReceipts,
   parkedSends,
   qRestores,
+  qSaving,
   qStatus,
   queuePreviews,
   replica,
@@ -171,6 +172,7 @@ afterEach(() => {
   qClients.delete(sessionId);
   qRestores.delete(sessionId);
   qLiveGeneration.delete(sessionId);
+  qSaving.delete(sessionId);
   queuePreviews.delete(sessionId);
   for (const id of optTimers.keys()) {
     if (optTimers.get(id)?.session === sessionId) clearOptTimers(id);
@@ -708,6 +710,72 @@ test("confirming an operation with a different row cmid does not leave its draft
   expect(optTimers.has(id)).toBe(false);
 });
 
+test("a message stays \"sending\" while the Controller still stores its rows", async () => {
+  const client = queue();
+  await addDraft(sessionId, "the Store is slow", [], cmid);
+  const saving = (version: number) =>
+    applyQueuePatch(sessionId, version, { queue: [], drafts: [], saving: true }, [], true);
+  saving(1);
+  for (let i = 0; i < 9; i++) {
+    clock.advance(SENDING_STALL_MS);
+    expect(draft()?.status).toBe("sending");
+  }
+  expect(probes.length).toBeGreaterThan(0);
+  expect(sent).toHaveLength(1);
+  // Stored at last: the row comes with its receipt.
+  applyQueuePatch(
+    sessionId,
+    2,
+    { queue: [], drafts: [{ id: "q-1", cmid, text: "the Store is slow", content: [] }] },
+    [cmid],
+    false,
+  );
+  expect(draft()?.status).toBeUndefined();
+  expect(client.pending()).toEqual([]);
+});
+
+test("the usual deadline is back once nothing is being stored, also from an older Controller", async () => {
+  queue();
+  await addDraft(sessionId, "lost on the way", [], cmid);
+  applyQueuePatch(sessionId, 1, { queue: [], drafts: [], saving: true }, [], true);
+  clock.advance(2 * SENDING_STALL_MS);
+  expect(draft()?.status).toBe("sending");
+  // An older Controller does not know the field.
+  emptyPatch(2);
+  clock.advance(SENDING_STALL_MS);
+  expect(draft()?.status).toBe("failed");
+});
+
+test("a stale patch does not change whether the Controller still stores rows", async () => {
+  queue();
+  await addDraft(sessionId, "waits", [], cmid);
+  applyQueuePatch(sessionId, 5, { queue: [], drafts: [], saving: true }, [], false);
+  applyQueuePatch(sessionId, 4, empty, [], false);
+  expect(qSaving.has(sessionId)).toBe(true);
+});
+
+test("a refusal while rows are being stored keeps the text and sends nothing by itself", async () => {
+  const client = queue();
+  await addDraft(sessionId, "refused by the Store", [image], cmid);
+  applyQueuePatch(sessionId, 1, { queue: [], drafts: [], saving: true }, [], true);
+  handle({
+    type: "command_result",
+    session_id: sessionId,
+    cmid,
+    outcome: "rejected",
+    message: "This message could not be stored",
+  });
+  expect(draft()?.status).toBe("failed");
+  expect(draft()?.failure).toBe("This message could not be stored");
+  expect(draft()?.text).toBe("refused by the Store");
+  clock.advance(3 * SENDING_STALL_MS);
+  client.resend();
+  expect(sent).toHaveLength(1);
+  retryQueued(sessionId, cmid);
+  expect(sent).toHaveLength(2);
+  expect(sent.map((one) => (one as { cmid?: string }).cmid)).toEqual([cmid, cmid]);
+});
+
 test("an addressed refusal ends the deadline immediately and retains its reason", async () => {
   const client = queue();
   await addDraft(sessionId, "refused", [image], cmid);
@@ -800,4 +868,31 @@ test("a confirmed queue handoff gives the retained transcript bubble its own bou
   clock.advance(SENDING_STALL_MS);
   expect(bubble()?.status).toBe("failed");
   expect(bubble()?.failure).toContain("did not confirm");
+});
+
+test("a refused edit is shown with its reason, keeps its text and is not sent again by itself", async () => {
+  const client = queue();
+  const stored = { id: "q-1", cmid, text: "as stored", content: [] };
+  applyQueuePatch(sessionId, 1, { queue: [stored], drafts: [] }, [cmid], true);
+  const row: QueuedMessage = { id: "q-1", cmid, text: "as edited", attachments: [] };
+  const edit = "c-refused-edit";
+  await mutateQueueDurably(sessionId, "editQueue", { id: "q-1", row }, edit);
+  expect(sent).toHaveLength(1);
+  applyQueuePatch(sessionId, 2, { queue: [stored], drafts: [], saving: true }, [cmid], false);
+  handle({
+    type: "command_result",
+    session_id: sessionId,
+    cmid: edit,
+    outcome: "rejected",
+    message: "This edit could not be stored",
+  });
+  const shown = () => rt.state.queues.get(sessionId)?.[0];
+  expect(shown()?.text).toBe("as edited");
+  expect(shown()?.status).toBe("failed");
+  expect(shown()?.failure).toBe("This edit could not be stored");
+  clock.advance(3 * SENDING_STALL_MS);
+  client.resend();
+  expect(sent).toHaveLength(1);
+  await discardQueued(sessionId, edit);
+  expect(shown()?.text).toBe("as stored");
 });

@@ -22,8 +22,8 @@ rust_test_env := "env -u MATRIX_PROVIDER_PACKAGE_PATH -u COWBOY_PROVIDER_PACKAGE
 # The tests of that graph which sleep through real start gaps, holds, heartbeats
 # and deadlines. Measured on one host: two thirds of the summed test time, for 8%
 # of the CPU time. The gate runs them beside the others (`test-rust-clock`), not
-# in the places of tests that need a CPU. `test-rust-main` runs the complement,
-# so a test that is in neither or in both cannot exist.
+# in the places of tests that need a CPU. `test-rust-main` runs the complement;
+# `test-rust-halves-check` proves that.
 rust_clock_tests := "package(matrix-server-runtime) & test(/^(actor_runtime::tests::driver|server::(claude_safety_tests|persistence_lifetime::tests|background_jobs::store_writer::moved_lane::tests))::/)"
 # Tests that only read the source tree: lists of known files and the bytes of
 # published migrations. They take under a second each and fail after an ordinary
@@ -127,6 +127,7 @@ cdp-browser-conformance ENDPOINT SUITE THEME="light":
 # the shortcut audit: every visible control must show a keyboard slot.
 desktop-keyboard-acceptance ENDPOINT OUT:
     bun tools/cdp-palette-acceptance.ts "{{ENDPOINT}}" "{{OUT}}" after
+    bun tools/cdp-switcher-acceptance.ts "{{ENDPOINT}}" "{{OUT}}"
     bun tools/cdp-keyboard-acceptance.ts "{{ENDPOINT}}" "{{OUT}}"
     bun tools/cdp-keyboard-acceptance.ts "{{ENDPOINT}}" "{{OUT}}" draft
     bun tools/cdp-keyboard-acceptance.ts "{{ENDPOINT}}" "{{OUT}}" approval
@@ -1248,12 +1249,24 @@ test-rust:
 
 # The gate's two halves of the shared test graph. The clock tests are not bound
 # to the CPUs, so 24 run at once; the longest ones start first
-# (.config/nextest.toml) and alone decide how long this takes.
-test-rust-clock:
-    {{rust_test_env}} cargo nextest run {{rust_test_args}} --no-fail-fast --test-threads 24 -E '{{rust_clock_tests}}'
+# (.config/nextest.toml) and alone decide how long this takes. NEXTEST is a
+# parameter so that `test-rust-halves-check` lists exactly what these run.
+test-rust-clock NEXTEST="run --no-fail-fast --test-threads 24":
+    {{rust_test_env}} cargo nextest {{NEXTEST}} {{rust_test_args}} -E '{{rust_clock_tests}}'
 
-test-rust-main:
-    {{rust_test_env}} cargo nextest run {{rust_test_args}} --no-fail-fast -E 'not ({{rust_clock_tests}})'
+test-rust-main NEXTEST="run --no-fail-fast":
+    {{rust_test_env}} cargo nextest {{NEXTEST}} {{rust_test_args}} -E 'not ({{rust_clock_tests}})'
+
+# Every test of the graph is in exactly one half.
+test-rust-halves-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    lists="$(mktemp -d -p "$(bash tools/gate-tmpdir.sh)" test-halves.XXXXXX)"
+    trap 'rm -rf -- "$lists"' EXIT
+    {{rust_test_env}} cargo nextest list --message-format json {{rust_test_args}} >"$lists/all"
+    just test-rust-clock "list --message-format json" >"$lists/clock"
+    just test-rust-main "list --message-format json" >"$lists/main"
+    bash tools/check-test-halves.sh "$lists/all" "$lists/clock" "$lists/main"
 
 test-rust-sources:
     {{rust_test_env}} cargo nextest run {{rust_test_args}} --no-fail-fast -E '{{rust_source_tests}}'
@@ -1434,7 +1447,7 @@ check-gate: toolchain-check
     background provider-build-check "$cargo_js"
     collect_named test-graph-build
     export MATRIX_TEST_GRAPH_ARTIFACTS="$PWD/target/test-graph/artifacts.json"
-    just test-rust-sources
+    just test-rust-halves-check test-rust-sources
     just composition-check
     just evals-registry-check
     reap

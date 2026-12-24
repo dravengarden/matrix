@@ -24,6 +24,8 @@ pub(super) struct Moved {
     pub(super) backlog: Backlog,
     /// Output waits at the Machine until the ledger works again.
     pub(super) pause: Option<Pause>,
+    /// A Clear is on its way through the store queue.
+    clearing: bool,
 }
 
 impl Moved {
@@ -149,6 +151,42 @@ impl Hub {
             s.history_unavailable = true;
             s.output_pause = None;
             tracing::error!(session = %session_id, "a row of a moved session is lost; it is held");
+        }
+    }
+
+    /// The store queue took a Clear that somebody waits for.
+    pub(super) fn begin_ledger_clear(&self, session_id: &str) {
+        if let Some(moved) = self.inner.moved.lock().get_mut(session_id) {
+            moved.clearing = true;
+        }
+    }
+
+    /// Tell the store queue how the Clear ended here.
+    pub(super) fn end_ledger_clear(&self, session_id: &str, s: &mut Session, applied: bool) {
+        let clearing = {
+            let mut moved = self.inner.moved.lock();
+            let moved = moved.get_mut(session_id);
+            moved.is_some_and(|moved| std::mem::take(&mut moved.clearing))
+        };
+        if !clearing {
+            return;
+        }
+        let write = StoreWrite::Moved {
+            session_id: session_id.to_owned(),
+            mark: MovedMark::Cleared { applied },
+        };
+        let sink = self.inner.store_tx.as_ref();
+        if !sink.is_some_and(|tx| tx.send(write)) {
+            self.hold_lost_row(session_id, s);
+        }
+    }
+
+    /// The Controller stopped before the ledger had cleared the session. Until
+    /// [`Self::end_clear_conversation`] it waits as during any Clear.
+    pub fn restore_clear(&self, session_id: &str) {
+        if let Some(session) = self.inner.sessions.lock().get_mut(session_id) {
+            tracing::info!(session = %session_id, "a Clear is not finished yet");
+            session.clear_pending = true;
         }
     }
 

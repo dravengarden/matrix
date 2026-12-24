@@ -627,7 +627,9 @@ Controller crashes after a pause ended and before the mark is removed, and the
 worker is gone by the next start. The mark goes only after a
 barrier of the session, so the line or the missing rows are stored first; after
 that the queue goes on. After a crash in between the line is not written again.
-The mark is in the main Store. When that fails together with the ledger, or the
+While the history cannot be read, the events stay with the Machine as well, and
+they are requested once it is there. No connection is closed for them.
+The mark is in the main Store and goes past the waiting rows. When that fails together with the ledger, or the
 Controller crashes before the mark is committed, a loss is not told.
 
 A burst may hold up the connection for about two seconds before its session is
@@ -671,6 +673,32 @@ refused when that fails. The write of a Clear, and the freeze of a prefix that a
 fork reads, wait in the lane behind the rows and are refused after 10 seconds. A
 deletion waits there without a limit; that of a held session is refused. A
 barrier for other sessions does not wait for the ledger (`store_barrier_for`).
+
+**A new fork** needs its rows in both databases. The ledger freezes them before
+the freeze is answered, and holds them for the fork before the main Store records
+it. When a fork ends, the main Store forgets it first and then the ledger lets the
+rows go. So a crash can leave only a hold without a fork. Each start removes those,
+and so does the daily purge; a hold with a recorded fork stays. A fork of a fork
+gets a hold of its own on every session above it. The old copy of the rows is
+never archived.
+
+**A Clear** commits in the main Store, which notes in the same commit where the new
+conversation begins (`transcript_ledger:clear:<id>` in `settings`). Then the ledger
+clears, the note goes, and only then is the Clear answered. From the note on, no
+reader sees a row from before it. Until the answer the session waits as in any
+Clear: no prompt leaves, and fork, copy and Trash are refused, also after a restart,
+which finishes the Clear first. Repeating a step changes nothing. What the old
+worker says until the Hub has cleared its own copy counts as taken, but gets no row.
+After a restart its worker epoch is recognized, so what it left unread at the
+Machine does not come back. If the Controller stopped before that worker was
+replaced, the next prompt that leaves the queue replaces it, in the main Store as
+well, with the admission of any start; nothing else starts one. What the owner
+wrote since the Clear goes out by the usual rules.
+
+If the Hub and the ledger disagree about a Clear, or its outcome is unknown, the
+session is held. After a restore of the main Store alone to a time before a Clear,
+the transcript stays cleared, although the main Store again names the old native
+conversation.
 
 **A notice that comes back** is given back to the queue only if no echo of it is
 known. The release waits in the lane behind all earlier rows, so an echo before
@@ -723,6 +751,71 @@ with its history.
 - Verified-by: `test:components/server-runtime/src/server/background_jobs/store_writer/moved_lane_tests.rs::a_notice_is_given_back_only_after_the_rows_before_it`
 - Verified-by: `test:components/server-runtime/src/server/background_jobs/store_writer/moved_lane_tests.rs::a_row_waits_for_the_release_before_it`
 - Verified-by: `test:components/server-runtime/src/server/moved_rows_tests.rs::after_a_restore_the_missing_rows_notify_nobody`
+- Verified-by: `test:components/store/src/transcript/tests/forks.rs::a_fork_and_a_fork_of_it_keep_their_rows_over_a_clear_and_a_deletion`
+- Verified-by: `test:components/store/src/transcript/tests/forks.rs::a_crash_before_the_fork_is_recorded_leaves_nothing`
+- Verified-by: `test:components/store/src/transcript/tests/forks.rs::a_crash_after_a_fork_is_forgotten_leaves_nothing`
+- Verified-by: `test:components/store/src/transcript/tests/forks.rs::a_fork_needs_frozen_rows_and_no_clear_on_its_way`
+- Verified-by: `test:components/store/src/transcript/tests/forks.rs::a_clear_hides_the_rows_at_once_and_can_be_repeated`
+- Verified-by: `test:components/store/src/transcript/tests/forks.rs::whatever_ends_a_fork_gives_its_rows_up`
+- Verified-by: `test:components/server-runtime/src/server/background_jobs/store_writer/moved_lane_tests.rs::a_fork_waits_until_the_ledger_has_frozen_its_rows`
+- Verified-by: `test:components/server-runtime/src/server/background_jobs/store_writer/moved_lane_tests.rs::a_clear_is_answered_when_the_ledger_has_cleared_too`
+- Verified-by: `test:components/server-runtime/src/server/background_jobs/store_writer/moved_lane_tests.rs::a_start_finishes_a_clear_that_the_main_store_noted`
+- Verified-by: `test:components/server-runtime/src/server/background_jobs/store_writer/moved_lane_tests.rs::a_clear_that_the_main_store_refused_changes_nothing`
+- Verified-by: `test:components/server-runtime/src/server/background_jobs/store_writer/moved_lane_tests.rs::a_clear_that_the_hub_did_not_follow_holds_the_session`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::a_clear_waits_for_the_ledger_and_shows_nothing_old`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::a_clear_goes_on_after_restarts`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::a_worker_of_a_cleared_conversation_adds_nothing_after_a_restart`
+
+#### A message is queued when it is stored
+
+The Hub changes its queue first and saves it then. Until the save is stored, the
+app and the API see the rows that are stored, without a receipt for the new
+message, edit or removal. The queue value has `"saving": true` in that time. The
+app shows the message as "sending" from the moment it is sent, and while it reads
+`saving` it does not call the message unconfirmed after 60 seconds. An app that
+does not know the field keeps that deadline and may put the text into a draft in a
+long outage. A Controller that does not send the field gives the old behavior.
+This holds for sessions in the main Store and in the ledger.
+
+| What the store writer says of a save | What the Hub does |
+| --- | --- |
+| Stored | It shows the rows, sends the receipts, and lets the prompts leave that waited |
+| Refused for good | It takes the new messages out of the queue and saves the rest. The person gets the text back as unsent, with the reason. An edited row gets its stored text back, and the person is told and keeps the edit |
+| Nothing, or an attempt ended without an answer | Not a failure. It saves the same rows again after 250 ms, and later up to every 15 seconds |
+
+A message is called unsent only when no save that has it can be in the Store: a
+restart must not send what was called unsent. The Controller never sends a refused
+message by itself. The person sends it again under the same ID.
+
+A prompt goes to the dispatcher only after its own row or its handoff copy is
+stored. The same ID again gets the state of the first one, also when that one was
+sent, or when the person removed it: `session_removed_prompts:<id>` in `settings`
+keeps the last 64 removed IDs of a session.
+
+A crash before the save is stored loses the message in the Controller. The app has
+no receipt for it, so it still has the text and sends it again when it connects,
+as it does today. During a pending Clear or a pause of the ledger, saves of a moved
+session wait behind its rows, so its messages are "sending" for that long.
+
+A batch of the store writer that holds such a save takes only the writes that are
+there already. Before, output of other sessions could hold a batch open for up to
+256 writes.
+
+The Session actor needs none of this: one turn commits its rows and the effect that
+sends the prompt, and a repeated request is answered from the stored state.
+
+- Verified-by: `test:src/core/stored_queue_tests.rs::a_message_shows_as_queued_when_it_is_stored`
+- Verified-by: `test:src/core/stored_queue_tests.rs::no_prompt_leaves_before_it_is_stored`
+- Verified-by: `test:src/core/stored_queue_tests.rs::an_unknown_result_is_no_failure_and_the_rows_are_saved_again`
+- Verified-by: `test:src/core/stored_queue_tests.rs::a_message_is_not_told_as_unsent_while_a_restart_could_send_it`
+- Verified-by: `test:src/core/stored_queue_tests.rs::the_same_id_again_gets_the_state_of_the_first`
+- Verified-by: `test:src/core/stored_queue_tests.rs::a_refused_edit_is_told_and_the_message_stays`
+- Verified-by: `test:src/core/stored_queue_tests.rs::a_message_that_the_app_removed_is_not_queued_again`
+- Verified-by: `test:src/core/stored_queue_tests.rs::edits_and_removals_show_when_they_are_stored`
+- Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests/stored_rows.rs::a_message_that_the_store_refuses_is_told_as_unsent_and_never_leaves`
+- Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests/stored_rows.rs::a_message_does_not_wait_for_a_gap_in_the_output_of_others`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::a_crash_during_a_pending_clear_neither_hides_nor_repeats_a_message`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/session_actor.rs::a_repeated_request_is_answered_and_not_done_again`
 
 ### The Session actor
 
@@ -3194,7 +3287,7 @@ today as well. Therefore all Claude accounts start held after a restore, see
    | Usage: events, producers, execution Machines | `store/usage/` | Built |
    | Machines: reads and status writes. Enrolment, revocation and the binding of the encryption key stay as they are | `store/machines/` | Built |
    | Admission policy and tool grants, with passive spend | `store/admission_ledger/`, `store/p10_management/`, `store/supply/tool_grants.rs` | Built |
-   | Auth and push subscriptions | — | Needs `auth.sqlite3` |
+   | Auth and push subscriptions. Only the source, the rows stay in the main tables | `store/auth/`, `store/push_subscriptions.rs` | Built |
    | Registry, then holds and fences, then reset schedules | — | Last, as a whole: the registry is one document per owner, with the Claude accounts in it |
 
    Some statements on `machines` stay where they are, because they belong to a
@@ -3202,6 +3295,12 @@ today as well. Therefore all Claude accounts start held after a restore, see
    Plugin journal and usage compare the epoch, a session writes the reserved local
    Machine. The test in `store/machines.rs` names these files. They change with
    their own domain.
+
+   Passkeys of the Core, device bindings, Cardea and the security record had a source
+   of their own before. The test in `store/auth.rs` names them, and the few files that
+   join a sign-in or a browser with their own rows. Which sign-ins and requests are
+   accepted is recorded in the two `auth_decisions_tests.json`, taken from the code
+   before the slice.
 
    The collector of Claude usage has to give the same results before and after each
    slice (decided by the owner). What it sends and shows is recorded in
@@ -3328,6 +3427,123 @@ Provider refuses it is not known and must not be tried out.
 
 Whether a hold should also stop a due reset and the usage reading is a question of
 its own. It changes the timer and the poller, also without a restore.
+
+#### Moving auth
+
+A design for the owner. Nothing of it is built, and there is no switch. The rows go
+to `auth.sqlite3`, as decided, and not into the ledger. What is said here about a
+source that does not answer holds for either.
+
+**What moves**, in one step: group F with the push subscriptions, their capabilities
+and the automation preferences of a browser. No part can stay behind: a sign-out
+writes sign-in, client, waiter and audit in one commit.
+
+The settings with the roles, the administrator (password hash and sign-ins), the
+registration and the session limits are auth as well (`inventory.md`, "Core auth").
+They are read from the settings in memory today. They move in
+a step of their own after the tables, because the role of a request comes from them.
+Until then they stay as they are, also in the backup of the main Store.
+
+**What stays in the main Store:** a row in `users` with ID and name, because
+`sessions` and `experiments` refer to it and lists show the name. After the move
+nobody asks this row whether a person may sign in or is disabled.
+
+**The source** has three states, like the other domains, and no fourth:
+
+| State | When | Every check answers |
+| --- | --- | --- |
+| Main | No mark | As today |
+| File | The mark and the file name the same move | From `auth.sqlite3` only |
+| Lost | Anything else: no file, another move ID, a newer format, damage, no answer in time | Refused |
+
+**Refuse, never allow:**
+
+1. "Lost" is an error, never "no row". An error is 503, as today when the Store does
+   not answer. It is not 401, so a browser keeps its cookie and is signed in again
+   when the file is back.
+2. The old rows are never a second source. They would accept a sign-in, device or
+   token that was revoked after the move.
+3. No answer is kept in memory for the time without a source. Nobody is let in
+   because he was let in before.
+4. "Lost" does not mean that a user is gone. What follows a deletion (experiments,
+   sessions) waits.
+5. "Lost" or an empty file does not mean a new instance. The first setup
+   (`instance_needs_setup`) opens only if the main Store has no user row and no mark.
+   Otherwise losing the file would let whoever has the setup token become owner.
+   Today the check counts an error of the Store as "needs setup" (`http_policy.rs`,
+   `unwrap_or(true)`). What still protects then is that the setup token is erased with
+   the first owner. This has to be changed before the move.
+6. A request that needs no sign-in today needs none then. No other request is added
+   to that list, also not for the repair.
+7. The Controller starts without the file, so that health and logs can be read.
+   Running workers go on. A sign-in, a new device and a new token are refused.
+
+**Transactions that touch both files:**
+
+| Today | After the move |
+| --- | --- |
+| A confirmation reads the sign-in and writes the approval (`portolan.rs`) | It holds the gate of the user shared, from the read to the commit in the main Store. Whatever revokes or disables takes the gate alone, before its commit. So nothing is approved with a sign-in whose revocation was answered. A confirmation that gets no gate in 5 s is refused; a revocation is never given up for it |
+| Deleting a user removes sign-ins and sets `owner_user_id` to empty | First auth, then the main row, with the note that experiments already use. A crash between them leaves a name without a sign-in, and the start finishes it |
+| Removing a push subscription writes the Portolan outbox | The outbox row is written as "owed" in `auth.sqlite3` and handed over later |
+| Adding a user | First the row with the name, then auth. A crash leaves a name that cannot sign in; the next try takes it over |
+
+A second process cannot take the gate. No command of the CLI writes these tables
+today, and none may be added.
+
+**Order:**
+
+1. This slice: one source, no change.
+2. `auth.sqlite3` with its schema, import and comparison, on made-up data only. File
+   mode 0600, WAL, `synchronous=FULL` and foreign keys on, checked at start as for the
+   main Store. It takes part in "Recognising a restore".
+3. A backup of its own and a restore drill. Before that, no switch.
+4. A release that reads the file. It serves the main tables. Then the host's floor.
+5. The move, at a start and at the request of the owner. No request is served
+   meanwhile. It sets the mark, copies in one transaction, compares count and digest
+   of each table, stores the move ID in the file and completes the mark. A log or
+   report has counts and "equal" or "not equal", never a row or a digest.
+6. Some days later, and only then, the question of decision 3.
+
+| Crash | The next start |
+| --- | --- |
+| Before the mark | Main |
+| After the mark, before the commit in the file | Finds no move ID in the file, removes the unfinished file, takes the mark back. Main; nobody could sign in or out meanwhile |
+| After the commit, before the mark is complete | Completes the mark. File |
+| Mark complete, file gone or an older one | Lost: refused |
+
+**The way back** is the release from step 4, which reads the file. An older release is
+refused by the host's floor. The rows are not copied back, and the mark is not
+removed by hand: the main rows are as old as the move, so every sign-out,
+revocation, removed passkey and disabled user since then would be undone. If the file
+is damaged, the way is its backup.
+
+**A restored `auth.sqlite3`** has the same fault in small: what was revoked after the
+backup is valid again. See the first question below.
+
+**What has to be proven:** both recordings give the same answers from the file; the
+same requests against a file that is gone, locked, of another move or of a newer
+format, and none of them passes; a kill at each point of the table; a revocation
+against a confirmation at the same time; the old rows changed on purpose after the
+move, and no answer changes.
+
+**Questions for the owner**, each a change of access or of stored secrets:
+
+1. *After a restore of this file, do all sign-ins, devices and API tokens end?*
+   Proposed: yes. Everybody signs in again. Passwords and passkeys come from the
+   backup, so a passkey removed since then is back; the start says so and names the
+   time of the backup.
+2. *If the file is lost and there is no backup, how does the owner get in?* Proposed:
+   no new way. Setting up a user again is work at the host. The alternative is a local
+   command on Workshop, logged, like the one of decision 5.
+3. *Where do the tokens for enrolling a Machine go?* Proposed: with the Machines into
+   the ledger. Consuming a token and writing the Machine then stay one commit. In
+   `auth.sqlite3` it would be two, and a crash between them would cost a token or
+   allow it twice. Against it: they are hashes of secrets and would be in the backup
+   of the ledger.
+4. *May an error in the check for the first setup close the setup instead of opening
+   it?* Proposed: yes, and now, without waiting for the move.
+5. *May the move run at all*, once 1 to 4 are answered and the restore drill has
+   passed?
 
 #### Open points
 
@@ -3493,6 +3709,7 @@ queries that still go to `events` directly. A session that uses or used
 - Verified-by: `test:components/store/src/transcript/tests/import.rs::no_session_moves_before_older_releases_are_refused`
 - Verified-by: `test:components/store/src/transcript/tests/reads.rs::a_moved_session_is_never_read_from_its_old_rows`
 - Verified-by: `test:components/store/src/transcript/tests/reads.rs::a_failed_move_keeps_the_session_readable`
+- Verified-by: `test:components/store/src/transcript/tests/lineage.rs::a_fork_of_a_moved_session_shows_the_same_beginning`
 - Verified-by: `test:components/store/src/transcript/tests/reads.rs::a_session_that_used_claude_code_does_not_move`
 
 **Still open in this track:**
@@ -3503,7 +3720,15 @@ queries that still go to `events` directly. A session that uses or used
 - The same Machines answer a request for a worker that they do not have with the
   session's current snapshot (same branch). Without that, a worker whose process
   dies during a pause keeps its session paused until the Machine connects again.
-- Clear, fork and paging over the lineage in the ledger.
+- A message whose save may have been stored, in a session of which the Store takes
+  no more writes, stays "sending" until a restart.
+- A fork that the main Store records without a hold in the ledger is not repaired:
+  its beginning cannot be read, and a fork of it is refused.
+- A Clear while the Controller does not know the worker of the session cannot name
+  its epoch. After a restart only its native ID keeps such a worker out.
+- The rows of a purged session stay in the ledger.
+- A session that moves while the Controller runs. Today the queue, the Hub and the
+  holds for forks learn of it at the next start.
 - No session moves with a Controller from before the pause (batch 18 and older):
   there a large replay can overrun the store queue, and the lost row holds the
   session.

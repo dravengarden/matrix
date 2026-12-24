@@ -41,7 +41,10 @@ import {
 import type { SessionChildSummary } from "./sessions/SessionListChildRows";
 import type { SessionRowCommand } from "./sessions/useSessionListCommands";
 import type { MicroBadgeSpec } from "./ui/primitives/MicroBadge";
-import { useDesktopSessionRowFacts } from "./sessions/useDesktopSessionRowFacts";
+import {
+  type DesktopSessionRowFacts,
+  useDesktopSessionRowFacts,
+} from "./sessions/useDesktopSessionRowFacts";
 import type { SubscriptionSnapshot } from "./subscriptionAccounts";
 import { readLiveSessionById, useSessionModelOption, useSessionStatus } from "./useSessionMetaStore";
 import type { useSortable } from "./useSortable";
@@ -318,6 +321,50 @@ function DesktopRowStatusGlyph({
   );
 }
 
+/** A Session's one state glyph in Desktop lists: not cached, needs the user,
+ * or its live status. The sidebar and the switcher draw the same one. */
+export function DesktopSessionStateGlyph({
+  session: s,
+  facts,
+}: {
+  session: SessionMeta;
+  facts: DesktopSessionRowFacts;
+}): React.JSX.Element {
+  return facts.uncached ? (
+    <CloudOffOutlined
+      aria-label="Not cached on this device"
+      sx={{
+        fontSize: UI_ICON.sm,
+        width: UI_ICON.sm,
+        height: UI_ICON.sm,
+        color: tokenVar("status.error.fg"),
+      }}
+    />
+  ) : facts.attention ? (
+    <PendingActionsOutlined
+      aria-label={facts.attention}
+      sx={{
+        fontSize: UI_ICON.sm,
+        width: UI_ICON.sm,
+        height: UI_ICON.sm,
+        color: tokenVar("status.warning.fg"),
+      }}
+    />
+  ) : (
+    <DesktopRowStatusGlyph
+      sessionId={s.id}
+      fallbackStatus={s.status}
+      startupFailed={s.startup_failed}
+      awaiting={facts.awaiting}
+      backgroundTasks={s.background_tasks}
+      passiveBackgroundTasks={s.passive_background_tasks}
+      providerUpdate={s.provider_update}
+      resourceWait={s.resource_wait}
+      resourceWaitKind={s.resource_wait_kind}
+    />
+  );
+}
+
 /** Desktop consumes the row's already-known model option, not a per-row
  * network request. Line 1 stays dedicated to the session title + hover
  * identity; actions never consume title space. Compact metadata and the
@@ -351,39 +398,7 @@ export function DesktopSessionRowTitle({
   const title = s.title.startsWith(`${s.provider} · `)
     ? s.title.slice(s.provider.length + 3)
     : s.title;
-  const glyph = facts.uncached ? (
-    <CloudOffOutlined
-      aria-label="Not cached on this device"
-      sx={{
-        fontSize: UI_ICON.sm,
-        width: UI_ICON.sm,
-        height: UI_ICON.sm,
-        color: tokenVar("status.error.fg"),
-      }}
-    />
-  ) : facts.attention ? (
-    <PendingActionsOutlined
-      aria-label={facts.attention}
-      sx={{
-        fontSize: UI_ICON.sm,
-        width: UI_ICON.sm,
-        height: UI_ICON.sm,
-        color: tokenVar("status.warning.fg"),
-      }}
-    />
-  ) : (
-    <DesktopRowStatusGlyph
-      sessionId={s.id}
-      fallbackStatus={s.status}
-      startupFailed={s.startup_failed}
-      awaiting={facts.awaiting}
-      backgroundTasks={s.background_tasks}
-      passiveBackgroundTasks={s.passive_background_tasks}
-      providerUpdate={s.provider_update}
-      resourceWait={s.resource_wait}
-      resourceWaitKind={s.resource_wait_kind}
-    />
-  );
+  const glyph = <DesktopSessionStateGlyph session={s} facts={facts} />;
   const badges = desktopSessionFacts(s, facts, handedOff);
   const identity = { session: s, model: configuredModel, account: facts.account };
   const info = (copyPaths = false) => {

@@ -7,6 +7,7 @@ use crate::scheduler::{WAKEUP_PREFIX, run_scheduler};
 use std::time::Duration;
 
 mod lost_handoffs;
+mod stored_rows;
 mod trash_timers;
 
 const SESSION: &str = "durable-dispatch";
@@ -46,6 +47,7 @@ impl Controller {
         let health = Arc::new(PersistenceHealth::default());
         let (sink, writes) = StoreSink::channel(1024, health.clone());
         let hub = Hub::with_store(Some(sink));
+        tokio::spawn(hub.show_stored_rows_only());
         let (stop, shutdown) = tokio::sync::watch::channel(false);
         tokio::spawn(crate::server::background_jobs::run_store_writer_with_acks(
             store.clone(),
@@ -84,7 +86,27 @@ impl Controller {
             next.hub.rearm_wakeup(&session, at, prompt);
         }
         next.hub.rearm_scheduled_drafts();
+        next.stored().await;
         next
+    }
+
+    fn saving(&self) -> bool {
+        let patch = self.hub.queue_resync(SESSION);
+        let Some(crate::core::Outbound::SyncPatch { value, .. }) = patch else {
+            panic!("the session is there");
+        };
+        value.get("saving").is_some()
+    }
+
+    /// Until the app may see every row of the Hub.
+    async fn stored(&self) {
+        for _ in 0..500 {
+            if !self.saving() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the rows are never stored");
     }
 
     fn rows(&self) -> Vec<String> {
@@ -194,6 +216,7 @@ async fn an_activated_draft_survives_a_crash_before_handoff() {
     first
         .hub
         .add_draft(SESSION, "draft".into(), vec![], Some("d".into()), PERSON);
+    first.stored().await;
     let id = first.hub.queue_and_drafts(SESSION, |_| true).unwrap().1[0]
         .id
         .clone();
@@ -255,6 +278,7 @@ async fn queue_changes_in_the_window_keep_the_accepted_prompt() {
     first.submit("behind");
     first.submit("withdrawn");
     let _ = first.hub.withdraw_queued_by_cmid(SESSION, "withdrawn");
+    first.stored().await;
     let row = first.hub.queue_and_drafts(SESSION, |_| true).unwrap().0[0]
         .id
         .clone();
@@ -287,6 +311,7 @@ async fn a_dispatch_returned_to_the_queue_leaves_one_row() {
         req.origin.clone(),
         req.initiator.clone(),
     );
+    first.stored().await;
     assert_eq!(first.rows(), ["gated"]);
     assert_eq!(first.crash().await.rows(), ["gated"]);
 }
@@ -381,6 +406,7 @@ async fn a_cancel_after_the_handoff_is_answered_once_its_fate_is_known() {
             }
         }
         for restart in 0..2 {
+            next.stored().await;
             assert_eq!(next.told(), answer, "{fate} {restart}");
             let (queue, drafts) = next.hub.queue_and_drafts(SESSION, |_| true).unwrap();
             assert_eq!(
@@ -473,6 +499,7 @@ async fn a_claude_handoff_during_another_queue_commit_is_not_sent_again() {
     first
         .hub
         .add_draft(SESSION, "parked".into(), vec![], Some("p".into()), PERSON);
+    first.stored().await;
     let draft = first.hub.queue_and_drafts(SESSION, |_| true).unwrap().1[0]
         .id
         .clone();

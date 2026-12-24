@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 mod decided;
-pub use decided::{Decided, Output, Refusal};
+pub use decided::{Change, Decided, Output, Refusal};
 
 use anyhow::{Context as _, Result, ensure};
 

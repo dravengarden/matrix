@@ -3,6 +3,7 @@
 mod approvals;
 mod history;
 mod notice_delivery;
+pub(in crate::store) use notice_delivery::joined_a_turn;
 mod peer_approval_notices;
 mod wait_observation;
 use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};

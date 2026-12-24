@@ -256,6 +256,7 @@ impl Hub {
                 require_claim_release: false,
                 ack_id: None,
                 consumed_wakeup: save.consumed_wakeup,
+                ticket: self.save_ticket(session_id, s),
             });
             claims.note_pending_save(session_id, sent);
         }

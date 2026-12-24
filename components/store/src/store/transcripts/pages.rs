@@ -11,9 +11,35 @@ use crate::model::{Envelope, QuestionPageSummary, bound_history_page, question_s
 const PROMPT: &str = "user_message_chunk";
 
 /// One question: the sequence of its first row, and its text.
-struct Question {
-    root: u64,
+pub(super) struct Question {
+    pub(super) root: u64,
     text: String,
+    /// It joined a turn that ran.
+    pub(super) joined: bool,
+}
+
+/// Up to `limit` of the questions before `before`, oldest first, with the cursor
+/// of the next page and the number of all questions.
+pub(super) fn summaries(
+    questions: &[Question],
+    before: Option<u64>,
+    limit: usize,
+) -> Result<(Vec<QuestionPageSummary>, Option<u64>, u64)> {
+    let shown = questions.partition_point(|one| before.is_none_or(|before| one.root < before));
+    let first = shown.saturating_sub(limit);
+    let mut pages = Vec::with_capacity(shown - first);
+    for (at, question) in questions.iter().enumerate().take(shown).skip(first) {
+        let ordinal = u64::try_from(at)? + 1;
+        pages.push(QuestionPageSummary {
+            id: question.root,
+            title: question_summary_title(&question.text, ordinal),
+            ordinal,
+        });
+    }
+    let next = pages.first().filter(|_| first > 0).map(|page| page.id);
+    // An empty page has always reported no total.
+    let total = if pages.is_empty() { 0 } else { questions.len() };
+    Ok((pages, next, u64::try_from(total)?))
 }
 
 /// The text of a prompt that a person asked, `None` for any other prompt.
@@ -69,7 +95,7 @@ impl Transcript<'_> {
 
     /// The questions of the rows in `range`, oldest first. A prompt of several
     /// rows is one question.
-    async fn questions(&mut self, range: Range<u64>) -> Result<Vec<Question>> {
+    pub(super) async fn questions(&mut self, range: Range<u64>) -> Result<Vec<Question>> {
         let whole = Find {
             range: range.clone(),
             ..Find::default()
@@ -95,6 +121,7 @@ impl Transcript<'_> {
                 Some(Question {
                     root: row.seq,
                     text: asked(&row)?.to_owned(),
+                    joined: crate::store::managed_calls::joined_a_turn(&row.payload["update"]),
                 })
             })
             .collect())
@@ -162,21 +189,7 @@ impl Transcript<'_> {
         limit: usize,
     ) -> Result<(Vec<QuestionPageSummary>, Option<u64>, u64)> {
         let questions = self.questions(0..u64::MAX).await?;
-        let shown = questions.partition_point(|one| before.is_none_or(|before| one.root < before));
-        let first = shown.saturating_sub(limit);
-        let mut pages = Vec::with_capacity(shown - first);
-        for (at, question) in questions.iter().enumerate().take(shown).skip(first) {
-            let ordinal = u64::try_from(at)? + 1;
-            pages.push(QuestionPageSummary {
-                id: question.root,
-                title: question_summary_title(&question.text, ordinal),
-                ordinal,
-            });
-        }
-        let next = pages.first().filter(|_| first > 0).map(|page| page.id);
-        // An empty page has always reported no total.
-        let total = if pages.is_empty() { 0 } else { questions.len() };
-        Ok((pages, next, u64::try_from(total)?))
+        summaries(&questions, before, limit)
     }
 
     /// The page of the question that starts at `root`.
