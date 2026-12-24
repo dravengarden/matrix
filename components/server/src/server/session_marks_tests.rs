@@ -271,10 +271,17 @@ async fn take(store: &crate::store::Store, ledger: &Ledger) -> anyhow::Result<()
 async fn give_back(store: &crate::store::Store, ledger: &Ledger, dir: &Path) -> anyhow::Result<()> {
     let export = async {
         let queue = json!([{"id": "new", "text": "new", "cmid": "from-the-actor"}]);
-        main_db(dir).execute(
-            "UPDATE sessions SET queue=? WHERE id=?",
-            [&queue.to_string(), S],
-        )?;
+        let (mut db, queue) = (main_db(dir), queue.to_string());
+        let tx = db.transaction()?;
+        let write =
+            |db: &Connection| db.execute("UPDATE sessions SET queue=? WHERE id=?", [&queue, S]);
+        let refused = write(&tx).unwrap_err().to_string();
+        assert!(refused.contains("has left the main Store"), "{refused}");
+        let query = "DELETE FROM settings WHERE key=? RETURNING value";
+        let mark: String = tx.query_row(query, [MARK], |row| row.get(0))?;
+        assert_eq!(write(&tx)?, 1);
+        tx.execute("INSERT INTO settings(key,value) VALUES(?,?)", [MARK, &mark])?;
+        tx.commit()?;
         Ok(())
     };
     let back = commit(ledger, |tx| {

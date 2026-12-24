@@ -87,6 +87,9 @@ async fn home_of(directory: &Path, hub: Option<crate::core::Hub>) -> Arc<Host> {
     let host = host.unwrap();
     let mut actor = SessionActor::new(host.cas().clone());
     if let Some(hub) = hub {
+        for session in hub.session_list() {
+            hub.mark_session(&session.id, crate::core::SessionMark::Moved);
+        }
         actor = actor.shown_in(hub);
     }
     let host = host.with_rust_actor(actor);

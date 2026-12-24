@@ -68,6 +68,7 @@ impl Actors {
         };
         host.turn_reply(&turn, None).await.unwrap();
         let hub = server.hub.clone();
+        hub.mark_session("a", crate::core::SessionMark::Moved);
         let commands: Commands<Backend, Executor> =
             Commands::new(host.clone(), "owner/session".into(), hub);
         let source = Source::default();

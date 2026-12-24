@@ -3,7 +3,10 @@ use tokio::sync::{mpsc, watch};
 
 use super::*;
 use crate::{
-    core::{DispatchReq, Hub, RESTART_DETAIL, SessionOrigin, SessionRegistration, Status as Seen},
+    core::{
+        DispatchReq, Hub, RESTART_DETAIL, SessionMark, SessionOrigin, SessionRegistration,
+        Status as Seen,
+    },
     provider_account::ProviderAccountId,
     runtime_router::RuntimeRouter,
     server::session_actor::{
@@ -42,6 +45,7 @@ fn hub(sessions: &[&str]) -> (Hub, mpsc::Receiver<DispatchReq>) {
             owner_username: None,
         });
         hub.set_status(id, Seen::Running, None);
+        hub.mark_session(id, SessionMark::Moved);
     }
     (hub, rx)
 }
@@ -481,6 +485,31 @@ async fn a_deleted_session_leaves_nothing_behind() -> Result<()> {
     assert_eq!(hub.actor_sessions(), ["s2"]);
     task.abort();
     let _ = task.await;
+    host.shutdown().await?;
+    Ok(())
+}
+
+/// Until the main Store says that the session has moved, a restart may give it
+/// back to the Hub, and a prompt that has left would leave again.
+#[tokio::test]
+async fn an_actor_takes_no_command_before_its_move_is_over() -> Result<()> {
+    let dir = tempdir()?;
+    let (hub, _rx) = hub(&[S]);
+    let host = shown(dir.path(), &hub).await?;
+    give(&host, "request/begin", &begin()).await?;
+    let before = state(&host);
+    for mark in [
+        SessionMark::Moving,
+        SessionMark::Unavailable("held".to_owned()),
+    ] {
+        hub.mark_session(S, mark);
+        assert!(give(&host, "wake", &wakeup()).await.is_err());
+        assert_eq!(state(&host), before);
+    }
+    hub.unmark_session(S);
+    assert!(give(&host, "wake", &wakeup()).await.is_err());
+    hub.mark_session(S, SessionMark::Moved);
+    assert!(sent(give(&host, "wake", &wakeup()).await?).is_some());
     host.shutdown().await?;
     Ok(())
 }
