@@ -5,14 +5,16 @@
 //! The state keeps no text. An item is named by its ID, and its text is a row
 //! that the caller stores in the same commit ([`Effect::Put`], [`Effect::Drop`]).
 
+mod delivery;
 mod items;
 mod lists;
 mod sending;
+mod trashing;
 
 use serde::{Deserialize, Serialize};
 
-use super::{Now, Outcome, Rules, Status, flight, queue, request, stop};
-pub use items::{Delivery, Editor, Item, Kind, Origin, Schedule, Text};
+use super::{Now, Outcome, Rules, Status, flight, queue, request, restart, stop, trash};
+pub use items::{CameBack, Delivery, Editor, Item, Kind, Origin, Schedule, Steered, Text};
 
 /// What does not change while the session exists.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,6 +50,25 @@ pub struct Sent {
     pub stage: Stage,
     /// Somebody asked for it now, so a return keeps that request.
     pub requested: bool,
+    /// Its sender took it back on the way. It does not return to the queue.
+    #[serde(default)]
+    pub cancelled: bool,
+    /// Its turn ended before the Machine's word came that it arrived.
+    #[serde(default)]
+    pub over: bool,
+}
+
+/// What an operation wants of a session that it reserved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Release {
+    /// Nothing: the operation was given up.
+    GiveUp,
+    Trash {
+        at_ms: i64,
+        with: Option<String>,
+    },
+    Restore,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,8 +81,10 @@ pub struct State {
     pub restart: Option<stop::Restart>,
     pub requests: request::State,
     pub paused: bool,
-    /// In the Trash, or on its way there.
-    pub trashed: bool,
+    pub trash: trash::State,
+    /// The operation that reserved the session.
+    #[serde(default)]
+    pub reserved_by: Option<String>,
     pub clearing: bool,
     /// The conversation moves to another session.
     pub moving: bool,
@@ -72,9 +95,21 @@ pub struct State {
     pub drafts: Vec<Item>,
     /// Scheduled drafts that came due while they were in use.
     pub deferred: Vec<String>,
+    /// Items being steered into the running turn. They stay as they are until
+    /// it is known whether the agent has them.
+    #[serde(default)]
+    pub steered: Vec<Steered>,
     pub editing: Option<Editor>,
     pub editing_epoch: u64,
     pub sent: Option<Sent>,
+    #[serde(default)]
+    pub came_back: Option<CameBack>,
+    /// How the session came to be interrupted, while it is.
+    #[serde(default)]
+    pub interrupted: Option<restart::Interruption>,
+    /// Somebody asked to stop the turn, and its end is not reported yet.
+    #[serde(default)]
+    pub stop_asked: bool,
     /// The session that supervises this one. Always empty for now.
     pub supervisor: Option<String>,
 }
@@ -90,7 +125,8 @@ impl State {
             restart: None,
             requests: request::State::default(),
             paused: false,
-            trashed: false,
+            trash: trash::State::default(),
+            reserved_by: None,
             clearing: false,
             moving: false,
             fork_staging: false,
@@ -98,9 +134,13 @@ impl State {
             queue: Vec::new(),
             drafts: Vec::new(),
             deferred: Vec::new(),
+            steered: Vec::new(),
             editing: None,
             editing_epoch: 0,
             sent: None,
+            came_back: None,
+            interrupted: None,
+            stop_asked: false,
             supervisor: None,
         }
     }
@@ -128,6 +168,9 @@ pub enum Context {
     Held {
         except: Option<String>,
     },
+    /// Another session took over. Completion notices that wait here belong to
+    /// it, and everything else leaves as before.
+    TakenOver,
 }
 
 impl Facts {
@@ -139,9 +182,15 @@ impl Facts {
 impl Context {
     fn allows(&self, cmid: Option<&str>) -> bool {
         match self {
-            Self::Open => true,
+            Self::Open | Self::TakenOver => true,
             Self::Held { except } => cmid.is_some() && except.as_deref() == cmid,
         }
+    }
+
+    /// The same for one that waits in the queue.
+    fn lets_go(&self, item: &Item) -> bool {
+        let elsewhere = *self == Self::TakenOver && item.kind == Kind::Notice;
+        !elsewhere && self.allows(item.cmid.as_deref())
     }
 }
 
@@ -171,6 +220,14 @@ pub enum Command {
         front: bool,
         /// Given by the call or run that owns the conversation.
         managed: bool,
+    },
+    /// Put a new prompt first, whatever waits. It may leave through a pause.
+    SubmitFirst {
+        new: New,
+        origin: Option<Origin>,
+        by: Origin,
+        /// Send it at once if no turn runs. The caller stops one that does.
+        now: bool,
     },
     EditQueued {
         id: String,
@@ -251,12 +308,37 @@ pub enum Command {
     Pause {
         on: bool,
     },
+    /// Nothing else leaves until the message of this operation, which ends the
+    /// running turn, did. The operation is its message ID.
     HoldDelivery {
-        operation: Option<String>,
+        operation: String,
     },
-    /// Something the head may have waited for has changed.
+    /// The turn goes on, or a person decided so.
+    ReleaseDelivery {
+        operation: String,
+    },
+    /// The turn is over: the message that ended it takes the next one.
+    ReplaceTurn {
+        new: New,
+        by: Origin,
+    },
+    /// Hold an item for the operation that steers it into the running turn.
+    /// Without an item, a message of its own joins the turn.
+    Steer {
+        id: Option<String>,
+        operation: String,
+    },
+    /// The operation ended. The agent has the text, or certainly not.
+    Steered {
+        operation: String,
+        delivered: bool,
+    },
+    /// Something the head may have waited for has changed. Only for this row,
+    /// if one is named.
     Drain {
         by: queue::Drain,
+        #[serde(default)]
+        row: Option<String>,
         revive: bool,
     },
     /// The worker has the prompt.
@@ -266,28 +348,116 @@ pub enum Command {
     /// The prompt certainly did not reach the agent.
     Returned {
         epoch: u64,
+        /// A request to send it now holds, if the reason `passes`.
+        keeps_request: bool,
+        /// See [`CameBack::passes`].
+        #[serde(default)]
+        passes: bool,
+        /// See [`CameBack::reason`].
+        #[serde(default)]
+        reason: Option<String>,
+    },
+    /// The prompt certainly did not reach the agent, and there is nothing to
+    /// send again: it has no content, or its message ID was retired.
+    Dropped {
+        epoch: u64,
     },
     /// Nobody knows whether the prompt left.
     Unconfirmed {
         epoch: u64,
     },
     /// The Machine reported everything it has, and no trace of an unconfirmed
-    /// prompt.
+    /// prompt, or of one that it accepted.
     NoTrace {
         epoch: u64,
+        /// The message IDs under which nothing was found.
+        absent: Vec<String>,
+    },
+    /// The prompt of `epoch` never reached the agent, but its turn seemed over
+    /// and the item is gone. The caller has its text and has checked that it
+    /// did not come back before.
+    CameBack {
+        epoch: u64,
+        new: New,
+        origin: Option<Origin>,
+        by: Option<Origin>,
+        /// Nobody can tell whether the agent has it: only a person sends it.
+        parked: bool,
+    },
+    /// A prompt that the Hub sent before the actor had the session, and that
+    /// came back or left no trace. It becomes a draft that only a person sends.
+    Inherited {
+        new: New,
+        origin: Option<Origin>,
     },
     TurnStarted {
         turn: String,
     },
     TurnEnded {
         turn: Option<String>,
+        /// The agent finished it. It did not fail, and nobody cut it off.
+        #[serde(default)]
+        normal: bool,
     },
     StatusChanged {
         to: Status,
         reason: stop::Reason,
+        /// The Controller or the Machine restarted under an open turn.
+        #[serde(default)]
+        by_restart: bool,
     },
+    /// Somebody asks to stop the work. Given before the worker is told.
+    AskStop {
+        by: Origin,
+    },
+    /// A person retries: the count of automatic starts begins again.
+    LiftHold,
+    /// A person resumes the queue, so an earlier stop is over.
+    StopOver,
     WorkerIdle {
         epoch: u64,
+    },
+    /// What the worker says about its turn, without a start or an end.
+    TurnObserved {
+        turn: Option<String>,
+    },
+    /// The turn of this prompt is over, as the Controller saw it. That can be
+    /// heard before [`Self::Delivered`]. None: the work that the worker already
+    /// had ([`Self::WorkerHoldsPrompt`]).
+    Over {
+        epoch: Option<u64>,
+    },
+    /// The worker has a prompt that the session did not send in this process.
+    WorkerHoldsPrompt,
+    /// The worker starts again with new credentials. Only the status changes:
+    /// an earlier failure and a stop stay on record.
+    Reloading,
+    /// Send this now, or never: a prompt of the superagent waits in no queue
+    /// and starts no worker.
+    Supervise {
+        new: New,
+        by: Origin,
+        /// The other session of the pair takes part, and neither is one that
+        /// must be left alone.
+        pair: bool,
+    },
+    /// An operation of the library wants to move the session. It takes no new
+    /// work from here on.
+    Reserve {
+        operation: String,
+        /// The Controller works on it in a way that the session does not know.
+        changing: bool,
+        orchestrated: bool,
+        system: bool,
+        background: bool,
+    },
+    Release {
+        operation: String,
+        to: Release,
+    },
+    /// The session is being deleted, or that was given up.
+    Close {
+        on: bool,
     },
 }
 
@@ -302,8 +472,19 @@ pub enum Event {
     NoticeSettled { cmid: String },
     /// The first prompt that waits after a second failure: tell the owner.
     AutomaticPromptsWait,
+    /// Too late to take this prompt back for certain. If it turns out that the
+    /// agent never got it, it is dropped.
+    CancelNoted { cmid: String },
+    /// The prompt was taken back and will not run.
+    Cancelled { cmid: String },
+    /// The cancelled prompt may have reached the agent.
+    CancelUncertain { cmid: String },
     /// An unconfirmed prompt became a draft.
     Parked { id: String },
+    /// Scheduled drafts came due in the Trash. They are ordinary drafts now.
+    TimersMissed,
+    /// Whoever holds an item for editing gives it back with this number.
+    Editing { epoch: u64 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -350,10 +531,20 @@ pub enum Refusal {
     Missing,
     /// The message ID belongs to another prompt.
     IdInUse,
+    /// It is being steered into the running turn.
+    Steered,
+    /// The prompt may have reached the agent already.
+    TooLate,
     /// A late report about another prompt or turn.
     NotCurrent,
-    /// The prompt was not proven unconfirmed.
+    /// The prompt is still on its way.
     NotUnconfirmed,
+    /// The prompt may have left under a message ID that nobody looked for.
+    NotSought,
+    /// One of the two sessions is busy, paused or has something waiting.
+    NotIdle,
+    /// It cannot go into the Trash, or out of it, now.
+    Stays(trash::Refusal),
 }
 
 /// A command while it is decided.
@@ -391,6 +582,7 @@ impl Rules for Session {
         };
         turn.run(command)?;
         turn.settle_requests();
+        turn.settle_wait();
         Ok(Outcome {
             state: turn.s,
             events: turn.events,
@@ -409,6 +601,12 @@ impl Turn<'_> {
                 front,
                 managed,
             } => self.submit(new, origin, by, front, managed),
+            Command::SubmitFirst {
+                new,
+                origin,
+                by,
+                now,
+            } => self.submit_first(new, origin, by, now),
             Command::EditQueued { id, text, by } => self.edit_queued(&id, text, by),
             Command::RemoveQueued { id } => self.remove_queued(&id),
             Command::CancelQueued { cmid } => self.cancel_queued(&cmid),
@@ -443,28 +641,105 @@ impl Turn<'_> {
                 self.pause(on);
                 Ok(())
             }
-            Command::HoldDelivery { operation } => {
-                self.s.delivery_hold = operation;
-                if self.s.delivery_hold.is_none() {
-                    self.drain_automatic();
-                }
-                Ok(())
-            }
-            Command::Drain { by, revive } => {
-                self.drain(by, revive, None, None, None);
+            Command::HoldDelivery { operation } => self.hold_delivery(operation),
+            Command::ReleaseDelivery { operation } => self.release_delivery(&operation),
+            Command::ReplaceTurn { new, by } => self.replace_turn(new, by),
+            Command::Steer {
+                id: Some(id),
+                operation,
+            } => self.steer_item(&id, operation),
+            Command::Steer {
+                id: None,
+                operation,
+            } => self.steer_new(&operation),
+            Command::Steered {
+                operation,
+                delivered,
+            } => self.steer_ended(&operation, delivered),
+            Command::Drain { by, row, revive } => {
+                self.drain(by, revive, row.as_deref(), None, None);
                 Ok(())
             }
             Command::Delivered { epoch } => self.delivered(epoch),
-            Command::Returned { epoch } => self.returned(epoch),
+            Command::Returned {
+                epoch,
+                keeps_request,
+                passes,
+                reason,
+            } => self.returned(epoch, keeps_request, passes, reason),
+            Command::Dropped { epoch } => self.never_leaves(epoch),
             Command::Unconfirmed { epoch } => self.unconfirmed(epoch),
-            Command::NoTrace { epoch } => self.no_trace(epoch),
+            Command::NoTrace { epoch, absent } => self.no_trace(epoch, &absent),
+            Command::CameBack {
+                epoch,
+                new,
+                origin,
+                by,
+                parked,
+            } => self.came_back(epoch, new, origin, by, parked),
+            Command::Inherited { new, origin } => {
+                self.inherited(new, origin);
+                Ok(())
+            }
             Command::TurnStarted { turn } => self.turn_started(turn),
-            Command::TurnEnded { turn } => self.turn_ended(turn),
-            Command::StatusChanged { to, reason } => {
-                self.status_changed(to, reason);
+            Command::TurnEnded { turn, normal } => self.turn_ended(turn, normal),
+            Command::StatusChanged {
+                to,
+                reason,
+                by_restart,
+            } => {
+                self.status_changed(to, reason, by_restart);
+                Ok(())
+            }
+            Command::AskStop { by } => {
+                self.ask_stop(&by);
+                Ok(())
+            }
+            Command::LiftHold => {
+                self.lift_hold();
+                Ok(())
+            }
+            Command::StopOver => {
+                self.s.stop_asked = false;
                 Ok(())
             }
             Command::WorkerIdle { epoch } => self.worker_idle(epoch),
+            Command::TurnObserved { turn } => {
+                self.turn_observed(turn);
+                Ok(())
+            }
+            Command::Over { epoch } => self.over(epoch),
+            Command::WorkerHoldsPrompt => {
+                self.worker_holds_prompt();
+                Ok(())
+            }
+            Command::Reloading => {
+                self.s.status = Status::Starting;
+                Ok(())
+            }
+            Command::Supervise { new, by, pair } => self.supervise(new, by, pair),
+            Command::Reserve {
+                operation,
+                changing,
+                orchestrated,
+                system,
+                background,
+            } => {
+                let standing = trash::Standing {
+                    status: self.s.status,
+                    changing: changing || self.s.gate(false).changing(),
+                    orchestrated,
+                    system,
+                    in_flight: !self.s.gate(false).free,
+                    background,
+                };
+                self.reserve(operation, standing)
+            }
+            Command::Release { operation, to } => self.release(&operation, to),
+            Command::Close { on } => {
+                self.s.trash.closing = on;
+                Ok(())
+            }
         }
     }
 }

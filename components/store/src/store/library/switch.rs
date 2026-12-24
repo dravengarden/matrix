@@ -131,7 +131,7 @@ impl Store {
             .transpose()
     }
 
-    async fn note(&self, asked: Option<&Asked>) -> Result<()> {
+    async fn note_library(&self, asked: Option<&Asked>) -> Result<()> {
         let text = asked.map(serde_json::to_string).transpose()?;
         self.set_mark(NOTE, text.as_deref()).await
     }
@@ -154,7 +154,7 @@ impl Store {
         if place == to {
             let done = self.library_asked().await?;
             if done.is_some_and(|asked| asked.step != Step::Done) {
-                self.note(None).await?;
+                self.note_library(None).await?;
             }
             return Ok(());
         }
@@ -167,7 +167,7 @@ impl Store {
             reason: None,
             took_ms: None,
         };
-        self.note(Some(&asked)).await?;
+        self.note_library(Some(&asked)).await?;
         tracing::info!(?asked, "the next start moves the library");
         Ok(())
     }
@@ -235,7 +235,7 @@ impl Store {
             if asked.step == Step::Trying {
                 asked.step = Step::Stopped;
                 asked.reason = Some("the start ended during the move; ask again".into());
-                self.note(Some(&asked)).await?;
+                self.note_library(Some(&asked)).await?;
             }
             tracing::error!(?asked, "the library was not moved");
             return Ok(());
@@ -247,7 +247,7 @@ impl Store {
             asked.step = Step::Trying;
             asked.reason = None;
             // Without this note a failing start could follow another for ever.
-            self.note(Some(&asked)).await?;
+            self.note_library(Some(&asked)).await?;
             #[cfg(any(test, feature = "test-support"))]
             faults::hit("after the note")?;
             self.move_before_start(asked.to).await
@@ -271,7 +271,7 @@ impl Store {
         #[cfg(any(test, feature = "test-support"))]
         faults::hit("before the answer is noted")?;
         asked.took_ms = u64::try_from(started.elapsed().as_millis()).ok();
-        self.note(Some(&asked)).await?;
+        self.note_library(Some(&asked)).await?;
         if asked.step == Step::Done {
             tracing::info!(?asked, "the library was moved");
         } else {

@@ -261,6 +261,15 @@ fn expand_restored_sessions(
     Ok(())
 }
 
+/// What is refused until the next start, and why.
+#[derive(Default)]
+pub(super) struct UntilRestart {
+    /// Every change of a folder: nobody knows the folders.
+    folders: std::sync::OnceLock<std::sync::Arc<str>>,
+    /// Every permanent deletion of a session in the Trash.
+    trash: std::sync::OnceLock<std::sync::Arc<str>>,
+}
+
 impl Hub {
     /// Whether the session is in Trash. Unknown sessions are not.
     #[must_use]
@@ -332,7 +341,7 @@ impl Hub {
                     .contains_key(&meta.id),
             orchestrated: meta.is_orchestrated_child(),
             system: meta.system,
-            in_flight: session.in_flight,
+            in_flight: self.waiting(session).in_flight,
             background: meta.background_tasks > 0,
         }
     }
@@ -437,7 +446,7 @@ impl Hub {
                 }
                 if let Some(next_seq) = startup_failure_seq {
                     if session.next_seq != next_seq
-                        || !session.can_auto_trash_startup_failure()
+                        || !self.can_auto_trash_startup_failure(session)
                         || !self.startup_cleanup_is_current(session, next_seq)
                         || self
                             .inner
@@ -775,11 +784,11 @@ impl Hub {
     /// The Trash marks of the sessions could not be compared with the library.
     /// Until the next start none of them leads to a deletion.
     pub fn refuse_trash_deletion(&self, reason: std::sync::Arc<str>) {
-        let _ = self.inner.trash_unchecked.set(reason);
+        let _ = self.inner.until_restart.trash.set(reason);
     }
 
     fn trash_deletion_allowed(&self, meta: &SessionMeta) -> Result<(), String> {
-        if let Some(reason) = self.inner.trash_unchecked.get() {
+        if let Some(reason) = self.inner.until_restart.trash.get() {
             return Err(format!(
                 "Sessions in Trash cannot be deleted permanently until Matrix has restarted \
                  and checked them: {reason}"
@@ -912,11 +921,11 @@ impl Hub {
     /// Every change of a folder, a place or the Trash is refused until the next
     /// start: it would overwrite them, or wait in the write queue for ever.
     pub fn lose_folders(&self, reason: std::sync::Arc<str>) {
-        let _ = self.inner.folders_lost.set(reason);
+        let _ = self.inner.until_restart.folders.set(reason);
     }
 
     pub(super) fn ensure_folders_known(&self) -> Result<(), String> {
-        match self.inner.folders_lost.get() {
+        match self.inner.until_restart.folders.get() {
             Some(reason) => Err(format!("Folders are unavailable: {reason}")),
             None => Ok(()),
         }

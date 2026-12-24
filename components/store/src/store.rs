@@ -120,6 +120,7 @@ pub mod session_lineage;
 mod session_metadata;
 pub mod session_mutation;
 pub mod session_pinned_docs;
+pub(crate) mod session_presence;
 pub mod session_work;
 pub mod standalone_browsers;
 pub use native_conversation_purges::{
@@ -163,6 +164,7 @@ mod telemetry_bindings;
 pub mod transcript_anchors;
 pub mod transcript_source;
 mod transcript_steps;
+pub mod transcript_watch;
 pub mod transcripts;
 pub mod turn_cache_facts;
 pub mod usage;
@@ -1292,7 +1294,8 @@ impl Store {
     }
 
     pub async fn next_session_number(&self) -> Result<u64> {
-        dispatch_storage!(self, next_session_number())
+        let next: u64 = dispatch_storage!(self, next_session_number())?;
+        Ok(next.max(self.next_number_of_cache_events().await?))
     }
 
     pub async fn history_page(
@@ -1466,6 +1469,7 @@ impl Store {
         anchors: &[crate::transcript_anchors::AnchorWrite],
         occurrences: &[crate::task_notifications::Occurrence],
     ) -> Result<()> {
+        let _changing = self.changing(events);
         dispatch_storage!(
             self,
             upsert_event_batch(events, highwaters, anchors, occurrences)
@@ -1506,6 +1510,7 @@ impl Store {
     }
 
     pub async fn delete_session(&self, session_id: &str) -> Result<()> {
+        let _changing = self.rebuilding(session_id);
         dispatch_storage!(self, delete_session(session_id))?;
         self.forget_place(session_id).await;
         self.forget_deleted_session(session_id).await;

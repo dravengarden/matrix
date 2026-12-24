@@ -1,16 +1,21 @@
 //! Turn facts have one aggregate write counter and a single model. Keep the
 //! optional per-model evidence in the existing 30-day cache event journal,
-//! joined by the complete fact key, without touching the transcript or schema.
+//! found by the complete fact key, without touching the transcript or schema.
 mod limits;
 mod pricing;
 #[cfg(test)]
 mod tests;
 
-use crate::store::{StorageBackend, Store, observed_sql as sql};
+use crate::store::{
+    StorageBackend, Store,
+    eval_facts::{EvalLedger, read_ledger},
+    observed_sql as sql,
+};
 use anyhow::Result;
 use futures::TryStreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 
 const DAY: i64 = 86_400_000;
 
@@ -83,7 +88,9 @@ struct Fact {
     output: Option<i64>,
     cached: Option<i64>,
     writes: Option<i64>,
-    payload: Option<String>,
+    session_id: String,
+    /// The key of its evidence in that session.
+    event_id: String,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -196,6 +203,33 @@ impl Store {
         Ok(result)
     }
 
+    /// The evidence of this account, by session and event. It is not in the
+    /// database of the turns, so nothing can join them.
+    async fn passive_evidence(
+        &self,
+        owner: &str,
+        provider: &str,
+        account: &str,
+    ) -> Result<HashMap<(String, String), String>> {
+        let rows: Vec<(String, String, String)> =
+            read_ledger!(self.cache_events().await?, |pool| {
+                sql::query_as(
+                    "SELECT session_id,event_id,payload FROM session_cache_events
+                     WHERE owner_user_id=$1 AND provider=$2 AND account_id=$3
+                     AND kind='request_observed' AND event_id LIKE 'pi:%'",
+                )
+                .bind(owner)
+                .bind(provider)
+                .bind(account)
+                .fetch_all(pool)
+                .await
+            })?;
+        Ok(rows
+            .into_iter()
+            .map(|(session, event, payload)| ((session, event), payload))
+            .collect())
+    }
+
     /// Both sides have a unique key on the complete turn/event incarnation.
     /// A set of exact bindings keeps each fact in exactly one scan.
     pub async fn identity_usage(
@@ -214,14 +248,13 @@ impl Store {
             .collect::<std::collections::BTreeSet<_>>()
         {
             let query = "SELECT CASE WHEN f.agent_revision>0 THEN f.agent_id END AS agent_id,f.occurred_at_ms AS at_ms,f.model,f.inclusive_input_tokens AS input,
-            f.output_tokens AS output,f.cached_read_tokens AS cached,f.cache_write_tokens AS writes,e.payload
-            FROM turn_cache_facts f LEFT JOIN session_cache_events e ON
-            e.session_id=f.session_id AND e.event_id='pi:' || CAST(f.session_created_at_ms AS TEXT) || ':' || CAST(f.turn_end_seq AS TEXT)
-            AND e.kind='request_observed' AND e.owner_user_id=f.owner_user_id
-            AND e.provider=f.provider AND e.account_id=f.provider_account_id
+            f.output_tokens AS output,f.cached_read_tokens AS cached,f.cache_write_tokens AS writes,
+            f.session_id,'pi:' || CAST(f.session_created_at_ms AS TEXT) || ':' || CAST(f.turn_end_seq AS TEXT) AS event_id
+            FROM turn_cache_facts f
             WHERE f.owner_user_id=$1 AND f.provider=$2 AND f.provider_account_id=$3
             AND f.occurred_at_ms BETWEEN $4 AND $5";
 
+            let mut evidence = self.passive_evidence(owner, provider, account).await?;
             let limits = readings.entry(account).or_default();
             macro_rules! scan {
                 ($pool:expr) => {{
@@ -233,10 +266,10 @@ impl Store {
                         .bind(now)
                         .fetch(&$pool);
                     while let Some(row) = stream.try_next().await? {
-                        let evidence = row
-                            .payload
-                            .as_deref()
-                            .map(serde_json::from_str::<Evidence>)
+                        let key = (row.session_id.clone(), row.event_id.clone());
+                        let evidence = evidence
+                            .remove(&key)
+                            .map(|payload| serde_json::from_str::<Evidence>(&payload))
                             .transpose()?
                             .unwrap_or_default();
                         if let Some(limit) = evidence.rate_limit {

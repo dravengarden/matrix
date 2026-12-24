@@ -72,7 +72,13 @@ pub struct Decision<S, R> {
     /// Runs in the commit itself, so it can refuse what has changed since
     /// `facts` were read.
     pub rows: Option<CoreRows>,
+    /// Runs once the turn is stored, before the actor's next one. A crash can
+    /// lose it, so it may only show what is stored.
+    pub after: Option<AfterCommit>,
 }
+
+/// See [`Decision::after`].
+pub type AfterCommit = Box<dyn FnOnce() + Send>;
 
 impl<S, R> Decision<S, R> {
     pub fn keep(reply: R) -> Self {
@@ -84,6 +90,7 @@ impl<S, R> Decision<S, R> {
             wakes: Vec::new(),
             effects: Vec::new(),
             rows: None,
+            after: None,
         }
     }
 
@@ -130,6 +137,7 @@ pub(super) struct Evaluated {
     pub proposal: Proposal,
     pub reply: Value,
     pub rows: Option<CoreRows>,
+    pub after: Option<AfterCommit>,
 }
 
 pub(super) trait Evaluate: Send + Sync {
@@ -174,6 +182,7 @@ impl<A: RustActor> Evaluate for A {
         Ok(Evaluated {
             reply: serde_json::to_value(decision.reply)?,
             rows: decision.rows,
+            after: decision.after,
             proposal: Proposal {
                 actor_id: snapshot.actor_id.clone(),
                 expected_version: snapshot.version,

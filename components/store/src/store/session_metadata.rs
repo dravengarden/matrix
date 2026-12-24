@@ -255,6 +255,7 @@ impl Store {
         turn_lost: Option<ClearFence<'_>>,
         cleared_worker: Option<ClearFence<'_>>,
     ) -> Result<Option<serde_json::Value>> {
+        let _changing = self.rebuilding(session_id);
         let fence = checked_fence(fence)?;
         let fence = fence.as_ref().map(|(key, value)| (*key, value));
         let turn_lost = checked_fence(turn_lost)?;
@@ -416,7 +417,7 @@ impl PostgresStorage {
 
 /// Explicit three-state update for nullable session metadata columns:
 /// leave the column untouched, clear it to SQL `NULL`, or set a value.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub enum NullableFieldUpdate<T> {
     #[default]
     Unchanged,

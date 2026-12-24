@@ -53,11 +53,9 @@ async fn the_library_is_imported_once_as_a_whole_and_an_undo_still_works() {
     let orphans = store.import_library_for_test(&ledger, &allowed).await;
     assert_eq!(orphans.unwrap(), [""; 0]);
     assert_eq!(ledger.read(library).unwrap(), main);
-    // No release that cannot read it starts on it.
+    // An older release does not start on it.
     let used = ledger_format::inspect(&state(dir));
-    if ledger_format::READER < ledger_format::LIBRARY {
-        assert!(matches!(used, LedgerState::TooNew(_)), "{used:?}");
-    }
+    assert_eq!(used, LedgerState::InUse(ledger_format::LIBRARY));
     let again = store.import_library_for_test(&ledger, &allowed).await;
     let again = again.unwrap_err().to_string();
     assert!(again.contains("already has a library"), "{again}");

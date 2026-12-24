@@ -10,7 +10,6 @@ use super::{
 };
 use crate::{
     core_security::ControllerLock,
-    ledger_format::LedgerState,
     plugin_dir::PluginDir,
     server::{
         RuntimeHealth, open_persistence, persistence_lifetime::PersistenceLifetime,
@@ -75,19 +74,7 @@ async fn start_as(dir: &Path, later: bool, failing: Option<&'static str>) -> Con
     tokio::task::spawn_blocking(start).await.unwrap()
 }
 
-/// A real start refuses a format that it does not read. The library has only a
-/// provisional number yet, so give the ledger one of this release.
-fn readable(dir: &Path) {
-    let ledger = state(dir).join("home.sqlite3");
-    if ledger.exists() && ledger_format::inspect(&state(dir)) != LedgerState::Unused {
-        let lower = "UPDATE ledger_use SET reader=min(reader,?)";
-        let ledger = Connection::open(ledger).unwrap();
-        ledger.execute(lower, [ledger_format::READER]).unwrap();
-    }
-}
-
 async fn started(dir: &Path) -> Controller {
-    readable(dir);
     let mut args = args(dir);
     args.ledger_reader_floor = Some(dir.join("library-floor.json"));
     std::fs::create_dir_all(&args.data_dir).unwrap();

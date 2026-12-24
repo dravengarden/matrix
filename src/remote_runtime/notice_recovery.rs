@@ -382,6 +382,8 @@ pub(super) async fn settle_event_undelivered(
     };
     match pending {
         None => Ok(()),
+        // The Hub has no claim on it.
+        Some(PendingUndelivered::Notice(_)) if shared.hub.is_actor_session(&key.0) => Ok(()),
         Some(PendingUndelivered::Notice(notice)) => {
             settle_undelivered_notice(shared, Some(notice)).await
         }
@@ -545,7 +547,9 @@ pub(super) fn project_worker_outcome(
                 cmid: Some(cid),
                 content,
                 error,
-            } if is_runtime_ledger_notice_cmid(&cid) => {
+            } if is_runtime_ledger_notice_cmid(&cid)
+                && !shared.hub.is_actor_session(session_id) =>
+            {
                 super::prompt_tracking::retire_command(shared, session_id, &command_id);
                 let text = content
                     .iter()

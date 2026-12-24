@@ -70,6 +70,10 @@ pub enum Command {
     /// The native context was given up, and a prompt the worker has with it.
     /// One still on its way did not reach that context and keeps the slot.
     ContextDiscarded,
+    /// The turn of this dispatch is over, as somebody else saw it.
+    Over {
+        epoch: u64,
+    },
     /// The worker reports that it is idle while `epoch` was in flight.
     WorkerIdle {
         status: Status,
@@ -240,6 +244,14 @@ impl Rules for Flight {
                     next.turn = None;
                     events.push(Event::Freed);
                 }
+            }
+            Command::Over { epoch } => {
+                if next.running() != Some(epoch) {
+                    return Err(Refusal::NotCurrent);
+                }
+                next.end();
+                next.turn = None;
+                events.push(Event::Freed);
             }
             Command::ContextDiscarded => next.taken = next.pending.is_some(),
             Command::WorkerIdle { status, epoch } => {

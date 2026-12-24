@@ -3,7 +3,7 @@
 use super::*;
 mod history_recovery;
 mod ledger;
-pub(super) use history_recovery::spawn_history_recovery;
+pub(super) use history_recovery::{spawn_history_recovery, still_broken};
 #[cfg(test)]
 pub(super) use ledger::locate_moved;
 pub use ledger::{home_directory, locate_domains};

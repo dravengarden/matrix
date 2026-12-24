@@ -149,6 +149,9 @@ impl Hub {
         draft: &str,
         change: impl FnOnce(&mut Session, String),
     ) -> bool {
+        if self.refuses_actor(session_id, None) {
+            return false;
+        }
         let mut sessions = self.inner.sessions.lock();
         let Some(s) = sessions.get_mut(session_id) else {
             return false;
@@ -170,6 +173,9 @@ impl Hub {
         session_id: &str,
         identity: &str,
     ) -> Result<Option<(QueuedMessage, DraftTransferReservation)>, &'static str> {
+        if self.refuses_actor(session_id, None) {
+            return Err(ACTOR_REFUSAL);
+        }
         if self.is_managed_child(session_id) {
             return Err("Managed child sessions cannot modify drafts");
         }
@@ -228,6 +234,9 @@ impl Hub {
         ),
         &'static str,
     > {
+        if self.refuses_actor(session_id, None) {
+            return Err(ACTOR_REFUSAL);
+        }
         let mut sessions = self.inner.sessions.lock();
         let Some(s) = sessions.get_mut(session_id) else {
             return Err("Session no longer exists");
@@ -287,6 +296,9 @@ impl Hub {
         ),
         String,
     > {
+        if self.refuses_actor(session_id, None) {
+            return Err(ACTOR_REFUSAL.into());
+        }
         if self.reject_reserved_notice_cmid(session_id, Some(&cmid)) {
             return Err("Invalid restore operation id".into());
         }
@@ -351,6 +363,9 @@ impl Hub {
         &self,
         commit: &PendingDraftTransferCommit,
     ) -> Result<(Vec<QueuedMessage>, Vec<QueuedMessage>), &'static str> {
+        if self.refuses_actor(&commit.session_id, None) {
+            return Err(ACTOR_REFUSAL);
+        }
         let sessions = self.inner.sessions.lock();
         let Some(s) = sessions.get(&commit.session_id) else {
             return Err("Session no longer exists");

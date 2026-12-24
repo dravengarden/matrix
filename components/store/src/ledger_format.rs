@@ -31,6 +31,15 @@ pub const RECEIPTS: u32 = 4;
 /// The definitions of the experiments are in the ledger, no longer in the main
 /// Store. The assignments stay with their sessions.
 pub const EXPERIMENTS: u32 = 5;
+/// Transcripts of sessions are in the ledger, no longer in the main Store. Its
+/// reader shows, continues and forks such a session.
+pub const TRANSCRIPTS: u32 = 6;
+/// Folders, places, drafts and Trash of the library are in the ledger, no longer
+/// in the main Store. Its reader keeps the hold of restored drafts and serves
+/// all of it from there.
+pub const LIBRARY: u32 = 7;
+/// The orders of the sidebar are in the ledger, no longer in the main Store.
+pub const LIBRARY_ORDERS: u32 = 8;
 /// Formats from here on have no reader in any release, so their numbers mean
 /// nothing outside this source and may change. A release that reads one of
 /// these kinds completely gives it the number `READER + 1`, and raises `READER`
@@ -38,8 +47,6 @@ pub const EXPERIMENTS: u32 = 5;
 pub const PROVISIONAL: u32 = 1001;
 /// What users have seen of their sessions' tasks is in the ledger.
 pub const ACKNOWLEDGEMENTS: u32 = 1001;
-/// The orders of the sidebar are in the ledger, no longer in the main Store.
-pub const LIBRARY_ORDERS: u32 = 1002;
 /// The deliveries of notifications are in the ledger.
 pub const NOTIFICATIONS: u32 = 1003;
 /// The incidents are in the ledger.
@@ -47,13 +54,6 @@ pub const INCIDENTS: u32 = 1004;
 /// Agents, what they may use, and routes are in the ledger. Its reader starts
 /// sessions from there.
 pub const CATALOG: u32 = 1005;
-/// Transcripts of sessions are in the ledger, no longer in the main Store. Its
-/// reader shows, continues and forks such a session.
-pub const TRANSCRIPTS: u32 = 1006;
-/// Folders, places, drafts and Trash of the library are in the ledger, no longer
-/// in the main Store. Its reader keeps the hold of restored drafts and serves
-/// all of it from there.
-pub const LIBRARY: u32 = 1007;
 /// Sessions are actors.
 pub const SESSIONS: u32 = 1008;
 /// The notices of calls, commands, workflows, watches and approvals are in the
@@ -69,6 +69,9 @@ pub const TASKS: u32 = 1011;
 pub const CALLS: u32 = 1012;
 /// Workflows are in the ledger. They move in the one commit with the notices.
 pub const WORKFLOWS: u32 = 1013;
+/// The pinned documents and their snapshots are in the ledger, no longer in the
+/// main Store.
+pub const PINS: u32 = 1014;
 /// Everything that writes notices. A release writes all of them or none, and they
 /// move in one commit: once the notices are gone, no other row of the main Store
 /// could commit its end.
@@ -80,23 +83,24 @@ const KINDS: &[u32] = &[
     PLACEMENT,
     RECEIPTS,
     EXPERIMENTS,
-    ACKNOWLEDGEMENTS,
+    TRANSCRIPTS,
+    LIBRARY,
     LIBRARY_ORDERS,
+    ACKNOWLEDGEMENTS,
     NOTIFICATIONS,
     INCIDENTS,
     CATALOG,
-    TRANSCRIPTS,
-    LIBRARY,
     SESSIONS,
     NOTICES,
     WATCHES,
     TASKS,
     CALLS,
     WORKFLOWS,
+    PINS,
 ];
 
 /// The newest format this release reads.
-pub const READER: u32 = EXPERIMENTS;
+pub const READER: u32 = LIBRARY_ORDERS;
 /// The formats this release puts in use. A newer one does not imply an older.
 pub const WRITES: &[u32] = &[PREFERENCES, PLACEMENT, RECEIPTS];
 /// The newest of `WRITES`; 0 while there is none.
