@@ -12,7 +12,9 @@ use crate::store::{notices::ledger::moves, observed_sql as sql};
 /// `(table, unqualified delivery key, table-qualified delivery key)` of every
 /// durable notice ledger.
 pub(super) fn notice_tables(place: Kinds) -> impl Iterator<Item = (&'static str, String, String)> {
-    let here = NoticeKind::ALL.into_iter().filter(move |kind| place.has(*kind));
+    let here = NoticeKind::ALL
+        .into_iter()
+        .filter(move |kind| place.has(*kind));
     here.map(|kind| {
         let table = kind_table(kind);
         (table, kind_key(kind, None), kind_key(kind, Some(table)))

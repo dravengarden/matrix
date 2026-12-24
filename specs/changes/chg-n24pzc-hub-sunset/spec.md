@@ -408,9 +408,9 @@ another release writes it.
 | 12 | Library: folders, places, draft documents, Trash | 7 |
 | 13 | Sessions are actors | 7 |
 | 14 | Notices of calls, commands, workflows, watches and approvals | 9 |
-| 15 | New watches | 9 |
+| 15 | Watches | 9 |
 | 16 | Reserved: background commands and browsers | 9 |
-| 17 | Reserved: calls | 9 |
+| 17 | Reserved: calls and their approvals | 9 |
 | 18 | Reserved: workflows | 9 |
 
 | Situation | Way back |
@@ -2580,9 +2580,33 @@ What moves:
 | Format | Moves | Refused while | Afterwards the main Store |
 | --- | --- | --- | --- |
 | 14 | All notices of the five kinds, with every column, each as it is | One cannot be taken over as it is | Takes no new row and no change |
-| 15 | Nothing. Old watches end where they are | | Takes no new watch. Old ones change and end |
+| 15 | All watches, open ones and results that wait for others | One has a state that the ledger has no place for | Takes no new row and no change |
+
+**One commit for all.** Formats 14 to 18 move together, in one ledger commit
+(`components/store/src/store/notices/moving.rs`). Either all of them move, or none
+does and the old tables stay in charge. Once the notices are gone, no row of the main
+Store could commit its end any more, because its notice is written in the same commit.
+Nothing is handed over from the main Store to an actor later. Each kind keeps its own
+format number, and one release writes all five. If one of them is not ready, the switch
+waits. Format 18 has no code yet, so the move is always refused today.
+
+The move happens while a Controller starts, before `Coordinator::start`. From then on
+this process may have a call, a command or a watch in hand, and the move is refused.
 
 Notices of subagents and swarms move with their owners in Stage 10.
+
+**Open watches move as they are.** What the last Controller had only in memory is gone,
+as today: who still waits in a call, and which reminders are still in a queue. After
+the move each session with a watch gets `Resume`, once somebody has checked that both
+sessions are still the same. A result that waited for others is then told at once, as
+today. Each watch still ends a day after it began. The move is refused for a watch
+that has already ended without a result, a result with another ID (a wave of an old
+release, or a catch-up text), a failed first start that waits for its cleanup, a
+reminder that is not about an idle target, or two watches of the same prompt. Today's
+recovery ends all of these, so the next start can move.
+
+- **Differs from today.** Several results of one session that waited arrive as one
+  notice after a restart. Today each is a notice of its own.
 
 **Open notices move at a start.** One ledger commit takes all of them, and the
 import sends nothing. Then the recovery of the same start decides about each open
@@ -2613,10 +2637,8 @@ one as it does today, but the actor carries it out:
 - A result that is read before the recovery: an unsent notice is taken back from the
   session as usual. One that was handed out is not asked for, because the session
   does not know it and would say that it never left.
-- **Differs from today.** `workflows/reconcile.rs` sends a claimed notice of a
-  workflow again after 60 s, if the session is idle and its text is not in the
-  transcript. The actor never does. An unconfirmed notice also stays
-  `dispatch_unconfirmed`; the main Store later calls it `dispatch_irrecoverable`.
+- **Differs from today.** An unconfirmed notice stays `dispatch_unconfirmed`. The main
+  Store later calls it `dispatch_irrecoverable`.
 
 Before either is switched on:
 
@@ -2630,17 +2652,7 @@ Before either is switched on:
    `notice_actor.rs`. It also takes `Lease`, `Keep`, `Cleanup` and `End` as
    messages, and nobody waits for those answers. This needs Slice 3 of the session
    actor.
-3. Everything that writes notices moves in **one ledger commit**: notices, watches,
-   tasks, calls and workflows (formats 14 to 18). Either all of them move, or none
-   does. Each keeps its own format number, and one release writes them all. If one is
-   not ready, the switch waits. A row of the main Store never gives a notice to an
-   actor: with the notices gone, its last commit would be refused, and it could not
-   end. The moves are still separate today, so this has to be built. Three things
-   would stay behind:
-   - Watches: format 15 moves none, and the old ones end in the main Store.
-   - Tasks: one open command or browser refuses the move.
-   - Approvals (`managed_call_approvals`): no format has them, and their decision
-     writes a notice.
+3. Workflows have an actor and join the one commit. Until then the switch waits.
 4. The readers of the old tables, and the check of `notice_closed`, read the
    ledger.
 5. Notices that a replaced session never got go to the new one. Today
@@ -2649,7 +2661,10 @@ Before either is switched on:
    twice, with counts only. In the ledger one key spans the five old tables: the
    notice ID everywhere, and the delivery ID within a session. A duplicate would
    fail the import, which leaves the notices in the main Store.
-7. A failed first start is still tidied up through the Hub
+7. Whoever looks at the target of a watch (`peer_notices.rs::watch_prompt`, and its
+   recovery) says what it saw to the actor, and sends `Resume` at a start. The slots of
+   Codex delegations count the watches of the ledger.
+8. A failed first start is still tidied up through the Hub
    (`note_startup_failure_cleanup`). Whoever gives the result arms it, as today.
 
 - Verified-by: `test:components/store/src/transcript/tests/notices.rs::the_rules_settle_the_notices_as_the_main_store_does`
@@ -2673,7 +2688,12 @@ Before either is switched on:
 - Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/moved_tests.rs::a_notice_read_before_the_recovery_is_not_told`
 - Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/moved_tests.rs::a_home_that_opens_slowly_gets_the_notices_first`
 - Verified-by: `test:components/store/src/store/notices/ledger_tests.rs::settled_notices_move_with_every_column`
-- Verified-by: `test:components/store/src/store/notices/watch_tests.rs::old_watches_end_in_the_main_store_and_new_ones_do_not_begin_there`
+- Verified-by: `test:components/store/src/store/notices/watch_tests.rs::a_watch_moves_as_it_is`
+- Verified-by: `test:components/store/src/store/notices/watch_tests.rs::a_watch_that_the_ledger_cannot_say_does_not_move`
+- Verified-by: `test:components/store/src/store/notices/moving_tests.rs::all_that_writes_notices_moves_in_one_commit`
+- Verified-by: `test:components/store/src/store/notices/moving_tests.rs::one_row_that_does_not_fit_keeps_everything_where_it_is`
+- Verified-by: `test:components/store/src/store/notices/moving_tests.rs::one_format_alone_moves_nothing`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/moved.rs::open_watches_go_on`
 
 ##### Messages between `notices:<session>` and `session:<id>`
 
@@ -2839,10 +2859,20 @@ The ID is that of a background command or of a standalone browser.
   Machine has confirmed them. The host drives them under the lifecycle lock, as
   today. The start page is claimed once.
 
-What moves with format 16: all commands, browsers and receipts. The move is refused
-while a command is not over, its cleanup is not confirmed, or a browser has
-unfinished work. Afterwards the main Store takes no new row and no change. Rows are
-still deleted with their session.
+What moves with format 16, in the one commit with the notices: all commands, browsers
+and receipts, open ones too, each as it is. Nothing is started, stopped or asked by
+the move. Afterwards the main Store takes no new row and no change. Rows are still
+deleted with their session.
+
+- **A command that is `starting`** may or may not have reached its Machine. It counts
+  as asked, so `Start` never sends it again. It stays `starting` until the next
+  question to the Machine, as today.
+- **A running, stopping or not yet cleaned command** goes on with the next answer of
+  its Machine.
+- **A browser** keeps its open deletion or Clear data request with its ID. The host
+  repeats that request, as today.
+- **Refused:** a command that is not over although its session has a notice of its end,
+  or two owners who have a browser with the same ID.
 
 Before it is switched on:
 
@@ -2864,7 +2894,8 @@ Before it is switched on:
 
 - Verified-by: `test:components/store/src/store/tasks/tests.rs::the_rules_do_what_the_statements_do`
 - Verified-by: `test:components/store/src/store/tasks/tests.rs::the_commit_counts_again`
-- Verified-by: `test:components/store/src/store/tasks/tests.rs::only_finished_tasks_move`
+- Verified-by: `test:components/store/src/store/tasks/tests.rs::open_tasks_move_as_they_are`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/moved.rs::open_commands_end_as_they_do_today`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/tasks.rs::a_command_does_what_it_does_today`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/tasks.rs::a_command_starts_once_or_never`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/tasks.rs::a_cut_command_is_never_started`
@@ -2902,19 +2933,20 @@ code shares are in `managed_calls/rules.rs`.
   the revision, readers need no second lookup, and all calls together have about
   13 MB. A result of 1 MiB was tested.
 
-What moves with format 17: calls, review inputs and their sources, with the bytes of
-their documents. Afterwards the main Store takes no new row and no change.
+What moves with format 17, in the one commit with the notices: calls, review inputs
+and their sources, with the bytes of their documents, and all approvals with the prompt
+revision of each parent. Afterwards the main Store takes no new row and no change.
 
 **Open calls move too, in the state that they have.** They move while a Controller
 starts. At that moment an open call is only a row: no runner has it in hand. One
-ledger commit takes all calls. The import sends and runs nothing. Then the recovery
+ledger commit takes all calls. The import sends and runs nothing. An approval that is
+still asked, or allowed and not used yet, moves as it is, and no call is made for it. Then the recovery
 of the same start finds the calls in the ledger and goes on as today. What is
 uncertain stays uncertain. There are no readers that merge both places: every
 question goes to the one place that has the calls.
 
-- **When:** in `start_home_actors` (`components/server/src/server.rs`), after the
-  notices moved and before `agents::startup` and `start_session_recovery`.
-  `Coordinator::start` closes the time for it: a later move is refused.
+- **When:** in `start_home_actors` (`components/server/src/server.rs`), before
+  `agents::startup` and `start_session_recovery`.
 - **All or nothing.** The main Store keeps all calls, and stays in charge, if one call
   cannot be read, is open although its parent has a notice of its end, or has a
   document that this release would write in another way.
@@ -2931,8 +2963,7 @@ Before it is switched on:
    The import of the sessions has to give parent and child of every open call their
    lease, because the import of the calls sends nothing. It leaves out the queued copy
    of a notice only if the ledger has that notice. Otherwise it refuses the session.
-2. The notices move first, at the same start and also when some are open. A call that
-   has ended with an open notice then counts as told, and only the recovery of the
+2. A call that has ended with an open notice counts as told. Only the recovery of the
    notices goes on with it.
 3. The start looks for the place of the calls, connects the actors and calls the
    import. Runner, cancel, the list and `dismiss` use `store/managed_calls/place.rs`,
@@ -2943,9 +2974,9 @@ Before it is switched on:
 5. These readers of the old tables read the ledger: `session_work`, the audit's
    `completed-calls`, Evals, retained session IDs and artifacts, purges of native
    conversations, the cards, the open calls of the cache advice, and the call anchors.
-6. Approvals (`managed_call_approvals`) and route receipts are not part of it yet. An
-   approval is granted before its call exists, and its last step looks for the call in
-   the main Store.
+6. Approvals move, but nothing reads or changes them in the ledger yet. Asking,
+   deciding, expiry, the recovery of allowed calls and the notice of a declined one
+   have to go through actors first. Route receipts do not move yet.
 
 - Verified-by: `test:components/store/src/store/managed_calls/ledger/tests.rs::open_calls_move_as_they_are`
 - Verified-by: `test:components/store/src/store/managed_calls/ledger/tests.rs::a_call_that_does_not_fit_keeps_all_in_the_main_store`
@@ -2980,7 +3011,8 @@ afterwards: a prompt with `MayHaveSent`.
 #### Move and return
 
 Notices and managed calls move at once, at a start, as described for the actors
-`notices:<session>` and `call:<id>`. The steps below are for the other kinds. A running one has no idle point like a session,
+`notices:<session>` and `call:<id>`. So do watches, commands and browsers. The steps
+below are the plan for kinds that cannot move open. A running one has no idle point like a session,
 and new ones start all the time. So its owner is decided **when it is created and
 never changes**:
 

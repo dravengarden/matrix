@@ -1,17 +1,16 @@
 //! Managed calls as rows of the Home ledger, for the actor `call:<id>`.
-//! Nothing in production uses this yet. Approvals are still in the main Store.
-use std::path::Path;
-
+//! Nothing in production uses this yet. The approvals move with them, but nothing
+//! changes one here yet.
 use anyhow::{Context as _, Result, bail, ensure};
 use rusqlite::{OptionalExtension as _, params};
 
+use super::approvals::{self, ManagedCallApproval as Approval};
 use super::{Record, Request, Row, StorageBackend, Store, checksum, rules, sql};
 use crate::{
-    actor_ledger::{Connection, CoreTables, CoreTx, Ledger},
+    actor_ledger::{Connection, CoreTables, CoreTx},
     ledger_format,
     store::{
         ledger_place::{Domain, Place},
-        notices::ledger::NoticeTables,
         task_notifications::Intent,
     },
     task_notifications::Occurrence,
@@ -81,6 +80,26 @@ impl CoreTables for CallTables {
             expires_at_ms INTEGER NOT NULL
         ) STRICT;
         CREATE INDEX core_calls_due ON core_calls_occurrences(due_at_ms);
+        -- What a person allows or declines, before there is a call.
+        CREATE TABLE core_calls_approvals(
+            approval TEXT PRIMARY KEY,
+            parent TEXT NOT NULL,
+            request TEXT NOT NULL,
+            scope_kind TEXT NOT NULL,
+            scope TEXT NOT NULL,
+            state TEXT NOT NULL,
+            -- Still asked, or allowed and not used yet.
+            live INTEGER NOT NULL,
+            expires_at_ms INTEGER NOT NULL,
+            entry TEXT NOT NULL
+        ) STRICT;
+        CREATE UNIQUE INDEX core_calls_approvals_live
+            ON core_calls_approvals(parent, request, scope_kind, scope) WHERE live;
+        -- Counts the changes of what a session is asked.
+        CREATE TABLE core_calls_prompts(
+            parent TEXT PRIMARY KEY,
+            revision INTEGER NOT NULL
+        ) STRICT;
         -- Present once this ledger, and not the main Store, has the calls.
         CREATE TABLE core_calls_moved(
             singleton INTEGER PRIMARY KEY CHECK(singleton=1),
@@ -421,6 +440,9 @@ pub struct Rows {
     inputs: Vec<(String, String, String)>,
     /// Call, parent and source.
     sources: Vec<(String, String, String)>,
+    approvals: Vec<Approval>,
+    /// Parent and revision.
+    prompts: Vec<(String, i64)>,
 }
 
 /// Only an open call still needs to know who hears of its end, and in which
@@ -454,6 +476,31 @@ fn fits(call: &Stored) -> Result<()> {
     Ok(())
 }
 
+fn insert_approval(tx: &Tx<'_>, approval: &Approval) -> Result<()> {
+    use approvals::ApprovalState::{Decided, Waiting};
+    tx.prepare_cached("INSERT INTO core_calls_approvals VALUES(?,?,?,?,?,?,?,?,?)")?
+        .execute(params![
+            approval.approval_id,
+            approval.parent_session_id,
+            approval.request_id,
+            approval.scope_kind.code(),
+            approval.scope_value,
+            approval.state.code(),
+            matches!(approval.state, Waiting | Decided),
+            approval.expires_at_ms,
+            serde_json::to_string(approval)?,
+        ])?;
+    Ok(())
+}
+
+fn all_approvals(db: &Connection) -> Result<Vec<Approval>> {
+    let mut query = db.prepare("SELECT entry FROM core_calls_approvals ORDER BY approval")?;
+    let entries = query.query_map([], |row| row.get::<_, String>(0))?;
+    entries
+        .map(|entry| Ok(serde_json::from_str(&entry?)?))
+        .collect()
+}
+
 impl Domain for CallTables {
     const FORMAT: u32 = ledger_format::CALLS;
     type Rows = Rows;
@@ -474,8 +521,11 @@ impl Domain for CallTables {
                       ORDER BY 1, 2";
         let sources = "SELECT call_id, parent_session_id, source_call_id \
                        FROM managed_review_sources ORDER BY 1";
+        let (approvals, prompts) = approvals::everything(db).await?;
         Ok(Rows {
             calls,
+            approvals,
+            prompts,
             inputs: sql::query_as(inputs).fetch_all(&db.pool).await?,
             sources: sql::query_as(sources).fetch_all(&db.pool).await?,
         })
@@ -487,10 +537,15 @@ impl Domain for CallTables {
             let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
             Ok(rows.collect::<Result<_, _>>()?)
         };
+        let mut prompts =
+            db.prepare("SELECT parent,revision FROM core_calls_prompts ORDER BY 1")?;
+        let prompts = prompts.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
         Ok(Rows {
             calls: reads::stored(db, "1 ORDER BY admission_order", [])?,
             inputs: three("SELECT parent,identity,call FROM core_calls_inputs ORDER BY 1,2")?,
             sources: three("SELECT call,parent,source FROM core_calls_sources ORDER BY 1")?,
+            approvals: all_approvals(db)?,
+            prompts: prompts.collect::<Result<_, _>>()?,
         })
     }
 
@@ -504,6 +559,13 @@ impl Domain for CallTables {
                 tx.prepare_cached(&sql)?.execute([a, b, c])?;
             }
         }
+        for approval in &rows.approvals {
+            insert_approval(tx, approval)?;
+        }
+        for (parent, revision) in &rows.prompts {
+            let sql = "INSERT INTO core_calls_prompts VALUES(?,?)";
+            tx.execute(sql, params![parent, revision])?;
+        }
         tx.execute("INSERT INTO core_calls_moved VALUES(1,?)", params![at_ms])?;
         Ok(())
     }
@@ -511,71 +573,13 @@ impl Domain for CallTables {
 
 /// From the mark on, these rows of the main Store do not change any more. They
 /// can still be deleted with their session.
-const FENCED: [&str; 3] = [
+pub(in crate::store) const FENCED: [&str; 5] = [
     "managed_agent_calls",
     "managed_review_inputs",
     "managed_review_sources",
+    "managed_call_approvals",
+    "managed_call_approval_revisions",
 ];
-
-impl Store {
-    /// Move all calls into the ledger of the open Home, each as it is. An open call
-    /// is only a row while the Controller starts, so this comes before
-    /// `calls_may_run`. Nothing is sent or run: the recovery of this start then
-    /// finds the same calls in the ledger.
-    ///
-    /// # Errors
-    /// `rollback_release_unverified` until this release and this host allow it. When
-    /// one call cannot be taken over as it is, none is. A failure leaves them in the
-    /// main Store.
-    pub async fn move_calls(&self, home: &Path, ledger: &Ledger, floor: &Path) -> Result<()> {
-        self.move_calls_as(home, ledger, floor, ledger_format::WRITES)
-            .await
-    }
-
-    /// The move of a later release, which writes the format.
-    ///
-    /// # Errors
-    /// Like `move_calls`.
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn move_calls_for_test(
-        &self,
-        home: &Path,
-        ledger: &Ledger,
-        floor: &Path,
-    ) -> Result<()> {
-        self.move_calls_as(home, ledger, floor, &[ledger_format::CALLS])
-            .await
-    }
-
-    async fn move_calls_as(
-        &self,
-        home: &Path,
-        ledger: &Ledger,
-        floor: &Path,
-        writes: &'static [u32],
-    ) -> Result<()> {
-        ensure!(
-            writes.contains(&ledger_format::CALLS)
-                && ledger_format::reader_floor(floor) >= ledger_format::CALLS,
-            "rollback_release_unverified"
-        );
-        if self.stay::<CallTables>().await?.home().is_some() {
-            return Ok(());
-        }
-        self.moved.calls.none_runs()?;
-        // The end of a call goes to the actor of the notices, and the recovery of
-        // the old ones asks for the call.
-        let notices = self.stay::<NoticeTables>().await?.home().is_some();
-        ensure!(notices, "the notices are not in the ledger");
-        // Before the mark, so that a refusal does not even hold anything up.
-        CallTables::read_main(self).await?;
-        self.fence_moved::<CallTables>(&FENCED, &["INSERT", "UPDATE"])
-            .await?;
-        self.move_domain::<CallTables>(home, ledger, floor, writes)
-            .await
-            .context("the calls stay in the main Store")
-    }
-}
 
 #[cfg(test)]
 mod tests;

@@ -27,6 +27,7 @@ const ACTOR: &str = "notices:s";
 const SESSION: &str = "session:s";
 
 pub(crate) mod calls;
+mod moved;
 mod tasks;
 
 struct FakeSession;
@@ -330,11 +331,7 @@ type Said<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 pub(crate) struct Decides(pub(crate) Arc<Host>, pub(crate) AtomicUsize);
 
 impl NoticeCommands for Decides {
-    fn decide<'a>(
-        &'a self,
-        open: &'a rows::Open,
-        verdict: Verdict,
-    ) -> Said<'a, bool> {
+    fn decide<'a>(&'a self, open: &'a rows::Open, verdict: Verdict) -> Said<'a, bool> {
         let command = Command::Decide {
             notice: open.entry.id.clone(),
             seen: open.entry.notice.clone(),

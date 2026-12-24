@@ -28,6 +28,7 @@ use crate::{
         NoticeDeliveryState, completion_id_for_call,
         fixtures::{managed_call, managed_call_in},
         managed_calls::ledger::reads,
+        notices::start::NoticeHold,
         preferences::faults::failing_at,
     },
 };
@@ -201,23 +202,20 @@ fn floor(dir: &Path) -> std::path::PathBuf {
 }
 
 /// The calls can move next.
-async fn prepare(start: &Start, host: &Arc<Host>, dir: &Path) -> Result<()> {
+async fn prepare(start: &Start, host: &Arc<Host>, dir: &Path) -> Result<NoticeHold> {
     let (store, ledger, floor) = (start.store(), host.ledger(), floor(dir));
-    let text = json!({"schema": 1, "readerSchema": ledger_format::CALLS});
+    let text = json!({"schema": 1, "readerSchema": ledger_format::WORKFLOWS});
     std::fs::write(&floor, text.to_string())?;
     store
         .connect_calls(ledger, Arc::new(Commands::new(Arc::clone(host))))
         .await?;
-    let hold = store.hold_notices()?;
-    store
-        .move_notices_for_test(&hold, dir, ledger, &floor)
-        .await
+    store.hold_notices()
 }
 
-async fn import(start: &Start, host: &Host, dir: &Path) -> Result<()> {
+async fn import(start: &Start, hold: &NoticeHold, host: &Host, dir: &Path) -> Result<()> {
     let store = start.store();
     store
-        .move_calls_for_test(dir, host.ledger(), &floor(dir))
+        .move_notices_for_test(hold, dir, host.ledger(), &floor(dir))
         .await
 }
 
@@ -232,15 +230,17 @@ async fn compare(seed: u64, crash: Option<&'static str>) -> Result<BTreeSet<Stri
     let host = Arc::new(calls_home(dir.path()).await?);
     delete_session(&host, "closing").await?;
 
-    prepare(&new, &host, dir.path()).await?;
+    let hold = prepare(&new, &host, dir.path()).await?;
     let before = new.store().active_managed_calls().await?;
     let moved = match crash {
-        Some(point) => failing_at(point, import(&new, &host, dir.path())).await,
-        None => import(&new, &host, dir.path()).await,
+        Some(point) => failing_at(point, import(&new, &hold, &host, dir.path())).await,
+        None => import(&new, &hold, &host, dir.path()).await,
     };
+    drop(hold);
     let stays = crash == Some("before the ledger commit");
     assert_eq!(moved.is_err(), stays, "{seed} {crash:?}: {moved:?}");
     assert_eq!(new.store().calls_tell_themselves().await?, !stays);
+    assert_eq!(new.store().notices_tell_themselves().await?, !stays);
     assert!(new.store().active_managed_calls().await? == before);
     for table in ["deliveries", "effects"] {
         let sql = format!("SELECT count(*) FROM {table}");
@@ -305,7 +305,11 @@ async fn compare(seed: u64, crash: Option<&'static str>) -> Result<BTreeSet<Stri
         // The marker is the time of the end. Both sides end a call at their own time.
         all.map(|one| {
             let ended_before = one.marker.parse::<i64>().is_ok_and(|at| at < now);
-            let marker = if ended_before { one.marker } else { "now".into() };
+            let marker = if ended_before {
+                one.marker
+            } else {
+                "now".into()
+            };
             (one.dedupe_key, one.owner_user_id, marker)
         })
         .collect()
@@ -362,9 +366,9 @@ async fn calls_move_only_before_the_first_runner() -> Result<()> {
     let start = Start::new(&[]).await?;
     let dir = tempfile::tempdir()?;
     let host = Arc::new(calls_home(dir.path()).await?);
-    prepare(&start, &host, dir.path()).await?;
+    let hold = prepare(&start, &host, dir.path()).await?;
     crate::server::managed_calls::Coordinator::start(&start.fixture.state);
-    let late = import(&start, &host, dir.path()).await.unwrap_err();
+    let late = import(&start, &hold, &host, dir.path()).await.unwrap_err();
     assert!(format!("{late:#}").contains("only while the Controller starts"));
     assert!(!start.store().calls_tell_themselves().await?);
     Ok(())

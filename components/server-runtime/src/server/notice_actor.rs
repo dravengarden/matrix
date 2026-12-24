@@ -18,8 +18,8 @@ use super::{
     task_actor,
 };
 use crate::actor_ledger::Connection;
-use crate::agent_model::NoticeKind;
 use crate::actor_runtime::{ActorCall, ActorInput, Decision, Delivered, RustActor};
+use crate::agent_model::NoticeKind;
 use crate::store::notices::{
     ledger::{self as rows, Entry, Left, NoticeTables},
     rules::{Answers, Notice, Question, Step, project},
@@ -272,10 +272,9 @@ impl RustActor for NoticeActor {
                 }),
                 Facts::One(entry),
             ) => turn.untell(notice, subject, because, entry)?,
-            (
-                ActorInput::Command(Command::Decide { seen, verdict, .. }),
-                Facts::One(entry),
-            ) => turn.decide(entry.context("unknown notice")?, &seen, verdict)?,
+            (ActorInput::Command(Command::Decide { seen, verdict, .. }), Facts::One(entry)) => {
+                turn.decide(entry.context("unknown notice")?, &seen, verdict)?
+            }
             (ActorInput::Command(follow @ Command::Follow { .. }), Facts::Following(entries)) => {
                 turn.follow(follow, entries)?;
             }

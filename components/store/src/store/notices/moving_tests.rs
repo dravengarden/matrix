@@ -1,0 +1,194 @@
+//! All that writes notices goes to the ledger in one commit, or nothing does.
+use super::*;
+use crate::{
+    actor_ledger::{Connection, HomeWriter, RecoveryEvidence, Startup},
+    managed_calls::lifecycle::State,
+    store::{
+        fixtures::{managed_call, managed_call_in, session},
+        ledger_place::DomainPlace,
+        preferences::faults::failing_at,
+    },
+};
+
+/// An open watch, and a browser.
+const OPEN: &str = "
+    INSERT INTO peer_watches(sender,target,prompt,kind,started_at_ms,generation,
+        sender_created_at_ms,target_created_at_ms)
+    VALUES ('a','b','p','submit',1,'last',1,1);";
+
+struct Start {
+    dir: tempfile::TempDir,
+    store: Store,
+    /// As another process sees it.
+    db: Connection,
+    ledger: Ledger,
+}
+
+impl Start {
+    async fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("home")).unwrap();
+        let file = dir.path().join("main.sqlite");
+        let url = format!("sqlite://{}?mode=rwc", file.display());
+        let store = Store::connect(&url, dir.path().join("artifacts"));
+        let store = store.await.unwrap();
+        store.migrate().await.unwrap();
+        for id in ["a", "b"] {
+            store.insert_session(&session(id)).await.unwrap();
+        }
+        let (queued, request) = managed_call(["a", "c", "k", "r"], "look", true, 1);
+        store.admit_managed_call(&queued, &request).await.unwrap();
+        let db = Connection::open(file).unwrap();
+        db.execute_batch(OPEN).unwrap();
+        let evidence = RecoveryEvidence {
+            deleted: &[],
+            revoked: &[],
+        };
+        let home = dir.path().join("home");
+        let writer = HomeWriter::open(&home, 10, 1024, Startup::Live, evidence).unwrap();
+        let start = Self {
+            dir,
+            store,
+            db,
+            ledger: Ledger::start(writer),
+        };
+        start.reads(ledger_format::WORKFLOWS);
+        start
+    }
+
+    fn reads(&self, reader: u32) {
+        let text = format!(r#"{{"schema":1,"readerSchema":{reader}}}"#);
+        std::fs::write(self.dir.path().join("floor"), text).unwrap();
+    }
+
+    async fn moves(&self, hold: &NoticeHold) -> Result<()> {
+        let (home, floor) = (self.dir.path().join("home"), self.dir.path().join("floor"));
+        self.store
+            .move_notices_for_test(hold, &home, &self.ledger, &floor)
+            .await
+    }
+
+    async fn places(&self) -> [DomainPlace; 4] {
+        [
+            self.store.place_of::<CallTables>().await,
+            self.store.place_of::<TaskTables>().await,
+            self.store.place_of::<WatchTables>().await,
+            self.store.place_of::<NoticeTables>().await,
+        ]
+    }
+
+    /// Whether the main Store takes changes: the end of the call, a new watch, a
+    /// change of the old one, and a new command.
+    fn takes(&self) -> [bool; 4] {
+        [
+            "INSERT INTO managed_call_notices(completion_id,call_id,parent_session_id,state,
+                 created_at_ms,updated_at_ms) VALUES ('call-notice:c','c','a','enqueued',1,1)",
+            "INSERT INTO peer_watches(sender,target,prompt,kind,started_at_ms,generation,
+                 sender_created_at_ms,target_created_at_ms)
+             VALUES ('a','b','q','submit',1,'last',1,1)",
+            "UPDATE peer_watches SET terminal='{}'",
+            "UPDATE managed_agent_calls SET revision=revision+1",
+        ]
+        .map(|change| {
+            let probe = self.db.unchecked_transaction().unwrap();
+            probe.execute(change, []).is_ok()
+        })
+    }
+}
+
+#[tokio::test]
+async fn all_that_writes_notices_moves_in_one_commit() {
+    let start = Start::new().await;
+    let hold = start.store.hold_notices().unwrap();
+    for point in ["after the mark", "before the ledger commit"] {
+        assert!(failing_at(point, start.moves(&hold)).await.is_err());
+        assert_eq!(start.places().await, [DomainPlace::Main; 4], "{point}");
+        assert_eq!(start.takes(), [true; 4], "{point}");
+    }
+    // The commit decides, also when its answer is lost.
+    let moved = failing_at("after the ledger commit", start.moves(&hold));
+    moved.await.unwrap();
+    for _ in 0..2 {
+        assert_eq!(start.places().await, [DomainPlace::Home; 4]);
+        assert_eq!(start.takes(), [false; 4]);
+        start.moves(&hold).await.unwrap();
+    }
+    // Deleting a session still takes its old rows with it.
+    start.db.execute("DELETE FROM peer_watches", []).unwrap();
+}
+
+/// One row that does not fit keeps all of them in the main Store, wherever it is.
+/// A call can still end then, and its notice is written with it.
+#[tokio::test]
+async fn one_row_that_does_not_fit_keeps_everything_where_it_is() {
+    for (change, why) in [
+        (
+            "UPDATE peer_watches SET terminal='{\"kind\":\"discard\"}'",
+            "it has ended",
+        ),
+        (
+            "UPDATE managed_agent_calls SET document_sha256='x'",
+            "the call c",
+        ),
+        (
+            // Fits by itself, and is refused by the ledger, in the same commit.
+            "INSERT INTO standalone_browsers(owner_user_id,browser_id,label,machine_id,
+                 instance_id,position,created_ms,revision)
+             VALUES ('o','brw-1','x','m','i',1,1,1),('u','brw-1','x','m','i',1,1,1)",
+            "UNIQUE",
+        ),
+    ] {
+        let start = Start::new().await;
+        start.db.execute(change, []).unwrap();
+        let hold = start.store.hold_notices().unwrap();
+        let refused = start.moves(&hold).await.unwrap_err();
+        assert!(format!("{refused:#}").contains(why), "{refused:#}");
+        assert_eq!(start.places().await, [DomainPlace::Main; 4], "{why}");
+        assert_eq!(start.takes(), [true; 4], "{why}");
+        for table in ["calls_records", "watches_rows", "notices_rows"] {
+            let sql = format!("SELECT count(*) FROM core_{table}");
+            let rows = start.ledger.read(|db| {
+                let there = "SELECT count(*) FROM sqlite_schema WHERE name=?";
+                let name = format!("core_{table}");
+                let there: i64 = db.query_row(there, [name], |row| row.get(0))?;
+                if there == 0 {
+                    return Ok(0);
+                }
+                Ok(db.query_row(&sql, [], |row| row.get::<_, i64>(0))?)
+            });
+            assert_eq!(rows.unwrap(), 0, "{why}: {table}");
+        }
+        if why.contains("call") {
+            continue;
+        }
+        let queued = start.store.managed_call("a", "c").await.unwrap().unwrap();
+        let failed = managed_call_in(&queued, State::Failed, 3);
+        assert!(
+            start
+                .store
+                .advance_managed_call(&queued, &failed)
+                .await
+                .unwrap()
+        );
+        let notice = start.store.call_notice_delivery("a", "c").await.unwrap();
+        assert!(notice.is_some(), "{why}");
+    }
+}
+
+/// Each of them, or none: also in what a release writes and a host allows.
+#[tokio::test]
+async fn one_format_alone_moves_nothing() {
+    let start = Start::new().await;
+    let hold = start.store.hold_notices().unwrap();
+    for format in ledger_format::NOTICE_WRITERS {
+        start.reads(format - 1);
+        let early = start.moves(&hold).await.unwrap_err();
+        assert!(format!("{early:#}").contains("rollback_release_unverified"));
+    }
+    start.reads(ledger_format::WORKFLOWS);
+    // As soon as this process may have one of them in hand, it is too late.
+    start.store.calls_may_run();
+    let late = start.moves(&hold).await.unwrap_err();
+    assert!(format!("{late:#}").contains("only while the Controller starts"));
+    assert_eq!(start.places().await, [DomainPlace::Main; 4]);
+}

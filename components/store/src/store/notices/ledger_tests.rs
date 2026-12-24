@@ -1,9 +1,9 @@
 //! The import of the notices, and what holds the main Store back.
 use std::path::{Path, PathBuf};
 
-use super::*;
+use super::{super::start::NoticeHold, *};
 use crate::{
-    actor_ledger::{HomeWriter, RecoveryEvidence, Startup},
+    actor_ledger::{HomeWriter, Ledger, RecoveryEvidence, Startup},
     store::{fixtures::session, preferences::faults::failing_at},
 };
 
@@ -42,7 +42,7 @@ impl Host {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("home");
         std::fs::create_dir(&home).unwrap();
-        floor(dir.path(), ledger_format::NOTICES);
+        floor(dir.path(), ledger_format::WORKFLOWS);
         let file = dir.path().join("main.sqlite");
         let url = format!("sqlite://{}?mode=rwc", file.display());
         let store = Store::connect(&url, dir.path().join("artifacts"))
@@ -205,7 +205,9 @@ async fn open_notices_move_as_they_are() {
 }
 
 fn past_the_hub(host: &Host, delivery: &str) -> bool {
-    host.ledger.read(|db| super::past_the_hub(db, "s", delivery)).unwrap()
+    host.ledger
+        .read(|db| super::past_the_hub(db, "s", delivery))
+        .unwrap()
 }
 
 /// One that the actor cannot continue exactly keeps all of them where they are.
@@ -284,10 +286,10 @@ async fn notices_are_held_only_before_anything_has_one() {
 async fn a_move_that_fails_leaves_the_main_store_as_it_was() {
     let host = Host::new().await;
     host.db.execute_batch(OPEN).unwrap();
-    floor(host.dir.path(), ledger_format::NOTICES - 1);
+    floor(host.dir.path(), ledger_format::WORKFLOWS - 1);
     assert!(host.move_there().await.is_err());
     assert_eq!(host.writable(), [true, true]);
-    floor(host.dir.path(), ledger_format::NOTICES);
+    floor(host.dir.path(), ledger_format::WORKFLOWS);
     for point in ["after the mark", "before the ledger commit"] {
         assert!(failing_at(point, host.move_there()).await.is_err());
         assert_eq!(host.writable(), [true, true], "{point}");

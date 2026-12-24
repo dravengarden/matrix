@@ -23,7 +23,10 @@ pub(super) async fn recover(hub: &Hub, store: &Store) -> bool {
         Ok(open) => {
             for one in open {
                 if let Err(error) = decide(hub, store, one).await {
-                    tracing::warn!(error = format!("{error:#}"), "an open notice stays as it is");
+                    tracing::warn!(
+                        error = format!("{error:#}"),
+                        "an open notice stays as it is"
+                    );
                     again = true;
                 }
             }
@@ -157,7 +160,10 @@ async fn verdict(hub: &Hub, store: &Store, open: &Open) -> Result<Option<Verdict
 
 /// The text that the last Controller would have sent.
 async fn tell(store: &Store, open: &Open) -> Result<Verdict> {
-    anyhow::ensure!(open.entry.left == Some(Left::Unsent), "a worker may have it");
+    anyhow::ensure!(
+        open.entry.left == Some(Left::Unsent),
+        "a worker may have it"
+    );
     let (session, subject) = (&open.session, &open.entry.subject);
     if NoticeKind::from_cmid(&open.entry.id) == Some(NoticeKind::Call) {
         let call = store.managed_call(session, subject).await?;

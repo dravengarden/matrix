@@ -52,18 +52,23 @@ pub const TRANSCRIPTS: u32 = 11;
 /// the hold of restored drafts and serves all of it from there.
 pub const LIBRARY: u32 = 12;
 // 13 is for sessions that are actors.
-/// Settled notices of calls, commands, workflows, watches and approvals are in
-/// the ledger, and new ones are written there only.
+/// The notices of calls, commands, workflows, watches and approvals are in the
+/// ledger. This format and the four after it move in one commit (`NOTICE_WRITERS`).
 pub const NOTICES: u32 = 14;
-/// New watches are kept by the actor of the session that waits.
+/// Watches are kept by the actor of the session that waits.
 pub const WATCHES: u32 = 15;
-/// Background commands and standalone browsers are in the ledger. They move
-/// after the notices and sessions, which they send messages to.
+/// Background commands and standalone browsers are in the ledger. They move after
+/// the sessions, which they send messages to.
 pub const TASKS: u32 = 16;
-/// Managed calls and the review inputs that they reserve are in the ledger. They
-/// move after the notices and sessions, which they send messages to.
+/// Managed calls, the review inputs that they reserve and their approvals are in the
+/// ledger. They move after the sessions, which they send messages to.
 pub const CALLS: u32 = 17;
-// 18 is for workflows.
+/// Reserved: workflows are in the ledger. No release has code for it yet.
+pub const WORKFLOWS: u32 = 18;
+/// Everything that writes notices. A release writes all of them or none, and they
+/// move in one commit: once the notices are gone, no other row of the main Store
+/// could commit its end.
+pub const NOTICE_WRITERS: &[u32] = &[NOTICES, WATCHES, TASKS, CALLS, WORKFLOWS];
 
 /// The newest format this release reads.
 pub const READER: u32 = EXPERIMENTS;

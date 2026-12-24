@@ -298,12 +298,7 @@ impl Pair {
                 let turn = Turn {
                     component: Some("fake-session"),
                     input: json!(Does::Lose(notice)),
-                    ..request(
-                        self.host.ledger().epoch(),
-                        &actor,
-                        &turn,
-                        0,
-                    )
+                    ..request(self.host.ledger().epoch(), &actor, &turn, 0)
                 };
                 self.host.turn_reply(&turn, None).await?;
                 "lost"

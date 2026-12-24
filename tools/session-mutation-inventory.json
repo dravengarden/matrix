@@ -1607,6 +1607,7 @@
     "sql:insert_into:settings": 1
   },
   "components/store/src/store/ledger_place.rs": {
+    "call:move_together": 1,
     "call:set_moved_mark": 9,
     "call:write_main": 1
   },
@@ -1655,10 +1656,6 @@
     "sql:insert_into:managed_call_approvals": 1,
     "sql:update:managed_call_approvals": 8
   },
-  "components/store/src/store/managed_calls/ledger.rs": {
-    "call:move_calls_as": 2,
-    "call:move_domain": 1
-  },
   "components/store/src/store/managed_calls/notice_delivery.rs": {
     "call:update_pending": 2,
     "call:update_pending_consuming_wakeup": 1,
@@ -1703,13 +1700,9 @@
     "sql:insert_into:settings": 4,
     "sql:update:session_agents": 2
   },
-  "components/store/src/store/notices/ledger.rs": {
-    "call:move_domain": 1,
-    "call:move_notices_as": 2
-  },
-  "components/store/src/store/notices/watches.rs": {
-    "call:move_domain": 1,
-    "call:move_watches_as": 2
+  "components/store/src/store/notices/moving.rs": {
+    "call:move_notices_as": 2,
+    "call:move_together": 1
   },
   "components/store/src/store/observed_sql.rs": {
     "call:begin_with": 2
@@ -2130,10 +2123,6 @@
     "call:note_notifications_moved": 1,
     "sql:delete_from:settings": 1,
     "sql:insert_into:settings": 1
-  },
-  "components/store/src/store/tasks.rs": {
-    "call:move_domain": 1,
-    "call:move_tasks_as": 2
   },
   "components/store/src/store/transcript_anchors.rs": {
     "sql:update:events": 1

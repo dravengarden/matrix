@@ -1,15 +1,18 @@
-use std::{collections::BTreeSet, os::unix::process::ExitStatusExt as _};
+use std::{collections::BTreeSet, os::unix::process::ExitStatusExt as _, path::Path};
 
 use rand::{Rng as _, SeedableRng as _, rngs::StdRng};
 
 use super::*;
+use crate::store::managed_calls::approvals::*;
 use crate::store::managed_calls::history::CompletedCall;
 use crate::{
-    actor_ledger::{HomeWriter, RecoveryEvidence, Startup, WriteClass},
+    actor_ledger::{HomeWriter, Ledger, RecoveryEvidence, Startup, WriteClass},
     managed_calls::lifecycle::State,
     store::{
         fixtures::{managed_call, managed_call_in, session},
+        notices::{ledger::NoticeTables, start::NoticeHold, watches::WatchTables},
         preferences::faults::{KILL_AT, failing_at},
+        tasks::TaskTables,
     },
 };
 
@@ -193,15 +196,56 @@ async fn same_answers(store: &Store, ledger: &Ledger, all: &[Record]) {
     }
 }
 
-/// What was told is settled, and the notices are in the ledger.
-async fn notices_first(store: &Store, path: &Path, ledger: &Ledger, floor: &Path) {
+/// What was told is settled, so the notices can move.
+async fn settled(store: &Store) -> NoticeHold {
     let settled = "UPDATE managed_call_notices SET state='consumed'";
     store.execute_for_test(settled).await.unwrap();
-    let hold = store.hold_notices().unwrap();
-    let moved = store
-        .move_notices_for_test(&hold, path, ledger, floor)
-        .await;
-    moved.unwrap();
+    store.hold_notices().unwrap()
+}
+
+fn ask(n: usize) -> NewApproval {
+    NewApproval {
+        approval_id: format!("apr-{n}"),
+        parent_session_id: PARENTS[n % 2].into(),
+        request_id: format!("ask-{n}"),
+        scope_kind: ApprovalScopeKind::Preset,
+        scope_value: "strong".into(),
+        request_fingerprint: "f".into(),
+        agent: "codex".into(),
+        purpose_json: "{}".into(),
+        summary: "look".into(),
+        reason: "hard".into(),
+        preset: Some("strong".into()),
+        deferred_call_json: (n > 0).then(|| "{}".into()),
+        expires_at_ms: 1_000,
+        now_ms: 1,
+    }
+}
+
+/// One is still asked, one is allowed and its call was not made yet, and one was
+/// declined. How many approvals and parents there are.
+async fn approve(store: &Store) -> (usize, usize) {
+    for n in 0..3 {
+        let recorded = store.record_pending_approval(&ask(n)).await.unwrap();
+        assert!(matches!(recorded, RecordApprovalOutcome::Recorded { .. }));
+    }
+    for (n, decision) in [(1, ApprovalDecision::Once), (2, ApprovalDecision::Decline)] {
+        let declined = decision == ApprovalDecision::Decline;
+        let input = [ApprovalDecisionInput {
+            approval_id: format!("apr-{n}"),
+            decision,
+            decline_notice: declined.then(|| ApprovalNoticeInput {
+                notice_text: "no".into(),
+                clear_generation: 0,
+            }),
+        }];
+        let decided = store.decide_approval_batch(PARENTS[n % 2], &input, 1_000, 2);
+        assert!(matches!(
+            decided.await.unwrap(),
+            DecideApprovalOutcome::Decided { decided, .. } if decided.len() == 1
+        ));
+    }
+    (3, 2)
 }
 
 fn reads_format(floor: &Path, reader: u32) {
@@ -237,30 +281,29 @@ async fn open_calls_move_as_they_are() {
         all.push(last);
         states.extend(all.iter().map(|call| call.state.code()));
 
-        reads_format(&floor, ledger_format::CALLS);
-        let early = store.move_calls_for_test(&path, &ledger, &floor).await;
-        assert!(format!("{:#}", early.unwrap_err()).contains("the notices are not in the ledger"));
-        notices_first(&store, &path, &ledger, &floor).await;
-        assert!(store.move_calls(&path, &ledger, &floor).await.is_err());
-        reads_format(&floor, ledger_format::CALLS - 1);
-        let early = store.move_calls_for_test(&path, &ledger, &floor).await;
-        assert!(early.is_err());
-        reads_format(&floor, ledger_format::CALLS);
+        let approvals = approve(&store).await;
+        let hold = settled(&store).await;
+        let moves = || store.move_notices_for_test(&hold, &path, &ledger, &floor);
+        // One of the formats is missing.
+        reads_format(&floor, ledger_format::WORKFLOWS - 1);
+        assert!(moves().await.is_err());
+        reads_format(&floor, ledger_format::WORKFLOWS);
+        let now = store.move_notices(&hold, &path, &ledger, &floor).await;
+        assert!(now.is_err(), "this release does not write them");
         let id = all.iter().find(|call| call.state.terminal()).unwrap();
         let (parent, id) = (&id.placement.parent_session_id, &id.call_id);
         for (point, hide) in [
             ("after the mark", true),
             ("before the ledger commit", false),
         ] {
-            let moved = failing_at(point, store.move_calls_for_test(&path, &ledger, &floor));
-            assert!(moved.await.is_err(), "{point}");
+            assert!(failing_at(point, moves()).await.is_err(), "{point}");
             let hidden = store.dismiss_managed_call(parent, id, hide).await;
             assert!(hidden.unwrap(), "a failed move holds nothing up");
         }
         let main = CallTables::read_main(&store).await.unwrap();
+        assert_eq!((main.approvals.len(), main.prompts.len()), approvals);
         for _ in 0..2 {
-            let moved = store.move_calls_for_test(&path, &ledger, &floor).await;
-            moved.unwrap();
+            moves().await.unwrap();
             assert!(ledger.read(CallTables::read).unwrap() == main);
         }
         let last = ledger.read(|db| reads::one(db, "call-last")).unwrap();
@@ -278,6 +321,7 @@ async fn open_calls_move_as_they_are() {
             let hidden = store.dismiss_managed_call(parent, id, true).await;
             assert!(hidden.is_err());
             assert!(store.admit_managed_call(&late, &request).await.is_err());
+            assert!(store.record_pending_approval(&ask(9)).await.is_err());
         }
     }
     let every = ["queued", "starting", "running", "waiting_input", "stopping"];
@@ -305,13 +349,13 @@ async fn a_call_that_does_not_fit_keeps_all_in_the_main_store() {
         let store = store(dir.path()).await;
         let ledger = home(dir.path());
         let (path, floor) = (dir.path().join("home"), dir.path().join("floor"));
-        reads_format(&floor, ledger_format::CALLS);
+        reads_format(&floor, ledger_format::WORKFLOWS);
         for call in ["c0", "c1"] {
             let (record, request) = managed_call(["a", call, call, call], "look", true, 1);
             store.admit_managed_call(&record, &request).await.unwrap();
         }
         store.execute_for_test(&change).await.unwrap();
-        notices_first(&store, &path, &ledger, &floor).await;
+        let hold = settled(&store).await;
         // The checksum is what a release that writes such a row would store.
         let StorageBackend::Sqlite(db) = &store.backend else {
             unreachable!()
@@ -326,10 +370,12 @@ async fn a_call_that_does_not_fit_keeps_all_in_the_main_store() {
             format!("UPDATE managed_agent_calls SET document_sha256='{digest}' WHERE call_id='c1'");
         store.execute_for_test(&sql).await.unwrap();
 
-        let moved = store.move_calls_for_test(&path, &ledger, &floor).await;
+        let moved = store.move_notices_for_test(&hold, &path, &ledger, &floor);
+        let moved = moved.await;
         let error = format!("{:#}", moved.unwrap_err());
         assert!(error.contains(why) && error.contains("c1"), "{error}");
         assert!(!store.calls_tell_themselves().await.unwrap());
+        assert!(!store.notices_tell_themselves().await.unwrap());
         let (kept, _) = managed_call(["a", "c0", "c0", "c0"], "look", true, 1);
         let next = managed_call_in(&kept, State::Starting, 2);
         assert!(store.advance_managed_call(&kept, &next).await.unwrap());
@@ -341,7 +387,6 @@ fn rewrite(document: &str) -> String {
 }
 
 const DIR: &str = "MATRIX_TEST_CALLS_DIR";
-const ONLY_NOTICES: &str = "MATRIX_TEST_CALLS_ONLY_NOTICES";
 
 /// A start that moves the calls.
 #[tokio::test(flavor = "multi_thread")]
@@ -350,19 +395,22 @@ async fn child() {
     let dir = std::path::PathBuf::from(std::env::var_os(DIR).expect(DIR));
     let store = store(&dir).await;
     let (path, floor) = (dir.join("home"), dir.join("floor"));
-    reads_format(&floor, ledger_format::CALLS);
+    reads_format(&floor, ledger_format::WORKFLOWS);
     let at = Some(path.clone());
     store
         .locate_domain::<NoticeTables>(at.clone())
         .await
         .unwrap();
+    store
+        .locate_domain::<WatchTables>(at.clone())
+        .await
+        .unwrap();
+    store.locate_domain::<TaskTables>(at.clone()).await.unwrap();
     store.locate_domain::<CallTables>(at).await.unwrap();
     let ledger = home(&dir);
-    if std::env::var_os(ONLY_NOTICES).is_some() {
-        return notices_first(&store, &path, &ledger, &floor).await;
-    }
-    let moved = store.move_calls_for_test(&path, &ledger, &floor).await;
-    moved.unwrap();
+    let hold = store.hold_notices().unwrap();
+    let moved = store.move_notices_for_test(&hold, &path, &ledger, &floor);
+    moved.await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -385,8 +433,7 @@ async fn a_killed_move_leaves_all_calls_or_none() {
         let dir = dir.path();
         let first = store(dir).await;
         history(&first, &mut StdRng::seed_from_u64(9)).await;
-        let ready = start(dir).env(ONLY_NOTICES, "1").status().unwrap();
-        assert!(ready.success(), "{ready}");
+        drop(settled(&first).await);
         let main = CallTables::read_main(&first).await.unwrap();
         assert!(main.calls.iter().any(Stored::active));
         for kill_at in [point, "never"] {
@@ -399,8 +446,14 @@ async fn a_killed_move_leaves_all_calls_or_none() {
                 "{point}"
             );
             let db = Connection::open(dir.join("home/home.sqlite3")).unwrap();
+            let stays = killed && !stored;
+            for domain in ["calls", "tasks", "watches", "notices"] {
+                let sql = format!("SELECT count(*) FROM core_{domain}_moved");
+                let moved: i64 = db.query_row(&sql, [], |row| row.get(0)).unwrap();
+                assert_eq!(moved, i64::from(!stays), "{point}: {domain}");
+            }
             let rows = CallTables::read(&db).unwrap();
-            if killed && !stored {
+            if stays {
                 assert!(rows.calls.is_empty(), "{point}");
             } else {
                 assert!(rows == main, "{point}");
@@ -411,7 +464,9 @@ async fn a_killed_move_leaves_all_calls_or_none() {
 
 /// Write and commit, or leave no trace.
 fn write(ledger: &Ledger, write: impl Fn(&Tx<'_>) -> Result<()> + Send + 'static) -> Result<()> {
-    ledger.write(WriteClass::Control, |home| home.core::<CallTables, _>(write))
+    ledger.write(WriteClass::Control, |home| {
+        home.core::<CallTables, _>(write)
+    })
 }
 
 /// Another call may have changed the rows between the decision and its commit.
@@ -478,37 +533,4 @@ fn the_commit_looks_again() {
         "c2",
         "nothing refers to a call that is gone"
     );
-}
-
-/// The gap between the two moves: such a call goes on, but it cannot end.
-#[tokio::test]
-async fn a_call_cannot_end_while_only_the_notices_moved() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store(dir.path()).await;
-    let ledger = home(dir.path());
-    let (path, floor) = (dir.path().join("home"), dir.path().join("floor"));
-    reads_format(&floor, ledger_format::CALLS);
-    let (queued, request) = managed_call(["a", "c", "c", "c"], "look", true, 1);
-    store.admit_managed_call(&queued, &request).await.unwrap();
-    notices_first(&store, &path, &ledger, &floor).await;
-    let moved = store.move_calls_for_test(&path, &ledger, &floor);
-    let moved = failing_at("before the ledger commit", moved).await;
-    assert!(moved.is_err());
-
-    let starting = managed_call_in(&queued, State::Starting, 2);
-    assert!(
-        store
-            .advance_managed_call(&queued, &starting)
-            .await
-            .unwrap()
-    );
-    let failed = managed_call_in(&starting, State::Failed, 3);
-    let refused = store.advance_managed_call(&starting, &failed).await;
-    let refused = format!("{:#}", refused.unwrap_err());
-    assert!(
-        refused.contains("have moved to the Home ledger"),
-        "{refused}"
-    );
-    let now = store.managed_call("a", "c").await.unwrap().unwrap();
-    assert!(now == starting);
 }

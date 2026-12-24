@@ -1,14 +1,13 @@
 //! The rows of the actor `notices:<session>`, and their import from the main
 //! Store.
-use std::path::Path;
 
 use anyhow::{Context as _, Result, bail, ensure};
 use rusqlite::{OptionalExtension as _, Row, params};
 use serde_json::Value;
 
-use super::{rules::Notice, start::NoticeHold};
+use super::rules::Notice;
 use crate::{
-    actor_ledger::{Connection, CoreTables, CoreTx, Ledger},
+    actor_ledger::{Connection, CoreTables, CoreTx},
     agent_model::NoticeKind,
     ledger_format,
     store::{
@@ -300,7 +299,7 @@ pub fn past_the_hub(db: &Connection, session: &str, delivery: &str) -> Result<bo
 
 /// The kinds that move with this format, and the column with their subject.
 /// Those of subagents and swarms move with their owners.
-const MOVES: [(NoticeKind, &str); 5] = [
+pub(super) const MOVES: [(NoticeKind, &str); 5] = [
     (NoticeKind::Call, "call_id"),
     (NoticeKind::BackgroundCommand, "command_id"),
     (NoticeKind::Workflow, "workflow_id"),
@@ -347,7 +346,8 @@ impl Imported {
     /// three is refused.
     fn left(&self) -> Result<Option<Left>> {
         let old: Value = serde_json::from_str(&self.old)?;
-        let claim = ["dispatch_started_at_ms", "dispatch_command_id"].map(|name| !old[name].is_null());
+        let claim =
+            ["dispatch_started_at_ms", "dispatch_command_id"].map(|name| !old[name].is_null());
         let quiet = self.reason.is_none();
         let echoed = self.echo_seq.is_some();
         Ok(match (self.state.as_str(), echoed, claim) {
@@ -478,7 +478,9 @@ impl Store {
     async fn can_be_told(&self, row: &Imported) -> Result<()> {
         let kind = NoticeKind::from_cmid(&row.notice).context("a notice of no kind")?;
         if kind == NoticeKind::Call {
-            let call = self.managed_call(&row.session, &row.subject).await?;
+            let call = self
+                .managed_call_in_main(&row.session, &row.subject)
+                .await?;
             let over = call.is_some_and(|call| call.state.terminal());
             ensure!(over, "its call is not over");
             return Ok(());
@@ -492,69 +494,6 @@ impl Store {
             ensure!(!foreign, "a message of a client has its ID");
         }
         Ok(())
-    }
-
-    /// Move all notices into the ledger of the open Home, each as it is. `hold` keeps
-    /// this process from handing one out or settling one meanwhile. Nothing is sent:
-    /// the recovery of this start then decides about the open ones. From the mark on,
-    /// the main Store refuses every change of the old rows.
-    ///
-    /// # Errors
-    /// `rollback_release_unverified` until this release and this host allow it. When
-    /// one notice cannot be taken over as it is, none is. A failure leaves them in the
-    /// main Store.
-    pub async fn move_notices(
-        &self,
-        hold: &NoticeHold,
-        home: &Path,
-        ledger: &Ledger,
-        floor: &Path,
-    ) -> Result<()> {
-        self.move_notices_as(hold, home, ledger, floor, ledger_format::WRITES)
-            .await
-    }
-
-    /// The move of a later release, which writes the format.
-    ///
-    /// # Errors
-    /// Like `move_notices`.
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn move_notices_for_test(
-        &self,
-        hold: &NoticeHold,
-        home: &Path,
-        ledger: &Ledger,
-        floor: &Path,
-    ) -> Result<()> {
-        self.move_notices_as(hold, home, ledger, floor, &[ledger_format::NOTICES])
-            .await
-    }
-
-    async fn move_notices_as(
-        &self,
-        hold: &NoticeHold,
-        home: &Path,
-        ledger: &Ledger,
-        floor: &Path,
-        writes: &'static [u32],
-    ) -> Result<()> {
-        ensure!(
-            writes.contains(&ledger_format::NOTICES)
-                && ledger_format::reader_floor(floor) >= ledger_format::NOTICES,
-            "rollback_release_unverified"
-        );
-        ensure!(hold.is_of(self), "the hold of another Store");
-        if self.stay::<NoticeTables>().await?.home().is_some() {
-            return Ok(());
-        }
-        // Before the mark, so that a refusal does not even hold anything up.
-        NoticeTables::read_main(self).await?;
-        let tables = MOVES.map(|(kind, _)| kind_table(kind));
-        self.fence_moved::<NoticeTables>(&tables, &["INSERT", "UPDATE"])
-            .await?;
-        self.move_domain::<NoticeTables>(home, ledger, floor, writes)
-            .await
-            .context("the notices stay in the main Store")
     }
 }
 

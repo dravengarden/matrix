@@ -37,7 +37,7 @@ pub(in crate::store) struct Calls {
     pub(super) place: Place<CallTables>,
     /// Set at each opening of a Home.
     commands: RwLock<Option<Arc<dyn CallCommands>>>,
-    /// This process may already run calls.
+    /// This process may already run calls, or start commands and watches.
     running: AtomicBool,
 }
 
@@ -50,10 +50,10 @@ impl Calls {
 
     /// # Errors
     /// When a runner of this process may have a call in hand.
-    pub(super) fn none_runs(&self) -> Result<()> {
+    pub(in crate::store) fn none_runs(&self) -> Result<()> {
         ensure!(
             !self.running.load(Ordering::Acquire),
-            "calls move only while the Controller starts"
+            "calls, tasks and watches move only while the Controller starts"
         );
         Ok(())
     }
@@ -167,6 +167,15 @@ impl Store {
         ask!(self, managed_call(parent, id), move |db| {
             Ok(one(db, &parent_id, &call)?.map(record))
         })
+    }
+
+    /// The same for an import, which holds the place of the calls.
+    pub(in crate::store) async fn managed_call_in_main(
+        &self,
+        parent: &str,
+        id: &str,
+    ) -> Result<Option<Record>> {
+        dispatch!(self, managed_call(parent, id))
     }
 
     pub async fn managed_call_request(
@@ -343,8 +352,8 @@ impl Store {
         Ok(self.stay::<CallTables>().await?.home().is_some())
     }
 
-    /// Before the first runner starts, or anything else that has a call in hand.
-    /// From here on this process moves no calls.
+    /// Before the first runner starts, or anything else that has a call, a command,
+    /// a browser or a watch in hand. From here on this process moves none of them.
     pub fn calls_may_run(&self) {
         self.moved.calls.running.store(true, Ordering::Release);
     }
