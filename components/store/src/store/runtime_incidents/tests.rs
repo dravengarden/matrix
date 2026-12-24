@@ -112,7 +112,7 @@ async fn same_answers(store: &Store) {
     for write in [&worker, &failed, &other] {
         store.upsert_runtime_incident(write).await.unwrap();
     }
-    let recover = || store.recover_runtime_incident("gone", T + 500, "back");
+    let recover = || store.recover_runtime_incident("gone", 1, T + 500, "back");
     assert_eq!(recover().await.unwrap(), 1);
     assert_eq!(recover().await.unwrap(), 0);
     let row = one(store, "newest").await;
@@ -126,6 +126,17 @@ async fn same_answers(store: &Store) {
     ] {
         assert_eq!(one(store, id).await.state, state, "{id}");
     }
+
+    // Its event can come again after a later crash, which stays open.
+    for (id, seq) in [("before", 7), ("after", 9)] {
+        let crash = incident(id, T - 200, Some("again"), json!({"lifecycle_seq": seq}));
+        store.upsert_runtime_incident(&crash).await.unwrap();
+    }
+    let recover = || store.recover_runtime_incident("again", 8, T + 500, "back");
+    assert_eq!(recover().await.unwrap(), 1);
+    assert_eq!(recover().await.unwrap(), 0);
+    assert_eq!(one(store, "before").await.state, "recovered");
+    assert_eq!(one(store, "after").await.state, "active");
 
     let filter = DiagnosticLogFilter {
         since_ms: T,
@@ -243,34 +254,33 @@ async fn the_move_and_the_way_back_keep_every_incident() {
         store.upsert_runtime_incident(&write).await.unwrap();
     }
     store
-        .recover_runtime_incident("gone", T + 1, "back")
+        .recover_runtime_incident("gone", 1, T + 1, "back")
         .await
         .unwrap();
     let open = incident("c", T + 9, Some("gone"), json!({}));
     store.upsert_runtime_incident(&open).await.unwrap();
     let before = answers(&store).await;
 
-    // Neither this release nor a host without the floor moves anything.
+    // Nothing moves while the host's floor is lower.
     let home = dir.path().join("home");
     start(&store, Some((&home, &ledger))).await;
-    let allowed = floor(dir.path(), INCIDENTS);
-    let this = store.move_incidents(&home, &ledger, &allowed);
-    let host = move_out(&store, &ledger, dir.path(), INCIDENTS - 1);
-    for refused in [this.await, host.await] {
-        let refused = refused.unwrap_err().to_string();
-        assert!(refused.contains("rollback_release_unverified"));
-    }
+    let low = floor(dir.path(), INCIDENTS - 1);
+    let refused = store.move_incidents(&home, &ledger, &low).await;
+    let refused = refused.unwrap_err().to_string();
+    assert!(refused.contains("rollback_release_unverified"));
     assert_eq!(answers(&store).await, before);
     store.upsert_runtime_incident(&open).await.unwrap();
     assert_eq!(main_rows(&store).await, 3);
     let before = answers(&store).await;
 
-    move_out(&store, &ledger, dir.path(), INCIDENTS)
+    let allowed = floor(dir.path(), INCIDENTS);
+    store
+        .move_incidents(&home, &ledger, &allowed)
         .await
         .unwrap();
     assert_eq!(answers(&store).await, before);
     let recovered = store
-        .recover_runtime_incident("gone", T + 10, "again")
+        .recover_runtime_incident("gone", 1, T + 10, "again")
         .await;
     assert_eq!(recovered.unwrap(), 1);
 
@@ -332,7 +342,7 @@ async fn a_failing_ledger_costs_only_the_incident() {
     .unwrap();
     let second = incident("second", T, Some("gone"), json!({}));
     store.note_runtime_incident(&second).await.unwrap();
-    let recovered = store.note_incident_recovery("gone", T + 1, "back").await;
+    let recovered = store.note_incident_recovery("gone", 1, T + 1, "back").await;
     assert_eq!(recovered.unwrap(), 0);
     assert_eq!(store.incident_writes_lost(), 2);
     // Who needs the row is told.
@@ -343,7 +353,7 @@ async fn a_failing_ledger_costs_only_the_incident() {
     // Later, when a write has its full time again.
     *store.incidents.last_loss.lock().unwrap() = None;
     store.note_runtime_incident(&second).await.unwrap();
-    let recovered = store.note_incident_recovery("gone", T + 1, "back").await;
+    let recovered = store.note_incident_recovery("gone", 1, T + 1, "back").await;
     assert_eq!(recovered.unwrap(), 2);
     assert_eq!(store.incident_writes_lost(), 2);
 }

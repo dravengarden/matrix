@@ -925,7 +925,8 @@ pub async fn api_admin_set_password(
 }
 
 /// Creates the admin setup state and, while no user exists, publishes the
-/// one-time setup token.
+/// one-time setup token. A Store that does not answer is no new instance: nothing
+/// is published, and what there is stays as it is.
 pub async fn prepare_admin_setup_for(
     store: Option<&Store>,
     hub: &Hub,
@@ -933,11 +934,15 @@ pub async fn prepare_admin_setup_for(
 ) -> anyhow::Result<Arc<crate::admin::AdminSetupState>> {
     let setup = Arc::new(crate::admin::AdminSetupState::new(data_dir));
     let setup_needed = match store {
-        Some(store) => store
-            .list_users()
-            .await
-            .map(|users| users.is_empty())
-            .unwrap_or(true),
+        Some(store) => match store.list_users().await {
+            Ok(users) => users.is_empty(),
+            Err(error) => {
+                if !store.sign_ins_lost() {
+                    tracing::error!(%error, "cannot tell whether this instance has a user");
+                }
+                return Ok(setup);
+            }
+        },
         None => true,
     };
     {

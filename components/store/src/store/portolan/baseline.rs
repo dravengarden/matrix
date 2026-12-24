@@ -21,6 +21,16 @@ fn index(rows: Vec<(String, String)>) -> Result<Index> {
     }
     Ok(out)
 }
+/// The preferences of browsers that `rows` leave, by owner and ID.
+pub(in crate::store) fn notifications(
+    rows: Vec<(String, String)>,
+) -> Result<BTreeMap<(String, String), String>> {
+    let all = index(rows)?.into_iter();
+    Ok(all
+        .filter(|((_, kind, _), _)| kind == "notifications")
+        .map(|((owner, _, id), raw)| ((owner, id), raw))
+        .collect())
+}
 use crate::store::policy_profiles::{
     pins::Bound,
     registry::{Resource, resource_document},

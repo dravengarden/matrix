@@ -323,10 +323,10 @@ only), preferences (moved), notifications (built, not in use).
 | Agent API receipts | `agent_api_operations` | 4930 | Design in [domains.md](domains.md#agent-api-receipts): rows of the parent session. The code |
 | Subagents | `subagent_sessions`, `subagent_turns`, `subagent_notices`, `subagent_events` | 77k events | Design in [domains.md](domains.md#subagents). The code |
 | Experiments | `experiments` and four tables | 3 | Design in [domains.md](domains.md#experiments). The code |
-| Widgets and pinned documents | `session_widgets` and six tables, `session_doc_snapshots`, `session_pinned_docs` | 12, 60, 46 | Designed: widgets with `session`, pinned documents in `principal`. Clear and purge change them in the session's transaction |
-| Incidents | `runtime_incidents` | 7729 | Built, not in use. Needs a reader of `INCIDENTS` first |
+| Widgets and pinned documents | `session_widgets` and six tables, `session_doc_snapshots`, `session_pinned_docs` | 12, 60, 46 | Pinned documents are in the ledger (`principal`) since 2026-12-24. Widgets are designed: with `session`. Clear and purge change them in the session's transaction |
+| Incidents | `runtime_incidents` | 7729 | Built (12). Moves by the command |
 | Task acknowledgements | `task_acknowledgements` | 9 | Built in `principal`, not in use. Needs a reader of `ACKNOWLEDGEMENTS` first |
-| Notification outbox | `notification_intents` | 900 a week | Its writers are the event batch and calls. It ends with them and is nobody's step yet |
+| Notification outbox | `notification_intents` | 900 a week | The deliveries are in the ledger since 2026-12-24. Of the outbox: its writers are the event batch and calls. It ends with them and is nobody's step yet |
 | Push subscriptions | `web_push_subscriptions`, capabilities | 0 | A Core table. The sign-in session owns a subscription, so with auth |
 | Cache facts | `session_cache_events`, `turn_cache_facts`, `turn_cache_backfill_state` | 73k, 17k, 1 | Projection from the transcript exists for `turn_cache_facts` (transcript reader). `session_cache_events` is written to `evals.sqlite`, and the backfill state ended |
 | Experiment facts | `experiment_mcp_call_facts` | 201 | With Evals |

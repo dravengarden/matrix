@@ -190,7 +190,10 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
                 plugin_catalog.install_empty_runtime()
             }
         };
-        if let Some(store) = store.as_mut().filter(|_| core_security.is_none()) {
+        if let Some(store) = store
+            .as_mut()
+            .filter(|store| core_security.is_none() && !store.sign_ins_lost())
+        {
             let namespace = plugin_runtime
                 .namespace_for_capability(crate::core_passkeys::STORAGE_CAPABILITY)
                 .context("WebAuthn plugin storage is unavailable")?;
@@ -1250,6 +1253,8 @@ fn spawn_background_tasks(
     .chain(evals::start(state))
 }
 
+#[cfg(test)]
+mod auth_start_tests;
 #[cfg(test)]
 mod persistence_tests;
 #[cfg(test)]

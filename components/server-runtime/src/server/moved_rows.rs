@@ -13,7 +13,9 @@ use crate::store::Store;
 use crate::store::transcripts::{NewRow, NewRows};
 use crate::task_notifications::Occurrence;
 
-use super::background_jobs::record_lifecycle_incident;
+use super::background_jobs::lifecycle_incidents::{
+    announce_lifecycle_incident, record_lifecycle_incident,
+};
 use super::notifications::occurrence_of;
 use super::workflows::reconcile::{notify_prompt_echoes_committed, notify_turn_ends_committed};
 
@@ -54,6 +56,7 @@ enum Step {
     /// States of managed-call notices.
     Notices,
     CacheFacts,
+    /// Those in the ledger came with their rows, and the owner is told here.
     Incidents,
     /// Notifications and the position, in one commit.
     Settle,
@@ -96,8 +99,13 @@ async fn run(
         }
         Step::Incidents => {
             let tell = !restored(store, session_id, seen).await?;
-            for row in &new.rows {
-                record_lifecycle_incident(store, &row.envelope, row.at_ms, tell).await?;
+            let stored = store.rows_bring_incidents().await?;
+            for NewRow { at_ms, envelope } in &new.rows {
+                if stored {
+                    announce_lifecycle_incident(store, envelope, *at_ms, tell).await?;
+                } else {
+                    record_lifecycle_incident(store, envelope, *at_ms, tell).await?;
+                }
             }
             Ok(())
         }

@@ -732,7 +732,8 @@ ledger can be read again.
 
 Folders, places, drafts and Trash, format 7 (`LIBRARY`), and the two orders of the
 sidebar, format 8 (`LIBRARY_ORDERS`). Both are in `WRITES` since the same release, and
-nothing moves until a person asks. The orders follow the contents in the same start,
+nothing moves until a person asks. **Both have moved live on 2026-12-24**
+([result](#the-live-move)). The orders follow the contents in the same start,
 once the Home is open. **They have no way back:** `--to main` returns the contents, and
 the orders stay in the ledger. Both sides serve that mix, the reader release too.
 
@@ -885,6 +886,94 @@ timeout of SQLite on each step.
 | There: while the orders follow, at three steps | `home`, with the orders | `done` |
 | Back: after the note, inside the transaction of the main Store | `home` | `stopped` |
 | Back: after that transaction, after the ledger is cleared, before the result is noted | `main` | `done` |
+
+### The live move
+
+On 2026-12-24 with release `e6aed4a6b`, by the start at 19:00:14 UTC. `asked` is `done`
+with `took_ms` 299, and `orders_in_home` is true. There was no warning.
+
+| | Before and after |
+| --- | --- |
+| Folders, places | 10, 911 |
+| Documents, versions, operations | 27, 34, 173 |
+| Sessions in the Trash | 297, in the ledger too, none of them kept |
+| Reader in `ledger_use` | 8 |
+
+### Who still names the old rows
+
+Checked on 2026-12-24 in two ways: every statement in the code, and the tests of the
+library with the ten old tables renamed and all old places and positions made wrong
+right after the move. Only the way back and the tests' own look at the old rows failed.
+**Nothing decides on the old rows any more, and nothing shows them.** A test has the list
+of the files, so a statement in another one is noticed.
+
+| Who | Old rows | After the move |
+| --- | --- | --- |
+| Folders, places, drafts, Trash (`store.rs`, `sqlite.rs`, `session_trash.rs`, `draft_documents*`, `workspace_documents.rs`) | All | Asks for the side first. The triggers refuse a write that does not |
+| Agents (`agents.rs`, `agents/replacement.rs`) | Folder defaults | Takes them from the ledger, and otherwise refuses with `library_moved` |
+| Copy of the catalog (`agents/home/copy.rs`) | Folder defaults of a replacement | Notes and repairs none. The library moves before the catalog, so none is left over |
+| Start (`restore.rs`, `sqlite/startup`) | `sessions.folder_id`, `sessions.position` | Reads both and replaces them (`place_restored`, `arrange_sessions`) |
+| The mark of the orders (`library/place.rs`) | One row of `workspace_item_order` | **In use.** It says that the ledger has the orders |
+| The mark of the contents (`library_moved`) | Its row | **In use**, also by the triggers |
+| The way back (`library/fence.rs`) | All | Replaces them by those of the ledger |
+| Erasing old copies (`library/erase.rs`) | Drafts deleted for ever | Only when a person asks, see below |
+| `store-copy` (`copy.rs`) | All | Refuses a main Store with the mark |
+| Portolan (`sqlite.txt`, `postgres.txt`) | Names only | A list of the tables |
+| Backups | The whole file | They need the Home too, see step 2 |
+| Evals, usage, search, exports, tools | None | At most `sessions.trashed_at_ms` |
+
+`sessions.trashed_at_ms`, `session_trashed_with`, `session_sidebar_detached` and
+`session_draft_transfers` are not old rows. They belong to the sessions and go with them.
+
+**Before the tables can go**, in this order:
+
+1. The owner gives up the way back. From then on only a backup returns an earlier state.
+2. Every backup set that can still be restored has the Home in it. Today the host also
+   publishes a set without the Home when its copy fails, and reports the failure. The
+   library cannot be restored from such a set: it is `lost`. The restore drill should
+   refuse one, and compare the marks of both files.
+3. No release that can be started here reads the old rows: the floor is at least that of
+   the release without them, and the bootstrap release has it too.
+4. Both marks have another place. Without its mark the library counts as `main`, and then
+   as empty.
+5. A new installation begins with an empty library in the ledger. Today it begins in the
+   main Store. A Controller without a Home then has no library, so a Home is required,
+   also with PostgreSQL.
+6. The code goes: the `main_*` functions and the choice of the side, the import, the
+   fence and the way back, the folder part of the catalog's copy, both columns in the
+   start, and the names in `store-copy` and Portolan. Tests that compare both sides keep
+   recorded answers instead.
+7. One migration drops the triggers, the ten tables, `workspace_item_order` and
+   `library_moved`. `sessions.folder_id` and `sessions.position` go with the sessions.
+   Until then, a migration that builds `sessions` or one of the ten tables anew has to
+   create their triggers again.
+
+**Open: a draft deleted for ever keeps its old copy.** The ledger erases its text. The
+old rows still have the text from before the move, and the triggers keep it there until
+the tables go. Before the move, only backups had it. Erasing it cannot be undone, so the
+owner decides. Until then nothing erases a copy: no start, no sweep and no later deletion.
+Two commands are there for it, with `$M` as for the placement:
+
+| Command | What it does |
+| --- | --- |
+| `$M deleted-drafts` | Counts, and changes nothing. `drafts` are those whose permanent deletion the ledger has recorded and that still have old rows, with their `documents`, `versions` and `trash_rows`. `restored` went back into a session. They were not deleted, and their old rows stay |
+| `$M erase-deleted-drafts --drafts <n>` | Erases exactly those rows. `<n>` is the `drafts` that a person has seen. With any other number nothing is erased |
+
+The erasing is one transaction of the main Store: the mark goes from `moved` to
+`returned`, the rows go, and the mark is `moved` again. Nobody else sees the fence open,
+and a process that ends in between has erased nothing. No other row changes, neither
+does the ledger. The way back does not need the erased rows, because it takes everything
+from the ledger. SQLite also overwrites the space of these rows. The text can remain in
+free space that earlier changes of the draft left, in the write-ahead log until its next
+checkpoint, and in backups until they expire.
+
+- Verified-by: `test:components/server-runtime/src/server/library/tests/erase.rs::only_old_copies_of_deleted_drafts_are_erased`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/erase.rs::the_file_loses_the_text_and_no_other_row`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/erase.rs::a_killed_erasing_leaves_the_fence_closed_and_all_or_nothing`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/erase.rs::a_lost_library_erases_nothing`
+- Verified-by: `test:components/store/src/store/library.rs::only_these_files_use_the_stored_library`
+
+### After a restore of the library
 
 **Restoring a backup.** Take the main Store and the Home from the same complete set. A
 main Store from before the move with a ledger from after it is `lost`: nothing is
@@ -1096,6 +1185,9 @@ that a large future came back: `Box::pin` it.
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/launch.rs::a_session_whose_agent_the_restored_ledger_lacks_sends_nothing`
 
 ## Switching the pinned documents
+
+Moved on the live host on 2026-12-24 at 20:19 UTC, with b7891cec7: 52 documents and 69
+snapshots in 48 ms, without an error.
 
 In a release with 10 (`PINS`) in `WRITES`, and only by the command. The steps are those
 of [the placement](#switching-the-placement). How they are served is in `spec.md`, "Moving widgets and pinned documents".

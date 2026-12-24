@@ -4,7 +4,7 @@
 //! The production poller and reset timer run against a fake Machine. A restart
 //! is a new process state over a copy of the usage files, as a killed process
 //! leaves them. Time passes by ageing the times in those files.
-use super::usage::signed_in;
+use super::usage::signed_in_as;
 use super::*;
 use crate::account_controls::AccountState;
 use crate::machine_protocol::{MACHINE_PROTOCOL_VERSION, MachineCommand, MachineEvent};
@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 mod reset_timer;
+mod several;
 
 const MINUTE: i64 = 60_000;
 const MACHINE: &str = "ovh";
@@ -81,6 +82,8 @@ struct Requests {
     resets: usize,
     /// The request ID of each reset, as the Provider sees it.
     reset_ids: Vec<String>,
+    /// When each collection and each reset (`true`) was asked for.
+    starts: Vec<(i64, bool)>,
     silent: bool,
     /// The account has no reset to spend.
     no_grants: bool,
@@ -92,12 +95,18 @@ struct Scene {
     root: tempfile::TempDir,
     state: Arc<AccountsState>,
     account: ProviderAccountId,
+    /// With [`Self::account`].
+    accounts: Vec<ProviderAccountId>,
     requests: Arc<parking_lot::Mutex<Requests>>,
     restarts: usize,
 }
 
 impl Scene {
     async fn new() -> Self {
+        Self::with_accounts(&["usage"]).await
+    }
+
+    async fn with_accounts(names: &[&str]) -> Self {
         let root = tempfile::tempdir().unwrap();
         let (state, store) = restricted_state(root.path(), &["claude-code=ovh".into()]).await;
         store
@@ -107,7 +116,7 @@ impl Scene {
             )
             .await
             .unwrap();
-        let account = signed_in(&state).await;
+        let accounts = signed_in_as(&state, names).await;
         let requests = Arc::new(parking_lot::Mutex::new(Requests::default()));
         let (tx, mut commands) = tokio::sync::mpsc::unbounded_channel();
         let connection = state.machine_control.install(
@@ -125,6 +134,7 @@ impl Scene {
                 let (request_id, payload) = match command {
                     MachineCommand::CollectNativeUsage { request_id, .. } => {
                         seen.collections += 1;
+                        seen.starts.push((now_ms(), false));
                         seen.collected_at_ms = now_ms();
                         let status = if seen.no_grants { "used" } else { "available" };
                         let credits = json!({"credits":[{"id":"grant:1","status":status}]});
@@ -140,6 +150,7 @@ impl Scene {
                         ..
                     } => {
                         seen.resets += 1;
+                        seen.starts.push((now_ms(), true));
                         seen.reset_ids.push(request.idempotency_key);
                         refused = seen.refuses;
                         (request_id, json!({"outcome":"reset","credit_id":"grant:1"}))
@@ -165,7 +176,8 @@ impl Scene {
         let mut scene = Self {
             state: process(&state, root.path()),
             root,
-            account,
+            account: accounts[0].clone(),
+            accounts,
             requests,
             restarts: 0,
         };
@@ -213,6 +225,20 @@ impl Scene {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
         poller.abort();
+    }
+
+    /// What a start does before the timer. Nothing was restored.
+    async fn checked_for_a_restore(&self) {
+        let store = self.state.store.as_ref().unwrap();
+        let main = crate::file_origin::DataFile::Main;
+        store.origins().suppose(main, None);
+        assert!(
+            store
+                .withdraw_resets_after_restore(now_ms())
+                .await
+                .is_empty()
+        );
+        assert!(store.reset_timers_may_run());
     }
 
     /// Store `state` for the account, as a refusal or a person would.
@@ -535,9 +561,11 @@ async fn an_unknown_or_a_new_hold_stops_a_collection() {
 /// A due reset of a held account waits without a request. It is sent once if the
 /// hold ends within its hour, and withdrawn with the reason if not.
 #[tokio::test]
-async fn a_due_reset_of_a_held_claude_account_is_not_sent() {
-    for state in HELD {
+async fn a_due_reset_waits_for_every_refusal_but_a_rate_limit() {
+    let waits_for = AccountState::ALL.into_iter();
+    for state in waits_for.filter(|state| state.stops_scheduled_resets()) {
         let mut scene = Scene::new().await;
+        scene.checked_for_a_restore().await;
         scene.poll().await;
         scene.restart(4 * MINUTE);
         scene.schedule_reset().await;
@@ -548,9 +576,14 @@ async fn a_due_reset_of_a_held_claude_account_is_not_sent() {
         }
         assert_eq!(scene.requests.lock().resets, 0, "{state:?}");
         assert_eq!(scene.collections(), 1, "{state:?}");
-        assert!(scene.read().await["reset_schedule"].is_object());
+        let read = scene.read().await;
+        assert!(read["reset_schedule"].is_object());
+        assert_eq!(read["reset_notice"]["kind"], "paused");
+        let notice = read["reset_notice"]["message"].as_str().unwrap();
+        assert!(notice.contains("waits: the account"), "{state:?}: {notice}");
 
         scene.hold(AccountState::Ok).await;
+        assert!(scene.read().await["reset_notice"].is_null());
         scene.look_for_resets().await;
         scene.look_for_resets().await;
         assert_eq!(scene.requests.lock().resets, 1, "{state:?}");
@@ -569,4 +602,22 @@ async fn a_due_reset_of_a_held_claude_account_is_not_sent() {
         let logs = store.provider_action_logs(1).await.unwrap();
         assert!(format!("{logs:?}").contains("on hold"), "{logs:?}");
     }
+}
+
+/// The owner cancelled it while it waited: the release sends nothing.
+#[tokio::test]
+async fn a_waiting_reset_that_is_not_wanted_any_more_is_not_sent() {
+    let mut scene = Scene::new().await;
+    scene.poll().await;
+    scene.restart(4 * MINUTE);
+    scene.schedule_reset().await;
+    scene.hold(AccountState::Blocked).await;
+    scene.look_for_resets().await;
+    let store = scene.state.store.as_ref().unwrap();
+    let account = scene.account.as_str();
+    let cancelled = store.delete_account_reset_schedule("owner", account).await;
+    assert!(cancelled.unwrap().is_some(), "it still waited");
+    scene.hold(AccountState::Ok).await;
+    scene.look_for_resets().await;
+    assert_eq!(scene.requests.lock().resets, 0);
 }
