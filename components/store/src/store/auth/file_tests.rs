@@ -271,6 +271,23 @@ async fn a_move_copies_every_row_once_and_keeps_everybody_signed_in() {
     assert_eq!(mode & 0o777, 0o600);
 }
 
+/// Where both the directory and the main Store have an older name.
+#[tokio::test]
+async fn the_main_store_may_be_reached_through_links() {
+    let host = Host::new().await;
+    let before = prints(&host.main());
+    let links = tempfile::tempdir().unwrap();
+    let dir = links.path().join("data");
+    std::os::unix::fs::symlink(host.root.path(), &dir).unwrap();
+    std::os::unix::fs::symlink("matrix.sqlite3", dir.join("other.sqlite3")).unwrap();
+    let origins = host.origins();
+    let linked = AuthFile::beside(&dir.join("other.sqlite3"), &origins);
+    linked.relocate().unwrap();
+    assert_eq!(linked.locate().unwrap(), Place::File { voided: None });
+    assert_eq!(host.locate(), Place::File { voided: None });
+    assert_eq!(prints(&host.file()), before);
+}
+
 /// They would accept what was revoked since. Nobody can change them either, so
 /// that a forgotten writer is found; a user can still be added and removed.
 #[tokio::test]

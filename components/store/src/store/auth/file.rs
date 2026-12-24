@@ -180,9 +180,14 @@ impl<'a> AuthFile<'a> {
     /// `main` is the SQLite file of the main Store.
     #[must_use]
     pub fn beside(main: &Path, origins: &'a Origins) -> Self {
+        // The directory may be reached through a link, the file must not be one.
+        let dir = main.parent().and_then(|dir| dir.canonicalize().ok());
         Self {
             main: main.to_owned(),
-            path: main.with_file_name("auth.sqlite3"),
+            path: dir.map_or_else(
+                || main.with_file_name("auth.sqlite3"),
+                |dir| dir.join("auth.sqlite3"),
+            ),
             origins,
             reached: &|_| {},
         }
@@ -452,7 +457,8 @@ fn unreadable(error: &anyhow::Error) -> Lost {
 }
 
 fn read_only_uri(path: &Path) -> Result<String> {
-    let path = std::path::absolute(path)?;
+    // The connection follows no link, for an attached file as well.
+    let path = path.canonicalize()?;
     let mut uri = url::Url::from_file_path(path).map_err(|()| anyhow!("no path of a file"))?;
     uri.set_query(Some("mode=ro"));
     Ok(uri.into())
