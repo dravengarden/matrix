@@ -9,10 +9,15 @@ use crate::{
         principal::tests::{open, state, store},
     },
     store::{
-        agent_api_operations::Admission, fixtures::session, reader_floor::AgentRevision,
+        agent_api_operations::Admission,
+        experiments::{ExperimentActorKind, ExperimentPolicyFloors, ExperimentSpec},
+        fixtures::session,
+        reader_floor::AgentRevision,
         session_pinned_docs::PinnedDocInput,
     },
 };
+
+mod startup;
 
 const REFUSED: &str = "rollback_release_unverified";
 
@@ -146,6 +151,19 @@ impl Server {
             .create_agent("owner", &name, &definition(), None)
             .await
             .unwrap();
+        self.store
+            .create_experiment(
+                "owner",
+                &experiment(number),
+                ExperimentPolicyFloors::default(),
+                ExperimentActorKind::HumanUi,
+                None,
+                r#"{"kind":"human"}"#,
+                None,
+                "one more",
+            )
+            .await
+            .unwrap();
         let text = format!("text {number}");
         let pin = pin(&text);
         self.store
@@ -173,6 +191,26 @@ fn definition() -> AgentRevision {
     .unwrap()
 }
 
+fn experiment(number: usize) -> ExperimentSpec {
+    let arm = |id: &str, role: &str| {
+        json!({
+            "id": id, "role": role, "weight_bps": 5000,
+            "overrides": {"prompt": {"call_profile_id": id, "guidance_digest": "d"}}
+        })
+    };
+    serde_json::from_value(json!({
+        "schema": 1, "id": format!("experiment-{number}"), "name": "Moves",
+        "layer": "prompt", "seed": "seed",
+        "preregistration": {
+            "primary_metric": "tokens_per_turn_ratio",
+            "planned_cells": [{"provider": "codex", "model": "*"}]
+        },
+        "arms": [arm("control", "control"), arm("treatment", "treatment")],
+        "targeting": {"providers": ["codex"]}
+    }))
+    .unwrap()
+}
+
 fn pin(title: &str) -> PinnedDocInput {
     serde_json::from_value(json!({
         "presented_by": "agent", "source_kind": "workspace_file", "title": title,
@@ -192,7 +230,7 @@ async fn answers(store: &Store, placement: &project_placement::Store) -> Value {
             .unwrap();
         receipts.push(json!([receipt.is_some(), receipt.flatten()]));
     }
-    let experiments = store.list_experiments("owner", None, None, 10, 0).await;
+    let experiments = store.list_experiments("owner", None, None, 50, 0).await;
     let mut agents = Vec::new();
     for (id, agent) in store.agents("owner").await.unwrap() {
         let pins = store.agent_resources("owner", &id, 1).await.unwrap();

@@ -179,12 +179,33 @@ fn rows_of<D: Domain>(store: &Store) -> Read<'_> {
     })
 }
 
+/// Whether anything asked where a domain is before that was known. It would have
+/// got the old rows of the main Store.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Default)]
+struct Order {
+    located: std::sync::atomic::AtomicBool,
+    asked_early: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Order {
+    fn asked(&self) {
+        use std::sync::atomic::Ordering::SeqCst;
+        if !self.located.load(SeqCst) {
+            self.asked_early.store(true, SeqCst);
+        }
+    }
+}
+
 /// The one place of a process. Every view of its Store shares it.
 pub(in crate::store) struct Place<D> {
     source: RwLock<Source>,
     ledger: Opened,
     /// Held while one request looks again, with the time of the next look.
     next_look: Mutex<Option<Instant>>,
+    #[cfg(any(test, feature = "test-support"))]
+    order: Order,
     domain: std::marker::PhantomData<fn() -> D>,
 }
 
@@ -194,6 +215,8 @@ impl<D> Default for Place<D> {
             source: RwLock::new(Source::Main),
             ledger: Opened::default(),
             next_look: Mutex::new(None),
+            #[cfg(any(test, feature = "test-support"))]
+            order: Order::default(),
             domain: std::marker::PhantomData,
         }
     }
@@ -449,6 +472,10 @@ impl Store {
     ) -> Result<()> {
         let mut place = D::place(self).source.write().await;
         *place = self.find_domain::<D>(home).await?;
+        #[cfg(any(test, feature = "test-support"))]
+        let located = &D::place(self).order.located;
+        #[cfg(any(test, feature = "test-support"))]
+        located.store(true, std::sync::atomic::Ordering::SeqCst);
         if let Source::Lost(reason) | Source::Unreadable { reason, .. } = &*place {
             tracing::error!(%reason, domain = D::NAME, "a moved domain is unavailable");
         }
@@ -505,6 +532,8 @@ impl Store {
     /// When the domain is lost, and `LedgerUnavailable` while its ledger cannot
     /// be read.
     pub(in crate::store) async fn stay<D: Domain>(&self) -> Result<Stay<'_>> {
+        #[cfg(any(test, feature = "test-support"))]
+        D::place(self).order.asked();
         let place = &D::place(self).source;
         let mut source = place.read().await;
         if matches!(&*source, Source::Unreadable { .. }) {
@@ -526,8 +555,31 @@ impl Store {
     /// The main Store, if the domain is there. Unlike `stay` it never asks a
     /// ledger, so only a move can hold it up.
     pub(in crate::store) async fn stay_in_main<D: Domain>(&self) -> Option<Stay<'_>> {
+        #[cfg(any(test, feature = "test-support"))]
+        D::place(self).order.asked();
         let source = D::place(self).source.read().await;
         matches!(&*source, Source::Main).then(|| Stay(source))
+    }
+
+    /// The domains that something asked for before a start had located them.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn asked_too_early(&self) -> Vec<&'static str> {
+        fn early<D: Domain>(store: &Store) -> Option<&'static str> {
+            let order = &D::place(store).order;
+            let early = order.asked_early.load(std::sync::atomic::Ordering::SeqCst);
+            early.then_some(D::NAME)
+        }
+        [
+            early::<ReceiptTables>(self),
+            early::<ExperimentTables>(self),
+            early::<super::agents::home::rows::CatalogTables>(self),
+            early::<super::session_pinned_docs::home::PinTables>(self),
+            early::<super::runtime_incidents::SignalTables>(self),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
     }
 
     /// Whether the ledger has the domain and the Home is open.
