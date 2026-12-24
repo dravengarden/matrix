@@ -1,12 +1,15 @@
-//! The enrolled Machines: reads, and the status that a connection writes. The SQL
-//! of enrolment and revocation stays with the backends until that change is due
+//! The enrolled Machines and the tokens to enrol one: every statement that is not
+//! part of a transaction of another domain
 //! (`specs/changes/chg-n24pzc-hub-sunset`, "Moving accounts, auth and Machines").
 
-use anyhow::Result;
+use std::io::Read as _;
+
+use anyhow::{Context as _, Result};
+use base64::Engine as _;
 use serde_json::Value;
 
 use super::eval_sources::read_source;
-use super::{StorageBackend, Store, observed_sql as sql};
+use super::{EnrolledMachine, StorageBackend, Store, observed_sql as sql, valid_machine_id};
 
 #[cfg(test)]
 mod contract_tests;
@@ -28,6 +31,34 @@ pub struct MachineRecord {
     pub last_seen_at_ms: Option<i64>,
     pub revoked: bool,
     pub fingerprint: Option<String>,
+}
+
+/// What a request for a token has to fulfil, before the Machine is looked at.
+fn check_enrollment_request(machine_id: &str, display_name: &str, ttl_seconds: i64) -> Result<()> {
+    anyhow::ensure!(
+        valid_machine_id(machine_id),
+        "machine id must use 1-64 lowercase ASCII letters, digits, or hyphens"
+    );
+    anyhow::ensure!(machine_id != "local", "the local Machine id is reserved");
+    anyhow::ensure!(
+        !display_name.trim().is_empty(),
+        "display name cannot be empty"
+    );
+    anyhow::ensure!(
+        (60..=3600).contains(&ttl_seconds),
+        "enrollment TTL must be 60-3600s"
+    );
+    Ok(())
+}
+
+/// The secret of an enrolment. Only its hash is stored.
+fn new_enrollment_token() -> Result<String> {
+    let mut random = [0_u8; 32];
+    std::fs::File::open("/dev/urandom")
+        .context("opening OS randomness")?
+        .read_exact(&mut random)
+        .context("reading OS randomness")?;
+    Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(random))
 }
 
 impl Store {
@@ -147,15 +178,63 @@ impl Store {
             }
         })
     }
+
+    pub async fn create_machine_enrollment(
+        &self,
+        machine_id: &str,
+        display_name: &str,
+        ttl_seconds: i64,
+    ) -> Result<String> {
+        dispatch_storage!(
+            self,
+            create_machine_enrollment(machine_id, display_name, ttl_seconds)
+        )
+    }
+
+    pub async fn consume_machine_enrollment(
+        &self,
+        token: &str,
+        public_key: &str,
+        encryption_public_key: &str,
+    ) -> Result<EnrolledMachine> {
+        dispatch_storage!(
+            self,
+            consume_machine_enrollment(token, public_key, encryption_public_key)
+        )
+    }
+
+    pub async fn cancel_machine_enrollment(&self, token: &str) -> Result<()> {
+        dispatch_storage!(self, cancel_machine_enrollment(token))
+    }
+
+    /// Bind the first challenge-proven X25519 key for an already enrolled
+    /// signing identity, or assert that a previously bound key is unchanged.
+    pub async fn bind_machine_encryption_public_key(
+        &self,
+        machine_id: &str,
+        signing_public_key: &str,
+        encryption_public_key: &str,
+    ) -> Result<()> {
+        dispatch_storage!(
+            self,
+            bind_machine_encryption_public_key(
+                machine_id,
+                signing_public_key,
+                encryption_public_key
+            )
+        )
+    }
+
+    pub async fn revoke_machine(&self, machine_id: &str) -> Result<()> {
+        dispatch_storage!(self, revoke_machine(machine_id))
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    const ALLOWED: [&str; 28] = [
+    const ALLOWED: [&str; 25] = [
         // A fixture of tests.
         "components/server-runtime/src/server/agents/policy/parity.rs",
-        // Enrolment, revocation, and the encryption key that a connection binds.
-        "components/store/src/store.rs",
         // The copy from PostgreSQL to SQLite.
         "components/store/src/store/copy.rs",
         "components/store/src/store/machines.rs",
@@ -184,9 +263,6 @@ mod tests {
         "components/store/src/store/provider_accounts/revocation/stops.rs",
         // Joins a session with its Machine.
         "components/store/src/store/session_dimensions.rs",
-        // Enrolment, revocation, and the encryption key.
-        "components/store/src/store/sqlite.rs",
-        "components/store/src/store/sqlite/machine_identity.rs",
         // Compare the epoch in the transaction that takes the usage.
         "components/store/src/store/usage/ingest.rs",
         "components/store/src/store/usage/sqlite.rs",

@@ -4451,7 +4451,7 @@ today as well. Therefore all Claude accounts start held after a restore, see
    | Slice | Source | State |
    | --- | --- | --- |
    | Usage: events, producers, execution Machines | `store/usage/` | Built |
-   | Machines: reads and status writes. Enrolment, revocation and the binding of the encryption key stay as they are | `store/machines/` | Built |
+   | Machines: reads and status writes, enrolment, revocation and the binding of the encryption key | `store/machines/` | Built |
    | Admission policy and tool grants, with passive spend | `store/admission_ledger/`, `store/p10_management/`, `store/supply/tool_grants.rs` | Built |
    | Auth and push subscriptions. Only the source, the rows stay in the main tables | `store/auth/`, `store/push_subscriptions.rs` | Built |
    | Holds and fences | `store/account_controls.rs` | Built |

@@ -2,6 +2,7 @@
 
 use super::super::observed_sql as sql;
 use super::super::*;
+use super::{check_enrollment_request, new_enrollment_token};
 
 #[derive(sqlx::FromRow)]
 struct MachineRow {
@@ -204,5 +205,184 @@ impl PostgresStorage {
         .await
         .context("expiring Machine reconnect grace")?;
         Ok(result.rows_affected())
+    }
+
+    /// Create a short-lived, single-use Machine enrollment secret. Only its
+    /// SHA-256 digest is persisted.
+    ///
+    /// # Errors
+    /// Returns when secure randomness cannot be read or the database rejects
+    /// the requested machine identity.
+    pub(in crate::store) async fn create_machine_enrollment(
+        &self,
+        machine_id: &str,
+        display_name: &str,
+        ttl_seconds: i64,
+    ) -> Result<String> {
+        check_enrollment_request(machine_id, display_name, ttl_seconds)?;
+        let active_key_exists: bool = sql::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM machines WHERE id = $1 AND public_key IS NOT NULL AND revoked_at IS NULL)",
+        )
+        .bind(machine_id)
+        .fetch_one(&self.pool)
+        .await
+        .context("checking existing Machine identity")?;
+        anyhow::ensure!(
+            !active_key_exists,
+            "Machine already has an active identity; revoke it before re-enrollment"
+        );
+        let token = new_enrollment_token()?;
+        let token_hash = hex_sha256(token.as_bytes());
+        sql::query(
+            "INSERT INTO machine_enrollment_tokens \
+             (token_hash, machine_id, display_name, expires_at) \
+             VALUES ($1, $2, $3, now() + make_interval(secs => $4::double precision)) \
+             ON CONFLICT (machine_id) DO UPDATE SET token_hash = EXCLUDED.token_hash, \
+             display_name = EXCLUDED.display_name, expires_at = EXCLUDED.expires_at, \
+             used_at = NULL, created_at = now()",
+        )
+        .bind(token_hash)
+        .bind(machine_id)
+        .bind(display_name.trim())
+        .bind(ttl_seconds)
+        .execute(&self.pool)
+        .await
+        .context("creating Machine enrollment")?;
+        Ok(token)
+    }
+
+    /// Atomically consume an enrollment token and bind a public key to the
+    /// requested stable machine id.
+    ///
+    /// # Errors
+    /// Returns when the token is invalid/expired/used or persistence fails.
+    pub(in crate::store) async fn consume_machine_enrollment(
+        &self,
+        token: &str,
+        public_key: &str,
+        encryption_public_key: &str,
+    ) -> Result<EnrolledMachine> {
+        validate_encryption_public_key(encryption_public_key)?;
+        let mut transaction = sql::begin(&self.pool)
+            .await
+            .context("starting enrollment transaction")?;
+        let token_hash = hex_sha256(token.as_bytes());
+        let row: Option<(String, String)> = sql::query_as(
+            "UPDATE machine_enrollment_tokens SET used_at = now() \
+             WHERE token_hash = $1 AND used_at IS NULL AND expires_at > now() \
+             RETURNING machine_id, display_name",
+        )
+        .bind(token_hash)
+        .fetch_optional(&mut *transaction)
+        .await
+        .context("consuming Machine enrollment")?;
+        let (id, display_name) =
+            row.context("invalid, expired, or already used enrollment token")?;
+        let result = sql::query(
+            "INSERT INTO machines \
+             (id, display_name, connection_mode, platform, architecture, status, public_key, \
+              encryption_public_key, enrolled_at) \
+             VALUES ($1, $2, 'outbound_wss', 'unknown', 'unknown', 'offline', $3, $4, now()) \
+             ON CONFLICT (id) DO UPDATE SET display_name = EXCLUDED.display_name, \
+             connection_mode = 'outbound_wss', public_key = EXCLUDED.public_key, \
+             encryption_public_key = EXCLUDED.encryption_public_key, \
+             enrolled_at = now(), revoked_at = NULL, status = 'offline', \
+             connection_epoch = NULL, reconnect_deadline_at = NULL, updated_at = now() \
+             WHERE machines.public_key IS NULL OR \
+             (machines.revoked_at IS NOT NULL AND machines.public_key IS DISTINCT FROM EXCLUDED.public_key)",
+        )
+        .bind(&id)
+        .bind(&display_name)
+        .bind(public_key)
+        .bind(encryption_public_key)
+        .execute(&mut *transaction)
+        .await
+        .context("binding enrolled Machine public key")?;
+        anyhow::ensure!(
+            result.rows_affected() == 1,
+            "Machine already has this identity or an active identity"
+        );
+        sql::commit(transaction)
+            .await
+            .context("committing Machine enrollment")?;
+        let fingerprint = crate::machine_auth::fingerprint(public_key)?;
+        Ok(EnrolledMachine {
+            id,
+            display_name,
+            fingerprint,
+        })
+    }
+
+    pub(in crate::store) async fn cancel_machine_enrollment(&self, token: &str) -> Result<()> {
+        anyhow::ensure!(!token.trim().is_empty(), "enrollment token is required");
+        sql::query(
+            "DELETE FROM machine_enrollment_tokens \
+             WHERE token_hash = $1 AND used_at IS NULL",
+        )
+        .bind(hex_sha256(token.trim().as_bytes()))
+        .execute(&self.pool)
+        .await
+        .context("cancelling Machine enrollment")?;
+        Ok(())
+    }
+
+    pub(in crate::store) async fn bind_machine_encryption_public_key(
+        &self,
+        machine_id: &str,
+        signing_public_key: &str,
+        encryption_public_key: &str,
+    ) -> Result<()> {
+        validate_encryption_public_key(encryption_public_key)?;
+        let result = sql::query(
+            "UPDATE machines SET encryption_public_key = $2, updated_at = now() \
+             WHERE id = $1 AND revoked_at IS NULL AND public_key = $3 \
+             AND (encryption_public_key IS NULL OR encryption_public_key = $2)",
+        )
+        .bind(machine_id)
+        .bind(encryption_public_key)
+        .bind(signing_public_key)
+        .execute(&self.pool)
+        .await
+        .context("binding Machine encryption public key")?;
+        anyhow::ensure!(
+            result.rows_affected() == 1,
+            "Machine encryption public key changed; revoke and re-enroll the Machine"
+        );
+        Ok(())
+    }
+
+    /// Revoke a remote Machine identity and fence its current connection.
+    /// The active controller observes the cleared epoch on its next bounded
+    /// revocation check and closes the socket.
+    ///
+    /// # Errors
+    /// Returns when the id is reserved, unknown, or persistence fails.
+    pub(in crate::store) async fn revoke_machine(&self, machine_id: &str) -> Result<()> {
+        anyhow::ensure!(machine_id != "local", "the local Machine cannot be revoked");
+        let mut transaction = sql::begin(&self.pool)
+            .await
+            .context("starting Machine revocation")?;
+        let result = sql::query(
+            "UPDATE machines SET revoked_at = now(), status = 'offline', \
+             connection_epoch = NULL, reconnect_deadline_at = NULL, updated_at = now() \
+             WHERE id = $1 AND public_key IS NOT NULL AND revoked_at IS NULL",
+        )
+        .bind(machine_id)
+        .execute(&mut *transaction)
+        .await
+        .context("revoking Machine identity")?;
+        anyhow::ensure!(
+            result.rows_affected() == 1,
+            "unknown or already revoked Machine"
+        );
+        sql::query("DELETE FROM machine_enrollment_tokens WHERE machine_id = $1")
+            .bind(machine_id)
+            .execute(&mut *transaction)
+            .await
+            .context("discarding Machine enrollment tokens")?;
+        sql::commit(transaction)
+            .await
+            .context("committing Machine revocation")?;
+        Ok(())
     }
 }
