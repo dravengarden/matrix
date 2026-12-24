@@ -470,10 +470,7 @@ async fn attempt_other(
         // neither its lane nor a later read of them has to hear of it.
         NonEventWriteOutcome::Fenced => {
             refuse_queue_save(write, "an actor has the session");
-            Attempt {
-                done: true,
-                ..Attempt::retry()
-            }
+            Attempt::complete()
         }
         NonEventWriteOutcome::TerminalFailure | NonEventWriteOutcome::SessionInsertConflict => {
             refuse_queue_save(write, "the Store cannot hold it");
