@@ -1207,3 +1207,99 @@ test("a deadline stop the target did not confirm is said in the notification", a
   );
   assert.equal(unconfirmedStop(event, []), event);
 });
+
+test("an agent's idle time and context come from its native transcript", async (t) => {
+  const { tools, state } = await fixture(t);
+  const outputFile = join(state, "..", "a1b2c3.output");
+  await tools.registerAgent({ ...registration, outputFile });
+  assert.equal(await tools.agentIdle("a1b2c3"), null);
+  assert.equal(await tools.agentIdle("foreign"), null);
+  const row = (minutes, usage, type = "assistant") =>
+    JSON.stringify({
+      type,
+      timestamp: new Date(Date.now() - minutes * 60000).toISOString(),
+      message: { usage },
+    });
+  await writeFile(
+    outputFile,
+    [
+      "x".repeat(2 * 1024 * 1024),
+      row(200, { input_tokens: 1 }),
+      row(90, {
+        input_tokens: 2,
+        cache_read_input_tokens: 90000,
+        cache_creation_input_tokens: 1000,
+      }),
+      row(80, { input_tokens: 0 }),
+      row(1, { input_tokens: 5 }, "user"),
+      "",
+    ].join("\n"),
+  );
+  const idle = await tools.agentIdle("a1b2c3");
+  assert.equal(idle.contextTokens, 91002);
+  assert.equal(Math.floor(idle.idleMs / 60000), 90);
+});
+
+test("a resume past the renewal policy is declined once, only for its sender", async () => {
+  const { hooks, api, posts, responses } = await modFixture();
+  const reply = (value) => ({ ok: true, status: 200, text: JSON.stringify(value) });
+  let idle = { idleMs: 75 * 60000, contextTokens: 240000 };
+  let policy = { enabled: true, idle_minutes: 60, min_context_tokens: 80000 };
+  responses.set("/agent-idle", () => reply(idle));
+  responses.set("/hook", () =>
+    reply({
+      hook: {
+        exitCode: 0,
+        stdout: JSON.stringify({
+          result: { content: [{ type: "text", text: JSON.stringify(policy) }] },
+        }),
+      },
+    }),
+  );
+  const resume = (extra = {}) =>
+    hooks
+      .get("agent.spawn")
+      .handler(
+        api,
+        { tool_use_id: "toolu_send", resume: { agentId: "resumed" }, prompt: "more", ...extra },
+        () => ({ model: "native" }),
+      );
+  // SendMessage as native runs it: the spawn event decides inside the call.
+  const send = () =>
+    hooks
+      .get("tool.call")
+      .handler(api, { tool: "SendMessage", to: "resumed", message: "more" }, async () => ({
+        result: await resume(),
+      }));
+  const paths = () => posts.splice(0).map(({ path }) => path);
+
+  const declined = await send();
+  assert.match(declined.result.deny, /idle for 75 minutes.*240k-token.*Start a new Agent/);
+  // The declined agent keeps its recorded answer.
+  assert.deepEqual(paths(), ["/agent-idle", "/hook"]);
+  assert.deepEqual((await send()).result, { model: "native" });
+  assert.deepEqual(paths(), ["/agent-resume"]);
+
+  // A new agent, and one its own background work wakes, never ask.
+  assert.deepEqual(await resume({ resume: undefined }), { model: "native" });
+  assert.deepEqual(await resume({ tool_use_id: "" }), { model: "native" });
+  assert.deepEqual(paths(), []);
+
+  const native = { model: "native" };
+  idle = { idleMs: 59 * 60000, contextTokens: 240000 };
+  assert.deepEqual(await resume(), native);
+  idle = { idleMs: 75 * 60000, contextTokens: 79000 };
+  assert.deepEqual(await resume(), native);
+  idle = { idleMs: 75 * 60000, contextTokens: 240000 };
+  policy = { ...policy, enabled: false };
+  assert.deepEqual(await resume(), native);
+  policy = null;
+  assert.deepEqual(await resume(), native);
+  // An unreadable policy or transcript is never taken as consent.
+  responses.set("/hook", () => ({ ok: false, status: 503, text: "{}" }));
+  assert.deepEqual(await resume(), native);
+  idle = {};
+  posts.length = 0;
+  assert.deepEqual(await resume(), native);
+  assert.deepEqual(paths(), ["/agent-idle"]);
+});

@@ -580,6 +580,7 @@ export const AGENT_OUTPUT_PREFIX = "cowboy-agent://";
 // Registry keys index plain objects; exclude inherited property names.
 export const AGENT_ID = /^(?!(?:__proto__|constructor|prototype)$)[a-zA-Z0-9_-]{1,128}$/;
 const MAX_AGENTS = 512;
+const AGENT_TAIL = 1024 * 1024;
 const MAX_STATE = 2 * 1024 * 1024;
 // Agent answers yield to reads and jobs; the whole file must stay loadable.
 const MAX_AGENT_STATE = 512 * 1024;
@@ -4538,6 +4539,42 @@ Command is still running (ID: ${id}). Read ${TASK_OUTPUT_PREFIX}${id} for its fu
       return () => (this.state.agents = before);
     });
     return true;
+  }
+
+  // How long ago an agent last heard from the model and the context that
+  // request carried, from the tail of its native transcript, so both survive a
+  // restarted session. Null when the transcript does not say.
+  async agentIdle(agentId) {
+    if (typeof agentId !== "string" || !Object.hasOwn(this.state.agents, agentId)) return null;
+    let file;
+    try {
+      file = await open(this.state.agents[agentId].outputFile, "r");
+      const { size } = await file.stat();
+      const length = Math.min(size, AGENT_TAIL);
+      const { buffer, bytesRead } = await file.read(Buffer.alloc(length), 0, length, size - length);
+      const rows = buffer.toString("utf8", 0, bytesRead).split("\n");
+      for (const row of rows.reverse()) {
+        if (!row.includes('"usage"')) continue;
+        let entry;
+        try {
+          entry = JSON.parse(row);
+        } catch {
+          continue; // The tail can start inside a row.
+        }
+        const usage = entry.type === "assistant" ? entry.message?.usage : undefined;
+        const contextTokens =
+          (usage?.input_tokens ?? 0) +
+          (usage?.cache_read_input_tokens ?? 0) +
+          (usage?.cache_creation_input_tokens ?? 0);
+        const idleMs = Date.now() - Date.parse(entry.timestamp);
+        if (contextTokens > 0 && Number.isFinite(idleMs)) return { idleMs, contextTokens };
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      await file?.close();
+    }
   }
 
   // Runtime-local native output files, for exact locator projection only.

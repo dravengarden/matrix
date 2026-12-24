@@ -873,6 +873,56 @@
  "pending_fetch_parent": {
   "parent_turn_ran_during_pending_child_fetch": false
  },
+ "resume_declined": {
+  "resumes": [
+   {
+    "keys": [
+     "background",
+     "cwd",
+     "description",
+     "fork",
+     "model",
+     "name",
+     "parentModel",
+     "permissionMode",
+     "prompt",
+     "provider",
+     "resume",
+     "subagentType",
+     "tool_use_id"
+    ],
+    "by_call": true
+   }
+  ],
+  "parent_read_reason": true,
+  "agent_turns": 1,
+  "notifications": 1
+ },
+ "resume_background_declined": {
+  "resumes": [
+   {
+    "keys": [
+     "background",
+     "cwd",
+     "description",
+     "fork",
+     "model",
+     "name",
+     "parentModel",
+     "permissionMode",
+     "prompt",
+     "provider",
+     "resume",
+     "subagentType",
+     "tool_use_id"
+    ],
+    "by_call": false
+   }
+  ],
+  "parent_read_reason": false,
+  "agent_turns": 1,
+  "notifications": 1
+ },
  "start_api_access": {
   "mod_active": false
  },
