@@ -8,7 +8,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::super::work::{self, Answer, NoticeSource, NoticeState, RoundState, Work, WorkKind};
-use super::items::position;
+use super::items::{has_cmid, position};
 use super::{
     Command, Context, Effect, Event, Item, Kind, LeaseAsk, Origin, Refusal, Stage, State, Turn,
 };
@@ -263,8 +263,29 @@ impl Turn<'_> {
             self.left.untell = Some(notice);
             return;
         }
-        let before = stored
-            .unwrap_or_else(|| Row::new(NoticeState::Withdrawn, reports, self.s.clear_generation));
+        let new = |state| Row::new(state, reports, self.s.clear_generation);
+        let queued = has_cmid(&self.s.queue, &notice);
+        if stored.is_none() && (queued || self.on_its_way(&notice)) {
+            // It came with the session from the Hub, which kept no account of it.
+            let mut row = new(NoticeState::Waiting);
+            row.untold = true;
+            self.s.notices.push(Told {
+                notice: notice.clone(),
+                row,
+                joined: false,
+            });
+            self.left.untell = Some(notice);
+            return;
+        }
+        let before = stored.unwrap_or_else(|| {
+            // The Hub may have sent it.
+            let known = self.accepted(&notice);
+            new(if known {
+                NoticeState::Unconfirmed
+            } else {
+                NoticeState::Withdrawn
+            })
+        });
         let row = Row {
             untold: true,
             reports: before.reports || reports,

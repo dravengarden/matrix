@@ -533,6 +533,36 @@ fn a_notice_whose_message_id_was_used_is_not_told() {
     assert_eq!((world.said("a"), world.sent.len()), (vec![], 0));
 }
 
+/// The Hub kept no account of a prompt that came with the session.
+#[test]
+fn a_prompt_from_before_the_move_is_taken_back_and_never_called_unsent() {
+    // It was sent long ago.
+    let mut world = World::new();
+    world.known.push("c-a".into());
+    world.untell("c-a");
+    assert_eq!(world.said("c-a"), [said(Answer::Late, 1)]);
+    assert_eq!(world.row("c-a"), NoticeState::Unconfirmed);
+
+    // It waits. The Hub gave it another ID than its message.
+    let mut world = World::paused();
+    world.give(prompt("a")).unwrap();
+    world.give(prompt("b")).unwrap();
+    world.untell("c-a");
+    assert_eq!(world.said("c-a"), [said(Answer::Withdrawn, 2)]);
+    assert_eq!(world.queued(), ["b"]);
+    world.untell("c-a");
+    assert_eq!(world.said("c-a"), [said(Answer::Withdrawn, 2)]);
+
+    // It is on its way, and certainly comes back.
+    let mut world = World::new();
+    world.give(prompt("a")).unwrap();
+    world.untell("c-a");
+    assert_eq!(world.said("c-a")[0], said(NoticeState::Sending, 2));
+    world.back(1).unwrap();
+    assert_eq!(world.row("c-a"), NoticeState::Withdrawn);
+    assert!(world.queued().is_empty() && world.sent.len() == 1);
+}
+
 /// The old way to tell was a call, and nobody was told by message.
 #[test]
 fn whoever_asks_by_message_for_the_first_time_hears_the_state() {
