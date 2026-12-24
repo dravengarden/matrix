@@ -19,9 +19,8 @@ async fn the_proof_of_an_account_stop_stays_where_it_is() {
     desk.moves().to_hub(S).await.unwrap();
     assert_eq!(desk.main().await, before);
     for table in ["provider_account_stops", "provider_account_agent_stops"] {
-        let kept = desk
-            .store
-            .texts(&format!("SELECT session_id || value FROM {table}"));
+        let query = format!("SELECT session_id || value FROM {table}");
+        let kept = desk.store.texts(&query);
         assert_eq!(kept.await, [format!("{S}proof")]);
     }
     desk.nothing_left();
