@@ -3,6 +3,9 @@
 //! account's daemon. Every state change that
 //! requires fences writes them in the same transaction, so a fence is never
 //! lost between the durable state and the Machine command.
+//!
+//! All SQL on holds and fences is here. Transactions of other domains read a
+//! hold through [`ReadHold`].
 
 use super::provider_accounts::Registry;
 use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
@@ -102,6 +105,36 @@ fn fence(row: FenceRow) -> Result<Fence> {
         detail: row.5,
         updated_at_ms: row.6,
     })
+}
+
+/// The hold of an account as a transaction of another domain finds it. A state
+/// that this release does not know never opens anything.
+pub(super) struct StoredHold(Option<String>);
+
+impl StoredHold {
+    /// The stored state, if it refuses new units of the account.
+    pub(super) fn refuses_units(self) -> Option<String> {
+        self.0
+            .filter(|state| AccountState::parse(state).is_none_or(AccountState::stops_units))
+    }
+
+    /// Whether the owner blocked the account.
+    pub(super) fn blocked(&self) -> Result<bool> {
+        let Some(state) = &self.0 else {
+            return Ok(false);
+        };
+        let state = AccountState::parse(state).ok_or_else(|| anyhow::anyhow!("unavailable"))?;
+        Ok(state == AccountState::Blocked)
+    }
+}
+
+/// Read a hold on the caller's own transaction. A second connection could
+/// deadlock on `SQLite`.
+pub(super) trait ReadHold {
+    fn hold(&mut self, account_id: &str) -> impl Future<Output = Result<StoredHold>> + Send;
+
+    /// The same, and nobody changes the hold before the transaction ends.
+    fn hold_shared(&mut self, account_id: &str) -> impl Future<Output = Result<StoredHold>> + Send;
 }
 
 const fn action_name(action: AccountFenceAction) -> &'static str {
@@ -216,7 +249,30 @@ fn restored_accounts(
 }
 
 macro_rules! implementation {
-    ($backend:ty, $begin:literal, $db:ty) => {
+    ($backend:ty, $begin:literal, $db:ty, $connection:ty, $for_share:literal) => {
+        impl ReadHold for $connection {
+            async fn hold(&mut self, account_id: &str) -> Result<StoredHold> {
+                let state = sql::query_scalar(
+                    "SELECT state FROM provider_account_controls WHERE account_id = $1",
+                )
+                .bind(account_id)
+                .fetch_optional(self)
+                .await?;
+                Ok(StoredHold(state))
+            }
+
+            async fn hold_shared(&mut self, account_id: &str) -> Result<StoredHold> {
+                let state = sql::query_scalar(concat!(
+                    "SELECT state FROM provider_account_controls WHERE account_id = $1",
+                    $for_share
+                ))
+                .bind(account_id)
+                .fetch_optional(self)
+                .await?;
+                Ok(StoredHold(state))
+            }
+        }
+
         async fn write_control(tx: &mut sqlx::Transaction<'_, $db>, control: &Control) -> Result<()> {
             sql::query(
                 "INSERT INTO provider_account_controls(account_id, owner_user_id, provider_id, \
@@ -590,9 +646,56 @@ macro_rules! implementation {
 
 mod postgres {
     use super::*;
-    implementation!(PostgresStorage, "BEGIN", sqlx::Postgres);
+    implementation!(
+        PostgresStorage,
+        "BEGIN",
+        sqlx::Postgres,
+        sqlx::PgConnection,
+        " FOR SHARE"
+    );
 }
 mod sqlite {
     use super::*;
-    implementation!(SqliteStorage, "BEGIN IMMEDIATE", sqlx::Sqlite);
+    implementation!(
+        SqliteStorage,
+        "BEGIN IMMEDIATE",
+        sqlx::Sqlite,
+        sqlx::SqliteConnection,
+        ""
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unknown_state_opens_nothing() {
+        let hold = |state: &str| StoredHold(Some(state.to_owned()));
+        assert_eq!(hold("made_up").refuses_units().as_deref(), Some("made_up"));
+        assert!(hold("made_up").blocked().is_err());
+        for state in AccountState::ALL {
+            let refused = hold(state.as_str()).refuses_units().is_some();
+            assert_eq!(refused, state.stops_units());
+            let blocked = hold(state.as_str()).blocked().unwrap();
+            assert_eq!(blocked, state == AccountState::Blocked);
+        }
+    }
+
+    /// A statement elsewhere would use the rows a move leaves behind.
+    #[test]
+    fn only_these_files_name_the_hold_tables() {
+        assert_eq!(
+            crate::store::test_table_files::files_naming(&[
+                "provider_account_controls",
+                "provider_account_fences",
+                "provider_account_restores",
+                "provider_account_unobserved_files",
+            ]),
+            [
+                "components/store/src/store/account_controls.rs",
+                "components/store/src/store/copy.rs",
+            ]
+        );
+    }
 }
