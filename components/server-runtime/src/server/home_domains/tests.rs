@@ -18,6 +18,7 @@ use crate::{
     },
 };
 
+mod real_rows;
 mod startup;
 
 /// Those that a person can move back. The deliveries have tests of their own
