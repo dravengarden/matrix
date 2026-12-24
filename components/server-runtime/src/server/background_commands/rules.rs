@@ -120,7 +120,7 @@ mod tests {
             session_id: "s".into(),
             owner_user_id: "owner".into(),
             provider_account_id: String::new(),
-            target_machine_id: "hawk".into(),
+            target_machine_id: "host-b".into(),
             operation_id: "o".into(),
             args_hash: "h".into(),
             expected_clear_generation: None,

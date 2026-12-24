@@ -91,7 +91,7 @@ async fn requested(
             let new = NewBrowser {
                 browser_id: id.into(),
                 label: format!("b{step}"),
-                machine_id: "hawk".into(),
+                machine_id: "host-b".into(),
                 instance_id: "i".into(),
                 start_url: URL.filter(|_| rng.gen_bool(0.7)).map(Into::into),
                 folder_id: None,
