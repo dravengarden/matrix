@@ -20,6 +20,7 @@ use crate::store::notices::watches::{MOST, WatchTables};
 const ACTOR: &str = "notices:s";
 const SESSION: &str = "session:s";
 
+mod calls;
 mod tasks;
 
 struct FakeSession;
@@ -72,6 +73,8 @@ enum Does {
         nth: usize,
     },
     Clear,
+    /// The worker that was to get this notice is lost.
+    Lose(String),
 }
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -176,6 +179,20 @@ impl Sessions {
         })
     }
 
+    fn lose(&mut self, notice: String) -> Option<Report> {
+        let held = self.notices.get_mut(&notice)?;
+        if !matches!(held.state, NoticeState::Waiting | NoticeState::Sending) {
+            return None;
+        }
+        held.set(NoticeState::Unconfirmed);
+        self.sent.push(notice.clone());
+        Some(Report::State {
+            state: held.state,
+            revision: held.revision,
+            notice,
+        })
+    }
+
     fn clear(&mut self) -> Vec<Report> {
         self.clear_generation += 1;
         let waiting = self.notices.iter_mut();
@@ -228,8 +245,10 @@ impl RustActor for FakeSession {
                 all.advance(how, nth).into_iter().collect()
             }
             ActorInput::Command(Does::Clear) => all.clear(),
+            ActorInput::Command(Does::Lose(notice)) => all.lose(notice).into_iter().collect(),
             ActorInput::Delivered(Delivered::Message { from, payload }) => {
-                assert!(from.starts_with("notices:") || from.starts_with("task:"));
+                let known = ["notices:", "task:", "call:"];
+                assert!(known.iter().any(|prefix| from.starts_with(prefix)));
                 let Message { operation, command } = serde_json::from_value(payload)?;
                 assert_eq!(operation, command.operation_id(&id));
                 let answer = if all.taken.contains(&operation) {

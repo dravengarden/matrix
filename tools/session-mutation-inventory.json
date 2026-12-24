@@ -1620,6 +1620,10 @@
     "sql:insert_into:managed_call_approvals": 1,
     "sql:update:managed_call_approvals": 8
   },
+  "components/store/src/store/managed_calls/ledger.rs": {
+    "call:move_calls_as": 2,
+    "call:move_domain": 1
+  },
   "components/store/src/store/managed_calls/notice_delivery.rs": {
     "call:update_pending": 2,
     "call:update_pending_consuming_wakeup": 1,

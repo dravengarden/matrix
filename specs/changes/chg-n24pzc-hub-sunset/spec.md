@@ -1997,7 +1997,7 @@ from the live database of 2026-12-23. Paths below `store/` mean
 
 | Tables | Rows | Goes to |
 | --- | --- | --- |
-| `managed_agent_calls` | 823, all ended. A document has 16 KB on average and 116 KB at most | `call:<id>`. Request and result are Objects; what is left fits in 8 KiB |
+| `managed_agent_calls` | 823, all ended. A document has 16 KB on average and 116 KB at most | `call:<id>`, as a Core row with the documents of today. The state of the actor stays empty |
 | `managed_call_approvals`, `managed_call_approval_revisions` | 0 | `call:<id>`, as the state before `queued` |
 | `managed_review_inputs`, `managed_review_sources` | 312, 312 | A Core row, input identity → call |
 | `managed_call_notices`, `peer_notices`, `approval_notices`, `background_command_notices` | 812, 559, 0, 37, all settled | A row in the queue of the `session:<id>` that is told |
@@ -2640,6 +2640,63 @@ Before it is switched on:
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/tasks.rs::a_task_speaks_for_itself`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/tasks/browsers.rs::a_browser_does_what_it_does_today`
 
+##### The actor `call:<id>`
+
+Built, and not in use: no Home has it, and no release reads or writes format 17
+yet. The code is `components/server-runtime/src/server/call_actor.rs`, the rows are
+`components/store/src/store/managed_calls/ledger.rs`, and the decisions that today's
+code shares are in `managed_calls/rules.rs`.
+
+- **It only records.** The host runs the call as today and says what happened. The
+  actor has no effects and no wakes, so it can never prompt, launch or ask again. An
+  unknown outcome stays as it is until the host or a person says more.
+- **A change names what it saw:** revision and digest of the call. If the call is
+  different now, nothing changes and the caller hears `stale`. Several steps commit
+  together or not at all. The rules are `Record::accepts`, as today.
+- **The end is one commit:** the result, the message to `notices:<parent>`, the end of
+  the parent's lease (with the notice if there is one) and of the child's lease, and
+  the push for the owner. Today the row for the push is written into the outbox of the
+  main Store. Here it is a row in `core_calls_occurrences`, and the notifications have
+  to take it from there.
+- **An admission** needs both leases. The same request again gets the first call. A
+  child has one active call. A refusal writes nothing.
+- **Review inputs** are reserved in the turn of the review and read again in its
+  commit. If two reviews ask at once, the later one is refused and asks again.
+- **Reading the result** takes the notice back once.
+- **A clear** hides the same calls as today. A call that still runs gets the new clear
+  generation, because its parent hears of the end today too. An earlier version of
+  this plan said that such a notice is dropped. That would have changed what users
+  see.
+- **Documents stay in the row,** not in Objects. A change replaces them together with
+  the revision, readers need no second lookup, and all calls together have about
+  13 MB. A result of 1 MiB was tested.
+
+What moves with format 17: calls, review inputs and their sources, with the bytes of
+their documents. The move is refused while a call is not over. Afterwards the main
+Store takes no new row and no change.
+
+Before it is switched on:
+
+1. Formats 13 (sessions) and 14 (notices), and the leases of both sessions (Slice 3).
+2. **A moment without an open call.** On a busy host there may be none. The other way
+   is in "Move and return": old calls end in the old tables, new ones start as actors.
+   It needs readers that merge both. Which one to build is not decided.
+3. The runner, the coordinator, cancel, `result` and the list use the actor. Clear and
+   purge do too.
+4. The notifications take the ends from the ledger. `Take` may be repeated.
+5. These readers of the old tables read the ledger: `session_work`, the audit's
+   `completed-calls`, Evals, retained session IDs and artifacts, purges of native
+   conversations, the cards, the open calls of the cache advice, and the call anchors.
+6. Approvals (`managed_call_approvals`) and route receipts are not part of it yet. An
+   approval is granted before its call exists, and its last step looks for the call in
+   the main Store.
+
+- Verified-by: `test:components/store/src/store/managed_calls/ledger/tests.rs::only_ended_calls_move`
+- Verified-by: `test:components/store/src/store/managed_calls/ledger/tests.rs::the_commit_looks_again`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/calls.rs::a_call_does_what_it_does_today`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/calls.rs::a_call_outlives_a_clear`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/calls.rs::a_call_speaks_for_itself`
+
 #### Crash points
 
 | The Controller stops after | State | What a start does |
@@ -2655,7 +2712,7 @@ Before it is switched on:
 | Result read by the parent while the notice waits | One turn: read and withdrawn | Nothing |
 | Cancel stored in the call, not at the child | Message waits | Delivers it. If the prompt still waits in the queue, the child removes it and says "never started" |
 | Start of a background command, no answer | Effect unknown | Asks the Machine by command ID, as `background_commands/reconcile.rs` does. It never starts a second one |
-| Clear of the parent before the result | Older clear generation in the call | The result is stored; the notice is recorded as read |
+| Clear of the parent before the result | The call gets the new clear generation | The result is stored, and the parent is told, as today |
 
 The unclear case of today, "claimed but not confirmed", exists in only one place
 afterwards: a prompt with `MayHaveSent`.

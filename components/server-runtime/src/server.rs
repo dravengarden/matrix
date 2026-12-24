@@ -17,6 +17,7 @@ pub mod artifact_browser;
 pub mod automations;
 pub mod background_commands;
 pub mod cache_metrics_api;
+pub mod call_actor;
 pub mod capability_exposure;
 pub mod catalog;
 pub mod codex_models;

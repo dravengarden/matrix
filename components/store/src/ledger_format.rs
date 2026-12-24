@@ -57,7 +57,10 @@ pub const WATCHES: u32 = 15;
 /// Background commands and standalone browsers are in the ledger. They move
 /// after the notices and sessions, which they send messages to.
 pub const TASKS: u32 = 16;
-// 17 is for calls, 18 for workflows.
+/// Managed calls and the review inputs that they reserve are in the ledger. They
+/// move after the notices and sessions, which they send messages to.
+pub const CALLS: u32 = 17;
+// 18 is for workflows.
 
 /// The newest format this release reads.
 pub const READER: u32 = EXPERIMENTS;

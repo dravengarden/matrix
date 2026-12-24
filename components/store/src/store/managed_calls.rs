@@ -2,6 +2,7 @@
 
 mod approvals;
 mod history;
+pub mod ledger;
 mod notice_delivery;
 mod peer_approval_notices;
 pub mod rules;

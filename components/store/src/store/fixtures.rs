@@ -514,3 +514,98 @@ pub(crate) fn random_notice_echoes(
         })
         .collect()
 }
+
+use crate::managed_calls::{
+    Request,
+    lifecycle::{CallError, Placement, Record, State},
+};
+
+/// A review that nobody has started yet. `parent`, `call`, `child` and `request`
+/// are IDs.
+///
+/// # Panics
+/// When these make no valid request.
+#[must_use]
+pub fn managed_call(
+    [parent, call, child, request]: [&str; 4],
+    instruction: &str,
+    notify: bool,
+    now_ms: i64,
+) -> (Record, Request) {
+    let mut labels = serde_json::json!({});
+    if notify {
+        labels["notify"] = "parent".into();
+    }
+    let request = serde_json::json!({
+        "schema": 1, "request_id": request, "purpose": "review", "instruction": instruction,
+        "context": {"scope": "current-worktree"}, "access": "read-only",
+        "conversation": {"mode": "fresh"}, "labels": labels,
+    });
+    let request = Request::parse(request.to_string().as_bytes()).expect("a valid request");
+    let record = Record {
+        schema: 1,
+        call_id: call.into(),
+        request_id: request.request_id.clone(),
+        request_digest: request.digest(),
+        provider: "codex".into(),
+        purpose: request.purpose,
+        access: request.access,
+        labels: request.labels.clone(),
+        placement: Placement {
+            service_id: "svc-1".into(),
+            parent_session_id: parent.into(),
+            parent_revision: "r1".into(),
+            machine_id: "hawk".into(),
+            workspace_id: "project".into(),
+            cwd: "/workspace".into(),
+        },
+        child_session_id: child.into(),
+        state: State::Queued,
+        revision: 1,
+        created_at_ms: now_ms,
+        updated_at_ms: now_ms,
+        started_at_ms: None,
+        finished_at_ms: None,
+        configuration: None,
+        provider_account_id: None,
+        input_revision: None,
+        result: None,
+        runtime_machine_id: None,
+        provider_version: None,
+        provider_generation_digest: None,
+        child_cursor: None,
+        input_files: Vec::new(),
+        cancel_requested_at_ms: None,
+        error: None,
+        preset: None,
+        selection: None,
+    };
+    (record, request)
+}
+
+/// The same call one step later. Whether it may go there is not checked.
+#[must_use]
+pub fn managed_call_in(record: &Record, state: State, now_ms: i64) -> Record {
+    let mut next = record.clone();
+    next.state = state;
+    next.revision += 1;
+    next.updated_at_ms = now_ms.max(record.updated_at_ms);
+    if state.terminal() {
+        next.finished_at_ms = Some(next.updated_at_ms);
+    }
+    match state {
+        State::Running => {
+            next.started_at_ms = next.started_at_ms.or(Some(next.updated_at_ms));
+        }
+        State::Completed => {
+            next.input_revision = Some(format!("sha256:{}", "a".repeat(64)));
+            next.result = Some(serde_json::json!({
+                "text": "done",
+                "structured": {"review_complete": now_ms % 2 == 0, "verdict": "approve", "findings": []},
+            }));
+        }
+        State::Failed => next.error = Some(CallError::new("provider_error", None)),
+        _ => {}
+    }
+    next
+}

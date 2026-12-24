@@ -13,6 +13,7 @@ use anyhow::{Context as _, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
 use super::{
+    call_actor,
     managed_calls::moved_session::{Settled, settled, told},
     task_actor,
 };
@@ -25,7 +26,7 @@ use crate::store::notices::{
 };
 use crate::store::{NoticeDeliveryState as State, Store};
 
-const PREFIX: &str = "notices:";
+pub const PREFIX: &str = "notices:";
 const SESSION: &str = "session:";
 /// The library decides about a session it holds after 10 s at most.
 const HELD_MS: i64 = 2_000;
@@ -293,11 +294,14 @@ fn session(call: ActorCall<'_>) -> Result<&str> {
 fn by_producer(input: ActorInput<Command>) -> Result<ActorInput<Command>> {
     Ok(match input {
         ActorInput::Delivered(Delivered::Message { from, payload })
-            if from.starts_with(task_actor::PREFIX) =>
+            if [task_actor::PREFIX, call_actor::PREFIX]
+                .iter()
+                .any(|prefix| from.starts_with(prefix)) =>
         {
             let command = Command::deserialize(payload)?;
             ensure!(
-                task_actor::commands::may_say(&from, &command),
+                task_actor::commands::may_say(&from, &command)
+                    || call_actor::may_say(&from, &command),
                 "{from} speaks about other work"
             );
             ActorInput::Command(command)
