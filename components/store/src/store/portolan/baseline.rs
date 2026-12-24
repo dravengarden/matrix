@@ -183,7 +183,11 @@ pub(super) fn changes(
     let mut changes = Vec::new();
     for (key, raw) in index(documents)? {
         let old = previous.remove(&key);
-        if old.as_ref() == Some(&raw) {
+        // As values: two writers of a kind may order the fields differently.
+        if let Some(old) = &old
+            && (*old == raw
+                || serde_json::from_str::<Value>(old)? == serde_json::from_str::<Value>(&raw)?)
+        {
             continue;
         }
         let projection = (key.0, raw);
@@ -268,6 +272,27 @@ fn capture_gap_requires_explicit_reconciliation() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A change of a browser's preferences and a start write them differently.
+    #[test]
+    fn the_order_of_fields_is_no_change() {
+        let owned = |raw: &str| vec![("a".to_owned(), raw.to_owned())];
+        let written =
+            owned(r#"{"kind":"notifications","id":"n","version":1,"fields":{"failed":true}}"#);
+        let compared = |raw| {
+            changes(
+                written.clone(),
+                owned(raw),
+                &std::collections::BTreeSet::new(),
+                false,
+            )
+        };
+        let same = r#"{"version":1,"kind":"notifications","id":"n","fields":{"failed":true}}"#;
+        assert!(compared(same).unwrap().is_empty());
+        let other = r#"{"version":1,"kind":"notifications","id":"n","fields":{"failed":false}}"#;
+        assert!(compared(other).is_err());
+    }
+
     use crate::store::{Store, policy_profiles::EffectivePolicy, reader_floor::AgentRevision};
 
     #[tokio::test]
