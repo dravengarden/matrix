@@ -1985,6 +1985,18 @@
     "sql:insert_into:session_pinned_docs": 1,
     "sql:update:session_pinned_docs": 4
   },
+  "components/store/src/store/session_pinned_docs/sequence.rs": {
+    "call:clear_sidebar_folder_for_pinned_docs": 1,
+    "call:create_or_update_pinned_doc_preview": 1,
+    "call:delete_pinned_doc": 1,
+    "call:delete_session": 1,
+    "call:insert_session": 1,
+    "call:insert_user": 1,
+    "call:purge_deleted": 1,
+    "call:purge_expired_unpinned_docs": 1,
+    "call:update_pinned_doc_placement": 1,
+    "call:upsert_event_batch": 1
+  },
   "components/store/src/store/session_trash.rs": {
     "call:set_sessions_trashed": 2,
     "call:trash_idle_sessions": 2,

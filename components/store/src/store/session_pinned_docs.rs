@@ -13,6 +13,9 @@ use super::transcripts::{Find, Kind};
 use super::{NullableFieldUpdate, StorageBackend, Store, observed_sql as sql};
 
 mod queries;
+#[cfg(any(test, feature = "test-support"))]
+#[allow(clippy::unwrap_used)]
+pub mod sequence;
 
 pub(super) use queries::{purge_session_pins_pg, purge_session_pins_sqlite};
 
