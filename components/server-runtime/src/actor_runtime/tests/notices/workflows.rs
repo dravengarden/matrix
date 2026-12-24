@@ -568,7 +568,7 @@ impl Pair {
                 };
                 host.turn_reply(&turn, None).await?;
                 for (id, _) in self.all.iter().filter(|(_, of)| *of == parent) {
-                    let op = format!("cleared/{}", self.turns);
+                    let op = format!("cleared/{id}/{}", self.turns);
                     say(host, &op, id, self.at_ms, &Step::Cleared).await?;
                 }
             }
