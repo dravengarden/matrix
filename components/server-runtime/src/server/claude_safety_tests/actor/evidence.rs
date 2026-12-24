@@ -260,6 +260,11 @@ async fn the_next_process_finds_that_a_prompt_arrived() {
         }
         actors.stage("s", None).await;
         settle(&actors).await;
+        // Nobody waits for the report of the status.
+        until("the actor hears that its worker is idle", || {
+            state(&actors.host, "s").status == Status::Running
+        })
+        .await;
         let after = state(&actors.host, "s");
         assert!(after.flight.free(), "{before}");
         assert_eq!((after.queue.len(), after.drafts.len()), (0, 0), "{before}");
