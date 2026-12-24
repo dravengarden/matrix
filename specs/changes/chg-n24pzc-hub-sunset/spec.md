@@ -1527,16 +1527,13 @@ folder: it must not read or repair that table. What an earlier change still owes
 is repaired before the folders are imported. The preview of a replacement and the
 list that is published afterwards come from `library` too.
 
-These tests do not exist yet; they come with the folders in `library`:
-
-- An operation ID that comes back with another digest gets `agent_conflict`, before
-  and after the first one has ended, and changes no folder.
-- After a second try with a new agent ID the folders name the agent of the receipt.
-- A request dropped while the agent transaction is held open, which then commits:
-  the operation stays open until then, and the folders get the new agent. If the
-  transaction rolls back, the operation ends and no folder changes.
-- A kill after each of the three steps, and between the commit of the agent and
-  step 3: after the start, agent and folders agree.
+The step is `store/library/agents.rs` and `server/library/agent_folders.rs`.
+Nothing calls it yet. One operation is open at a time in a Home. An operation
+that ended without a receipt does not use up its ID, so the user can try again.
+While the main Store has the mark "moved", replacing or archiving without the
+list of `library` is refused with `library_moved`: the old rows never decide.
+The switch settles what a change still owes, and keeps the copy of the catalog
+locked (`catalog_copy`) until the folders are read.
 
 **What B needs from the session side.** One interface, answered by the Hub now
 and by the session actors later:
@@ -1716,6 +1713,14 @@ Claude session sends the same single stop to its idle worker as today.
 - Verified-by: `test:components/server-runtime/src/server/library/tests/fence.rs::the_way_back_returns_every_row`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/fence.rs::a_killed_way_back_loses_nothing_and_can_be_repeated`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/fence.rs::a_difference_leaves_the_library_in_the_ledger`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/agents.rs::a_replacement_changes_the_same_folders_as_today`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/agents.rs::an_operation_id_stands_for_one_request`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/agents.rs::a_refused_replacement_changes_no_folder_and_can_be_tried_again`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/agents.rs::a_live_replacement_is_never_ended_by_another`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/agents.rs::nothing_changes_a_folder_while_it_is_held`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/agents.rs::only_an_agent_without_folders_is_archived`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/agents.rs::an_early_folder_gets_its_agent_once`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/agents.rs::a_kill_leaves_agent_and_folders_in_agreement`
 - Verified-by: `test:components/store/src/store/storage_contract_tests/session_reservations.rs::sqlite_a_hold_writes_todays_marks_and_an_abort_removes_them`
 - Verified-by: `test:components/store/src/store/storage_contract_tests/session_reservations.rs::sqlite_two_operations_never_hold_one_session`
 - Verified-by: `test:components/store/src/store/storage_contract_tests/session_reservations.rs::sqlite_work_refuses_a_hold`
