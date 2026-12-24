@@ -4,4 +4,5 @@
 //! the transcript. Nothing in production uses this yet.
 pub mod ledger;
 pub mod rules;
+pub mod start;
 pub mod watches;

@@ -204,7 +204,10 @@ async fn prepare(start: &Start, host: &Arc<Host>, dir: &Path) -> Result<()> {
     store
         .connect_calls(ledger, Arc::new(Commands::new(Arc::clone(host))))
         .await?;
-    store.move_notices_for_test(dir, ledger, &floor).await
+    let hold = store.hold_notices()?;
+    store
+        .move_notices_for_test(&hold, dir, ledger, &floor)
+        .await
 }
 
 async fn import(start: &Start, host: &Host, dir: &Path) -> Result<()> {

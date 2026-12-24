@@ -366,6 +366,10 @@ async fn recover_unsettled_notices(state: &Arc<AppState>) -> Vec<NoticeId> {
             state.background_commands.note_session_active(&session_id);
         }
     }
+    // The recovery of the calls does it for all notices that the actors have.
+    if !matches!(store.notices_tell_themselves().await, Ok(false)) {
+        return waiting;
+    }
     let mut cursor: Option<(i64, String)> = None;
     loop {
         let after = cursor.as_ref().map(|(ts, id)| (*ts, id.as_str()));

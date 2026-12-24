@@ -165,7 +165,7 @@ pub(in crate::store) struct Places {
     pub(super) receipts: Place<ReceiptTables>,
     pub(super) experiments: Place<ExperimentTables>,
     pub(super) catalog: super::agents::home::place::Catalog,
-    pub(super) notices: Place<super::notices::ledger::NoticeTables>,
+    pub(super) notices: super::notices::start::Notices,
     pub(super) watches: Place<super::notices::watches::WatchTables>,
     pub(super) tasks: Place<super::tasks::TaskTables>,
     pub(super) calls: super::managed_calls::place::Calls,

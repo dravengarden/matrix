@@ -18,10 +18,12 @@ use super::{
     task_actor,
 };
 use crate::actor_ledger::Connection;
+use crate::agent_model::NoticeKind;
 use crate::actor_runtime::{ActorCall, ActorInput, Decision, Delivered, RustActor};
 use crate::store::notices::{
-    ledger::{self as rows, Entry, NoticeTables},
+    ledger::{self as rows, Entry, Left, NoticeTables},
     rules::{Answers, Notice, Question, Step, project},
+    start::Verdict,
     watches::{self as watch_rows, Watch, WatchTables},
 };
 use crate::store::{NoticeDeliveryState as State, Store};
@@ -87,6 +89,13 @@ pub enum Command {
         /// behind them.
         over: Vec<String>,
     },
+    /// What the recovery of a start has decided about a notice that the last
+    /// Controller left open. Only as long as it is as it was `seen`.
+    Decide {
+        notice: String,
+        seen: Notice,
+        verdict: Verdict,
+    },
     /// The conversation was cleared, and has this generation now.
     Clear {
         clear_generation: u64,
@@ -106,6 +115,8 @@ pub enum Reply {
     },
     /// Nothing was changed: there are as many watches as there may be.
     Full,
+    /// Nothing was changed: the notice is not as it was seen, or was decided about.
+    Stale,
 }
 
 /// What the actor says to `session:<id>`. The operation ID is the one of the
@@ -216,9 +227,11 @@ impl RustActor for NoticeActor {
         }
         let one = |notice: &str| Ok(Facts::One(rows::one(db, session, notice)?));
         match input {
-            ActorInput::Command(Command::Tell { notice, .. } | Command::Untell { notice, .. }) => {
-                one(notice)
-            }
+            ActorInput::Command(
+                Command::Tell { notice, .. }
+                | Command::Untell { notice, .. }
+                | Command::Decide { notice, .. },
+            ) => one(notice),
             ActorInput::Command(Command::Follow { .. } | Command::Clear { .. }) => {
                 Ok(Facts::Following(rows::following(db, session)?))
             }
@@ -259,6 +272,10 @@ impl RustActor for NoticeActor {
                 }),
                 Facts::One(entry),
             ) => turn.untell(notice, subject, because, entry)?,
+            (
+                ActorInput::Command(Command::Decide { seen, verdict, .. }),
+                Facts::One(entry),
+            ) => turn.decide(entry.context("unknown notice")?, &seen, verdict)?,
             (ActorInput::Command(follow @ Command::Follow { .. }), Facts::Following(entries)) => {
                 turn.follow(follow, entries)?;
             }
@@ -415,6 +432,9 @@ impl<'a> Turn<'a> {
                 after.notice.known(because.end().1);
             }
         }
+        if !matches!(after.notice.state, State::Enqueued | State::Accepted) {
+            after.left = None;
+        }
         if *before != after {
             self.changes.push(Change::Update(after));
         }
@@ -506,10 +526,51 @@ impl<'a> Turn<'a> {
         if before.notice.state != State::Consumed {
             self.update(&before, entry)?;
         }
-        if open {
+        // The session does not know one that the last Controller handed out, so it
+        // would say that it never left. The recovery ends that one.
+        if open && before.left != Some(Left::HandedOut) {
             self.say(ToSession::Untell { notice })?;
         }
         Ok(())
+    }
+
+    /// Sends the one message that is due, or nothing.
+    fn decide(&mut self, before: Entry, seen: &Notice, verdict: Verdict) -> Result<()> {
+        if before.left.is_none() || before.notice != *seen {
+            self.out.reply = Reply::Stale;
+            return Ok(());
+        }
+        let mut entry = before.clone();
+        match verdict {
+            Verdict::Is { notice } => {
+                ensure!(
+                    notice.delivery == seen.delivery && notice.state != State::Enqueued,
+                    "this does not say what became of it"
+                );
+                entry.notice = notice;
+                entry.left = Some(Left::Arrived);
+            }
+            Verdict::Tell {
+                text,
+                clear_generation,
+            } => {
+                ensure!(before.left == Some(Left::Unsent), "a worker may have it");
+                entry.left = None;
+                // Taken back already: the session is asked, and its answer ends it.
+                if entry.withdraw.is_none() {
+                    let tell = ToSession::Tell {
+                        notice: entry.id.clone(),
+                        text,
+                        source: source(&entry.id)?,
+                        clear_generation,
+                        ends: None,
+                    };
+                    entry.tell = Some(serde_json::to_string(&tell)?);
+                    self.say(tell)?;
+                }
+            }
+        }
+        self.update(&before, entry)
     }
 
     fn follow(&mut self, command: Command, entries: Vec<Entry>) -> Result<()> {
@@ -699,6 +760,18 @@ fn after(mut entry: Entry, state: NoticeState) -> Result<(Entry, Option<String>)
     Ok((entry, tell.filter(|_| state == NoticeState::Withdrawn)))
 }
 
+/// Who the agent hears an imported notice from.
+fn source(notice: &str) -> Result<NoticeSource> {
+    Ok(match NoticeKind::from_cmid(notice) {
+        Some(NoticeKind::Call) => NoticeSource::ManagedCall,
+        Some(NoticeKind::BackgroundCommand) => NoticeSource::BackgroundCommand,
+        Some(NoticeKind::Workflow) => NoticeSource::Workflow,
+        Some(NoticeKind::Peer) => NoticeSource::SessionNotice,
+        Some(NoticeKind::Approval) => NoticeSource::ApprovalNotice,
+        Some(NoticeKind::Subagent | NoticeKind::Swarm) | None => bail!("{notice} does not move"),
+    })
+}
+
 fn new(notice: String, subject: String) -> Entry {
     Entry {
         notice: Notice {
@@ -713,6 +786,7 @@ fn new(notice: String, subject: String) -> Entry {
         withdraw: None,
         turn_over: false,
         revision: 0,
+        left: None,
     }
 }
 
@@ -747,7 +821,7 @@ pub async fn follow(
                 Reply::Ask { questions } => {
                     known.extend(store.answer_notice_questions(session, &questions).await?);
                 }
-                Reply::Full => bail!("a transcript adds no watch"),
+                other => bail!("a transcript does not lead to {other:?}"),
             }
         }
         from = page.next;

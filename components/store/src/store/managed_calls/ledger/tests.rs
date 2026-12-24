@@ -190,7 +190,10 @@ async fn same_answers(store: &Store, ledger: &Ledger, all: &[Record]) {
 async fn notices_first(store: &Store, path: &Path, ledger: &Ledger, floor: &Path) {
     let settled = "UPDATE managed_call_notices SET state='consumed'";
     store.execute_for_test(settled).await.unwrap();
-    let moved = store.move_notices_for_test(path, ledger, floor).await;
+    let hold = store.hold_notices().unwrap();
+    let moved = store
+        .move_notices_for_test(&hold, path, ledger, floor)
+        .await;
     moved.unwrap();
 }
 

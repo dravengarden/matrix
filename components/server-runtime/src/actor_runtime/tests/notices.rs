@@ -1,6 +1,11 @@
 //! The notices and watches of a session beside a made-up session, over a real ledger. The
 //! made-up one keeps the contract of `matrix_session_rules::work`.
 use std::collections::{BTreeMap, BTreeSet};
+use std::pin::Pin;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 
 use rand::{Rng as _, SeedableRng as _, rngs::StdRng};
 use serde::Deserialize;
@@ -15,6 +20,7 @@ use crate::server::notice_actor::{Because, Command, Message, NoticeActor, Notice
 use crate::store::NoticeDeliveryState as State;
 use crate::store::notices::ledger::{self as rows, Entry, NoticeTables};
 use crate::store::notices::rules::Step;
+use crate::store::notices::start::{NoticeCommands, Verdict};
 use crate::store::notices::watches::{MOST, WatchTables};
 
 const ACTOR: &str = "notices:s";
@@ -316,6 +322,34 @@ async fn session_does(host: &Host, op: &str, does: Does) -> Result<()> {
     };
     host.turn_reply(&turn, None).await?;
     Ok(())
+}
+
+type Said<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
+
+/// The way from the Store to the actors.
+pub(crate) struct Decides(pub(crate) Arc<Host>, pub(crate) AtomicUsize);
+
+impl NoticeCommands for Decides {
+    fn decide<'a>(
+        &'a self,
+        open: &'a rows::Open,
+        verdict: Verdict,
+    ) -> Said<'a, bool> {
+        let command = Command::Decide {
+            notice: open.entry.id.clone(),
+            seen: open.entry.notice.clone(),
+            verdict,
+        };
+        Box::pin(async move { Ok(self.give(&open.session, &command).await? == Reply::Done) })
+    }
+}
+
+impl Decides {
+    pub(crate) async fn give(&self, session: &str, command: &Command) -> Result<Reply> {
+        let turn = self.1.fetch_add(1, Ordering::Relaxed);
+        let actor = format!("notices:{session}");
+        give_to(&self.0, &actor, &format!("decide/{turn}"), command).await
+    }
 }
 
 /// Nothing is left to deliver, and no wake is waited for.

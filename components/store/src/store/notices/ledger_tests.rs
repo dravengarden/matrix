@@ -1,4 +1,4 @@
-//! The import of the settled notices, and what holds the main Store back.
+//! The import of the notices, and what holds the main Store back.
 use std::path::{Path, PathBuf};
 
 use super::*;
@@ -12,6 +12,7 @@ struct Host {
     store: Store,
     db: Connection,
     ledger: Ledger,
+    hold: NoticeHold,
 }
 
 fn floor(dir: &Path, reader: u32) -> PathBuf {
@@ -59,6 +60,7 @@ impl Host {
         let writer = HomeWriter::open(&home, 10, 1024, Startup::Live, evidence).unwrap();
         Self {
             dir,
+            hold: store.hold_notices().unwrap(),
             store,
             db,
             ledger: Ledger::start(writer),
@@ -69,7 +71,7 @@ impl Host {
         let floor = self.dir.path().join("floor");
         let home = self.dir.path().join("home");
         self.store
-            .move_notices_for_test(&home, &self.ledger, &floor)
+            .move_notices_for_test(&self.hold, &home, &self.ledger, &floor)
             .await
     }
 
@@ -152,22 +154,135 @@ async fn settled_notices_move_with_every_column() {
     host.move_there().await.unwrap();
 }
 
+/// Open notices of every kind, in each of the three ways.
+const OPEN: &str = "
+    UPDATE managed_call_notices SET state='enqueued', reason=NULL, echo_seq=NULL,
+        dispatch_started_at_ms=7 WHERE call_id='a';
+    UPDATE managed_call_notices SET state='accepted', reason=NULL, echo_seq=6
+        WHERE call_id='b';
+    UPDATE background_command_notices SET state='enqueued', reason=NULL;
+    UPDATE workflow_notices SET state='enqueued', reason=NULL, notice_text='flow';
+    UPDATE peer_notices SET state='enqueued', reason=NULL, echo_seq=NULL, delivery_cmid=NULL;
+    INSERT INTO approval_notices(completion_id,approval_id,parent_session_id,outcome,
+        clear_generation,state,notice_text,created_at_ms,updated_at_ms)
+    VALUES ('approval-notice:x','x','s','declined',0,'enqueued','declined',1,1);";
+
 #[tokio::test]
-async fn an_open_notice_ends_where_it_began() {
+async fn open_notices_move_as_they_are() {
     let host = Host::new().await;
-    for state in ["enqueued", "accepted", "pending_sync"] {
-        host.db
-            .execute("UPDATE workflow_notices SET state=?, reason=NULL", [state])
-            .unwrap();
-        let error = host.move_there().await.unwrap_err();
-        assert!(format!("{error:#}").contains("not settled"), "{error:#}");
-        assert_eq!(host.writable(), [true, true], "{state}");
+    host.db.execute_batch(OPEN).unwrap();
+    let main = NoticeTables::read_main(&host.store).await.unwrap();
+    for _ in 0..2 {
+        host.move_there().await.unwrap();
+        assert!(host.ledger.read(NoticeTables::read).unwrap() == main);
     }
+    let open = host.ledger.read(left).unwrap();
+    let as_left: Vec<_> = open
+        .iter()
+        .map(|one| (one.entry.id.as_str(), one.entry.left.unwrap()))
+        .collect();
+    assert_eq!(
+        as_left,
+        [
+            ("approval-notice:x", Left::Unsent),
+            ("call-notice:a", Left::HandedOut),
+            ("call-notice:b", Left::Arrived),
+            ("bg-command-notice:c", Left::Unsent),
+            ("workflow-notice:w", Left::Unsent),
+            ("session-notice:p", Left::Unsent),
+        ]
+    );
+    for one in &open {
+        // Nothing is waiting to be said, and nothing says that it was.
+        assert_eq!((&one.entry.tell, one.entry.revision), (&None, 0));
+        let decided = decided_there(&host, &one.entry.notice.delivery);
+        assert!(!decided, "{}", one.entry.id);
+    }
+    assert_eq!(open[3].old("notice_text"), "done \"c\"");
+    assert_eq!(open[3].old("clear_generation"), 4);
+    assert_eq!(open[1].old("dispatch_started_at_ms"), 7);
+}
+
+fn decided_there(host: &Host, delivery: &str) -> bool {
+    host.ledger.read(|db| decided(db, "s", delivery)).unwrap()
+}
+
+/// One that the actor cannot continue exactly keeps all of them where they are.
+#[tokio::test]
+async fn a_notice_that_does_not_fit_keeps_all_in_the_main_store() {
+    for (what, change) in [
+        (
+            "a tool still waits for it",
+            "UPDATE workflow_notices SET state='pending_sync', reason=NULL",
+        ),
+        (
+            "accepted without an echo",
+            "UPDATE managed_call_notices SET state='accepted', reason=NULL, echo_seq=NULL",
+        ),
+        (
+            "echoed, but waiting",
+            "UPDATE peer_notices SET state='enqueued', reason=NULL, echo_seq=4",
+        ),
+        (
+            "waiting for a reason",
+            "UPDATE background_command_notices SET state='enqueued'",
+        ),
+        (
+            "half a claim",
+            "UPDATE background_command_notices SET state='enqueued', reason=NULL,
+                 dispatch_command_id='cmd'",
+        ),
+        (
+            "nothing to say",
+            "UPDATE workflow_notices SET state='enqueued', reason=NULL, notice_text=''",
+        ),
+        (
+            "its prompt has another ID",
+            "UPDATE peer_notices SET state='enqueued', reason=NULL, echo_seq=NULL",
+        ),
+        (
+            "no such call",
+            "UPDATE managed_call_notices SET state='enqueued', reason=NULL, echo_seq=NULL,
+                 dispatch_command_id=NULL, dispatch_started_at_ms=NULL WHERE call_id='a'",
+        ),
+    ] {
+        let host = Host::new().await;
+        host.db.execute_batch(OPEN).unwrap();
+        host.db.execute(change, []).unwrap();
+        let error = host.move_there().await.unwrap_err();
+        assert!(format!("{error:#}").contains("cannot move"), "{error:#}");
+        assert_eq!(host.writable(), [true, true], "{what}");
+        assert!(!host.store.notices_tell_themselves().await.unwrap());
+    }
+}
+
+/// Whoever hands out or settles a notice asks first, and then nothing holds them.
+#[tokio::test]
+async fn notices_are_held_only_before_anything_has_one() {
+    let host = Host::new().await;
+    assert!(!host.store.notices_go_on());
+    assert!(host.store.hold_notices().is_err(), "held once");
+    let store = host.store.clone();
+    let ready = store.notices_ready();
+    tokio::pin!(ready);
+    let soon = std::time::Duration::from_millis(50);
+    assert!(tokio::time::timeout(soon, &mut ready).await.is_err());
+    let other = Host::new().await;
+    let (home, floor) = (host.dir.path().join("home"), host.dir.path().join("floor"));
+    let moved = host
+        .store
+        .move_notices_for_test(&other.hold, &home, &host.ledger, &floor);
+    assert!(moved.await.is_err(), "the hold of another Store");
+    drop(host.hold);
+    ready.await;
+    assert!(store.notices_go_on());
+    assert!(store.hold_notices().is_err(), "too late");
 }
 
 #[tokio::test]
 async fn a_move_that_fails_leaves_the_main_store_as_it_was() {
     let host = Host::new().await;
+    host.db.execute_batch(OPEN).unwrap();
     floor(host.dir.path(), ledger_format::NOTICES - 1);
     assert!(host.move_there().await.is_err());
     assert_eq!(host.writable(), [true, true]);
@@ -181,7 +296,8 @@ async fn a_move_that_fails_leaves_the_main_store_as_it_was() {
         .await
         .unwrap();
     assert_eq!(host.writable(), [false, false]);
-    assert_eq!(host.ledger.read(NoticeTables::read).unwrap().len(), 5);
+    assert_eq!(host.ledger.read(NoticeTables::read).unwrap().len(), 6);
+    assert_eq!(host.ledger.read(left).unwrap().len(), 6);
 }
 
 #[tokio::test]
@@ -189,7 +305,10 @@ async fn this_release_does_not_move_them() {
     let host = Host::new().await;
     let floor = host.dir.path().join("floor");
     let home = host.dir.path().join("home");
-    let moved = host.store.move_notices(&home, &host.ledger, &floor).await;
+    let moved = host
+        .store
+        .move_notices(&host.hold, &home, &host.ledger, &floor)
+        .await;
     assert!(format!("{:#}", moved.unwrap_err()).contains("rollback_release_unverified"));
     assert_eq!(host.writable(), [true, true]);
 }

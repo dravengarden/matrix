@@ -2409,29 +2409,67 @@ What moves:
 
 | Format | Moves | Refused while | Afterwards the main Store |
 | --- | --- | --- | --- |
-| 14 | All settled notices of the five kinds, with every column | One is `enqueued`, `accepted` or `pending_sync` | Takes no new row and no change |
+| 14 | All notices of the five kinds, with every column, each as it is | One cannot be taken over as it is | Takes no new row and no change |
 | 15 | Nothing. Old watches end where they are | | Takes no new watch. Old ones change and end |
 
 Notices of subagents and swarms move with their owners in Stage 10.
 
+**Open notices move at a start.** One ledger commit takes all of them, and the
+import sends nothing. Then the recovery of the same start decides about each open
+one as it does today, but the actor carries it out:
+
+| Main Store | In the ledger | What the recovery does |
+| --- | --- | --- |
+| `enqueued`, never claimed | `unsent` | The actor tells the session, once, under the same ID. First those in the queue of the session, as they stand there, then the others by age |
+| `enqueued` and claimed | `handed_out` | Ends as `dispatch_unconfirmed`, unless its echo is in the transcript. It is never told again |
+| `accepted` | `arrived` | What the transcript says |
+| `consumed`, `unknown` | As it is | Nothing |
+
+- **All or nothing.** The move is refused, and the old tables stay in charge, when
+  one notice is `pending_sync`, has columns that contradict its state, has a prompt
+  with another ID, has no text, belongs to a call that is not over, or shares its ID
+  with a message of a client.
+- **The order of a start.** `hold_notices` comes before the dispatcher, the
+  scheduler and `spawn_runtime_reconciliation`. While it is held, no notice is
+  claimed, and neither the end of a turn that was cut off nor a history that is read
+  again settles one. They wait as long as the Home needs to open. The import takes
+  the hold, so it cannot run later. Without a hold nothing waits, as today.
+- **Copies in the queue of the Hub** cannot be sent any more, because their claim
+  is refused. The recovery removes each copy after the actor has decided. After a
+  crash between the two, the next start does it.
+- **The main Store** still takes the events of a transcript. It no longer settles the
+  moved notices by them (`Kinds` in `notice_delivery/projection.rs`).
+- A result that is read before the recovery: an unsent notice is taken back from the
+  session as usual. One that was handed out is not asked for, because the session
+  does not know it and would say that it never left.
+- **Differs from today.** `workflows/reconcile.rs` sends a claimed notice of a
+  workflow again after 60 s, if the session is idle and its text is not in the
+  transcript. The actor never does. An unconfirmed notice also stays
+  `dispatch_unconfirmed`; the main Store later calls it `dispatch_irrecoverable`.
+
 Before either is switched on:
 
-1. The session's side: it takes `Tell` and `Untell` as messages, answers them, and
+1. The start: `hold_notices`, `connect_notices`, the move and the end of the hold are
+   not called by the server yet, and the way from the Store to the actors
+   (`NoticeCommands`) exists only in tests. Every session with an open notice needs
+   somebody who reads its transcript to the actor (`follow`). The import of a session
+   has to leave out the queued copies of moved notices.
+2. The session's side: it takes `Tell` and `Untell` as messages, answers them, and
    reports later states. The messages are `Message` and `Report` in
    `notice_actor.rs`. It also takes `Lease`, `Keep`, `Cleanup` and `End` as
    messages, and nobody waits for those answers. This needs Slice 3 of the session
    actor.
-2. Calls, commands, workflows and watches that are still rows of the main Store
+3. Calls, commands, workflows and watches that are still rows of the main Store
    give their notices to this actor. Otherwise their last commit is refused.
-3. The readers of the old tables, and the check of `notice_closed`, read the
+4. The readers of the old tables, and the check of `notice_closed`, read the
    ledger.
-4. Notices that a replaced session never got go to the new one. Today
+5. Notices that a replaced session never got go to the new one. Today
    `peer_notices/handoff.rs::relay_notices` does this. The actor does not yet.
-5. For format 14, a private read-only proof on the live Store that no ID occurs
+6. For format 14, a private read-only proof on the live Store that no ID occurs
    twice, with counts only. In the ledger one key spans the five old tables: the
    notice ID everywhere, and the delivery ID within a session. A duplicate would
    fail the import, which leaves the notices in the main Store.
-6. A failed first start is still tidied up through the Hub
+7. A failed first start is still tidied up through the Hub
    (`note_startup_failure_cleanup`). Whoever gives the result arms it, as today.
 
 - Verified-by: `test:components/store/src/transcript/tests/notices.rs::the_rules_settle_the_notices_as_the_main_store_does`
@@ -2445,6 +2483,15 @@ Before either is switched on:
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices.rs::time_ends_what_waits`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices.rs::an_idle_target_is_told_once`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices.rs::a_watch_is_not_lost_on_its_way`
+- Verified-by: `test:components/store/src/store/notices/ledger_tests.rs::open_notices_move_as_they_are`
+- Verified-by: `test:components/store/src/store/notices/ledger_tests.rs::a_notice_that_does_not_fit_keeps_all_in_the_main_store`
+- Verified-by: `test:components/store/src/store/notices/ledger_tests.rs::notices_are_held_only_before_anything_has_one`
+- Verified-by: `test:components/store/src/store/notices/ledger_tests.rs::a_move_that_fails_leaves_the_main_store_as_it_was`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/moved_tests.rs::imported_call_notices_are_recovered_as_recorded`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/moved_tests.rs::imported_peer_notices_are_recovered_as_recorded`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/moved_tests.rs::unsent_notices_keep_their_order_and_uncertain_ones_are_never_told`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/moved_tests.rs::a_notice_read_before_the_recovery_is_not_told`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/moved_tests.rs::a_home_that_opens_slowly_gets_the_notices_first`
 - Verified-by: `test:components/store/src/store/notices/ledger_tests.rs::settled_notices_move_with_every_column`
 - Verified-by: `test:components/store/src/store/notices/watch_tests.rs::old_watches_end_in_the_main_store_and_new_ones_do_not_begin_there`
 
@@ -2699,9 +2746,9 @@ Before it is switched on:
 1. Formats 13 (sessions) and 14 (notices), and the leases of both sessions (Slice 3).
    The import of the sessions has to give parent and child of every open call their
    lease, because the import of the calls sends nothing.
-2. The notices still move only when none is open. An unread notice in a busy session
-   holds up its own move, and with it the calls. Whether open notices move like open
-   calls is not decided.
+2. The notices move first, at the same start and also when some are open. A call that
+   has ended with an open notice then counts as told, and only the recovery of the
+   notices goes on with it.
 3. The start looks for the place of the calls, connects the actors and calls the
    import. Runner, cancel, the list and `dismiss` use `store/managed_calls/place.rs`,
    which asks the right place. Admission, `result` (`Read`), Clear and purge are not
@@ -2747,8 +2794,8 @@ afterwards: a prompt with `MayHaveSent`.
 
 #### Move and return
 
-Managed calls move at once, at a start, as described for the actor `call:<id>`. The
-steps below are for the other kinds. A running one has no idle point like a session,
+Notices and managed calls move at once, at a start, as described for the actors
+`notices:<session>` and `call:<id>`. The steps below are for the other kinds. A running one has no idle point like a session,
 and new ones start all the time. So its owner is decided **when it is created and
 never changes**:
 

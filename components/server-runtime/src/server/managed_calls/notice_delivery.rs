@@ -15,8 +15,11 @@ use crate::store::{
 
 mod decision;
 mod handoff;
+mod moved;
 mod s3;
 pub use handoff::{HandedOff, handed_off_notice, settle_handed_off_notice};
+#[cfg(test)]
+mod moved_tests;
 #[cfg(test)]
 mod recovery_tests;
 #[cfg(test)]
@@ -90,6 +93,12 @@ async fn before_notice_dispatch_in(
         return DispatchGate::Proceed(None);
     };
     let _commit_guard = hub.pending_commit_lock(session_id).await;
+    if store.is_some_and(|store| !store.notices_go_on()) {
+        return DispatchGate::Requeue(format!(
+            "{}completion notices are being moved",
+            super::super::session_maintenance::WAIT_PREFIX
+        ));
+    }
     if hub.is_notice_withdrawing(session_id, completion_id)
         || hub.is_result_relay_reserved(session_id, completion_id)
     {
@@ -615,6 +624,16 @@ pub async fn recover_in(hub: &Hub, store: &Store) -> bool {
             )
         {
             let _ = hub.remove_queued_by_id_if_cmid(&parent, &row_id, &completion_id);
+        }
+    }
+
+    // The actors have them: the same decisions, and nothing goes to the Hub.
+    match store.notices_tell_themselves().await {
+        Ok(false) => {}
+        Ok(true) => return moved::recover(hub, store).await,
+        Err(error) => {
+            tracing::warn!(%error, "notice recovery unavailable");
+            return true;
         }
     }
 
