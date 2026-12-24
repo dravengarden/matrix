@@ -25,6 +25,11 @@ rust_test_env := "env -u MATRIX_PROVIDER_PACKAGE_PATH -u COWBOY_PROVIDER_PACKAGE
 # in the places of tests that need a CPU. `test-rust-main` runs the complement,
 # so a test that is in neither or in both cannot exist.
 rust_clock_tests := "package(matrix-server-runtime) & test(/^(actor_runtime::tests::driver|server::(claude_safety_tests|persistence_lifetime::tests|background_jobs::store_writer::moved_lane::tests))::/)"
+# Tests that only read the source tree: lists of known files and the bytes of
+# published migrations. They take under a second each and fail after an ordinary
+# edit, so the gate runs them once more before everything slow. A test missing
+# here is only found later: `test-rust-main` runs all of them.
+rust_source_tests := "test(/::(orchestrated_child_gate_ratchet_forbids_raw_subagent_only_guards|migrations_are_inventoried|no_new_place_gives_a_prompt_to_the_dispatcher|every_hold_names_its_place_and_its_test|sqlite_observe_no_store_pragma_can_replace_the_handler|no_marker_literal_outside_the_clear_and_boundary_owners|the_statements_on_(receipts|the_journals)_are_in_known_files|only_these_files_name_[a-z_]+|sqlite_observe_store_queries_use_boundary|projection_agent_column_writers_are_in_the_mirror_inventory|no_new_query_reads_the_old_transcript_tables)$/) | test(/^migration_policy::/)"
 # The standalone Machine and code-adapter test slices select features of
 # their own, so they share no workspace artifacts with the main graph. They
 # compile under a Cargo profile of their own (`gate-slices`, identical to dev):
@@ -1245,10 +1250,13 @@ test-rust:
 # to the CPUs, so 24 run at once; the longest ones start first
 # (.config/nextest.toml) and alone decide how long this takes.
 test-rust-clock:
-    {{rust_test_env}} cargo nextest run {{rust_test_args}} --test-threads 24 -E '{{rust_clock_tests}}'
+    {{rust_test_env}} cargo nextest run {{rust_test_args}} --no-fail-fast --test-threads 24 -E '{{rust_clock_tests}}'
 
 test-rust-main:
-    {{rust_test_env}} cargo nextest run {{rust_test_args}} -E 'not ({{rust_clock_tests}})'
+    {{rust_test_env}} cargo nextest run {{rust_test_args}} --no-fail-fast -E 'not ({{rust_clock_tests}})'
+
+test-rust-sources:
+    {{rust_test_env}} cargo nextest run {{rust_test_args}} --no-fail-fast -E '{{rust_source_tests}}'
 
 # Compiles the shared test graph, so `check` can start it before the static
 # checks rather than after them, and records the JSON artifact map so later
@@ -1426,6 +1434,7 @@ check-gate: toolchain-check
     background provider-build-check "$cargo_js"
     collect_named test-graph-build
     export MATRIX_TEST_GRAPH_ARTIFACTS="$PWD/target/test-graph/artifacts.json"
+    just test-rust-sources
     just composition-check
     just evals-registry-check
     reap
@@ -1441,7 +1450,13 @@ check-gate: toolchain-check
     background test-rust-clock
     # Run the two full-core nextest suites one after the other, then overlap the
     # small post-suites (code-adapter, python, postgres, logs-conformance).
-    just test-rust-main
+    # One gate names every failing test of both halves.
+    main_status=0
+    just test-rust-main || main_status=$?
+    if ((main_status != 0)); then
+      collect_named test-rust-clock
+      exit "$main_status"
+    fi
     reap
     {{rust_slice_env}} cargo nextest run --cargo-profile {{rust_slice_profile}} {{rust_machine_args}}
     post_jobs=()
