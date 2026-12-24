@@ -5,18 +5,21 @@ use std::sync::{Arc, Weak, atomic::Ordering};
 use anyhow::{Context as _, Result, ensure};
 use futures::future::BoxFuture;
 use serde_json::json;
-use tokio::task::spawn_blocking;
+use tokio::{
+    sync::{Mutex, watch},
+    task::spawn_blocking,
+};
 
 use super::{COUNTERS, RETENTION_MS, now_ms, send_group};
 use crate::actor_ledger::{EffectOutcome, Ledger, WriteClass};
 use crate::actor_runtime::{EffectHandler, EffectHandlers, EffectReply, EffectRequest};
 use crate::config::schema::NOTIFICATIONS_DELIVERY;
 use crate::server::{AppState, home_admission_http::HomeAdmissionHttpService, principal};
-use crate::store::Store;
 use crate::store::task_notifications::{
     Delivery, Intent,
     ledger::{self, Command, NotificationTables, Outcome},
 };
+use crate::store::{DomainPlace, Store};
 
 /// All effects of the Home share 8 places. A push service that does not answer
 /// must leave some to the others. What does not fit is due again. A push that
@@ -85,26 +88,102 @@ impl Home {
     }
 }
 
-/// Decide where this process keeps deliveries, and move them if this release
-/// and this host allow it. Delivery starts only now, so no pass can use the
-/// wrong place. If the ledger cannot tell, nothing is delivered.
-pub async fn connect(state: &AppState, home: Option<&Arc<HomeAdmissionHttpService>>) {
-    match find(state.store.as_ref(), home).await {
-        Ok(place) => {
-            let code = match place {
-                Place::Main => 1,
-                Place::Home(_) => 2,
-            };
-            COUNTERS.place.store(code, Ordering::Relaxed);
-            state
-                .notifications
-                .place
-                .send_replace(Some(Arc::new(place)));
+/// Where deliveries are kept now, and the passes that use it.
+#[derive(Default)]
+pub struct Deliveries {
+    /// None until it is known. Then nothing is delivered.
+    pub(super) place: watch::Sender<Option<Arc<Place>>>,
+    /// Held by each pass, and by a move.
+    pub(super) pass: Mutex<()>,
+}
+
+impl Deliveries {
+    fn found(&self, found: Result<Place>) -> Result<()> {
+        let (code, place, result) = match found {
+            Ok(place @ Place::Main) => (1, Some(place), Ok(())),
+            Ok(place @ Place::Home(_)) => (2, Some(place), Ok(())),
+            Err(error) => (0, None, Err(error)),
+        };
+        COUNTERS.place.store(code, Ordering::Relaxed);
+        self.place.send_replace(place.map(Arc::new));
+        result
+    }
+
+    /// Find out where the deliveries are.
+    ///
+    /// # Errors
+    /// When the ledger cannot tell. Then nothing is delivered.
+    pub async fn connect(
+        &self,
+        store: Option<&Store>,
+        home: Option<&Arc<HomeAdmissionHttpService>>,
+    ) -> Result<()> {
+        let _pass = self.pass.lock().await;
+        self.found(find(store, home).await)
+    }
+
+    /// Where they are, without looking again.
+    pub fn domain_place(&self) -> DomainPlace {
+        match self.place.borrow().as_deref() {
+            None => DomainPlace::Unreadable,
+            Some(Place::Main) => DomainPlace::Main,
+            Some(Place::Home(_)) => DomainPlace::Home,
         }
-        Err(error) => tracing::error!(
+    }
+
+    /// Let `moving` store the pending deliveries in the ledger, between two
+    /// passes. No push is on its way then, because a pass in the main Store
+    /// waits for its own.
+    ///
+    /// # Errors
+    /// When they did not move, or the ledger cannot tell.
+    pub async fn move_there(
+        &self,
+        store: &Store,
+        home: &Arc<HomeAdmissionHttpService>,
+        moving: impl Future<Output = Result<()>>,
+    ) -> Result<()> {
+        let _pass = self.pass.lock().await;
+        let moved = moving.await;
+        // The ledger decides, also when the answer was lost.
+        self.found(find(Some(store), Some(home)).await)?;
+        if self.domain_place() == DomainPlace::Home {
+            return Ok(());
+        }
+        moved.and_then(|()| anyhow::bail!("the move left no trace"))
+    }
+}
+
+#[cfg(test)]
+impl Deliveries {
+    /// Let one more push wait in the ledger.
+    pub(in crate::server) async fn wait_for_test(
+        service: &Arc<HomeAdmissionHttpService>,
+        number: usize,
+    ) {
+        let take = Command::Take {
+            dedupe_key: format!("new-{number}"),
+            session: "one".into(),
+            category: "input".into(),
+            destination: "call:1".into(),
+            marker: "1".into(),
+            expires_at_ms: i64::MAX,
+            endpoints: vec!["phone".into()],
+            at_ms: 1,
+        };
+        principal::notify(service, "owner", take).await.unwrap();
+    }
+}
+
+/// Decide where this process keeps deliveries. Delivery starts only now, so no
+/// pass can use the wrong place. If the ledger cannot tell, nothing is delivered.
+pub async fn connect(state: &AppState, home: Option<&Arc<HomeAdmissionHttpService>>) {
+    let deliveries = &state.notifications.deliveries;
+    if let Err(error) = deliveries.connect(state.store.as_ref(), home).await {
+        tracing::error!(
             error = format!("{error:#}"),
             "notification delivery is unavailable"
-        ),
+        );
     }
 }
 
@@ -129,12 +208,6 @@ async fn find(
     };
     let tables = ledger.clone();
     spawn_blocking(move || tables.install_core::<NotificationTables>()).await??;
-    if let Err(error) = store.move_notifications(&ledger).await {
-        tracing::error!(
-            error = format!("{error:#}"),
-            "notification deliveries did not move to the Home"
-        );
-    }
     let read = ledger.clone();
     let moved = spawn_blocking(move || read.read(ledger::moved)).await??;
     store.note_notifications_moved(moved).await?;
@@ -171,7 +244,7 @@ impl EffectHandler for Push {
         Box::pin(async move {
             let state = &self.0;
             let store = state.store.as_ref().context("no store")?;
-            let place = state.notifications.place.borrow().clone();
+            let place = state.notifications.deliveries.place.borrow().clone();
             let Some(Place::Home(home)) = place.as_deref() else {
                 anyhow::bail!("deliveries are not in the Home");
             };

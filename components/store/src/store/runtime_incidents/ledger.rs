@@ -5,7 +5,7 @@ use std::{
     sync::Arc,
 };
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result, bail, ensure};
 use rusqlite::{OptionalExtension as _, params};
 
 use super::{ReceivedIncident, merge_jsonb_values};
@@ -13,8 +13,8 @@ use crate::{
     actor_ledger::{Connection, CoreTables, CoreTx, Ledger},
     ledger_format,
     store::{
-        RuntimeIncident, RuntimeIncidentWrite, StorageBackend, Store,
-        ledger_place::{Domain, Home, Place},
+        DomainPlace, RuntimeIncident, RuntimeIncidentWrite, StorageBackend, Store,
+        ledger_place::{Domain, Home, Place, Return},
         observed_sql as sql, strip_nul, strip_nul_str,
     },
 };
@@ -153,6 +153,17 @@ fn put(tx: &CoreTx<'_, SignalTables>, row: &Row) -> Result<()> {
     Ok(())
 }
 
+fn sqlite(store: &Store) -> Result<&sqlx::SqlitePool> {
+    match &store.backend {
+        StorageBackend::Sqlite(db) => Ok(&db.pool),
+        StorageBackend::Postgres(_) => bail!("the ledger takes incidents only from SQLite"),
+    }
+}
+
+fn main_rows() -> String {
+    format!("SELECT {COLUMNS} FROM runtime_incidents ORDER BY id")
+}
+
 impl Domain for SignalTables {
     const FORMAT: u32 = ledger_format::INCIDENTS;
     type Rows = Vec<Row>;
@@ -162,11 +173,9 @@ impl Domain for SignalTables {
     }
 
     async fn read_main(store: &Store) -> Result<Vec<Row>> {
-        let StorageBackend::Sqlite(db) = &store.backend else {
-            bail!("the ledger takes incidents only from SQLite");
-        };
-        let query = format!("SELECT {COLUMNS} FROM runtime_incidents ORDER BY id");
-        Ok(sql::query_as(&query).fetch_all(&db.pool).await?)
+        Ok(sql::query_as(&main_rows())
+            .fetch_all(sqlite(store)?)
+            .await?)
     }
 
     fn read(db: &Connection) -> Result<Vec<Row>> {
@@ -181,6 +190,54 @@ impl Domain for SignalTables {
             "INSERT INTO core_signal_moved VALUES(1,?,?)",
             params![rows.len(), at_ms],
         )?;
+        Ok(())
+    }
+}
+
+impl Return for SignalTables {
+    async fn write_main(store: &Store, rows: Vec<Row>) -> Result<()> {
+        let insert = format!(
+            "INSERT INTO runtime_incidents ({COLUMNS})
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)"
+        );
+        let mut tx = sql::begin(sqlite(store)?).await?;
+        // The rows from before the move are older states of these.
+        sql::query("DELETE FROM runtime_incidents")
+            .execute(&mut *tx)
+            .await?;
+        for row in &rows {
+            sql::query(&insert)
+                .bind(&row.id)
+                .bind(row.occurred_at_ms)
+                .bind(row.received_at_ms)
+                .bind(row.updated_at_ms)
+                .bind(&row.source)
+                .bind(&row.classification)
+                .bind(&row.severity)
+                .bind(&row.state)
+                .bind(&row.summary)
+                .bind(&row.fingerprint)
+                .bind(&row.session_id)
+                .bind(&row.client_id)
+                .bind(&row.machine_id)
+                .bind(&row.trace_id)
+                .bind(&row.build)
+                .bind(row.evidence_start_ms)
+                .bind(row.evidence_end_ms)
+                .bind(&row.detail)
+                .bind(row.recovered_at_ms)
+                .bind(&row.recovery_outcome)
+                .execute(&mut *tx)
+                .await?;
+        }
+        let stored: Vec<Row> = sql::query_as(&main_rows()).fetch_all(&mut *tx).await?;
+        ensure!(stored == rows, "the returned incidents differ");
+        sql::commit(tx).await?;
+        Ok(())
+    }
+
+    fn clear(tx: &CoreTx<'_, Self>) -> Result<()> {
+        tx.execute_batch("DELETE FROM core_signal_incidents; DELETE FROM core_signal_moved;")?;
         Ok(())
     }
 }
@@ -359,14 +416,47 @@ impl Store {
         self.connect_domain::<SignalTables>(ledger).await
     }
 
-    /// Move the incidents into the ledger. There is no way back.
+    pub async fn incidents_place(&self) -> DomainPlace {
+        self.place_of::<SignalTables>().await
+    }
+
+    /// Move the incidents into the ledger.
     ///
     /// # Errors
     /// `rollback_release_unverified` until this release and this host allow
-    /// it. A failure leaves them in the main Store.
+    /// it, and while a transcript is in the ledger. A failure leaves them in
+    /// the main Store.
     pub async fn move_incidents(&self, home: &Path, ledger: &Ledger, floor: &Path) -> Result<()> {
-        self.move_domain::<SignalTables>(home, ledger, floor, ledger_format::WRITES)
+        self.move_incidents_as(home, ledger, floor, ledger_format::WRITES)
             .await
+    }
+
+    async fn move_incidents_as(
+        &self,
+        home: &Path,
+        ledger: &Ledger,
+        floor: &Path,
+        writes: &'static [u32],
+    ) -> Result<()> {
+        // A start applies the last rows of such a session before the Home is
+        // open, and would lose their incidents.
+        let moved = self.moved_sessions().await?;
+        ensure!(
+            moved.is_empty(),
+            "the transcripts of {} sessions are in the ledger, and this release does not \
+             store their incidents there",
+            moved.len()
+        );
+        self.move_domain::<SignalTables>(home, ledger, floor, writes)
+            .await
+    }
+
+    /// Move the incidents back into the main Store, with all changes since.
+    ///
+    /// # Errors
+    /// A failure leaves them where the next start finds them.
+    pub async fn return_incidents(&self, ledger: &Ledger) -> Result<()> {
+        self.return_domain::<SignalTables>(ledger).await
     }
 
     /// The move of a later release, which writes the format.
@@ -380,7 +470,7 @@ impl Store {
         ledger: &Ledger,
         floor: &Path,
     ) -> Result<()> {
-        self.move_domain::<SignalTables>(home, ledger, floor, &[ledger_format::INCIDENTS])
+        self.move_incidents_as(home, ledger, floor, &[ledger_format::INCIDENTS])
             .await
     }
 }

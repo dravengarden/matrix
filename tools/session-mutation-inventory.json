@@ -682,6 +682,8 @@
   "components/server-runtime/src/server/home_domains.rs": {
     "call:move_catalog": 1,
     "call:move_experiments": 1,
+    "call:move_incidents": 1,
+    "call:move_notifications": 1,
     "call:move_pins": 1,
     "call:move_receipts": 1,
     "call:settle_catalog": 1,
@@ -866,7 +868,6 @@
     "call:upsert_web_push_subscription": 1
   },
   "components/server-runtime/src/server/notifications/place.rs": {
-    "call:move_notifications": 1,
     "call:note_notifications_moved": 1
   },
   "components/server-runtime/src/server/peer_notices.rs": {
@@ -2060,7 +2061,8 @@
     "call:upsert_runtime_incident": 1
   },
   "components/store/src/store/runtime_incidents/ledger.rs": {
-    "call:move_domain": 2
+    "call:move_domain": 1,
+    "call:move_incidents_as": 2
   },
   "components/store/src/store/serialized_requirements.rs": {
     "call:remove_serialized_account_requirement": 2

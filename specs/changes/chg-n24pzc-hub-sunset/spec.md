@@ -403,17 +403,17 @@ another release writes it. The numbers are in `components/store/src/ledger_forma
 | 6 | `TRANSCRIPTS` | Transcripts of the sessions that moved | 6 |
 | 7 | `LIBRARY` | Library: folders, places, draft documents, Trash | 7 |
 | 8 | `LIBRARY_ORDERS` | Library: the two orders of the sidebar | 7 |
+| 9 | `NOTIFICATIONS` | Notification deliveries | 10 |
+| 10 | `PINS` | Pinned documents and their snapshots | 7 |
+| 11 | `CATALOG` | Catalog | 10 |
 | Provisional | `ACKNOWLEDGEMENTS` | Task acknowledgements | 9 |
-| Provisional | `NOTIFICATIONS` | Notification deliveries | 10 |
 | Provisional | `INCIDENTS` | Incidents | 10 |
-| Provisional | `CATALOG` | Catalog | 10 |
 | Provisional | `SESSIONS` | Sessions are actors | 7 |
 | Provisional | `NOTICES` | Notices of calls, commands, workflows, watches and approvals | 9 |
 | Provisional | `WATCHES` | Watches | 9 |
 | Provisional | `TASKS` | Background commands and browsers | 9 |
 | Provisional | `CALLS` | Calls and their approvals | 9 |
 | Provisional | `WORKFLOWS` | Workflows | 9 |
-| Provisional | `PINS` | Pinned documents and their snapshots | 7 |
 
 Reader N reads every format up to N, so a kind gets its number only when its reader
 ships: the one after `READER`, which rises with it. Until then it has a provisional
@@ -2384,6 +2384,8 @@ ledger holds, therefore the host has to refuse it.
 - Verified-by: `test:components/server-runtime/src/server/notifications_delivery_tests.rs::an_occurrence_taken_twice_is_pushed_once`
 - Verified-by: `test:components/server-runtime/src/server/notifications_delivery_tests.rs::the_switch_moves_pending_deliveries_with_their_attempts_once`
 - Verified-by: `test:components/server-runtime/src/server/notifications_delivery_tests.rs::nothing_moves_without_the_floor`
+- Verified-by: `test:components/server-runtime/src/server/notifications_delivery_tests.rs::a_move_between_two_passes_sends_each_push_once`
+- Verified-by: `test:components/server-runtime/src/server/home_domains/tests/startup.rs::a_controller_start_finds_the_waiting_pushes_where_they_are`
 - Verified-by: `test:components/server-runtime/src/server/notifications_delivery_tests.rs::without_its_ledger_a_moved_store_delivers_nothing`
 - Verified-by: `test:components/server-runtime/src/server/notifications_delivery_tests.rs::a_refused_move_does_not_stop_delivery`
 - Verified-by: `test:components/server-runtime/src/server/notifications_delivery_tests.rs::late_expired_and_repeated_pushes_are_counted`
@@ -2391,7 +2393,9 @@ ledger holds, therefore the host has to refuse it.
 
 #### Switching notification deliveries
 
-The code is in place and does nothing until a release writes `NOTIFICATIONS`.
+The code is in place, and only a command moves them. No start does. Until a release
+writes `NOTIFICATIONS` and the host's floor covers it, the command answers
+`rollback_release_unverified`. N is 9.
 
 1. **Reader.** A release that gives `NOTIFICATIONS` the number after `READER`,
    raises `READER` to it, and does not name it in `WRITES`. It must be accepted, and so must the release the host would fall back
@@ -2399,19 +2403,22 @@ The code is in place and does nothing until a release writes `NOTIFICATIONS`.
 2. **Writer.** The next release adds `NOTIFICATIONS` to `WRITES` and sets
    `writer` to its number in `ledger_format.json`. A lower format that is not
    switched on yet stays out of `WRITES`; the number only says what a reader must
-   know. The activation raises the floor to it before it starts the release, so the first
-   start moves the deliveries, before the first pass.
+   know. The activation raises the floor to it.
+3. **Move.** `matrix operator home-domains --domain notifications --to home`, with the
+   steps of [the placement](domains.md#switching-the-placement). It waits for the pass
+   that runs, so no push is on its way, and the next pass uses the ledger.
 
-A move that fails is logged and leaves delivery in the main Store. The next start
-tries again. The move compares what the ledger holds with what it read, in the
-same commit.
+A move that fails leaves delivery in the main Store and can be repeated. The move
+compares what the ledger holds with what it read, in the same commit. If the ledger
+cannot tell afterwards, nothing is delivered until the command is repeated or the
+Controller starts again.
 
 **Before and after:**
 
 | Check | Expected |
 | --- | --- |
 | `…_notification_place` | 1 before, 2 after. 0 means that nothing is delivered; the log says why |
-| `core_notifications_moved.deliveries` | The pending rows of `notification_deliveries` just before the restart. Usually 0 or a few |
+| `core_notifications_moved.deliveries` | The pending rows of `notification_deliveries` just before the command. Usually 0 or a few |
 | `…_notification_overdue_seconds` | Near 0. Above 300 there is also a warning in the log |
 
 **A lost push** shows as `overdue_seconds` while it waits, for example when a push
@@ -2421,12 +2428,18 @@ ended without a report, so the device may have had it. The repeat has the same
 topic and tag and replaces the banner. Any other double would have to pass the
 primary key of an occurrence and device.
 
-**The way back.** Any release that reads 8 keeps delivering from the ledger, also
-with `WRITES` without 8. `notifications.delivery = false` stops all pushes at
+**The way back.** Any release that reads N keeps delivering from the ledger, also
+with `WRITES` without N. `notifications.delivery = false` stops all pushes at
 once and keeps them pending. There is no move back into the main Store: a
-waiting push is worth an hour at most. The main Store keeps a note,
+waiting push is worth an hour at most, and `--to main` says so. The main Store keeps a note,
 `notification_ledger:in_use`. A start that cannot open the ledger then delivers
 nothing instead of sending the old rows again.
+
+**After a restore.** An older main Store offers occurrences again that the ledger has
+taken; the ledger knows them and sends nothing twice. If the ledger is from before the
+move, the main Store delivers again. Its old rows are sent only if their time has not
+ended, so a banner can come twice if the restore follows the move closely. No row is
+deleted because the other side lacks it, only after its retention.
 
 **Comparison.** `a_replay_is_delivered_alike_in_both_places` sends the same
 occurrences through both places, and once more with the switch in the middle, to
@@ -2485,10 +2498,13 @@ none of them acts. The push about a crash comes from the event itself, not from
 the row. The triage is in the digest's own file.
 
 - **Format** `INCIDENTS`. An older release would show old incidents as if they
-  were all. Built, and neither read nor written by a release yet.
-- **The move** has the same steps as that of the acknowledgements, and no way
-  back either. It takes 7,700 rows with 2.5 MB of detail. It refuses PostgreSQL,
-  which ends in Stage 11.
+  were all. Built, and neither read nor written by a release yet. It gets its number
+  only with the common commit below: a rollback may select every release that reads
+  the format, and without that commit a start would lose incidents.
+- **The move** is a command, `matrix operator home-domains --domain incidents --to home`,
+  with the steps of [the placement](domains.md#switching-the-placement). `--to main` is
+  the way back at any time, with every incident since. It takes 7,700 rows with 2.5 MB
+  of detail. It refuses PostgreSQL, which ends in Stage 11.
 - **Independent of the event batch.** Incidents are written after the batch, each in
   a transaction of its own, so nothing that was atomic is split.
 - **Without the ledger** a moved Store refuses to read incidents.
@@ -2502,8 +2518,9 @@ the row. The triage is in the digest's own file.
 - **Moved sessions: a condition for this move.** Each start applies the last rows
   of moved sessions (`moved_rows::catch_up`) before the Home is open, and would
   pass over their incidents for good. So with `INCIDENTS` and `TRANSCRIPTS` both in use, the
-  ledger commit of a row also stores its incident. Not built. Whichever of the two
-  formats is switched on second needs a release that does this:
+  ledger commit of a row also stores its incident. Not built. Until then the move is
+  refused once a transcript has moved, and a release with both formats in `WRITES` does
+  not compile. Whichever of the two is switched on second needs a release that does this:
   - Recoveries go into the same commit, in the order of the rows.
   - The write is known by session and event sequence and has the time of the event,
     so the same row can come again.
@@ -2538,7 +2555,7 @@ the row. The triage is in the digest's own file.
   - The reason is a limit on growth and on old error texts, not space.
 
 - Verified-by: `test:components/store/src/store/runtime_incidents/tests.rs::the_ledger_answers_like_the_main_store`
-- Verified-by: `test:components/store/src/store/runtime_incidents/tests.rs::the_move_keeps_every_incident_and_happens_once`
+- Verified-by: `test:components/store/src/store/runtime_incidents/tests.rs::the_move_and_the_way_back_keep_every_incident`
 - Verified-by: `test:components/store/src/store/runtime_incidents/tests.rs::a_failing_ledger_costs_only_the_incident`
 - Verified-by: `test:components/store/src/store/runtime_incidents/tests.rs::a_ledger_that_hangs_holds_up_nobody_for_long`
 - Verified-by: `test:components/server-runtime/src/server/persistence_tests.rs::transcripts_are_stored_while_the_home_of_incidents_is_missing`
@@ -2883,11 +2900,10 @@ that commit decides. It can be repeated until then. The old rows stay. A person
 starts it; no release or restart does. The way back first
 settles what the ledger owes and then does the same in the other direction.
 
-**Ledger format** `CATALOG` means "the catalog is in the ledger". Its number is
-provisional, see the table under "Rollback floor".
-The move records it in its commit. It is not in `WRITES`, and `READER` stays
-below it, so the move refuses with `rollback_release_unverified`. It also
-refuses until the host's rollback floor reaches it.
+**Ledger format** `CATALOG` means "the catalog is in the ledger". Its number is in
+the table under "Rollback floor".
+The move records it in its commit. It is not in `WRITES`, so the move
+refuses with `rollback_release_unverified`. It also refuses until the host's rollback floor reaches it.
 
 **Order.**
 
@@ -2919,6 +2935,7 @@ asked, and that a refused adoption or replacement writes nothing. With the catal
 the ledger:
 
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/launch.rs::a_claude_launch_is_byte_identical_from_the_ledger`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/launch.rs::a_restart_launches_claude_alike_from_the_tables_and_the_ledger`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/launch.rs::an_unreadable_catalog_refuses_and_sends_nothing`
 - Verified-by: `test:components/server-runtime/src/server/catalog/tests/served.rs::the_recorded_answers_come_from_the_ledger_too`
 - Verified-by: `test:components/server-runtime/src/server/catalog/tests/served.rs::both_places_give_the_same_answers_over_restarts`

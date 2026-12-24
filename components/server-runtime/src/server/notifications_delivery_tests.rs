@@ -164,8 +164,8 @@ impl Rig {
         self.fixture._root.path()
     }
 
-    /// Start a Home and delivery like a Controller. With `switch` it is a
-    /// later release, which moves the deliveries.
+    /// Start a Home and delivery like a Controller. With `switch` a person then
+    /// moves the deliveries, with a later release.
     async fn start(&mut self, switch: bool) {
         // An effect that the last stop cut off still records that, beside the
         // runtime, and holds the ledger until then.
@@ -181,8 +181,9 @@ impl Rig {
         if switch {
             connect(self.state(), Some(&home.service)).await;
             self.move_to(&home).await.unwrap();
+        } else {
+            connect(self.state(), Some(&home.service)).await;
         }
-        connect(self.state(), Some(&home.service)).await;
         let (stop, stopped) = watch::channel(false);
         let handlers = handlers(Default::default(), self.state());
         home.service.start_actors(handlers, stopped).await;
@@ -193,16 +194,20 @@ impl Rig {
         let floor = self.dir().join("floor.json");
         std::fs::write(&floor, floor_text(NOTIFICATIONS)).unwrap();
         let ledger = home.service.ledger().await.unwrap();
-        self.store()
-            .move_notifications_for_test(&ledger, &floor)
-            .await
+        let (deliveries, store) = (&self.state().notifications.deliveries, self.store());
+        let moving = store.move_notifications_for_test(&ledger, &floor);
+        deliveries.move_there(store, &home.service, moving).await
     }
 
     /// End the process's Home while a push may be on its way.
     async fn stop(&mut self) {
         let (home, stop) = self.home.take().unwrap();
         stop.send_replace(true);
-        self.state().notifications.place.send_replace(None);
+        self.state()
+            .notifications
+            .deliveries
+            .place
+            .send_replace(None);
         COUNTERS.place.store(0, Ordering::Relaxed);
         home.shutdown().await.unwrap();
         let runtime = Arc::downgrade(&home.runtime().unwrap());
@@ -213,7 +218,13 @@ impl Rig {
     }
 
     fn place(&self) -> Arc<Place> {
-        self.state().notifications.place.borrow().clone().unwrap()
+        self.state()
+            .notifications
+            .deliveries
+            .place
+            .borrow()
+            .clone()
+            .unwrap()
     }
 
     fn is_moved(&self) -> bool {
@@ -868,6 +879,42 @@ async fn the_switch_moves_pending_deliveries_with_their_attempts_once() {
     rig.stop().await;
 }
 
+/// A person moves them while the task that delivers runs.
+#[tokio::test]
+async fn a_move_between_two_passes_sends_each_push_once() {
+    let mut rig = Rig::new(false).await;
+    rig.enroll("phone", false).await;
+    let (stop, stopped) = watch::channel(false);
+    let running = tokio::spawn(run(Arc::clone(rig.state()), stopped));
+    let arrived = async |count: usize| {
+        while rig.push.arrived.lock().len() < count {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    // The first pass is still sending when the move is asked for.
+    rig.push.answers.lock().extend([Late, Late, Late]);
+    for number in 0..3 {
+        let key = format!("ask-{number}");
+        rig.occur(&key, Category::Input, 0).await;
+    }
+    arrived(1).await;
+    let (home, _) = rig.home.as_ref().unwrap();
+    rig.move_to(home).await.unwrap();
+    assert!(rig.is_moved());
+    rig.occur("ask-3", Category::Input, 0).await;
+    arrived(4).await;
+    rig.settled().await;
+    // Two more passes find nothing.
+    tokio::time::sleep(TICK * 5 / 2).await;
+    let mut topics: Vec<_> = rig.push.arrived.lock().clone();
+    topics.sort_unstable();
+    topics.dedup();
+    assert_eq!((topics.len(), rig.push.arrived.lock().len()), (4, 4));
+    stop.send_replace(true);
+    running.await.unwrap();
+    rig.stop().await;
+}
+
 #[tokio::test]
 async fn nothing_moves_without_the_floor() {
     let mut rig = Rig::new(false).await;
@@ -919,13 +966,24 @@ async fn without_its_ledger_a_moved_store_delivers_nothing() {
 
     connect(rig.state(), None).await;
     assert!(!rig.is_moved(), "nothing has moved yet");
-    rig.state().notifications.place.send_replace(None);
+    rig.state()
+        .notifications
+        .deliveries
+        .place
+        .send_replace(None);
 
     rig.start(true).await;
     assert_eq!(rig.pass(&[], 10 * MINUTE).await, ["phone ask-1 high"]);
     rig.stop().await;
     connect(rig.state(), None).await;
-    assert!(rig.state().notifications.place.borrow().is_none());
+    assert!(
+        rig.state()
+            .notifications
+            .deliveries
+            .place
+            .borrow()
+            .is_none()
+    );
     let place = COUNTERS.prometheus();
     assert!(place.contains("notification_place 0\n"), "{place}");
 

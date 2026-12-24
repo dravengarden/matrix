@@ -391,21 +391,14 @@ impl Store {
         Ok(())
     }
 
-    /// Move the pending deliveries into the ledger, once this release puts
-    /// that format in use and the host refuses older readers. Nobody may
-    /// deliver meanwhile. The ledger commit decides; repeating the move changes
+    /// Move the pending deliveries into the ledger. Nobody may deliver
+    /// meanwhile. The ledger commit decides; repeating the move changes
     /// nothing, and a failure leaves the deliveries where they were.
     ///
     /// # Errors
-    /// When the rows cannot be read or stored.
-    pub async fn move_notifications(&self, ledger: &Ledger) -> Result<()> {
-        let floor = self.portolan.preferences.floor();
-        let Some(floor) = floor.filter(|floor| {
-            ledger_format::WRITES.contains(&ledger_format::NOTIFICATIONS)
-                && ledger_format::reader_floor(floor) >= ledger_format::NOTIFICATIONS
-        }) else {
-            return Ok(());
-        };
+    /// `rollback_release_unverified` until this release puts that format in use
+    /// and the host refuses older readers.
+    pub async fn move_notifications(&self, ledger: &Ledger, floor: &Path) -> Result<()> {
         self.move_notifications_as(ledger, floor, ledger_format::WRITES)
             .await
     }
@@ -413,7 +406,7 @@ impl Store {
     /// The move of a later release, which puts the format in use.
     ///
     /// # Errors
-    /// Like the move at a start.
+    /// Like `move_notifications`.
     #[cfg(any(test, feature = "test-support"))]
     pub async fn move_notifications_for_test(&self, ledger: &Ledger, floor: &Path) -> Result<()> {
         self.move_notifications_as(ledger, floor, &[ledger_format::NOTIFICATIONS])
@@ -426,6 +419,7 @@ impl Store {
         floor: &Path,
         writes: &'static [u32],
     ) -> Result<()> {
+        const FORMAT: u32 = ledger_format::NOTIFICATIONS;
         const PENDING: &str = "SELECT i.owner_user_id,i.dedupe_key,i.session_id,i.category,\
              i.destination,i.marker,i.expires_at_ms,COALESCE(i.expanded_at_ms,i.created_at_ms),\
              d.endpoint_sha256,d.attempts,d.next_attempt_at_ms FROM notification_deliveries d \
@@ -444,6 +438,10 @@ impl Store {
             i64,
             i64,
         );
+        ensure!(
+            writes.contains(&FORMAT) && ledger_format::reader_floor(floor) >= FORMAT,
+            "rollback_release_unverified"
+        );
         let rows: Vec<Row> = match &self.backend {
             StorageBackend::Postgres(db) => sql::query_as(PENDING).fetch_all(&db.pool).await?,
             StorageBackend::Sqlite(db) => sql::query_as(PENDING).fetch_all(&db.pool).await?,
@@ -460,7 +458,7 @@ impl Store {
                     return Ok(());
                 }
                 import(tx, &rows, now)?;
-                ledger_format::mark_as(tx, &floor, ledger_format::NOTIFICATIONS, writes)
+                ledger_format::mark_as(tx, &floor, FORMAT, writes)
             })
             .await
     }

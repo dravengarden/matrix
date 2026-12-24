@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use tokio::sync::watch;
 
 mod place;
-pub use place::{Place, connect, handlers};
+pub use place::{Deliveries, Place, connect, handlers};
 
 use super::{AppState, AuthenticatedProductRequest, session_is_visible};
 use crate::config::schema::NOTIFICATIONS_DELIVERY;
@@ -112,8 +112,7 @@ impl Counters {
 /// Short-lived "this account is looking at that session" leases, per device.
 #[derive(Default)]
 pub struct Presence {
-    /// Set once, by `connect`.
-    place: watch::Sender<Option<Arc<Place>>>,
+    pub deliveries: Arc<Deliveries>,
     leases: Mutex<HashMap<(String, String), (String, i64)>>,
 }
 
@@ -733,12 +732,6 @@ pub async fn run(state: Arc<AppState>, mut shutdown: watch::Receiver<bool>) {
     let Some(store) = state.store.clone() else {
         return;
     };
-    let mut place = state.notifications.place.subscribe();
-    let place = tokio::select! {
-        known = place.wait_for(Option::is_some) => known.ok().and_then(|place| place.clone()),
-        _ = shutdown.wait_for(|stop| *stop) => return,
-    };
-    let Some(place) = place else { return };
     let mut interval = tokio::time::interval(TICK);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut ticks: u64 = 0;
@@ -750,6 +743,14 @@ pub async fn run(state: Arc<AppState>, mut shutdown: watch::Receiver<bool>) {
                 continue;
             }
         }
+        let deliveries = &state.notifications.deliveries;
+        let _pass = tokio::select! {
+            pass = deliveries.pass.lock() => pass,
+            _ = shutdown.wait_for(|stop| *stop) => return,
+        };
+        let Some(place) = deliveries.place.borrow().clone() else {
+            continue;
+        };
         ticks = ticks.wrapping_add(1);
         let now = now_ms();
         let on = state.service_config.get(&NOTIFICATIONS_DELIVERY);
