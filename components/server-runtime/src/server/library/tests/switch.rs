@@ -543,21 +543,24 @@ async fn in_ledger(server: &Controller) -> (Library, BTreeMap<String, Mark>) {
     )
 }
 
-/// The last connection removes the WAL when it closes, a moment after its owner.
-async fn closed(dir: &Path) {
-    let files = [
-        dir.join("main.sqlite-wal"),
-        state(dir).join("home.sqlite3-wal"),
-    ];
-    let closed = async {
-        while files.iter().any(|file| file.exists()) {
-            tokio::time::sleep(Duration::from_millis(5)).await;
+fn copy_file(path: &Path, to: &Path) {
+    let extension = path.extension().and_then(|extension| extension.to_str());
+    match extension {
+        Some("sqlite" | "sqlite3") => {
+            let source = Connection::open(path).unwrap();
+            let copy = to.display().to_string();
+            source.execute("VACUUM INTO ?", [copy]).unwrap();
+            let mode = std::fs::metadata(path).unwrap().permissions();
+            std::fs::set_permissions(to, mode).unwrap();
         }
-    };
-    let closed = tokio::time::timeout(Duration::from_secs(20), closed).await;
-    assert!(closed.is_ok(), "a database is still open");
+        Some("sqlite-wal" | "sqlite-shm" | "sqlite3-wal" | "sqlite3-shm") => {}
+        _ => {
+            std::fs::copy(path, to).unwrap();
+        }
+    }
 }
 
+/// Each database with everything that is still in its WAL.
 fn copy_files(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
     // A start refuses directories that others can read.
@@ -569,7 +572,7 @@ fn copy_files(from: &Path, to: &Path) {
         if entry.file_type().unwrap().is_dir() {
             copy_files(&path, &to);
         } else {
-            std::fs::copy(path, to).unwrap();
+            copy_file(&path, &to);
         }
     }
 }
@@ -637,7 +640,6 @@ async fn rehearse(copy: &str, root: &Path, rounds: usize) {
         assert!(folders == source.folders.folders.len(), "a folder is lost");
     };
     let asked_back = root.join("back");
-    closed(&asked_there).await;
     for n in 0..rounds {
         let dir = root.join(format!("round-{n}"));
         copy_files(&asked_there, &dir);
@@ -658,7 +660,6 @@ async fn rehearse(copy: &str, root: &Path, rounds: usize) {
             }
             server.stop().await;
             if to == Home && n == 0 {
-                closed(&dir).await;
                 copy_files(&dir, &asked_back);
             }
         }

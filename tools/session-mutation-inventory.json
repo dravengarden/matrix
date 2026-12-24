@@ -1761,6 +1761,7 @@
   "components/store/src/store/library/switch.rs": {
     "call:move_before_start": 1,
     "call:move_contents_as": 1,
+    "call:note_library": 5,
     "call:set_mark": 1
   },
   "components/store/src/store/library/trash.rs": {
