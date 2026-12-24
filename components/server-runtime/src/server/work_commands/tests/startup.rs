@@ -12,6 +12,7 @@ use crate::{
         RuntimeHealth,
         home_domains::{self, HomeDomains},
         notice_actor::watches,
+        notifications::Deliveries,
         open_persistence,
         persistence_lifetime::PersistenceLifetime,
         provider_accounts,
@@ -82,7 +83,9 @@ impl Controller {
         locate_domains(&args, Some(&store)).await.unwrap();
         let (placement, files) = home_domains::open_placement(&args).unwrap();
         let home = open(dir).await;
-        let domains = home_domains::connect(Some(&store), &placement, files, &home.service).await;
+        let told = Arc::<Deliveries>::default();
+        let domains =
+            home_domains::connect(Some(&store), &placement, files, &told, &home.service).await;
         assert_eq!(answers(&store).await, before);
         Self {
             hub,
