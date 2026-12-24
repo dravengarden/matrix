@@ -445,6 +445,9 @@ impl<'a> Sequence<'a> {
         // Two purges at the same millisecond would leave the order open.
         tokio::time::sleep(std::time::Duration::from_millis(3)).await;
         let count = self.store.purge_deleted(-1).await?;
+        let sessions = self.sessions.iter().flatten().cloned().collect();
+        let missing = self.store.missing_sessions(sessions).await?;
+        anyhow::ensure!(missing.unknown.is_empty(), "a purge without a note");
         self.store.forget_pins_of_purged_sessions().await?;
         self.detached.clear();
         for owner in OWNERS {

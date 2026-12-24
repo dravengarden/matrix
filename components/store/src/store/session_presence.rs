@@ -15,6 +15,15 @@ pub enum Presence {
     Unknown,
 }
 
+/// Sessions without a row.
+#[derive(Debug, Default)]
+pub(in crate::store) struct Missing {
+    /// The main Store has noted the purge.
+    pub purged: Vec<String>,
+    /// Nothing is known about them. The main Store can be an older copy.
+    pub unknown: Vec<String>,
+}
+
 impl Store {
     pub(in crate::store) async fn session_presence(
         &self,
@@ -46,27 +55,30 @@ impl Store {
         })
     }
 
-    /// Those of `sessions` that were purged.
-    pub(in crate::store) async fn purged_sessions(
+    /// Those of `sessions` that have no row.
+    pub(in crate::store) async fn missing_sessions(
         &self,
         sessions: Vec<String>,
-    ) -> Result<Vec<String>> {
-        const EXISTS: &str = "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=$1)";
-        let mut purged = Vec::new();
+    ) -> Result<Missing> {
+        const LOOK: &str = "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=$1), \
+             EXISTS(SELECT 1 FROM session_purges WHERE session_id=$1)";
+        let mut missing = Missing::default();
         for session in sessions {
-            let exists: bool = main!(
+            let (exists, purged): (bool, bool) = main!(
                 self,
                 db,
-                sql::query_scalar(EXISTS)
+                sql::query_as(LOOK)
                     .bind(&session)
                     .fetch_one(&db.pool)
                     .await?
             );
-            if !exists {
-                purged.push(session);
+            match (exists, purged) {
+                (true, _) => {}
+                (false, true) => missing.purged.push(session),
+                (false, false) => missing.unknown.push(session),
             }
         }
-        Ok(purged)
+        Ok(missing)
     }
 }
 

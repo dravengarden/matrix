@@ -2065,11 +2065,26 @@ clears, no interactions and no HTML versions.
 | A click becomes a prompt; its row says whether that prompt was delivered | `session_widgets/interactions.rs`, `managed_calls/notice_delivery.rs` |
 | Background commands and worker tasks read the generation | `background_commands/queries.rs`, `worker_tasks.rs` |
 
-A move on its own would split Clear over two databases, and could deliver a
-decision of a cleared widget as a prompt. So the generation and the index of
-widgets are state of `session:<id>`, and Clear stays one commit. The documents and
-the interactions are rows of that commit, HTML versions are Objects. The
-`doc:<id>` actor is not needed for them.
+They do not hold up the sessions (decision 2 on the Session actor): while a session
+is an actor, its widgets stay in the main Store under its ID.
+
+- **Clear** still commits in the main Store for such a session, and raises the
+  generation and tombstones the widgets in that transaction. A stop after it leaves
+  no widget behind.
+- **Purge** deletes the row in `sessions`, and the widgets, their generation and
+  their HTML versions go with it (`ON DELETE CASCADE`). A purge that starts in the
+  ledger repeats that deletion at each start and sweep until the row is gone.
+- **A click** is recorded here, and its prompt goes to the actor under the same
+  message ID. The recovery after a start may offer it again, and the actor must know
+  the ID. This has to be tested before the first session moves. Sessions of the Hub,
+  so all Claude sessions, keep their path.
+
+Later the widgets move into `session:<id>`. The documents and the interactions are
+rows of its commit, HTML versions are Objects. The `doc:<id>` actor is not needed for
+them. The Clear itself stays in the main Store, so the number of its commits is
+what counts: `ClearOver` brings the generation of the main Store, the actor keeps the
+highest one it has seen, and widgets of a lower one are cleared. That can be repeated,
+and a start can send it again without knowing how the Clear ended.
 
 **Pinned documents go to `principal:<user>`.** 46 documents, 60 snapshots with
 1.8 MB, the largest 181 kB. Their rules are per user: at most 32 MB of referenced
@@ -2102,7 +2117,7 @@ names it. Every write already takes a lock on the owner.
 5. Widgets: the same record of answers, including Clear against a late write and
    a late click.
 6. Widgets: into the rules of `session`, and into its import. This is part of
-   Stage 7 and 8, not a move of its own. **No Claude session before Stage 8.**
+   the session actor, after its switch. **No Claude session before Stage 8.**
 
 **How slice 3 works.** The caller decides first on the committed rows, so that a
 refusal and a change of nothing never reach the ledger. It stages the text as an
@@ -2138,6 +2153,23 @@ Moving only the folder to the Trash clears after its commit, as today.
 - Verified-by: `test:components/server-runtime/src/server/principal/tests/pins.rs::a_purge_that_the_ledger_has_not_heard_of_is_finished_by_the_next_start`
 - Verified-by: `test:components/server-runtime/src/server/principal/tests/pins.rs::a_folder_removal_that_ends_between_its_two_commits_can_be_repeated`
 
+**After a restore from backups of different times.** A missing session does not prove
+a purge: an older main Store has never heard of it. So a trigger of the main Store
+notes every deleted session in `session_purges`, and a document goes only with that
+note. If the ledger has documents of a session that is missing without one, all
+pinned documents are refused (`pins_differ_after_restore`) and nothing is removed.
+`matrix operator home-domains` lists the documents concerned. A person restores the
+main Store that belongs to the ledger, or accepts exactly that list: then those
+sessions count as purged. The notes stay for ever, so an older ledger is brought up
+to date without a question. A choice for the old rows of the main Store does not exist,
+because they lack every later change.
+
+- Verified-by: `test:components/server-runtime/src/server/principal/tests/pins/restored.rs::an_older_main_store_removes_no_pinned_document`
+- Verified-by: `test:components/server-runtime/src/server/principal/tests/pins/restored.rs::an_older_ledger_forgets_the_purged_sessions_again`
+
+The copy from PostgreSQL to SQLite needs no change: only a SQLite Store has a ledger,
+so nothing has moved away from its source.
+
 **Widgets, slice 5.** Three random runs record every answer about widgets: what a
 publish, an update and a click get back, also when they were admitted before a
 Clear and arrive after it, the limits, whether a prompt may still be queued, and
@@ -2145,8 +2177,8 @@ what a start would deliver. The session actor has to give the same answers.
 
 - Verified-by: `test:components/store/src/store/session_widgets/sequence.rs::the_answers_about_widgets_are_unchanged`
 
-Slice 6 waits for the
-session actor. Agents present documents and widgets by tools, and a click sends
+Slice 6 comes after the switch of the
+sessions. Agents present documents and widgets by tools, and a click sends
 a prompt, so slice 6 also needs the comparison of what Claude observes.
 
 ### Artifacts and cache facts

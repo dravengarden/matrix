@@ -667,7 +667,8 @@
     "call:move_experiments": 1,
     "call:move_pins": 1,
     "call:move_receipts": 1,
-    "call:settle_catalog": 1
+    "call:settle_catalog": 1,
+    "call:settle_pins": 1
   },
   "components/server-runtime/src/server/library.rs": {
     "call:begin_archive": 1,
