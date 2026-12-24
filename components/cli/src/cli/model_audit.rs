@@ -65,7 +65,7 @@ pub async fn run(command: Command) -> anyhow::Result<()> {
 
 /// Open both stores read-only. A ledger that needs a newer release is refused:
 /// it may have rows that this one does not look for.
-async fn open(stores: &StoresArgs) -> anyhow::Result<Store> {
+pub(super) async fn open(stores: &StoresArgs) -> anyhow::Result<Store> {
     // A wrong path must not look like a Home from which nothing has moved.
     ensure!(
         stores.home.is_dir(),

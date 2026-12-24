@@ -28,7 +28,10 @@ impl Store {
     /// The latest committed rollover observation, including a newer Clear
     /// that invalidated it. Reads one row through the context-boundary index.
     pub async fn latest_context_rollover(&self, session_id: &str) -> Result<Option<u64>> {
-        let row: Option<serde_json::Value> = dispatch!(self, latest_context_boundary(session_id))?;
+        let row = match self.ledger_transcript(session_id).await? {
+            Some(mut rows) => rows.context_boundary().await?.map(|row| row.payload),
+            None => dispatch!(self, latest_context_boundary(session_id))?,
+        };
         Ok(row.and_then(|payload| {
             let update = payload.get("update")?;
             (update["sessionUpdate"] == crate::context_rollover::MARKER)
@@ -46,6 +49,9 @@ impl Store {
         before_seq: u64,
     ) -> Result<Vec<Envelope>> {
         let before = i64::try_from(before_seq).context("context start cursor overflow")?;
+        if let Some(mut rows) = self.ledger_transcript(session_id).await? {
+            return rows.context_opening(before_seq, OPENING_ROWS).await;
+        }
         let rows = dispatch!(self, context_opening_prompt_rows(session_id, before))?;
         Ok(rows
             .into_iter()

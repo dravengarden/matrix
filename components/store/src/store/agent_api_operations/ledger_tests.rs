@@ -265,17 +265,17 @@ async fn receipts_of_deleted_sessions_stay_and_are_reported() {
     }
 }
 
+/// A host that could go back to a release from before the format refuses.
 #[tokio::test]
-async fn nothing_moves_before_the_release_and_the_host_allow_it() {
+async fn nothing_moves_before_the_host_allows_it() {
     let host = Host::new(None).await;
     let ledger = host.ledger();
-    let path = host.dir.path().join("floor");
+    let path = floor(host.dir.path(), ledger_format::RECEIPTS - 1);
     let refused = host.store.move_receipts(&host.home(), &ledger, &path).await;
     assert_eq!(
         refused.unwrap_err().to_string(),
         "rollback_release_unverified"
     );
-    floor(host.dir.path(), ledger_format::RECEIPTS - 1);
     let refused = host.move_there(&ledger).await.unwrap_err().to_string();
     assert_eq!(refused, "rollback_release_unverified");
     assert_eq!(host.mark().await, None);

@@ -4,9 +4,17 @@ import { tokenVar } from "../../ui/themes/variables";
 import { ScrollEdges } from "@cowboy/app-shell";
 import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Box, ButtonBase, Stack, Typography, Unstable_TrapFocus as FocusTrap } from "@mui/material";
+import { Box, ButtonBase, Typography, Unstable_TrapFocus as FocusTrap } from "@mui/material";
 import { ChatBubbleOutline, DescriptionOutlined } from "@mui/icons-material";
 import { ProviderIcon } from "../../ProviderIcon";
+import type { SessionMeta } from "../../protocol";
+import { DesktopSessionStateGlyph } from "../../SessionRowTitle";
+import { compactDesktopSessionMeta } from "../../sessions/desktopSessionMeta";
+import { DesktopSessionFactLine, desktopSessionFacts } from "../../sessions/DesktopSessionRowFacts";
+import { DesktopRowProviderIcon } from "../../sessions/DesktopSidebarRowChrome";
+import { useDesktopSessionRowFacts } from "../../sessions/useDesktopSessionRowFacts";
+import { type SubscriptionSnapshot, useSubscriptionAccounts } from "../../subscriptionAccounts";
+import { useSessionModelOption } from "../../useSessionMetaStore";
 import { useUiTokens } from "../../ui/primitives/useUiTokens";
 import { InputPickerSearchBar, inputPickerRowSx } from "../../ui/workbench/InputPickerChrome";
 import {
@@ -269,8 +277,106 @@ function RecentFilterBar({
   );
 }
 
+const FACTS_WIDTH = 190;
+/** Reason and age share one slot, so the fact column never moves. */
+const TRAILING_WIDTH = 88;
+const STATE_SLOT = {
+  display: "inline-flex",
+  justifyContent: "center",
+  width: UI_ICON.sm,
+  flexShrink: 0,
+} as const;
+
+function RecentTitle({ item, active }: { item: DesktopRecentItem; active: boolean }) {
+  return (
+    <Box sx={{ display: "flex", alignItems: "baseline", gap: uiSize(8), minWidth: 0, flex: 1 }}>
+      <Typography
+        variant="body2"
+        fontWeight={active ? UI_WEIGHT.strong : UI_WEIGHT.medium}
+        noWrap
+        sx={{ minWidth: 0 }}
+      >
+        {item.title}
+      </Typography>
+      {item.detail && (
+        <Typography
+          variant="caption"
+          color="text.secondary"
+          noWrap
+          sx={{ minWidth: 0, maxWidth: "40%", flexShrink: 0 }}
+        >
+          {item.detail}
+        </Typography>
+      )}
+    </Box>
+  );
+}
+
+/** The sidebar row's state glyph, badges and run metadata on one line. */
+function RecentSessionBody({
+  item,
+  session,
+  accounts,
+  active,
+}: {
+  item: DesktopRecentItem;
+  session: SessionMeta;
+  accounts: SubscriptionSnapshot | undefined;
+  active: boolean;
+}): React.JSX.Element {
+  const facts = useDesktopSessionRowFacts({
+    session,
+    active: false,
+    accounts,
+    foldedChildren: undefined,
+  });
+  const model = useSessionModelOption(session.id);
+  // The glyph already says "not cached"; a waiting row spells its reason out.
+  const badges = desktopSessionFacts(session, facts, false).filter(
+    (badge) => badge.id !== "offline" && !(badge.id === "attention" && item.waiting),
+  );
+  return (
+    <>
+      <Box component="span" data-desktop-recent-state sx={STATE_SLOT}>
+        <DesktopSessionStateGlyph session={session} facts={facts} />
+      </Box>
+      <DesktopRowProviderIcon session={session} />
+      <RecentTitle item={item} active={active} />
+      <Box data-desktop-recent-facts sx={{ width: uiSize(FACTS_WIDTH), flexShrink: 0 }}>
+        <DesktopSessionFactLine
+          badges={badges}
+          meta={compactDesktopSessionMeta(session, model)}
+          identity={{ session, model, account: facts.account }}
+        />
+      </Box>
+    </>
+  );
+}
+
+function RecentPlainBody({ item, active }: { item: DesktopRecentItem; active: boolean }) {
+  return (
+    <>
+      <Box component="span" sx={STATE_SLOT} />
+      <Box
+        component="span"
+        sx={{ display: "inline-flex", color: "text.secondary", fontSize: UI_ICON.sm }}
+      >
+        {item.kind !== "session" ? (
+          <DescriptionOutlined fontSize="inherit" />
+        ) : item.provider ? (
+          <ProviderIcon provider={item.provider} fontSize="inherit" />
+        ) : (
+          <ChatBubbleOutline fontSize="inherit" />
+        )}
+      </Box>
+      <RecentTitle item={item} active={active} />
+    </>
+  );
+}
+
 function RecentRow({
   item,
+  accounts,
   index,
   active,
   now,
@@ -278,6 +384,7 @@ function RecentRow({
   onSelect,
 }: {
   item: DesktopRecentItem;
+  accounts: SubscriptionSnapshot | undefined;
   index: number;
   active: boolean;
   now: number;
@@ -287,6 +394,7 @@ function RecentRow({
   const tokens = useUiTokens();
   const session = useSessionChrome(item.kind === "session" ? item.key : undefined);
   const focused = active && modalPaneActive(useModalCockpit(), "results");
+  const age = desktopRecentAge(item.at, now);
   return (
     <ButtonBase
       id={`desktop-recent-${String(index)}`}
@@ -303,9 +411,10 @@ function RecentRow({
         ...modalItemPaint(tokens, focused, active),
         width: "100%",
         justifyContent: "flex-start",
-        gap: 1.25,
+        gap: uiSize(8),
+        minHeight: uiSize(36),
         px: 1.25,
-        py: 0.9,
+        py: uiSize(4),
         textAlign: "left",
       }}
     >
@@ -314,56 +423,43 @@ function RecentRow({
       ) : (
         <Box sx={{ width: uiSize(15.6) }} />
       )}
+      {session ? (
+        <RecentSessionBody item={item} session={session} accounts={accounts} active={active} />
+      ) : (
+        <RecentPlainBody item={item} active={active} />
+      )}
       <Box
-        component="span"
-        sx={{ display: "inline-flex", color: "text.secondary", fontSize: UI_ICON.xs }}
+        sx={{
+          width: uiSize(TRAILING_WIDTH),
+          flexShrink: 0,
+          display: "flex",
+          justifyContent: "flex-end",
+          gap: uiSize(6),
+        }}
       >
-        {item.kind !== "session" ? (
-          <DescriptionOutlined fontSize="inherit" />
-        ) : item.provider ? (
-          <ProviderIcon provider={item.provider} fontSize="inherit" />
-        ) : (
-          <ChatBubbleOutline fontSize="inherit" />
-        )}
-      </Box>
-      <Stack sx={{ minWidth: 0, flex: 1 }}>
-        <Typography
-          variant="body2"
-          fontWeight={active ? UI_WEIGHT.strong : UI_WEIGHT.medium}
-          noWrap
-        >
-          {item.title}
-        </Typography>
-        {item.detail && (
-          <Typography variant="caption" color="text.secondary" noWrap>
-            {item.detail}
+        {item.waiting && (
+          <Typography
+            variant="caption"
+            noWrap
+            sx={{ color: tokenVar("status.warning.fg"), fontWeight: UI_WEIGHT.medium }}
+          >
+            {item.waiting}
           </Typography>
         )}
-      </Stack>
-      {item.waiting && (
+        {/* The order already says "just now"; only a real age earns ink. */}
         <Typography
           variant="caption"
-          sx={{ color: tokenVar("status.warning.fg"), flexShrink: 0, fontWeight: UI_WEIGHT.medium }}
-        >
-          {item.waiting}
-        </Typography>
-      )}
-      {!item.waiting && (session?.status ?? item.status) === "busy" && (
-        <Box
-          component="span"
-          aria-label="Working"
+          color="text.secondary"
           sx={{
-            width: 6,
-            height: 6,
-            borderRadius: "50%",
-            bgcolor: "warning.main",
+            minWidth: uiSize(26),
             flexShrink: 0,
+            textAlign: "right",
+            fontVariantNumeric: "tabular-nums",
           }}
-        />
-      )}
-      <Typography variant="caption" color="text.secondary" sx={{ flexShrink: 0 }}>
-        {desktopRecentAge(item.at, now)}
-      </Typography>
+        >
+          {age === "now" ? "" : age}
+        </Typography>
+      </Box>
     </ButtonBase>
   );
 }
@@ -429,14 +525,14 @@ function RecentOverlay({
               title={switcher ? "Switch" : "Recent"}
               subtitle={
                 switcher
-                  ? "Sessions waiting for you, then the ones you opened last."
+                  ? undefined
                   : "Sessions and Drafts you opened on this device, newest first."
               }
               onClose={onClose}
               bodyPadding={false}
               shortcuts={switcher ? switcherHints : recentHints}
               statusDetail={detail}
-              sx={{ width: `min(${uiSize(560)}, calc(100vw - 48px))` }}
+              sx={{ width: `min(${uiSize(720)}, calc(100vw - 48px))` }}
             >
               <Box
                 data-desktop-modal-keys="own"
@@ -480,6 +576,7 @@ function RecentRows({
   onSelect: (index: number) => void;
 }): React.JSX.Element {
   const [now] = useState(() => Date.now());
+  const { data: accounts } = useSubscriptionAccounts();
   const lastPointer = useRef<{ x: number; y: number } | null>(null);
   return (
     <>
@@ -491,6 +588,7 @@ function RecentRows({
           )}
           <RecentRow
             item={item}
+            accounts={accounts}
             index={index}
             active={index === selected}
             now={now}

@@ -154,18 +154,6 @@ impl Store {
     pub async fn card_route_index(&self, owner: &str) -> Result<Vec<(String, String)>> {
         self.catalog().await?.route_index(owner).await
     }
-    /// Bounded counts for P10-C Card facet admission pinning.
-    pub async fn card_p10_facet_counts(&self, owner: &str) -> Result<(i64, i64)> {
-        Ok(both!(self, db, {
-            sql::query_as(
-                "SELECT (SELECT COUNT(*) FROM (SELECT slug FROM p10_management_profiles WHERE owner_user_id=$1 LIMIT 301) AS p), \
-                        (SELECT COUNT(*) FROM (SELECT pool FROM p10_reservation_ledger WHERE owner_user_id=$1 LIMIT 301) AS r)",
-            )
-            .bind(owner)
-            .fetch_one(&db.pool)
-            .await?
-        }))
-    }
 }
 
 impl Store {

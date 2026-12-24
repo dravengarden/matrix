@@ -284,20 +284,53 @@ impl Hub {
         }
     }
 
-    /// What clients get of the queue. None if an actor has it and its rows are
-    /// not known: an empty value would remove them from the client.
-    pub(in crate::core) fn shown_rows(&self, s: &Session) -> Option<ShownRows> {
-        let (queue, drafts, editing, editing_token);
-        if self.actor_has_rows(&s.meta.id) {
-            let actors = self.inner.actor_sessions.lock();
-            let rows = (actors.rows.get(&s.meta.id)).filter(|rows| rows.complete())?;
-            (queue, drafts) = (shown(&rows.queue), shown(&rows.drafts));
-            (editing, editing_token) = (rows.editor(), &rows.editing_token);
-            return Some(ShownRows::of(&queue, &drafts, editing, editing_token));
-        }
-        (queue, drafts) = (s.queue.iter().collect(), s.drafts.iter().collect());
-        (editing, editing_token) = (s.editing.as_deref(), &s.editing_token);
-        Some(ShownRows::of(&queue, &drafts, editing, editing_token))
+    /// What clients get of an actor's queue. None if its rows are not known: an
+    /// empty value would remove them from the client.
+    pub(in crate::core) fn shown_rows(&self, session_id: &str) -> Option<ShownRows> {
+        let actors = self.inner.actor_sessions.lock();
+        let rows = (actors.rows.get(session_id)).filter(|rows| rows.complete())?;
+        let (queue, drafts) = (shown(&rows.queue), shown(&rows.drafts));
+        Some(ShownRows::of(
+            &queue,
+            &drafts,
+            rows.editor(),
+            &rows.editing_token,
+        ))
+    }
+
+    /// Tell the clients what the actor has. All of it is stored.
+    pub(in crate::core) fn publish_actor_rows(&self, session_id: &str, receipts: &[String]) {
+        let state = format!("queue:{session_id}");
+        let (version, value, confirmed) = {
+            let mut reg = self.inner.sync.lock();
+            let sessions = self.inner.sessions.lock();
+            if !sessions.contains_key(session_id) {
+                return;
+            }
+            let Some(ShownRows {
+                value,
+                mut confirmed,
+            }) = self.shown_rows(session_id)
+            else {
+                return;
+            };
+            for cmid in receipts {
+                if !confirmed.contains(cmid) {
+                    confirmed.push(cmid.clone());
+                }
+            }
+            let entry = reg.entry(state.clone()).or_default();
+            entry.version += 1;
+            (entry.version, value, confirmed)
+        };
+        Self::log_queue_change(&state, version, &confirmed);
+        self.fanout(Outbound::SyncPatch {
+            state,
+            version,
+            value,
+            confirmed,
+            resync: false,
+        });
     }
 }
 

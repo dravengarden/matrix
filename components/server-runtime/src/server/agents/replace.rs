@@ -299,6 +299,7 @@ async fn run(
             definition: &d,
             private: &private,
             staged: &staged,
+            held: None,
         })
         .await
     };
@@ -429,6 +430,7 @@ pub(in crate::server) mod tests {
                 digest: "edit",
                 confirmation: None,
             },
+            held: None,
         };
         let preset = catalog::manifest(state, "codex")?
             .configuration

@@ -2,7 +2,10 @@ use super::*;
 use crate::{
     actor_ledger::WriteClass,
     session_folders::SessionFolders,
-    store::library::folders::{Change, Contents, Refused},
+    store::library::{
+        folders::{Change, Contents, Refused},
+        removal::{Answer, Request as Removing, Step},
+    },
 };
 
 /// The rows without the times of the writes.
@@ -45,9 +48,48 @@ pub(super) async fn command(
     id: &str,
     command: Command,
 ) -> Result<Option<Value>> {
+    // A folder is removed in two steps, here without pinned documents.
+    if let Command::Folders(change) = &command
+        && change.mutation == "remove"
+    {
+        let request = Removing::Remove(change.clone());
+        let removed = Box::pin(remove(home, id, request)).await?;
+        return Ok(removed.map(|_| json!("stored")));
+    }
     let command = serde_json::to_value(command).unwrap();
     let turn = home.service.command(LIBRARY, LIBRARY, id, command).await?;
     Ok(turn.reply)
+}
+
+/// The removed folders, or None if the ledger knows `id` already.
+pub(super) async fn remove(
+    home: &OpenedHomeAdmission,
+    id: &str,
+    request: Removing,
+) -> Result<Option<Vec<String>>> {
+    let operation = id.to_owned();
+    let record = Command::Removal(Step::Record { operation, request });
+    let Some(recorded) = command(home, id, record).await? else {
+        return Ok(None);
+    };
+    let Reply::Removal(answer) = serde_json::from_value(recorded)? else {
+        panic!("another answer");
+    };
+    let answer = if let Answer::Clear { .. } = answer {
+        let operation = id.to_owned();
+        let end = Command::Removal(Step::End { operation });
+        let ended = command(home, &format!("{id}/end"), end).await?;
+        let Reply::Removal(answer) = serde_json::from_value(ended.unwrap())? else {
+            panic!("another answer");
+        };
+        answer
+    } else {
+        answer
+    };
+    match answer {
+        Answer::Removed(folders) => Ok(Some(folders)),
+        other => panic!("{other:?}"),
+    }
 }
 
 /// The Hub of today: it decides in memory and then stores the effects.

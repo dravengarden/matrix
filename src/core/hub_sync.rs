@@ -488,6 +488,16 @@ impl Hub {
             .insert(id.to_owned())
     }
 
+    /// Cmids carried inside a queue/drafts value — the confirm set for the queue
+    /// sync state (the client drops an optimistic add the moment its cmid lands).
+    pub(super) fn cmids_of(queue: &[QueuedMessage], drafts: &[QueuedMessage]) -> Vec<String> {
+        queue
+            .iter()
+            .chain(drafts.iter())
+            .filter_map(|m| m.cmid.clone())
+            .collect()
+    }
+
     /// Announce an owner-scoped `automation_run_seen` live sync patch.
     pub fn announce_automation_run_seen(
         &self,
@@ -785,8 +795,9 @@ impl Hub {
             .collect()
     }
 
-    /// The session's queued prompts and parked drafts, in order. `None` as well
-    /// when an actor has them and they are not known: an empty list would be wrong.
+    /// The session's queued prompts and parked drafts, in order, as stored. `None`
+    /// as well when an actor has them and they are not known: an empty list would
+    /// be wrong.
     /// Authorize and copy under the same lock so an ownership change cannot
     /// expose a different user's messages between admission and observation.
     #[must_use]
@@ -803,7 +814,7 @@ impl Hub {
         if self.actor_has_rows(session_id) {
             return self.actor_rows(session_id);
         }
-        Some((s.queue.clone(), s.drafts.clone()))
+        Some(self.stored_queue_and_drafts(session_id, s))
     }
 
     /// At most `max` hot-log events: the first ones after `after_seq` when it
@@ -835,30 +846,6 @@ impl Hub {
             None => (end.saturating_sub(max), end),
         };
         Some((s.log[start..end].to_vec(), s.reached_start && start == 0))
-    }
-
-    /// A resync `SyncPatch` for one session's queue+drafts state — `resync: true`
-    /// so a (re)connecting client adopts it as ground truth. Confirmed = the cmids
-    /// present in the value, so any optimistic add that landed while the client was
-    /// away is dropped from its pending. `None` for an unknown session, and for one
-    /// whose actor's rows are not known: an empty value would remove them from the
-    /// client.
-    #[must_use]
-    pub fn queue_resync(&self, session_id: &str) -> Option<Outbound> {
-        let state = format!("queue:{session_id}");
-        let reg = self.inner.sync.lock();
-        let sessions = self.inner.sessions.lock();
-        let s = sessions.get(session_id)?;
-        // For both kinds of session, see `actor_view`.
-        let hub_actor_sessions::ShownRows { value, confirmed } = self.shown_rows(s)?;
-        let version = reg.get(&state).map_or(0, |e| e.version);
-        Some(Outbound::SyncPatch {
-            state,
-            version,
-            value,
-            confirmed,
-            resync: true,
-        })
     }
 }
 

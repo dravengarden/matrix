@@ -86,6 +86,7 @@ impl Hub {
             self.end_clear_conversation(session_id);
             return Err("Clear was not saved: the durable store queue is unavailable".into());
         }
+        self.begin_ledger_clear(session_id);
         Ok(Some((
             rx,
             ClearCommit {
@@ -239,6 +240,8 @@ impl Hub {
     pub fn end_clear_conversation(&self, session_id: &str) {
         if let Some(session) = self.inner.sessions.lock().get_mut(session_id) {
             let _ended = self.settle_clear(session_id, session, clear::Command::End);
+            // Unless it was applied.
+            self.end_ledger_clear(session_id, session, false);
         }
         self.try_drain(session_id);
     }

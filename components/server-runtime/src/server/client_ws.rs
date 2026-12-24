@@ -1216,6 +1216,10 @@ fn draft_command(
             content,
             cmid,
         } => {
+            let edit = cmid.as_deref();
+            state
+                .hub
+                .expect_edit(&session_id, &id, &text, &content, edit);
             if !state
                 .hub
                 .edit_draft(&session_id, &id, text, content, caller)

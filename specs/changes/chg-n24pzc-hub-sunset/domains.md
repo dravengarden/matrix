@@ -10,11 +10,15 @@ Store of 2026-12-23. `store/` means `components/store/src/store/`, `rt/` means
 | --- | --- | --- | --- |
 | Plugins | Rust slot `plugin:<machine>/<plugin>` with rows; desired set stays Core | Stage 10, after Stage 8. The Machine registry first, then the plugins as a move of their own | Own number |
 | Projects | One Core record. No `project` actor | Not before Stage 8. Needs no common commit with the Machine registry | 3 |
-| Observed subagents (`subagent_events`) | A second timeline in the transcript of the parent | With the parent's transcript: Stage 6, Claude in Stage 8 | Own number, unless the reader of format 11 knows it before anyone writes it |
+| Observed subagents (`subagent_events`) | A second timeline in the transcript of the parent | With the parent's transcript: Stage 6, Claude in Stage 8 | Own number, unless the reader of the transcripts knows it before anyone writes it |
 | Managed subagents (four empty tables) | `task`, parent `session` | Stage 9, with calls | That of calls |
 | Agent API receipts | Core rows with the key owner, session, operation | As a whole, apart from the sessions | 4 |
 | Automations (owner: the accounts track) | Moved already: `automation:<id>`, Pack `automation`. Left are the import of old rows, the browser preferences and the engine | Old rows any time; preferences with the push subscriptions; the engine with the sessions it starts, Claude in Stage 8 | None of its own so far |
 | Experiments | Definitions: Core rows. Assignment: with its `session` | Definitions as a whole, apart from the sessions; assignments with each session | 5 for the definitions |
+
+Transcripts move one session at a time and by provider, not as a domain. The plan is
+in [transcript-reads.md](transcript-reads.md#plan). The observed subagents stay in the
+main Store until the second timeline exists.
 
 Common to all, and as for preferences: a mark in the main Store closes the old
 tables, all rows are read, one ledger commit stores and compares them, and that
@@ -396,8 +400,8 @@ refuse the call.
 
 ## Built, and what a release does
 
-A release serves each of the three domains, formats 3 to 5, and the catalog, format
-10, from where it is (`rt/home_domains.rs`). A start only looks: `locate` before anything reads,
+A release serves each of the three domains, formats 3 to 5, and the catalog, whose
+format is provisional, from where it is (`rt/home_domains.rs`). A start only looks: `locate` before anything reads,
 `connect` once the Home is open. It never moves one. A person does that through the
 local operator endpoint of the running Controller, or takes one back:
 
@@ -418,7 +422,7 @@ decides, and the domain is served from the place that commit left it in. A regul
 stop refuses new requests of the operator and waits for a move that runs, up to the
 seven seconds that `StopDeadline` has for serving. After that it is cut like a crash.
 
-The acknowledgements and the incidents, formats 6 and 9, use the same common code.
+The acknowledgements and the incidents use the same common code.
 They are not among the four: their own `locate` and `connect` find them in the main
 Store.
 
@@ -636,17 +640,61 @@ do not restart in order to repair.
 | `unreadable` | The ledger cannot be read now. After a move the last placement stays in use; after a start nothing is allowed until it can be read | Wait and read `project-policies` again, which looks once a second. If it stays, report the error of the journal |
 | `lost` | The mark says moved, and the ledger has no placement. No new session is placed anywhere | Stop. A person finds the ledger: a wrong `state_dir` or a restored old copy |
 
+## Switching the receipts
+
+The second of the three, in a release of its own with `WRITES` 2, 3 and 4 (`writer` 4).
+The steps are those of [the placement](#switching-the-placement). This section holds
+only what differs.
+
+**Before the release.** The placement is in the ledger, was seen there after a restart,
+and the release that put it there is accepted. That release and the bootstrap release
+must read 4. The activation raises the floor from 3 to 4, with that release as the
+anchor. From then on no release that reads less than 4 can start on the host.
+
+**What moves.** The receipts of all sessions that still have a row. On 2026-12-23 these
+were 2,379 of 104 sessions. Another 2,674 of 171 deleted sessions stay in the main
+Store. The newest of those is ten days old, and nothing can ask for them.
+
+**While it runs**, requests that need a receipt wait, and none is refused. On a copy of
+the live data it took 40 to 160 ms there and 95 to 330 ms back. An effect that was
+admitted before the move gets its answer in the ledger.
+
+| Read | Before | After |
+| --- | --- | --- |
+| `$M home-domains` | `floor` 4, `writes` `[2, 3, 4]`, receipts `main` with `may_move` true | receipts `home`, the others unchanged |
+| `core_receipts_moved` in the ledger, read-only | No such table | One row: the receipts that moved, and those that stayed |
+| Mark in the main Store: `agent_api_operations` with owner `matrix.moved` and operation `receipts` | No row | `request_hash` is `moved` |
+| `SELECT reader FROM ledger_use` | 3 | 4 |
+| Journal | | `the receipts are in the Home ledger` with the counts, `a domain was moved` |
+
+**Command**, and the way back at any time:
+
+    $M home-domains --domain receipts --to home
+    $M home-domains --domain receipts --to main
+
+The way back takes along every receipt written since. The old rows stay in the main
+Store after the move, but the mark closes them.
+
+**If the ledger cannot be read** after the move, a request that needs a receipt is
+refused before its effect: no message, no delegation, no wake-up. Nothing is taken for
+new, so nothing is sent twice. If only the answer cannot be stored, the operation stays
+"unknown", as before the move.
+
+**Restoring a backup.** Take the main Store and the Home from the same complete set. A
+main Store with the mark and a Home from before the move is `lost`: every request that
+needs a receipt is refused until the right ledger is back.
+
 ## Switching the catalog
 
-Later than the three, and not possible yet: no release has format 10 in `WRITES`. How
+Later than the three, and not possible yet: no release has `CATALOG` in `WRITES`. How
 the catalog is served is in `spec.md`, "Moving the catalog".
 
 ### Before `WRITES` may have the format
 
-1. **A reader release.** `READER` is 5. It may be 10 only in a release that serves the
-   formats 6 to 9 completely as well, because reader N reads everything up to N. The
-   tracks of the acknowledgements, the library, the notifications and the incidents
-   have to confirm that. The release must have the repair that waits for the owner's
+1. **A reader release.** It serves the catalog completely, and only then gives
+   `CATALOG` the number after `READER` and raises `READER` to it
+   (see "Rollback floor" in `spec.md`). The other provisional formats do not have to
+   be ready for that. The release must have the repair that waits for the owner's
    actor (`a_change_whose_caller_has_gone_reaches_the_copy`), because it is also the
    release that a rollback selects.
 2. **Claude.** The catalog moves as a whole, with the Agents of Claude, and is not

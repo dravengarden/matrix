@@ -96,6 +96,9 @@ impl Hub {
     }
 
     pub(super) fn send_dispatch(&self, req: DispatchReq) {
+        let Some(req) = self.wait_until_stored(req) else {
+            return;
+        };
         let rejected = {
             let tx = self.inner.dispatch_tx.lock();
             let Some(tx) = tx.as_ref() else {
@@ -120,6 +123,16 @@ impl Hub {
         self.edit_resource_wait(&req.session_id, |current| {
             Some(next_wait(current.as_ref(), DISPATCH_FULL_WAIT))
         });
+        let session_id = req.session_id.clone();
+        self.return_to_queue(req);
+        self.broadcast_error(
+            Some(session_id),
+            "dispatch queue is full; prompt remains queued".to_owned(),
+        );
+    }
+
+    /// A prompt that did not get to the dispatcher is a queued row again.
+    pub(super) fn return_to_queue(&self, req: DispatchReq) {
         let expected_epoch = req.ownership.epoch();
         self.requeue_dispatch_inner(
             &req.session_id,
@@ -132,10 +145,6 @@ impl Hub {
             req.explicit,
             Some(expected_epoch),
             false,
-        );
-        self.broadcast_error(
-            Some(req.session_id),
-            "dispatch queue is full; prompt remains queued".to_owned(),
         );
     }
 
@@ -801,8 +810,8 @@ impl Hub {
                 return false;
             }
             let settled = submit::extract_notice_settlements(s.queue.iter().filter(|m| m.id == id));
-            let before = s.queue.len();
-            s.queue.retain(|m| m.id != id);
+            let taken: Vec<_> = s.queue.extract_if(.., |m| m.id == id).collect();
+            self.note_removed(session_id, &taken);
             let res_before = s.steer_reservations.len();
             s.steer_reservations.retain(|_, r| r.row_id != id);
             if s.editing.as_deref() == Some(id) {
@@ -810,7 +819,7 @@ impl Hub {
                 s.editing_token = None;
             }
             (
-                before != s.queue.len(),
+                !taken.is_empty(),
                 settled,
                 res_before != s.steer_reservations.len(),
             )
@@ -842,12 +851,13 @@ impl Hub {
             if self.refuses_edit(s, queue::Edit::Cancel, None) {
                 return false;
             }
-            let before = s.queue.len();
             let res = &s.steer_reservations;
-            s.queue.retain(|m| {
-                m.cmid.as_deref() != Some(cmid) || res.values().any(|r| r.row_id == m.id)
+            let taken = s.queue.extract_if(.., |m| {
+                m.cmid.as_deref() == Some(cmid) && !res.values().any(|r| r.row_id == m.id)
             });
-            before != s.queue.len()
+            let taken: Vec<_> = taken.collect();
+            self.note_removed(session_id, &taken);
+            !taken.is_empty()
         };
         if removed {
             self.emit_pending(session_id);
@@ -881,13 +891,13 @@ impl Hub {
             if text.trim().is_empty() && content.is_empty() {
                 let settled =
                     submit::extract_notice_settlements(s.queue.iter().filter(|m| m.id == id));
-                let before = s.queue.len();
-                s.queue.retain(|m| m.id != id);
+                let taken: Vec<_> = s.queue.extract_if(.., |m| m.id == id).collect();
+                self.note_removed(session_id, &taken);
                 if s.editing.as_deref() == Some(id) {
                     s.editing = None;
                     s.editing_token = None;
                 }
-                (before != s.queue.len(), settled)
+                (!taken.is_empty(), settled)
             } else if let Some(m) = s.queue.iter_mut().find(|m| m.id == id) {
                 let settled = submit::extract_notice_settlements(std::iter::once(&*m));
                 let authority_changed =
@@ -931,7 +941,11 @@ impl Hub {
                     .filter(|m| !s.steer_reservations.values().any(|r| r.row_id == m.id)),
             );
             let res = &s.steer_reservations;
-            s.queue.retain(|m| res.values().any(|r| r.row_id == m.id));
+            let taken = s
+                .queue
+                .extract_if(.., |m| !res.values().any(|r| r.row_id == m.id));
+            let taken: Vec<_> = taken.collect();
+            self.note_removed(session_id, &taken);
             // Keep scheduled-draft holds and holds on retained steer-reserved rows.
             let editing_kept = s.editing.as_deref().is_some_and(|id| {
                 s.drafts.iter().any(|m| m.id == id) || s.queue.iter().any(|m| m.id == id)

@@ -556,17 +556,6 @@ impl Store {
         dispatch!(self, list_workflows_pending_target_purge(limit))
     }
 
-    pub async fn release_stale_workflow_notice_claim(
-        &self,
-        completion_id: &str,
-        now_ms: i64,
-    ) -> Result<bool> {
-        dispatch!(
-            self,
-            release_stale_workflow_notice_claim(completion_id, now_ms)
-        )
-    }
-
     pub async fn workflow_agent_by_create_rpc_id(
         &self,
         workflow_id: &str,

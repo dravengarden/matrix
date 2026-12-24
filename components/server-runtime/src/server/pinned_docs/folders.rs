@@ -73,6 +73,22 @@ pub(in crate::server) async fn replace(
     store.replace_session_folders(owner, folders).await
 }
 
+/// Take the pins out of folders that the library is removing, each with the
+/// owner of its pins. The lock keeps a placement from writing one meanwhile: it
+/// has written before, or it finds the folder held.
+pub(in crate::server) async fn clear_removed_folders(
+    store: &Store,
+    folders: &[(String, String)],
+) -> anyhow::Result<()> {
+    let _order = order_placements().await;
+    for (owner, folder) in folders {
+        store
+            .clear_sidebar_folder_for_pinned_docs(owner, folder, now_ms())
+            .await?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

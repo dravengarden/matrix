@@ -874,6 +874,7 @@ impl Step<'_> {
             commit: commit(self.owner, &session, privileged, self.base().await?),
             fields: &fields,
             defaults: &defaults,
+            held: None,
         };
         let purpose = privileged.then_some(Purpose::Blueprint);
         let work = self.store.revise_agent_blueprint(self.owner, change);
@@ -944,6 +945,7 @@ impl Step<'_> {
             definition: &d,
             private: &[],
             staged: &[],
+            held: None,
         };
         let purpose = self.rng.gen_bool(0.9).then_some(Purpose::Agent);
         let work = self.store.replace_agent(replacement);
@@ -1431,9 +1433,9 @@ mod tests {
                 "store/portolan/routes.rs",
                 // The revision that a new session is bound to.
                 "store/session_agents.rs",
-                // The agent that a shortlist or a custom endpoint is for.
+                // The agent that a shortlist or a tool grant is for.
                 "store/supply.rs",
-                "store/supply/extensions.rs",
+                "store/supply/tool_grants.rs",
             ]
         );
     }

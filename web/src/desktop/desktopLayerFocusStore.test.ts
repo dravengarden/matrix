@@ -7,6 +7,7 @@ import {
   DesktopFocusLayerStore,
   type DesktopFocusLayerEntry,
   getDesktopFocusLayerStack,
+  layerTopReserve,
   pushDesktopFocusLayer,
   projectedStyleWriter,
   relevantLayerMutation,
@@ -335,4 +336,11 @@ test("[ci-count] observeDomLayers prepares paint hosts before focusLayerStore mu
   const syncDomPos = syncBlock.indexOf("focusLayerStore.syncDom(layers)");
   const paintSyncPos = syncBlock.indexOf("paint.sync(prepared)");
   assert.ok(preparePos >= 0 && syncDomPos > preparePos && paintSyncPos > syncDomPos);
+});
+
+test("[PERF-CI-17] opening ordinary layers leaves the root z-index property alone", () => {
+  // Resting, one layer, and a deep stack publish one value...
+  assert.deepEqual([1400, 1401, 1410, 1432].map(layerTopReserve), [1432, 1432, 1432, 1432]);
+  // ...and the value never falls below the top layer.
+  for (const top of [1433, 1501, 1540, 2001]) assert.ok(layerTopReserve(top) >= top);
 });

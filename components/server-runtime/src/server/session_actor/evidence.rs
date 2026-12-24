@@ -90,7 +90,7 @@ impl Evidence {
         let (hub, id) = (from.hub, session.id.as_str());
         if !settled(&session.machine_id)
             || hub.session_runtime_reconciliation_pending(id)
-            || Self::misses_output(hub, id)
+            || hub.misses_output(id)
         {
             return false;
         }
@@ -120,17 +120,11 @@ impl Evidence {
         done & self.settle_records(from, session, settled).await
     }
 
-    /// Whether the Machine keeps output that is not stored yet: the echo of the
-    /// prompt, or the end of its turn, may be in there.
-    fn misses_output(hub: &Hub, session: &str) -> bool {
-        hub.output_is_behind(session) || hub.history_unavailable(session).is_some()
-    }
-
     /// Whether its worker or the Machine's connection may still show a prompt.
     fn waits(from: &Sources<'_>, session: &SessionMeta, settled: &impl Fn(&str) -> bool) -> bool {
         let runtime = from.router.runtime(&session.machine_id);
         from.hub.holds_slot(&session.id)
-            || Self::misses_output(from.hub, &session.id)
+            || from.hub.misses_output(&session.id)
             || runtime.is_some_and(|runtime| runtime.has_pending_prompt(&session.id))
             || owner(from.router, settled, session).may_have_any()
     }
@@ -234,10 +228,8 @@ impl Evidence {
                 continue;
             }
             let sought = [lost.cmid().to_owned()];
-            let waits = || {
-                Self::misses_output(from.hub, &session.id)
-                    || (from.hub).lost_handoff_waits(&lost, &owner(from.router, settled, session))
-            };
+            let waits =
+                || (from.hub).lost_handoff_waits(&lost, &owner(from.router, settled, session));
             if waits() {
                 done = false;
                 continue;

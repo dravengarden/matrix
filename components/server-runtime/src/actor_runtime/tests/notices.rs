@@ -20,6 +20,8 @@ use crate::store::notices::watches::{MOST, WatchTables};
 const ACTOR: &str = "notices:s";
 const SESSION: &str = "session:s";
 
+mod tasks;
+
 struct FakeSession;
 
 #[derive(Default, Serialize, Deserialize)]
@@ -27,8 +29,8 @@ struct Sessions {
     refuse: Option<Refusal>,
     clear_generation: u64,
     taken: BTreeSet<String>,
-    notices: BTreeMap<String, NoticeState>,
-    /// Every prompt that it sent.
+    notices: BTreeMap<String, Held>,
+    /// Every prompt that left, or may have left.
     sent: Vec<String>,
     /// Every notice that it queued, with its text.
     told: Vec<(String, String)>,
@@ -37,16 +39,49 @@ struct Sessions {
     ended: BTreeSet<String>,
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+struct Held {
+    state: NoticeState,
+    /// It was taken back while it was being sent.
+    untold: bool,
+    revision: u64,
+}
+
+impl Held {
+    fn new(state: NoticeState) -> Self {
+        Self {
+            state,
+            untold: false,
+            revision: 1,
+        }
+    }
+
+    fn set(&mut self, state: NoticeState) {
+        self.state = state;
+        self.revision += 1;
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Does {
     Refuse(Option<Refusal>),
-    /// Take one of the open notices a step further, or lose its worker.
+    /// Take one of the open notices a step further.
     Advance {
-        lost: bool,
+        how: How,
         nth: usize,
     },
     Clear,
+}
+
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum How {
+    On,
+    /// Its worker is lost while it is being sent.
+    Lost,
+    /// It certainly did not leave.
+    Back,
 }
 
 impl Sessions {
@@ -62,8 +97,8 @@ impl Sessions {
                 if let Some(reason) = self.refuse {
                     return Some(Answer::Refused { reason });
                 }
-                if let Some(state) = self.notices.get(notice) {
-                    assert_eq!(*state, NoticeState::Withdrawn, "taken twice");
+                if let Some(held) = self.notices.get(notice) {
+                    assert_eq!(held.state, NoticeState::Withdrawn, "taken twice");
                     return Some(Answer::Withdrawn);
                 }
                 self.ended.extend(ends.as_ref().map(|work| work.id.clone()));
@@ -73,7 +108,7 @@ impl Sessions {
                 } else {
                     (NoticeState::Waiting, Answer::Queued)
                 };
-                self.notices.insert(notice.clone(), state);
+                self.notices.insert(notice.clone(), Held::new(state));
                 self.told.push((notice.clone(), text.clone()));
                 answer
             }
@@ -81,13 +116,21 @@ impl Sessions {
                 if let Some(reason) = self.refuse {
                     return Some(Answer::Refused { reason });
                 }
-                let state = self.notices.entry(notice.clone());
-                let state = state.or_insert(NoticeState::Withdrawn);
-                if matches!(state, NoticeState::Waiting | NoticeState::Withdrawn) {
-                    *state = NoticeState::Withdrawn;
-                    Answer::Withdrawn
-                } else {
-                    Answer::Late
+                let held = self.notices.entry(notice.clone());
+                let held = held.or_insert(Held::new(NoticeState::Withdrawn));
+                match held.state {
+                    NoticeState::Withdrawn => Answer::Withdrawn,
+                    NoticeState::Waiting => {
+                        held.set(NoticeState::Withdrawn);
+                        Answer::Withdrawn
+                    }
+                    state => {
+                        if state == NoticeState::Sending {
+                            held.untold = true;
+                            held.revision += 1;
+                        }
+                        Answer::Late
+                    }
                 }
             }
             ToSession::End { work } => {
@@ -103,29 +146,33 @@ impl Sessions {
         })
     }
 
-    fn advance(&mut self, lost: bool, nth: usize) -> Option<Report> {
-        use NoticeState::{Sending, Sent, Unconfirmed, Waiting};
+    fn advance(&mut self, how: How, nth: usize) -> Option<Report> {
+        use NoticeState::{Sending, Sent, Unconfirmed, Waiting, Withdrawn};
         let mut open: Vec<_> = self
             .notices
             .iter_mut()
-            .filter(|(_, state)| matches!(state, Waiting | Sending | Sent { turn_over: false }))
+            .filter(|(_, held)| matches!(held.state, Waiting | Sending | Sent { turn_over: false }))
             .collect();
         // Counted from the last one.
         let back = nth.checked_rem(open.len())?;
         let nth = open.len() - 1 - back;
-        let (notice, state) = open.swap_remove(nth);
-        *state = match *state {
-            Waiting => {
-                self.sent.push(notice.clone());
-                Sending
-            }
-            Sending if lost => Unconfirmed,
-            Sending => Sent { turn_over: false },
+        let (notice, held) = open.swap_remove(nth);
+        let next = match (held.state, how) {
+            (Waiting, _) => Sending,
+            (Sending, How::Lost) => Unconfirmed,
+            (Sending, How::Back) if held.untold => Withdrawn,
+            (Sending, How::Back) => Waiting,
+            (Sending, How::On) => Sent { turn_over: false },
             _ => Sent { turn_over: true },
         };
+        if matches!(next, Unconfirmed | Sent { turn_over: false }) {
+            self.sent.push(notice.clone());
+        }
+        held.set(next);
         Some(Report::State {
             notice: notice.clone(),
-            state: *state,
+            state: next,
+            revision: held.revision,
         })
     }
 
@@ -133,15 +180,20 @@ impl Sessions {
         self.clear_generation += 1;
         let waiting = self.notices.iter_mut();
         waiting
-            .filter(|(_, state)| **state == NoticeState::Waiting)
-            .map(|(notice, state)| {
-                *state = NoticeState::Dropped;
+            .filter(|(_, held)| held.state == NoticeState::Waiting)
+            .map(|(notice, held)| {
+                held.set(NoticeState::Dropped);
                 Report::State {
                     notice: notice.clone(),
-                    state: *state,
+                    state: held.state,
+                    revision: held.revision,
                 }
             })
             .collect()
+    }
+
+    fn revision(&self, notice: &str) -> u64 {
+        self.notices.get(notice).map_or(0, |held| held.revision)
     }
 }
 
@@ -172,12 +224,12 @@ impl RustActor for FakeSession {
                 all.refuse = reason;
                 Vec::new()
             }
-            ActorInput::Command(Does::Advance { lost, nth }) => {
-                all.advance(lost, nth).into_iter().collect()
+            ActorInput::Command(Does::Advance { how, nth }) => {
+                all.advance(how, nth).into_iter().collect()
             }
             ActorInput::Command(Does::Clear) => all.clear(),
             ActorInput::Delivered(Delivered::Message { from, payload }) => {
-                assert!(from.starts_with("notices:"));
+                assert!(from.starts_with("notices:") || from.starts_with("task:"));
                 let Message { operation, command } = serde_json::from_value(payload)?;
                 assert_eq!(operation, command.operation_id(&id));
                 let answer = if all.taken.contains(&operation) {
@@ -189,8 +241,16 @@ impl RustActor for FakeSession {
                     all.taken.insert(operation);
                 }
                 let report = answer.map(|answer| match command {
-                    ToSession::Tell { notice, .. } => Report::Told { notice, answer },
-                    ToSession::Untell { notice } => Report::Untold { notice, answer },
+                    ToSession::Tell { notice, .. } => Report::Told {
+                        revision: all.revision(&notice),
+                        notice,
+                        answer,
+                    },
+                    ToSession::Untell { notice } => Report::Untold {
+                        revision: all.revision(&notice),
+                        notice,
+                        answer,
+                    },
                     _ => unreachable!(),
                 });
                 report.into_iter().collect()
@@ -361,8 +421,8 @@ async fn no_order_sends_a_notice_twice() -> Result<()> {
                     give(&host, &format!("untell/{n}/{op}"), &untell(n)).await?;
                 }
                 4..=5 => {
-                    let lost = rng.gen_bool(0.3);
-                    session_does(&host, &format!("s/{step}"), Does::Advance { lost, nth: n })
+                    let how = [How::On, How::On, How::Lost, How::Back][rng.gen_range(0..4)];
+                    session_does(&host, &format!("s/{step}"), Does::Advance { how, nth: n })
                         .await?;
                 }
                 6 => {
@@ -397,7 +457,7 @@ async fn no_order_sends_a_notice_twice() -> Result<()> {
         settle(&host).await?;
         for n in 0..seed % 4 {
             let on = Does::Advance {
-                lost: false,
+                how: How::On,
                 nth: 0,
             };
             session_does(&host, &format!("last/{n}"), on).await?;
@@ -413,7 +473,7 @@ async fn no_order_sends_a_notice_twice() -> Result<()> {
                 assert!(!all.notices.contains_key(&id(n)), "{case}");
                 continue;
             };
-            let state = all.notices.get(&id(n)).copied();
+            let state = all.notices.get(&id(n)).map(|held| held.state);
             // Taken back before anybody told it: the session never hears of it.
             agree(&entry, state.unwrap_or(NoticeState::Withdrawn), &case);
             let ended = all.ended.contains(&format!("c{n}"));
@@ -448,7 +508,7 @@ async fn the_transcript_is_read_without_a_gap() -> Result<()> {
             &host,
             &format!("s{n}"),
             Does::Advance {
-                lost: false,
+                how: How::On,
                 nth: 0,
             },
         )
@@ -790,7 +850,7 @@ async fn an_idle_target_is_told_once() -> Result<()> {
     give(&host, "m", &Command::Watch(moved)).await?;
     settle(&host).await?;
     let first = sessions(&host).notices;
-    assert_eq!(first["session-notice:t:p:r1"], NoticeState::Withdrawn);
+    assert_eq!(first["session-notice:t:p:r1"].state, NoticeState::Withdrawn);
     let b = "notices:b";
     for n in 0..2 {
         give_to(&host, b, &format!("again{n}"), &remind("still idle")).await?;
@@ -808,7 +868,10 @@ async fn an_idle_target_is_told_once() -> Result<()> {
     settle(&host).await?;
     let new = session(&host, "session:b");
     assert_eq!(new.told.len(), 1);
-    assert_eq!(new.notices["session-notice:t:p:r2"], NoticeState::Withdrawn);
+    assert_eq!(
+        new.notices["session-notice:t:p:r2"].state,
+        NoticeState::Withdrawn
+    );
     host.shutdown().await?;
     Ok(())
 }

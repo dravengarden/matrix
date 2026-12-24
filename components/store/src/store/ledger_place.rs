@@ -167,6 +167,7 @@ pub(in crate::store) struct Places {
     pub(super) catalog: super::agents::home::place::Catalog,
     pub(super) notices: Place<super::notices::ledger::NoticeTables>,
     pub(super) watches: Place<super::notices::watches::WatchTables>,
+    pub(super) tasks: Place<super::tasks::TaskTables>,
     /// Held during the deletion of a user, and while finishing an earlier one.
     pub(super) deletions: Mutex<()>,
 }

@@ -250,10 +250,7 @@ pub async fn try_advance_agent(
         provider_account_id: account.into(),
     };
     let op = uuid::Uuid::new_v4().to_string();
-    store
-        .plan_agent_advance(&key, &op, &from, &to)
-        .await
-        .unwrap();
+    store.plan_agent_advance(&key, &op, &from, &to).await?;
     store
         .phase_agent_advance(&key, &op, "planned", "stop_requested", None)
         .await
@@ -372,8 +369,14 @@ impl TranscriptHome {
             ledger: Self::open(dir.path()),
             dir,
         };
-        store.locate_transcripts(home.path()).await.unwrap();
+        home.serve(store).await;
         home
+    }
+
+    /// Tell another Store of the same database where the ledger is.
+    pub async fn serve(&self, store: &Store) {
+        store.locate_transcripts(self.path()).await.unwrap();
+        store.hold_fork_rows_in(self.ledger.clone());
     }
 
     fn open(home: &std::path::Path) -> crate::actor_ledger::Ledger {
@@ -411,7 +414,8 @@ impl TranscriptHome {
             positions: positions.collect(),
             open_rows: Vec::new(),
         };
-        let gate = Gate::switched(floor);
+        // The second has an account in a whole Controller without a login.
+        let gate = Gate::switched(floor).moving(&["codex", "matrix-pi-openai"]);
         finish(&gate, store, &self.ledger, id, handover, 1)
             .await
             .unwrap();
@@ -431,18 +435,31 @@ impl TranscriptHome {
     /// Commit events to the ledger as the Hub's writer does, without their
     /// effects in the main Store.
     pub async fn append(&self, id: &str, events: Vec<crate::model::Envelope>) {
+        let step = crate::transcript::writer::Decided {
+            events,
+            ..Default::default()
+        };
+        assert!(self.step(id, step).await);
+    }
+
+    /// The same for a freeze or a Clear. False if it was done before.
+    pub async fn change(&self, id: &str, change: crate::transcript::writer::Change) -> bool {
+        let step = crate::transcript::writer::Decided {
+            change: Some(change),
+            ..Default::default()
+        };
+        self.step(id, step).await
+    }
+
+    async fn step(&self, id: &str, step: crate::transcript::writer::Decided) -> bool {
         use crate::transcript::sqlite;
-        use crate::transcript::writer::{Decided, TranscriptWriter, WriterPolicy};
+        use crate::transcript::writer::{TranscriptWriter, WriterPolicy};
         let (ledger, session) = (self.ledger.clone(), id.to_owned());
         let load = move || ledger.read(|db| sqlite::load(db, ledger.cas(), &session));
         let stored = tokio::task::spawn_blocking(load).await.unwrap().unwrap();
         let mut writer = TranscriptWriter::new(WriterPolicy::default());
         writer.open(id, stored.unwrap()).unwrap();
-        let step = Decided {
-            events,
-            ..Decided::default()
-        };
-        assert!(writer.decided(id, step, now_ms(), |_| None).unwrap());
+        let new = writer.decided(id, step, now_ms(), |_| None).unwrap();
         writer.flush();
         while let Some(commit) = writer.prepare(now_ms()) {
             sqlite::store(&self.ledger, std::sync::Arc::new(commit))
@@ -450,6 +467,15 @@ impl TranscriptHome {
                 .unwrap();
             writer.settled();
         }
+        new
+    }
+
+    /// The first two columns of a query of the ledger, as text.
+    pub fn pairs(&self, query: &str) -> Vec<(String, String)> {
+        let db = rusqlite::Connection::open(self.dir.path().join("home.sqlite3")).unwrap();
+        let mut query = db.prepare(query).unwrap();
+        let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)));
+        rows.unwrap().map(Result::unwrap).collect()
     }
 }
 
