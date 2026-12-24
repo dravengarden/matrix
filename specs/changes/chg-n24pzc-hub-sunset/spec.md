@@ -2577,9 +2577,11 @@ The ID is that of a background command or of a standalone browser.
   the session keeps its lease, and `Start` proposes the effect. If no answer comes,
   the command stays `starting`, and the next question to its Machine tells. A
   command that was stopped or found missing before `Start` never starts.
-- **The ledger never has the command text,** only its first 512 bytes, as today.
-  The host keeps the text in memory. After a restart the handler has no text and
-  refuses the start, so nothing starts late.
+- **The ledger never has the whole command,** only its first 512 bytes, as today.
+  They are shown and never executed. The whole start is in memory (`starts.rs`), and
+  the effect names only the ID. After a restart there is nothing to send, so the
+  command ends as `failed`. Its session gets the usual notice with the reason
+  "Matrix was restarted before this command was sent. It did not run."
 - **The host asks the Machine as today:** one request every 30 s for all commands of
   a Machine, and the stop that a caller waits for. It gives each answer to the
   actor. There are no new questions. A command whose start is on its way is left out
@@ -2629,6 +2631,7 @@ Before it is switched on:
 - Verified-by: `test:components/store/src/store/tasks/tests.rs::only_finished_tasks_move`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/tasks.rs::a_command_does_what_it_does_today`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/tasks.rs::a_command_starts_once_or_never`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/tasks.rs::a_cut_command_is_never_started`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/tasks.rs::a_task_speaks_for_itself`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/tasks/browsers.rs::a_browser_does_what_it_does_today`
 

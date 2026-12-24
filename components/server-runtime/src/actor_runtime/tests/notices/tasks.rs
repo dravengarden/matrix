@@ -11,11 +11,14 @@ mod browsers;
 
 use super::*;
 use crate::actor_ledger::EffectOutcome;
-use crate::machine_protocol::background_command::{TerminalReport, TerminalStatus};
+use crate::machine_protocol::background_command::{
+    Command as ToMachine, TerminalReport, TerminalStatus,
+};
 use crate::server::background_commands::rules;
 use crate::server::task_actor::{
     self, TaskActor,
     commands::{Begin, Command as Task, NotStarted, START, Seen, Started},
+    starts::Starts,
 };
 use crate::store::background_commands::{
     AdmitBackgroundCommand, AdmitBackgroundCommandOutcome as Admitted, BackgroundCleanupState,
@@ -99,8 +102,8 @@ fn command(host: &Host, id: &str) -> Option<task_rows::Entry> {
 }
 
 /// Send what is waiting to be sent, until every start has its outcome.
-async fn run_starts(host: &Arc<Host>, machine: &Machine) -> Result<()> {
-    let handlers = EffectHandlers::default().with("tasks", START, machine.clone());
+async fn run_starts(host: &Arc<Host>, handler: impl EffectHandler) -> Result<()> {
+    let handlers = EffectHandlers::default().with("tasks", START, handler);
     let (stop, stopped) = watch::channel(false);
     let running = tokio::spawn(host.clone().run_effects(handlers, stopped));
     let open = "SELECT count(*) FROM effects e LEFT JOIN effect_schedule s USING(effect_id)
@@ -283,7 +286,7 @@ impl Pair {
             machine: "hawk".into(),
         };
         self.say(id, missing).await?;
-        run_starts(&self.host, &self.machine).await?;
+        run_starts(&self.host, self.machine.clone()).await?;
         self.host.deliver_due().await?;
         match start {
             Start::Runs => {
@@ -546,7 +549,7 @@ async fn a_command_starts_once_or_never() -> Result<()> {
         .0
         .lock()
         .insert("bg-once".into(), (Some(Start::Lost), 0));
-    run_starts(&host, &machine).await?;
+    run_starts(&host, machine.clone()).await?;
     arrive(&host).await?;
     say(&host, "again", "bg-once", Task::Start).await?;
     assert_eq!(effects(), 1);
@@ -602,4 +605,104 @@ fn the_caller_sees_no_more_than_the_record() {
     assert_eq!(seen.record.command_preview.len(), 512);
     assert_eq!(seen.record.clear_generation, 3);
     assert_eq!(seen.record.cleanup_state, BackgroundCleanupState::Pending);
+}
+
+/// Sends what `Starts` has, and nothing else.
+#[derive(Clone, Default)]
+struct Sender {
+    starts: Arc<Starts>,
+    sent: Arc<Mutex<Vec<ToMachine>>>,
+}
+
+impl EffectHandler for Sender {
+    fn dispatch(&self, request: EffectRequest) -> BoxFuture<'_, Result<EffectReply>> {
+        Box::pin(async move {
+            let id = request.payload["command"].as_str().unwrap();
+            let (outcome, result) = match self.starts.take(id) {
+                Ok(start) => {
+                    self.sent.lock().push(start);
+                    let started = Started {
+                        started_at_ms: 11,
+                        deadline_ms: 99,
+                    };
+                    (EffectOutcome::Applied, json!(started))
+                }
+                Err(why) => (EffectOutcome::NotApplied, json!(why)),
+            };
+            Ok(EffectReply {
+                outcome,
+                actual_minor: 0,
+                result,
+            })
+        })
+    }
+
+    fn sends_prompt(&self) -> bool {
+        false
+    }
+}
+
+/// The Machine gets every byte of a long command. The cut text is only shown,
+/// and after a restart nothing is started from it.
+#[tokio::test]
+async fn a_cut_command_is_never_started() -> Result<()> {
+    let dir = tempdir()?;
+    let mut host = tasks_home(dir.path()).await?;
+    let text = format!("echo {} && echo the-end", "x".repeat(2_000));
+    let start = |id: &str| ToMachine::Start {
+        command_id: id.into(),
+        session_id: "s".into(),
+        account_id: String::new(),
+        workspace_root: "/tmp".into(),
+        source_path: None,
+        cwd: None,
+        command: text.clone(),
+        deadline_ms: 50,
+    };
+    let sender = Sender::default();
+    for id in ["bg-sent", "bg-unsent"] {
+        if id == "bg-unsent" {
+            run_starts(&host, sender.clone()).await?;
+        }
+        sender.starts.keep(id, start(id));
+        let begin = Begin {
+            preview: text.clone(),
+            ..begin_as("s", id, "a")
+        };
+        let begin = Task::Begin(Box::new(begin));
+        say(&host, &format!("{id}/new"), id, begin).await?;
+        say(&host, &format!("{id}/start"), id, Task::Start).await?;
+        let shown = command(&host, id).unwrap().record.command_preview;
+        assert_eq!((shown.len(), text.starts_with(&shown)), (512, true));
+    }
+    assert_eq!(*sender.sent.lock(), [start("bg-sent")]);
+    for part in [
+        "effects WHERE CAST(payload AS TEXT)",
+        "core_tasks_commands WHERE entry",
+        "deliveries WHERE CAST(payload AS TEXT)",
+    ] {
+        let found = host.scalar(&format!("SELECT count(*) FROM {part} LIKE '%the-end%'"));
+        assert_eq!(found, 0, "{part}");
+    }
+
+    host.shutdown().await?;
+    drop(host);
+    host = tasks_home(dir.path()).await?;
+    let sender = Sender::default();
+    run_starts(&host, sender.clone()).await?;
+    arrive(&host).await?;
+    assert!(sender.sent.lock().is_empty());
+    let record = command(&host, "bg-unsent").unwrap().record;
+    assert_eq!(record.state, BackgroundCommandState::Failed);
+    let told = session(&host, SESSION).told;
+    let [(notice, told)] = told.as_slice() else {
+        panic!("{told:?}")
+    };
+    assert_eq!(*notice, completion_id_for_bg_command("bg-unsent"));
+    assert!(told.contains("Background command bg-unsent finished with status=failed"));
+    let why = "reason=not_dispatched: Matrix was restarted before this command was sent. \
+               It did not run.";
+    assert!(told.contains(why), "{told}");
+    host.shutdown().await?;
+    Ok(())
 }

@@ -28,9 +28,8 @@ use crate::store::{
     },
 };
 
-/// The kind of the effect that starts a command. Its handler gets no text of
-/// the command, because the ledger never has it. The host keeps the text in
-/// memory, and without it the handler refuses the start.
+/// The kind of the effect that starts a command. It names the command only. Its
+/// handler takes the whole start from [`super::starts::Starts`].
 pub const START: &str = "command.start";
 /// For the caller to say that it heard of the refused start.
 const HEAR_MS: i64 = 5_000;
@@ -82,6 +81,7 @@ pub struct Begin {
     pub args_hash: String,
     /// As the session's lease says.
     pub clear_generation: i64,
+    /// Only to be read. The row keeps its first 512 bytes.
     pub preview: String,
     pub cwd: String,
     pub deadline_ms: i64,

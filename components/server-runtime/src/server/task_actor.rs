@@ -12,6 +12,7 @@ use crate::actor_runtime::{ActorCall, ActorInput, Decision, RustActor};
 
 pub mod browsers;
 pub mod commands;
+pub mod starts;
 
 pub const PREFIX: &str = "task:";
 
