@@ -155,6 +155,9 @@ impl Hub {
         content_origin: Option<crate::prompt_origin::DeliveryOrigin>,
         initiator: crate::prompt_origin::DeliveryOrigin,
     ) -> PromptAdmission {
+        if self.refuses_actor(session_id, cmid.as_deref()) {
+            return PromptAdmission::Rejected;
+        }
         if self.is_managed_child(session_id)
             || self.is_automation_run(session_id)
             || self.reject_reserved_notice_cmid(session_id, cmid.as_deref())
@@ -343,7 +346,9 @@ impl Hub {
         initiator: crate::prompt_origin::DeliveryOrigin,
         wakeup: Option<hub_wakeup::FiredWakeup>,
     ) -> PromptAdmission {
-        if !managed && self.refuse_controlled_session(session_id) {
+        if self.refuses_actor(session_id, cmid.as_deref())
+            || !managed && self.refuse_controlled_session(session_id)
+        {
             return PromptAdmission::Rejected;
         }
 
@@ -486,6 +491,9 @@ impl Hub {
     /// interleaved removal or reorder can never wake the worker for another
     /// prompt.
     pub fn wake_queued_call_notice(&self, session_id: &str, completion_id: &str) -> bool {
+        if self.refuses_actor(session_id, None) {
+            return false;
+        }
         if self.inner.dispatch_tx.lock().is_none() {
             return false;
         }
@@ -546,6 +554,9 @@ impl Hub {
     /// the queue update so startup recovery does not replay it. A row being
     /// steered into the running turn stays: it may already be delivered.
     pub fn withdraw_queued_by_cmid(&self, session_id: &str, cmid: &str) -> bool {
+        if self.refuses_actor(session_id, None) {
+            return false;
+        }
         let (removed, settled) = {
             let mut sessions = self.inner.sessions.lock();
             let Some(s) = sessions.get_mut(session_id) else {
@@ -704,24 +715,18 @@ impl Hub {
             let Some(s) = sessions.get(session_id) else {
                 return;
             };
-            if self.is_actor_session(session_id) {
+            let Some(shown) = self.shown_rows(s) else {
                 return;
-            }
+            };
+            let (value, mut confirmed) = (shown.value, shown.confirmed);
             let entry = reg.entry(state.clone()).or_default();
             entry.version += 1;
             let version = entry.version;
-            let mut confirmed = Self::cmids_of(&s.queue, &s.drafts);
             for cmid in extra_confirmed {
                 if !confirmed.iter().any(|existing| existing == cmid) {
                     confirmed.push(cmid.clone());
                 }
             }
-            let value = serde_json::json!({
-                "queue": &s.queue,
-                "drafts": &s.drafts,
-                "editing": &s.editing,
-                "editing_token": &s.editing_token,
-            });
             (version, value, confirmed)
         };
         tracing::info!(target: "cowboy::oplog", op = "change", %state, version, confirmed = ?confirmed);

@@ -62,7 +62,7 @@ pub struct Prompts {
     patience: Duration,
 }
 
-fn origin(from: Origin) -> DeliveryOrigin {
+pub(super) fn origin(from: Origin) -> DeliveryOrigin {
     match from {
         Origin::Owner => DeliveryOrigin::Owner,
         Origin::Automation => DeliveryOrigin::Automation,

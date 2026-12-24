@@ -7,6 +7,11 @@ use tokio::sync::mpsc;
 use super::*;
 use crate::matrix_session_rules::session::{Command, Context, Origin};
 
+#[path = "hub_actor_rows.rs"]
+mod rows;
+pub(in crate::core) use rows::ShownRows;
+pub use rows::{ACTOR_REFUSAL, ActorRow, ActorRows};
+
 /// What the Hub knows of an actor's session.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ActorView {
@@ -41,6 +46,10 @@ pub type ActorReport = (String, Command);
 pub(super) struct ActorSessions {
     /// None while nobody could read the actor's state yet.
     views: HashMap<String, Option<ActorView>>,
+    rows: HashMap<String, ActorRows>,
+    /// See [`Hub::keep_rows_beside_actor`].
+    #[cfg(test)]
+    beside: bool,
     reports: Option<mpsc::UnboundedSender<ActorReport>>,
     /// The Hub's number of what holds a session's slot, and the actor's number
     /// of the same prompt. None: the worker had it before this process.

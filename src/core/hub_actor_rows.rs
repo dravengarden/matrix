@@ -1,0 +1,316 @@
+//! The rows of a session whose queue belongs to an actor (Stage 7 of
+//! `chg-n24pzc-hub-sunset`): what clients and the Agent API see of it, and the
+//! refusal of everything in the Hub that would change rows of its own instead.
+use super::*;
+use crate::matrix_session_rules::session;
+
+/// Shown to a person who asks for something the actor does not offer.
+pub const ACTOR_REFUSAL: &str = "Another part of Matrix keeps the messages of this session, and it does not offer this yet. Nothing was changed.";
+
+/// The ID that clients know a draft by which may have been sent before.
+const RECOVERY: &str = "recovery-";
+
+/// One prompt or draft. `row` has the text once somebody gave it.
+#[derive(Debug, Clone)]
+pub struct ActorRow {
+    pub item: String,
+    pub row: QueuedMessage,
+    pub text: bool,
+}
+
+/// What the actor committed, with the texts as far as they came along.
+#[derive(Debug, Clone, Default)]
+pub struct ActorRows {
+    pub queue: Vec<ActorRow>,
+    pub drafts: Vec<ActorRow>,
+    /// The prompt on its way. No client sees it, but it may come back.
+    pub sent: Option<ActorRow>,
+    pub editing: Option<String>,
+    pub editing_token: Option<String>,
+}
+
+impl ActorRow {
+    /// A row without its text. `recovery` is a draft that Matrix made of a
+    /// prompt that may have been sent.
+    #[must_use]
+    pub fn new(mut row: QueuedMessage, recovery: bool) -> Self {
+        let item = row.id.clone();
+        if recovery {
+            row.id = format!("{RECOVERY}{item}");
+        }
+        let text = false;
+        Self { item, row, text }
+    }
+
+    pub fn give(&mut self, text: String, content: Vec<serde_json::Value>) {
+        (self.row.text, self.row.content, self.text) = (text, content, true);
+    }
+}
+
+impl ActorRows {
+    fn all(&self) -> impl Iterator<Item = &ActorRow> {
+        self.queue.iter().chain(&self.drafts).chain(&self.sent)
+    }
+
+    pub fn all_mut(&mut self) -> impl Iterator<Item = &mut ActorRow> {
+        (self.queue.iter_mut())
+            .chain(&mut self.drafts)
+            .chain(&mut self.sent)
+    }
+
+    fn complete(&self) -> bool {
+        self.queue.iter().chain(&self.drafts).all(|row| row.text)
+    }
+
+    /// Everything a client sees except the texts.
+    fn shape(&self) -> serde_json::Value {
+        let bare = |rows: &[ActorRow]| -> Vec<_> {
+            let bare = |row: &ActorRow| QueuedMessage {
+                id: row.row.id.clone(),
+                text: String::new(),
+                content: Vec::new(),
+                cmid: row.row.cmid.clone(),
+                schedule: row.row.schedule.clone(),
+                origin: row.row.origin.clone(),
+                initiator: row.row.initiator.clone(),
+                explicit: row.row.explicit.clone(),
+            };
+            rows.iter().map(bare).collect()
+        };
+        serde_json::json!([
+            bare(&self.queue),
+            bare(&self.drafts),
+            self.editing,
+            self.editing_token,
+            self.complete(),
+        ])
+    }
+
+    /// The editor names the row by the ID that clients know.
+    fn editor(&self) -> Option<&str> {
+        let open = self.editing.as_deref()?;
+        let row = self.all().find(|row| row.item == open);
+        Some(row.map_or(open, |row| &row.row.id))
+    }
+}
+
+/// The rows of one session as clients get them.
+pub(in crate::core) struct ShownRows {
+    pub value: serde_json::Value,
+    pub confirmed: Vec<String>,
+}
+
+impl Hub {
+    /// Whether the queue of this session is an actor's, and the Hub has none.
+    pub(in crate::core) fn actor_has_rows(&self, session_id: &str) -> bool {
+        #[cfg(test)]
+        if self.inner.actor_sessions.lock().beside {
+            return false;
+        }
+        self.is_actor_session(session_id)
+    }
+
+    /// For a comparison: the Hub keeps its own queue beside that of the actor,
+    /// and still reports what its worker does.
+    #[cfg(test)]
+    pub(in crate::core) fn keep_rows_beside_actor(&self) {
+        self.inner.actor_sessions.lock().beside = true;
+    }
+
+    /// The item that is open in an editor and its token, if an actor has the
+    /// queue of this session.
+    pub(in crate::core) fn actor_editor(
+        &self,
+        session_id: &str,
+    ) -> Option<(Option<String>, Option<String>)> {
+        if !self.actor_has_rows(session_id) {
+            return None;
+        }
+        let actors = self.inner.actor_sessions.lock();
+        let open = actors.rows.get(session_id).map(|rows| {
+            let id = rows.editor().map(str::to_owned);
+            (id, rows.editing_token.clone())
+        });
+        Some(open.unwrap_or_default())
+    }
+
+    /// Whether an actor has the queue of this session. If so, nobody may change
+    /// or read the Hub's own rows of it: they are empty, and a prompt in them
+    /// would be sent past the actor. The client that named its command `cmid`
+    /// hears why nothing happened.
+    pub(in crate::core) fn refuses_actor(&self, session_id: &str, cmid: Option<&str>) -> bool {
+        if !self.actor_has_rows(session_id) {
+            return false;
+        }
+        tracing::warn!(
+            session = session_id,
+            "refused a change of the Hub's queue: its actor has the messages"
+        );
+        if let Some(cmid) = cmid.filter(|cmid| !cmid.is_empty()) {
+            self.command_result(session_id, cmid, CommandOutcome::Rejected, ACTOR_REFUSAL);
+        }
+        true
+    }
+
+    /// What a commit of the actor means outside its own state. The actor lifted
+    /// its hold itself, so it hears nothing back.
+    pub fn hear_actor(&self, session_id: &str, events: &[session::Event]) {
+        for event in events {
+            match event {
+                session::Event::OwnerTurn => {
+                    self.lift_hold(session_id);
+                    if let Some(tx) = self.inner.scheduler_tx.lock().as_ref() {
+                        let session_id = session_id.to_owned();
+                        let _ =
+                            tx.try_send(crate::scheduler::ScheduleCmd::HumanTurn { session_id });
+                    }
+                }
+                session::Event::AutomaticPromptsWait => self.tell_automatic_hold(session_id, true),
+                session::Event::Cancelled { cmid } => self.report_cancelled(session_id, cmid),
+                session::Event::CancelUncertain { cmid } => {
+                    self.report_uncertain_cancel(session_id, cmid);
+                }
+                // The actor sends no notices yet, and the rest only the caller
+                // wants to know.
+                session::Event::NoticeSettled { .. }
+                | session::Event::Duplicate { .. }
+                | session::Event::CancelNoted { .. }
+                | session::Event::Parked { .. }
+                | session::Event::TimersMissed
+                | session::Event::Editing { .. } => {}
+            }
+        }
+    }
+
+    /// The actor's rows after a commit. A text that did not change comes from
+    /// the copy of before.
+    pub fn show_actor_rows(&self, session_id: &str, mut rows: ActorRows) {
+        let changed = {
+            let known = &mut self.inner.actor_sessions.lock().rows;
+            let before = known.remove(session_id).unwrap_or_default();
+            let (shape, given) = (before.shape(), rows.queue.iter().chain(&rows.drafts));
+            let given = given.clone().any(|row| row.text);
+            let mut texts: HashMap<_, _> = (before.queue.into_iter())
+                .chain(before.drafts)
+                .chain(before.sent)
+                .filter(|row| row.text)
+                .map(|row| (row.item, (row.row.text, row.row.content)))
+                .collect();
+            for row in rows.all_mut().filter(|row| !row.text) {
+                if let Some((text, content)) = texts.remove(&row.item) {
+                    row.give(text, content);
+                }
+            }
+            let changed = given || shape != rows.shape();
+            known.insert(session_id.to_owned(), rows);
+            changed
+        };
+        if changed {
+            self.publish_pending_snapshot(session_id, &[]);
+        }
+    }
+
+    /// The rows as they were read, unless the actor has shown newer ones.
+    pub fn show_read_actor_rows(&self, session_id: &str, rows: ActorRows) {
+        {
+            let known = &mut self.inner.actor_sessions.lock().rows;
+            if known.contains_key(session_id) {
+                return;
+            }
+            known.insert(session_id.to_owned(), rows);
+        }
+        self.publish_pending_snapshot(session_id, &[]);
+    }
+
+    /// Whether the rows of the session can be shown. Nobody may show an empty
+    /// queue instead of one that could not be read.
+    #[must_use]
+    pub fn has_actor_rows(&self, session_id: &str) -> bool {
+        let actors = self.inner.actor_sessions.lock();
+        actors.rows.get(session_id).is_some_and(ActorRows::complete)
+    }
+
+    /// Queue and drafts of an actor's session, with their texts.
+    pub(in crate::core) fn actor_rows(
+        &self,
+        session_id: &str,
+    ) -> Option<(Vec<QueuedMessage>, Vec<QueuedMessage>)> {
+        let actors = self.inner.actor_sessions.lock();
+        let rows = actors.rows.get(session_id).filter(|rows| rows.complete())?;
+        let copy = |rows: &[ActorRow]| rows.iter().map(|row| row.row.clone()).collect();
+        Some((copy(&rows.queue), copy(&rows.drafts)))
+    }
+
+    /// The item that a client means by this ID.
+    #[must_use]
+    pub fn actor_item(&self, session_id: &str, id: &str) -> String {
+        let actors = self.inner.actor_sessions.lock();
+        let rows = actors.rows.get(session_id);
+        let known = rows.and_then(|rows| {
+            let mut rows = rows.queue.iter().chain(&rows.drafts);
+            rows.find(|row| row.row.id == id)
+        });
+        known.map_or_else(|| id.to_owned(), |row| row.item.clone())
+    }
+
+    /// The first prompt that waits in an actor's session, as clients know it.
+    #[must_use]
+    pub fn first_queued(&self, session_id: &str) -> Option<String> {
+        let actors = self.inner.actor_sessions.lock();
+        Some(actors.rows.get(session_id)?.queue.first()?.row.id.clone())
+    }
+
+    /// Whoever held this item of an actor for editing is gone. The report is
+    /// repeated until the actor has it.
+    pub fn release_actor_edit(&self, session_id: &str, id: String, epoch: u64) {
+        self.tell_actor(session_id, session::Command::AbandonEdit { id, epoch });
+    }
+
+    /// The same, whoever has the queue.
+    pub fn release_edit(&self, session_id: &str, id: String, epoch: u64) {
+        if self.is_actor_session(session_id) {
+            self.release_actor_edit(session_id, id, epoch);
+        } else {
+            self.release_queue_editing_if_epoch(session_id, &id, epoch);
+        }
+    }
+
+    /// What clients get of the queue. None if an actor has it and its rows are
+    /// not known: an empty value would remove them from the client.
+    pub(in crate::core) fn shown_rows(&self, s: &Session) -> Option<ShownRows> {
+        let (queue, drafts, editing, editing_token);
+        if self.actor_has_rows(&s.meta.id) {
+            let actors = self.inner.actor_sessions.lock();
+            let rows = (actors.rows.get(&s.meta.id)).filter(|rows| rows.complete())?;
+            (queue, drafts) = (shown(&rows.queue), shown(&rows.drafts));
+            (editing, editing_token) = (rows.editor(), &rows.editing_token);
+            return Some(ShownRows::of(&queue, &drafts, editing, editing_token));
+        }
+        (queue, drafts) = (s.queue.iter().collect(), s.drafts.iter().collect());
+        (editing, editing_token) = (s.editing.as_deref(), &s.editing_token);
+        Some(ShownRows::of(&queue, &drafts, editing, editing_token))
+    }
+}
+
+fn shown(rows: &[ActorRow]) -> Vec<&QueuedMessage> {
+    rows.iter().map(|row| &row.row).collect()
+}
+
+impl ShownRows {
+    fn of(
+        queue: &[&QueuedMessage],
+        drafts: &[&QueuedMessage],
+        editing: Option<&str>,
+        editing_token: &Option<String>,
+    ) -> Self {
+        let rows = queue.iter().chain(drafts);
+        let confirmed = rows.filter_map(|row| row.cmid.clone()).collect();
+        let value = serde_json::json!({
+            "queue": queue,
+            "drafts": drafts,
+            "editing": editing,
+            "editing_token": editing_token,
+        });
+        Self { value, confirmed }
+    }
+}

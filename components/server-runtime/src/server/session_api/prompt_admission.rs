@@ -68,3 +68,87 @@ pub(super) async fn after_save(
     )
         .into_response()
 }
+
+/// The content of a prompt for this session, or why it takes none.
+#[allow(clippy::result_large_err)]
+pub(super) fn prompt_blocks(
+    state: &AppState,
+    session_id: &str,
+    req: &SessionPromptRequest,
+) -> Result<Vec<agent_client_protocol::v1::schema::ContentBlock>, Response> {
+    let Some(info) = state.hub.session_info(session_id) else {
+        return Err((StatusCode::NOT_FOUND, "unknown session").into_response());
+    };
+    if info.meta.trashed_at_ms.is_some() {
+        return Err((StatusCode::CONFLICT, session_trash::TRASHED_REFUSAL).into_response());
+    }
+    if info
+        .meta
+        .execution_binding
+        .as_ref()
+        .is_some_and(|binding| binding.managed().is_some())
+    {
+        return Err((
+            StatusCode::CONFLICT,
+            "this child conversation is controlled by its parent's managed call",
+        )
+            .into_response());
+    }
+    if req
+        .operation
+        .as_deref()
+        .is_some_and(crate::agent_model::is_reserved_call_notice_cmid)
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "reserved completion notice message id is not allowed",
+        )
+            .into_response());
+    }
+    build_prompt_blocks(&req.text, &req.content).ok_or_else(|| {
+        (StatusCode::BAD_REQUEST, "empty prompt: no text or content").into_response()
+    })
+}
+
+/// Give the prompt to the actor that has the queue of this session.
+pub(super) async fn to_actor(
+    state: &Arc<AppState>,
+    session_id: &str,
+    caller: &crate::prompt_origin::RequestCaller,
+    req: SessionPromptRequest,
+    delivery: crate::send_delivery::SendDelivery,
+) -> Response {
+    use crate::send_delivery::SendDelivery;
+    use client_commands::actor::{Admission, Place, submit};
+    if let Err(response) = prompt_blocks(state, session_id, &req) {
+        return response;
+    }
+    let place = match delivery {
+        SendDelivery::WrapUp => {
+            return (StatusCode::CONFLICT, crate::core::ACTOR_REFUSAL).into_response();
+        }
+        SendDelivery::Interrupt => {
+            let retired =
+                provider_accounts::retirement::session_refusal(&state.accounts, session_id);
+            if let Some(refusal) = retired {
+                return (StatusCode::CONFLICT, refusal).into_response();
+            }
+            Place::Now
+        }
+        _ if req.front => Place::First,
+        _ => Place::Back,
+    };
+    crate::server::colocated_preparation::retry_admitted(state, session_id);
+    let text = (req.text, req.content);
+    match submit(state, caller, session_id, text, req.operation, place).await {
+        Admission::Accepted => (StatusCode::ACCEPTED, "queued").into_response(),
+        Admission::Repeated => (StatusCode::ACCEPTED, "already accepted").into_response(),
+        Admission::Refused(reason) => (StatusCode::CONFLICT, reason).into_response(),
+        Admission::NotStored => {
+            (StatusCode::SERVICE_UNAVAILABLE, actor_commands::NOT_STORED).into_response()
+        }
+        Admission::Unknown => {
+            (StatusCode::SERVICE_UNAVAILABLE, actor_commands::UNKNOWN).into_response()
+        }
+    }
+}

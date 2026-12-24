@@ -1034,8 +1034,10 @@ session lists and the Agent API ask it, most of them through `session_info`.
   for the main Store.
 - `nobody_takes_the_session_of_an_actor_for_idle` compares the readers for a
   session of the Hub and one of an actor in the same state.
-- The rows themselves are not in the view. The Agent API refuses to read them, and
-  a client gets no queue instead of an empty one (condition 11).
+- The rows themselves, with their texts, are beside the view (`ActorRows`). The
+  Agent API and the clients read them there (condition 11). While they are not
+  known, the Agent API refuses to read them, and a client gets no queue instead of
+  an empty one.
 - A child that failed to start is not retired by itself while an actor has it.
 
 The retry has no path of its own: it takes one turn of H25 and H28 and passes
@@ -1088,7 +1090,7 @@ Conditions for the tests and for the lane, decided on 2026-12-23:
     then show the actor's rows with their texts.
 
     The inventory, decided on 2026-12-24. A command of a client is turned into a
-    command of the actor where it enters (`server::actor_commands`: the socket, the
+    command of the actor where it enters (`client_commands::actor`: the socket, the
     Agent API and the prompt route of a session). Behind that, each function of the
     Hub that changes rows refuses the session itself, whoever calls it, so a
     forgotten caller queues and sends nothing.
@@ -1111,6 +1113,57 @@ Conditions for the tests and for the lane, decided on 2026-12-23:
     A refusal has a plain reason and changes nothing. Widgets, the external intake
     and automations that add a prompt or a draft themselves are refused as well
     until Slice 5 gives them the actor.
+
+    **What a client hears.** The answer comes after the commit. A command that the
+    ledger could not store is refused, and the text stays in the composer. If the
+    answer of the actor was lost, the Controller asks once more with the same
+    operation ID, and after that whether the ledger has the ID. If nobody can say,
+    the client hears that the result is not known, and nothing is confirmed. A
+    repeat shows the rows again, so a client also sees a commit whose answer was
+    lost. The prompt route answers 503 then and keeps no result, so the same
+    request can be made again.
+
+    **Known differences from the Hub:**
+
+    - A prompt that comes back keeps its item ID.
+    - Somebody who changes a queued prompt of another author, or makes a draft of
+      it, becomes its author, and it loses its message ID. `Hub::edit_queued` and
+      `Hub::queued_to_draft` do the same, but clients take another way in the Hub
+      (`apply_or_preview_owner_notice_withdrawal`), which keeps the old author.
+    - Cancelling the row that is open in an editor closes that editor.
+    - A repeated Send of a prompt that the actor had and that is gone is confirmed.
+      It does not run again.
+    - Send now for an account that is held leaves the queue, is refused by the
+      dispatcher and comes back to the front with its request.
+    - A Send now that is repeated after it took effect is answered as handled. The
+      Hub has a receipt only for one that was held.
+    - If the running turn cannot be stopped for a prompt, the client hears that,
+      but the command is not refused: the prompt is stored.
+    - A Send now that is too old is refused as too old, also when it was handled
+      before.
+
+    Tests:
+
+    - `no_command_of_the_hub_touches_the_rows_of_an_actors_session` calls each
+      function that refuses with rows that somebody left in the Hub, and once more
+      for a session of the Hub, where the same call has to do something.
+      `every_function_that_refuses_is_called_here` keeps its list complete, and
+      `every_command_of_the_hub_refuses_the_session_of_an_actor` compares it with
+      the list of the readers.
+    - `random_commands_of_a_client_do_the_same_for_both_kinds_of_session` gives the
+      same commands of a client to a session of the Hub and one of an actor, for
+      `codex` and `claude-code`, and compares the rows that a client sees and the
+      prompts that leave.
+    - `a_new_process_shows_the_same_rows`, `a_repeated_command_has_one_effect`,
+      `many_clients_at_once_send_one_prompt_and_queue_each_other_once`,
+      `a_send_now_for_a_held_account_waits_with_its_request`,
+      `a_ledger_that_fails_queues_nothing_anywhere_and_the_client_hears_so`,
+      `a_repeat_shows_the_rows_that_the_hub_did_not_hear_of`,
+      `a_prompt_waits_in_a_pause_until_somebody_sends_it`,
+      `what_an_actor_does_not_offer_is_refused_with_a_reason`,
+      `a_saved_prompt_is_not_kept_twice_and_leaves_only_as_a_new_one`,
+      `without_a_way_to_the_actor_nothing_is_queued`.
+    - `the_rows_of_an_actors_session_read_like_those_of_the_hub` for the Agent API.
 
 What the drains of an actor do not cover yet, each to be closed before the first
 move:

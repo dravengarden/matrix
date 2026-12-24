@@ -1,6 +1,7 @@
 //! Native current-turn delivery. Admission survives disconnects and crashes;
 //! an unresolved admission is observation-only, never a replay instruction.
 use super::*;
+use crate::core::ACTOR_REFUSAL;
 use crate::store::agent_api_operations::Admission;
 use std::time::Duration;
 
@@ -144,6 +145,9 @@ pub async fn begin_recorded(
     target: Option<&crate::send_delivery::DeliveryTarget>,
     next_checkpoint: bool,
 ) -> Result<crate::remote_runtime::SteeringDelivery, String> {
+    if state.hub.is_actor_session(session) {
+        return Err(ACTOR_REFUSAL.into());
+    }
     record_steer_dispatch(state, session, &cmid, caller).await?;
     let outcome = begin(
         state,
@@ -172,6 +176,9 @@ pub fn begin(
     target: Option<&crate::send_delivery::DeliveryTarget>,
     next_checkpoint: bool,
 ) -> Result<crate::remote_runtime::SteeringDelivery, String> {
+    if state.hub.is_actor_session(session) {
+        return Err(ACTOR_REFUSAL.into());
+    }
     if state.hub.is_cmid_reserved_for_recovery(session, &cmid) {
         return Err("operation id is reserved by an active recovery draft activation".into());
     }
@@ -290,6 +297,9 @@ pub async fn release(
     Path(session): Path<String>,
     Json(request): Json<ReleaseHold>,
 ) -> Response {
+    if state.hub.is_actor_session(&session) {
+        return (StatusCode::CONFLICT, ACTOR_REFUSAL).into_response();
+    }
     let _guard = POLICY_WRITES.lock().await;
     // Compatibility gating can hide a still-active turn (including a native
     // cycle while Hub reports Running). Losing a delivery target does not
@@ -710,6 +720,9 @@ pub async fn submit(
     let Some(info) = state.hub.session_info(&session) else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    if state.hub.is_actor_session(&session) {
+        return (StatusCode::CONFLICT, ACTOR_REFUSAL).into_response();
+    }
     if info.meta.is_orchestrated_child() {
         return (
             StatusCode::CONFLICT,
@@ -920,6 +933,9 @@ pub async fn wrap_up_queued(
             "wrap_up delivery is restricted to the session owner",
         )
             .into_response();
+    }
+    if state.hub.is_actor_session(&session_id) {
+        return (StatusCode::CONFLICT, ACTOR_REFUSAL).into_response();
     }
     if crate::session_context::pending(&state.hub, &session_id) {
         return (

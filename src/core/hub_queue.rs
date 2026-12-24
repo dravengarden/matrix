@@ -18,6 +18,7 @@ pub use drafts::{
 mod explicit_intent;
 mod missed_timers;
 mod retry;
+pub use retry::Retry;
 mod returned_cancels;
 pub(in crate::core) use returned_cancels::LateCancel;
 pub use returned_cancels::{PROMPT_CANCEL_UNCERTAIN, PROMPT_CANCELLED};
@@ -163,6 +164,9 @@ impl Hub {
     /// Caller must commit the corresponding setting first. This method only
     /// publishes already-durable state, never sends a second write-behind.
     pub fn publish_delivery_hold(&self, session_id: &str, operation: Option<String>) {
+        if self.refuses_actor(session_id, None) {
+            return;
+        }
         {
             let mut sessions = self.inner.sessions.lock();
             let Some(s) = sessions.get_mut(session_id) else {
@@ -193,6 +197,9 @@ impl Hub {
         content: Vec<serde_json::Value>,
         caller: &crate::prompt_origin::RequestCaller,
     ) -> bool {
+        if self.refuses_actor(session_id, Some(operation)) {
+            return false;
+        }
         if self.reject_reserved_notice_cmid(session_id, Some(operation))
             || self.inner.dispatch_tx.lock().is_none()
         {
@@ -358,6 +365,9 @@ impl Hub {
         retry: bool,
         command: Option<&str>,
     ) {
+        if self.refuses_actor(session_id, None) {
+            return;
+        }
         if self.inner.dispatch_tx.lock().is_none() {
             return;
         }
@@ -654,6 +664,12 @@ impl Hub {
             self.abandon_superagent_prompt(session_id, id);
             return;
         }
+        // The actor keeps the prompt until it knows better, and nobody sends it
+        // from there meanwhile. A copy here would be sent past it.
+        if self.actor_has_rows(session_id) {
+            tracing::error!(session_id, "a prompt came back that its actor did not send");
+            return;
+        }
         let released_claims: Vec<crate::store::NoticeClaimRelease> = cmid
             .as_deref()
             .filter(|id| crate::agent_model::is_runtime_ledger_notice_cmid(id))
@@ -770,6 +786,9 @@ impl Hub {
 
     /// Drop one queued prompt. Returns whether the row was still queued.
     pub fn remove_queued(&self, session_id: &str, id: &str) -> bool {
+        if self.refuses_actor(session_id, None) {
+            return false;
+        }
         let (removed, settled, dropped_reservation) = {
             let mut sessions = self.inner.sessions.lock();
             let Some(s) = sessions.get_mut(session_id) else {
@@ -809,6 +828,9 @@ impl Hub {
     /// queued prompt was removed; an already-dispatched prompt is absent and
     /// must instead be cancelled through the provider.
     pub fn remove_queued_by_cmid(&self, session_id: &str, cmid: &str) -> bool {
+        if self.refuses_actor(session_id, None) {
+            return false;
+        }
         let removed = {
             let mut sessions = self.inner.sessions.lock();
             let Some(s) = sessions.get_mut(session_id) else {
@@ -841,6 +863,9 @@ impl Hub {
         content: Vec<serde_json::Value>,
         caller: &crate::prompt_origin::RequestCaller,
     ) -> bool {
+        if self.refuses_actor(session_id, None) {
+            return false;
+        }
         let editor = crate::prompt_origin::DeliveryOrigin::from_caller(caller);
         let (found, settled) = {
             let mut sessions = self.inner.sessions.lock();
@@ -883,6 +908,9 @@ impl Hub {
 
     /// Drop a session's whole queue (preserving rows held by active steer reservations).
     pub fn clear_queue(&self, session_id: &str) {
+        if self.refuses_actor(session_id, None) {
+            return;
+        }
         let settled = {
             let mut sessions = self.inner.sessions.lock();
             let Some(s) = sessions.get_mut(session_id) else {
@@ -947,6 +975,9 @@ impl Hub {
         id: &str,
         caller: &crate::prompt_origin::RequestCaller,
     ) -> bool {
+        if self.refuses_actor(session_id, None) {
+            return false;
+        }
         if self.is_managed_child(session_id) {
             return false;
         }
@@ -978,6 +1009,9 @@ impl Hub {
         id: &str,
         caller: &crate::prompt_origin::RequestCaller,
     ) {
+        if self.refuses_actor(session_id, None) {
+            return;
+        }
         let actor = crate::prompt_origin::DeliveryOrigin::from_caller(caller);
         let settled = {
             let mut sessions = self.inner.sessions.lock();
@@ -1088,6 +1122,9 @@ impl Hub {
         expected_text: &str,
         expected_content: &[serde_json::Value],
     ) -> Result<(), &'static str> {
+        if self.refuses_actor(session_id, None) {
+            return Err(ACTOR_REFUSAL);
+        }
         {
             let mut sessions = self.inner.sessions.lock();
             let Some(s) = sessions.get_mut(session_id) else {
@@ -1131,6 +1168,9 @@ impl Hub {
     /// Consume the reserved source row once the steer is admitted by the worker.
     /// Removes the row only if its content still matches the reservation.
     pub fn commit_steer_reservation(&self, session_id: &str, operation: &str) {
+        if self.refuses_actor(session_id, None) {
+            return;
+        }
         let outcome = {
             let mut sessions = self.inner.sessions.lock();
             let Some(s) = sessions.get_mut(session_id) else {
@@ -1194,6 +1234,9 @@ impl Hub {
     /// Release a steer reservation after a definitive non-delivered outcome so
     /// the untouched source row resumes normal queue/timer eligibility.
     pub fn release_steer_reservation(&self, session_id: &str, operation: &str) {
+        if self.refuses_actor(session_id, None) {
+            return;
+        }
         let (was_queued, deferred_due, cancelled) = {
             let mut sessions = self.inner.sessions.lock();
             let Some(s) = sessions.get_mut(session_id) else {
@@ -1234,6 +1277,9 @@ impl Hub {
         id: Option<String>,
         token: Option<String>,
     ) -> u64 {
+        if self.refuses_actor(session_id, None) {
+            return 0;
+        }
         let (epoch, unblock_queue, deferred_due) = {
             let mut sessions = self.inner.sessions.lock();
             let Some(s) = sessions.get_mut(session_id) else {
@@ -1267,6 +1313,9 @@ impl Hub {
     /// Release a disconnected editor only if no replacement connection has
     /// renewed the same transaction during the reload grace period.
     pub fn release_queue_editing_if_epoch(&self, session_id: &str, id: &str, epoch: u64) -> bool {
+        if self.refuses_actor(session_id, None) {
+            return false;
+        }
         let released = {
             let mut sessions = self.inner.sessions.lock();
             let Some(s) = sessions.get_mut(session_id) else {
@@ -1296,6 +1345,9 @@ impl Hub {
     /// stable sort), so a stale/partial order can't drop messages. Also re-tries
     /// the drain in case the new head is now dispatchable.
     pub fn reorder_queue(&self, session_id: &str, order: &[String]) {
+        if self.refuses_actor(session_id, None) {
+            return;
+        }
         {
             let mut sessions = self.inner.sessions.lock();
             let Some(s) = sessions.get_mut(session_id) else {
@@ -1314,6 +1366,9 @@ impl Hub {
 
     /// Reorder one session's drafts to the given id order (see `reorder_queue`).
     pub fn reorder_drafts(&self, session_id: &str, order: &[String]) {
+        if self.refuses_actor(session_id, None) {
+            return;
+        }
         {
             let mut sessions = self.inner.sessions.lock();
             let Some(s) = sessions.get_mut(session_id) else {
