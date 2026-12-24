@@ -549,14 +549,17 @@ async fn every_recorded_id_is_a_repeat_before_and_after_the_move_and_the_return(
 #[tokio::test]
 async fn settings_that_were_taken_back_keep_a_session_on_neither_side() {
     let mut desk = Desk::new(full()).await;
-    for (prefix, _) in session_import::SETTINGS {
+    // Its own mark says that a session moves, and is no setting of the Hub.
+    let of_the_hub =
+        || (session_import::SETTINGS.iter()).filter(|(key, _)| *key != session_import::MARK);
+    for (prefix, _) in of_the_hub() {
         desk.sql(&format!(
             "INSERT OR IGNORE INTO settings(key,value) VALUES('{prefix}{S}','null')"
         ))
         .await;
     }
     let before = desk.main().await;
-    assert_eq!(before.settings.len(), session_import::SETTINGS.len());
+    assert_eq!(before.settings.len(), of_the_hub().count());
     desk.moves().to_actor(S).await.unwrap();
     desk.moves().to_hub(S).await.unwrap();
     let after = desk.main().await;
