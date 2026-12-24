@@ -981,6 +981,25 @@ back as a draft with its dispatch row, so the Hub refuses its `cmid` as a
 repeat. The actor stays behind as "returned" and refuses every command; a later
 import replaces its state under a higher generation.
 
+**The first moves.** Decided by the coordinator on 2026-12-24, for the time in which
+Slice 4 exists and Slice 5 does not:
+
+- Only Codex, by an allow list. Every Provider that uses Claude is refused in the
+  code of the import itself, not only by its caller.
+- The import also refuses a session with a queue row that is not stored yet or a
+  prompt that waits for that (`stored_queue.rs`), with a record of a prompt in
+  flight or a command in the transport of its Machine, or with output that is paused
+  or missing. The checks run again in the transaction that sets the fence.
+- A command of Slice 5 given to a moved session first brings the session back to the
+  Hub and then runs there. It is stored before it is accepted, so a restart does not
+  lose it. While a turn runs it waits, and the owner sees that.
+- The return never sends, wakes or retries a prompt. An unconfirmed prompt becomes a
+  draft and stays one.
+- A session that came back does not move again by itself. Only an explicit command
+  moves sessions, one or a counted number at a time, and it can be stopped.
+- The way back is proven before the first move: a crash at every step, and every
+  eligible session in and out again on a private copy of the live database.
+
 **Rollback of a release:** ledger format 13 means "sessions are actors". A
 release reads it before another one writes it, and the floor excludes older ones.
 
