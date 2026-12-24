@@ -166,6 +166,7 @@ All retire with Stages 7 and 8. The code is deleted in Stage 11.
 | `dispatch_tx`, `scheduler_tx` | Effect scheduler and wake driver | 7 |
 | `dispatch_places` | Limit of the session lane alone, when the dispatcher is gone | 8 |
 | `notice_claims` | Delivery state in `session` | 9 |
+| `stored_queues` | Not needed in `session`: one commit has the rows and the effect that sends | 7 |
 | `next_qid`, `next_error_id` | IDs from the operation ID | 7 |
 
 ## Shared memory outside `HubInner`
