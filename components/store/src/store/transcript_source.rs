@@ -72,7 +72,7 @@ fn unsigned(value: i64) -> Result<u64> {
 }
 
 impl Store {
-    fn transcript_source(&self) -> Result<&SqliteStorage> {
+    pub(super) fn transcript_source(&self) -> Result<&SqliteStorage> {
         match &self.backend {
             StorageBackend::Sqlite(db) => Ok(db),
             StorageBackend::Postgres(_) => bail!("the ledger takes transcripts only from SQLite"),

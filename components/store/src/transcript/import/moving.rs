@@ -14,7 +14,7 @@ use crate::store::transcript_watch::Watch;
 /// Rows that are read again at a time.
 const AGAIN: usize = 64;
 /// How long the session waits for the commit that moves it.
-const ANSWER: Duration = Duration::from_secs(10);
+pub(super) const ANSWER: Duration = Duration::from_secs(10);
 
 /// A session whose rows were copied and compared, and that the Hub still
 /// keeps. Dropped, it leaves a copy that counts for nothing.
@@ -60,7 +60,7 @@ impl From<anyhow::Error> for Unsealed {
     }
 }
 
-async fn read<T: Send + 'static>(
+pub(super) async fn read<T: Send + 'static>(
     ledger: &Ledger,
     work: impl FnOnce(&Connection, &LocalCas) -> Result<T> + Send + 'static,
 ) -> Result<T> {
@@ -68,7 +68,7 @@ async fn read<T: Send + 'static>(
     tokio::task::spawn_blocking(move || ledger.read(|db| work(db, ledger.cas()))).await?
 }
 
-async fn asks_moved(ledger: &Ledger, session_id: &str) -> Result<bool> {
+pub(super) async fn asks_moved(ledger: &Ledger, session_id: &str) -> Result<bool> {
     let id = session_id.to_owned();
     read(ledger, move |db, _| is_moved(db, &id)).await
 }
@@ -79,7 +79,7 @@ async fn head(store: &Store, session_id: &str) -> Result<TranscriptHead> {
 }
 
 /// Whether the rows are within what is `left`.
-fn fits(rows: &[OldRow], left: &mut usize) -> bool {
+pub(super) fn fits(rows: &[OldRow], left: &mut usize) -> bool {
     let bytes = rows.iter().map(|row| row.payload.len()).sum();
     let fits = left.checked_sub(bytes);
     *left = fits.unwrap_or(0);

@@ -31,7 +31,9 @@ use crate::store::transcript_source::{MOVABLE, OldRow, TranscriptHead, staying};
 use crate::transcript_anchors::anchor_key;
 
 mod moving;
+mod returning;
 pub use moving::{Moving, Unsealed};
+pub use returning::{Returned, Returning, copies, drop_copy};
 
 /// How much of the old rows one step reads, compares and writes.
 const STEP_BYTES: usize = 1024 * 1024;

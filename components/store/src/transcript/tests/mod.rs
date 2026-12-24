@@ -30,6 +30,7 @@ mod position;
 mod projection;
 mod readers;
 mod reads;
+mod returning;
 mod writer;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

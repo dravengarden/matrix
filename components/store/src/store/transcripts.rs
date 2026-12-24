@@ -29,6 +29,8 @@ mod direct_reads;
 mod forks;
 mod lineage;
 mod pages;
+mod returns;
+pub(crate) use returns::MainTranscriptState;
 
 /// What a row holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -604,7 +606,7 @@ pub(super) async fn has_moved(
         .await
         .context("ask where the transcript is")?;
     ensure!(
-        mark.as_deref() != Some(MOVING),
+        mark.as_deref().is_none_or(|mark| mark == MOVED),
         "transcript_unavailable: {session_id} is being moved"
     );
     Ok(mark.is_some())
@@ -808,11 +810,23 @@ impl Store {
             let moved = unsettled.contains(&id);
             if value == MOVED {
                 unsettled.remove(&id);
-            } else if !moved {
+            } else if moved {
+                self.mark_transcript(&id, true).await?;
+                unsettled.remove(&id);
+            } else if value == returns::RETURNING {
+                self.finish_return(&id).await?;
+            } else {
                 self.unmark_transcript(&id).await?;
             }
         }
         for id in unsettled {
+            if self.has_returned(&id).await? {
+                tracing::error!(
+                    session_id = id,
+                    "this ledger is older than the return of the transcript"
+                );
+                continue;
+            }
             self.mark_transcript(&id, true).await?;
         }
         home.asked.store(true, Ordering::Release);
@@ -912,10 +926,10 @@ impl Store {
             }
             StorageBackend::Sqlite(db) => db,
         };
-        let mut main = sql::begin(&db.pool).await.context("open transcript")?;
-        // This read begins the snapshot. A move marks the session before it
-        // commits, so without a mark these rows are the transcript.
-        if let Some(moved) = self.moved_transcript(&mut main, session_id, reader).await? {
+        // A move marks the session before it commits, so without a mark these
+        // rows are the transcript.
+        let (mut main, moved) = self.main_or_ledger(db, session_id, reader).await?;
+        if let Some(moved) = moved {
             return Ok(moved);
         }
         let visible = main_rows!(&mut main, session_id, reader);
@@ -937,8 +951,34 @@ impl Store {
         let StorageBackend::Sqlite(db) = &self.backend else {
             return Ok(None);
         };
-        let mut main = sql::begin(&db.pool).await.context("open transcript")?;
-        self.moved_transcript(&mut main, session_id, reader).await
+        Ok(self.main_or_ledger(db, session_id, reader).await?.1)
+    }
+
+    /// The transcript when the ledger keeps it, and a snapshot of the main Store
+    /// that says so or has it.
+    async fn main_or_ledger(
+        &self,
+        db: &super::SqliteStorage,
+        session_id: &str,
+        reader: As<'_>,
+    ) -> Result<(
+        sqlx::Transaction<'static, sqlx::Sqlite>,
+        Option<Transcript<'static>>,
+    )> {
+        let mut again = true;
+        loop {
+            // The first read begins the snapshot.
+            let mut main = sql::begin(&db.pool).await.context("open transcript")?;
+            match self.moved_transcript(&mut main, session_id, reader).await {
+                Ok(moved) => return Ok((main, moved)),
+                // Between the two snapshots the ledger can give it up.
+                Err(error) if again => {
+                    tracing::debug!(session_id, error = %format!("{error:#}"), "look again");
+                    again = false;
+                }
+                Err(error) => return Err(error),
+            }
+        }
     }
 
     /// `None` when the rows in `main` are the transcript.
@@ -961,11 +1001,21 @@ impl Store {
                 .fetch_optional(&mut **main)
                 .await
                 .context("ask for a pending Clear")?;
+        let returned: bool =
+            sql::query_scalar("SELECT EXISTS(SELECT 1 FROM settings WHERE key = $1)")
+                .bind(returns::returned_key(session_id))
+                .fetch_one(&mut **main)
+                .await
+                .context("ask whether the transcript came back")?;
         let home = self.transcripts.0.get();
         let home = home.filter(|home| mark.is_some() || home.in_use.load(Ordering::Acquire));
         if let Some(home) = home {
             let mut ledger = sql::begin(&home.pool).await.context("open the ledger")?;
             if let Some(mut visible) = kept(&mut ledger, session_id, reader).await? {
+                ensure!(
+                    mark.is_some() || !returned,
+                    "transcript_unavailable: {session_id} came back, and this ledger is older"
+                );
                 if matches!(reader, As::Session)
                     && let Some(from) = cleared
                 {
@@ -984,7 +1034,7 @@ impl Store {
         }
         // Only the ledger can tell that a move did not happen.
         ensure!(
-            mark.is_none() || (home.is_some() && mark.as_deref() == Some(MOVING)),
+            mark.is_none() || (home.is_some() && mark.as_deref() != Some(MOVED)),
             "transcript_unavailable: {session_id} has moved to a ledger that does not have it here"
         );
         Ok(None)
@@ -1006,6 +1056,14 @@ impl Store {
         .execute(&db.pool)
         .await
         .context("mark the moved transcript")?;
+        if done {
+            // It moved again after a return.
+            sql::query("DELETE FROM settings WHERE key = $1")
+                .bind(returns::returned_key(session_id))
+                .execute(&db.pool)
+                .await
+                .context("forget an earlier return")?;
+        }
         if let Some(home) = self.transcripts.0.get() {
             home.in_use.store(true, Ordering::Release);
         }
