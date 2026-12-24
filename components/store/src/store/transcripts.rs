@@ -805,6 +805,13 @@ impl Store {
         }))
     }
 
+    /// The connections to the ledger that are open, and those nobody holds.
+    #[cfg(test)]
+    pub(crate) fn ledger_connections(&self) -> (usize, usize) {
+        let home = self.transcripts.0.get().expect("located");
+        (home.pool.size() as usize, home.pool.num_idle())
+    }
+
     /// Make the marks say what the ledger says: after a crash during a move, and
     /// after a restore of only one of the two databases. Call it at start, after
     /// [`Store::locate_transcripts`] and before any transaction reads or writes

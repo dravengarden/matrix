@@ -21,11 +21,16 @@ use crate::store::in_flight_prompts::PersistedInFlightState;
 pub use crate::store::session_export::{
     Dispatch, Refusal, StoredSession, Transfer, give_back::Back,
 };
-use crate::store::transcript_source::{MOVABLE, staying};
+use crate::store::transcript_source::staying;
 
 pub mod back;
 #[cfg(test)]
 mod tests;
+
+/// The Providers whose sessions may move to an actor. A session counts with every
+/// Provider that it ever used. This list is not that of the transcripts, which
+/// move earlier: a Provider there says nothing about its prompts.
+pub const PROVIDERS: &[&str] = &["codex"];
 
 /// The prompts of the Hub's time. The first generation of an actor is 1.
 const HUB: u64 = 0;
@@ -336,7 +341,7 @@ pub fn refusals(stored: &StoredSession) -> Vec<Refusal> {
     if column("system").as_i64() != Some(0) {
         found.insert(Refusal::System);
     }
-    if stored.providers.is_empty() || staying(&stored.providers, MOVABLE).is_some() {
+    if stored.providers.is_empty() || staying(&stored.providers, PROVIDERS).is_some() {
         found.insert(Refusal::Provider);
     }
     if !stored.settings.contains_key(TRANSCRIPT) {

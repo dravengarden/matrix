@@ -18,8 +18,8 @@ use super::{SessionActors, Shifted};
 use crate::{
     ledger_format,
     server::{AppState, home_domains::Target, now_ms, session_actor::deleting},
+    session_import::PROVIDERS,
     session_rows::Gate,
-    store::transcript_source::MOVABLE,
 };
 
 /// Between two sessions, so that a stop comes in time.
@@ -93,7 +93,7 @@ impl SessionMoves {
             "writes": ledger_format::WRITES,
             "may_move": refused.is_none(),
             "refused": refused.map(|error| format!("{error:#}")),
-            "providers": MOVABLE,
+            "providers": PROVIDERS,
             "with_actors": shared.state.hub.actor_sessions().len(),
             "waiting_drafts": shared.state.session_maintenance.returns.waiting(),
             "waiting_deletions": deleting::waiting(&shared.state),
@@ -230,7 +230,7 @@ impl Shared {
             Target::Home => {
                 let before = self.actors.ever_moved()?;
                 all.retain(|meta| {
-                    MOVABLE.contains(&meta.provider.as_str()) && !before.contains(&meta.id)
+                    PROVIDERS.contains(&meta.provider.as_str()) && !before.contains(&meta.id)
                 });
             }
         }
