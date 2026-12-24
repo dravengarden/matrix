@@ -126,12 +126,20 @@ impl Mover {
         }
     }
 
+    /// Refuse a session of a Provider that does not move, before anything of it
+    /// is touched.
+    async fn admit(&self, id: &str) -> anyhow::Result<()> {
+        let providers = self.store.transcript_providers(id).await?;
+        self.gate.check_providers(&providers)
+    }
+
     /// Move one session.
     ///
     /// # Errors
     /// The session stays in the main Store. Only after [`Unsealed::Unknown`]
     /// nobody knows, and then the Hub holds it.
     pub async fn to_ledger(&self, id: &str, pace: &Pace) -> anyhow::Result<Outcome> {
+        self.admit(id).await?;
         if let Err(reason) = self.positions(id) {
             return Ok(Outcome::Waits(reason));
         }

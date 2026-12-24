@@ -304,6 +304,39 @@ impl Store {
         read.await.context(TranscriptUnavailable)
     }
 
+    /// What the move of transcripts changes at the number of rows in `events`:
+    /// the old rows of moved sessions do not count, and those of the ledger do.
+    /// Both are counted in indexes. Nothing changes while the ledger cannot say.
+    pub(in crate::store) async fn moved_row_difference(&self) -> Result<i64> {
+        let marks = self.transcript_marks().await?;
+        // Until a move is decided, the old rows are the session's.
+        let moved = marks
+            .into_iter()
+            .filter(|(_, value)| value != super::MOVING);
+        let moved: Vec<String> = moved.map(|(id, _)| id).collect();
+        if moved.is_empty() {
+            return Ok(0);
+        }
+        let kept = async {
+            let home = self.transcripts.0.get().context("no ledger")?;
+            let rows = sql::query_scalar::<_, i64>(
+                "SELECT count(*) FROM core_transcript_rows WHERE session_id IN ( \
+                     SELECT session_id FROM core_transcript_sessions WHERE NOT importing)",
+            );
+            anyhow::Ok(rows.fetch_one(&home.pool).await?)
+        };
+        let kept = match kept.await {
+            Ok(kept) => kept,
+            Err(error) => {
+                let error = format!("{error:#}");
+                tracing::warn!(%error, "the transcript rows in the ledger are not counted");
+                return Ok(0);
+            }
+        };
+        let old = self.transcript_rows_of(&moved).await?;
+        Ok(kept - old)
+    }
+
     /// The sessions of this Store that have moved, for the catch-up at start.
     pub async fn moved_sessions(&self) -> Result<Vec<String>> {
         let marks = self.transcript_marks().await?;

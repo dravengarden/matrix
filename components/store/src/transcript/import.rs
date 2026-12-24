@@ -116,17 +116,6 @@ impl Gate {
         }
     }
 
-    /// The gate of a later release, which puts the format in use.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn switched(floor: PathBuf) -> Self {
-        Self {
-            floor,
-            writes: &[TRANSCRIPTS],
-            providers: MOVABLE,
-            pace: Pace::default(),
-        }
-    }
-
     /// The gate of a later release with a longer list.
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn moving(self, providers: &'static [&'static str]) -> Self {
@@ -142,6 +131,17 @@ impl Gate {
     #[must_use]
     pub fn admits(&self, providers: &[String]) -> bool {
         staying(providers, self.providers).is_none()
+    }
+
+    /// # Errors
+    /// Names the Provider that keeps the session in the main Store.
+    pub fn check_providers(&self, providers: &[String]) -> Result<()> {
+        match staying(providers, self.providers) {
+            None => Ok(()),
+            Some(provider) => {
+                bail!("transcript_stays: a session that used {provider} does not move")
+            }
+        }
     }
 
     /// # Errors
@@ -223,12 +223,13 @@ pub fn is_moved(db: &Connection, session_id: &str) -> Result<bool> {
 /// [`crate::actor_ledger::LedgerBusy`] or a paused ledger try again later.
 pub async fn copy(gate: &Gate, store: &Store, ledger: &Ledger, session_id: &str) -> Result<Copied> {
     gate.check()?;
-    // Before the ledger names the first image.
-    store.expect_ledger_images().await?;
     let head = store
         .transcript_head(session_id)
         .await?
         .context("no such session")?;
+    gate.check_providers(&head.providers)?;
+    // Before the ledger names the first image.
+    store.expect_ledger_images().await?;
     copy_rows(gate, store, ledger, session_id, &head).await
 }
 
@@ -239,9 +240,7 @@ async fn copy_rows(
     session_id: &str,
     head: &TranscriptHead,
 ) -> Result<Copied> {
-    if let Some(provider) = staying(&head.providers, gate.providers) {
-        bail!("transcript_stays: a session that used {provider} does not move");
-    }
+    gate.check_providers(&head.providers)?;
     let id = session_id.to_owned();
     let begin = move |tx: &Tx<'_>| begin(tx, &id);
     ledger.core(WriteClass::Command, begin).await?;
