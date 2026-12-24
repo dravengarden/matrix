@@ -114,17 +114,19 @@ async fn live_data_is_refused_under_every_name() {
     hosts.refused(&above, &home, "live data below it").await;
 }
 
-/// A bind mount has another path and the same inode, as this directory has when
-/// the live one is known by a path that is no longer its own.
+/// A bind mount is another path to the same inode. So is a link that is not resolved.
 #[tokio::test]
 async fn live_data_is_known_by_its_inode() {
     let hosts = Hosts::new().await;
-    let known = std::fs::File::open(hosts.root.join("copy")).unwrap();
-    use std::os::fd::AsRawFd as _;
-    let other_name = PathBuf::from(format!("/proc/self/fd/{}/.", known.as_raw_fd()));
-    let home = hosts.root.join("copy/home");
-    let refused = move_a_copy(&hosts.main("copy"), &home, &[other_name]).await;
-    assert!(refused.unwrap_err().to_string().contains("keeps live data"));
+    let live = std::fs::metadata(hosts.root.join("live")).unwrap();
+    symlink("live", hosts.root.join("mount")).unwrap();
+    for (path, below) in [("mount/home", true), ("mount", true), ("copy/home", false)] {
+        assert_eq!(
+            is_below(&hosts.root.join(path), &live).unwrap(),
+            below,
+            "{path}"
+        );
+    }
 }
 
 #[tokio::test]

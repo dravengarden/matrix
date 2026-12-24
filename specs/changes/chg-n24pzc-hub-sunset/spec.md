@@ -4284,8 +4284,8 @@ backup is valid again. So all of them are void after a restore, see the first an
 below.
 
 **The drill** uses `matrix auth-move-drill --database <copy> --home <copy>`, which does
-only the move, on a private copy. It refuses the directories of a Service (by path and
-by inode), a copy that a Controller holds, one without the mark of a backup, and one
+only the move, on a private copy. It refuses the directories of a Service (known by
+their inode), a copy that a Controller holds, one without the mark of a backup, and one
 that has an `auth.sqlite3`. It prints the number of rows per table.
 
 **What has to be proven:** both recordings give the same answers from the file; the

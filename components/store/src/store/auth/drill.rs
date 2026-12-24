@@ -60,15 +60,15 @@ pub async fn move_a_copy(
 
 fn private(file: &std::fs::Metadata) -> Result<()> {
     ensure!(
-        file.uid() == rustix::process::geteuid().as_raw() && file.mode() & 0o077 == 0,
+        file.uid() == rustix::process::geteuid().as_raw()
+            && file.mode() & 0o777 == file.mode() & 0o700,
         "the copy is not private to this user"
     );
     Ok(())
 }
 
 /// The real path of a private directory that is none of the `live` ones and in none
-/// of them, under whatever name: by path, and by device and inode, which a bind
-/// mount does not change.
+/// of them, under whatever name.
 fn directory(path: &Path, live: &[PathBuf]) -> Result<PathBuf> {
     let path = path
         .canonicalize()
@@ -82,15 +82,11 @@ fn directory(path: &Path, live: &[PathBuf]) -> Result<PathBuf> {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error).context("looking for the live directories"),
         };
-        let same = std::fs::metadata(&at)?;
-        for above in path.ancestors() {
-            let one = std::fs::metadata(above)?;
-            ensure!(
-                above != at && (one.dev(), one.ino()) != (same.dev(), same.ino()),
-                "{} is where a Service keeps live data",
-                path.display()
-            );
-        }
+        ensure!(
+            !is_below(&path, &std::fs::metadata(&at)?)?,
+            "{} is where a Service keeps live data",
+            path.display()
+        );
         // Nor one that contains live data.
         ensure!(
             !at.starts_with(&path),
@@ -99,6 +95,18 @@ fn directory(path: &Path, live: &[PathBuf]) -> Result<PathBuf> {
         );
     }
     Ok(path)
+}
+
+/// Whether `path` is this directory or below it. By device and inode, which are the
+/// same behind a bind mount as well.
+fn is_below(path: &Path, dir: &std::fs::Metadata) -> std::io::Result<bool> {
+    for above in path.ancestors() {
+        let above = std::fs::metadata(above)?;
+        if (above.dev(), above.ino()) == (dir.dev(), dir.ino()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 #[cfg(test)]
