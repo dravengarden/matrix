@@ -1145,6 +1145,9 @@ Slice 4 exists and Slice 5 does not:
   and neither does a second one. After the return the Hub has it. One test has a ledger
   that cannot be read, and one has each kind of disagreement; other sessions work in
   both. Tests that call the restore themselves do not count.
+- `matrix/session-upgrades` is live before a release writes the ledger format of the
+  sessions (`SESSIONS` in `ledger_format.rs`), so before the first session can move.
+  With it comes its test for a turn that runs while its Provider is upgraded.
 - The way back is proven before the first move: a crash at every step, and every
   eligible session in and out again on a private copy of the live database.
 
