@@ -948,7 +948,8 @@ async fn start_home_actors(
     // Before anything that edits them once they are in the Home.
     if let Some(home) = home {
         let (store, placement) = (state.store.as_ref(), &state.project_placement);
-        domains = home_domains::connect(store, placement, files, &home.service).await;
+        let deliveries = &state.notifications.deliveries;
+        domains = home_domains::connect(store, placement, files, deliveries, &home.service).await;
         principal::start(state.store.as_ref(), &home.service).await;
         matrix_server_runtime::server::doc_translation::start(state.store.as_ref(), &home.service)
             .await;
@@ -961,7 +962,6 @@ async fn start_home_actors(
     .await;
     let service = home.map(|opened| &opened.service);
     principal::connect_acknowledgements(state.store.as_ref(), service).await;
-    connect_incidents(state.store.as_ref(), service).await;
     notifications::connect(state, service).await;
     // The Home has opened the ledger, or there is none.
     provider_accounts::controls::files_observed(&state.accounts);
@@ -981,22 +981,6 @@ async fn start_home_actors(
         .start_actors(effects, state.shutdown.clone())
         .await;
     domains
-}
-
-/// Give the incidents the open Home, if it has them.
-async fn connect_incidents(
-    store: Option<&crate::store::Store>,
-    home: Option<&Arc<home_admission_http::HomeAdmissionHttpService>>,
-) {
-    let (Some(store), Some(home)) = (store, home) else {
-        return;
-    };
-    let Some(ledger) = home.ledger().await else {
-        return;
-    };
-    if let Err(error) = store.connect_incidents(&ledger).await {
-        tracing::error!(error = format!("{error:#}"), "incidents are unavailable");
-    }
 }
 
 fn product_auth_state(
@@ -1050,6 +1034,7 @@ async fn serve_axum(
         let (ledger, floor) = domains.ledger();
         transcript_moves::TranscriptMoves::new(&state, ledger, floor)
     });
+    let session_moves = session_moves(&state, home.as_deref(), home_domains.as_ref()).await;
     agents::policy::install(&state);
     agents::startup(&state).await;
     provider_accounts::browser::install_observer(&state.accounts);
@@ -1114,7 +1099,7 @@ async fn serve_axum(
         &data_dir,
         Arc::clone(&state),
         home_domains,
-        transcript_moves.clone(),
+        (transcript_moves.clone(), session_moves.clone()),
     )?;
 
     lifetime.spawn_native_gc(&state)?;
@@ -1153,6 +1138,9 @@ async fn serve_axum(
     if let Some(moves) = &transcript_moves {
         moves.shutdown().await;
     }
+    if let Some(moves) = &session_moves {
+        moves.shutdown().await;
+    }
     if let Some(home) = home
         && let Err(error) = home.shutdown().await
     {
@@ -1172,6 +1160,27 @@ async fn serve_axum(
     code_buffers.shutdown().await;
     result?;
     Ok(())
+}
+
+/// None without the actors of the sessions.
+async fn session_moves(
+    state: &Arc<AppState>,
+    home: Option<&home_admission_http::startup::OpenedHomeAdmission>,
+    domains: Option<&Arc<home_domains::HomeDomains>>,
+) -> Option<Arc<session_actor::service::runs::SessionMoves>> {
+    let actors = Arc::clone(home?.service.sessions.as_ref()?);
+    let (_, floor) = domains?.ledger();
+    let gate = matrix_server_runtime::session_rows::Gate::new(floor.unwrap_or_default());
+    let returns = Arc::clone(&actors);
+    if let Err(error) = session_actor::returning::Returns::begin(state, returns, gate.clone()).await
+    {
+        let error = format!("{error:#}");
+        tracing::error!(error, "drafts do not move between actors and the Hub");
+    }
+    let state = Arc::clone(state);
+    Some(session_actor::service::runs::SessionMoves::new(
+        state, actors, gate,
+    ))
 }
 
 fn spawn_background_tasks(

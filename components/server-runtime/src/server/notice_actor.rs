@@ -43,6 +43,8 @@ pub enum Because {
     OutOfDate,
     /// The caller has stopped the work.
     Stopped,
+    /// The conversation that started the work was cleared.
+    Cleared,
 }
 
 impl Because {
@@ -51,6 +53,7 @@ impl Because {
             Self::Read => (State::Consumed, "result_read"),
             Self::OutOfDate => (State::Unknown, "withdrawn"),
             Self::Stopped => (State::Consumed, "stopped_by_caller"),
+            Self::Cleared => (State::Consumed, "session_cleared"),
         }
     }
 
@@ -282,11 +285,13 @@ impl RustActor for NoticeActor {
                 ActorInput::Command(Command::Clear { clear_generation }),
                 Facts::Following(entries),
             ) => {
-                turn.state.clear_generation = turn.state.clear_generation.max(clear_generation);
-                for before in entries {
-                    let mut entry = before.clone();
-                    entry.notice.clear();
-                    turn.update(&before, entry)?;
+                // The host repeats a Clear after a crash. What the session was told
+                // since then belongs to the new conversation.
+                if clear_generation > turn.state.clear_generation {
+                    turn.state.clear_generation = clear_generation;
+                    for entry in entries {
+                        turn.clear(entry)?;
+                    }
                 }
             }
             (ActorInput::Delivered(delivered), Facts::One(entry)) => {
@@ -527,6 +532,12 @@ impl<'a> Turn<'a> {
         }
         let mut entry = before.clone();
         entry.withdraw = Some(serde_json::to_string(&because)?);
+        if open && before.left == Some(Left::Unsent) {
+            // No worker has it, and its session was never told.
+            let (end, reason) = because.end();
+            entry.notice.end(end, reason);
+            return self.update(&before, entry);
+        }
         if before.notice.state != State::Consumed {
             self.update(&before, entry)?;
         }
@@ -536,6 +547,30 @@ impl<'a> Turn<'a> {
             self.say(ToSession::Untell { notice })?;
         }
         Ok(())
+    }
+
+    /// The conversation was cleared. The session still hears of the end of a call,
+    /// but not of a command or a workflow, as today.
+    fn clear(&mut self, before: Entry) -> Result<()> {
+        let mut entry = before.clone();
+        entry.notice.clear();
+        let kind = NoticeKind::from_cmid(&entry.id);
+        let dropped = matches!(
+            kind,
+            Some(NoticeKind::BackgroundCommand | NoticeKind::Workflow)
+        );
+        if dropped && entry.notice.state == State::Enqueued {
+            let (end, reason) = Because::Cleared.end();
+            if entry.left.is_some() {
+                // Its session does not know it, and nobody hands it out any more.
+                entry.notice.end(end, reason);
+            } else if entry.withdraw.is_none() {
+                entry.withdraw = Some(serde_json::to_string(&Because::Cleared)?);
+                let notice = entry.id.clone();
+                self.say(ToSession::Untell { notice })?;
+            }
+        }
+        self.update(&before, entry)
     }
 
     /// Sends the one message that is due, or nothing.

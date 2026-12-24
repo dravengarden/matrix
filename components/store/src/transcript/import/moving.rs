@@ -137,6 +137,7 @@ impl Moving {
         if asks_moved(ledger, session_id).await? {
             return Ok(None);
         }
+        gate.check_providers(&head(store, session_id).await?.providers)?;
         // Before the ledger names the first image.
         store.expect_ledger_images().await?;
         Self::of(gate, store, ledger, session_id).await.map(Some)

@@ -507,7 +507,7 @@ fn projection_agent_column_writers_are_in_the_mirror_inventory() {
             .count();
         let expected = match relative.as_ref() {
             "store.rs" | "store/sqlite.rs" => (0, 3),
-            "store/colocated_binding.rs" => (0, 1),
+            "store/colocated_binding.rs" | "store/session_export/give_back.rs" => (0, 1),
             "store/provider_reload.rs" => (0, 4),
             "store/session_metadata.rs" | "store/sqlite/session_metadata.rs" => (1, 2),
             "store/provider_accounts/portable.rs" => (1, 0),

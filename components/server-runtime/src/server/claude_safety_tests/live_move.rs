@@ -6,12 +6,15 @@ use std::time::Duration;
 
 use super::Controller as _;
 use super::moved_session::{FAILS, MOVED, OTHER, Scene, WORKS, until};
+use crate::core::ActorView;
+use crate::server::client_commands;
 use crate::server::transcript_moves::{Mover, Outcome, TranscriptMoves};
-use crate::store::fixtures::SqliteWriteLatch;
+use crate::store::fixtures::{SqliteWriteLatch, leave_one_connection};
+use crate::store::transcript_source::ANTHROPIC;
 use crate::transcript::import::{Pace, Unsealed};
 
 impl Scene {
-    fn mover(&self) -> Mover {
+    pub(super) fn mover(&self) -> Mover {
         let state = self.controller.state();
         Mover {
             store: self.controller.store(),
@@ -26,7 +29,7 @@ impl Scene {
 
     /// The session is in the main Store, and its worker has said something since
     /// the start: "hello". Without that nobody knows where it stands.
-    async fn ready() -> Self {
+    pub(super) async fn ready() -> Self {
         let scene = Self::with(false).await;
         for id in [MOVED, OTHER] {
             scene.machine.say(id, "hello", "hello");
@@ -35,7 +38,7 @@ impl Scene {
         scene
     }
 
-    async fn turn(&self, id: &str, count: usize) {
+    pub(super) async fn turn(&self, id: &str, count: usize) {
         self.controller.submit(MOVED, id, id).await;
         let why = self.controller.explain();
         assert!(self.machine.wait_for(count).await, "{}", why.await);
@@ -51,12 +54,12 @@ impl Scene {
 }
 
 /// Something else than expected happened if this takes long.
-async fn soon<T>(wait: impl Future<Output = T>) -> T {
+pub(super) async fn soon<T>(wait: impl Future<Output = T>) -> T {
     let limit = Duration::from_secs(20);
     tokio::time::timeout(limit, wait).await.unwrap()
 }
 
-fn moved(outcome: &anyhow::Result<Outcome>) -> bool {
+pub(super) fn moved(outcome: &anyhow::Result<Outcome>) -> bool {
     matches!(outcome, Ok(Outcome::Moved { .. }))
 }
 
@@ -219,6 +222,44 @@ async fn a_crash_right_after_the_decision_starts_with_the_ledger() {
     assert_eq!(scene.machine.launches(), 2);
 }
 
+/// The Hub's own queue is empty then, so only the actor can say it.
+#[tokio::test]
+async fn a_session_whose_actor_has_a_prompt_or_is_not_read_stays() {
+    let scene = Scene::ready().await;
+    let hub = scene.controller.hub();
+    let sent = scene.machine.settled().await.len();
+    let waiting = ActorView {
+        queue: vec![Some("waits".to_owned())],
+        ..ActorView::default()
+    };
+    let leaving = ActorView {
+        leaving: true,
+        ..ActorView::default()
+    };
+    let busy = [None, Some(waiting), Some(leaving)];
+    let mover = scene.mover();
+    for there in [false, true] {
+        for view in &busy {
+            hub.show_actor(MOVED, view.clone());
+            let outcome = if there {
+                mover.to_main(MOVED, &Pace::default()).await
+            } else {
+                mover.to_ledger(MOVED, &Pace::default()).await
+            };
+            assert_eq!(outcome.unwrap(), Outcome::Waits("busy"), "{view:?}");
+            assert_eq!(hub.output_is_in_ledger(MOVED), there);
+        }
+        hub.show_actor(MOVED, Some(ActorView::default()));
+        if !there {
+            let outcome = mover.to_ledger(MOVED, &Pace::default()).await;
+            assert!(moved(&outcome), "{outcome:?}");
+        }
+    }
+    let outcome = mover.to_main(MOVED, &Pace::default()).await;
+    assert!(moved(&outcome), "{outcome:?}");
+    assert_eq!(scene.machine.settled().await.len(), sent, "nothing is sent");
+}
+
 #[tokio::test]
 async fn a_session_that_works_or_whose_machine_is_away_stays() {
     let mut scene = Scene::with(false).await;
@@ -299,6 +340,85 @@ async fn a_session_comes_back_between_two_turns_of_its_worker() {
     assert_eq!(scene.machine.settled().await.len(), 7);
     assert_eq!(scene.machine.launches(), launches);
     assert_eq!(scene.machine.connections(), connections + 1, "the crash");
+}
+
+/// Whatever holds one connection of the main Store and waits for a second one
+/// would wait here until it fails.
+#[tokio::test]
+async fn a_move_the_changes_after_it_and_the_way_back_need_one_connection() {
+    let scene = Scene::ready().await;
+    let (hub, store) = (scene.controller.hub(), scene.controller.store());
+    let taken = leave_one_connection(&store).await;
+    let (mover, pace) = (scene.mover(), Pace::default());
+    assert!(moved(&soon(mover.to_ledger(MOVED, &pace)).await));
+    soon(scene.turn("second", 3)).await;
+    assert!(moved(&soon(mover.to_main(MOVED, &pace)).await));
+    assert!(moved(&soon(mover.to_ledger(MOVED, &pace)).await));
+
+    let state = scene.controller.state();
+    let clear = client_commands::reset_session_command(state, MOVED.to_owned());
+    assert!(clear.is_break());
+    until("the ledger has cleared it", async || {
+        !hub.clear_pending(MOVED) && store.pending_clear(MOVED).await.unwrap().is_none()
+    })
+    .await;
+    soon(scene.turn("third", 4)).await;
+    assert!(moved(&soon(mover.to_main(MOVED, &pace)).await));
+    until("the rest is stored", async || {
+        scene.messages().await == ["answer to third"]
+    })
+    .await;
+    drop(taken);
+    assert!(!hub.output_is_in_ledger(MOVED) && !hub.output_is_held(MOVED));
+}
+
+/// The way back does not touch a running turn. It leaves the session behind, names
+/// it, and the same command brings it back after the turn.
+#[tokio::test]
+async fn a_session_comes_back_only_after_the_running_turn_of_its_worker() {
+    let mut scene = Scene::with(true).await;
+    let hub = scene.controller.hub();
+    let moves = TranscriptMoves::with(scene.mover(), None);
+    ended(&moves).await;
+    let back = || serde_json::json!({"to": "main", "sessions": [MOVED]});
+    scene.controller.submit(MOVED, "second", "second").await;
+    assert!(scene.machine.wait_for(3).await);
+    scene.machine.say(MOVED, "a", "first half");
+    scene.taken(MOVED).await;
+    let (launches, commands) = (scene.machine.launches(), scene.machine.commands().len());
+    let request = serde_json::from_value(back()).unwrap();
+    moves.start(request).await.unwrap();
+    let status = ended(&moves).await;
+    let left = serde_json::json!([{"session_id": MOVED, "reason": "busy"}]);
+    assert_eq!(status["run"]["left"], left, "{status}");
+    assert_eq!(status["run"]["ended"], "done", "{status}");
+    assert!(hub.output_is_in_ledger(MOVED) && !hub.output_is_held(MOVED));
+    assert_eq!(scene.machine.commands().len(), commands, "nothing is sent");
+
+    scene.machine.say(MOVED, "b", "second half");
+    scene.machine.finish(MOVED);
+    scene.taken(MOVED).await;
+    until("the turn ends", async || {
+        hub.handover_refusal(MOVED).is_none()
+    })
+    .await;
+    let request = serde_json::from_value(back()).unwrap();
+    moves.start(request).await.unwrap();
+    let status = ended(&moves).await;
+    assert_eq!(status["run"]["moved"], 1, "{status}");
+    assert_eq!(status["run"]["left"], serde_json::json!([]), "{status}");
+    assert!(!hub.output_is_in_ledger(MOVED));
+    moves.shutdown().await;
+
+    // Its worker is still the same, and the main Store has all of it for good.
+    scene.turn("third", 4).await;
+    let said = ["first half", "second half", "answer to third"];
+    until("all is stored", async || scene.messages().await == said).await;
+    assert_eq!(scene.machine.launches(), launches);
+    scene = scene.crash().await;
+    assert!(!scene.controller.hub().output_is_in_ledger(MOVED));
+    assert_eq!(scene.messages().await, said);
+    assert_eq!(scene.machine.settled().await.len(), 4);
 }
 
 /// The process stops, or its task does, on each side of the commit in which the
@@ -399,6 +519,8 @@ async fn a_run_moves_as_many_as_asked_and_takes_them_back() {
     moves.start(back).await.unwrap();
     let status = ended(&moves).await;
     assert_eq!(status["run"]["waits"]["busy"], 1, "{status}");
+    let left = serde_json::json!([{"session_id": OTHER, "reason": "busy"}]);
+    assert_eq!(status["run"]["left"], left, "{status}");
     assert_eq!(
         (&status["run"]["moved"], &status["in_home"]),
         (&1.into(), &1.into()),
@@ -417,6 +539,40 @@ async fn a_run_moves_as_many_as_asked_and_takes_them_back() {
     moves.shutdown().await;
     let late = ask(serde_json::json!({"to": "home", "count": 1}));
     assert!(moves.start(late).await.is_err());
+}
+
+/// A request that names a session on an Anthropic account does nothing at all, and
+/// one that names none leaves it out.
+#[tokio::test]
+async fn sessions_on_anthropic_accounts_are_refused_by_name() {
+    let scene = Scene::ready().await;
+    let hub = scene.controller.hub();
+    let sent = scene.machine.settled().await.len();
+    let moves = TranscriptMoves::with(scene.mover(), None);
+    let ask = |request| serde_json::from_value(request).unwrap();
+    ended(&moves).await;
+    let file = scene.directory.path().join("matrix.sqlite");
+    let main = crate::actor_ledger::Connection::open(file).unwrap();
+    for provider in ANTHROPIC {
+        let set = "UPDATE sessions SET provider=?1 WHERE id=?2";
+        assert_eq!(main.execute(set, [provider, &OTHER]).unwrap(), 1);
+        let both = ask(serde_json::json!({"to": "home", "sessions": [MOVED, OTHER]}));
+        let refused = moves.start(both).await.unwrap_err().to_string();
+        assert!(refused.contains("transcript_stays") && refused.contains(provider));
+        assert_eq!(
+            moves.status().await.unwrap()["run"],
+            serde_json::Value::Null
+        );
+        let alone = scene.mover().to_ledger(OTHER, &Pace::default()).await;
+        assert!(alone.unwrap_err().to_string().contains(provider));
+    }
+    let any = ask(serde_json::json!({"to": "home", "count": 5}));
+    moves.start(any).await.unwrap();
+    let status = ended(&moves).await;
+    assert_eq!(status["run"]["moved"], 1, "{status}");
+    assert_eq!(status["run"]["failed"], 0, "{status}");
+    assert!(hub.output_is_in_ledger(MOVED) && !hub.output_is_in_ledger(OTHER));
+    assert_eq!(scene.machine.settled().await.len(), sent, "nothing is sent");
 }
 
 /// The run ends by itself after one long pause, or one without an answer, and

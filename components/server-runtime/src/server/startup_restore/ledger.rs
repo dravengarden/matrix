@@ -41,10 +41,10 @@ pub fn home_directory(args: &ServeArgs) -> anyhow::Result<Option<std::path::Path
 }
 
 /// Tell the Store where the receipts of the Agent API, the experiments, the
-/// catalog, the pinned documents and the library are. Before the Hub restores
-/// the sessions with their assignments, folders and Trash marks: later it would
-/// have the old rows of the main Store, and store them again. A ledger that
-/// cannot be read now makes them unavailable, not the start.
+/// catalog, the pinned documents, the notices with all that writes them, and the
+/// library are. Before the Hub restores the sessions with their assignments, folders
+/// and Trash marks: later it would have the old rows of the main Store, and store them
+/// again. A ledger that cannot be read now makes them unavailable, not the start.
 pub(in crate::server) async fn locate_moved(args: &ServeArgs, store: &Store) -> anyhow::Result<()> {
     let home = home_directory(args)?;
     store
@@ -63,6 +63,10 @@ pub(in crate::server) async fn locate_moved(args: &ServeArgs, store: &Store) -> 
         .locate_pins(home.clone())
         .await
         .context("locating the pinned documents")?;
+    store
+        .locate_notices(home.as_deref(), args.ledger_reader_floor.as_deref())
+        .await
+        .context("locating the notices and what writes them")?;
     store
         .locate_library(home, args.ledger_reader_floor.clone())
         .await
@@ -146,7 +150,10 @@ pub(super) async fn keep_moved_output(store: &Store, hub: &Hub) -> anyhow::Resul
 
 /// Tell the Store where the incidents and the acknowledgements are. Before the
 /// rows of moved sessions are applied, which writes incidents.
-pub(super) async fn locate_records(args: &ServeArgs, store: &Store) -> anyhow::Result<()> {
+pub(in crate::server) async fn locate_records(
+    args: &ServeArgs,
+    store: &Store,
+) -> anyhow::Result<()> {
     let home = args.home_admission_config.as_deref().map(state_dir);
     let home = home.transpose()?;
     store
@@ -216,13 +223,14 @@ pub(super) fn check(args: &ServeArgs) -> Option<LedgerCheck> {
 
 /// The same decision at an actual start, before anything is migrated or
 /// written. Only a newer ledger stops here: the Home recovers what a crash
-/// left behind, and refuses what it cannot open itself.
-pub(super) fn refuse_newer(args: &ServeArgs) -> anyhow::Result<()> {
+/// left behind, and refuses what it cannot open itself. `reader` is the newest
+/// format that this release reads.
+pub(super) fn refuse_newer(args: &ServeArgs, reader: u32) -> anyhow::Result<()> {
     let Some(config) = args.home_admission_config.as_deref() else {
         return Ok(());
     };
     if let Ok(dir) = state_dir(config)
-        && let LedgerState::TooNew(reason) = ledger_format::inspect(&dir)
+        && let LedgerState::TooNew(reason) = ledger_format::inspect_as(&dir, reader)
     {
         anyhow::bail!("this release cannot read the Home ledger: {reason}");
     }
@@ -270,7 +278,7 @@ mod tests {
         assert_eq!(status(&args), ("missing".into(), true));
         std::fs::write(&config, "{").unwrap();
         assert_eq!(status(&args), ("unreadable".into(), true));
-        refuse_newer(&args).unwrap();
+        refuse_newer(&args, ledger_format::READER).unwrap();
     }
 
     #[test]
@@ -301,9 +309,9 @@ mod tests {
         bytes[60..64].copy_from_slice(&u32::MAX.wrapping_shr(1).to_be_bytes());
         std::fs::write(&path, bytes).unwrap();
         let mut args = ServeArgs::test_plugin_check(root.path());
-        refuse_newer(&args).unwrap();
+        refuse_newer(&args, ledger_format::READER).unwrap();
         args.home_admission_config = Some(config);
         assert!(check(&args).unwrap().refusal.is_some());
-        assert!(refuse_newer(&args).is_err());
+        assert!(refuse_newer(&args, ledger_format::READER).is_err());
     }
 }

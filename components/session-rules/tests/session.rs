@@ -855,6 +855,40 @@ fn a_lasting_refusal_is_not_retried_but_a_person_can_send() {
 }
 
 /// An automatic prompt that came back to an interrupted session.
+/// As in the Hub: nobody sends it again without being asked.
+#[test]
+fn a_returned_prompt_that_is_another_one_now_is_not_retried() {
+    let returned = |keeps_request: bool| {
+        let returned = Command::Returned {
+            epoch: 1,
+            keeps_request,
+            passes: true,
+            reason: Some("waiting for memory".into()),
+        };
+        after([submit("a"), submit("b"), returned])
+    };
+    let state = returned(false);
+    assert!(state.returned_head().is_some());
+    // Somebody else wrote its text again.
+    let edit = Command::EditQueued {
+        id: "a".into(),
+        text: Text::Given,
+        by: Origin::Automation,
+    };
+    let edited = decide(&state, edit).unwrap().state;
+    assert!(edited.returned_head().is_none());
+    // Its request ended when another row went before it.
+    let state = returned(true);
+    assert!(state.queue[0].request.is_some() && state.returned_head().is_some());
+    let order = |order: [&str; 2]| Command::ReorderQueue {
+        order: order.map(str::to_owned).to_vec(),
+    };
+    let behind = decide(&state, order(["b", "a"])).unwrap().state;
+    let again = decide(&behind, order(["a", "b"])).unwrap().state;
+    assert_eq!(again.queue[0].id, "a");
+    assert!(again.returned_head().is_none());
+}
+
 fn came_back(by_restart: bool, more: impl IntoIterator<Item = Command>) -> State {
     let wakeup = Command::Submit {
         new: new("w"),
@@ -1072,6 +1106,77 @@ fn a_normal_turn_a_stop_or_a_retry_of_a_person_lifts_the_hold() {
     for keeps in [ended(false), STOP, Command::StopOver] {
         let after = decide(&state, keeps.clone()).map_or(state.clone(), |out| out.state);
         assert!(after.restart.is_some(), "{keeps:?}");
+    }
+}
+
+/// A timer that came due stays one when it goes back to the drafts, also when a
+/// program sends that draft.
+#[test]
+fn a_program_that_sends_a_draft_of_a_timer_does_not_pass_the_hold() {
+    let identity = Identity {
+        counts_restarts: true,
+        ..Identity::default()
+    };
+    let mut state = State::new(identity, Status::Crashed);
+    state.stop.failed = true;
+    state.paused = true;
+    let due = |id: &str| Command::Submit {
+        new: New {
+            kind: Kind::Timer,
+            ..new(id)
+        },
+        origin: Some(Origin::Owner),
+        by: Origin::controller("draft"),
+        front: false,
+        managed: false,
+    };
+    let back = |id: &str| Command::QueuedToDraft {
+        id: id.into(),
+        by: Origin::Owner,
+    };
+    let send = |id: &str, cmid: Option<&str>, by| Command::SendDraft {
+        id: id.into(),
+        cmid: cmid.map(str::to_owned),
+        front: false,
+        by,
+    };
+    let status = |to| Command::StatusChanged {
+        to,
+        reason: stop::Reason::Other,
+        by_restart: false,
+    };
+    for command in [due("a"), back("a"), due("b"), back("b")] {
+        state = decide(&state, command).unwrap().state;
+    }
+    let all = Command::SendAllDrafts {
+        by: Origin::Automation,
+    };
+    // In the queue a new ID would hide what it is, so it leaves now or stays.
+    for cmid in [None, Some("new")] {
+        let waits = decide(&state, send("a", cmid, Origin::Automation));
+        assert_eq!(waits, Err(Refusal::StartsFail));
+    }
+    assert_eq!(decide(&state, all.clone()).unwrap().state, state);
+    state = decide(&state, Command::Pause { on: false }).unwrap().state;
+
+    for cmid in [None, Some("new")] {
+        let first = decide(&state, send("a", cmid, Origin::Automation)).unwrap();
+        assert_eq!(sends(&first), 1);
+        assert_eq!(first.state.restart.as_ref().unwrap().cmid, "c-a");
+        let mut state = first.state;
+        for to in [Status::Starting, Status::Crashed] {
+            state = decide(&state, status(to)).unwrap().state;
+        }
+        for cmid in [None, Some("other")] {
+            let second = decide(&state, send("b", cmid, Origin::Automation));
+            assert_eq!(second, Err(Refusal::StartsFail));
+            let person = decide(&state, send("b", cmid, Origin::Owner)).unwrap();
+            assert_eq!(person.state.restart, None);
+        }
+        assert_eq!(decide(&state, all.clone()).unwrap().state, state);
+        state.drafts[0].kind = Kind::Recovery;
+        let parked = decide(&state, send("b", Some("other"), Origin::Automation));
+        assert_eq!(parked, Err(Refusal::StartsFail));
     }
 }
 

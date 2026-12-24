@@ -273,6 +273,11 @@ impl Hub {
         let mut sync = self.inner.sync.lock();
         sync.remove(&format!("queue:{session_id}"));
         sync.remove(&format!("mobile-review:{session_id}"));
+        drop(sync);
+        self.forget_stored_rows(session_id);
+    }
+
+    pub(super) fn forget_stored_rows(&self, session_id: &str) {
         let forgotten = self.inner.stored_queues.lock().sessions.remove(session_id);
         // Its prompts take the session lock when they are dropped.
         drop(forgotten);
@@ -654,6 +659,16 @@ impl Hub {
             Some(saves) if queues.tell.is_some() => (saves.stored.clone(), true),
             _ => (Rows::of(s), false),
         }
+    }
+
+    /// Whether the Store may not have the rows as they are here.
+    pub(super) fn has_unsaved_rows(&self, session_id: &str) -> bool {
+        let claims = self.inner.notice_claims.lock();
+        let queues = self.inner.stored_queues.lock();
+        let saves = queues.sessions.get(session_id);
+        is_deferred(&claims, session_id)
+            || claims.refused_pending_saves.contains(session_id)
+            || saves.is_some_and(|saves| is_unsaved(&claims, saves, session_id))
     }
 
     pub(super) fn stored_queue_and_drafts(

@@ -4,6 +4,7 @@
 //! idle worker and keeps everything else. Permanent deletion reuses the one
 //! session-deletion lifecycle, whether requested or due to retention. Explicit
 //! session Trash moves a sidebar subtree; Replace retirement does not.
+use super::session_actor::deleting;
 use super::*;
 use crate::prompt_origin::RequestCaller;
 use crate::session_folders::FolderActor;
@@ -533,6 +534,22 @@ fn delete_claimed(
     {
         return Err(HANDOFF_PINNED.into());
     }
+    let root = state.hub.session_info(session_id).map(|info| info.meta);
+    let batch: Vec<_> = root.iter().chain(&members).collect();
+    let is_meant = |at| root.as_ref().and_then(|root| root.trashed_at_ms) == Some(at);
+    if batch
+        .iter()
+        .any(|meta| state.hub.is_actor_session(&meta.id))
+        && expected_trashed_at_ms.is_none_or(is_meant)
+    {
+        for meta in &batch {
+            access.admit(meta, true)?;
+        }
+        let ids: Vec<_> = batch.iter().map(|meta| meta.id.clone()).collect();
+        if deleting::comes_back_first(state, session_id, &ids) {
+            return Ok(());
+        }
+    }
     let claimed =
         state
             .hub
@@ -551,6 +568,19 @@ fn delete_claimed(
         }
     }
     Ok(())
+}
+
+/// The same for sessions that have come back from their actors. `trashed_at_ms`
+/// is the time in the Trash that somebody decided about.
+pub(super) fn delete_returned(
+    state: &Arc<AppState>,
+    session_id: &str,
+    trashed_at_ms: Option<i64>,
+) -> Result<(), String> {
+    match trashed_at_ms {
+        Some(_) => delete_claimed(state, session_id, trashed_at_ms, &CascadeAccess::default()),
+        None => delete_one(state, session_id),
+    }
 }
 
 fn release_deletion_claims(state: &AppState, claimed: &[String]) {
@@ -598,6 +628,9 @@ fn delete_one(state: &Arc<AppState>, session_id: &str) -> Result<(), String> {
         );
     }
     super::moved_rows::may_delete(&state.hub, session_id)?;
+    if deleting::comes_back_first(state, session_id, &[session_id.to_owned()]) {
+        return Ok(());
+    }
     let meta = state.hub.session_info(session_id).map(|info| info.meta);
     let colocated = meta.as_ref().is_some_and(|meta| {
         meta.execution_binding
@@ -700,6 +733,7 @@ pub async fn retention_pass(state: &Arc<AppState>, now_ms: i64) {
         return;
     }
     reap_startup_failures(state, None).await;
+    deleting::retry(state);
     for session_id in state.hub.expired_trigger_sessions(now_ms) {
         if let Ok(trashed) = move_to_trash(
             state,
@@ -763,7 +797,7 @@ pub async fn retention_pass(state: &Arc<AppState>, now_ms: i64) {
             &CascadeAccess::default(),
         ) {
             Ok(()) => {
-                tracing::info!(session = %session_id, "deleted session after Trash retention")
+                tracing::info!(session = %session_id, "deletes session after Trash retention")
             }
             Err(error) => {
                 tracing::warn!(session = %session_id, %error, "Trash retention could not delete session");

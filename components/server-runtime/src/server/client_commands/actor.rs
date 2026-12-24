@@ -12,6 +12,7 @@ use crate::{
     server::{
         actor_commands::{self, ActorCommand, Answer, Moved},
         actor_settings,
+        session_actor::returning::{DRAFT_WAITS, Draft},
     },
 };
 
@@ -792,14 +793,14 @@ impl Client<'_> {
         Some(self.done(answer))
     }
 
-    /// Two actors can move a draft. Between an actor and the Hub nobody can.
+    /// Two actors can move a draft. Otherwise the Hub needs both sessions.
     async fn move_draft(&self, id: &str, to: String) -> bool {
         let hub = &self.state.hub;
         if self.session == to {
             return true;
         }
         if !hub.is_actor_session(self.session) || !hub.is_actor_session(&to) {
-            return self.refuse(ACTOR_REFUSAL);
+            return self.move_in_the_hub(id, to).await;
         }
         let Some(actors) = self.state.session_maintenance.commands.actors() else {
             return self.refuse(actor_commands::NOT_STORED);
@@ -813,6 +814,24 @@ impl Client<'_> {
         match Arc::clone(actors).move_draft(draft).await {
             Ok(answer) => self.done(answer),
             Err(reason) => self.refuse(actor_commands::not_moved(reason)),
+        }
+    }
+
+    /// The Hub does it, once it has both sessions.
+    async fn move_in_the_hub(&self, id: &str, to: String) -> bool {
+        let Some(returns) = self.state.session_maintenance.returns.get() else {
+            return self.refuse(ACTOR_REFUSAL);
+        };
+        let draft = Draft {
+            from: self.session.to_owned(),
+            draft: self.known_item(id),
+            to,
+            caller: self.caller.clone(),
+        };
+        match returns.move_draft(self.state, draft).await {
+            Ok(true) => true,
+            Ok(false) => self.refuse(DRAFT_WAITS),
+            Err(reason) => self.refuse(&reason),
         }
     }
 

@@ -1,0 +1,318 @@
+//! The steps of a move. The commit in the ledger decides; before it the Hub
+//! has the session, after it the actor.
+use std::{sync::OnceLock, time::Duration};
+
+use anyhow::{Context as _, Result, ensure};
+use matrix_codeact_runtime::bluegreen_pool::PoolBackend;
+
+use super::{Import, Move, Refusal, Stays, back, build};
+use crate::{
+    actor_ledger::{Connection, LocalCas},
+    actor_runtime::{ActorPackExecutor, ActorRuntimeHost},
+    core::{Hub, Leaving, Returning, SessionMark, SessionMeta},
+    prompt_origin::PromptDispatchRecord,
+    runtime_router::RuntimeRouter,
+    runtime_wire::WorkerState,
+    server::session_actor::{Command, PREFIX, State, give, load, queue::now_ms, shown},
+    session_import::{self, Back, Echo, StoredSession, back as stored_back},
+    session_rows as rows,
+    store::Store,
+};
+
+/// For everything that the Hub has sent to the Store.
+const PATIENCE: Duration = Duration::from_secs(10);
+
+pub struct Moves<'a, B, E> {
+    pub host: &'a ActorRuntimeHost<B, E>,
+    pub scope: &'a str,
+    pub hub: &'a Hub,
+    pub store: &'a Store,
+    pub router: &'a RuntimeRouter,
+}
+
+/// A session that nobody but its move may touch.
+pub struct Fenced {
+    seen: Leaving,
+    stored: StoredSession,
+}
+
+/// What the ledger has of a session.
+pub(super) struct Held {
+    pub generation: u64,
+    pub texts: shown::Texts,
+    pub records: stored_back::Records,
+    pub echoes: Vec<Echo>,
+}
+
+fn held(db: &Connection, cas: &LocalCas, session: &str) -> Result<Option<Held>> {
+    let Some(generation) = rows::generation(db, session)? else {
+        return Ok(None);
+    };
+    Ok(Some(Held {
+        generation,
+        texts: shown::texts(db, cas, session)?,
+        records: stored_back::records(db, session)?,
+        echoes: session_import::echoes(db, session)?,
+    }))
+}
+
+/// What the worker of the session has against its move.
+#[must_use]
+pub fn worker_refusals(hub: &Hub, router: &RuntimeRouter, meta: &SessionMeta) -> Vec<Refusal> {
+    let runtime = router.runtime(&meta.machine_id);
+    let worker = runtime
+        .as_ref()
+        .and_then(|runtime| runtime.worker_snapshot(&meta.id));
+    let mut found = Vec::new();
+    if (runtime.as_ref()).is_some_and(|runtime| runtime.has_command_for(&meta.id)) {
+        found.push("command_on_its_way");
+    }
+    match worker {
+        Some(worker) => {
+            let over = matches!(worker.state, WorkerState::Exited | WorkerState::Crashed);
+            if worker.crashed_drain_active
+                || (!over && worker.state != WorkerState::Running)
+                || (!over && worker.current_turn_id.is_some())
+                || worker.pending_prompt_count > 0
+            {
+                found.push("worker_busy");
+            }
+            if hub.durable_output(&meta.id, &worker.worker_epoch) < worker.last_runtime_seq {
+                found.push("worker_ahead_of_transcript");
+            }
+        }
+        // Its Machine may still report one that runs.
+        None if meta.status == crate::core::Status::Running
+            || !router.connected(&meta.machine_id) =>
+        {
+            found.push("worker_unknown");
+        }
+        None => {}
+    }
+    found.into_iter().map(Refusal::Hub).collect()
+}
+
+impl<B: PoolBackend, E: ActorPackExecutor> Moves<'_, B, E> {
+    fn worker(&self, session: &str) -> Vec<Refusal> {
+        match self.hub.session_info(session) {
+            Some(info) => worker_refusals(self.hub, self.router, &info.meta),
+            None => vec![Refusal::NoSession],
+        }
+    }
+
+    async fn flushed(&self, session: &str) -> Result<()> {
+        if !self.hub.has_store_writer() {
+            return Ok(());
+        }
+        let stored = (self.hub.store_barrier_for(&[session])).context("the Store takes nothing")?;
+        let stored = tokio::time::timeout(PATIENCE, stored).await??;
+        ensure!(
+            stored.map_err(anyhow::Error::msg)?,
+            "nobody knows what is stored"
+        );
+        Ok(())
+    }
+
+    async fn stored(&self, session: &str) -> Result<StoredSession> {
+        let stored = self.store.stored_session(session).await?;
+        Ok(stored.ok_or_else(|| Stays(vec![Refusal::NoSession]))?)
+    }
+
+    /// Hold the session, and read both sides of it.
+    ///
+    /// # Errors
+    /// The session is free again, and still the Hub's.
+    pub async fn fence(&self, session: &str) -> Result<Fenced> {
+        Stays::check(self.worker(session))?;
+        self.flushed(session).await?;
+        let seen = self.hub.fence_for_actor(session);
+        let seen = seen.ok_or_else(|| Stays(vec![Refusal::NoSession]))?;
+        // It is not held in this case.
+        Stays::check(seen.reasons.iter().map(|name| Refusal::Hub(name)))?;
+        let read = async {
+            self.flushed(session).await?;
+            let stored = self.stored(session).await?;
+            anyhow::Ok(stored)
+        };
+        match read.await {
+            Ok(stored) => Ok(Fenced { seen, stored }),
+            Err(error) => {
+                self.hub.lift_actor_fence(session);
+                Err(error)
+            }
+        }
+    }
+
+    /// Whether the session may move, and what its actor would get.
+    ///
+    /// # Errors
+    /// [`Stays`], or when something cannot be read.
+    pub async fn plan(&self, session: &str, fenced: &Fenced, generation: u64) -> Result<Import> {
+        let (ledger, id) = (self.host.ledger().clone(), session.to_owned());
+        let echoes = ledger.read(move |db| session_import::echoes(db, &id))?;
+        let sides = build::Sides {
+            stored: &fenced.stored,
+            hub: &fenced.seen,
+            echoes: &echoes,
+            managed: self.hub.is_managed_child(session),
+            automated: self.hub.is_automation_run(session),
+        };
+        build::import(&sides, generation, now_ms())
+    }
+
+    /// The commit that decides. Everything is looked at once more before it.
+    ///
+    /// # Errors
+    /// [`Stays`], or the ledger did not take it. Only the ledger knows then who
+    /// has the session, see [`Self::settle`].
+    pub async fn commit(&self, session: &str, fenced: &Fenced, generation: u64) -> Result<()> {
+        let import = self.plan(session, fenced, generation).await?;
+        let step = Command::Move(Box::new(Move::Actor(Box::new(import))));
+        let stored = self.stored(session).await?;
+        let same = unmarked(stored) == unmarked(fenced.stored.clone())
+            && (self.hub.fenced_leaving(session)).is_some_and(|seen| seen.is_same(&fenced.seen));
+        Stays::check((!same).then_some(Refusal::Hub("changed")))?;
+        Stays::check(self.worker(session))?;
+        let op = format!("move/{generation}");
+        give(self.host, self.scope, session, (&op, now_ms()), &step).await?;
+        Ok(())
+    }
+
+    /// After [`Self::commit`], whatever it said: the ledger tells who has the
+    /// session. If it cannot, the session stays closed until the next start.
+    ///
+    /// # Errors
+    /// When the ledger cannot be read.
+    pub fn settle(&self, session: &str) -> Result<bool> {
+        let moved = (self.host.ledger())
+            .read(|db| rows::generation(db, session))?
+            .is_some();
+        if !moved {
+            self.hub.lift_actor_fence(session);
+        }
+        Ok(moved)
+    }
+
+    /// # Errors
+    /// [`Stays`] and most others leave the session with the Hub.
+    pub async fn to_actor(&self, session: &str) -> Result<()> {
+        let fenced = self.fence(session).await?;
+        self.hub.mark_session(session, SessionMark::Moving);
+        let commit = |generation| self.commit(session, &fenced, generation);
+        let ledger = self.host.ledger();
+        let done = self.store.move_session(ledger, session, commit).await;
+        let moved = self.settle(session)?;
+        match (&done, moved) {
+            (Ok(()), _) => self.hub.mark_session(session, SessionMark::Moved),
+            // The mark in the main Store may still say that it moves, so the
+            // actor has to wait.
+            (Err(_), true) => {}
+            (Err(_), false) => self.hub.unmark_session(session),
+        }
+        done
+    }
+
+    fn state(&self, session: &str) -> Result<State> {
+        load(
+            self.host
+                .actor_state(&format!("{PREFIX}{session}"), self.scope)?,
+        )
+    }
+
+    /// Write what the actor has into the main Store. The actor still decides.
+    ///
+    /// # Errors
+    /// [`Stays`], or when something cannot be read or written.
+    pub async fn export(&self, session: &str) -> Result<(State, Back)> {
+        let state = self.state(session)?;
+        Stays::check(back::refusals(&state))?;
+        Stays::check(self.hub.holds_slot(session).then_some(Refusal::Hub("turn")))?;
+        self.flushed(session).await?;
+        let cas = self.host.cas().clone();
+        let held = self.host.ledger().read(|db| held(db, &cas, session))?;
+        let held = held.context("no actor has this session")?;
+        let stored = self.stored(session).await?;
+        let sides = back::Sides {
+            generation: held.generation,
+            state: &state,
+            texts: &held.texts,
+            records: &held.records,
+            stored: &stored,
+            echoes: &held.echoes,
+        };
+        let back = back::export(&sides, now_ms())?;
+        self.store.give_back_session(session, &back).await?;
+        Ok((state, back))
+    }
+
+    /// The commit that decides. It refuses if the actor did anything since the
+    /// export.
+    ///
+    /// # Errors
+    /// When it does, or when the ledger did not take it.
+    pub async fn hand_over(&self, session: &str, state: &State) -> Result<()> {
+        let version = uuid::Uuid::new_v4().simple();
+        let state = Box::new(state.clone());
+        let step = Command::Move(Box::new(Move::Hub { state }));
+        let op = format!("return/{version}");
+        give(self.host, self.scope, session, (&op, now_ms()), &step).await?;
+        Ok(())
+    }
+
+    /// Give the Hub what the main Store has now.
+    pub fn show_returned(&self, session: &str, state: &State, back: Back) {
+        let record = |dispatch: session_import::Dispatch| PromptDispatchRecord {
+            session_id: session.to_owned(),
+            cmid: dispatch.cmid,
+            origin: dispatch.origin,
+            trigger: dispatch.sender,
+            dispatched_at_ms: dispatch.at_ms,
+            undelivered_retired: dispatch.retired,
+            dispatch_seq: dispatch.seq,
+        };
+        let returning = Returning {
+            queue: back.queue,
+            drafts: back.drafts,
+            title: back.title,
+            config_preferences: back.config_preferences,
+            paused: state.paused,
+            stop: state.stop,
+            settings: back.settings.into_iter().collect(),
+            dispatches: back.dispatches.into_iter().map(record).collect(),
+        };
+        self.hub.returned_from_actor(session, returning);
+    }
+
+    /// # Errors
+    /// The actor still has the session, or nobody may act for it before the next
+    /// start.
+    pub async fn to_hub(&self, session: &str) -> Result<()> {
+        let exported = OnceLock::new();
+        let export = async {
+            let written = self.export(session).await?;
+            ensure!(exported.set(written).is_ok(), "the export ran twice");
+            Ok(())
+        };
+        let commit = async {
+            let (state, _) = exported.get().context("nothing was exported")?;
+            self.hand_over(session, state).await
+        };
+        let ledger = self.host.ledger();
+        let done = (self.store.return_session(ledger, session, export, commit)).await;
+        if done.is_err() && ledger.read(|db| rows::generation(db, session))?.is_none() {
+            // The main Store still has the mark, so the Hub cannot write either.
+            self.hub.mark_session(session, SessionMark::Moving);
+        }
+        done?;
+        let (state, back) = exported.into_inner().context("nothing was exported")?;
+        self.show_returned(session, &state, back);
+        self.hub.unmark_session(session);
+        Ok(())
+    }
+}
+
+/// The mark is written between the two looks.
+fn unmarked(mut stored: StoredSession) -> StoredSession {
+    stored.settings.remove(session_import::MARK);
+    stored
+}

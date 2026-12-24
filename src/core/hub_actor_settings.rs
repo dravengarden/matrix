@@ -36,6 +36,17 @@ impl Hub {
         }
     }
 
+    /// Those that are set, by what follows the prefix.
+    #[must_use]
+    pub fn settings_with_prefix(&self, prefix: &str) -> Vec<(String, serde_json::Value)> {
+        let settings = self.inner.settings.lock();
+        let set = settings.iter().filter(|(_, value)| !value.is_null());
+        let named = set.filter_map(|(key, value)| Some((key.strip_prefix(prefix)?, value)));
+        named
+            .map(|(id, value)| (id.to_owned(), value.clone()))
+            .collect()
+    }
+
     /// Give a new title to the actor, if the session has one. With `only`, just
     /// while that is still the title.
     pub(in crate::core) fn actor_renames(

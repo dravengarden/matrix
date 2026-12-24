@@ -284,7 +284,7 @@ pub use matrix_store::session_workspace;
 #[cfg(feature = "full")]
 pub use matrix_store::store;
 #[cfg(feature = "full")]
-pub use matrix_store::{session_folders, session_rows};
+pub use matrix_store::{session_folders, session_import, session_rows};
 #[cfg(feature = "full")]
 pub mod supervisor;
 #[cfg(feature = "full")]

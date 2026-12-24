@@ -35,6 +35,8 @@ pub struct Coordinator {
     pub actors: actor_queues::Source,
     /// The way to those actors for what clients ask.
     pub commands: super::actor_commands::Source,
+    /// The way back to the Hub for what those actors cannot do.
+    pub returns: super::session_actor::returning::Source,
 }
 
 impl Coordinator {

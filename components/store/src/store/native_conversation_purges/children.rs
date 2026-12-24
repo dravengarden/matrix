@@ -5,6 +5,7 @@ use std::ops::ControlFlow;
 
 use anyhow::{Context as _, Result};
 
+use crate::store::managed_calls::ledger::{CallTables, reads};
 use crate::store::observed_sql as sql;
 use crate::store::transcript_steps::Segments;
 use crate::store::transcripts::{Find, Kind, Transcript};
@@ -18,6 +19,7 @@ const ROWS: Find<'static> = Find {
     order: crate::store::transcripts::Order::Oldest,
     limit: usize::MAX,
     bytes: usize::MAX,
+    row_bytes: 0,
 };
 const ANCHORS: usize = 256;
 
@@ -85,10 +87,13 @@ pub(super) struct Moved {
     pub(super) sessions: HashSet<String>,
     /// One of them names the conversation.
     pub(super) named: bool,
+    /// Whether a call of the ledger that is not over belongs to the source session.
+    /// `None` while the main Store has the calls.
+    pub(super) called: Option<bool>,
 }
 
 impl Store {
-    pub(super) async fn moved_references(&self, target: &Target) -> Result<Moved> {
+    pub(super) async fn moved_references(&self, target: &Target, source: &str) -> Result<Moved> {
         let StorageBackend::Sqlite(db) = &self.backend else {
             return Ok(Moved::default());
         };
@@ -109,6 +114,11 @@ impl Store {
                 moved.named = names_child(&mut rows, &target.conversation).await?;
             }
             moved.sessions.insert(session);
+        }
+        if let Some(home) = self.stay::<CallTables>().await?.home() {
+            let source = source.to_owned();
+            let read = home.read::<CallTables, _>(move |db| reads::engages(db, &source));
+            moved.called = Some(read.await?);
         }
         Ok(moved)
     }

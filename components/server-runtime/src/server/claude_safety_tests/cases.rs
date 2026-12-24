@@ -422,7 +422,8 @@ pub(super) async fn a_live_worker_is_not_interrupted_or_asked_aside_while_held<C
     let machine = Machine::default();
     let controller: C = one_fails(directory.path(), &machine, error).await;
     assert_eq!(machine.settled().await.len(), SENT);
-    controller.interrupt(HELD[3], "instead").await;
+    let refused = controller.interrupt(HELD[3], "instead").await;
+    assert!(refused.is_some(), "interrupted while held");
     controller.ask_aside(HELD[3], "why?").await;
     assert_eq!(machine.settled().await.len(), SENT, "sent while held");
     assert_eq!((machine.cancelled(), machine.asked_aside()), (0, 0));
@@ -430,7 +431,8 @@ pub(super) async fn a_live_worker_is_not_interrupted_or_asked_aside_while_held<C
     // Both work as before once the account is released.
     controller.release_account().await;
     controller.ask_aside(HELD[3], "why?").await;
-    controller.interrupt(HELD[3], "after the release").await;
+    let refused = controller.interrupt(HELD[3], "after the release").await;
+    assert_eq!(refused, None);
     machine.settled().await;
     assert_eq!((machine.cancelled(), machine.asked_aside()), (1, 1));
 }

@@ -188,6 +188,7 @@ impl Hub {
     pub(super) fn forget_actor(&self, session_id: &str) {
         let mut actors = self.inner.actor_sessions.lock();
         actors.views.remove(session_id);
+        actors.rows.remove(session_id);
         actors.slots.remove(session_id);
         actors.last.remove(session_id);
         actors.clears.remove(session_id);

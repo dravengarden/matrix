@@ -37,10 +37,16 @@ use super::{
     NETMAP_JWS_TYP, Netmap, NetmapFloorState, NetmapVerifyError, OwnerKeyPins, RecoveryEvidence,
     epoch_record,
 };
-use crate::server::catalog::CatalogActor;
-use crate::server::library::LibraryActor;
-use crate::server::principal::PrincipalActor;
-use crate::server::session_actor::{SessionActor, service::Service};
+use crate::server::{
+    call_actor::CallActor,
+    catalog::CatalogActor,
+    library::LibraryActor,
+    notice_actor::NoticeActor,
+    principal::PrincipalActor,
+    session_actor::{SessionActor, service::Service},
+    task_actor::TaskActor,
+    workflow_actor::WorkflowActor,
+};
 use crate::{home_admission::NodeRole, oidc::cardea_v4::Profile};
 
 const CONFIG_SCHEMA: &str = "dravengarden.matrix.home-admission/v1";
@@ -716,7 +722,11 @@ fn with_own_actors<B: PoolBackend, E: ActorPackExecutor + 'static>(
     let mut runtime = runtime
         .with_rust_actor(PrincipalActor)
         .with_rust_actor(CatalogActor)
-        .with_rust_actor(library);
+        .with_rust_actor(library)
+        .with_rust_actor(NoticeActor)
+        .with_rust_actor(CallActor)
+        .with_rust_actor(TaskActor)
+        .with_rust_actor(WorkflowActor);
     let runs_sessions = sessions.is_some();
     if let Some(hub) = sessions {
         let actor = SessionActor::new(runtime.cas().clone()).shown_in(hub);

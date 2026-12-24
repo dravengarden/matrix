@@ -244,7 +244,8 @@ enum OperatorCommand {
         machine: String,
     },
     /// Show which parts of the Controller are in the Home ledger, or move one
-    /// there or back with --domain and --to.
+    /// there or back with --domain and --to. The library is only asked to move:
+    /// the next start of the Controller does it, and `asked` shows the result.
     HomeDomains {
         #[arg(long, requires = "to")]
         domain: Option<String>,
@@ -265,6 +266,21 @@ enum OperatorCommand {
         #[arg(long = "session", requires = "to", conflicts_with = "count")]
         sessions: Vec<String>,
         /// Move so many of those that can move, the smallest first.
+        #[arg(long, requires = "to")]
+        count: Option<usize>,
+        /// End the run after the session that it is moving.
+        #[arg(long, conflicts_with = "to")]
+        stop: bool,
+    },
+    /// Show how the move of sessions to their actors goes, begin one with --to, or --stop it.
+    SessionMoves {
+        /// `home`, or `main` for the way back.
+        #[arg(long)]
+        to: Option<String>,
+        /// Move these sessions, one after the other.
+        #[arg(long = "session", requires = "to", conflicts_with = "count")]
+        sessions: Vec<String>,
+        /// Move so many of those that can move, the newest first.
         #[arg(long, requires = "to")]
         count: Option<usize>,
         /// End the run after the session that it is moving.
@@ -632,7 +648,13 @@ pub async fn run(args: OperatorArgs) -> Result<()> {
             sessions,
             count,
             stop,
-        } => transcript_moves(to, sessions, count, stop),
+        } => moves("transcript-moves", to, sessions, count, stop),
+        OperatorCommand::SessionMoves {
+            to,
+            sessions,
+            count,
+            stop,
+        } => moves("session-moves", to, sessions, count, stop),
         OperatorCommand::DeleteBrokenSession {
             session,
             lose_unstored_output,
@@ -900,13 +922,14 @@ fn shown_or_kept(path: Vec<String>, keep: Option<String>) -> Request {
 }
 
 /// Without a place nothing begins to move.
-fn transcript_moves(
+fn moves(
+    what: &str,
     to: Option<String>,
     sessions: Vec<String>,
     count: Option<usize>,
     stop: bool,
 ) -> Request {
-    let path = |last: &str| vec!["transcript-moves".into(), last.into()];
+    let path = |last: &str| vec![what.into(), last.into()];
     match to {
         Some(to) => {
             let mut body = json!({"to": to, "sessions": sessions});
@@ -917,7 +940,7 @@ fn transcript_moves(
         }
         None if stop => (reqwest::Method::POST, path("stop"), None, None),
         None => {
-            let path = vec!["transcript-moves".into()];
+            let path = vec![what.into()];
             (reqwest::Method::GET, path, None, None)
         }
     }

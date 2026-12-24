@@ -115,8 +115,7 @@ pub(crate) use output_pause::{Offer, Worker as OutputWorker};
 pub use stored_queue::{NOT_STORED, SaveTicket};
 mod session_attention;
 mod session_residency;
-pub use session_attention::SessionAttention;
-pub use session_residency::ColdRestoreProjection;
+pub use {session_attention::SessionAttention, session_residency::ColdRestoreProjection};
 mod clear_conversation;
 mod lost_execution;
 mod lost_handoffs;
@@ -124,10 +123,11 @@ pub use lost_handoffs::{HandoffOwner, LostHandoff};
 mod owner_turn_loss;
 mod runtime_epoch_fence;
 mod session_agent_advance;
-pub use session_agent_advance::ExecutionMaintenanceGuard;
 mod session_broadcast;
+mod session_leaving;
 pub use clear_conversation::{ClearCommit, ClearEpoch};
-pub use runtime_epoch_fence::RuntimeEpoch;
+pub use session_leaving::{Leaving, Returning};
+pub use {runtime_epoch_fence::RuntimeEpoch, session_agent_advance::ExecutionMaintenanceGuard};
 mod runtime_reconciliation;
 mod session_trash;
 mod startup_failure;
@@ -3249,7 +3249,7 @@ impl Hub {
     /// agent thread will linger uselessly until its rx is dropped on
     /// process shutdown).
     pub fn delete_session(&self, session_id: &str) -> bool {
-        self.remove_session(session_id, true)
+        !self.is_actor_session(session_id) && self.remove_session(session_id, true)
     }
 
     /// Remove a session after a caller-owned durable transaction has already

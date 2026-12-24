@@ -136,7 +136,7 @@ async fn without_a_home() -> Fixture {
     let app = router(
         fixture.state.clone(),
         None,
-        None,
+        (None, None),
         Boundary {
             directory: directory.clone(),
             live: Arc::new(AtomicBool::new(true)),

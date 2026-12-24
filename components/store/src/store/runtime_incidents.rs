@@ -8,7 +8,7 @@ mod best_effort;
 mod ledger;
 
 pub(super) use best_effort::Incidents;
-use ledger::SignalTables;
+pub(super) use ledger::SignalTables;
 
 use super::eval_sources::{millis, read_source};
 use super::ledger_place::Stay;
