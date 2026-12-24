@@ -26,12 +26,16 @@ use crate::{
 };
 
 const OWNER: &str = OWNERS[0];
-const ACCOUNT: &str = "22222222-2222-4222-8222-222222222222";
+/// The account of the new Agent, and that of the others. One account has no two
+/// Agents that differ only in their model.
+const ACCOUNT: &str = "11111111-1111-4111-8111-111111111111";
+const OTHER: &str = "22222222-2222-4222-8222-222222222222";
 const POINTS: [&str; 3] = ["after the hold", "after the decision", "after the receipt"];
 
 fn definition(model: &str) -> AgentRevision {
+    let account = if model == "new" { ACCOUNT } else { OTHER };
     serde_json::from_value(json!({
-        "runtime": "codex", "backend_id": "codex.openai", "account_id": ACCOUNT,
+        "runtime": "codex", "backend_id": "codex.openai", "account_id": account,
         "model": model, "effort": "low", "override_policy": {}, "placement": {},
         "tools": ["skills.list"], "mcp_bindings": [], "skills": [], "budgets": {},
         "concurrency": 1, "roles": [], "unattended_eligible": false,
@@ -488,7 +492,8 @@ async fn only_an_agent_without_folders_is_archived() {
             .unwrap();
         // The folder in the Trash still uses it.
         assert_eq!(reason(archive(&home.source).await), "agent_in_use");
-        let unused = definition("unused");
+        let mut unused = definition("unused");
+        unused.tools.clear();
         let made = home.store.create_agent(OWNER, "Unused", &unused, None);
         let unused = made.await.unwrap();
         assert_eq!(archive(&unused).await.unwrap(), 2);
@@ -586,8 +591,8 @@ async fn postgres_the_question_waits_for_a_running_replacement() {
             // The first lock of a replacement.
             let slow = format!(
                 "WITH first AS (UPDATE provider_account_registries SET revision=revision
-                     WHERE owner_user_id='{OWNER}')
-                 SELECT pg_sleep(2)"
+                     WHERE owner_user_id='{OWNER}' RETURNING 1)
+                 SELECT pg_sleep(2) FROM first"
             );
             store.execute_for_test(&slow).await
         }
