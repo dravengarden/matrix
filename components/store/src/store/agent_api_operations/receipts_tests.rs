@@ -227,11 +227,17 @@ fn the_statements_on_receipts_are_in_known_files() {
     assert_eq!(
         found,
         [
+            // The mark of the sign-ins, which a move of the receipts leaves alone.
+            "admin.rs",
             "agent_api_operations.rs",
+            "auth_start_tests.rs",
             // The catalog's own marks, which a move of the receipts leaves alone.
             "copy.rs",
+            "file.rs",
+            "file_tests.rs",
             "ledger.rs",
             "ledger_place.rs",
+            "place_tests.rs",
             // Reads the mark of the notices, like the catalog its own.
             "projection.rs",
             "receipts_tests.rs",
