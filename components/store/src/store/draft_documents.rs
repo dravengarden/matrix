@@ -8,8 +8,10 @@ use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
 pub mod atomic_transfers;
+mod sides;
 mod trash;
 pub use atomic_transfers::*;
+pub use sides::FolderTrash;
 pub use trash::{
     DraftArchiveOptions, DraftMutationOutcome, DraftTombstone, DraftTrashRestoreRecord,
     PurgeDraftError, PurgeDraftTarget, RestoreReceiptRef,
@@ -422,7 +424,7 @@ impl Store {
     /// Bounded metadata-only keyset page. Filtering tombstones in SQL keeps
     /// a page full even when earlier rows were trashed, without loading the
     /// owner's entire document index into the Controller for each MCP call.
-    pub async fn draft_documents_page(
+    pub(in crate::store) async fn main_draft_documents_page(
         &self,
         owner: &str,
         after: Option<&str>,
@@ -471,7 +473,10 @@ impl Store {
         Ok(paired.into_iter().map(|(doc, _)| doc).collect())
     }
 
-    pub async fn draft_documents(&self, owner: &str) -> Result<Vec<DraftDocument>> {
+    pub(in crate::store) async fn main_draft_documents(
+        &self,
+        owner: &str,
+    ) -> Result<Vec<DraftDocument>> {
         macro_rules! read {
             ($db:expr) => {
                 sql::query_as::<_, (String, Option<i64>, Option<i64>, Option<String>)>(
@@ -508,7 +513,11 @@ impl Store {
         Ok(paired.into_iter().map(|(doc, _)| doc).collect())
     }
 
-    pub async fn draft_document(&self, owner: &str, id: &str) -> Result<Option<DraftDocument>> {
+    pub(in crate::store) async fn main_draft_document(
+        &self,
+        owner: &str,
+        id: &str,
+    ) -> Result<Option<DraftDocument>> {
         macro_rules! read {
             ($db:expr) => {
                 sql::query_as::<_, (String, Option<i64>, Option<i64>, Option<String>)>(
@@ -557,7 +566,7 @@ impl Store {
     }
 
     /// One kept snapshot with its content.
-    pub async fn draft_history_snapshot(
+    pub(in crate::store) async fn main_draft_history_snapshot(
         &self,
         owner: &str,
         id: &str,
@@ -576,7 +585,11 @@ impl Store {
             .transpose()
     }
 
-    pub async fn draft_history(&self, owner: &str, id: &str) -> Result<Vec<DraftDocument>> {
+    pub(in crate::store) async fn main_draft_history(
+        &self,
+        owner: &str,
+        id: &str,
+    ) -> Result<Vec<DraftDocument>> {
         macro_rules! read { ($db:expr) => {
             sql::query_scalar::<_, String>("SELECT value FROM draft_document_history WHERE owner_user_id = $1 AND document_id = $2 ORDER BY revision DESC LIMIT $3")
                 .bind(owner).bind(id).bind(HISTORY_LIMIT).fetch_all(&$db.pool).await?
@@ -618,7 +631,7 @@ impl Store {
 
     /// Receipts survive a lost response and do not depend on the code sandbox.
     /// The row commits in the same transaction as its document mutation.
-    pub async fn draft_operation_document(
+    pub(in crate::store) async fn main_draft_operation_document(
         &self,
         owner: &str,
         operation: &str,
@@ -651,7 +664,7 @@ impl Store {
     }
 
     #[allow(clippy::too_many_lines)]
-    pub async fn mutate_draft_document_with_options(
+    pub(in crate::store) async fn main_mutate_draft_document(
         &self,
         owner: &str,
         mutation: &DraftMutation,

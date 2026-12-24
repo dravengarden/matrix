@@ -18,7 +18,7 @@ use crate::{
     server::actor_commands::{self, ActorCommands, Source, Transfer},
     store::{
         Store,
-        library::{documents, rows},
+        library::{documents, rows, side::HomeLibrary},
     },
 };
 
@@ -134,7 +134,36 @@ impl Sessions<'_> {
     pub async fn settle(&self, home: &Arc<HomeAdmissionHttpService>) -> Result<()> {
         let ledger = home.ledger().await.context("the Home has no ledger")?;
         let library = commands(home);
-        for left in ledger.read(documents::transfers)? {
+        let left = ledger.read(documents::transfers)?;
+        self.follow(left, |end| library.command(end)).await?;
+        let mut open = transfers::open_ids(self.store).await?;
+        if let Some(actors) = self.actors.actors() {
+            open.extend(actors.open_transfers()?);
+        }
+        self.let_go(open).await
+    }
+
+    /// The same for one session of the Hub. The caller has its lock, so none of
+    /// its moves runs.
+    ///
+    /// # Errors
+    /// As [`Self::settle`].
+    pub async fn settle_session(&self, session: &str, home: &Arc<HomeLibrary>) -> Result<()> {
+        let mut left = home.read(documents::transfers).await?;
+        left.retain(|transfer| transfer.session == session);
+        self.follow(left, |end| home.command(end)).await?;
+        let mut open = transfers::open_ids(self.store).await?;
+        open.retain(|(of, _)| of == session);
+        self.let_go(open).await
+    }
+
+    /// The library does what the sessions answered.
+    async fn follow<F: Future<Output = Result<rows::Reply>>>(
+        &self,
+        left: Vec<documents::Transfer>,
+        library: impl Fn(rows::Command) -> F,
+    ) -> Result<()> {
+        for left in left {
             if self.hub.is_left_out(&left.session) {
                 continue;
             }
@@ -151,12 +180,15 @@ impl Sessions<'_> {
                 operation: left.operation,
                 commit: record.answer == Answer::Moved,
             };
-            library.command(end).await?;
+            library(end).await?;
+            #[cfg(test)]
+            crate::store::preferences::faults::hit("after the library ended")?;
         }
-        let mut open = transfers::open_ids(self.store).await?;
-        if let Some(actors) = self.actors.actors() {
-            open.extend(actors.open_transfers()?);
-        }
+        Ok(())
+    }
+
+    /// Only now. An answer of just before is open too.
+    async fn let_go(&self, open: Vec<(String, String)>) -> Result<()> {
         for (session, transfer) in open {
             if self.hub.is_left_out(&session) {
                 continue;

@@ -1,4 +1,5 @@
 //! Owner-scoped Agent heads. A committed head always names an immutable revision.
+use super::library::{agent_folders::Change, agents::Request};
 use super::{
     StorageBackend, Store,
     automations::PRIVATE_REVISIONS,
@@ -114,9 +115,6 @@ pub struct AgentChange<'a> {
     pub commit: super::portolan::BlueprintCommit<'a>,
     pub fields: &'a serde_json::Value,
     pub defaults: &'a AgentRevision,
-    /// To archive it: the folders that use it, from the library that holds
-    /// them. `None` while they are in the main Store.
-    pub held: Option<&'a replacement::Folders>,
 }
 enum Write<'a> {
     Adopt(i64, &'a [super::policy_profiles::registry::Selection]),
@@ -125,7 +123,6 @@ enum Write<'a> {
     Rename(i64, String),
     Create(Option<&'a str>),
     Edit(i64, bool, &'a [PrivateRevision]),
-    Archive(i64, &'a replacement::Folders),
 }
 
 impl Account {
@@ -149,7 +146,6 @@ struct Prepared<'a> {
     slug: Option<String>,
     blueprint: Option<AgentChange<'a>>,
     selections: Option<&'a [super::policy_profiles::registry::Selection]>,
-    held: Option<&'a replacement::Folders>,
 }
 impl Prepared<'_> {
     fn change(&self, id: &str, name: &str, definition: &AgentRevision) -> home::change::Change {
@@ -166,12 +162,20 @@ impl Prepared<'_> {
     }
 }
 impl<'a> Write<'a> {
+    /// The revision that this archives.
+    fn archives(&self) -> Option<i64> {
+        match self {
+            Self::Blueprint(change) if change.fields["delete"] == true => Some(change.expected),
+            Self::Edit(expected, true, _) => Some(*expected),
+            _ => None,
+        }
+    }
+
     fn prepare(self) -> Prepared<'a> {
         let mut blueprint = None;
         let mut selections = None;
         let mut slug = None;
         let mut unbound = false;
-        let mut held = None;
         let mut private: &[PrivateRevision] = &[];
         let (edit, source) = match self {
             Write::Adopt(expected, set) => {
@@ -181,7 +185,6 @@ impl<'a> Write<'a> {
             Write::Blueprint(change) => {
                 let expected = change.expected;
                 let archive = change.fields["delete"] == true;
-                held = change.held;
                 blueprint = Some(change);
                 unbound = true;
                 (Some((expected, archive)), None)
@@ -199,10 +202,6 @@ impl<'a> Write<'a> {
                 private = rows;
                 (Some((expected, archive)), None)
             }
-            Write::Archive(expected, folders) => {
-                held = Some(folders);
-                (Some((expected, true)), None)
-            }
         };
         Prepared {
             edit,
@@ -212,7 +211,6 @@ impl<'a> Write<'a> {
             slug,
             blueprint,
             selections,
-            held,
         }
     }
 }
@@ -457,24 +455,6 @@ impl Store {
         self.write_agent(owner, id, name, definition, write).await
     }
 
-    /// Archive an Agent while the library holds the folders. `held` are those
-    /// that use it, also in the Trash.
-    ///
-    /// # Errors
-    /// `agent_in_use` if there is one, and like `revise_agent`.
-    pub async fn archive_held_agent(
-        &self,
-        owner: &str,
-        id: &str,
-        expected: i64,
-        agent: &Agent,
-        held: &replacement::Folders,
-    ) -> Result<i64> {
-        let write = Write::Archive(expected, held);
-        self.write_agent(owner, id, &agent.name, &agent.definition, write)
-            .await
-    }
-
     pub async fn revise_agent_blueprint(&self, owner: &str, change: AgentChange<'_>) -> Result<()> {
         let current = self
             .agent(owner, change.id)
@@ -528,8 +508,28 @@ impl Store {
         definition: &AgentRevision,
         write: Write<'_>,
     ) -> Result<i64> {
-        let write = self.write_agent_noted(owner, id, name, definition, write);
-        Box::pin(noting(write)).await
+        let archives = write.archives();
+        let decide = async |held: Option<&replacement::Folders>| {
+            let write = self.write_agent_noted(owner, id, name, definition, write, held);
+            Box::pin(noting(write)).await
+        };
+        let home = match archives {
+            Some(_) => self.library_writer().await?,
+            None => None,
+        };
+        let (Some(home), Some(expected)) = (home, archives) else {
+            return decide(None).await;
+        };
+        let change = Change {
+            owner: owner.into(),
+            operation: format!("agent-{id}-{expected}"),
+            digest: String::new(),
+            request: Request::Archive { agent: id.into() },
+        };
+        // A repeat finds an Agent that is archived, as today.
+        let earlier = async { Ok(None) };
+        let decide = async |held: replacement::Folders| decide(Some(&held)).await;
+        Box::pin(self.with_held_folders(&home, change, earlier, decide)).await
     }
 
     async fn write_agent_noted(
@@ -539,6 +539,7 @@ impl Store {
         name: &str,
         definition: &AgentRevision,
         write: Write<'_>,
+        held: Option<&replacement::Folders>,
     ) -> Result<i64> {
         let prepared = write.prepare();
         let change = prepared.change(id, name, definition);
@@ -552,7 +553,6 @@ impl Store {
             slug,
             selections,
             blueprint,
-            held,
         } = prepared;
         rules::validate_name(owner, name)?;
         definition.validate()?;
@@ -740,6 +740,9 @@ impl Store {
     }
 
     pub async fn translate_agent_folder(&self, owner: &str, id: &str, agent: &str) -> Result<bool> {
+        if let Some(home) = self.library_writer().await? {
+            return self.translate_held_folder(&home, owner, id, agent).await;
+        }
         let value = both!(self, db, {
             sql::query_scalar::<_, String>(
                 "SELECT defaults_json FROM session_folders WHERE owner_user_id=$1 AND id=$2",

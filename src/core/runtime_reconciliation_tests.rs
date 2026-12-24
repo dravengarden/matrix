@@ -171,6 +171,7 @@ pub(super) fn restored_busy(id: &str) -> RestoredSession {
             parent_session_id: None,
             sidebar_parent_id: None,
             trashed_with: None,
+            trash_kept: false,
             parent_relation: None,
             delegation_task_id: None,
             startup_failed: false,

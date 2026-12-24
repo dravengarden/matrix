@@ -102,6 +102,97 @@ async fn cascade_contract(store: &Store) {
     assert_eq!(child.meta.trashed_at_ms, Some(10));
 }
 
+/// The marks of the library against these. `both` and its child went together.
+async fn correction_contract(store: &Store) {
+    use crate::store::library::marks::Mark;
+    let ids = [
+        "both", "child", "earlier", "gone", "live", "main", "working",
+    ]
+    .map(String::from);
+    for id in &ids {
+        store.insert_session(&session(id)).await.unwrap();
+    }
+    let cascade = [("child".to_owned(), "both".to_owned())];
+    let together = ["both".to_owned(), "child".to_owned()];
+    let set = store.set_sessions_trashed_with_cascade(&together, Some(5), &cascade);
+    set.await.unwrap();
+    for id in ["earlier", "gone", "main"] {
+        let one = [id.to_owned()];
+        store.set_sessions_trashed(&one, Some(5)).await.unwrap();
+    }
+    store.delete_session("gone").await.unwrap();
+    assert!(store.upsert_wakeup("working", 5, "wake").await.unwrap());
+
+    let mark = |at_ms, kept| Mark { at_ms, kept };
+    let ledger = [
+        ("both", 5),
+        ("earlier", 9),
+        ("gone", 5),
+        ("live", 7),
+        ("working", 7),
+    ];
+    let mut ledger: std::collections::BTreeMap<_, _> = ledger
+        .map(|(id, at_ms)| (id.to_owned(), mark(at_ms, false)))
+        .into();
+    let expected = std::collections::BTreeMap::from([
+        ("both".to_owned(), mark(5, false)),
+        ("child".to_owned(), mark(5, true)),
+        ("earlier".to_owned(), mark(9, false)),
+        ("live".to_owned(), mark(7, true)),
+        ("main".to_owned(), mark(5, true)),
+    ]);
+    for again in [false, true] {
+        let done = store.correct_trash_marks(&ledger).await.unwrap();
+        let counts = [
+            done.only_main,
+            done.only_ledger,
+            done.other_time,
+            done.left_live,
+        ];
+        // The first time stands even if the ledger never heard of it.
+        let counted = if again { [3, 0, 0, 1] } else { [2, 1, 1, 1] };
+        assert_eq!(counts, counted);
+        assert_eq!(store.trashed_sessions().await.unwrap(), expected);
+        let (mut both, mut keys) = (ledger.clone(), Vec::new());
+        for (id, mark) in done.ledger {
+            match mark {
+                Some(mark) => both.insert(id, mark),
+                None => both.remove(&id),
+            };
+        }
+        assert_eq!(both, expected);
+        for (key, _) in store.load_settings().await.unwrap() {
+            if key.starts_with("session_trash") {
+                keys.push(key);
+            }
+        }
+        keys.sort();
+        let kept = ["child", "live", "main"].map(|id| format!("session_trash_kept:{id}"));
+        assert_eq!(keys, kept, "the child is not a member any more");
+        ledger.remove("live");
+        ledger.insert("earlier".into(), mark(9, false));
+    }
+    let done = store.correct_trash_marks(&expected).await.unwrap();
+    assert!(done.is_nothing() && done.ledger.is_empty());
+    // Out of the Trash, it is like any other.
+    let one = ["child".to_owned()];
+    store.set_sessions_trashed(&one, None).await.unwrap();
+    store.set_sessions_trashed(&one, Some(5)).await.unwrap();
+    let marks = store.trashed_sessions().await.unwrap();
+    assert_eq!(marks["child"], mark(5, false));
+}
+
+#[tokio::test]
+async fn sqlite_marks_that_only_one_side_has_are_kept() {
+    correction_contract(&test_support::sqlite().await.store).await;
+}
+
+#[tokio::test]
+#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
+async fn postgres_marks_that_only_one_side_has_are_kept() {
+    correction_contract(&test_support::postgres().await.store).await;
+}
+
 #[tokio::test]
 async fn sqlite_trash_cascade_membership_is_atomic() {
     cascade_contract(&test_support::sqlite().await.store).await;

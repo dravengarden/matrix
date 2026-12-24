@@ -583,6 +583,7 @@ impl Hub {
     }
 
     fn ensure_folder_not_trashing_only(&self, _args: &serde_json::Value) -> Result<(), String> {
+        self.ensure_folders_known()?;
         if *self.inner.folder_tx_in_flight.lock() {
             return Err("A folder Trash operation is in progress; try again".into());
         }

@@ -7,6 +7,10 @@ use crate::store::draft_documents::{
     DraftChange, DraftDocument, DraftKind, DraftMutation, DraftResult, PurgeDraftError,
     PurgeDraftTarget,
 };
+use crate::{
+    server::library::moves::{Place, Staged},
+    store::library::documents::{Began, Draft, Restore},
+};
 use sha2::Sha256;
 
 /// Which dataset of drafts the client has.
@@ -120,11 +124,8 @@ pub async fn purge(
             }
             Ok(_) => {}
             Err(e) => {
-                tracing::error!(error = %e, "inspect draft before purge");
-                return error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Could not delete drafts permanently",
-                );
+                let message = "Could not delete drafts permanently";
+                return failure(&e, "inspect draft before purge", message);
             }
         }
     }
@@ -153,13 +154,11 @@ pub async fn purge(
         Ok(Err(PurgeDraftError::Invalid(message))) => {
             error(StatusCode::UNPROCESSABLE_ENTITY, &message)
         }
-        Err(e) => {
-            tracing::error!(error = %e, "purge trashed drafts");
-            error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Could not delete drafts permanently",
-            )
-        }
+        Err(e) => failure(
+            &e,
+            "purge trashed drafts",
+            "Could not delete drafts permanently",
+        ),
     }
 }
 
@@ -302,6 +301,35 @@ fn prepare_archive_payload(
     })
 }
 
+/// The library in the ledger, for moves of the drafts of this session. None while
+/// the main Store has it. The caller has the lock of the session.
+async fn home_place(
+    state: &Arc<AppState>,
+    store: &crate::store::Store,
+    session_id: &str,
+) -> anyhow::Result<Option<Place>> {
+    let Some(home) = store.library_writer().await? else {
+        return Ok(None);
+    };
+    let place = Place {
+        hub: state.hub.clone(),
+        store: store.clone(),
+        home,
+        session: session_id.to_owned(),
+    };
+    place.settle().await?;
+    Ok(Some(place))
+}
+
+fn announce_archived(
+    state: &Arc<AppState>,
+    owner: &str,
+    draft: &DraftDocument,
+) -> serde_json::Value {
+    state.hub.announce_draft(owner, super::metadata(draft));
+    serde_json::json!({ "archived": true, "removed": true, "draft": super::metadata(draft) })
+}
+
 async fn run_archive_session_draft(
     state: Arc<AppState>,
     store: crate::store::Store,
@@ -312,9 +340,15 @@ async fn run_archive_session_draft(
 ) -> Result<serde_json::Value, (StatusCode, String)> {
     let session_lock = state.hub.draft_transfer_lock(&format!("sess:{session_id}"));
     let _session_guard = session_lock.lock().await;
+    let library = home_place(&state, &store, &session_id).await;
+    let not_archived = |e: anyhow::Error| {
+        let message = "Could not archive draft to Trash";
+        failed(&e, "archive session draft", message)
+    };
     let (row, _reservation) = match state.hub.reserve_draft_for_transfer(&session_id, &draft_id) {
         Ok(Some(reserved)) => reserved,
         Ok(None) => {
+            library.map_err(not_archived)?;
             if let Ok(Some(existing_id)) = store
                 .draft_operation_document(&owner, &request.operation_id)
                 .await
@@ -376,6 +410,8 @@ async fn run_archive_session_draft(
             return Err(err);
         }
     };
+    // The Hub lets the draft go when `commit` is dropped.
+    let place = library.map_err(not_archived)?;
     let folders = super::owner_folders(&state, &owner);
     let opts = DraftArchiveOptions {
         raw_content_json: Some(&prepared.raw_content_json),
@@ -384,6 +420,30 @@ async fn run_archive_session_draft(
         request_hash_override: Some(&prepared.archive_hash),
         allow_session_provenance: true,
     };
+    if let Some(place) = place {
+        let row_key = row.cmid.as_ref().unwrap_or(&row.id);
+        let staged = Staged {
+            lists: (next_queue, next_drafts),
+            commit: &mut commit,
+        };
+        let archived = async {
+            let draft = Draft::new(&owner, &prepared.mutation, &folders, &opts)?;
+            place.archive(draft, row_key, staged).await
+        };
+        return match archived.await.map_err(not_archived)? {
+            Began::Recorded { document, .. } | Began::Archived(document) => {
+                Ok(announce_archived(&state, &owner, &document))
+            }
+            Began::Invalid(message) => Err((StatusCode::UNPROCESSABLE_ENTITY, message)),
+            Began::Conflict(_)
+            | Began::Purged { .. }
+            | Began::Restored { .. }
+            | Began::NotFound => Err((
+                StatusCode::CONFLICT,
+                "Archive operation conflicted; refresh and try again".to_owned(),
+            )),
+        };
+    }
     match store
         .atomic_archive_session_draft(AtomicArchiveDraftArgs {
             owner: &owner,
@@ -398,10 +458,7 @@ async fn run_archive_session_draft(
     {
         Ok(DraftResult::Applied(doc)) => {
             state.hub.commit_durable_draft_transfer(&mut commit);
-            state.hub.announce_draft(&owner, super::metadata(&doc));
-            Ok(
-                serde_json::json!({ "archived": true, "removed": true, "draft": super::metadata(&doc) }),
-            )
+            Ok(announce_archived(&state, &owner, &doc))
         }
         Ok(DraftResult::Invalid(msg)) => {
             state.hub.abort_durable_draft_transfer(&mut commit);
@@ -415,12 +472,8 @@ async fn run_archive_session_draft(
             ))
         }
         Err(e) => {
-            tracing::error!(error = %e, "atomic archive session draft");
             state.hub.abort_durable_draft_transfer(&mut commit);
-            Err((
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Could not archive draft to Trash".to_owned(),
-            ))
+            Err(not_archived(e))
         }
     }
 }
@@ -504,13 +557,12 @@ async fn load_verified_restore_record(
     Result<crate::store::draft_documents::DraftTrashRestoreRecord, serde_json::Value>,
     (StatusCode, String),
 > {
-    if let Some(tomb) = store.draft_tombstone(owner, draft_id).await.map_err(|e| {
-        tracing::error!(error = %e, "check draft restore tombstone");
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Could not restore draft".to_owned(),
-        )
-    })? {
+    let not_read = |e: anyhow::Error| {
+        let message = "Could not restore draft";
+        failed(&e, "load draft for session restore", message)
+    };
+    let tombstone = store.draft_tombstone(owner, draft_id).await;
+    if let Some(tomb) = tombstone.map_err(not_read)? {
         if tomb.restore_op_id.as_deref() == Some(request.operation_id.as_str())
             && tomb.restore_session_id.as_deref() == Some(request.session_id.as_str())
             && tomb.restore_expected_revision == Some(request.expected_revision)
@@ -531,13 +583,7 @@ async fn load_verified_restore_record(
     let Some(record) = store
         .draft_trash_for_restore(owner, draft_id)
         .await
-        .map_err(|e| {
-            tracing::error!(error = %e, "load draft for session restore");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Could not restore draft".to_owned(),
-            )
-        })?
+        .map_err(not_read)?
     else {
         return Err((StatusCode::NOT_FOUND, "Draft not found".to_owned()));
     };
@@ -555,6 +601,24 @@ async fn load_verified_restore_record(
     Ok(Ok(record))
 }
 
+/// What became of a restore by the library in the ledger.
+fn outcome(began: Began) -> anyhow::Result<AtomicRestoreOutcome> {
+    Ok(match began {
+        Began::Recorded { document, .. } => AtomicRestoreOutcome::Committed {
+            purged_revision: document.revision + 1,
+        },
+        Began::Restored { row } => AtomicRestoreOutcome::AlreadyRestored {
+            restored_row_id: row,
+        },
+        Began::Purged { .. } => AtomicRestoreOutcome::Purged,
+        Began::NotFound => AtomicRestoreOutcome::NotFound,
+        Began::Conflict(reason) => AtomicRestoreOutcome::Conflict(reason),
+        Began::Archived(_) | Began::Invalid(_) => {
+            anyhow::bail!("the library answered something else")
+        }
+    })
+}
+
 async fn run_restore_to_session(
     state: Arc<AppState>,
     store: crate::store::Store,
@@ -570,6 +634,12 @@ async fn run_restore_to_session(
         .hub
         .draft_transfer_lock(&format!("sess:{}", request.session_id));
     let _session_guard = session_lock.lock().await;
+    let not_restored = |e: anyhow::Error| {
+        let message = "Could not restore draft to session";
+        failed(&e, "restore session draft", message)
+    };
+    let place = home_place(&state, &store, &request.session_id);
+    let place = place.await.map_err(not_restored)?;
     let cmid = format!(
         "restore-{}",
         &crate::admin::hex_sha256(
@@ -613,20 +683,42 @@ async fn run_restore_to_session(
             return Err((StatusCode::CONFLICT, msg.to_owned()));
         }
     };
-    match store
-        .atomic_restore_session_draft(AtomicRestoreDraftArgs {
-            owner: &owner,
-            session_id: &request.session_id,
-            draft_id: &draft_id,
-            operation_id: &request.operation_id,
-            expected_revision: request.expected_revision,
-            expected_trashed_at_ms: request.expected_trashed_at_ms,
-            restored_row_id: &restored_id,
-            next_queue: &next_queue,
-            next_drafts: &next_drafts,
-        })
-        .await
-    {
+    let restored = match place {
+        Some(place) => {
+            let restore = Restore {
+                owner: owner.clone(),
+                operation: request.operation_id.clone(),
+                session: request.session_id.clone(),
+                document: draft_id.clone(),
+                expected_revision: request.expected_revision,
+                expected_trashed_at_ms: request.expected_trashed_at_ms,
+                row: restored_id.clone(),
+                row_key: cmid.clone(),
+            };
+            let staged = Staged {
+                lists: (next_queue, next_drafts),
+                commit: &mut commit,
+            };
+            place.restore(restore, staged).await.and_then(outcome)
+        }
+        None => {
+            store
+                .atomic_restore_session_draft(AtomicRestoreDraftArgs {
+                    owner: &owner,
+                    session_id: &request.session_id,
+                    draft_id: &draft_id,
+                    operation_id: &request.operation_id,
+                    expected_revision: request.expected_revision,
+                    expected_trashed_at_ms: request.expected_trashed_at_ms,
+                    restored_row_id: &restored_id,
+                    next_queue: &next_queue,
+                    next_drafts: &next_drafts,
+                })
+                .await
+        }
+    };
+    // A move by the library has ended `commit`; then this does nothing.
+    match restored {
         Ok(AtomicRestoreOutcome::Committed { purged_revision }) => {
             state.hub.commit_durable_draft_transfer(&mut commit);
             state
@@ -658,12 +750,8 @@ async fn run_restore_to_session(
             Err((StatusCode::CONFLICT, msg))
         }
         Err(e) => {
-            tracing::error!(error = %e, "atomic restore session draft");
             state.hub.abort_durable_draft_transfer(&mut commit);
-            Err((
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Could not restore draft to session".to_owned(),
-            ))
+            Err(not_restored(e))
         }
     }
 }

@@ -484,7 +484,6 @@ impl Mirror {
                             operation,
                             session: caller.agent_session,
                             commit,
-                            held: None,
                         },
                     )
                     .await?

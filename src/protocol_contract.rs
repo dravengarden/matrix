@@ -135,6 +135,7 @@ fn session_meta_sidebar_parent_fields_are_optional_on_the_wire() {
         "parent_session_id",
         "sidebar_parent_id",
         "trashed_with",
+        "trash_kept",
         "parent_relation",
         "delegation_task_id",
         "startup_failed",
@@ -155,6 +156,7 @@ fn session_meta_sidebar_parent_fields_are_optional_on_the_wire() {
     meta.parent_session_id = Some("planner".into());
     meta.sidebar_parent_id = Some("continuation".into());
     meta.trashed_with = Some("batch-root".into());
+    meta.trash_kept = true;
     meta.parent_relation = Some(SessionParentRelation::Delegation);
     meta.delegation_task_id = Some("t1".into());
     meta.sidebar_detached = true;
@@ -163,6 +165,7 @@ fn session_meta_sidebar_parent_fields_are_optional_on_the_wire() {
     assert_eq!(wire["parent_session_id"], "planner");
     assert_eq!(wire["sidebar_parent_id"], "continuation");
     assert_eq!(wire["trashed_with"], "batch-root");
+    assert_eq!(wire["trash_kept"], true);
     assert_eq!(wire["parent_relation"], "delegation");
     assert_eq!(wire["delegation_task_id"], "t1");
     assert_eq!(wire["sidebar_detached"], true);
@@ -290,6 +293,7 @@ fn sample_session_meta() -> crate::model::SessionMeta {
         parent_session_id: None,
         sidebar_parent_id: None,
         trashed_with: None,
+        trash_kept: false,
         parent_relation: None,
         delegation_task_id: None,
         startup_failed: false,
