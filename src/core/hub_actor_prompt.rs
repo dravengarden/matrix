@@ -32,6 +32,14 @@ pub fn is_attempt_cmid(cmid: &str) -> bool {
     rest.is_some_and(|rest| rest.starts_with(ATTEMPT))
 }
 
+/// Session, generation and epoch of an [`attempt_cmid`].
+pub(super) fn attempt_parts(attempt: &str) -> Option<(&str, u64, u64)> {
+    let rest = attempt.strip_prefix(hub_dispatch_origin::DISPATCH_CMID_PREFIX)?;
+    let (rest, epoch) = rest.strip_prefix(ATTEMPT)?.rsplit_once('/')?;
+    let (session, generation) = rest.rsplit_once('/')?;
+    Some((session, generation.parse().ok()?, epoch.parse().ok()?))
+}
+
 /// What became of a prompt.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ActorPromptEnd {
@@ -71,11 +79,11 @@ pub struct ActorPrompt {
 
 /// A prompt on its way, until its end is known.
 pub(super) struct Travelling {
-    epoch: u64,
+    pub(super) epoch: u64,
     /// Every return names it, so that another prompt of the session is never
     /// taken for this one.
-    cmid: String,
-    attempt: String,
+    pub(super) cmid: String,
+    pub(super) attempt: String,
     /// The command that carries it, once the Machine's connection has it.
     command: Option<String>,
     end: oneshot::Sender<ActorPromptEnd>,
@@ -193,6 +201,7 @@ impl Hub {
             command: None,
             end: sender,
         };
+        self.note_attempt(session_id, &travelling);
         // An earlier one ended for the Hub when the slot came free.
         (self.inner.actor_prompts.lock()).insert(session_id.to_owned(), travelling);
         self.actor_takes_slot(session_id, epoch, Some(own));
@@ -222,6 +231,13 @@ impl Hub {
     #[must_use]
     pub fn sends_actor_prompt(&self, session_id: &str) -> bool {
         self.inner.actor_prompts.lock().contains_key(session_id)
+    }
+
+    /// The attempt behind a prompt that is on its way under this message ID.
+    pub(crate) fn actor_attempt(&self, session_id: &str, cmid: &str) -> Option<String> {
+        let travelling = self.inner.actor_prompts.lock();
+        let prompt = travelling.get(session_id)?;
+        (prompt.cmid == cmid).then(|| prompt.attempt.clone())
     }
 
     /// The Machine's connection takes the prompt under this command.
@@ -254,18 +270,22 @@ impl Hub {
             return Err(ATTEMPT_TAKEN);
         }
         prompt.cmid.clone_from(&prompt.attempt);
-        Ok(prompt.cmid.clone())
+        let renamed = prompt.cmid.clone();
+        drop(travelling);
+        self.rename_attempt(session_id, &renamed);
+        Ok(renamed)
     }
 
     /// Tell the actor what became of its prompt. False when it is not one that
-    /// the actor sent: then the Hub decides, as for its own.
+    /// the actor sent: then the Hub decides, as for its own. The Hub decides
+    /// about no prompt by its message ID in an actor's session.
     pub fn end_actor_prompt(&self, session_id: &str, of: Of<'_>, end: ActorPromptEnd) -> bool {
         let mut sessions = self.inner.sessions.lock();
         let ended = (self.inner.actor_prompts.lock())
             .extract_if(|session, prompt| session == session_id && of.is(prompt))
             .next();
         let Some((_, prompt)) = ended else {
-            return false;
+            return self.end_late(&mut sessions, session_id, of, &end);
         };
         if end != ActorPromptEnd::Delivered
             && let Some(s) = sessions.get_mut(session_id)

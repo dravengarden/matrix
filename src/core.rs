@@ -46,15 +46,17 @@ mod session_parent;
 pub use session_fork::{FORK_ORIGIN_UPDATE, ForkPoint, ForkRecord, ForkState};
 pub use session_lineage::{AuthParentEntry, AuthParentStatus, LineageCaptureGuard};
 pub use session_parent::SessionPublication;
+mod hub_actor_evidence;
 mod hub_actor_prompt;
 mod hub_actor_sessions;
 mod hub_config;
 pub use crate::matrix_session_rules::configuration::accepts as config_option_accepts;
 use crate::matrix_session_rules::configuration::reconcile as reconcile_config_preferences;
+pub use hub_actor_evidence::ActorEvidence;
 pub use hub_actor_prompt::{
     ATTEMPT_TAKEN, ActorPrompt, ActorPromptEnd, ActorPromptWait, Of, attempt_cmid, is_attempt_cmid,
 };
-pub use hub_actor_sessions::{ActorFacts, ActorReport, ActorView};
+pub use hub_actor_sessions::{ActorFacts, ActorReport, ActorView, ActorWay, Late};
 mod hub_dispatch_origin;
 pub use hub_dispatch_origin::RetainedOwnerPrompts;
 mod hub_in_flight;
@@ -3240,6 +3242,7 @@ impl Hub {
             self.inner.folders.lock().forget_session(session_id);
             drop(order);
             if removed_owner.is_some() {
+                self.forget_actor(session_id);
                 self.inner.history_reducer.lock().clear_session(session_id);
                 self.reproject_sidebar_parents(&mut sessions, before, None);
             }

@@ -9,14 +9,14 @@ use std::{
 use anyhow::{Result, bail};
 use matrix_codeact_runtime::bluegreen_pool::PoolBackend;
 use tokio::{
-    sync::{mpsc::UnboundedReceiver, watch},
+    sync::{mpsc::UnboundedReceiver, oneshot, watch},
     time::{Instant, sleep_until},
 };
 
 use super::{Command, PREFIX, Refused, Reply, Text, give, load, queue::now_ms, view};
 use crate::{
     actor_runtime::{ActorPackExecutor, ActorRuntimeHost},
-    core::{ActorFacts, ActorReport, Hub},
+    core::{ActorFacts, ActorReport, Hub, Late},
     matrix_session_rules::session::Command as Rule,
     session_rows as rows,
     superagent::DispatchContext,
@@ -29,8 +29,32 @@ struct Report {
     op: String,
     at_ms: i64,
     rule: Rule,
+    text: Option<Text>,
+    /// See [`ActorReport`].
+    generation: Option<u64>,
+    quiet: bool,
+    late: Option<Box<Late>>,
+    stored: Option<oneshot::Sender<()>>,
     /// Made at the first try. The same operation must not change.
     command: Option<Command>,
+}
+
+impl Report {
+    /// Give what is left to do for a prompt that the actor has forgotten.
+    fn fall_back(&mut self) -> bool {
+        let Some(late) = self.late.take() else {
+            return false;
+        };
+        let Late {
+            rule,
+            text,
+            content,
+        } = *late;
+        (self.rule, self.text) = (rule, Some(Text { text, content }));
+        self.op.push_str("/late");
+        self.command = None;
+        true
+    }
 }
 
 /// What one session's actor has not taken yet.
@@ -52,7 +76,7 @@ pub struct Reports<B, E> {
     waiting: BTreeMap<String, Backlog>,
 }
 
-fn decide(hub: &Hub, session: &str, rule: Rule) -> Command {
+fn decide(hub: &Hub, session: &str, rule: Rule, text: Option<Text>, quiet: bool) -> Command {
     let ActorFacts {
         open,
         unread,
@@ -60,10 +84,10 @@ fn decide(hub: &Hub, session: &str, rule: Rule) -> Command {
     } = hub.actor_facts(session);
     Command::Decide {
         rule,
-        open,
+        open: open && !quiet,
         unread,
         context,
-        text: None,
+        text,
         request: None,
         again: false,
     }
@@ -96,23 +120,44 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Reports<B, E> {
             self.hub.show_actor(session, None);
         }
         for (session, _) in owned {
+            let read = |db: &_| rows::generation(db, &session);
+            let generation = self.host.ledger().read(read)?;
             let actor = format!("{PREFIX}{session}");
             match self.host.actor_state(&actor, &self.scope).and_then(load) {
-                Ok(state) => self.hub.show_read_actor(&session, view(&state)),
+                Ok(state) => {
+                    let view = view(&session, generation, &state);
+                    self.hub.show_read_actor(&session, view);
+                }
                 Err(error) => tracing::error!(session, %error, "a session actor cannot be read"),
             }
         }
         Ok(())
     }
 
-    fn hear(&mut self, (session, rule): ActorReport) {
+    fn hear(&mut self, heard: ActorReport) {
+        let ActorReport {
+            session,
+            rule,
+            generation,
+            quiet,
+            late,
+            stored,
+        } = heard;
         self.count += 1;
-        let report = Report {
+        let mut report = Report {
             op: format!("worker/{}/{}", self.boot, self.count),
             at_ms: now_ms(),
             rule,
+            text: None,
+            generation,
+            quiet,
+            late,
+            stored,
             command: None,
         };
+        if matches!(report.rule, Rule::CameBack { .. }) {
+            report.fall_back();
+        }
         let backlog = self.waiting.entry(session).or_default();
         backlog.reports.push_back(report);
     }
@@ -134,19 +179,47 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Reports<B, E> {
         next
     }
 
+    /// Whether the report concerns what the actor owns now.
+    fn is_current(&self, session: &str, generation: Option<u64>) -> Result<bool> {
+        let Some(generation) = generation else {
+            return Ok(true);
+        };
+        let read = |db: &_| rows::generation(db, session);
+        let now = self.host.ledger().read(read)?;
+        Ok(now == Some(generation))
+    }
+
     async fn bring_to(&self, session: &str, backlog: &mut Backlog) {
         while let Some(report) = backlog.reports.front_mut() {
-            let rule = &report.rule;
+            // It was deleted for good, and nobody needs its reports.
+            if !self.hub.is_actor_session(session) {
+                backlog.reports.clear();
+                backlog.again = None;
+                return;
+            }
+            let current = self.is_current(session, report.generation);
+            let (rule, text) = (&report.rule, &report.text);
             let command = (report.command).get_or_insert_with(|| {
                 // The queue may go on at once, as it does in the Hub.
-                decide(&self.hub, session, rule.clone())
+                decide(&self.hub, session, rule.clone(), text.clone(), report.quiet)
             });
             let op = (report.op.as_str(), report.at_ms);
-            match give(&self.host, &self.scope, session, op, command).await {
-                Ok(_) => {}
-                // It came too late to change anything.
+            let given = match current {
+                Ok(true) => give(&self.host, &self.scope, session, op, command)
+                    .await
+                    .map(drop),
+                Ok(false) => Ok(()),
+                Err(error) => Err(error),
+            };
+            match given {
+                Ok(()) => {}
+                // It came too late to change anything, or for the prompt as the
+                // actor still had it.
                 Err(error) if error.is::<Refused>() => {
                     tracing::debug!(session, %error, rule = ?report.rule, "a late report");
+                    if report.fall_back() {
+                        continue;
+                    }
                 }
                 Err(error) => {
                     if backlog.again.is_none() {
@@ -156,7 +229,11 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Reports<B, E> {
                     return;
                 }
             }
-            backlog.reports.pop_front();
+            let done = backlog.reports.pop_front();
+            if let Some(stored) = done.and_then(|done| done.stored) {
+                // Whoever asked may have given up; it will ask again.
+                let _ = stored.send(());
+            }
             backlog.again = None;
         }
     }

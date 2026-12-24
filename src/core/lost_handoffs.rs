@@ -18,6 +18,18 @@ pub enum HandoffOwner {
 }
 
 impl HandoffOwner {
+    /// Whether the worker can still show that it has a prompt of whatever turn.
+    #[must_use]
+    pub fn may_have_any(&self) -> bool {
+        match self {
+            Self::Reported(worker) if worker.current_turn_id.is_some() => {
+                !matches!(worker.state, WorkerState::Exited | WorkerState::Crashed)
+                    || worker.crashed_drain_active
+            }
+            _ => self.may_have(""),
+        }
+    }
+
     /// Whether the worker can still show that it has the prompt of `turn`.
     fn may_have(&self, turn: &str) -> bool {
         match self {
@@ -51,6 +63,13 @@ struct Handoff {
     content: Vec<serde_json::Value>,
     #[serde(default)]
     dispatch_boot_id: Option<String>,
+    #[serde(default)]
+    origin: Option<crate::prompt_origin::DeliveryOrigin>,
+    #[serde(default)]
+    initiator: Option<crate::prompt_origin::DeliveryOrigin>,
+    /// Set for a prompt that the actor of the session sent.
+    #[serde(default)]
+    actor_attempt: Option<String>,
 }
 
 /// A prompt of the Controller itself is recovered by the ledger that made it.
@@ -75,14 +94,51 @@ impl LostHandoff {
     pub fn cmid(&self) -> &str {
         &self.handoff.cmid
     }
+
+    /// Whether it is one of these attempts of an actor.
+    #[must_use]
+    pub fn is_attempt(&self, sought: &[String]) -> bool {
+        let attempt = self.handoff.actor_attempt.as_ref();
+        attempt.is_some_and(|attempt| sought.contains(attempt))
+    }
 }
 
 impl Hub {
     /// Every such prompt whose fate is still open here. A cold session does
     /// not know what its transcript has: ask that before giving one up.
+    ///
+    /// Those of an actor's session are not among them: see
+    /// [`Self::lost_actor_handoffs`].
     pub fn lost_handoffs(&self) -> Vec<LostHandoff> {
+        let mut sessions = self.session_list();
+        sessions.retain(|session| !self.is_actor_session(&session.id));
+        self.lost_in(sessions)
+    }
+
+    /// The same for the session of an actor. What becomes of them is up to it.
+    #[must_use]
+    pub fn lost_actor_handoffs(&self, session_id: &str) -> Vec<LostHandoff> {
+        let session = self.session_info(session_id).map(|info| info.meta);
+        self.lost_in(session.into_iter().collect())
+    }
+
+    /// The transcript has nothing of this prompt of an actor. The receiver
+    /// hears when the actor has stored it as a draft, or knows better.
+    pub fn park_actor_handoff(&self, lost: &LostHandoff) -> tokio::sync::oneshot::Receiver<()> {
+        let handoff = &lost.handoff;
+        let prompt = super::ActorEvidence {
+            attempt: handoff.actor_attempt.clone().unwrap_or_default(),
+            cmid: Some(handoff.cmid.clone()),
+            content: handoff.content.clone(),
+            origin: handoff.origin.clone(),
+            initiator: handoff.initiator.clone(),
+        };
+        self.park_with_actor(&lost.session.id, &prompt)
+    }
+
+    fn lost_in(&self, sessions: Vec<SessionMeta>) -> Vec<LostHandoff> {
         let mut lost = Vec::new();
-        for session in self.session_list() {
+        for session in sessions {
             let stored = self.setting(&persisted_in_flight_key(&session.id));
             for row in parse_persisted_in_flight_state(stored.as_ref()).prompts {
                 let Ok(handoff) = serde_json::from_value::<Handoff>(row.prompt) else {

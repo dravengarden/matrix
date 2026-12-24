@@ -927,6 +927,11 @@
   "components/server-runtime/src/server/session_actor/dispatch.rs": {
     "call:begin_actor_prompt": 1
   },
+  "components/server-runtime/src/server/session_actor/evidence.rs": {
+    "call:park_actor_handoff": 1,
+    "call:retire_lost_handoff": 2,
+    "call:settle_actor_prompt": 1
+  },
   "components/server-runtime/src/server/session_api.rs": {
     "call:drain_now": 1,
     "call:set_status": 1,
@@ -2258,11 +2263,20 @@
   "src/core/experiments.rs": {
     "call:set_session_experiment_overrides": 1
   },
+  "src/core/hub_actor_evidence.rs": {
+    "call:remove_pending_echo": 1,
+    "call:settle_flight": 1,
+    "ordering:sessions": 2
+  },
   "src/core/hub_actor_prompt.rs": {
+    "call:note_attempt": 1,
     "call:note_dispatched": 1,
     "call:remove_pending_echo": 1,
     "call:settle_flight": 2,
     "ordering:DispatchOwnership": 1,
+    "ordering:sessions": 2
+  },
+  "src/core/hub_actor_sessions.rs": {
     "ordering:sessions": 2
   },
   "src/core/hub_config.rs": {
@@ -2577,6 +2591,7 @@
   "src/core/lost_handoffs.rs": {
     "call:mutate_in_flight_prompts": 1,
     "call:park_recovery_draft": 1,
+    "call:park_with_actor": 1,
     "call:remove_draft_if_unchanged": 1,
     "call:retire_lost_handoff": 1
   },

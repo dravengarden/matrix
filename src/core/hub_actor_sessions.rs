@@ -2,10 +2,16 @@
 //! `chg-n24pzc-hub-sunset`). The Hub still sees their worker, so it tells the
 //! actor what happened to it, in the order in which the Hub decided it. For the
 //! Hub's own readers it keeps a copy of what the actor last committed.
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use super::*;
-use crate::matrix_session_rules::session::{Command, Context, Origin};
+use crate::{
+    matrix_session_rules::{
+        Status as RuleStatus,
+        session::{Command, Context, Origin, Stage},
+    },
+    prompt_origin::DeliveryOrigin,
+};
 
 /// What the Hub knows of an actor's session.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -21,6 +27,25 @@ pub struct ActorView {
     pub leaving: bool,
     /// The message ID of that prompt.
     pub sent: Option<String>,
+    /// The prompt whose turn is not over for the actor.
+    pub way: Option<ActorWay>,
+    /// Its slot is taken, by that prompt or by one that the worker had.
+    pub taken: bool,
+    pub status: Option<RuleStatus>,
+    pub stop_asked: bool,
+}
+
+/// A prompt that an actor sent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActorWay {
+    pub generation: u64,
+    pub epoch: u64,
+    /// The message IDs under which it may have left.
+    pub sought: Vec<String>,
+    /// Under its own message ID it leaves only as this. When the ID belongs to
+    /// a prompt of another origin, it leaves under that of the attempt.
+    pub origin: DeliveryOrigin,
+    pub stage: Stage,
 }
 
 /// What stands before a new prompt of a session, whoever has its queue.
@@ -35,16 +60,36 @@ pub(super) struct Waiting {
 }
 
 /// Something that the actor of this session must hear.
-pub type ActorReport = (String, Command);
+pub struct ActorReport {
+    pub session: String,
+    pub rule: Command,
+    /// Only for this generation, when the report names a prompt of it that may
+    /// be older than this process.
+    pub generation: Option<u64>,
+    /// Nothing leaves with it.
+    pub quiet: bool,
+    pub late: Option<Box<Late>>,
+    /// Hears when nothing is left to do for this report.
+    pub stored: Option<oneshot::Sender<()>>,
+}
+
+/// What to do instead when the actor has forgotten the prompt.
+pub struct Late {
+    pub rule: Command,
+    pub text: String,
+    pub content: Vec<serde_json::Value>,
+}
 
 #[derive(Default)]
 pub(super) struct ActorSessions {
     /// None while nobody could read the actor's state yet.
-    views: HashMap<String, Option<ActorView>>,
+    pub(super) views: HashMap<String, Option<ActorView>>,
     reports: Option<mpsc::UnboundedSender<ActorReport>>,
     /// The Hub's number of what holds a session's slot, and the actor's number
     /// of the same prompt. None: the worker had it before this process.
-    slots: HashMap<String, (u64, Option<u64>)>,
+    pub(super) slots: HashMap<String, (u64, Option<u64>)>,
+    /// The last prompt that each actor sent through this process.
+    pub(super) last: HashMap<String, hub_actor_evidence::Attempt>,
 }
 
 /// What the Controller sees when an actor decides.
@@ -71,6 +116,11 @@ impl Hub {
         };
         let now = row(&view);
         let before = {
+            let sessions = self.inner.sessions.lock();
+            // Its actor may still finish a turn when the session is gone.
+            if !sessions.contains_key(session_id) {
+                return;
+            }
             let views = &mut self.inner.actor_sessions.lock().views;
             views.insert(session_id.to_owned(), view)
         };
@@ -82,6 +132,10 @@ impl Hub {
     /// The state of an actor as it was read, unless it has shown a newer one.
     pub fn show_read_actor(&self, session_id: &str, view: ActorView) {
         {
+            let sessions = self.inner.sessions.lock();
+            if !sessions.contains_key(session_id) {
+                return;
+            }
             let views = &mut self.inner.actor_sessions.lock().views;
             let known = views.entry(session_id.to_owned()).or_default();
             if known.is_some() {
@@ -90,6 +144,14 @@ impl Hub {
             *known = Some(view);
         }
         self.broadcast_session(session_id);
+    }
+
+    /// The session is gone for good. Call it with the session lock held.
+    pub(super) fn forget_actor(&self, session_id: &str) {
+        let mut actors = self.inner.actor_sessions.lock();
+        actors.views.remove(session_id);
+        actors.slots.remove(session_id);
+        actors.last.remove(session_id);
     }
 
     #[must_use]
@@ -174,12 +236,24 @@ impl Hub {
     /// Tell the actor of the session, if it has one. Give it what the Hub
     /// decided, while the lock under which it did so is still held.
     pub(super) fn tell_actor(&self, session_id: &str, report: Command) {
+        self.report_to_actor(ActorReport {
+            session: session_id.to_owned(),
+            rule: report,
+            generation: None,
+            quiet: false,
+            late: None,
+            stored: None,
+        });
+    }
+
+    /// The same for any report. Without a listener, as while the Controller
+    /// stops, it is dropped, and with it [`ActorReport::stored`].
+    pub(super) fn report_to_actor(&self, report: ActorReport) {
         let actors = self.inner.actor_sessions.lock();
-        if actors.views.contains_key(session_id)
+        if actors.views.contains_key(&report.session)
             && let Some(reports) = &actors.reports
         {
-            // Nobody listens any more while the Controller stops.
-            let _ = reports.send((session_id.to_owned(), report));
+            let _ = reports.send(report);
         }
     }
 

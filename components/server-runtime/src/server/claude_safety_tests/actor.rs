@@ -1,6 +1,7 @@
 //! The handler that sends the prompts of session actors, over the real gates,
 //! the real Hub, a real ledger and the Machine of these tests. Sessions of
 //! Claude do not leave through the lane, so their cases ask the handler itself.
+mod evidence;
 mod refusals;
 mod renamed;
 mod supervised;
@@ -67,6 +68,11 @@ struct Actors {
 }
 
 async fn home(directory: &Path) -> Arc<Host> {
+    home_of(directory, None).await
+}
+
+/// With a Hub, its readers see what the actors commit.
+async fn home_of(directory: &Path, hub: Option<crate::core::Hub>) -> Arc<Host> {
     let directory = directory.join("actors");
     std::fs::create_dir_all(&directory).unwrap();
     // The last process may still let go of the lock.
@@ -79,7 +85,10 @@ async fn home(directory: &Path) -> Arc<Host> {
         host = open(&directory).await;
     }
     let host = host.unwrap();
-    let actor = SessionActor::new(host.cas().clone());
+    let mut actor = SessionActor::new(host.cas().clone());
+    if let Some(hub) = hub {
+        actor = actor.shown_in(hub);
+    }
     let host = host.with_rust_actor(actor);
     host.ledger().install_core::<SessionTables>().unwrap();
     Arc::new(host)
@@ -568,11 +577,17 @@ enum At {
 
 /// `taken`: the message ID of the prompt belongs to something else.
 async fn ended_at(directory: &Path, machine: &Machine, at: At, how: End, taken: bool) -> Actors {
-    let mut actors = Actors::start(directory, machine).await;
+    let actors = Actors::start(directory, machine).await;
     actors.add_session("s").await;
     if taken {
         renamed::take(&actors.hub, "s", "a").await;
     }
+    cut(actors, machine, at, how).await;
+    Actors::start(directory, machine).await
+}
+
+/// End the process while a prompt of "s" is at this step.
+async fn cut(mut actors: Actors, machine: &Machine, at: At, how: End) {
     if matches!(at, At::Stored) {
         actors.stop.send_replace(true);
         for task in std::mem::take(&mut actors.tasks) {
@@ -603,7 +618,6 @@ async fn ended_at(directory: &Path, machine: &Machine, at: At, how: End, taken: 
     actors.end(how).await;
     machine.lose_launches(false);
     machine.set_silent(false);
-    Actors::start(directory, machine).await
 }
 
 /// A process ends at each step. The next one sends nothing by itself, and

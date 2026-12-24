@@ -48,6 +48,8 @@ struct Worker {
     exit_detail: Option<String>,
     /// Not ready yet.
     starting: bool,
+    /// Its configuration, as an agent reports it.
+    options: Vec<serde_json::Value>,
     turn: Option<String>,
     last_seq: u64,
     /// Events no Controller has acknowledged.
@@ -163,7 +165,7 @@ impl State {
             },
             "agent_session_id": format!("native-{session}"),
             "native_thread_materialized": true,
-            "config_options": [],
+            "config_options": worker.options,
             // An idle worker says that no background task keeps it.
             "supports_current_turn": true, "delivery_controls": {"version": 1},
             "btw": {
@@ -250,6 +252,18 @@ impl Machine {
 
     pub(super) fn connections(&self) -> usize {
         self.0.lock().connections
+    }
+
+    /// A worker that nobody asked for here, idle and configured like this.
+    pub(super) fn run_idle(&self, session: &str, options: Vec<serde_json::Value>) {
+        let mut state = self.0.lock();
+        let worker = Worker {
+            options,
+            ..Worker::default()
+        };
+        state.workers.insert(session.to_owned(), worker);
+        let worker = Box::new(state.snapshot(session));
+        state.send(Frame::Snapshot { worker });
     }
 
     /// The worker of `session` writes a message.

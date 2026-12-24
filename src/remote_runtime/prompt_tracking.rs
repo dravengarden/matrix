@@ -29,6 +29,8 @@ use crate::store::{
 use super::Shared;
 
 const MAX_IN_FLIGHT_PROMPTS: usize = 2048;
+/// For the ledger of the session actors. The worker repeats a return.
+const ACTOR_PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct InFlightPrompt {
@@ -47,6 +49,10 @@ pub(super) struct InFlightPrompt {
     /// Exact `Session::in_flight_epoch` owned by this prompt dispatch (R5-M7).
     #[serde(default)]
     pub(super) dispatch_epoch: Option<u64>,
+    /// The attempt of the session's actor that this is. See
+    /// [`crate::core::attempt_cmid`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) actor_attempt: Option<String>,
 }
 
 impl InFlightPrompt {
@@ -272,6 +278,7 @@ pub(super) fn prepare_sent_prompt(
         model,
         dispatch_boot_id: Some(hub.boot_id().to_owned()),
         dispatch_epoch: hub.current_in_flight_epoch(session_id),
+        actor_attempt: cmid.and_then(|cmid| hub.actor_attempt(session_id, cmid)),
     }
 }
 
@@ -640,8 +647,12 @@ pub(super) async fn settle_undelivered_prompt(
             retire_command(shared, &pending.session_id, &pending.command_id);
             return Ok(());
         }
-        let text = join_content_text(&tracked.content);
         let expected_in_flight_epoch = tracked.matching_dispatch_epoch(shared.hub.boot_id());
+        if tracked.actor_attempt.is_some() {
+            return settle_return_of_actor(shared, pending, tracked, expected_in_flight_epoch)
+                .await;
+        }
+        let text = join_content_text(&tracked.content);
         let req = PromptSalvageRequest {
             session_id: pending.session_id,
             text,
@@ -660,11 +671,50 @@ pub(super) async fn settle_undelivered_prompt(
     settle_untracked_undelivered_prompt(shared, pending, receipt_key).await
 }
 
+/// The same for a prompt that the session's actor sent: it goes back there, and
+/// nothing of it into the Hub's queue. Until the actor has stored the return,
+/// the record stays and the worker hears no acknowledgement, so it repeats the
+/// return, also to the next process. The actor knows one that it has.
+async fn settle_return_of_actor(
+    shared: &Shared,
+    pending: PendingUndeliveredPrompt,
+    tracked: InFlightPrompt,
+    epoch: Option<u64>,
+) -> Result<()> {
+    let session = pending.session_id;
+    let returned = crate::core::ActorEvidence {
+        attempt: tracked.actor_attempt.unwrap_or_default(),
+        cmid: tracked.cmid,
+        content: tracked.content,
+        origin: tracked.origin,
+        initiator: tracked.initiator,
+    };
+    let stored = (shared.hub).return_to_actor(&session, returned, epoch, &pending.error);
+    let stored = tokio::time::timeout(ACTOR_PATIENCE, stored).await;
+    anyhow::ensure!(
+        matches!(stored, Ok(Ok(()))),
+        "the actor of {session} has not stored a returned prompt"
+    );
+    retire_command(shared, &session, &pending.command_id);
+    shared.hub.broadcast_error(Some(session), pending.error);
+    Ok(())
+}
+
 async fn settle_untracked_undelivered_prompt(
     shared: &Shared,
     pending: PendingUndeliveredPrompt,
     receipt_key: String,
 ) -> Result<()> {
+    // Its record is gone: the agent showed the prompt, or this return is
+    // settled.
+    if shared.hub.is_actor_session(&pending.session_id) {
+        tracing::warn!(
+            session = %pending.session_id,
+            command_id = %pending.command_id,
+            "dropping an UndeliveredPrompt that no record of the actor's session names"
+        );
+        return Ok(());
+    }
     // Fail-closed unverified fallback (only with an armed un-echoed cmid).
     let Some(id) = pending.cmid else {
         tracing::warn!(
