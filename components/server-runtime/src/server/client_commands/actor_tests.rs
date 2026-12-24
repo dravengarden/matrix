@@ -794,7 +794,8 @@ async fn a_program_retries_an_automatic_prompt_of_an_actor_once() {
     let mut desk = Desk::new("claude-code").await;
     let (program, retry) = (RequestCaller::Automation, json!({"type": "retry_turn"}));
     assert!(desk.ask(ACTOR, &submit("a")).await);
-    fails_after(&mut desk, "__wakeup-1").await;
+    let wakeup = format!("{}1", crate::agent_model::WAKEUP_PREFIX);
+    fails_after(&mut desk, &wakeup).await;
     assert!(desk.ask_as(ACTOR, &program, &retry).await);
     let state = desk.state();
     let sent = state.sent.unwrap().item.cmid.unwrap();
