@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 
 use anyhow::{Context as _, Result, ensure};
 use rusqlite::params;
+use serde::Serialize;
 
 use super::{LibraryTables, Origin, Stored, json, put, put_version, stored, tombstone};
 use crate::{
@@ -39,6 +40,40 @@ impl Drafts {
             self.receipts.len(),
             self.tombstones.len(),
         ]
+    }
+
+    /// How many rows of each kind are not the same in both. Shows no content.
+    #[must_use]
+    pub fn differences(&self, other: &Self) -> [(&'static str, usize); 5] {
+        fn count<K: Ord, V: PartialEq>(a: &BTreeMap<K, V>, b: &BTreeMap<K, V>) -> usize {
+            let changed = a.iter().filter(|(key, row)| b.get(key) != Some(row));
+            changed.count() + b.keys().filter(|key| !a.contains_key(key)).count()
+        }
+        [
+            ("documents", count(&self.documents, &other.documents)),
+            ("operations", count(&self.receipts, &other.receipts)),
+            ("versions", count(&self.history, &other.history)),
+            ("tombstones", count(&self.tombstones, &other.tombstones)),
+            ("folder imports", count(&self.imports, &other.imports)),
+        ]
+    }
+
+    /// Of every row, to compare two copies without showing one.
+    ///
+    /// # Errors
+    /// When a draft cannot be written as JSON.
+    pub fn digest(&self) -> Result<String> {
+        fn list<K: Serialize, V: Serialize>(rows: &BTreeMap<K, V>) -> Vec<(&K, &V)> {
+            rows.iter().collect()
+        }
+        let rows = (
+            list(&self.documents),
+            list(&self.receipts),
+            list(&self.history),
+            list(&self.tombstones),
+            list(&self.imports),
+        );
+        Ok(crate::digest::hex_sha256(&serde_json::to_vec(&rows)?))
     }
 
     /// Set every time of a write to zero. Two stores that got the same changes
@@ -150,7 +185,12 @@ impl Drafts {
                 [owner, document, folder],
             )?;
         }
-        ensure!(Self::read(tx)? == *self, "the imported drafts differ");
+        let stored = Self::read(tx)?;
+        ensure!(
+            stored == *self,
+            "the imported drafts differ: {:?}",
+            stored.differences(self)
+        );
         Ok(())
     }
 }
