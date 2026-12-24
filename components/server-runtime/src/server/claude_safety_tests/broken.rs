@@ -38,13 +38,10 @@ impl Scene {
         let store = scene.controller.store();
         let kept = store.purge_deleted(3).await.unwrap();
         assert_eq!(kept, 0, "the retention still holds");
-        let path = store.texts("SELECT file FROM pragma_database_list").await;
-        let main = Connection::open(&path[0]).unwrap();
-        // The Controller of a loaded host can hold the write lock for seconds.
-        main.busy_timeout(std::time::Duration::from_secs(60))
-            .unwrap();
+        // Not on a connection of the test: it would block the only thread, on
+        // which the Controller may have to commit first.
         let long_ago = "UPDATE sessions SET deleted_at_ms=1 WHERE id='moved'";
-        assert_eq!(main.execute(long_ago, []).unwrap(), 1);
+        store.execute_for_test(long_ago).await.unwrap();
         assert_eq!(store.purge_deleted(3).await.unwrap(), 1);
         store.forget_purged_transcripts().await.unwrap();
         let left = "SELECT session_id, '' FROM core_transcript_sessions";
