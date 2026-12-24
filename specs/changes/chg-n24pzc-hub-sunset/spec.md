@@ -3799,8 +3799,9 @@ the work is new, and every step can be repeated:
   the agent reads the result, or when a person takes it out of the queue.
 - **A deletion for good** first asks whether the session can come back. Only if nothing
   but its work and notices keeps it, its commands are stopped and its notices taken
-  back. So a deletion that is refused for another reason stops nothing. After a crash
-  the next round of the Trash does the rest.
+  back. So a deletion that is refused for another reason stops nothing. If the owner
+  has restored the session meanwhile, nothing is stopped either. After a crash the next
+  round of the Trash does the rest.
 
 Built for commands:
 
@@ -3815,6 +3816,10 @@ Built for commands:
 - Verified-by: `test:components/server-runtime/src/server/background_commands/leased/tests.rs::a_deletion_ends_the_commands_and_drops_their_notices`
 - Verified-by: `test:components/server-runtime/src/server/background_commands/leased/tests.rs::a_session_of_the_hub_has_no_lease`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/commands.rs::a_session_goes_home_and_back_between_two_commands`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/commands.rs::a_session_goes_home_after_the_turn_of_a_notice`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/commands.rs::a_session_goes_home_after_a_notice_that_nobody_can_confirm`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/commands.rs::a_deletion_leaves_the_commands_of_a_restored_session`
+- Verified-by: `test:components/server-runtime/src/server/background_commands/leased/tests.rs::nobody_starts_or_tells_anything_while_every_session_is_held`
 
 **The format `WORK` after that.** Decided by the coordinator on 2026-12-24: notices,
 watches, tasks, calls and workflows are one format, because the end of a work and its

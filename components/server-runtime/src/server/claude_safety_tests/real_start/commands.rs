@@ -3,11 +3,14 @@
 //! the commands is made up.
 use serde_json::json;
 
-use super::sessions::{items, moves, nothing_leaves, prepared, run, runs, seeded, shifts};
+use super::sessions::{CODEX, items, moves, nothing_leaves, prepared, run, runs, seeded, shifts};
 use super::*;
 use crate::server::{
     AppState,
     background_commands::{leased, leased::tests as made_up, reconcile::recover_unsettled_notices},
+    claude_safety_tests::moved_session::owner,
+    session_actor::deleting,
+    session_trash,
 };
 
 const WAITS: &str = "waits";
@@ -97,6 +100,124 @@ fn a_session_goes_home_and_back_between_two_commands() {
         assert_eq!(host.starts(), 1);
         made_up::ends(state, &second).await;
         queue_is(&controller, &[WAITS, &made_up::notice_of(&second)]).await;
+        nothing_leaves(&machine, 0).await;
+        controller.end(End::Release).await;
+    });
+    gone(dir);
+}
+
+/// The agent gets the notice and works on it. Until its turn is over the session
+/// stays, and then it can go home, also when the agent never repeated the notice.
+fn a_sent_notice_keeps_the_session_only_for_its_turn(repeated: bool) {
+    let directory = tempfile::tempdir().unwrap();
+    let (dir, machine) = (directory.path(), Machine::default());
+    process(async {
+        let controller = HubController::start(dir, &machine).await;
+        for id in [MOVED, OTHER] {
+            controller.add_session_of(CODEX, id).await;
+        }
+        controller.end(End::Release).await;
+    });
+    process(prepared(dir, &machine, false));
+    process(async {
+        let controller = runs(dir, &machine).await;
+        let state: &Arc<AppState> = controller.state();
+        let _host = made_up::Machine::connect(state, made_up::Says::Started);
+        shifts(&controller, dir, "home").await;
+        let command = made_up::run_in(state, MOVED, "first").await;
+        made_up::ends(state, &command).await;
+        let notice = made_up::notice_of(&command);
+        assert!(machine.wait_for(1).await, "{}", controller.explain().await);
+        assert_eq!(machine.settled().await[0].id, notice);
+        assert!(!stays(&controller, dir, "main").await.is_empty());
+        let store = controller.store();
+        assert_eq!(store.waiting_notices(MOVED).await.unwrap(), [&*notice]);
+
+        if repeated {
+            machine.echo(MOVED, &notice, "the notice");
+        }
+        machine.say(MOVED, "answer", "answer");
+        machine.finish(MOVED);
+        until("the notice has its end", async || {
+            leased::follow_all(state).await;
+            store.waiting_notices(MOVED).await.unwrap().is_empty()
+        })
+        .await;
+        shifts(&controller, dir, "main").await;
+        assert!(recover_unsettled_notices(state).await.is_empty());
+        nothing_leaves(&machine, 1).await;
+        controller.end(End::Crash).await;
+    });
+    gone(dir);
+    process(async {
+        let controller = runs(dir, &machine).await;
+        assert!(
+            recover_unsettled_notices(controller.state())
+                .await
+                .is_empty()
+        );
+        assert!(!controller.hub().is_actor_session(MOVED));
+        nothing_leaves(&machine, 1).await;
+        controller.end(End::Release).await;
+    });
+    gone(dir);
+}
+
+#[test]
+fn a_session_goes_home_after_the_turn_of_a_notice() {
+    a_sent_notice_keeps_the_session_only_for_its_turn(true);
+}
+
+#[test]
+fn a_session_goes_home_after_a_notice_that_nobody_can_confirm() {
+    a_sent_notice_keeps_the_session_only_for_its_turn(false);
+}
+
+/// The owner restores the session while its return is tried. The deletion had been
+/// asked for before that, so it stops no command and drops no notice.
+#[test]
+fn a_deletion_leaves_the_commands_of_a_restored_session() {
+    let directory = tempfile::tempdir().unwrap();
+    let (dir, machine) = (directory.path(), Machine::default());
+    process(seeded(dir, &machine));
+    process(prepared(dir, &machine, true));
+    process(async {
+        let controller = runs(dir, &machine).await;
+        let (state, hub) = (controller.state(), controller.hub());
+        let _host = made_up::Machine::connect(state, made_up::Says::Started);
+        shifts(&controller, dir, "home").await;
+        let ended = made_up::run_in(state, MOVED, "first").await;
+        made_up::ends(state, &ended).await;
+        let running = made_up::run_in(state, MOVED, "second").await;
+        let notice = made_up::notice_of(&ended);
+        queue_is(&controller, &[WAITS, &notice]).await;
+
+        let members = [MOVED.to_owned()];
+        let trashed = async || {
+            let done = session_trash::trash(state, &owner(), &[], &members).await;
+            done.unwrap();
+            hub.session_info(MOVED).unwrap().meta.trashed_at_ms
+        };
+        let store = controller.store();
+        let runs = async || {
+            let command = store.background_command(MOVED, &running).await.unwrap();
+            !command.unwrap().state.is_terminal()
+        };
+        let before = trashed().await;
+        assert!(before.is_some());
+        session_trash::restore(state, &owner(), &[], &members).unwrap();
+        let goes_on = deleting::back(state, MOVED, before, &members).await;
+        assert_eq!(goes_on, Ok(false));
+        assert!(runs().await && hub.is_actor_session(MOVED));
+        assert_eq!(store.waiting_notices(MOVED).await.unwrap(), [&*notice]);
+        assert_eq!(items(&controller)[0], [WAITS, &notice]);
+
+        let now = trashed().await;
+        assert_ne!(now, before);
+        let goes_on = deleting::back(state, MOVED, now, &members).await;
+        assert_eq!(goes_on, Ok(true));
+        assert!(!runs().await && !hub.is_actor_session(MOVED));
+        assert!(store.waiting_notices(MOVED).await.unwrap().is_empty());
         nothing_leaves(&machine, 0).await;
         controller.end(End::Release).await;
     });
