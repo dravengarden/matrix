@@ -14,13 +14,23 @@ use crate::server::client_commands;
 const LONGER_THAN_A_TURN: Duration = Duration::from_secs(25);
 const PI: Option<&str> = Some("matrix-pi-openai");
 
-/// Every session had one turn and was cleared, then the Controller stopped.
 async fn cleared(
     directory: &Path,
     machine: &Machine,
     sessions: &[&str],
     of: Option<&str>,
 ) -> HubController {
+    stopped_after_a_clear(directory, machine, sessions, of).await;
+    HubController::start(directory, machine).await
+}
+
+/// Every session had one turn and was cleared, then the Controller stopped.
+pub(super) async fn stopped_after_a_clear(
+    directory: &Path,
+    machine: &Machine,
+    sessions: &[&str],
+    of: Option<&str>,
+) {
     let before = HubController::start(directory, machine).await;
     before.start_without_gap();
     for (n, session) in sessions.iter().enumerate() {
@@ -54,7 +64,6 @@ async fn cleared(
     }
     before.end(End::Crash).await;
     machine.lose_resets(false);
-    HubController::start(directory, machine).await
 }
 
 fn ids(machine: &Machine) -> Vec<String> {
