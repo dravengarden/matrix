@@ -974,6 +974,9 @@ pub async fn submit_workflow_notice_if_enqueued(
     let Some(store) = state.store.as_ref() else {
         return;
     };
+    if !matches!(store.notices_tell_themselves().await, Ok(false)) {
+        return;
+    }
     let _commit_guard = state.hub.pending_commit_lock(parent_session_id).await;
     let Ok(Some(notice)) = store
         .workflow_notice(parent_session_id, completion_id)

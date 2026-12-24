@@ -13,19 +13,23 @@ use super::{
     home_admission_http::HomeAdmissionHttpService,
     notice_actor::{self, NoticeActor},
     task_actor::{self, TaskActor},
-    workflow_actor::{self, Step, WorkflowActor},
+    workflow_actor::{self, WorkflowActor},
 };
 use crate::{
     actor_runtime::RustActor,
-    managed_calls::lifecycle::Record,
+    managed_calls::lifecycle::Record as Call,
     store::{
+        background_commands::BackgroundCommandRecord as Record,
         managed_calls::{CallCommands, ledger as call_rows},
         notices::{
             ledger::Open,
             moving::WorkCommands,
             start::{NoticeCommands, Said, Verdict},
         },
-        tasks::TaskCommands,
+        tasks::{
+            TaskCommands,
+            steps::{Answer, Command as Browser, Step as TaskStep},
+        },
         workflows::ledger::WorkflowCommands,
     },
 };
@@ -68,7 +72,7 @@ fn known(reply: &call_actor::Reply) -> bool {
 }
 
 impl CallCommands for Actors {
-    fn advance<'a>(&'a self, from: &'a Record, steps: &'a [Record]) -> Said<'a, bool> {
+    fn advance<'a>(&'a self, from: &'a Call, steps: &'a [Call]) -> Said<'a, bool> {
         Box::pin(async move {
             let command = call_actor::Command::Advance {
                 revision: from.revision,
@@ -122,23 +126,35 @@ impl CallCommands for Actors {
 }
 
 impl TaskCommands for Actors {
-    fn stop<'a>(&'a self, command: &'a str) -> Said<'a, ()> {
+    fn step<'a>(&'a self, command: &'a str, step: TaskStep) -> Said<'a, Option<(Record, bool)>> {
         Box::pin(async move {
-            let stop = task_actor::Command::Command(task_actor::commands::Command::Stop);
-            self.give::<TaskActor>(command, stop).await.map(drop)
+            let step = task_actor::Command::Command(step.into());
+            match self.give::<TaskActor>(command, step).await? {
+                task_actor::Reply::Command(seen) => Ok(Some((seen.record, seen.changed))),
+                task_actor::Reply::Unknown => Ok(None),
+                other => bail!("the command answered {other:?}"),
+            }
+        })
+    }
+
+    fn browser<'a>(&'a self, browser: &'a str, command: Browser) -> Said<'a, Answer> {
+        Box::pin(async move {
+            let command = task_actor::Command::Browser(command);
+            match self.give::<TaskActor>(browser, command).await? {
+                task_actor::Reply::Browser(answer) => Ok(answer),
+                other => bail!("the browser answered {other:?}"),
+            }
         })
     }
 }
 
 impl WorkflowCommands for Actors {
-    fn cleared<'a>(&'a self, workflow: &'a str, at_ms: i64) -> Said<'a, ()> {
-        Box::pin(async move {
-            let step = Step::Cleared;
-            let command = workflow_actor::Command { at_ms, step };
-            self.give::<WorkflowActor>(workflow, command)
-                .await
-                .map(drop)
-        })
+    fn step<'a>(
+        &'a self,
+        workflow: &'a str,
+        command: workflow_actor::Command,
+    ) -> Said<'a, workflow_actor::Reply> {
+        Box::pin(self.give::<WorkflowActor>(workflow, command))
     }
 }
 

@@ -696,6 +696,9 @@ pub async fn submit_bg_notice_if_enqueued(state: &Arc<AppState>, record: &Backgr
     let Some(store) = state.store.as_ref() else {
         return;
     };
+    if !matches!(store.notices_tell_themselves().await, Ok(false)) {
+        return;
+    }
     let parent = &record.session_id;
     let completion_id = completion_id_for_bg_command(&record.command_id);
     let _commit_guard = state.hub.pending_commit_lock(parent).await;

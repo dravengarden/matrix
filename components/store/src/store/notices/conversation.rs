@@ -14,8 +14,11 @@ use crate::store::{
     ledger_place::{Domain, MARKS},
     managed_calls::ledger::{self as calls, CallTables},
     observed_sql as sql,
-    tasks::{TaskTables, commands as tasks},
-    workflows::ledger::{self as workflows, WorkflowTables},
+    tasks::{TaskTables, commands as tasks, steps::Step},
+    workflows::{
+        ledger::{self as workflows, WorkflowTables},
+        steps as workflow,
+    },
 };
 
 const KEY: &str = "work_ledger:clear:";
@@ -155,7 +158,7 @@ impl Store {
         for command in home.read::<TaskTables, _>(read).await? {
             if command.state.is_active() && command.created_at_ms <= at_ms {
                 let commands = self.moved.task_commands.get()?;
-                commands.stop(&command.command_id).await?;
+                commands.step(&command.command_id, Step::Stop).await?;
             }
         }
         drop(stay);
@@ -169,7 +172,9 @@ impl Store {
             let known = run.clear_generation > 0 && !run.is_held();
             if !known && run.created_at_ms <= at_ms {
                 let commands = self.moved.workflow_commands.get()?;
-                commands.cleared(&run.workflow_id, at_ms).await?;
+                let step = workflow::Step::Cleared;
+                let command = workflow::Command { at_ms, step };
+                commands.step(&run.workflow_id, command).await?;
             }
         }
         drop(stay);

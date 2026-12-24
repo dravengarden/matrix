@@ -7,7 +7,8 @@ use futures::future::BoxFuture;
 use parking_lot::Mutex;
 use tokio::sync::watch;
 
-mod browsers;
+pub(super) mod browsers;
+mod through;
 
 use super::*;
 use crate::actor_ledger::EffectOutcome;
@@ -618,6 +619,7 @@ fn the_caller_sees_no_more_than_the_record() {
             3,
         ),
         starting: false,
+        changed: false,
         replayed: false,
     };
     assert_eq!(seen.record.command_preview.len(), 512);

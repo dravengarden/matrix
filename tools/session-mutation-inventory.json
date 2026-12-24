@@ -2173,7 +2173,11 @@
   },
   "components/store/src/store/standalone_browsers.rs": {
     "call:begin_delete": 1,
-    "call:mutate_row": 2
+    "call:create_moved_browser": 1,
+    "call:delete_moved_browser": 1,
+    "call:mutate_row": 2,
+    "call:reset_moved_browser": 1,
+    "call:update_moved_browser": 1
   },
   "components/store/src/store/subagents/cancel.rs": {
     "call:record_subagent_cancel_outcome": 2,
@@ -3158,5 +3162,11 @@
     "call:finish_work_clears": 1,
     "sql:delete_from:settings": 1,
     "sql:insert_into:settings": 1
+  },
+  "components/store/src/store/workflows.rs": {
+    "call:add_agent": 1,
+    "call:add_turn": 1,
+    "call:cancel_rpc": 1,
+    "call:release_lost": 1
   }
 }

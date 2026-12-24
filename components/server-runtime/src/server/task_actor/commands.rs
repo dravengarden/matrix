@@ -25,6 +25,7 @@ use crate::store::{
     tasks::{
         TaskTables,
         commands::{self as rows, Entry},
+        steps::Step,
     },
 };
 
@@ -58,6 +59,8 @@ pub enum Command {
     },
     /// The Machine does not have it, and refuses it from now on.
     Missing { machine: String },
+    /// The host knows how it ended, by the rules that this actor has too.
+    Settle { end: Box<SettleBackgroundCommand> },
     /// Everything of the session or account was stopped, this one too.
     Stopped { reason: String },
     /// Somebody wants it to stop, or the conversation was cleared.
@@ -68,6 +71,31 @@ pub enum Command {
     Known { because: Because },
     /// The session was purged.
     Forget,
+}
+
+impl From<Step> for Command {
+    fn from(step: Step) -> Self {
+        match step {
+            Step::Running {
+                machine,
+                started_at_ms,
+                deadline_ms,
+            } => Self::Running {
+                machine,
+                started_at_ms,
+                deadline_ms,
+            },
+            Step::Stop => Self::Stop,
+            Step::Settle(end) => Self::Settle { end },
+            Step::Clean => Self::Clean,
+            Step::Read => Self::Known {
+                because: Because::Read,
+            },
+            Step::StoppedByCaller => Self::Known {
+                because: Because::Stopped,
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -95,6 +123,9 @@ pub struct Seen {
     pub starting: bool,
     /// It was started by an earlier request of the same operation.
     pub replayed: bool,
+    /// This command changed it.
+    #[serde(default)]
+    pub changed: bool,
 }
 
 pub enum Facts {
@@ -242,6 +273,7 @@ fn seen(entry: &Entry, replayed: bool) -> Reply {
         record: entry.record.clone(),
         starting: entry.starting,
         replayed,
+        changed: false,
     }))
 }
 
@@ -260,7 +292,12 @@ impl Turn {
             mut out,
             ..
         } = self;
-        out.reply = seen(&entry, false);
+        out.reply = Reply::Command(Box::new(Seen {
+            record: entry.record.clone(),
+            starting: entry.starting,
+            replayed: false,
+            changed: entry.record != before.record,
+        }));
         if entry != before {
             out.rows = Some(Box::new(move |home, _| {
                 home.core::<TaskTables, _>(|tx| rows::update(tx, &entry))
@@ -310,6 +347,13 @@ impl Turn {
                 // A start that is on its way will be refused, and says so.
                 if self.is_from(&machine) && !entry.starting {
                     self.settle(&rules::missing(record, now), false)?;
+                }
+            }
+            Command::Settle { end } => {
+                ensure!(end.command_id == record.command_id, "another command");
+                // A start that is on its way says itself what became of it.
+                if !entry.starting {
+                    self.settle(&end, false)?;
                 }
             }
             Command::Stopped { reason } => {

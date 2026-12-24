@@ -251,6 +251,8 @@ pub(in crate::store) struct Places {
     pub(super) task_commands: Commands<dyn super::tasks::TaskCommands>,
     pub(super) workflows: Place<super::workflows::ledger::WorkflowTables>,
     pub(super) workflow_commands: Commands<dyn super::workflows::ledger::WorkflowCommands>,
+    /// Held during each admission of a child, see `child_capacity`.
+    pub(super) admissions: Mutex<()>,
     /// Held while the actors are told of Clears.
     pub(super) clears: Mutex<()>,
     pub(super) calls: super::managed_calls::place::Calls,

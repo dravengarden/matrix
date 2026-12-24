@@ -4,14 +4,16 @@
 
 mod agent_queries;
 pub mod ledger;
+mod moved;
 mod queries;
 pub mod rules;
+pub mod steps;
 #[cfg(test)]
 mod tests;
 pub mod types;
 
 use crate::store::observed_sql as sql;
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 
 use super::transcripts::Find;
 use super::{
@@ -20,6 +22,8 @@ use super::{
     notices::{ledger::NoticeTables, reads as notices},
 };
 use ledger::{self as rows, WorkflowTables};
+use rules::Gone;
+use steps::Step;
 pub use types::{
     AdmitWorkflow, AdmitWorkflowAgentOutcome, AdmitWorkflowAgentRun, AdmitWorkflowAgentTurn,
     AdmitWorkflowOutcome, CancelWorkflowRpcOutcome, MAX_ACTIVE_TURNS_PER_WORKFLOW,
@@ -174,6 +178,10 @@ fn sort_agents(agents: &mut [WorkflowAgentRecord], at: impl Fn(&WorkflowAgentRec
 }
 
 impl Store {
+    async fn moved_workflows(&self) -> Result<bool> {
+        Ok(self.stay::<WorkflowTables>().await?.home().is_some())
+    }
+
     /// Whether this session is an agent of a workflow.
     pub async fn session_is_workflow_agent(&self, session_id: &str) -> Result<bool> {
         let session = session_id.to_owned();
@@ -210,7 +218,13 @@ impl Store {
         run_incarnation: &str,
         now_ms: i64,
     ) -> Result<Option<WorkflowRecord>> {
-        let _here = self.change_in_main::<WorkflowTables>().await?;
+        let stay = self.stay::<WorkflowTables>().await?;
+        if let Some(there) = moved::there(self, &stay)? {
+            let step = Step::Runs {
+                incarnation: run_incarnation.into(),
+            };
+            return there.changed(workflow_id, now_ms, step).await;
+        }
         dispatch!(
             self,
             mark_workflow_running(workflow_id, run_incarnation, now_ms)
@@ -221,7 +235,10 @@ impl Store {
         &self,
         req: RecordWorkflowEvent,
     ) -> Result<RecordWorkflowEventOutcome> {
-        let _here = self.change_in_main::<WorkflowTables>().await?;
+        let stay = self.stay::<WorkflowTables>().await?;
+        if let Some(there) = moved::there(self, &stay)? {
+            return there.event(req).await;
+        }
         dispatch!(self, record_workflow_event(req))
     }
 
@@ -229,7 +246,10 @@ impl Store {
         &self,
         req: SettleWorkflowTerminal,
     ) -> Result<Option<SettleWorkflowTerminalOutcome>> {
-        let _here = self.change_in_main::<WorkflowTables>().await?;
+        let stay = self.stay::<WorkflowTables>().await?;
+        if let Some(there) = moved::there(self, &stay)? {
+            return there.end(req).await;
+        }
         dispatch!(self, settle_workflow_terminal(req))
     }
 
@@ -240,7 +260,14 @@ impl Store {
         handoff_payload_json: &str,
         now_ms: i64,
     ) -> Result<Option<WorkflowRecord>> {
-        let _here = self.change_in_main::<WorkflowTables>().await?;
+        let stay = self.stay::<WorkflowTables>().await?;
+        if let Some(there) = moved::there(self, &stay)? {
+            let step = Step::Take {
+                boot: owner_boot_id.into(),
+                payload: handoff_payload_json.into(),
+            };
+            return there.changed(workflow_id, now_ms, step).await;
+        }
         dispatch!(
             self,
             try_consume_sync_wait_notice(workflow_id, owner_boot_id, handoff_payload_json, now_ms)
@@ -253,7 +280,11 @@ impl Store {
         owner_boot_id: &str,
         now_ms: i64,
     ) -> Result<bool> {
-        let _here = self.change_in_main::<WorkflowTables>().await?;
+        let stay = self.stay::<WorkflowTables>().await?;
+        if let Some(there) = moved::there(self, &stay)? {
+            let boot = owner_boot_id.into();
+            return there.did(workflow_id, now_ms, Step::Release { boot }).await;
+        }
         dispatch!(
             self,
             release_sync_wait_and_enqueue(workflow_id, owner_boot_id, now_ms)
@@ -265,7 +296,12 @@ impl Store {
         current_boot_id: &str,
         now_ms: i64,
     ) -> Result<Vec<WorkflowNoticeRecord>> {
-        let _here = self.change_in_main::<WorkflowTables>().await?;
+        let stay = self.stay::<WorkflowTables>().await?;
+        if let Some(there) = moved::there(self, &stay)? {
+            // The actors tell the parents.
+            there.release_lost(current_boot_id, now_ms).await?;
+            return Ok(Vec::new());
+        }
         dispatch!(
             self,
             promote_orphaned_pending_sync_notices(current_boot_id, now_ms)
@@ -278,7 +314,13 @@ impl Store {
         set_plan_fence: bool,
         now_ms: i64,
     ) -> Result<Option<WorkflowRecord>> {
-        let _here = self.change_in_main::<WorkflowTables>().await?;
+        let stay = self.stay::<WorkflowTables>().await?;
+        if let Some(there) = moved::there(self, &stay)? {
+            let step = Step::Cancel {
+                plan: set_plan_fence,
+            };
+            return there.changed(workflow_id, now_ms, step).await;
+        }
         dispatch!(
             self,
             mark_workflow_cancelling(workflow_id, set_plan_fence, now_ms)
@@ -291,7 +333,11 @@ impl Store {
         set_plan_fence: bool,
         now_ms: i64,
     ) -> Result<Vec<WorkflowRecord>> {
-        let _here = self.change_in_main::<WorkflowTables>().await?;
+        let stay = self.stay::<WorkflowTables>().await?;
+        if let Some(there) = moved::there(self, &stay)? {
+            let all = there.of_parent(parent_session_id).await?;
+            return there.cancel(all, set_plan_fence, now_ms).await;
+        }
         dispatch!(
             self,
             mark_workflows_cancelling_for_parent(parent_session_id, set_plan_fence, now_ms)
@@ -303,7 +349,11 @@ impl Store {
         account_id: &str,
         now_ms: i64,
     ) -> Result<Vec<WorkflowRecord>> {
-        let _here = self.change_in_main::<WorkflowTables>().await?;
+        let stay = self.stay::<WorkflowTables>().await?;
+        if let Some(there) = moved::there(self, &stay)? {
+            let all = there.of_account(account_id).await?;
+            return there.cancel(all, false, now_ms).await;
+        }
         dispatch!(
             self,
             mark_workflows_cancelling_for_account(account_id, now_ms)
@@ -315,7 +365,10 @@ impl Store {
         workflow_id: &str,
         now_ms: i64,
     ) -> Result<Option<WorkflowRecord>> {
-        let _here = self.change_in_main::<WorkflowTables>().await?;
+        let stay = self.stay::<WorkflowTables>().await?;
+        if let Some(there) = moved::there(self, &stay)? {
+            return there.changed(workflow_id, now_ms, Step::TargetClean).await;
+        }
         dispatch!(
             self,
             mark_workflow_target_cleanup_confirmed(workflow_id, now_ms)
@@ -451,7 +504,12 @@ impl Store {
         args_hash: &str,
         now_ms: i64,
     ) -> Result<RpcReserveOutcome> {
-        let _here = self.change_in_main::<WorkflowTables>().await?;
+        let stay = self.stay::<WorkflowTables>().await?;
+        if let Some(there) = moved::there(self, &stay)? {
+            return there
+                .reserve(workflow_id, rpc_id, kind, args_hash, now_ms)
+                .await;
+        }
         dispatch!(
             self,
             check_or_reserve_workflow_rpc(workflow_id, rpc_id, kind, args_hash, now_ms)
@@ -462,6 +520,10 @@ impl Store {
         &self,
         req: AdmitWorkflowAgentRun,
     ) -> Result<AdmitWorkflowAgentOutcome> {
+        if self.moved_workflows().await? {
+            let answer = moved::add_agent(self, req).await?;
+            return answer.context("the workflows moved back");
+        }
         let _here = self.change_in_main::<WorkflowTables>().await?;
         dispatch!(self, admit_workflow_agent_run(req))
     }
@@ -470,6 +532,10 @@ impl Store {
         &self,
         req: AdmitWorkflowAgentTurn,
     ) -> Result<AdmitWorkflowAgentOutcome> {
+        if self.moved_workflows().await? {
+            let answer = moved::add_turn(self, req).await?;
+            return answer.context("the workflows moved back");
+        }
         let _here = self.change_in_main::<WorkflowTables>().await?;
         dispatch!(self, admit_workflow_agent_turn(req))
     }
@@ -482,7 +548,18 @@ impl Store {
         branch_name: Option<&str>,
         now_ms: i64,
     ) -> Result<Option<WorkflowAgentRecord>> {
-        let _here = self.change_in_main::<WorkflowTables>().await?;
+        let stay = self.stay::<WorkflowTables>().await?;
+        if let Some(there) = moved::there(self, &stay)? {
+            return there
+                .agent_runs(
+                    agent_id,
+                    expected_turn_seq,
+                    workspace_path,
+                    branch_name,
+                    now_ms,
+                )
+                .await;
+        }
         dispatch!(
             self,
             mark_workflow_agent_running(
@@ -514,7 +591,17 @@ impl Store {
             rows.bounds(0..u64::MAX).await?.last
         };
         let floor = i64::try_from(stored.max(last_seq).unwrap_or(0))?;
-        let _here = self.change_in_main::<WorkflowTables>().await?;
+        let stay = self.stay::<WorkflowTables>().await?;
+        if let Some(there) = moved::there(self, &stay)? {
+            let step = Step::Dispatch {
+                agent: agent_id.into(),
+                turn: expected_turn_seq,
+                command: command_id.into(),
+                epoch: worker_epoch.map(Into::into),
+                floor: moved::floor(self, session_id, floor).await?,
+            };
+            return there.agent_did(agent_id, now_ms, step).await;
+        }
         dispatch!(
             self,
             record_workflow_agent_dispatch(
@@ -534,7 +621,10 @@ impl Store {
         echo_seq: i64,
         now_ms: i64,
     ) -> Result<bool> {
-        let _here = self.change_in_main::<WorkflowTables>().await?;
+        let stay = self.stay::<WorkflowTables>().await?;
+        if let Some(there) = moved::there(self, &stay)? {
+            return there.echo(child_session_id, echo_seq, now_ms).await;
+        }
         dispatch!(
             self,
             stamp_workflow_agent_prompt_echo(child_session_id, echo_seq, now_ms)
@@ -545,7 +635,10 @@ impl Store {
         &self,
         req: RecordWorkflowAgentFinish,
     ) -> Result<RecordWorkflowAgentFinishOutcome> {
-        let _here = self.change_in_main::<WorkflowTables>().await?;
+        let stay = self.stay::<WorkflowTables>().await?;
+        if let Some(there) = moved::there(self, &stay)? {
+            return there.finish(req).await;
+        }
         dispatch!(self, record_workflow_agent_finish(req))
     }
 
@@ -553,7 +646,10 @@ impl Store {
         &self,
         req: SettleWorkflowAgentTurnEnd,
     ) -> Result<Option<SettleWorkflowAgentTurnEndOutcome>> {
-        let _here = self.change_in_main::<WorkflowTables>().await?;
+        let stay = self.stay::<WorkflowTables>().await?;
+        if let Some(there) = moved::there(self, &stay)? {
+            return there.turn_end(req).await;
+        }
         dispatch!(self, settle_workflow_agent_turn_end(req))
     }
 
@@ -563,7 +659,10 @@ impl Store {
         rpc_id: &str,
         now_ms: i64,
     ) -> Result<CancelWorkflowRpcOutcome> {
-        let _here = self.change_in_main::<WorkflowTables>().await?;
+        let stay = self.stay::<WorkflowTables>().await?;
+        if let Some(there) = moved::there(self, &stay)? {
+            return there.cancel_rpc(workflow_id, rpc_id, now_ms).await;
+        }
         dispatch!(self, cancel_workflow_rpc(workflow_id, rpc_id, now_ms))
     }
 
@@ -575,7 +674,12 @@ impl Store {
         args_hash: &str,
         now_ms: i64,
     ) -> Result<WorkflowAgentCloseOutcome> {
-        let _here = self.change_in_main::<WorkflowTables>().await?;
+        let stay = self.stay::<WorkflowTables>().await?;
+        if let Some(there) = moved::there(self, &stay)? {
+            return there
+                .close(workflow_id, agent_id, rpc_id, args_hash, now_ms)
+                .await;
+        }
         dispatch!(
             self,
             request_workflow_agent_close(workflow_id, agent_id, rpc_id, args_hash, now_ms)
@@ -591,7 +695,17 @@ impl Store {
         failed_error: Option<&str>,
         now_ms: i64,
     ) -> Result<Option<WorkflowAgentCleanupOutcome>> {
-        let _here = self.change_in_main::<WorkflowTables>().await?;
+        let stay = self.stay::<WorkflowTables>().await?;
+        if let Some(there) = moved::there(self, &stay)? {
+            let gone = Gone {
+                runtime: runtime_confirmed,
+                target: target_confirmed,
+                session: session_soft_deleted,
+            };
+            return there
+                .agent_clean(agent_id, gone, failed_error, now_ms)
+                .await;
+        }
         dispatch!(
             self,
             update_workflow_agent_cleanup_flags(
@@ -664,7 +778,11 @@ impl Store {
     }
 
     pub async fn mark_workflow_target_purged(&self, workflow_id: &str, now_ms: i64) -> Result<()> {
-        let _here = self.change_in_main::<WorkflowTables>().await?;
+        let stay = self.stay::<WorkflowTables>().await?;
+        if let Some(there) = moved::there(self, &stay)? {
+            there.did(workflow_id, now_ms, Step::Purged).await?;
+            return Ok(());
+        }
         dispatch!(self, mark_workflow_target_purged(workflow_id, now_ms))
     }
 
@@ -715,7 +833,10 @@ impl Store {
         older_than_ms: i64,
         now_ms: i64,
     ) -> Result<u64> {
-        let _here = self.change_in_main::<WorkflowTables>().await?;
+        let stay = self.stay::<WorkflowTables>().await?;
+        if let Some(there) = moved::there(self, &stay)? {
+            return there.fail_lost(older_than_ms, now_ms).await;
+        }
         dispatch!(
             self,
             fail_orphaned_pending_rpc_receipts(older_than_ms, now_ms)
@@ -730,7 +851,15 @@ impl Store {
         message: &str,
         now_ms: i64,
     ) -> Result<bool> {
-        let _here = self.change_in_main::<WorkflowTables>().await?;
+        let stay = self.stay::<WorkflowTables>().await?;
+        if let Some(there) = moved::there(self, &stay)? {
+            let step = Step::FailRpc {
+                rpc: rpc_id.into(),
+                code: code.into(),
+                message: message.into(),
+            };
+            return there.did(workflow_id, now_ms, step).await;
+        }
         dispatch!(
             self,
             settle_workflow_rpc_failure(workflow_id, rpc_id, code, message, now_ms)
