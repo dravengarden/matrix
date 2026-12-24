@@ -1149,6 +1149,8 @@ Conditions for the tests and for the lane, decided on 2026-12-23:
       `Hub::queued_to_draft` do the same, but clients take another way in the Hub
       (`apply_or_preview_owner_notice_withdrawal`), which keeps the old author.
     - Cancelling the row that is open in an editor closes that editor.
+    - A queued prompt that may have joined a turn cannot be edited. The Hub lets
+      a client change its text; it does not send it either.
     - A repeated Send of a prompt that the actor had and that is gone is confirmed.
       It does not run again.
     - Send now for an account that is held leaves the queue, is refused by the

@@ -206,10 +206,13 @@ async fn a_queued_prompt_joins_the_turn_once_or_stays_where_it_was() {
         let lost = turn.steer_of(session, 0, "lost");
         let receipt = turn.send(session, lost, Some("unknown"), false).await;
         assert_eq!(receipt["status"], "unknown", "{session}: {receipt}");
-        // It may be with the agent: it stays, and nobody edits or sends it.
-        let id = turn.desk.ids(session, "queue")[0].clone();
-        let edit = json!({"type": "edit_queued", "id": id, "text": "other", "cmid": "edit"});
-        turn.desk.ask(session, &edit).await;
+        // It may be with the agent: it stays, and nobody sends it. The Hub
+        // still lets a client change what the held row says.
+        if session == ACTOR {
+            let id = turn.desk.ids(session, "queue")[0].clone();
+            let edit = json!({"type": "edit_queued", "id": id, "text": "other", "cmid": "edit"});
+            turn.desk.ask(session, &edit).await;
+        }
         let other = turn.steer_of(session, 0, "other");
         let receipt = turn.send(session, other, None, false).await;
         assert_eq!(receipt["status"], "not_delivered", "{session}: {receipt}");
@@ -261,6 +264,11 @@ async fn a_message_id_reaches_the_agent_in_one_way() {
         turn.desk.ask(session, &prompt).await;
         assert_eq!(turn.texts(session), [""; 0], "{session}");
     }
+    // Whoever asks again does not know whether the first attempt arrived.
+    let state = turn.state().clone();
+    let take = async |operation| take_message(&state, ACTOR, operation, None, "now", &[]).await;
+    assert_eq!(take("three").await, Ok(()));
+    assert!(take("three").await.is_err());
     turn.queue(&["two"]).await;
     let steer = json!({"text": "again", "delivery": "current_turn", "operation": "two"});
     let refused = turn.send(ACTOR, steer, None, false).await;
