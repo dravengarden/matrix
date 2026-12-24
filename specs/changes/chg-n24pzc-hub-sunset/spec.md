@@ -2490,7 +2490,9 @@ none of them acts. The push about a crash comes from the event itself, not from
 the row. The triage is in the digest's own file.
 
 - **Format** `INCIDENTS`. An older release would show old incidents as if they
-  were all. Built, and neither read nor written by a release yet.
+  were all. Built, and neither read nor written by a release yet. It gets its number
+  only with the common commit below: a rollback may select every release that reads
+  the format, and without that commit a start would lose incidents.
 - **The move** is a command, `matrix operator home-domains --domain incidents --to home`,
   with the steps of [the placement](domains.md#switching-the-placement). `--to main` is
   the way back at any time, with every incident since. It takes 7,700 rows with 2.5 MB
@@ -2892,8 +2894,8 @@ settles what the ledger owes and then does the same in the other direction.
 
 **Ledger format** `CATALOG` means "the catalog is in the ledger". Its number is in
 the table under "Rollback floor".
-The move records it in its commit. It is not in `WRITES`, so the move refuses with `rollback_release_unverified`. It also
-refuses until the host's rollback floor reaches it.
+The move records it in its commit. It is not in `WRITES`, so the move
+refuses with `rollback_release_unverified`. It also refuses until the host's rollback floor reaches it.
 
 **Order.**
 
