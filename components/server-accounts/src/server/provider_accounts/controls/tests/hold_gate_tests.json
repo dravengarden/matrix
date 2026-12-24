@@ -1,0 +1,1300 @@
+{
+  "claude-code": {
+    "nothing stored": {
+      "gates": {
+        "transport": null,
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "blocked": "Ok(false)",
+      "dispatch": null,
+      "after the dispatch": {
+        "transport": null,
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "stored": "None"
+    },
+    "ok": {
+      "gates": {
+        "transport": null,
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "blocked": "Ok(false)",
+      "dispatch": null,
+      "after the dispatch": {
+        "transport": null,
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "stored": "Some((Ok, \"test\", 1))"
+    },
+    "verification_required": {
+      "gates": {
+        "transport": "this account requires verification",
+        "queue": "this account requires verification",
+        "handoff": "this account requires verification",
+        "revival": "Waiting for resources: this account requires verification"
+      },
+      "blocked": "Ok(false)",
+      "dispatch": "Waiting for resources: this account requires verification",
+      "after the dispatch": {
+        "transport": "this account requires verification",
+        "queue": "this account requires verification",
+        "handoff": "this account requires verification",
+        "revival": "Waiting for resources: this account requires verification"
+      },
+      "stored": "Some((VerificationRequired, \"test\", 1))"
+    },
+    "location_unsupported": {
+      "gates": {
+        "transport": "this account is unavailable from this Machine's location",
+        "queue": "this account is unavailable from this Machine's location",
+        "handoff": "this account is unavailable from this Machine's location",
+        "revival": "Waiting for resources: this account is unavailable from this Machine's location"
+      },
+      "blocked": "Ok(false)",
+      "dispatch": "Waiting for resources: this account is unavailable from this Machine's location",
+      "after the dispatch": {
+        "transport": "this account is unavailable from this Machine's location",
+        "queue": "this account is unavailable from this Machine's location",
+        "handoff": "this account is unavailable from this Machine's location",
+        "revival": "Waiting for resources: this account is unavailable from this Machine's location"
+      },
+      "stored": "Some((LocationUnsupported, \"test\", 1))"
+    },
+    "rate_limited": {
+      "gates": {
+        "transport": null,
+        "queue": "this Antigravity account is rate-limited until 1970-01-01 00:16 UTC",
+        "handoff": "this Antigravity account is rate-limited until 1970-01-01 00:16 UTC",
+        "revival": "Waiting for resources: this Antigravity account is rate-limited until 1970-01-01 00:16 UTC"
+      },
+      "blocked": "Ok(false)",
+      "dispatch": "Waiting for resources: this Antigravity account is rate-limited until 1970-01-01 00:16 UTC",
+      "after the dispatch": {
+        "transport": null,
+        "queue": "this Antigravity account is rate-limited until 1970-01-01 00:16 UTC",
+        "handoff": "this Antigravity account is rate-limited until 1970-01-01 00:16 UTC",
+        "revival": "Waiting for resources: this Antigravity account is rate-limited until 1970-01-01 00:16 UTC"
+      },
+      "stored": "Some((RateLimited, \"test\", 1))"
+    },
+    "suspended": {
+      "gates": {
+        "transport": "this account is suspended",
+        "queue": "this account is suspended",
+        "handoff": "this account is suspended",
+        "revival": "Waiting for resources: this account is suspended"
+      },
+      "blocked": "Ok(false)",
+      "dispatch": "Waiting for resources: this account is suspended",
+      "after the dispatch": {
+        "transport": "this account is suspended",
+        "queue": "this account is suspended",
+        "handoff": "this account is suspended",
+        "revival": "Waiting for resources: this account is suspended"
+      },
+      "stored": "Some((Suspended, \"test\", 1))"
+    },
+    "blocked": {
+      "gates": {
+        "transport": "this account is blocked by its owner",
+        "queue": "this account is blocked by its owner",
+        "handoff": "this account is blocked by its owner",
+        "revival": "Waiting for resources: this account is blocked by its owner"
+      },
+      "blocked": "Ok(true)",
+      "dispatch": "Waiting for resources: this account is blocked by its owner",
+      "after the dispatch": {
+        "transport": "this account is blocked by its owner",
+        "queue": "this account is blocked by its owner",
+        "handoff": "this account is blocked by its owner",
+        "revival": "Waiting for resources: this account is blocked by its owner"
+      },
+      "stored": "Some((Blocked, \"test\", 1))"
+    },
+    "unknown_refusal": {
+      "gates": {
+        "transport": "this account's last refusal could not be classified",
+        "queue": "this account's last refusal could not be classified",
+        "handoff": "this account's last refusal could not be classified",
+        "revival": "Waiting for resources: this account's last refusal could not be classified"
+      },
+      "blocked": "Ok(false)",
+      "dispatch": "Waiting for resources: this account's last refusal could not be classified",
+      "after the dispatch": {
+        "transport": "this account's last refusal could not be classified",
+        "queue": "this account's last refusal could not be classified",
+        "handoff": "this account's last refusal could not be classified",
+        "revival": "Waiting for resources: this account's last refusal could not be classified"
+      },
+      "stored": "Some((UnknownRefusal, \"test\", 1))"
+    },
+    "needs_attention": {
+      "gates": {
+        "transport": "this account needs the owner's attention",
+        "queue": "this account needs the owner's attention",
+        "handoff": "this account needs the owner's attention",
+        "revival": "Waiting for resources: this account needs the owner's attention"
+      },
+      "blocked": "Ok(false)",
+      "dispatch": "Waiting for resources: this account needs the owner's attention",
+      "after the dispatch": {
+        "transport": "this account needs the owner's attention",
+        "queue": "this account needs the owner's attention",
+        "handoff": "this account needs the owner's attention",
+        "revival": "Waiting for resources: this account needs the owner's attention"
+      },
+      "stored": "Some((NeedsAttention, \"test\", 1))"
+    },
+    "limit without an end": {
+      "gates": {
+        "transport": null,
+        "queue": "this Antigravity account is rate-limited until an unknown time",
+        "handoff": "this Antigravity account is rate-limited until an unknown time",
+        "revival": "Waiting for resources: this Antigravity account is rate-limited until an unknown time"
+      },
+      "blocked": "Ok(false)",
+      "dispatch": "Waiting for resources: this Antigravity account is rate-limited until an unknown time",
+      "after the dispatch": {
+        "transport": null,
+        "queue": "this Antigravity account is rate-limited until an unknown time",
+        "handoff": "this Antigravity account is rate-limited until an unknown time",
+        "revival": "Waiting for resources: this Antigravity account is rate-limited until an unknown time"
+      },
+      "stored": "Some((RateLimited, \"test\", 1))"
+    },
+    "limit ended": {
+      "gates": {
+        "transport": null,
+        "queue": null,
+        "handoff": "the account's rate limit ended; send again",
+        "revival": null
+      },
+      "blocked": "Ok(false)",
+      "dispatch": null,
+      "after the dispatch": {
+        "transport": null,
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "stored": "Some((Ok, \"rate_limit_ended\", 2))"
+    },
+    "limit ended, holds off": {
+      "gates": {
+        "transport": null,
+        "queue": null,
+        "handoff": "the account's rate limit ended; send again",
+        "revival": null
+      },
+      "blocked": "Ok(false)",
+      "dispatch": null,
+      "after the dispatch": {
+        "transport": null,
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "stored": "Some((Ok, \"rate_limit_ended\", 2))"
+    },
+    "unknown sign-in": {
+      "gates": {
+        "transport": "Claude rejected this account's sign-in; sign in to it again, then release it",
+        "queue": "Claude rejected this account's sign-in; sign in to it again, then release it",
+        "handoff": "Claude rejected this account's sign-in; sign in to it again, then release it",
+        "revival": "Waiting for resources: Claude rejected this account's sign-in; sign in to it again, then release it"
+      },
+      "blocked": "Ok(false)",
+      "dispatch": "Waiting for resources: Claude rejected this account's sign-in; sign in to it again, then release it",
+      "after the dispatch": {
+        "transport": "Claude rejected this account's sign-in; sign in to it again, then release it",
+        "queue": "Claude rejected this account's sign-in; sign in to it again, then release it",
+        "handoff": "Claude rejected this account's sign-in; sign in to it again, then release it",
+        "revival": "Waiting for resources: Claude rejected this account's sign-in; sign in to it again, then release it"
+      },
+      "stored": "Some((VerificationRequired, \"unknown_login_rejected\", 1))"
+    },
+    "never loaded": {
+      "gates": {
+        "transport": "account controls are loading",
+        "queue": "account controls are loading",
+        "handoff": "account controls are loading",
+        "revival": "Waiting for resources: account controls are loading"
+      },
+      "blocked": "Ok(false)",
+      "dispatch": null,
+      "after the dispatch": {
+        "transport": null,
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "stored": "None"
+    },
+    "never loaded, blocked": {
+      "gates": {
+        "transport": "account controls are loading",
+        "queue": "account controls are loading",
+        "handoff": "account controls are loading",
+        "revival": "Waiting for resources: account controls are loading"
+      },
+      "blocked": "Ok(true)",
+      "dispatch": "Waiting for resources: this account is blocked by its owner",
+      "after the dispatch": {
+        "transport": "this account is blocked by its owner",
+        "queue": "this account is blocked by its owner",
+        "handoff": "this account is blocked by its owner",
+        "revival": "Waiting for resources: this account is blocked by its owner"
+      },
+      "stored": "Some((Blocked, \"test\", 1))"
+    },
+    "unreadable": {
+      "gates": {
+        "transport": "account controls are loading",
+        "queue": "account controls are loading",
+        "handoff": "account controls are loading",
+        "revival": "Waiting for resources: account controls are loading"
+      },
+      "blocked": "Err(\"unavailable\")",
+      "dispatch": "Waiting for resources: account controls are unavailable",
+      "after the dispatch": {
+        "transport": "account controls are loading",
+        "queue": "account controls are loading",
+        "handoff": "account controls are loading",
+        "revival": "Waiting for resources: account controls are loading"
+      },
+      "stored": "unreadable"
+    },
+    "unreadable, blocked": {
+      "gates": {
+        "transport": "account controls are loading",
+        "queue": "account controls are loading",
+        "handoff": "account controls are loading",
+        "revival": "Waiting for resources: account controls are loading"
+      },
+      "blocked": "Err(\"unavailable\")",
+      "dispatch": "Waiting for resources: account controls are unavailable",
+      "after the dispatch": {
+        "transport": "account controls are loading",
+        "queue": "account controls are loading",
+        "handoff": "account controls are loading",
+        "revival": "Waiting for resources: account controls are loading"
+      },
+      "stored": "unreadable"
+    },
+    "readable again": {
+      "gates": {
+        "transport": null,
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "blocked": "Ok(false)",
+      "dispatch": null,
+      "after the dispatch": {
+        "transport": null,
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "stored": "None"
+    },
+    "unknown state": {
+      "gates": {
+        "transport": "account controls are loading",
+        "queue": "account controls are loading",
+        "handoff": "account controls are loading",
+        "revival": "Waiting for resources: account controls are loading"
+      },
+      "blocked": "Err(\"unavailable\")",
+      "dispatch": "Waiting for resources: account controls are unavailable",
+      "after the dispatch": {
+        "transport": "account controls are loading",
+        "queue": "account controls are loading",
+        "handoff": "account controls are loading",
+        "revival": "Waiting for resources: account controls are loading"
+      },
+      "stored": "unreadable"
+    },
+    "ok lost": {
+      "gates": {
+        "transport": null,
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "blocked": "Ok(false)",
+      "dispatch": null,
+      "after the dispatch": {
+        "transport": null,
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "stored": "None"
+    },
+    "blocked lost": {
+      "gates": {
+        "transport": "this account is blocked by its owner",
+        "queue": "this account is blocked by its owner",
+        "handoff": "this account is blocked by its owner",
+        "revival": "Waiting for resources: this account is blocked by its owner"
+      },
+      "blocked": "Ok(true)",
+      "dispatch": "Waiting for resources: this account is blocked by its owner",
+      "after the dispatch": {
+        "transport": "this account is blocked by its owner",
+        "queue": "this account is blocked by its owner",
+        "handoff": "this account is blocked by its owner",
+        "revival": "Waiting for resources: this account is blocked by its owner"
+      },
+      "stored": "None"
+    },
+    "signal pending": {
+      "gates": {
+        "transport": "a backend signal of this account is being recorded",
+        "queue": "a backend signal of this account is being recorded",
+        "handoff": "a backend signal of this account is being recorded",
+        "revival": "Waiting for resources: a backend signal of this account is being recorded"
+      },
+      "blocked": "Ok(false)",
+      "dispatch": "Waiting for resources: a backend signal of this account is being recorded",
+      "after the dispatch": {
+        "transport": "a backend signal of this account is being recorded",
+        "queue": "a backend signal of this account is being recorded",
+        "handoff": "a backend signal of this account is being recorded",
+        "revival": "Waiting for resources: a backend signal of this account is being recorded"
+      },
+      "stored": "None"
+    },
+    "signal recorded": {
+      "gates": {
+        "transport": null,
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "blocked": "Ok(false)",
+      "dispatch": null,
+      "after the dispatch": {
+        "transport": null,
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "stored": "None"
+    },
+    "restore not dealt with": {
+      "gates": {
+        "transport": "account controls are loading",
+        "queue": "account controls are loading",
+        "handoff": "account controls are loading",
+        "revival": "Waiting for resources: account controls are loading"
+      },
+      "blocked": "Ok(false)",
+      "dispatch": "Waiting for resources: account controls are loading",
+      "after the dispatch": {
+        "transport": "account controls are loading",
+        "queue": "account controls are loading",
+        "handoff": "account controls are loading",
+        "revival": "Waiting for resources: account controls are loading"
+      },
+      "stored": "None"
+    },
+    "not admitted": {
+      "gates": {
+        "transport": null,
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "blocked": "Ok(false)",
+      "dispatch": null,
+      "after the dispatch": {
+        "transport": null,
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "stored": "None"
+    }
+  },
+  "antigravity": {
+    "nothing stored": {
+      "gates": {
+        "transport": null,
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "blocked": "Ok(false)",
+      "dispatch": null,
+      "after the dispatch": {
+        "transport": null,
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "stored": "None"
+    },
+    "ok": {
+      "gates": {
+        "transport": null,
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "blocked": "Ok(false)",
+      "dispatch": null,
+      "after the dispatch": {
+        "transport": null,
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "stored": "Some((Ok, \"test\", 1))"
+    },
+    "verification_required": {
+      "gates": {
+        "transport": "Google asks to verify this Antigravity account",
+        "queue": "Google asks to verify this Antigravity account",
+        "handoff": "Google asks to verify this Antigravity account",
+        "revival": "Waiting for resources: Google asks to verify this Antigravity account"
+      },
+      "blocked": "Ok(false)",
+      "dispatch": "Waiting for resources: Google asks to verify this Antigravity account",
+      "after the dispatch": {
+        "transport": "Google asks to verify this Antigravity account",
+        "queue": "Google asks to verify this Antigravity account",
+        "handoff": "Google asks to verify this Antigravity account",
+        "revival": "Waiting for resources: Google asks to verify this Antigravity account"
+      },
+      "stored": "Some((VerificationRequired, \"test\", 1))"
+    },
+    "location_unsupported": {
+      "gates": {
+        "transport": "Google refused this Antigravity account from the runtime Machine's location",
+        "queue": "Google refused this Antigravity account from the runtime Machine's location",
+        "handoff": "Google refused this Antigravity account from the runtime Machine's location",
+        "revival": "Waiting for resources: Google refused this Antigravity account from the runtime Machine's location"
+      },
+      "blocked": "Ok(false)",
+      "dispatch": "Waiting for resources: Google refused this Antigravity account from the runtime Machine's location",
+      "after the dispatch": {
+        "transport": "Google refused this Antigravity account from the runtime Machine's location",
+        "queue": "Google refused this Antigravity account from the runtime Machine's location",
+        "handoff": "Google refused this Antigravity account from the runtime Machine's location",
+        "revival": "Waiting for resources: Google refused this Antigravity account from the runtime Machine's location"
+      },
+      "stored": "Some((LocationUnsupported, \"test\", 1))"
+    },
+    "rate_limited": {
+      "gates": {
+        "transport": null,
+        "queue": "this Antigravity account is rate-limited until 1970-01-01 00:16 UTC",
+        "handoff": "this Antigravity account is rate-limited until 1970-01-01 00:16 UTC",
+        "revival": "Waiting for resources: this Antigravity account is rate-limited until 1970-01-01 00:16 UTC"
+      },
+      "blocked": "Ok(false)",
+      "dispatch": "Waiting for resources: this Antigravity account is rate-limited until 1970-01-01 00:16 UTC",
+      "after the dispatch": {
+        "transport": null,
+        "queue": "this Antigravity account is rate-limited until 1970-01-01 00:16 UTC",
+        "handoff": "this Antigravity account is rate-limited until 1970-01-01 00:16 UTC",
+        "revival": "Waiting for resources: this Antigravity account is rate-limited until 1970-01-01 00:16 UTC"
+      },
+      "stored": "Some((RateLimited, \"test\", 1))"
+    },
+    "suspended": {
+      "gates": {
+        "transport": "Google reported this Antigravity account as suspended",
+        "queue": "Google reported this Antigravity account as suspended",
+        "handoff": "Google reported this Antigravity account as suspended",
+        "revival": "Waiting for resources: Google reported this Antigravity account as suspended"
+      },
+      "blocked": "Ok(false)",
+      "dispatch": "Waiting for resources: Google reported this Antigravity account as suspended",
+      "after the dispatch": {
+        "transport": "Google reported this Antigravity account as suspended",
+        "queue": "Google reported this Antigravity account as suspended",
+        "handoff": "Google reported this Antigravity account as suspended",
+        "revival": "Waiting for resources: Google reported this Antigravity account as suspended"
+      },
+      "stored": "Some((Suspended, \"test\", 1))"
+    },
+    "blocked": {
+      "gates": {
+        "transport": "this Antigravity account is blocked by its owner",
+        "queue": "this Antigravity account is blocked by its owner",
+        "handoff": "this Antigravity account is blocked by its owner",
+        "revival": "Waiting for resources: this Antigravity account is blocked by its owner"
+      },
+      "blocked": "Ok(true)",
+      "dispatch": "Waiting for resources: this Antigravity account is blocked by its owner",
+      "after the dispatch": {
+        "transport": "this Antigravity account is blocked by its owner",
+        "queue": "this Antigravity account is blocked by its owner",
+        "handoff": "this Antigravity account is blocked by its owner",
+        "revival": "Waiting for resources: this Antigravity account is blocked by its owner"
+      },
+      "stored": "Some((Blocked, \"test\", 1))"
+    },
+    "unknown_refusal": {
+      "gates": {
+        "transport": "Google's outcome of the last turn could not be proven",
+        "queue": "Google's outcome of the last turn could not be proven",
+        "handoff": "Google's outcome of the last turn could not be proven",
+        "revival": "Waiting for resources: Google's outcome of the last turn could not be proven"
+      },
+      "blocked": "Ok(false)",
+      "dispatch": "Waiting for resources: Google's outcome of the last turn could not be proven",
+      "after the dispatch": {
+        "transport": "Google's outcome of the last turn could not be proven",
+        "queue": "Google's outcome of the last turn could not be proven",
+        "handoff": "Google's outcome of the last turn could not be proven",
+        "revival": "Waiting for resources: Google's outcome of the last turn could not be proven"
+      },
+      "stored": "Some((UnknownRefusal, \"test\", 1))"
+    },
+    "needs_attention": {
+      "gates": {
+        "transport": "this Antigravity account needs the owner's attention",
+        "queue": "this Antigravity account needs the owner's attention",
+        "handoff": "this Antigravity account needs the owner's attention",
+        "revival": "Waiting for resources: this Antigravity account needs the owner's attention"
+      },
+      "blocked": "Ok(false)",
+      "dispatch": "Waiting for resources: this Antigravity account needs the owner's attention",
+      "after the dispatch": {
+        "transport": "this Antigravity account needs the owner's attention",
+        "queue": "this Antigravity account needs the owner's attention",
+        "handoff": "this Antigravity account needs the owner's attention",
+        "revival": "Waiting for resources: this Antigravity account needs the owner's attention"
+      },
+      "stored": "Some((NeedsAttention, \"test\", 1))"
+    },
+    "limit without an end": {
+      "gates": {
+        "transport": null,
+        "queue": "this Antigravity account is rate-limited until an unknown time",
+        "handoff": "this Antigravity account is rate-limited until an unknown time",
+        "revival": "Waiting for resources: this Antigravity account is rate-limited until an unknown time"
+      },
+      "blocked": "Ok(false)",
+      "dispatch": "Waiting for resources: this Antigravity account is rate-limited until an unknown time",
+      "after the dispatch": {
+        "transport": null,
+        "queue": "this Antigravity account is rate-limited until an unknown time",
+        "handoff": "this Antigravity account is rate-limited until an unknown time",
+        "revival": "Waiting for resources: this Antigravity account is rate-limited until an unknown time"
+      },
+      "stored": "Some((RateLimited, \"test\", 1))"
+    },
+    "limit ended": {
+      "gates": {
+        "transport": null,
+        "queue": null,
+        "handoff": "the account's rate limit ended; send again",
+        "revival": null
+      },
+      "blocked": "Ok(false)",
+      "dispatch": null,
+      "after the dispatch": {
+        "transport": null,
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "stored": "Some((Ok, \"rate_limit_ended\", 2))"
+    },
+    "limit ended, holds off": {
+      "gates": {
+        "transport": null,
+        "queue": null,
+        "handoff": "the account's rate limit ended; send again",
+        "revival": null
+      },
+      "blocked": "Ok(false)",
+      "dispatch": null,
+      "after the dispatch": {
+        "transport": null,
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "stored": "Some((Ok, \"rate_limit_ended\", 2))"
+    },
+    "never loaded": {
+      "gates": {
+        "transport": "account controls are loading",
+        "queue": "account controls are loading",
+        "handoff": "account controls are loading",
+        "revival": "Waiting for resources: account controls are loading"
+      },
+      "blocked": "Ok(false)",
+      "dispatch": null,
+      "after the dispatch": {
+        "transport": null,
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "stored": "None"
+    },
+    "never loaded, blocked": {
+      "gates": {
+        "transport": "account controls are loading",
+        "queue": "account controls are loading",
+        "handoff": "account controls are loading",
+        "revival": "Waiting for resources: account controls are loading"
+      },
+      "blocked": "Ok(true)",
+      "dispatch": "Waiting for resources: this Antigravity account is blocked by its owner",
+      "after the dispatch": {
+        "transport": "this Antigravity account is blocked by its owner",
+        "queue": "this Antigravity account is blocked by its owner",
+        "handoff": "this Antigravity account is blocked by its owner",
+        "revival": "Waiting for resources: this Antigravity account is blocked by its owner"
+      },
+      "stored": "Some((Blocked, \"test\", 1))"
+    },
+    "unreadable": {
+      "gates": {
+        "transport": "account controls are loading",
+        "queue": "account controls are loading",
+        "handoff": "account controls are loading",
+        "revival": "Waiting for resources: account controls are loading"
+      },
+      "blocked": "Err(\"unavailable\")",
+      "dispatch": "Waiting for resources: account controls are unavailable",
+      "after the dispatch": {
+        "transport": "account controls are loading",
+        "queue": "account controls are loading",
+        "handoff": "account controls are loading",
+        "revival": "Waiting for resources: account controls are loading"
+      },
+      "stored": "unreadable"
+    },
+    "unreadable, blocked": {
+      "gates": {
+        "transport": "account controls are loading",
+        "queue": "account controls are loading",
+        "handoff": "account controls are loading",
+        "revival": "Waiting for resources: account controls are loading"
+      },
+      "blocked": "Err(\"unavailable\")",
+      "dispatch": "Waiting for resources: account controls are unavailable",
+      "after the dispatch": {
+        "transport": "account controls are loading",
+        "queue": "account controls are loading",
+        "handoff": "account controls are loading",
+        "revival": "Waiting for resources: account controls are loading"
+      },
+      "stored": "unreadable"
+    },
+    "readable again": {
+      "gates": {
+        "transport": null,
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "blocked": "Ok(false)",
+      "dispatch": null,
+      "after the dispatch": {
+        "transport": null,
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "stored": "None"
+    },
+    "unknown state": {
+      "gates": {
+        "transport": "account controls are loading",
+        "queue": "account controls are loading",
+        "handoff": "account controls are loading",
+        "revival": "Waiting for resources: account controls are loading"
+      },
+      "blocked": "Err(\"unavailable\")",
+      "dispatch": "Waiting for resources: account controls are unavailable",
+      "after the dispatch": {
+        "transport": "account controls are loading",
+        "queue": "account controls are loading",
+        "handoff": "account controls are loading",
+        "revival": "Waiting for resources: account controls are loading"
+      },
+      "stored": "unreadable"
+    },
+    "ok lost": {
+      "gates": {
+        "transport": null,
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "blocked": "Ok(false)",
+      "dispatch": null,
+      "after the dispatch": {
+        "transport": null,
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "stored": "None"
+    },
+    "blocked lost": {
+      "gates": {
+        "transport": "this Antigravity account is blocked by its owner",
+        "queue": "this Antigravity account is blocked by its owner",
+        "handoff": "this Antigravity account is blocked by its owner",
+        "revival": "Waiting for resources: this Antigravity account is blocked by its owner"
+      },
+      "blocked": "Ok(true)",
+      "dispatch": "Waiting for resources: this Antigravity account is blocked by its owner",
+      "after the dispatch": {
+        "transport": "this Antigravity account is blocked by its owner",
+        "queue": "this Antigravity account is blocked by its owner",
+        "handoff": "this Antigravity account is blocked by its owner",
+        "revival": "Waiting for resources: this Antigravity account is blocked by its owner"
+      },
+      "stored": "None"
+    },
+    "signal pending": {
+      "gates": {
+        "transport": "a backend signal of this account is being recorded",
+        "queue": "a backend signal of this account is being recorded",
+        "handoff": "a backend signal of this account is being recorded",
+        "revival": "Waiting for resources: a backend signal of this account is being recorded"
+      },
+      "blocked": "Ok(false)",
+      "dispatch": "Waiting for resources: a backend signal of this account is being recorded",
+      "after the dispatch": {
+        "transport": "a backend signal of this account is being recorded",
+        "queue": "a backend signal of this account is being recorded",
+        "handoff": "a backend signal of this account is being recorded",
+        "revival": "Waiting for resources: a backend signal of this account is being recorded"
+      },
+      "stored": "None"
+    },
+    "signal recorded": {
+      "gates": {
+        "transport": null,
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "blocked": "Ok(false)",
+      "dispatch": null,
+      "after the dispatch": {
+        "transport": null,
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "stored": "None"
+    },
+    "restore not dealt with": {
+      "gates": {
+        "transport": null,
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "blocked": "Ok(false)",
+      "dispatch": null,
+      "after the dispatch": {
+        "transport": null,
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "stored": "None"
+    },
+    "not admitted": {
+      "gates": {
+        "transport": null,
+        "queue": "this Antigravity account is not admitted (accounts.antigravity_admitted)",
+        "handoff": "this Antigravity account is not admitted (accounts.antigravity_admitted)",
+        "revival": "Waiting for resources: this Antigravity account is not admitted (accounts.antigravity_admitted)"
+      },
+      "blocked": "Ok(false)",
+      "dispatch": "Waiting for resources: this Antigravity account is not admitted (accounts.antigravity_admitted)",
+      "after the dispatch": {
+        "transport": null,
+        "queue": "this Antigravity account is not admitted (accounts.antigravity_admitted)",
+        "handoff": "this Antigravity account is not admitted (accounts.antigravity_admitted)",
+        "revival": "Waiting for resources: this Antigravity account is not admitted (accounts.antigravity_admitted)"
+      },
+      "stored": "None"
+    }
+  },
+  "codex": {
+    "nothing stored": {
+      "gates": {
+        "transport": null,
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "blocked": "Ok(false)",
+      "dispatch": null,
+      "after the dispatch": {
+        "transport": null,
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "stored": "None"
+    },
+    "ok": {
+      "gates": {
+        "transport": null,
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "blocked": "Ok(false)",
+      "dispatch": null,
+      "after the dispatch": {
+        "transport": null,
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "stored": "Some((Ok, \"test\", 1))"
+    },
+    "verification_required": {
+      "gates": {
+        "transport": "this account requires verification",
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "blocked": "Ok(false)",
+      "dispatch": null,
+      "after the dispatch": {
+        "transport": "this account requires verification",
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "stored": "Some((VerificationRequired, \"test\", 1))"
+    },
+    "location_unsupported": {
+      "gates": {
+        "transport": "this account is unavailable from this Machine's location",
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "blocked": "Ok(false)",
+      "dispatch": null,
+      "after the dispatch": {
+        "transport": "this account is unavailable from this Machine's location",
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "stored": "Some((LocationUnsupported, \"test\", 1))"
+    },
+    "rate_limited": {
+      "gates": {
+        "transport": null,
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "blocked": "Ok(false)",
+      "dispatch": null,
+      "after the dispatch": {
+        "transport": null,
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "stored": "Some((RateLimited, \"test\", 1))"
+    },
+    "suspended": {
+      "gates": {
+        "transport": "this account is suspended",
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "blocked": "Ok(false)",
+      "dispatch": null,
+      "after the dispatch": {
+        "transport": "this account is suspended",
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "stored": "Some((Suspended, \"test\", 1))"
+    },
+    "blocked": {
+      "gates": {
+        "transport": "this account is blocked by its owner",
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "blocked": "Ok(true)",
+      "dispatch": null,
+      "after the dispatch": {
+        "transport": "this account is blocked by its owner",
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "stored": "Some((Blocked, \"test\", 1))"
+    },
+    "unknown_refusal": {
+      "gates": {
+        "transport": "this account's last refusal could not be classified",
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "blocked": "Ok(false)",
+      "dispatch": null,
+      "after the dispatch": {
+        "transport": "this account's last refusal could not be classified",
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "stored": "Some((UnknownRefusal, \"test\", 1))"
+    },
+    "needs_attention": {
+      "gates": {
+        "transport": "this account needs the owner's attention",
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "blocked": "Ok(false)",
+      "dispatch": null,
+      "after the dispatch": {
+        "transport": "this account needs the owner's attention",
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "stored": "Some((NeedsAttention, \"test\", 1))"
+    },
+    "limit without an end": {
+      "gates": {
+        "transport": null,
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "blocked": "Ok(false)",
+      "dispatch": null,
+      "after the dispatch": {
+        "transport": null,
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "stored": "Some((RateLimited, \"test\", 1))"
+    },
+    "limit ended": {
+      "gates": {
+        "transport": null,
+        "queue": null,
+        "handoff": "the account's rate limit ended; send again",
+        "revival": null
+      },
+      "blocked": "Ok(false)",
+      "dispatch": null,
+      "after the dispatch": {
+        "transport": null,
+        "queue": null,
+        "handoff": "the account's rate limit ended; send again",
+        "revival": null
+      },
+      "stored": "Some((RateLimited, \"test\", 1))"
+    },
+    "limit ended, holds off": {
+      "gates": {
+        "transport": null,
+        "queue": null,
+        "handoff": "the account's rate limit ended; send again",
+        "revival": null
+      },
+      "blocked": "Ok(false)",
+      "dispatch": null,
+      "after the dispatch": {
+        "transport": null,
+        "queue": null,
+        "handoff": "the account's rate limit ended; send again",
+        "revival": null
+      },
+      "stored": "Some((RateLimited, \"test\", 1))"
+    },
+    "never loaded": {
+      "gates": {
+        "transport": "account controls are loading",
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "blocked": "Ok(false)",
+      "dispatch": null,
+      "after the dispatch": {
+        "transport": "account controls are loading",
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "stored": "None"
+    },
+    "never loaded, blocked": {
+      "gates": {
+        "transport": "account controls are loading",
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "blocked": "Ok(true)",
+      "dispatch": null,
+      "after the dispatch": {
+        "transport": "account controls are loading",
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "stored": "Some((Blocked, \"test\", 1))"
+    },
+    "unreadable": {
+      "gates": {
+        "transport": "account controls are loading",
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "blocked": "Err(\"unavailable\")",
+      "dispatch": null,
+      "after the dispatch": {
+        "transport": "account controls are loading",
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "stored": "unreadable"
+    },
+    "unreadable, blocked": {
+      "gates": {
+        "transport": "account controls are loading",
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "blocked": "Err(\"unavailable\")",
+      "dispatch": null,
+      "after the dispatch": {
+        "transport": "account controls are loading",
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "stored": "unreadable"
+    },
+    "readable again": {
+      "gates": {
+        "transport": null,
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "blocked": "Ok(false)",
+      "dispatch": null,
+      "after the dispatch": {
+        "transport": null,
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "stored": "None"
+    },
+    "unknown state": {
+      "gates": {
+        "transport": "account controls are loading",
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "blocked": "Err(\"unavailable\")",
+      "dispatch": null,
+      "after the dispatch": {
+        "transport": "account controls are loading",
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "stored": "unreadable"
+    },
+    "ok lost": {
+      "gates": {
+        "transport": null,
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "blocked": "Ok(false)",
+      "dispatch": null,
+      "after the dispatch": {
+        "transport": null,
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "stored": "None"
+    },
+    "blocked lost": {
+      "gates": {
+        "transport": "this account is blocked by its owner",
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "blocked": "Ok(true)",
+      "dispatch": null,
+      "after the dispatch": {
+        "transport": "this account is blocked by its owner",
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "stored": "None"
+    },
+    "signal pending": {
+      "gates": {
+        "transport": "a backend signal of this account is being recorded",
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "blocked": "Ok(false)",
+      "dispatch": null,
+      "after the dispatch": {
+        "transport": "a backend signal of this account is being recorded",
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "stored": "None"
+    },
+    "signal recorded": {
+      "gates": {
+        "transport": null,
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "blocked": "Ok(false)",
+      "dispatch": null,
+      "after the dispatch": {
+        "transport": null,
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "stored": "None"
+    },
+    "restore not dealt with": {
+      "gates": {
+        "transport": null,
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "blocked": "Ok(false)",
+      "dispatch": null,
+      "after the dispatch": {
+        "transport": null,
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "stored": "None"
+    },
+    "not admitted": {
+      "gates": {
+        "transport": null,
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "blocked": "Ok(false)",
+      "dispatch": null,
+      "after the dispatch": {
+        "transport": null,
+        "queue": null,
+        "handoff": null,
+        "revival": null
+      },
+      "stored": "None"
+    }
+  },
+  "machine": {
+    "ok": {
+      "sent": [],
+      "stop confirmed": false,
+      "stop confirmed after the release": false
+    },
+    "verification_required": {
+      "sent": [],
+      "stop confirmed": false,
+      "stop confirmed after the release": false
+    },
+    "location_unsupported": {
+      "sent": [],
+      "stop confirmed": false,
+      "stop confirmed after the release": false
+    },
+    "rate_limited": {
+      "sent": [],
+      "stop confirmed": false,
+      "stop confirmed after the release": false
+    },
+    "suspended": {
+      "sent": [
+        "stop",
+        "admit"
+      ],
+      "stop confirmed": true,
+      "stop confirmed after the release": false
+    },
+    "blocked": {
+      "sent": [
+        "stop",
+        "admit"
+      ],
+      "stop confirmed": true,
+      "stop confirmed after the release": false
+    },
+    "unknown_refusal": {
+      "sent": [],
+      "stop confirmed": false,
+      "stop confirmed after the release": false
+    },
+    "needs_attention": {
+      "sent": [
+        "stop",
+        "admit"
+      ],
+      "stop confirmed": true,
+      "stop confirmed after the release": false
+    }
+  }
+}

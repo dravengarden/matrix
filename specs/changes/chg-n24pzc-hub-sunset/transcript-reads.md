@@ -1,3 +1,108 @@
+# The transcript switch (Stage 6)
+
+## Plan
+
+State of 2026-12-24, on top of `19ffec329`. The rules are in "Moving a transcript"
+and "Worker output of a moved session" of [spec.md](spec.md). This section says what
+exists, what is missing and in which order it is built.
+
+**Nothing here is in effect.** `READER` is 5 and `WRITES` does not name format 11,
+so every way into the ledger refuses. No release raises either in this slice.
+
+### What exists
+
+| Part | Where |
+| --- | --- |
+| Tables, writer, durable worker positions | `transcript/sqlite.rs`, `transcript/writer.rs` |
+| Ownership: `importing=0` in the ledger decides, a mark in the main Store closes the old rows | `transcript/import.rs`, `store/transcripts.rs` |
+| Copy in steps of 1 MiB, comparison by digest, the deciding commit | `import::copy`, `import::finish` |
+| One writer for the output of a moved session, with pause, hold, Clear and fork | `store_writer/moved_lane.rs`, `src/core/moved_output.rs` |
+| Effects in the main Store after a commit, catch-up at a start | `moved_rows.rs` |
+| Reads of a moved session | The tables below, except the gaps |
+
+### What is missing
+
+| | Gap | Why it blocks |
+| --- | --- | --- |
+| 1 | A session can only be moved for the next start. The queue, the Hub and the holds for forks learn of it at a start | A move while the Controller runs would have two writers |
+| 2 | `finish` reads the whole transcript twice under the session's gate. The largest live one has 68 MB. The connection of a Machine waits at that gate when the session's worker sends anything | It would hold up all sessions of that Machine |
+| 3 | The conditions for a move (idle, position of the worker known, no fork, no Clear) and the open rows are not collected anywhere | `finish` trusts its caller |
+| 4 | No command and no status. The check exists: `matrix transcript-check` | |
+| 5 | No way back | |
+| 6 | Done: `transcript_source::MOVABLE` is the list of providers a release may move. It names `codex` only | |
+| 7 | `TranscriptTables` are installed in tests only, and the collector of images is not connected to the ledger | |
+| 8 | Done: the anchor reads ask the ledger for a moved session. When it cannot answer, an anchor counts as unknown, not as missing | |
+| 9 | Done: an advance to another agent is refused for a moved session, when it is planned and when it is committed | |
+| 10 | Rows of a purged session stay in the ledger | Data that the owner deleted |
+| 11 | The owner cannot delete a held session whose history stays broken | See the open list in spec.md |
+| 12 | The echo test that the guard in `moved_rows.rs` waits for | `READER` cannot reach 11 before |
+| 13 | Every Machine with moved sessions needs `Frame::Replay` and the snapshot answer | A pause could last until the next connection |
+
+### The move of one session
+
+1. **Check**, without writing anything: provider, transcript, reasons against a move.
+2. **Copy** in steps, without any gate and while the Hub goes on. The store queue
+   notes from the beginning of the copy which old sequences it writes.
+3. **Verify** the copy by reading all rows again, also without a gate.
+4. **Take the gate** of the session, check that it is idle, and let the store queue
+   set aside its writes for the session. All earlier ones are stored then.
+5. **Catch up.** Only rows after the verified end are copied and compared. When an
+   older row was changed, or too much is new, the move gives up here, the
+   writes that were set aside go to the main Store, and it starts again at 2, at most three times.
+6. **One commit decides.** Then the queue hands the session to its lane, the Hub
+   counts from the ledger, and the gate opens.
+
+An error before 6 leaves everything with the Hub. When nobody can say whether 6
+happened, the session is held, and the next start asks the ledger.
+
+### The way back
+
+The same with the sides exchanged. The rows go to `events` in steps while the mark
+still hides them, and are compared. Under the gate the lane writes its last commit and
+the rest is copied. The main Store then notes "returning" in the transaction that
+makes its rows complete, the ledger gives the session up in the commit that
+decides, and the note goes. After a crash the ledger tells which it is. A
+restored older ledger cannot bring the session back to it: the note is only
+written when the main Store has everything.
+
+A return is refused while a fork reads rows that the session has cleared since,
+because only the ledger has them.
+
+### Order by provider
+
+Possible, because each session moves alone. The Hub still owns the session, so
+**no transcript has to wait for the state of its session** (Stage 7). Forks work across
+both places: a fork reads its parent where the parent is.
+
+A release names the providers it may move, and refuses all others. A session counts
+with every provider it ever used. First Codex, then Antigravity, then the smaller
+ones, each in a release of its own. `claude-code`, `matrix-pi-anthropic` and
+`claude-deepseek` are not on the list before Stage 8.
+
+Live on 2026-12-24, content only:
+
+| Provider | Sessions | Rows | MB | Largest MB |
+| --- | --- | --- | --- | --- |
+| Codex | 807 | 287,514 | 396 | 24 |
+| Antigravity | 215 | 131,929 | 1,151 | 68 |
+| Claude Code | 266 | 139,255 | 200 | 9 |
+| All others | 44 | 3,479 | 11 | 1 |
+
+### What can go live before the switch
+
+- `matrix transcript-check`: counts and reasons per provider. It reads only.
+- The refusals of 6 and 9, and the reads of 8. They change nothing while no session has moved.
+
+All of these are on the branch `matrix/transcript-checks`.
+
+**What the switch itself needs from others.** The formats are one sequence, and
+reader N reads all up to N. So `READER` can reach 11 only in a release that also
+serves formats 6 to 10, among them the catalog (10). No released reader claims 10 or 11,
+so the two numbers could still be exchanged. That is not decided.
+
+`subagent_events` stay in the main Store in this slice and are written as today.
+Their second timeline in the ledger follows as a step of its own.
+
 # Queries of `events` and `transcript_anchors`
 
 Every query of the two tables outside `store/transcripts.rs`, as of the commit
