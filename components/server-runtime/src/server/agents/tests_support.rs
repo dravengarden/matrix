@@ -86,6 +86,14 @@ pub async fn deny_parent(state: &AppState, id: &str) -> (String, String) {
 
 /// The release of a Provider as its plugin describes it.
 pub(in crate::server) fn package(provider: &str) -> cowboy_provider_sdk::ProviderPackage {
+    changed_package(provider, &[])
+}
+
+/// The same with other values at these places of the description.
+pub(in crate::server) fn changed_package(
+    provider: &str,
+    changes: &[(&str, serde_json::Value)],
+) -> cowboy_provider_sdk::ProviderPackage {
     let raw = match provider {
         "claude-code" => include_str!("../../../../../plugins/claude-code/provider.json"),
         "matrix-pi-anthropic" => {
@@ -96,7 +104,12 @@ pub(in crate::server) fn package(provider: &str) -> cowboy_provider_sdk::Provide
         "codex" => include_str!("../../../../../plugins/codex/provider.json"),
         _ => unreachable!(),
     };
-    let source: cowboy_provider_sdk::StandardProviderSource = serde_json::from_str(raw).unwrap();
+    let mut source: serde_json::Value = serde_json::from_str(raw).unwrap();
+    for (place, value) in changes {
+        *source.pointer_mut(place).unwrap() = value.clone();
+    }
+    let source: cowboy_provider_sdk::StandardProviderSource =
+        serde_json::from_value(source).unwrap();
     cowboy_provider_sdk::build_package(source.compile().unwrap()).unwrap()
 }
 
@@ -165,7 +178,7 @@ pub(in crate::server) async fn seed(state: &AppState, provider: &str) -> Result<
     Ok((id, account.as_str().to_owned()))
 }
 
-pub(super) async fn identity(state: &AppState) -> Result<()> {
+pub(in crate::server) async fn identity(state: &AppState) -> Result<()> {
     let db = store(state)?;
     let method = catalog::method(&catalog::manifest(state, "codex")?)?;
     db.backfill_account_groups(OWNER_ID, |_| {

@@ -244,6 +244,13 @@ fn a_row_that_is_steered_or_withdrawn_does_not_leave() {
     ] {
         assert_eq!(decide(&state, refused), Err(Refusal::Steered));
     }
+    // An operation that has "a" does not let go of it for another row.
+    let steer = |id: &str| Command::Steer {
+        id: Some(id.into()),
+        operation: "op".into(),
+    };
+    assert_eq!(decide(&state, steer("b")), Err(Refusal::IdInUse));
+    assert_eq!(decide(&state, steer("a")).unwrap().state, state);
     let asked = decide(&state, RETRY).unwrap();
     assert_eq!((sends(&asked), asked.state.queue.len()), (0, 2));
     let sent = |outcome: &Outcome<State, Event, Effect>| {
