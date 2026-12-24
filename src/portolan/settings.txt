@@ -62,6 +62,7 @@ session_trigger:
 session_turn_budget:
 session_turn_grants:
 session_uncertain_effect_ack:
+session_waiting_moves:
 session_workflow_agent_identity:
 session_workflow_agent_policy:
 transcript_anchors.calls_since_admission

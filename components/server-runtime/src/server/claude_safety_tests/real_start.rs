@@ -26,6 +26,7 @@ use crate::server::capability_exposure::test_support::Fixture;
 use crate::server::home_admission_http::startup::OpenedHomeAdmission;
 use crate::server::persistence_lifetime::PersistenceLifetime;
 use crate::server::principal::tests::{open_with, state};
+use crate::server::session_actor::returning::Returns;
 use crate::server::startup_restore::locate_domains;
 use crate::server::transcript_moves::{Mover, TranscriptMoves};
 use crate::server::{RuntimeHealth, open_persistence, peer_notices, provider_accounts};
@@ -111,6 +112,12 @@ async fn serve_as(dir: &Path, machine: &Machine, moves: bool, actors: bool) -> H
         let effects = sessions.begin(&fixture.state, EffectHandlers::default());
         let effects = effects.await;
         home.service.start_actors(effects, shutdown.clone()).await;
+        let (state, gate) = (
+            &fixture.state,
+            crate::session_rows::Gate::new(Default::default()),
+        );
+        let returns = Returns::begin(state, Arc::clone(sessions), gate).await;
+        returns.unwrap();
     }
     let stops = (stop, shutdown, watch::channel(false).0);
     let writer = tokio::spawn(async {});

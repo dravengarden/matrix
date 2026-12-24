@@ -565,7 +565,7 @@
   },
   "components/server-runtime/src/server/client_commands/actor.rs": {
     "call:add_draft": 1,
-    "call:move_draft": 2,
+    "call:move_draft": 3,
     "call:release_actor_edit": 1
   },
   "components/server-runtime/src/server/client_commands/clear.rs": {
@@ -997,6 +997,11 @@
     "call:release_actor_edit": 1,
     "call:release_edit": 1
   },
+  "components/server-runtime/src/server/session_actor/returning.rs": {
+    "call:move_draft": 1,
+    "call:put_setting": 1,
+    "setting:SESSION_WAITING_MOVES_PREFIX": 1
+  },
   "components/server-runtime/src/server/session_actor/service.rs": {
     "call:admit_left_out": 1,
     "call:settle_actor_clears": 1
@@ -1419,6 +1424,7 @@
     "setting:SESSION_TURN_BUDGET_PREFIX": 3,
     "setting:SESSION_TURN_GRANTS_PREFIX": 3,
     "setting:SESSION_UNCERTAIN_EFFECT_ACK_PREFIX": 3,
+    "setting:SESSION_WAITING_MOVES_PREFIX": 3,
     "setting:SESSION_WORKFLOW_AGENT_IDENTITY_PREFIX": 3,
     "setting:SESSION_WORKFLOW_AGENT_POLICY_PREFIX": 3
   },
@@ -1487,6 +1493,7 @@
     "setting:SESSION_TURN_BUDGET_PREFIX": 1,
     "setting:SESSION_TURN_GRANTS_PREFIX": 1,
     "setting:SESSION_UNCERTAIN_EFFECT_ACK_PREFIX": 1,
+    "setting:SESSION_WAITING_MOVES_PREFIX": 1,
     "setting:SESSION_WORKFLOW_AGENT_IDENTITY_PREFIX": 1,
     "setting:SESSION_WORKFLOW_AGENT_POLICY_PREFIX": 1
   },

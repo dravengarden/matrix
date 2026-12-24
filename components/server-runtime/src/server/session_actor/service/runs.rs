@@ -95,6 +95,7 @@ impl SessionMoves {
             "refused": refused.map(|error| format!("{error:#}")),
             "providers": MOVABLE,
             "with_actors": shared.state.hub.actor_sessions().len(),
+            "waiting_drafts": shared.state.session_maintenance.returns.waiting(),
             "running": run.as_ref().is_some_and(|run| run.ended.is_none()),
             "run": run,
         })

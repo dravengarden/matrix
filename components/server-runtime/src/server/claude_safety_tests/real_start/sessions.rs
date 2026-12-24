@@ -11,6 +11,7 @@ use super::*;
 use crate::matrix_session_rules::session::Command as Rule;
 use crate::prompt_origin::RequestCaller;
 use crate::server::actor_commands::{ActorCommand, Answer};
+use crate::server::session_actor::returning::Draft;
 use crate::server::session_actor::service::runs::SessionMoves;
 use crate::session_rows::Gate as SessionGate;
 use crate::store::preferences::faults::KILL_AT;
@@ -59,8 +60,12 @@ async fn shifts(controller: &HubController, dir: &Path, to: &str) {
 
 /// The message IDs of what waits, for a client.
 fn items(controller: &HubController) -> [Vec<String>; 2] {
+    items_of(controller, MOVED)
+}
+
+fn items_of(controller: &HubController, session: &str) -> [Vec<String>; 2] {
     let (queue, drafts) = (controller.hub())
-        .queue_and_drafts(MOVED, |_| true)
+        .queue_and_drafts(session, |_| true)
         .expect("the session is there");
     [queue, drafts].map(|rows| rows.into_iter().filter_map(|row| row.cmid).collect())
 }
@@ -77,17 +82,21 @@ async fn seeded(dir: &Path, machine: &Machine) {
     controller.end(End::Release).await;
 }
 
-async fn prepared(dir: &Path, machine: &Machine) {
+/// The transcript is in the ledger, a draft is there, and with `paused` also a
+/// prompt that waits.
+async fn prepared(dir: &Path, machine: &Machine, paused: bool) {
     let controller = serve(dir, machine, true).await;
     shift(&controller, dir, "home").await;
     let hub = controller.hub();
     assert!(hub.ensure_resident(MOVED, "test").await.unwrap());
-    hub.set_paused(MOVED, true);
-    controller.submit(MOVED, "waits", "waits").await;
+    if paused {
+        hub.set_paused(MOVED, true);
+        controller.submit(MOVED, "waits", "waits").await;
+    }
     let draft = ("a draft".to_owned(), Some("draft".to_owned()));
     let caller = RequestCaller::Person;
     hub.add_draft(MOVED, draft.0, Vec::new(), draft.1, &caller);
-    assert_eq!(items(&controller), waiting());
+    assert_eq!(items(&controller)[1], waiting()[1]);
     assert!(hub.store_barrier().unwrap().await.unwrap().unwrap());
     controller.end(End::Release).await;
 }
@@ -137,7 +146,7 @@ fn a_session_stays_with_its_actor_over_restarts_and_comes_back() {
     let directory = tempfile::tempdir().unwrap();
     let (dir, machine) = (directory.path(), Machine::default());
     process(seeded(dir, &machine));
-    process(prepared(dir, &machine));
+    process(prepared(dir, &machine, true));
     process(async {
         let controller = runs(dir, &machine).await;
         assert!(!controller.hub().is_actor_session(MOVED));
@@ -252,7 +261,7 @@ fn a_kill_at_any_step_of_a_move_leaves_a_whole_session() {
         let directory = tempfile::tempdir().unwrap();
         let (dir, machine) = (directory.path(), Machine::default());
         process(seeded(dir, &machine));
-        process(prepared(dir, &machine));
+        process(prepared(dir, &machine, true));
         if to == "main" {
             process(async {
                 let controller = runs(dir, &machine).await;
@@ -286,4 +295,77 @@ fn a_kill_at_any_step_of_a_move_leaves_a_whole_session() {
         });
         gone(dir);
     }
+}
+
+/// Ask for the draft as a client does. Whether it has moved.
+async fn move_draft(controller: &HubController, from: &str, to: &str) -> bool {
+    let (state, hub) = (controller.state(), controller.hub());
+    let (_, drafts) = hub.queue_and_drafts(from, |_| true).unwrap();
+    let draft = Draft {
+        from: from.to_owned(),
+        draft: hub.actor_item(from, &drafts[0].id),
+        to: to.to_owned(),
+        caller: RequestCaller::Person,
+    };
+    let returns = state.session_maintenance.returns.get().unwrap();
+    returns.move_draft(state, draft).await.unwrap()
+}
+
+/// Only the Hub moves a draft between an actor's session and one of its own. The
+/// session comes back for it, after the turn that runs, also over a kill.
+#[test]
+fn a_draft_waits_for_the_end_of_a_turn_and_then_moves_in_the_hub() {
+    let directory = tempfile::tempdir().unwrap();
+    let (dir, machine) = (directory.path(), Machine::default());
+    process(seeded(dir, &machine));
+    process(prepared(dir, &machine, false));
+    let here = [Vec::new(), vec!["draft".to_owned()]];
+    let nothing: [Vec<String>; 2] = Default::default();
+    process(async {
+        let controller = runs(dir, &machine).await;
+        shifts(&controller, dir, "home").await;
+        controller.submit(MOVED, "turn", "turn").await;
+        let sent = machine.wait_for(1).await;
+        assert!(sent, "{}", controller.explain().await);
+        assert!(!move_draft(&controller, MOVED, OTHER).await);
+        // The second time is no second draft.
+        assert!(!move_draft(&controller, MOVED, OTHER).await);
+        assert_eq!(items(&controller)[1], here[1]);
+        assert!(controller.hub().is_actor_session(MOVED));
+        controller.end(End::Crash).await;
+    });
+    gone(dir);
+    process(async {
+        let controller = runs(dir, &machine).await;
+        let returns = &controller.state().session_maintenance.returns;
+        assert_eq!(returns.waiting().len(), 1);
+        nothing_leaves(&machine, 1).await;
+        assert!(controller.hub().is_actor_session(MOVED));
+        assert_eq!(items_of(&controller, OTHER), nothing);
+        machine.say(MOVED, "turn", "answer");
+        machine.finish(MOVED);
+        until("the draft moves", async || {
+            items_of(&controller, OTHER) == here
+        })
+        .await;
+        until("nothing waits", async || returns.waiting().is_empty()).await;
+        assert!(!controller.hub().is_actor_session(MOVED));
+        assert_eq!(items(&controller), nothing);
+        nothing_leaves(&machine, 1).await;
+        controller.end(End::Crash).await;
+    });
+    gone(dir);
+    process(async {
+        let controller = runs(dir, &machine).await;
+        assert_eq!(items_of(&controller, OTHER), here);
+        // Without a turn it moves at once, and the other way too.
+        shifts(&controller, dir, "home").await;
+        assert!(move_draft(&controller, OTHER, MOVED).await);
+        assert!(!controller.hub().is_actor_session(MOVED));
+        assert_eq!(items(&controller), here);
+        assert_eq!(items_of(&controller, OTHER), nothing);
+        nothing_leaves(&machine, 1).await;
+        controller.end(End::Release).await;
+    });
+    gone(dir);
 }

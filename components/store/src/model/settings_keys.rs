@@ -42,6 +42,9 @@ pub const SESSION_HELD_SENDS_PREFIX: &str = "session_held_sends:";
 /// Somebody asked to stop the running turn, and its end is not reported yet: a
 /// restart meanwhile did not cut the turn off. The session id follows.
 pub const SESSION_STOP_ASKED_PREFIX: &str = "session_stop_asked:";
+/// Drafts that move to or from another session as soon as this one is back from
+/// its actor. The session id follows.
+pub const SESSION_WAITING_MOVES_PREFIX: &str = "session_waiting_moves:";
 /// Explicit queue pause must survive a Controller restart.
 pub const SESSION_QUEUE_PAUSED_PREFIX: &str = "session_queue_paused:";
 /// Durable hibernation marker surviving Clear and Controller restarts; the session id follows.
@@ -244,6 +247,7 @@ pub const SESSION_STATE_PREFIXES: &[&str] = &[
     SESSION_WORKFLOW_AGENT_POLICY_PREFIX,
     SESSION_FAILURE_HOLD_PREFIX,
     SESSION_STOP_ASKED_PREFIX,
+    SESSION_WAITING_MOVES_PREFIX,
     SESSION_AUTOMATIC_RESTART_PREFIX,
     SESSION_CANCELLED_PROMPTS_PREFIX,
     SESSION_REMOVED_PROMPTS_PREFIX,
@@ -313,6 +317,7 @@ pub fn is_persisted_setting_key(key: &str) -> bool {
             SESSION_WORKFLOW_AGENT_POLICY_PREFIX,
             SESSION_FAILURE_HOLD_PREFIX,
             SESSION_STOP_ASKED_PREFIX,
+            SESSION_WAITING_MOVES_PREFIX,
             SESSION_AUTOMATIC_RESTART_PREFIX,
             SESSION_CANCELLED_PROMPTS_PREFIX,
             SESSION_REMOVED_PROMPTS_PREFIX,
@@ -389,6 +394,7 @@ pub fn examples() -> Vec<String> {
         format!("{SESSION_WORKFLOW_AGENT_POLICY_PREFIX}sess-1"),
         format!("{SESSION_FAILURE_HOLD_PREFIX}sess-1"),
         format!("{SESSION_STOP_ASKED_PREFIX}sess-1"),
+        format!("{SESSION_WAITING_MOVES_PREFIX}sess-1"),
         format!("{SESSION_AUTOMATIC_RESTART_PREFIX}sess-1"),
         format!("{SESSION_CANCELLED_PROMPTS_PREFIX}sess-1"),
         format!("{SESSION_REMOVED_PROMPTS_PREFIX}sess-1"),
@@ -439,6 +445,7 @@ mod tests {
             SESSION_TRIGGER_PREFIX,
             SESSION_FAILURE_HOLD_PREFIX,
             SESSION_STOP_ASKED_PREFIX,
+            SESSION_WAITING_MOVES_PREFIX,
             SESSION_AUTOMATIC_RESTART_PREFIX,
             SESSION_CANCELLED_PROMPTS_PREFIX,
             SESSION_REMOVED_PROMPTS_PREFIX,
