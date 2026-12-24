@@ -185,7 +185,7 @@ impl Hub {
             let context_allows = self.context_allows_dispatch(session_id, cmid.as_deref());
             duplicate = cmid
                 .as_deref()
-                .filter(|c| Self::prompt_already_accepted(s, c))
+                .filter(|c| Self::prompt_already_accepted(s, c) || self.was_removed(session_id, c))
                 .map(str::to_owned);
             let row = QueuedMessage {
                 id: self.next_qid(),
@@ -389,6 +389,7 @@ impl Hub {
                 .as_deref()
                 .filter(|c| {
                     Self::prompt_already_accepted(s, c)
+                        || self.was_removed(session_id, c)
                         || (wakeup.is_some() && self.wakeup_already_dispatched(session_id, s, c))
                 })
                 .map(str::to_owned);
@@ -551,20 +552,19 @@ impl Hub {
             let Some(s) = sessions.get_mut(session_id) else {
                 return false;
             };
-            let before = s.queue.len();
             let mut settled = Vec::new();
             let steered = &s.steer_reservations;
-            s.queue.retain(|m| {
-                if m.cmid.as_deref() == Some(cmid) && !steered.values().any(|r| r.row_id == m.id) {
-                    if crate::agent_model::is_runtime_ledger_notice_cmid(cmid) {
-                        settled.push((cmid.to_owned(), "owner_withdrawn".to_owned()));
-                    }
-                    false
-                } else {
-                    true
-                }
-            });
-            (before != s.queue.len(), settled)
+            let withdrawn: Vec<_> = s
+                .queue
+                .extract_if(.., |m| {
+                    m.cmid.as_deref() == Some(cmid) && !steered.values().any(|r| r.row_id == m.id)
+                })
+                .collect();
+            if !withdrawn.is_empty() && crate::agent_model::is_runtime_ledger_notice_cmid(cmid) {
+                settled.push((cmid.to_owned(), "owner_withdrawn".to_owned()));
+            }
+            self.note_removed(session_id, &withdrawn);
+            (!withdrawn.is_empty(), settled)
         };
         if removed {
             self.emit_pending_with_notice_ops(session_id, settled, Vec::new());
@@ -688,49 +688,6 @@ impl Hub {
     /// changing or re-persisting the queue. Confirmations are monotonic facts the
     /// sync client accepts from any patch, so the resending device retires its
     /// outbox entry instead of waiting out an acknowledgement timeout.
-    /// Capture `(queue, drafts, editing)` and assign the monotonic `queue:<sid>`
-    /// sync version under one `sync -> sessions` lock acquisition (matching
-    /// `sync_resync`'s lock order), so concurrent queue mutations and hold
-    /// changes can never publish older rows under a newer version.
-    pub(in crate::core) fn publish_pending_snapshot(
-        &self,
-        session_id: &str,
-        extra_confirmed: &[String],
-    ) {
-        let state = format!("queue:{session_id}");
-        let (version, value, confirmed) = {
-            let mut reg = self.inner.sync.lock();
-            let sessions = self.inner.sessions.lock();
-            let Some(s) = sessions.get(session_id) else {
-                return;
-            };
-            let entry = reg.entry(state.clone()).or_default();
-            entry.version += 1;
-            let version = entry.version;
-            let mut confirmed = Self::cmids_of(&s.queue, &s.drafts);
-            for cmid in extra_confirmed {
-                if !confirmed.iter().any(|existing| existing == cmid) {
-                    confirmed.push(cmid.clone());
-                }
-            }
-            let value = serde_json::json!({
-                "queue": &s.queue,
-                "drafts": &s.drafts,
-                "editing": &s.editing,
-                "editing_token": &s.editing_token,
-            });
-            (version, value, confirmed)
-        };
-        tracing::info!(target: "cowboy::oplog", op = "change", %state, version, confirmed = ?confirmed);
-        self.fanout(Outbound::SyncPatch {
-            state,
-            version,
-            value,
-            confirmed,
-            resync: false,
-        });
-    }
-
     pub(in crate::core) fn confirm_delivered(&self, session_id: &str, cmid: &str) {
         if self.is_delivery_proven_in_hub(session_id, cmid) {
             self.confirm_proven_delivery(session_id, cmid);
@@ -754,7 +711,8 @@ impl Hub {
         // Dispatch admission deduplicates execution but does not prove
         // delivery. Until a queue row or user echo owns the prompt, the
         // browser must retain its durable outbox (including attachments).
-        s.committed_parked_cmids.iter().any(|c| c == cmid)
+        self.was_removed(session_id, cmid)
+            || s.committed_parked_cmids.iter().any(|c| c == cmid)
             || s.dispatched_origins
                 .get(cmid)
                 .is_some_and(|rec| rec.undelivered_retired)

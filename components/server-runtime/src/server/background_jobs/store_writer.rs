@@ -9,7 +9,9 @@ use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::time::Duration;
 
 use super::super::*;
-use super::in_flight_writes::{fail_write_ack, store_write_ack_id, store_write_session_id};
+use super::in_flight_writes::{
+    fail_write_ack, refuse_queue_save, store_write_ack_id, store_write_session_id,
+};
 use super::{NonEventWriteOutcome, apply_non_event_write};
 
 mod dependencies;
@@ -838,6 +840,7 @@ impl PendingQueue {
                 "dropping write for a quarantined session (identity conflict or unknown Clear)"
             );
             fail_write_ack(&write, acks, QUARANTINED_WRITE_ERROR);
+            refuse_queue_save(&write, QUARANTINED_WRITE_ERROR);
             return None;
         }
         match write {
@@ -1113,6 +1116,18 @@ async fn close_lane(
     }
 }
 
+/// How long a batch with this write waits for one more. Rows of other sessions
+/// that keep coming could hold a batch open for seconds. A person waits for a
+/// save with a ticket, so its batch only takes what is there already.
+const fn batch_gap(write: &StoreWrite) -> Duration {
+    match write {
+        StoreWrite::UpdatePending {
+            ticket: Some(_), ..
+        } => Duration::ZERO,
+        _ => Duration::from_millis(10),
+    }
+}
+
 async fn write_until_closed(
     store: Store,
     mut rx: StoreReceiver,
@@ -1206,11 +1221,13 @@ async fn write_until_closed(
             .saturating_sub(queue.retained_items())
             .clamp(1, 256);
         let mut bytes = crate::core::estimated_store_write_bytes(&first);
+        let mut gap = batch_gap(&first);
         let mut batch = vec![first];
         while batch.len() < item_budget && bytes < byte_budget {
-            match tokio::time::timeout(Duration::from_millis(10), rx.recv_ready()).await {
+            match tokio::time::timeout(gap, rx.recv_ready()).await {
                 Ok(Some(write)) => {
                     bytes = bytes.saturating_add(crate::core::estimated_store_write_bytes(&write));
+                    gap = gap.min(batch_gap(&write));
                     batch.push(write);
                 }
                 Ok(None) | Err(_) => break,

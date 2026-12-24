@@ -603,6 +603,17 @@ async fn apply_non_event_write(
     let outcome = retry_store_write_classified(store, write).await;
     let succeeded = outcome == NonEventWriteOutcome::Committed;
     if let StoreWrite::UpdatePending {
+        ticket: Some(ticket),
+        ..
+    } = write
+    {
+        match outcome {
+            NonEventWriteOutcome::Committed => ticket.stored(),
+            NonEventWriteOutcome::RetryableFailure => ticket.unclear(),
+            _ => {}
+        }
+    }
+    if let StoreWrite::UpdatePending {
         ack_id: Some(id), ..
     } = write
         && let Some(acks) = acks
@@ -850,7 +861,7 @@ pub async fn apply_store_write(store: &Store, write: &StoreWrite) -> anyhow::Res
             consumed_wakeup,
             ..
         } => {
-            store
+            let there = store
                 .update_pending_consuming_wakeup(
                     session_id,
                     queue,
@@ -860,7 +871,11 @@ pub async fn apply_store_write(store: &Store, write: &StoreWrite) -> anyhow::Res
                     retired_dispatches,
                     *consumed_wakeup,
                 )
-                .await
+                .await?;
+            if !there {
+                in_flight_writes::refuse_queue_save(write, "its session is not in the Store");
+            }
+            Ok(())
         }
         StoreWrite::UpdatePendingInFlight { .. } | StoreWrite::MutateInFlightPrompts { .. } => {
             apply_in_flight_store_write(store, write).await

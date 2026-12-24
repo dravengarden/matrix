@@ -761,6 +761,57 @@ with its history.
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::a_clear_goes_on_after_restarts`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::a_worker_of_a_cleared_conversation_adds_nothing_after_a_restart`
 
+#### A message is queued when it is stored
+
+The Hub changes its queue first and saves it then. Until the save is stored, the
+app and the API see the rows that are stored, without a receipt for the new
+message, edit or removal. The queue value has `"saving": true` in that time. The
+app shows the message as "sending" from the moment it is sent, and while it reads
+`saving` it does not call the message unconfirmed after 60 seconds. An app that
+does not know the field keeps that deadline and may put the text into a draft in a
+long outage. A Controller that does not send the field gives the old behavior.
+This holds for sessions in the main Store and in the ledger.
+
+| What the store writer says of a save | What the Hub does |
+| --- | --- |
+| Stored | It shows the rows, sends the receipts, and lets the prompts leave that waited |
+| Refused for good | It takes the new messages out of the queue and saves the rest. The person gets the text back as unsent, with the reason. An edited row gets its stored text back, and the person is told and keeps the edit |
+| Nothing, or an attempt ended without an answer | Not a failure. It saves the same rows again after 250 ms, and later up to every 15 seconds |
+
+A message is called unsent only when no save that has it can be in the Store: a
+restart must not send what was called unsent. The Controller never sends a refused
+message by itself. The person sends it again under the same ID.
+
+A prompt goes to the dispatcher only after its own row or its handoff copy is
+stored. The same ID again gets the state of the first one, also when that one was
+sent, or when the person removed it: `session_removed_prompts:<id>` in `settings`
+keeps the last 64 removed IDs of a session.
+
+A crash before the save is stored loses the message in the Controller. The app has
+no receipt for it, so it still has the text and sends it again when it connects,
+as it does today. During a pending Clear or a pause of the ledger, saves of a moved
+session wait behind its rows, so its messages are "sending" for that long.
+
+A batch of the store writer that holds such a save takes only the writes that are
+there already. Before, output of other sessions could hold a batch open for up to
+256 writes.
+
+The Session actor needs none of this: one turn commits its rows and the effect that
+sends the prompt, and a repeated request is answered from the stored state.
+
+- Verified-by: `test:src/core/stored_queue_tests.rs::a_message_shows_as_queued_when_it_is_stored`
+- Verified-by: `test:src/core/stored_queue_tests.rs::no_prompt_leaves_before_it_is_stored`
+- Verified-by: `test:src/core/stored_queue_tests.rs::an_unknown_result_is_no_failure_and_the_rows_are_saved_again`
+- Verified-by: `test:src/core/stored_queue_tests.rs::a_message_is_not_told_as_unsent_while_a_restart_could_send_it`
+- Verified-by: `test:src/core/stored_queue_tests.rs::the_same_id_again_gets_the_state_of_the_first`
+- Verified-by: `test:src/core/stored_queue_tests.rs::a_refused_edit_is_told_and_the_message_stays`
+- Verified-by: `test:src/core/stored_queue_tests.rs::a_message_that_the_app_removed_is_not_queued_again`
+- Verified-by: `test:src/core/stored_queue_tests.rs::edits_and_removals_show_when_they_are_stored`
+- Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests/stored_rows.rs::a_message_that_the_store_refuses_is_told_as_unsent_and_never_leaves`
+- Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests/stored_rows.rs::a_message_does_not_wait_for_a_gap_in_the_output_of_others`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::a_crash_during_a_pending_clear_neither_hides_nor_repeats_a_message`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/session_actor.rs::a_repeated_request_is_answered_and_not_done_again`
+
 ### The Session actor
 
 Design of Stage 7. The [slices](#slices) that exist run in tests only. Numbers
@@ -3118,10 +3169,8 @@ queries that still go to `events` directly. A session that uses or used
 - The same Machines answer a request for a worker that they do not have with the
   session's current snapshot (same branch). Without that, a worker whose process
   dies during a pause keeps its session paused until the Machine connects again.
-- Before any session moves: a change of the queue waits in the lane behind rows
-  that the ledger does not take. If the Controller crashes in such an outage, or
-  before a Clear is finished, a message written since then is lost. The prompt API
-  does not confirm it, but the web app shows it as queued.
+- A message whose save may have been stored, in a session of which the Store takes
+  no more writes, stays "sending" until a restart.
 - A fork that the main Store records without a hold in the ledger is not repaired:
   its beginning cannot be read, and a fork of it is refused.
 - A Clear while the Controller does not know the worker of the session cannot name

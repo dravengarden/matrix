@@ -456,6 +456,7 @@ async fn attempt_other(
                 acks,
                 "durable write dropped after repeated foreign-key failures",
             );
+            refuse_queue_save(write, "its session is not in the Store");
             Attempt {
                 done: true,
                 dropped: store_write_session_id(write)
@@ -466,6 +467,7 @@ async fn attempt_other(
             }
         }
         NonEventWriteOutcome::TerminalFailure | NonEventWriteOutcome::SessionInsertConflict => {
+            refuse_queue_save(write, "the Store cannot hold it");
             let mut result = Attempt {
                 done: true,
                 ..Attempt::retry()

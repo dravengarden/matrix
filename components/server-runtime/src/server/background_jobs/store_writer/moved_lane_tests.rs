@@ -526,6 +526,7 @@ fn give_back(ack_id: u64) -> StoreWrite {
         require_claim_release: true,
         ack_id: Some(ack_id),
         consumed_wakeup: None,
+        ticket: None,
     }
 }
 

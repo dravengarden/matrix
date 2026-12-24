@@ -11,7 +11,7 @@ use super::{Controller as _, End};
 use crate::actor_ledger::Ledger;
 use crate::core::{
     Event, OUTPUT_LOST, OUTPUT_NOT_REPEATED as NOT_REPEATED, OUTPUT_NOT_STORED as NOT_STORED,
-    Status,
+    Outbound, Status,
 };
 use crate::product_auth::ProductPrincipal;
 use crate::prompt_origin::RequestCaller;
@@ -220,6 +220,13 @@ impl Scene {
     fn reason(&self) -> Option<String> {
         let info = self.controller.hub().session_info(MOVED);
         info.unwrap().meta.history_unavailable
+    }
+
+    /// Whether the app is told that rows of the queue still have to be stored.
+    fn saving(&self, session: &str) -> bool {
+        let patch = self.controller.hub().queue_resync(session);
+        matches!(patch, Some(Outbound::SyncPatch { value, .. })
+            if value.get("saving").is_some())
     }
 
     fn queued(&self, session: &str) -> usize {
@@ -985,7 +992,8 @@ async fn a_clear_that_the_ledger_delays(crashes: usize) {
         scene.refuses_copies().await;
         // Time for whatever would go out by itself.
         assert_eq!(scene.machine.settled().await.len(), 3);
-        assert_eq!(scene.queued(MOVED), 1);
+        assert_eq!(scene.queued(MOVED), 0, "not stored, so not shown as queued");
+        assert!(scene.saving(MOVED));
         assert_eq!(scene.stored(MOVED, old[0]).await, 0);
         assert_eq!(scene.stored(MOVED, old[1]).await, 0);
         if crash > 0 {
@@ -1042,6 +1050,66 @@ async fn a_clear_waits_for_the_ledger_and_shows_nothing_old() {
 #[tokio::test]
 async fn a_clear_goes_on_after_restarts() {
     a_clear_that_the_ledger_delays(2).await;
+}
+
+/// A message written during a pending Clear is not stored yet, and a crash then
+/// loses it. The app was never told that it had arrived, so it still has the
+/// text and sends it once more, and the worker gets it once.
+#[tokio::test]
+async fn a_crash_during_a_pending_clear_neither_hides_nor_repeats_a_message() {
+    let mut scene = Scene::new().await;
+    scene.mode(FAILS_CLEARS);
+    let command =
+        client_commands::reset_session_command(scene.controller.state(), MOVED.to_owned());
+    assert!(command.is_break());
+    until("the main Store has cleared it", async || {
+        let store = scene.controller.store();
+        store.pending_clear(MOVED).await.unwrap().is_some()
+    })
+    .await;
+    let mut live = scene.controller.hub().subscribe();
+    scene.controller.submit(MOVED, "next", "next").await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let mut confirmed = Vec::new();
+    while let Ok(frame) = live.try_recv() {
+        if let Outbound::SyncPatch { confirmed: ids, .. } = frame.outbound() {
+            confirmed.extend(ids.clone());
+        }
+    }
+    assert!(!confirmed.contains(&"next".to_owned()), "no receipt");
+    assert!(
+        scene.saving(MOVED),
+        "so the app goes on to show \"sending\""
+    );
+
+    scene = scene.crash().await;
+    assert_eq!(scene.queued(MOVED), 0);
+    scene.mode(WORKS);
+    let hub = scene.controller.hub();
+    until("the Clear ends", async || !hub.clear_pending(MOVED)).await;
+    let sent = scene.machine.settled().await;
+    assert_eq!(sent.len(), 2, "nothing goes out by itself: {sent:?}");
+    let Some(Outbound::SyncPatch { confirmed, .. }) = hub.queue_resync(MOVED) else {
+        panic!("the session is there");
+    };
+    assert!(confirmed.is_empty(), "still no receipt: {confirmed:?}");
+
+    // The app connects again, more than once.
+    for _ in 0..3 {
+        scene.controller.submit(MOVED, "next", "next").await;
+    }
+    assert!(
+        scene.machine.wait_for(3).await,
+        "{}",
+        scene.controller.explain().await
+    );
+    scene.machine.finish(MOVED);
+    scene.taken(MOVED).await;
+    scene = scene.crash().await;
+    scene.controller.submit(MOVED, "next", "next").await;
+    let sent = scene.machine.settled().await;
+    assert_eq!(sent.len(), 3, "{sent:?}");
+    assert_eq!(sent[2].id, "next");
 }
 
 /// The Controller stops right after the Clear ended, before it has replaced the

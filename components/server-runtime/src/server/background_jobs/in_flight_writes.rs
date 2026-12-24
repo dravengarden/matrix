@@ -34,6 +34,17 @@ pub(super) fn fail_write_ack(
     }
 }
 
+/// The rows of a queue save will not be stored.
+pub(super) fn refuse_queue_save(write: &StoreWrite, reason: &str) {
+    if let StoreWrite::UpdatePending {
+        ticket: Some(ticket),
+        ..
+    } = write
+    {
+        ticket.refused(reason);
+    }
+}
+
 pub(super) async fn apply_update_pending_in_flight(
     store: &Store,
     acks: Option<&crate::core::StoreAckSink>,

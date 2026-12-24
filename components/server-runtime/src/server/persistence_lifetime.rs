@@ -95,6 +95,8 @@ impl PersistenceLifetime {
                 Some(lane)
             }
         };
+        // Before the first client, and before the sessions are restored.
+        tokio::spawn(hub.show_stored_rows_only());
         let writer = WriterWork::new(
             store,
             rx,

@@ -166,6 +166,7 @@ impl HubController {
             let machines = Arc::clone(&state.runtime_router);
             tokio::spawn(moved_output::tell_hub(told, hub.clone(), machines));
         }
+        tokio::spawn(hub.show_stored_rows_only());
         let writer = tokio::spawn(background_jobs::run_store_writer_with_lane(
             store.clone(),
             writes,
