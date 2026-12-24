@@ -49,10 +49,11 @@ pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<
             .context("loading retained session identities")?,
     );
     // Before anything reads or changes a session.
-    let left_out = residency::left_out_sessions(store).await?;
+    let mut left_out = residency::left_out_sessions(store).await?;
     let mut advances = store.pending_agent_advances().await?;
     advances.retain(|(session, _)| !left_out.contains_key(session));
     hub.restore_agent_advance_reservations(advances)?;
+    residency::await_actors(store, hub, &mut left_out);
     lap!("settings");
     let (mut restored, cold_projections) =
         residency::load_restored_sessions(store, hub, left_out).await?;
@@ -80,7 +81,7 @@ pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<
         .await
     {
         Ok(mut snapshots) => {
-            snapshots.retain(|(session, _)| !hub.is_left_out(session));
+            snapshots.retain(|(session, _)| !hub.is_absent(session));
             hub.warm_subagent_marks(snapshots);
         }
         Err(error) => tracing::warn!(%error, "warming subagent marks failed"),
@@ -286,7 +287,7 @@ async fn hydrate_session_experiment_overrides(store: &Store, hub: &Hub) -> anyho
         Vec<crate::store::experiments::SessionExperimentAssignmentRecord>,
     > = std::collections::BTreeMap::new();
     for assignment in assignments {
-        if hub.is_left_out(&assignment.session_id) {
+        if hub.is_absent(&assignment.session_id) {
             continue;
         }
         by_session
@@ -495,6 +496,9 @@ pub async fn open_persistence(
         let store = Store::connect(url, args.data_dir.join("artifacts"))
             .await
             .context("connecting database")?;
+        if lifetime.runs_session_actors() {
+            store.runs_session_actors();
+        }
         super::startup_phases::done("database");
         ledger::observe_origin(args, &store).await?;
         super::startup_phases::done("main_store_origin");

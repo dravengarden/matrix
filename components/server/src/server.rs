@@ -475,6 +475,7 @@ const HOME_MAINTENANCE: std::time::Duration = std::time::Duration::from_secs(300
 async fn open_home_service(
     config: Option<&std::path::Path>,
     state: &Arc<AppState>,
+    runs_session_actors: bool,
 ) -> anyhow::Result<HomeService> {
     let Some(path) = config else {
         return Ok(None);
@@ -487,7 +488,11 @@ async fn open_home_service(
             .provider("cardea")
             .cloned()
             .zip(state.store.clone()),
-        state.store.as_ref().map(|store| store.origins().clone()),
+        home_admission_http::startup::Beside {
+            origins: state.store.as_ref().map(|store| store.origins().clone()),
+            // No release does yet.
+            sessions: runs_session_actors.then(|| state.hub.clone()),
+        },
     )
     .await
     .context("opening Home admission")?;
@@ -699,7 +704,7 @@ mod home_admission_tests {
                 .and_then(|provider| provider.v4())
                 .is_none()
         );
-        assert!(open_home_service(Some(&path), state).await.is_err());
+        assert!(open_home_service(Some(&path), state, false).await.is_err());
         // Temp files also fail the production owner check. Exercise the bytes
         // directly so the test independently covers missing deploy credentials.
         assert!(
@@ -722,11 +727,11 @@ mod home_admission_tests {
                 let path = dir.join("config");
                 std::fs::write(&path, &bytes).unwrap();
                 #[cfg(unix)]
-                assert!(open_home_service(Some(&path), state).await.is_err());
+                assert!(open_home_service(Some(&path), state, false).await.is_err());
                 assert!(!dir.join("home").exists());
                 from_bytes(&bytes, home_disconnect(state)).await.unwrap()
             } else {
-                open_home_service(None, state).await.unwrap()
+                open_home_service(None, state, false).await.unwrap()
             };
             let (url, server) = listen(state, service).await;
             let status = client
@@ -964,7 +969,10 @@ async fn start_home_actors(
     quota_actor::start(&state.accounts, &home.service).await;
     let mut effects = swarms::install(state, &home.service).await;
     effects.extend(automations::install(state, &home.service).await);
-    let effects = notifications::handlers(effects, state);
+    let mut effects = notifications::handlers(effects, state);
+    if let Some(sessions) = &home.service.sessions {
+        effects = sessions.begin(state, effects).await;
+    }
     home.service
         .start_actors(effects, state.shutdown.clone())
         .await;
@@ -1026,7 +1034,12 @@ async fn serve_axum(
     lifetime: &mut PersistenceLifetime,
 ) -> anyhow::Result<()> {
     startup_phases::done("runtime");
-    let home = open_home_service(home_config.as_deref(), &state).await?;
+    let home = open_home_service(
+        home_config.as_deref(),
+        &state,
+        lifetime.runs_session_actors(),
+    )
+    .await?;
     lifetime.connect_ledger(home.as_deref(), &state).await;
     let home_domains = start_home_actors(home.as_deref(), &state, home_files).await;
     let transcript_moves = home_domains.as_ref().and_then(|domains| {

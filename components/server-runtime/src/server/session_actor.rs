@@ -39,6 +39,7 @@ mod inbox;
 pub mod moving;
 pub mod queue;
 pub mod reports;
+pub mod service;
 mod shown;
 mod timers;
 pub mod transfers;

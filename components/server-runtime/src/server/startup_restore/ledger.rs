@@ -114,7 +114,7 @@ pub(super) async fn keep_moved_output(store: &Store, hub: &Hub) -> anyhow::Resul
     });
     let moved = store.moved_sessions().await;
     for id in moved.context("listing the moved sessions")? {
-        if hub.is_left_out(&id) {
+        if hub.is_absent(&id) {
             continue;
         }
         hub.keep_output_in_ledger(&id);

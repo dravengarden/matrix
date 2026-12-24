@@ -81,19 +81,29 @@ fn add_setting_pins(hub: &Hub, pins: &mut HashSet<String>) {
 }
 
 /// The sessions whose rows in the main Store may be old, with their marks.
-pub(super) async fn left_out_sessions(
-    store: &Store,
-) -> anyhow::Result<HashMap<String, SessionMark>> {
+pub(super) async fn left_out_sessions(store: &Store) -> anyhow::Result<HashMap<String, LeftOut>> {
     let left_out = store.left_out_sessions().await;
     let left_out = left_out.context("listing the sessions that moved to an actor")?;
-    let marks = left_out.into_iter().map(|(id, out)| {
-        let mark = match out {
-            LeftOut::Moved { .. } => SessionMark::Moved,
-            LeftOut::Unavailable(reason) => SessionMark::Unavailable(reason),
-        };
-        (id, mark)
+    Ok(left_out.into_iter().collect())
+}
+
+/// The sessions whose actors this Controller runs come back with the others,
+/// but without a queue, and wait for their actors.
+pub(super) fn await_actors(store: &Store, hub: &Hub, left_out: &mut HashMap<String, LeftOut>) {
+    left_out.retain(|id, out| {
+        let runs = store.is_run_by_actor(out);
+        if runs {
+            hub.await_actor(id);
+        }
+        !runs
     });
-    Ok(marks.collect())
+}
+
+fn mark(out: LeftOut) -> SessionMark {
+    match out {
+        LeftOut::Moved { .. } => SessionMark::Moved,
+        LeftOut::Unavailable(reason) => SessionMark::Unavailable(reason),
+    }
 }
 
 /// Lists do not show these. A session that is restored learns it later.
@@ -116,7 +126,7 @@ fn is_orchestrated_child(hub: &Hub, id: &str) -> bool {
 pub(super) async fn load_restored_sessions(
     store: &Store,
     hub: &Hub,
-    left_out: HashMap<String, SessionMark>,
+    left_out: HashMap<String, LeftOut>,
 ) -> anyhow::Result<(Vec<RestoredSession>, HashMap<String, ColdRestoreProjection>)> {
     let mut pins = store
         .load_restore_recovery_pins()
@@ -141,8 +151,8 @@ pub(super) async fn load_restored_sessions(
             (meta.id.clone(), meta)
         })
         .collect();
-    for (id, mark) in left_out {
-        hub.leave_out(&id, old.remove(&id), mark);
+    for (id, out) in left_out {
+        hub.leave_out(&id, old.remove(&id), mark(out));
     }
     let mut cold = HashMap::new();
     let restored = loaded
@@ -153,7 +163,13 @@ pub(super) async fn load_restored_sessions(
                 row.index.unavailable = Some("its last rows are not applied".to_owned());
                 row.tail = None;
             }
-            let ls = row.index;
+            let mut ls = row.index;
+            if hub.is_actor_session(&ls.meta.id) {
+                // The actor has the current ones.
+                ls.queue.clear();
+                ls.drafts.clear();
+                ls.config_preferences = serde_json::json!({});
+            }
             if let Some(error) = &ls.unavailable {
                 tracing::error!(session = %ls.meta.id, %error, "session history unavailable; the session is held");
             }

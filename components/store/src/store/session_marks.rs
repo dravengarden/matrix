@@ -14,6 +14,7 @@
 use std::{
     collections::{BTreeMap, HashSet},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
 
@@ -53,7 +54,12 @@ pub enum LeftOut {
 }
 
 /// What the start found out, for the restore that follows.
-pub(super) type AtStart = parking_lot::RwLock<Option<BTreeMap<String, LeftOut>>>;
+#[derive(Default)]
+pub(super) struct AtStart {
+    left_out: parking_lot::RwLock<Option<BTreeMap<String, LeftOut>>>,
+    /// This Controller runs the actors of sessions.
+    runs_actors: AtomicBool,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Owner {
@@ -410,17 +416,33 @@ impl Store {
                 tracing::error!(session = %id, %reason, "a moved session is unavailable");
             }
         }
-        *self.moved.sessions.write() = Some(left_out);
+        *self.moved.sessions.left_out.write() = Some(left_out);
         Ok(())
     }
 
-    /// The sessions that the restore must not touch. If nobody has compared the
+    /// Say so before the restore, which then brings back what the main Store
+    /// still has of the sessions that moved: all but their queues.
+    pub fn runs_session_actors(&self) {
+        self.moved
+            .sessions
+            .runs_actors
+            .store(true, Ordering::Relaxed);
+    }
+
+    /// Whether this session is one of an actor that this Controller runs.
+    #[must_use]
+    pub fn is_run_by_actor(&self, left_out: &LeftOut) -> bool {
+        let runs = self.moved.sessions.runs_actors.load(Ordering::Relaxed);
+        runs && matches!(left_out, LeftOut::Moved { .. })
+    }
+
+    /// The sessions that no longer belong to the Hub. If nobody has compared the
     /// marks with the ledger, these are all sessions with one.
     ///
     /// # Errors
     /// When the marks cannot be read.
     pub async fn left_out_sessions(&self) -> Result<BTreeMap<String, LeftOut>> {
-        if let Some(settled) = &*self.moved.sessions.read() {
+        if let Some(settled) = &*self.moved.sessions.left_out.read() {
             return Ok(settled.clone());
         }
         let marks = self.session_marks().await?.into_keys();

@@ -975,6 +975,10 @@
     "call:release_actor_edit": 1,
     "call:release_edit": 1
   },
+  "components/server-runtime/src/server/session_actor/service.rs": {
+    "call:admit_left_out": 1,
+    "call:settle_actor_clears": 1
+  },
   "components/server-runtime/src/server/session_api.rs": {
     "call:drain_now": 1,
     "call:set_status": 1,
