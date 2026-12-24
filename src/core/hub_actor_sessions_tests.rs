@@ -76,7 +76,6 @@ fn readers(hub: &Hub) -> Vec<(&'static str, String)> {
     ];
     let edit = hub.begin_context_edit(S, true).map(drop);
     seen.push(("context edit", show(&edit)));
-    seen.push(("agent advance", show(&hub.reserve_agent_advance(S, "op"))));
     seen
 }
 
@@ -149,6 +148,10 @@ fn nobody_takes_the_session_of_an_actor_for_idle() {
             act(&own);
             actor.show_actor(S, Some(view.clone()));
             assert_eq!(readers(&actor), readers(&own), "{status:?}: {case}");
+            // Not even an idle one: the last commit would write what the actor has.
+            let refused = actor.reserve_agent_advance(S, "op").unwrap_err();
+            assert_eq!(refused, ACTOR_REFUSAL);
+            assert!(!actor.agent_advance_reserved(S));
         }
     }
 }
