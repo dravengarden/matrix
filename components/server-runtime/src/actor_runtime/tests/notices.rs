@@ -861,3 +861,80 @@ async fn there_is_a_limit_for_all_sessions() -> Result<()> {
     host.shutdown().await?;
     Ok(())
 }
+
+/// A watch on its way is in no table. A new one can take its place in a full
+/// Home, and the first still arrives or comes back. Above the limit everything
+/// goes on, except new watches.
+#[tokio::test]
+async fn a_full_home_takes_watches_that_move() -> Result<()> {
+    const MOVES: usize = 6;
+    for to in ["taker", "gone"] {
+        let dir = tempdir()?;
+        let host = home(dir.path()).await?;
+        host.replay_journal(RecoveryEvidence {
+            deleted: &["notices:gone"],
+            revoked: &[],
+        })?;
+        let begin = |n: usize| Command::Watch(begin("t", &format!("p{n}")));
+        for n in 0..MOST {
+            let reply = give(&host, &format!("b{n}"), &begin(n)).await?;
+            assert_eq!(reply, Reply::Done);
+        }
+        for n in 0..MOVES {
+            let moved = Command::Watch(Watches::Move {
+                target: "t".into(),
+                prompt: format!("p{n}"),
+                to: to.into(),
+            });
+            give(&host, &format!("m{n}"), &moved).await?;
+            let other = begin(MOST + n);
+            let reply = give_to(&host, "notices:other", &format!("o{n}"), &other).await?;
+            assert_eq!(reply, Reply::Done, "there is room again");
+        }
+        assert_eq!(count(&host), i64::try_from(MOST)?);
+        settle(&host).await?;
+        assert!(host.parked_deliveries(10)?.is_empty(), "{to}");
+        let above = i64::try_from(MOST + MOVES)?;
+        assert_eq!(count(&host), above, "{to}: all arrived");
+        let holder = if to == "gone" { "s" } else { to };
+        let of_holder = |sender: &str| {
+            host.scalar(&format!(
+                "SELECT count(*) FROM core_watches_rows
+                 WHERE sender='{sender}' AND prompt IN ('p0','p1','p2','p3','p4','p5')"
+            ))
+        };
+        assert_eq!(of_holder(holder), i64::try_from(MOVES)?);
+
+        let actor = format!("notices:{holder}");
+        let key = |n: usize| ("t".to_owned(), format!("p{n}"));
+        let ((offer, p0), (settled, p1), (dropped, p2)) = (key(0), key(1), key(2));
+        for (n, command) in [
+            Watches::Offer {
+                target: offer,
+                prompt: p0,
+            },
+            Watches::Settle {
+                target: settled,
+                prompt: p1,
+                text: "<done>".into(),
+                may_wait: true,
+            },
+            Watches::Drop {
+                target: dropped,
+                prompt: p2,
+            },
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert!(count(&host) > i64::try_from(MOST)?);
+            let command = Command::Watch(command);
+            give_to(&host, &actor, &format!("c{n}"), &command).await?;
+        }
+        assert_eq!(count(&host), above - 1);
+        let full = give_to(&host, &actor, "more", &begin(2 * MOST)).await?;
+        assert_eq!(full, Reply::Full);
+        host.shutdown().await?;
+    }
+    Ok(())
+}

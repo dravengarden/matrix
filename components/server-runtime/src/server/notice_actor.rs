@@ -158,8 +158,13 @@ enum Change {
     Insert(Entry),
     Update(Entry),
     Forget,
+    /// A new one, which counts against the limit.
+    BeginWatch(Watch),
     PutWatch(Watch),
-    RemoveWatch { target: String, prompt: String },
+    RemoveWatch {
+        target: String,
+        prompt: String,
+    },
 }
 
 type Decided = Decision<Notices, Reply>;
@@ -336,6 +341,10 @@ impl<'a> Turn<'a> {
                 home.core::<WatchTables, _>(|tx| {
                     for change in &watches {
                         match change {
+                            Change::BeginWatch(watch) => {
+                                watch_rows::put(tx, &session, watch)?;
+                                watch_rows::within_limit(tx)?;
+                            }
                             Change::PutWatch(watch) => watch_rows::put(tx, &session, watch)?,
                             Change::RemoveWatch { target, prompt } => {
                                 watch_rows::remove(tx, &session, target, prompt)?;
@@ -343,7 +352,7 @@ impl<'a> Turn<'a> {
                             _ => {}
                         }
                     }
-                    watch_rows::within_limit(tx)
+                    Ok(())
                 })
             }));
         }
