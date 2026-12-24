@@ -167,6 +167,9 @@ pub enum Context {
     Held {
         except: Option<String>,
     },
+    /// Another session took over. Completion notices that wait here belong to
+    /// it, and everything else leaves as before.
+    TakenOver,
 }
 
 impl Facts {
@@ -178,9 +181,15 @@ impl Facts {
 impl Context {
     fn allows(&self, cmid: Option<&str>) -> bool {
         match self {
-            Self::Open => true,
+            Self::Open | Self::TakenOver => true,
             Self::Held { except } => cmid.is_some() && except.as_deref() == cmid,
         }
+    }
+
+    /// The same for one that waits in the queue.
+    fn lets_go(&self, item: &Item) -> bool {
+        let elsewhere = *self == Self::TakenOver && item.kind == Kind::Notice;
+        !elsewhere && self.allows(item.cmid.as_deref())
     }
 }
 
@@ -337,11 +346,22 @@ pub enum Command {
         epoch: u64,
     },
     /// The Machine reported everything it has, and no trace of an unconfirmed
-    /// prompt.
+    /// prompt, or of one that it accepted.
     NoTrace {
         epoch: u64,
         /// The message IDs under which nothing was found.
         absent: Vec<String>,
+    },
+    /// The prompt of `epoch` never reached the agent, but its turn seemed over
+    /// and the item is gone. The caller has its text and has checked that it
+    /// did not come back before.
+    CameBack {
+        epoch: u64,
+        new: New,
+        origin: Option<Origin>,
+        by: Option<Origin>,
+        /// Nobody can tell whether the agent has it: only a person sends it.
+        parked: bool,
     },
     TurnStarted {
         turn: String,
@@ -488,7 +508,7 @@ pub enum Refusal {
     TooLate,
     /// A late report about another prompt or turn.
     NotCurrent,
-    /// The prompt was not proven unconfirmed.
+    /// The prompt is still on its way.
     NotUnconfirmed,
     /// The prompt may have left under a message ID that nobody looked for.
     NotSought,
@@ -612,6 +632,13 @@ impl Turn<'_> {
             Command::Dropped { epoch } => self.never_leaves(epoch),
             Command::Unconfirmed { epoch } => self.unconfirmed(epoch),
             Command::NoTrace { epoch, absent } => self.no_trace(epoch, &absent),
+            Command::CameBack {
+                epoch,
+                new,
+                origin,
+                by,
+                parked,
+            } => self.came_back(epoch, new, origin, by, parked),
             Command::TurnStarted { turn } => self.turn_started(turn),
             Command::TurnEnded { turn, normal } => self.turn_ended(turn, normal),
             Command::StatusChanged {

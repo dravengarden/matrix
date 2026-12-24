@@ -296,7 +296,7 @@ impl Turn<'_> {
             return;
         }
         let revive = revive || (self.s.stop.may_revive() && self.s.status == Status::Exited);
-        let context = || self.facts.context.allows(head.cmid.as_deref());
+        let context = || self.facts.context.lets_go(head);
         // An owner's withdrawal is one turn here, so only a steer holds a row.
         let steered = || self.s.is_steered(&head.id);
         let (gate, facts) = (self.s.gate(self.facts.unread), self.s.queue_facts());
@@ -565,10 +565,11 @@ impl Turn<'_> {
     }
 
     /// The only way out of "unconfirmed" without evidence of the prompt. It
-    /// sends nothing: the text becomes a draft that only a person can send.
+    /// sends nothing: the text becomes a draft that only a person can send. The
+    /// same holds for a prompt that the Machine accepted and no agent showed.
     pub(super) fn no_trace(&mut self, epoch: u64, absent: &[String]) -> Done {
         let sent = self.sent(epoch)?;
-        if sent.stage != Stage::Unconfirmed {
+        if sent.stage == Stage::Leaving {
             return Err(Refusal::NotUnconfirmed);
         }
         if (sent.item.cmid.as_ref()).is_some_and(|cmid| !absent.contains(cmid)) {
@@ -589,6 +590,56 @@ impl Turn<'_> {
             ..sent.item
         });
         self.events.push(Event::Parked { id });
+        Ok(())
+    }
+
+    /// See [`super::Command::CameBack`].
+    pub(super) fn came_back(
+        &mut self,
+        epoch: u64,
+        new: New,
+        origin: Option<Origin>,
+        by: Option<Origin>,
+        parked: bool,
+    ) -> Done {
+        if self.sent(epoch).is_ok() {
+            return Err(Refusal::NotCurrent);
+        }
+        if let Some(cmid) = new.cmid.clone()
+            && self.accepted(&cmid)
+        {
+            self.events.push(Event::Duplicate { cmid });
+            return Ok(());
+        }
+        // The superagent never repeats one.
+        if new.kind == Kind::Supervised {
+            return Ok(());
+        }
+        self.put(&new.id);
+        let mut item = Item {
+            id: new.id,
+            cmid: new.cmid,
+            kind: new.kind,
+            origin,
+            by,
+            schedule: None,
+            request: None,
+        };
+        if parked {
+            item.kind = Kind::Recovery;
+            item.by = None;
+            let id = item.id.clone();
+            self.s.drafts.push(item);
+            self.events.push(Event::Parked { id });
+            return Ok(());
+        }
+        let at = queue::return_position(self.s.queue_facts().head_requested);
+        self.s.came_back = Some(CameBack {
+            id: item.id.clone(),
+            passes: false,
+            reason: None,
+        });
+        self.s.queue.insert(at.min(self.s.queue.len()), item);
         Ok(())
     }
 

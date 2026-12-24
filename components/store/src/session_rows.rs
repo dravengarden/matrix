@@ -297,6 +297,22 @@ pub fn set_prompt(
     Ok(())
 }
 
+/// Whether the turn of this prompt ended, so that its text is gone.
+///
+/// # Errors
+/// When the ledger cannot be read.
+pub fn ended(db: &Connection, key: PromptKey<'_>) -> Result<bool> {
+    let stage: Option<String> = db
+        .query_row(
+            "SELECT stage FROM core_session_prompts
+             WHERE session_id=? AND generation=? AND epoch=?",
+            params![key.session, key.generation, key.epoch],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(stage.as_deref() == Some(Stage::Ended.code()))
+}
+
 /// Which prompts count as a use of their message ID. One that returned never
 /// does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
