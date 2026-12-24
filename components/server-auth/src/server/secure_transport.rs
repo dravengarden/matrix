@@ -90,6 +90,19 @@ fn primary_login(path: &str) -> bool {
             || path.ends_with("/passkey/verify"))
 }
 
+/// Whether a request brings a sign-in, or is about one.
+fn asks_for_a_sign_in(path: &str, headers: &HeaderMap) -> bool {
+    path.starts_with("/api/auth/")
+        || path.starts_with("/api/admin/")
+        || crate::product_auth::bearer_token(headers).is_some_and(|token| {
+            token.starts_with(crate::client_auth::ACCESS_TOKEN_PREFIX)
+                || token.starts_with(crate::client_auth::AUTOMATION_ACCESS_TOKEN_PREFIX)
+        })
+        || COOKIES
+            .iter()
+            .any(|cookie| crate::product_auth::cookie_value(headers, cookie).is_some())
+}
+
 fn oidc_callback(path: &str) -> bool {
     path == "/api/auth/oidc/callback"
         || (path.starts_with("/api/auth/providers/") && path.ends_with("/callback"))
@@ -311,6 +324,11 @@ pub async fn enforce(
         for cookie in COOKIES {
             remove_cookie(request.headers_mut(), cookie);
         }
+    }
+    if state.store.sign_ins_lost() && asks_for_a_sign_in(&path, request.headers()) {
+        // No handler can tell who this is, and none may take the question for a
+        // new instance. The start has logged why.
+        return (StatusCode::SERVICE_UNAVAILABLE, "Sign-in is unavailable").into_response();
     }
     let mut registered = false;
     for cookie in COOKIES {
