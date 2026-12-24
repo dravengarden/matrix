@@ -17,7 +17,7 @@ use crate::server::session_actor::deleting;
 use crate::server::session_actor::import::rehearsal::rehearse_copy;
 use crate::server::session_actor::returning::Draft;
 use crate::server::session_actor::service::runs::SessionMoves;
-use crate::server::session_trash;
+use crate::server::{library, session_trash};
 use crate::session_rows::Gate as SessionGate;
 use crate::store::fixtures::leave_one_connection;
 use crate::store::preferences::faults::KILL_AT;
@@ -704,6 +704,15 @@ fn the_rehearsal_reads_a_transcript_from_the_copied_ledger() {
     let machine = Machine::default();
     process(seeded(dir, &machine));
     process(prepared(dir, &machine, true));
+    gone(dir);
+    // As on a host where more than transcripts moved.
+    process(async {
+        let controller = serve(dir, &machine, true).await;
+        let home = &controller.served.as_ref().unwrap().home;
+        let moved = library::tests::move_to(&controller.store(), home, dir).await;
+        moved.unwrap();
+        controller.end(End::Release).await;
+    });
     gone(dir);
     if kept.is_some() {
         return;
