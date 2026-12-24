@@ -168,8 +168,24 @@ impl Returns {
         if !state.hub.is_actor_session(session) && !state.hub.is_left_out(session) {
             return Ok(true);
         }
+        Ok(self.shift(state, session).await?.is_empty())
+    }
+
+    async fn shift(&self, state: &AppState, session: &str) -> Result<Vec<String>> {
         let shifted = self.actors.shift(state, &self.gate, session, Target::Main);
-        Ok(!matches!(shifted.await?, Shifted::Stays(_)))
+        match shifted.await? {
+            Shifted::Stays(reasons) => Ok(reasons),
+            Shifted::Moved | Shifted::Already => Ok(Vec::new()),
+        }
+    }
+
+    /// Bring the session back. The answer has the reasons why it stays.
+    ///
+    /// # Errors
+    /// When something fails that is no reason of the session.
+    pub async fn give_back(&self, state: &AppState, session: &str) -> Result<Vec<String>> {
+        let _turn = self.turn.lock().await;
+        self.shift(state, session).await
     }
 
     /// Bring the session back for a message to a new agent.

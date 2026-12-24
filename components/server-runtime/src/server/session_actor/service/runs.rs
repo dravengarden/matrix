@@ -17,7 +17,7 @@ use tokio::{sync::watch, task::JoinHandle};
 use super::{SessionActors, Shifted};
 use crate::{
     ledger_format,
-    server::{AppState, home_domains::Target, now_ms},
+    server::{AppState, home_domains::Target, now_ms, session_actor::deleting},
     session_rows::Gate,
     store::transcript_source::MOVABLE,
 };
@@ -96,6 +96,7 @@ impl SessionMoves {
             "providers": MOVABLE,
             "with_actors": shared.state.hub.actor_sessions().len(),
             "waiting_drafts": shared.state.session_maintenance.returns.waiting(),
+            "waiting_deletions": deleting::waiting(&shared.state),
             "running": run.as_ref().is_some_and(|run| run.ended.is_none()),
             "run": run,
         })

@@ -11,9 +11,13 @@ use super::*;
 use crate::matrix_session_rules::session::Command as Rule;
 use crate::prompt_origin::RequestCaller;
 use crate::server::actor_commands::{ActorCommand, Answer};
+use crate::server::claude_safety_tests::moved_session::owner;
+use crate::server::session_actor::deleting;
 use crate::server::session_actor::returning::Draft;
 use crate::server::session_actor::service::runs::SessionMoves;
+use crate::server::session_trash;
 use crate::session_rows::Gate as SessionGate;
+use crate::store::fixtures::leave_one_connection;
 use crate::store::preferences::faults::KILL_AT;
 
 /// The only Provider whose sessions may move.
@@ -123,13 +127,21 @@ async fn nothing_leaves(machine: &Machine, before: usize) {
 
 /// A person takes the draft out through whoever has the session.
 async fn remove_draft(controller: &HubController) {
+    let id = first_draft(controller);
+    give(controller, Rule::RemoveDraft { id }).await;
+}
+
+fn first_draft(controller: &HubController) -> String {
     let hub = controller.hub();
     let (_, drafts) = hub.queue_and_drafts(MOVED, |_| true).unwrap();
-    let id = hub.actor_item(MOVED, &drafts[0].id);
+    hub.actor_item(MOVED, &drafts[0].id)
+}
+
+async fn give(controller: &HubController, rule: Rule) {
     let command = ActorCommand {
         session: MOVED.into(),
         op: format!("test/{}", uuid::Uuid::new_v4()),
-        rule: Rule::RemoveDraft { id },
+        rule,
         text: None,
         request: None,
         again: false,
@@ -431,6 +443,98 @@ fn a_counted_run_takes_so_many_and_stops() {
         );
         nothing_leaves(&machine, 0).await;
         moves.shutdown().await;
+        controller.end(End::Release).await;
+    });
+    gone(dir);
+}
+
+/// No step takes a second connection of the main Store while it holds one.
+#[test]
+fn one_free_connection_is_enough_for_a_move_a_command_and_the_way_back() {
+    let directory = tempfile::tempdir().unwrap();
+    let (dir, machine) = (directory.path(), Machine::default());
+    process(seeded(dir, &machine));
+    process(prepared(dir, &machine, true));
+    process(async {
+        let controller = runs(dir, &machine).await;
+        let taken = leave_one_connection(&controller.store()).await;
+        shifts(&controller, dir, "home").await;
+        assert!(move_draft(&controller, MOVED, OTHER).await);
+        assert!(!controller.hub().is_actor_session(MOVED));
+        assert!(move_draft(&controller, OTHER, MOVED).await);
+        shifts(&controller, dir, "home").await;
+        remove_draft(&controller).await;
+        shifts(&controller, dir, "main").await;
+        assert_eq!(items(&controller), [waiting()[0].clone(), Vec::new()]);
+        drop(taken);
+        nothing_leaves(&machine, 0).await;
+        controller.end(End::Release).await;
+    });
+    gone(dir);
+}
+
+/// A session that cannot come back is deleted on neither side, and a later round
+/// of the Trash deletes it after its return.
+#[test]
+fn a_deletion_waits_until_the_session_is_back() {
+    let directory = tempfile::tempdir().unwrap();
+    let (dir, machine) = (directory.path(), Machine::default());
+    process(seeded(dir, &machine));
+    process(prepared(dir, &machine, true));
+    process(async {
+        let controller = runs(dir, &machine).await;
+        let (state, hub) = (controller.state(), controller.hub());
+        shifts(&controller, dir, "home").await;
+        let edit = Rule::Edit {
+            id: Some(first_draft(&controller)),
+            token: Some("somebody".to_owned()),
+        };
+        give(&controller, edit).await;
+        let gone = [MOVED.to_owned()];
+        let trashed = session_trash::trash(state, &owner(), &[], &gone).await;
+        trashed.unwrap();
+        session_trash::delete_now(state, MOVED).unwrap();
+        until("the deletion is refused", async || {
+            (deleting::waiting(state).iter())
+                .any(|(id, waiting)| id == MOVED && waiting.reason.is_some())
+        })
+        .await;
+        let (_, waits) = deleting::waiting(state).remove(0);
+        assert!(waits.reason.unwrap().contains("editing"));
+        assert!(hub.is_actor_session(MOVED) && hub.session_info(MOVED).is_some());
+        assert!(hub.store_barrier().unwrap().await.unwrap().unwrap());
+        controller.end(End::Crash).await;
+    });
+    assert!(stored(dir).2.is_some());
+    gone(dir);
+    process(async {
+        let controller = runs(dir, &machine).await;
+        let (state, hub) = (controller.state(), controller.hub());
+        assert!(hub.is_actor_session(MOVED));
+        assert_eq!(deleting::waiting(state).len(), 1);
+        give(
+            &controller,
+            Rule::Edit {
+                id: None,
+                token: None,
+            },
+        )
+        .await;
+        // Its time in the Trash is not over, but somebody asked for it.
+        session_trash::retention_pass(state, 0).await;
+        until("it is deleted", async || hub.session_info(MOVED).is_none()).await;
+        assert!(!hub.is_actor_session(MOVED));
+        assert!(deleting::waiting(state).is_empty());
+        assert!(hub.store_barrier().unwrap().await.unwrap().unwrap());
+        nothing_leaves(&machine, 0).await;
+        controller.end(End::Release).await;
+    });
+    gone(dir);
+    process(async {
+        let controller = runs(dir, &machine).await;
+        let hub = controller.hub();
+        assert!(hub.session_info(MOVED).is_none() && !hub.is_actor_session(MOVED));
+        assert!(hub.session_info(OTHER).is_some());
         controller.end(End::Release).await;
     });
     gone(dir);

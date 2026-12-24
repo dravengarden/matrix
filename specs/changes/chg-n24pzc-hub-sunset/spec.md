@@ -1182,10 +1182,20 @@ draft any more. The operator's status lists what waits. A message to a new agent
 stored: the Hub refuses it during a turn, and so does an actor's session. Without a turn
 the session returns within the request, before anything of the new session is made.
 
+**Deletion for good** (`session_actor/deleting.rs`). A session with an actor comes back
+first, and then everything is deleted as today, together with the sessions that went to
+the Trash with it. If one of them cannot come back, nothing is deleted on either side.
+The root stays in the Trash, `session_waiting_deletion:<session>` keeps the wish with its
+reason, the owner is told, and every round of the Trash tries again. A restore from the
+Trash ends the wish. A session that is not in the Trash is deleted only if it can come
+back at once.
+
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions.rs::a_session_stays_with_its_actor_over_restarts_and_comes_back`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions.rs::a_kill_at_any_step_of_a_move_leaves_a_whole_session`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions.rs::a_draft_waits_for_the_end_of_a_turn_and_then_moves_in_the_hub`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions.rs::a_counted_run_takes_so_many_and_stops`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions.rs::one_free_connection_is_enough_for_a_move_a_command_and_the_way_back`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions.rs::a_deletion_waits_until_the_session_is_back`
 - Verified-by: `test:components/store/src/store/session_fence_tests.rs::everything_that_moves_is_fenced`
 
 **Rollback of a release:** ledger format `SESSIONS` means "sessions are actors". A

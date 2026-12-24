@@ -693,11 +693,13 @@
     "call:delete_drafts": 1,
     "call:set_order": 1,
     "call:settle_library": 1,
-    "ordering:folders": 10
+    "ordering:folders": 10,
+    "ordering:sessions": 1
   },
   "components/server-runtime/src/server/library/moves.rs": {
     "call:commit_durable_draft_transfer": 1,
-    "call:update_pending": 1
+    "call:update_pending": 1,
+    "ordering:sessions": 1
   },
   "components/server-runtime/src/server/library/removals.rs": {
     "ordering:folders": 2
@@ -968,6 +970,10 @@
     "call:reserve_steer_source": 1,
     "call:settle_actor_steer": 1,
     "setting:SESSION_DELIVERY_HOLD_PREFIX": 1
+  },
+  "components/server-runtime/src/server/session_actor/deleting.rs": {
+    "call:set_setting": 2,
+    "setting:SESSION_WAITING_DELETION_PREFIX": 1
   },
   "components/server-runtime/src/server/session_actor/dispatch.rs": {
     "call:begin_actor_prompt": 1
@@ -1431,6 +1437,7 @@
     "setting:SESSION_TURN_BUDGET_PREFIX": 3,
     "setting:SESSION_TURN_GRANTS_PREFIX": 3,
     "setting:SESSION_UNCERTAIN_EFFECT_ACK_PREFIX": 3,
+    "setting:SESSION_WAITING_DELETION_PREFIX": 3,
     "setting:SESSION_WAITING_MOVES_PREFIX": 3,
     "setting:SESSION_WORKFLOW_AGENT_IDENTITY_PREFIX": 3,
     "setting:SESSION_WORKFLOW_AGENT_POLICY_PREFIX": 3
@@ -1500,6 +1507,7 @@
     "setting:SESSION_TURN_BUDGET_PREFIX": 1,
     "setting:SESSION_TURN_GRANTS_PREFIX": 1,
     "setting:SESSION_UNCERTAIN_EFFECT_ACK_PREFIX": 1,
+    "setting:SESSION_WAITING_DELETION_PREFIX": 1,
     "setting:SESSION_WAITING_MOVES_PREFIX": 1,
     "setting:SESSION_WORKFLOW_AGENT_IDENTITY_PREFIX": 1,
     "setting:SESSION_WORKFLOW_AGENT_POLICY_PREFIX": 1
@@ -2654,7 +2662,9 @@
     "ordering:settings": 2
   },
   "src/core/hub_actor_settings.rs": {
-    "call:sync_first_seen": 1
+    "call:settle_flight": 1,
+    "call:sync_first_seen": 1,
+    "ordering:settings": 1
   },
   "src/core/hub_config.rs": {
     "call:apply_config_option_filter": 6,

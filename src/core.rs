@@ -3249,7 +3249,7 @@ impl Hub {
     /// agent thread will linger uselessly until its rx is dropped on
     /// process shutdown).
     pub fn delete_session(&self, session_id: &str) -> bool {
-        self.remove_session(session_id, true)
+        !self.is_actor_session(session_id) && self.remove_session(session_id, true)
     }
 
     /// Remove a session after a caller-owned durable transaction has already
@@ -3731,11 +3731,7 @@ impl Hub {
             sessions.get_mut(session_id).is_some_and(|s| {
                 discarded = s.meta.agent_session_id.take();
                 s.runtime_epochs.advance();
-                let ran = s.in_flight;
-                Self::settle_flight(s, flight::Command::ContextDiscarded);
-                if ran && !s.in_flight {
-                    self.tell_actor_over(session_id, s.in_flight_epoch);
-                }
+                self.discard_flight(session_id, s);
                 let background_changed = s.reset_worker_background(false);
                 let changed = s.meta.context_used != 0
                     || s.meta.context_size != 0

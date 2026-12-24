@@ -32,6 +32,7 @@ use crate::session_rows::{self as rows, Body, ClientId, PromptKey, SessionTables
 use crate::superagent::DispatchContext;
 
 pub mod commands;
+pub mod deleting;
 mod desk;
 pub mod dispatch;
 pub mod evidence;
