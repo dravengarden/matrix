@@ -456,7 +456,7 @@ impl Store {
                     account: account_id.to_owned(),
                     conversation: native_conversation_id.to_owned(),
                 };
-                let moved = self.moved_references(&target).await?;
+                let moved = self.moved_references(&target, source_session_id).await?;
                 let mut tx = sql::begin(&db.pool).await?;
                 queries::check_references_sqlite_tx(&mut tx, &target, source_session_id, &moved)
                     .await

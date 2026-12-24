@@ -1,11 +1,8 @@
 //! Every question and change about calls, asked where the calls are: in the main
 //! Store, or in the Home ledger. One place has all of them, never both.
-use std::{
-    pin::Pin,
-    sync::{
-        Arc, PoisonError, RwLock,
-        atomic::{AtomicBool, Ordering},
-    },
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
 };
 
 use anyhow::{Context as _, Result, ensure};
@@ -16,10 +13,11 @@ use super::{
 };
 use crate::{
     actor_ledger::{Connection, Ledger},
-    store::ledger_place::Place,
+    store::{
+        ledger_place::{Commands, Place, from_place},
+        notices::start::Said,
+    },
 };
-
-type Said<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 
 /// The actors `call:<id>` in the open Home. Each request is a new one: when an
 /// answer is lost, asking again says what is stored now.
@@ -30,22 +28,27 @@ pub trait CallCommands: Send + Sync {
     fn reserve<'a>(&'a self, call: &'a str, identity: &'a str) -> Said<'a, String>;
     /// False if the call is not over.
     fn dismiss<'a>(&'a self, call: &'a str, dismissed: bool) -> Said<'a, bool>;
+    /// The parent has read the result.
+    fn read<'a>(&'a self, call: &'a str) -> Said<'a, ()>;
+    /// The conversation of the parent was cleared, and has this generation now.
+    fn cleared<'a>(&'a self, call: &'a str, before_ms: i64, generation: u64) -> Said<'a, ()>;
 }
 
 #[derive(Default)]
 pub(in crate::store) struct Calls {
     pub(super) place: Place<CallTables>,
-    /// Set at each opening of a Home.
-    commands: RwLock<Option<Arc<dyn CallCommands>>>,
+    commands: Commands<dyn CallCommands>,
     /// This process may already run calls, or start commands and watches.
     running: AtomicBool,
 }
 
 impl Calls {
-    fn commands(&self) -> Result<Arc<dyn CallCommands>> {
-        let commands = self.commands.read();
-        let commands = commands.unwrap_or_else(PoisonError::into_inner).clone();
-        commands.context("the Home is not open")
+    pub(in crate::store) fn connect(&self, commands: Arc<dyn CallCommands>) {
+        self.commands.set(commands);
+    }
+
+    pub(in crate::store) fn commands(&self) -> Result<Arc<dyn CallCommands>> {
+        self.commands.get()
     }
 
     /// # Errors
@@ -59,16 +62,10 @@ impl Calls {
     }
 }
 
-/// Ask the ledger if it has the calls, and otherwise the main Store. The place
-/// is held meanwhile, so a move waits.
 macro_rules! ask {
-    ($store:expr, $method:ident($($arg:expr),*), $read:expr) => {{
-        let stay = $store.stay::<CallTables>().await?;
-        match stay.home() {
-            Some(home) => home.read::<CallTables, _>($read).await,
-            None => dispatch!($store, $method($($arg),*)),
-        }
-    }};
+    ($store:expr, $method:ident($($arg:expr),*), $read:expr) => {
+        from_place!($store, CallTables, dispatch!($store, $method($($arg),*)), $read)
+    };
 }
 
 /// A call of this parent. The ledger knows it by its ID alone.
@@ -98,6 +95,15 @@ impl Store {
         let source = commands.reserve(&record.call_id, identity).await?;
         let source = home.read::<CallTables, _>(move |db| reads::one(db, &source));
         Ok(source.await?.context("review source missing")?.record)
+    }
+
+    /// The images in the results of calls that have moved.
+    pub(in crate::store) async fn moved_call_images(&self) -> Result<Vec<String>> {
+        let stay = self.stay::<CallTables>().await?;
+        match stay.home() {
+            Some(home) => home.read::<CallTables, _>(reads::images).await,
+            None => Ok(Vec::new()),
+        }
     }
 
     /// Recover an immutable attempt selection without re-reading its inputs.
@@ -367,12 +373,7 @@ impl Store {
         ledger: &Ledger,
         commands: Arc<dyn CallCommands>,
     ) -> Result<()> {
-        *self
-            .moved
-            .calls
-            .commands
-            .write()
-            .unwrap_or_else(PoisonError::into_inner) = Some(commands);
+        self.moved.calls.connect(commands);
         self.connect_domain::<CallTables>(ledger).await
     }
 }

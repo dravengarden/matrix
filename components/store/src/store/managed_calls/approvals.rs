@@ -10,8 +10,10 @@
 //! same live `(parent, request_id, scope_kind, scope_value)` key is a
 //! conflict and never inherits the earlier decision.
 
+use super::ledger::{CallTables, approval_reads as rows};
 use super::peer_approval_notices::{ApprovalNoticeOutcome, approval_notice_completion_id};
 use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
+use crate::store::ledger_place::from_place;
 use crate::store::observed_sql as sql;
 use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -170,8 +172,11 @@ const COLS: &str = "approval_id, parent_session_id, request_id, scope_kind, scop
 
 /// Elapsed rows the expiry sweep retires: `waiting`, and `decided` rows that
 /// are pinned neither by a pending pre-admission deferred launch nor by a
-/// `Decision::Session` policy widening still awaiting (recovery) apply.
-const ELAPSED: &str = "expires_at_ms <= $2 AND (state = 'waiting' \
+/// `Decision::Session` policy widening still awaiting (recovery) apply. None once
+/// the calls have moved: the old rows do not change any more.
+const ELAPSED: &str = "expires_at_ms <= $2 \
+    AND NOT EXISTS (SELECT 1 FROM agent_api_operations WHERE owner_user_id = 'matrix.moved' \
+        AND parent_session_id = '' AND operation_id = 'calls') AND (state = 'waiting' \
     OR (state = 'decided' AND COALESCE(deferred_dispatch_state, '') <> 'pending' \
         AND COALESCE(policy_apply_state, '') <> 'pending'))";
 
@@ -274,6 +279,7 @@ impl Store {
         &self,
         approval: &NewApproval,
     ) -> Result<RecordApprovalOutcome> {
+        let _here = self.change_in_main::<CallTables>().await?;
         ensure!(
             approval.approval_id.starts_with("apr-") && !approval.request_fingerprint.is_empty(),
             "invalid approval identity"
@@ -293,9 +299,16 @@ impl Store {
         request_fingerprint: &str,
         now_ms: i64,
     ) -> Result<ApprovalLookup> {
-        let row = dispatch!(
+        let (of, request) = (parent.to_owned(), request_id.to_owned());
+        let scope = scope_value.to_owned();
+        let row = from_place!(
             self,
-            live_approval(parent, request_id, scope_kind.code(), scope_value, now_ms)
+            CallTables,
+            dispatch!(
+                self,
+                live_approval(parent, request_id, scope_kind.code(), scope_value, now_ms)
+            ),
+            move |db| rows::live(db, &of, &request, (scope_kind, &scope), now_ms)
         )?;
         Ok(match row {
             None => ApprovalLookup::Missing,
@@ -312,12 +325,24 @@ impl Store {
         parent: &str,
         approval_id: &str,
     ) -> Result<Option<ManagedCallApproval>> {
-        dispatch!(self, approval_by_id(parent, approval_id))
+        let of = (parent.to_owned(), approval_id.to_owned());
+        from_place!(
+            self,
+            CallTables,
+            dispatch!(self, approval_by_id(parent, approval_id)),
+            move |db| rows::one(db, &of.0, &of.1)
+        )
     }
 
     /// Current prompt revision of a parent's approval set (0 when none).
     pub async fn approval_prompt_revision(&self, parent: &str) -> Result<i64> {
-        dispatch!(self, approval_prompt_revision(parent))
+        let of = parent.to_owned();
+        from_place!(
+            self,
+            CallTables,
+            dispatch!(self, approval_prompt_revision(parent)),
+            move |db| rows::revision(db, &of)
+        )
     }
 
     /// Decide a batch of `waiting` approvals of one parent atomically:
@@ -333,6 +358,7 @@ impl Store {
         decided_ttl_ms: i64,
         now_ms: i64,
     ) -> Result<DecideApprovalOutcome> {
+        let _here = self.change_in_main::<CallTables>().await?;
         dispatch!(
             self,
             decide_approval_batch(parent, decisions, decided_ttl_ms, now_ms)
@@ -346,6 +372,7 @@ impl Store {
         approval_id: &str,
         now_ms: i64,
     ) -> Result<bool> {
+        let _here = self.change_in_main::<CallTables>().await?;
         dispatch!(self, mark_approval_seen(parent, approval_id, now_ms))
     }
 
@@ -359,6 +386,7 @@ impl Store {
         request_fingerprint: &str,
         now_ms: i64,
     ) -> Result<bool> {
+        let _here = self.change_in_main::<CallTables>().await?;
         dispatch!(
             self,
             mark_approval_admitted(parent, approval_id, request_fingerprint, now_ms)
@@ -372,6 +400,7 @@ impl Store {
         approval_id: &str,
         now_ms: i64,
     ) -> Result<bool> {
+        let _here = self.change_in_main::<CallTables>().await?;
         dispatch!(
             self,
             mark_approval_policy_applied(parent, approval_id, now_ms)
@@ -390,6 +419,7 @@ impl Store {
         call_id: &str,
         now_ms: i64,
     ) -> Result<bool> {
+        let _here = self.change_in_main::<CallTables>().await?;
         dispatch!(
             self,
             settle_deferred_dispatched(parent, approval_id, request_fingerprint, call_id, now_ms)
@@ -405,6 +435,7 @@ impl Store {
         notice: &ApprovalNoticeInput,
         now_ms: i64,
     ) -> Result<DeferredSettlement> {
+        let _here = self.change_in_main::<CallTables>().await?;
         dispatch!(
             self,
             settle_deferred_failed(parent, approval_id, notice, now_ms)
@@ -419,12 +450,14 @@ impl Store {
         approval_id: &str,
         now_ms: i64,
     ) -> Result<bool> {
+        let _here = self.change_in_main::<CallTables>().await?;
         dispatch!(self, discard_deferred(parent, approval_id, now_ms))
     }
 
     /// Expire every elapsed approval under canonical sorted session locks.
     /// Returns the parents whose prompt revision advanced.
     pub async fn expire_approvals(&self, now_ms: i64) -> Result<Vec<String>> {
+        let _here = self.change_in_main::<CallTables>().await?;
         dispatch!(self, expire_approvals(now_ms))
     }
 
@@ -434,12 +467,18 @@ impl Store {
         &self,
         now_ms: i64,
     ) -> Result<Vec<ManagedCallApproval>> {
-        dispatch!(self, load_recoverable_approvals(now_ms))
+        from_place!(
+            self,
+            CallTables,
+            dispatch!(self, load_recoverable_approvals(now_ms)),
+            move |db| rows::recoverable(db, now_ms)
+        )
     }
 
     /// Delete terminal rows last updated before `before_ms` that no longer
     /// pin recovery and have no unsettled outcome notice.
     pub async fn prune_terminal_approvals(&self, before_ms: i64) -> Result<u64> {
+        let _here = self.change_in_main::<CallTables>().await?;
         dispatch!(self, prune_terminal_approvals(before_ms))
     }
 }

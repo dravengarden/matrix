@@ -96,20 +96,9 @@ impl SqliteStorage {
                 .with_context(|| format!("DELETE SQLite events for {session_id}"))?;
             crate::store::session_widgets::clear_transcript_projections_sqlite(&mut tx, session_id)
                 .await?;
-            crate::store::managed_calls::clear_calls_on_transcript_clear_sqlite(
-                &mut tx,
-                session_id,
-                calls_before_ms,
-            )
-            .await?;
-            crate::store::background_commands::clear_on_transcript_clear_sqlite(
-                &mut tx, session_id, now,
-            )
-            .await?;
             crate::store::subagents::clear_on_transcript_clear_sqlite(&mut tx, session_id, now)
                 .await?;
-            crate::store::workflows::clear_on_transcript_clear_sqlite(&mut tx, session_id, now)
-                .await?;
+            clear_work(&mut tx, session_id, calls_before_ms, now).await?;
         }
         if fence.is_some() {
             sql::query(
@@ -503,4 +492,21 @@ mod tests {
         assert_eq!(loaded_s2.meta.agent_session_id.as_deref(), Some("good-id"));
         Ok(())
     }
+}
+
+/// The calls, commands and workflows of a cleared conversation, and their notices.
+/// Those in the Home ledger are only noted.
+async fn clear_work(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    session: &str,
+    calls_before_ms: i64,
+    now: i64,
+) -> Result<()> {
+    use crate::store::{background_commands, managed_calls, notices, workflows};
+    if notices::note_work_clear(tx, session, calls_before_ms, now).await? {
+        return Ok(());
+    }
+    managed_calls::clear_calls_on_transcript_clear_sqlite(tx, session, calls_before_ms).await?;
+    background_commands::clear_on_transcript_clear_sqlite(tx, session, now).await?;
+    workflows::clear_on_transcript_clear_sqlite(tx, session, now).await
 }

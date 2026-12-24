@@ -36,9 +36,10 @@ use super::{
     NETMAP_JWS_TYP, Netmap, NetmapFloorState, NetmapVerifyError, OwnerKeyPins, RecoveryEvidence,
     epoch_record,
 };
-use crate::server::catalog::CatalogActor;
-use crate::server::library::LibraryActor;
-use crate::server::principal::PrincipalActor;
+use crate::server::{
+    call_actor::CallActor, catalog::CatalogActor, library::LibraryActor, notice_actor::NoticeActor,
+    principal::PrincipalActor, task_actor::TaskActor, workflow_actor::WorkflowActor,
+};
 use crate::{home_admission::NodeRole, oidc::cardea_v4::Profile};
 
 const CONFIG_SCHEMA: &str = "dravengarden.matrix.home-admission/v1";
@@ -766,7 +767,11 @@ fn open_fixed<B: PoolBackend, E: ActorPackExecutor + 'static>(
         ActorRuntimeHost::new(writer, admission, backend, max_memory_mb, executor)
             .with_rust_actor(PrincipalActor)
             .with_rust_actor(CatalogActor)
-            .with_rust_actor(library),
+            .with_rust_actor(library)
+            .with_rust_actor(NoticeActor)
+            .with_rust_actor(CallActor)
+            .with_rust_actor(TaskActor)
+            .with_rust_actor(WorkflowActor),
     );
     let mut service = HomeAdmissionHttpService::from_actor_host(runtime.clone(), settings, host)?;
     service.drafts = drafts;
@@ -1104,7 +1109,11 @@ impl PackRuntimeStartupConfig {
             )
             .with_rust_actor(PrincipalActor)
             .with_rust_actor(CatalogActor)
-            .with_rust_actor(library),
+            .with_rust_actor(library)
+            .with_rust_actor(NoticeActor)
+            .with_rust_actor(CallActor)
+            .with_rust_actor(TaskActor)
+            .with_rust_actor(WorkflowActor),
         );
         let mut service = HomeAdmissionHttpService::from_actor_host(runtime, settings, host)?;
         service.drafts = drafts;

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{sync::Mutex, task::spawn_blocking};
 
-use super::{catalog, home_admission_http::HomeAdmissionHttpService};
+use super::{catalog, home_admission_http::HomeAdmissionHttpService, work_commands};
 use crate::{
     actor_ledger::Ledger,
     ledger_format,
@@ -129,7 +129,8 @@ pub async fn connect(
             );
         }
     }
-    if let Err(error) = parts.store.connect_notice_rows(&parts.ledger).await {
+    let work = work_commands::commands(home);
+    if let Err(error) = parts.store.connect_work(&parts.ledger, work).await {
         tracing::error!(
             error = format!("{error:#}"),
             "calls, tasks, workflows, watches or notices are not connected to the Home"

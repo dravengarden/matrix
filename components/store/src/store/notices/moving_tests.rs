@@ -232,13 +232,19 @@ async fn a_start_finds_them_where_they_are() {
         let call = store.managed_call("a", "c").await;
         call.map(|call| serde_json::to_value(call).unwrap())
     };
-    let damage = |bytes: &[u8]| {
-        // Beside the open ledger, so that only a reader by its path sees it.
-        let (ledger, aside) = (home.join("home.sqlite3"), home.join("aside"));
-        std::fs::rename(&ledger, &aside).unwrap();
-        std::fs::write(&ledger, bytes).unwrap();
+    // Beside the open ledger, so that only a reader by its path sees it.
+    let aside = home.join("aside");
+    std::fs::create_dir(&aside).unwrap();
+    let swap = |from: &std::path::Path, to: &std::path::Path| {
+        for name in ["home.sqlite3", "home.sqlite3-wal", "home.sqlite3-shm"] {
+            let _ = std::fs::rename(from.join(name), to.join(name));
+        }
     };
-    let repair = || std::fs::rename(home.join("aside"), home.join("home.sqlite3")).unwrap();
+    let damage = |bytes: &[u8]| {
+        swap(&home, &aside);
+        std::fs::write(home.join("home.sqlite3"), bytes).unwrap();
+    };
+    let repair = || swap(&aside, &home);
     let broken = b"damaged".repeat(1_000);
 
     let (first, place) = located().await;

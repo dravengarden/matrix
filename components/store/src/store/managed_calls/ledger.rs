@@ -16,6 +16,7 @@ use crate::{
     task_notifications::Occurrence,
 };
 
+pub mod approval_reads;
 pub mod reads;
 
 pub struct CallTables;

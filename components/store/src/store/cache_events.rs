@@ -9,7 +9,12 @@ mod tests;
 pub use collector::{Capture, enqueue, run};
 pub use model::{Attempt, Binding, Delegation, UPDATE};
 
-use super::{StorageBackend, Store};
+use super::{
+    StorageBackend, Store,
+    ledger_place::from_place,
+    managed_calls::ledger::{CallTables, reads},
+    notices::watches::{self, WatchTables},
+};
 use crate::store::observed_sql as sql;
 use anyhow::Result;
 use serde_json::Value;
@@ -298,7 +303,26 @@ impl Store {
         Ok(None)
     }
 
-    async fn cache_open_peer_watch(&self, session: &str, owner: &str) -> Result<bool> {
+    pub(in crate::store) async fn cache_open_peer_watch(
+        &self,
+        session: &str,
+        owner: &str,
+    ) -> Result<bool> {
+        let of = (session.to_owned(), owner.to_owned());
+        from_place!(
+            self,
+            WatchTables,
+            self.cache_open_peer_watch_in_main(session, owner).await,
+            move |db| {
+                let waits = watches::of(db, &of.0)?;
+                Ok(waits
+                    .iter()
+                    .any(|one| one.owner.as_deref() == Some(&of.1) && one.is_open()))
+            }
+        )
+    }
+
+    async fn cache_open_peer_watch_in_main(&self, session: &str, owner: &str) -> Result<bool> {
         let sql =
             "SELECT 1 FROM peer_watches WHERE sender=$1 AND owner=$2 AND terminal IS NULL LIMIT 1";
         macro_rules! read {
@@ -317,7 +341,17 @@ impl Store {
         })
     }
 
-    async fn cache_open_notified_call(&self, session: &str) -> Result<bool> {
+    pub(in crate::store) async fn cache_open_notified_call(&self, session: &str) -> Result<bool> {
+        let parent = session.to_owned();
+        from_place!(
+            self,
+            CallTables,
+            self.cache_open_notified_call_in_main(session).await,
+            move |db| reads::expects_notice(db, &parent)
+        )
+    }
+
+    async fn cache_open_notified_call_in_main(&self, session: &str) -> Result<bool> {
         let sql = "SELECT 1 FROM managed_agent_calls WHERE parent_session_id=$1
                    AND request_notify_parent=TRUE AND dismissed=FALSE
                    AND state IN ('queued','starting','running','waiting_input','stopping') LIMIT 1";

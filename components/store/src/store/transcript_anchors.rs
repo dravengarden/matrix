@@ -5,7 +5,11 @@
 //! (see `upsert_event_batch_with_anchors`) and deleted with the transcript.
 
 use super::transcripts::{MovedAnchor, Row};
-use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
+use super::{
+    PostgresStorage, SqliteStorage, StorageBackend, Store,
+    ledger_place::from_place,
+    managed_calls::ledger::{CallTables, reads},
+};
 use crate::agent_model::Event;
 use crate::model::Envelope;
 use crate::store::observed_sql as sql;
@@ -271,7 +275,12 @@ impl Store {
     /// The newest admitted Call. Calls at or below it when anchors first ran
     /// never had one.
     pub async fn managed_call_admission_high_water(&self) -> Result<i64> {
-        dispatch!(self, managed_call_admission_high_water())
+        from_place!(
+            self,
+            CallTables,
+            dispatch!(self, managed_call_admission_high_water()),
+            reads::last_admission
+        )
     }
 
     /// Calls whose parent transcript should hold an anchor row and does not, as
@@ -285,7 +294,7 @@ impl Store {
         let mut missing = Vec::new();
         let mut after = -1;
         while missing.len() < limit {
-            let page = dispatch!(self, calls_missing_anchor(since_admission, after, limit))?;
+            let page = self.calls_to_anchor(since_admission, after, limit).await?;
             let full = page.len() == limit;
             for (order, parent, call, is_moved) in page {
                 after = order;
@@ -300,6 +309,26 @@ impl Store {
             }
         }
         Ok(missing)
+    }
+
+    /// Calls to look at, and whether that means a look into the ledger. The parent of
+    /// a moved call can still have its transcript in the main Store.
+    async fn calls_to_anchor(
+        &self,
+        since: i64,
+        after: i64,
+        limit: usize,
+    ) -> Result<Vec<(i64, String, String, bool)>> {
+        let stay = self.stay::<CallTables>().await?;
+        let Some(home) = stay.home() else {
+            return dispatch!(self, calls_missing_anchor(since, after, limit));
+        };
+        let read = move |db: &_| reads::to_anchor(db, since, after, limit);
+        let calls = home.read::<CallTables, _>(read).await?;
+        let calls = calls.into_iter();
+        Ok(calls
+            .map(|(order, parent, call)| (order, parent, call, true))
+            .collect())
     }
 
     /// Whether the parent has moved and has no row of the Call. An answer that

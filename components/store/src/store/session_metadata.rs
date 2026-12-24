@@ -138,8 +138,24 @@ impl Store {
             StorageBackend::Sqlite(db) => sql::query_scalar(query).fetch_all(&db.pool).await?,
         };
         ids.extend(self.eval_ledger_session_ids().await?);
+        ids.extend(self.moved_child_sessions().await?);
         ids.sort_unstable();
         ids.dedup();
+        Ok(ids)
+    }
+
+    /// The sessions of moved calls and workflows. Those of the old rows stay too.
+    async fn moved_child_sessions(&self) -> Result<Vec<String>> {
+        use super::{managed_calls::ledger as calls, workflows::ledger as workflows};
+        let mut ids = Vec::new();
+        if let Some(home) = self.stay::<calls::CallTables>().await?.home() {
+            let read = home.read::<calls::CallTables, _>(calls::reads::children);
+            ids.extend(read.await?);
+        }
+        if let Some(home) = self.stay::<workflows::WorkflowTables>().await?.home() {
+            let read = home.read::<workflows::WorkflowTables, _>(workflows::agent_sessions);
+            ids.extend(read.await?);
+        }
         Ok(ids)
     }
 
@@ -278,7 +294,16 @@ impl Store {
         // A cleared session no longer shows what it was forked from. The store
         // queue must not wait for the ledger here.
         let (store, fork) = (self.clone(), session_id.to_owned());
-        tokio::spawn(async move { store.release_fork_rows(Some(&fork)).await });
+        tokio::spawn(async move {
+            if let Err(error) = store.finish_work_clears(Some(&fork)).await {
+                // The note stays for the next sweep or start.
+                tracing::warn!(
+                    error = format!("{error:#}"),
+                    "a Clear has not reached the ledger"
+                );
+            }
+            store.release_fork_rows(Some(&fork)).await;
+        });
         Ok(merged)
     }
 }

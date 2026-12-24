@@ -3,7 +3,10 @@ use super::{grant_admission, grants, logins, readiness};
 use crate::store::observed_sql as sql;
 use crate::store::{
     StorageBackend, Store,
+    ledger_place::Stay,
     provider_accounts::{Receipt, Registry},
+    tasks::{TaskTables, commands},
+    workflows::ledger::{self as rows, WorkflowTables},
 };
 use anyhow::{Result, ensure};
 
@@ -12,6 +15,11 @@ impl Store {
     /// account/login/grant writer. An unknown commit outcome is safe to retry
     /// with the original owner and operation; no cleanup is dispatched here.
     pub async fn complete_provider_revocation(&self, owner: &str, operation: &str) -> Result<bool> {
+        // The old rows of what has moved do not end any more. In the order of the move.
+        let tasks = self.stay::<TaskTables>().await?;
+        let workflows = self.stay::<WorkflowTables>().await?;
+        let tasks_here = tasks.home().is_none();
+        let workflows_here = workflows.home().is_none();
         macro_rules! complete { ($db:expr, $check_agents:path) => {{
             let mut tx = sql::begin(&$db.pool).await?;
             let locked = sqlite_observe::query_origin("provider_accounts::completion", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
@@ -50,14 +58,17 @@ impl Store {
             // A named-only account's sandbox (home and system user) is removed on every Machine.
             if !super::account_removals::missing(&receipt).is_empty() { return Ok(false); }
             if !super::super::portable::missing(&receipt).is_empty() { return Ok(false); }
+            // A revoking account starts nothing new, so an answer of the ledger holds.
+            if self.moved_work_of(receipt.account_id.as_str(), &tasks, &workflows).await? { return Ok(false); }
             // Refuse completion while any Target Machine background command or
             // durable subagent for this account is still active or lacks confirmed cleanup.
             let active_bg: i64 = sql::query_scalar(
                 "SELECT COUNT(*) FROM background_commands \
-                 WHERE provider_account_id = $1 \
+                 WHERE $2 AND provider_account_id = $1 \
                    AND (state IN ('starting', 'running', 'stopping') OR cleanup_state <> 'confirmed')",
             )
             .bind(receipt.account_id.as_str())
+            .bind(tasks_here)
             .fetch_one(&mut *tx)
             .await?;
             if active_bg > 0 { return Ok(false); }
@@ -81,19 +92,21 @@ impl Store {
             if active_swarm_members > 0 { return Ok(false); }
             let active_workflows: i64 = sql::query_scalar(
                 "SELECT COUNT(*) FROM workflows \
-                 WHERE provider_account_id = $1 \
+                 WHERE $2 AND provider_account_id = $1 \
                    AND (state IN ('starting', 'running', 'cancelling') OR cleanup_state <> 'confirmed')",
             )
             .bind(receipt.account_id.as_str())
+            .bind(workflows_here)
             .fetch_one(&mut *tx)
             .await?;
             if active_workflows > 0 { return Ok(false); }
             let active_workflow_agents: i64 = sql::query_scalar(
                 "SELECT COUNT(*) FROM workflow_agents \
-                 WHERE provider_account_id = $1 \
+                 WHERE $2 AND provider_account_id = $1 \
                    AND NOT (state IN ('killed', 'failed') AND cleanup_state = 'confirmed')",
             )
             .bind(receipt.account_id.as_str())
+            .bind(workflows_here)
             .fetch_one(&mut *tx)
             .await?;
             if active_workflow_agents > 0 { return Ok(false); }
@@ -107,5 +120,28 @@ impl Store {
             StorageBackend::Postgres(db) => complete!(db, super::agent_stops::all_satisfied_pg),
             StorageBackend::Sqlite(db) => complete!(db, super::agent_stops::all_satisfied_sqlite),
         })
+    }
+
+    /// Whether the ledger has a command, a workflow or an agent of this account that
+    /// is not over, or not cleaned up.
+    async fn moved_work_of(
+        &self,
+        account: &str,
+        tasks: &Stay<'_>,
+        workflows: &Stay<'_>,
+    ) -> Result<bool> {
+        if let Some(home) = tasks.home() {
+            let account = account.to_owned();
+            let read = move |db: &_| commands::held(db, commands::Of::Account(&account));
+            if !home.read::<TaskTables, _>(read).await?.is_empty() {
+                return Ok(true);
+            }
+        }
+        let Some(home) = workflows.home() else {
+            return Ok(false);
+        };
+        let account = account.to_owned();
+        home.read::<WorkflowTables, _>(move |db| rows::holds_account(db, &account))
+            .await
     }
 }

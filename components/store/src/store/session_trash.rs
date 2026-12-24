@@ -3,7 +3,10 @@ use crate::store::observed_sql as sql;
 use anyhow::Result;
 use std::collections::HashMap;
 
-use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
+use super::{
+    PostgresStorage, SqliteStorage, StorageBackend, Store,
+    session_work::{MovedWork, blocks_trash},
+};
 
 pub mod reservations;
 
@@ -84,14 +87,31 @@ impl Store {
         let mut sessions = sessions.to_vec();
         sessions.sort_unstable();
         sessions.dedup();
+        let moved = self.moved_work(None, now).await?;
         match &self.backend {
             StorageBackend::Postgres(db) => {
-                db.trash_idle_sessions(&sessions, folders, pins, now, startup_failure, cascade)
-                    .await
+                db.trash_idle_sessions(
+                    &sessions,
+                    folders,
+                    pins,
+                    now,
+                    startup_failure,
+                    cascade,
+                    &moved,
+                )
+                .await
             }
             StorageBackend::Sqlite(db) => {
-                db.trash_idle_sessions(&sessions, folders, pins, now, startup_failure, cascade)
-                    .await
+                db.trash_idle_sessions(
+                    &sessions,
+                    folders,
+                    pins,
+                    now,
+                    startup_failure,
+                    cascade,
+                    &moved,
+                )
+                .await
             }
         }
     }
@@ -127,10 +147,10 @@ macro_rules! queries {
             async fn trash_idle_sessions(
                 &self, sessions: &[String], folders: &[String], pins: &[(String, Option<String>)], now: i64,
                 startup_failure: Option<&StartupFailureTrashCheck>,
-                cascade: &[(String, String)],
+                cascade: &[(String, String)], moved: &MovedWork,
             ) -> Result<TrashIdleResult> {
                 let mut tx = sql::labeled_begin(&self.pool, $begin, "session_trash::trash_idle_sessions").await?;
-                if let Some(id) = Self::first_busy(&mut tx, sessions, now, startup_failure).await? {
+                if let Some(id) = Self::first_busy(&mut tx, sessions, now, startup_failure, moved).await? {
                     return Ok(TrashIdleResult::SessionRefused(id));
                 }
                 Self::write_trash_state(&mut tx, sessions, Some(now), cascade).await?;
@@ -154,7 +174,7 @@ macro_rules! queries {
             /// to the Trash now.
             async fn first_busy(
                 tx: &mut sqlx::Transaction<'_, $database>, sessions: &[String], now: i64,
-                startup_failure: Option<&StartupFailureTrashCheck>,
+                startup_failure: Option<&StartupFailureTrashCheck>, moved: &MovedWork,
             ) -> Result<Option<String>> {
                 for id in sessions {
                     let found: Option<String> = sql::query_scalar(concat!(
@@ -176,10 +196,11 @@ macro_rules! queries {
                 // these reads after the row lock waits. SQLite serializes all
                 // writers via BEGIN IMMEDIATE.
                 $expire(tx, sessions, now).await?;
+                let blocks_trash = blocks_trash(moved);
                 for id in sessions {
-                    let active: bool = sql::query_scalar(super::session_work::BLOCKS_TRASH)
+                    let active: bool = sql::query_scalar(&blocks_trash)
                         .bind(id).fetch_one(&mut **tx).await?;
-                    if active { return Ok(Some(id.clone())); }
+                    if active || moved.blocks_trash(id) { return Ok(Some(id.clone())); }
                 }
                 Ok(None)
             }

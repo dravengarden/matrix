@@ -740,9 +740,12 @@ pub(in crate::store) async fn purge_deleted_sqlite(
 ) -> Result<u64> {
     let now_ms = Utc::now().timestamp_millis();
     let retention_ms = retention_days.saturating_mul(86_400_000);
-    let guards = crate::store::session_work::work_purge_guards();
-    let (mut tx, purging, prepared) =
+    let moved = store.moved_work(None, now_ms).await?;
+    let guards = crate::store::session_work::work_purge_guards(&moved);
+    let (mut tx, mut purging, prepared) =
         lock_purge_candidates_sqlite(store, storage, retention_ms, &guards, now_ms).await?;
+    let kept = moved.keeps();
+    purging.retain(|id| !kept.contains(id.as_str()));
 
     let purging_json = serde_json::to_string(&purging)?;
     let to_archive: Vec<(String, i64)> = if purging.is_empty() {
@@ -942,6 +945,17 @@ async fn prune_sqlite_artifacts(
     .context("scan live widget artifact references")?;
     match store.ledger_images(storage).await {
         Ok(images) => referenced.extend(images),
+        Err(error) => {
+            keep_all(&error);
+            return Ok(());
+        }
+    }
+    match store.moved_call_images().await {
+        Ok(images) => {
+            for image in images.into_iter().map(serde_json::Value::String) {
+                crate::artifacts::collect_references(&image, &mut referenced);
+            }
+        }
         Err(error) => {
             keep_all(&error);
             return Ok(());

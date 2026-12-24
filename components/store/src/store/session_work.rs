@@ -7,14 +7,22 @@
 
 use super::{StorageBackend, Store, sql};
 use anyhow::{Context as _, Result};
+pub(in crate::store) use moved::MovedWork;
+use moved::{MOVED, work_here};
 
 mod leases;
+mod moved;
 #[cfg(test)]
 mod tests;
 
 /// `sessions` alias-correlated guard: no session-owned work blocks purge.
-pub(in crate::store) const NO_PURGE_BLOCKING_WORK: &str = " AND NOT EXISTS (SELECT 1 FROM session_work AS work \
-     WHERE work.session_id = sessions.id AND work.blocks_purge = 1)";
+/// Work in the ledger is not in it, see [`MovedWork`].
+pub(in crate::store) const NO_PURGE_BLOCKING_WORK: &str = concat!(
+    " AND NOT EXISTS (SELECT 1 FROM session_work AS work \
+     WHERE work.session_id = sessions.id AND work.blocks_purge = 1",
+    work_here!(),
+    ")"
+);
 
 /// Non-work purge guard shared by every purge consumer: a session's Agent
 /// Provider Plugin uninstall has not finished on its Machine.
@@ -29,19 +37,33 @@ const NO_OPEN_DRAFT_TRANSFER: &str = " AND NOT EXISTS (SELECT 1 FROM session_dra
 
 /// Every purge guard: no session-owned work blocks purge and no Agent
 /// Provider Plugin uninstall is unfinished, and no draft is on its way
-/// (alias-correlated on `sessions`).
+/// (alias-correlated on `sessions`). The caller leaves out what `moved` keeps. If
+/// more has moved since it was read, nothing is purged this time.
 #[must_use]
-pub(in crate::store) fn work_purge_guards() -> String {
-    format!("{NO_PURGE_BLOCKING_WORK}{NO_PENDING_PLUGIN_UNINSTALL}{NO_OPEN_DRAFT_TRANSFER}")
+pub(in crate::store) fn work_purge_guards(moved: &MovedWork) -> String {
+    let domains = moved.domains;
+    format!(
+        "{NO_PURGE_BLOCKING_WORK}{NO_PENDING_PLUGIN_UNINSTALL}{NO_OPEN_DRAFT_TRANSFER} \
+         AND {MOVED} = {domains}"
+    )
 }
 
-/// `$1` session id: some session-owned work blocks Trash.
-pub(in crate::store) const BLOCKS_TRASH: &str =
-    "SELECT EXISTS (SELECT 1 FROM session_work WHERE session_id = $1 AND blocks_trash = 1)";
+/// `$1` session id: some session-owned work blocks Trash. That of the ledger was
+/// read before; if more has moved since, this says yes.
+pub(in crate::store) fn blocks_trash(moved: &MovedWork) -> String {
+    format!(
+        "SELECT EXISTS (SELECT 1 FROM session_work AS work \
+         WHERE work.session_id = $1 AND work.blocks_trash = 1{}) OR {MOVED} <> {}",
+        work_here!(),
+        moved.domains
+    )
+}
 
 /// Every session whose durable work needs eager hydration on restore.
-pub(in crate::store) const RESTORE_PINS: &str =
-    "SELECT DISTINCT session_id FROM session_work WHERE pins_restore = 1";
+pub(in crate::store) const RESTORE_PINS: &str = concat!(
+    "SELECT DISTINCT work.session_id FROM session_work AS work WHERE work.pins_restore = 1",
+    work_here!()
+);
 
 /// One `session_work` row.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,10 +92,13 @@ struct RawRow {
     pins_restore: i64,
 }
 
-const SELECT_ROWS: &str = "SELECT session_id, work_kind, work_id, role, stage, \
+const SELECT_ROWS: &str = concat!(
+    "SELECT session_id, work_kind, work_id, role, stage, \
     CAST(blocks_trash AS BIGINT) AS blocks_trash, CAST(blocks_purge AS BIGINT) AS blocks_purge, \
-    CAST(pins_restore AS BIGINT) AS pins_restore FROM session_work \
-    WHERE session_id = $1 ORDER BY work_kind, work_id, role";
+    CAST(pins_restore AS BIGINT) AS pins_restore FROM session_work AS work \
+    WHERE session_id = $1",
+    work_here!()
+);
 
 impl Store {
     /// Every `session_work` row of one session, ordered by kind, id and role.
@@ -92,19 +117,24 @@ impl Store {
                     .await?
             }
         };
-        Ok(rows
-            .into_iter()
-            .map(|row| SessionWorkRow {
-                session_id: row.session_id,
-                work_kind: row.work_kind,
-                work_id: row.work_id,
-                role: row.role,
-                stage: row.stage,
-                blocks_trash: row.blocks_trash != 0,
-                blocks_purge: row.blocks_purge != 0,
-                pins_restore: row.pins_restore != 0,
-            })
-            .collect())
+        let rows = rows.into_iter().map(|row| SessionWorkRow {
+            session_id: row.session_id,
+            work_kind: row.work_kind,
+            work_id: row.work_id,
+            role: row.role,
+            stage: row.stage,
+            blocks_trash: row.blocks_trash != 0,
+            blocks_purge: row.blocks_purge != 0,
+            pins_restore: row.pins_restore != 0,
+        });
+        // Also an approval that nobody has let run out yet, like the view.
+        let mut all = self.moved_work(Some(session_id), i64::MIN).await?.rows;
+        all.extend(rows);
+        all.sort_by(|a, b| {
+            let key = |row: &SessionWorkRow| (row.work_kind.clone(), row.work_id.clone());
+            key(a).cmp(&key(b)).then_with(|| a.role.cmp(&b.role))
+        });
+        Ok(all)
     }
 
     /// Whether any session-owned work currently blocks moving `session_id`

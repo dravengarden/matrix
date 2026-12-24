@@ -10,7 +10,10 @@ use std::collections::HashMap;
 
 use anyhow::{Context as _, Result};
 
-use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
+use super::{
+    PostgresStorage, SqliteStorage, StorageBackend, Store,
+    session_work::{MovedWork, work_purge_guards},
+};
 use crate::prompt_origin::{DeliveryOrigin, PromptDispatchRecord};
 
 /// Default per-session hot dispatch rows hydrated into Hub on startup.
@@ -208,9 +211,11 @@ impl Store {
         &self,
         retention_days: i64,
     ) -> Result<()> {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let moved = self.moved_work(None, now_ms).await?;
         dispatch!(
             self,
-            purge_prompt_dispatches_for_expired_sessions_raw(retention_days)
+            purge_prompt_dispatches_for_expired_sessions_raw(retention_days, &moved)
         )
     }
 
@@ -345,13 +350,14 @@ impl PostgresStorage {
     async fn purge_prompt_dispatches_for_expired_sessions_raw(
         &self,
         retention_days: i64,
+        moved: &MovedWork,
     ) -> Result<()> {
         sql::query(&format!(
             "DELETE FROM prompt_dispatches WHERE session_id IN ( \
              SELECT id FROM sessions WHERE deleted_at IS NOT NULL \
              AND COALESCE(purge_after_at, deleted_at + make_interval(days => $1::int)) < now() \
              {})",
-            crate::store::session_work::work_purge_guards()
+            work_purge_guards(moved)
         ))
         .bind(i32::try_from(retention_days).unwrap_or(3))
         .execute(&self.pool)
@@ -393,17 +399,20 @@ impl SqliteStorage {
     async fn purge_prompt_dispatches_for_expired_sessions_raw(
         &self,
         retention_days: i64,
+        moved: &MovedWork,
     ) -> Result<()> {
         let retention_ms = retention_days.saturating_mul(86_400_000);
         sql::query(&format!(
             "DELETE FROM prompt_dispatches WHERE session_id IN ( \
              SELECT id FROM sessions WHERE deleted_at_ms IS NOT NULL \
              AND COALESCE(purge_after_at_ms, deleted_at_ms + ?1) <= ?2 \
+             AND id NOT IN (SELECT value FROM json_each(?3)) \
              {})",
-            crate::store::session_work::work_purge_guards()
+            work_purge_guards(moved)
         ))
         .bind(retention_ms)
         .bind(chrono::Utc::now().timestamp_millis())
+        .bind(serde_json::to_string(&moved.keeps())?)
         .execute(&self.pool)
         .await
         .context("purge SQLite prompt_dispatches for expired sessions")?;
