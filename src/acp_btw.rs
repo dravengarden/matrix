@@ -3,10 +3,8 @@ use super::{
     Agent, AgentCommand, Arc, ClientState, Error, ErrorCode, HashMap, JsonRpcNotification,
     JsonRpcRequest, JsonRpcResponse, Meta, SessionId, SessionProtocol, WireConnection,
 };
-use crate::runtime_wire::{
-    BtwCapabilities as Caps, BtwErrorCause, BtwEventPayload as Event, BtwExchange,
-    MAX_BTW_CAUSE_CHARS,
-};
+use crate::observability::redact_message;
+use crate::runtime_wire::{BtwCapabilities as Caps, BtwEventPayload as Event, BtwExchange};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::time::Duration;
@@ -172,9 +170,13 @@ fn emit(state: &ClientState, key: &(String, String), event: Event) {
 fn failure(message: &str) -> Event {
     Event::Error {
         message: message.into(),
-        cause: None,
     }
 }
+
+/// Most of the provider's message that the log keeps.
+const MAX_DETAIL_CHARS: usize = 200;
+/// A run this long that also stands in the conversation is an echo of it.
+const ECHO_CHARS: usize = 12;
 
 const UNSUPPORTED: &str = "Side questions do not work in this session.";
 const CANNOT_STOP: &str = "This provider cannot stop a side question.";
@@ -209,18 +211,21 @@ fn reason(code: ErrorCode, detail: &str) -> &'static str {
 /// The provider's own words without the asker's: an adapter may echo the
 /// question or an earlier answer in its error.
 fn scrub(error: &str, private: &[String]) -> String {
-    let mut lines: Vec<&str> = private
+    // Credentials go first, so replacing a word cannot hide one. The echo may
+    // then hold the redacted form of a line.
+    let mut lines: Vec<String> = private
         .iter()
         .flat_map(|text| text.lines())
         .map(str::trim)
         .filter(|line| !line.is_empty())
+        .flat_map(|line| [line.to_owned(), redact_message(line)])
         .collect();
     lines.sort_unstable_by_key(|line| std::cmp::Reverse(line.len()));
-    let mut text = error.to_owned();
-    for line in lines {
+    let mut text = redact_message(error);
+    for line in &lines {
         let mut kept = String::with_capacity(text.len());
         let mut rest = text.as_str();
-        while let Some(at) = rest.find(line) {
+        while let Some(at) = rest.find(line.as_str()) {
             let end = at + line.len();
             // "hi" is private as a word, not inside "this".
             let inside = rest[..at]
@@ -239,27 +244,58 @@ fn scrub(error: &str, private: &[String]) -> String {
         kept.push_str(rest);
         text = kept;
     }
-    text.split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .take(MAX_BTW_CAUSE_CHARS)
-        .collect()
+    one_line(&text)
 }
 
-fn refusal(error: &Error, private: &[String]) -> Event {
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The part that may be logged. An error can also echo a shortened question,
+/// which no line matches, so any longer run of private text withholds it all.
+fn loggable(detail: &str, private: &[String]) -> String {
+    let detail: Vec<char> = detail.chars().take(MAX_DETAIL_CHARS).collect();
+    let private: Vec<String> = private.iter().map(|text| one_line(text)).collect();
+    let echoes = detail.windows(ECHO_CHARS).any(|run| {
+        let run: String = run.iter().collect();
+        private.iter().any(|text| text.contains(&run))
+    });
+    if echoes {
+        return "[withheld: repeats the question or an answer]".into();
+    }
+    detail.into_iter().collect()
+}
+
+/// The provider's refusal: a plain reason for the person, the rest for the log.
+struct Refusal {
+    message: &'static str,
+    code: i32,
+    detail: String,
+}
+
+impl Refusal {
+    fn log(&self, session: &str) {
+        tracing::warn!(
+            session = %session,
+            acp_code = self.code,
+            detail = %self.detail,
+            reason = self.message,
+            "side question refused by the provider"
+        );
+    }
+}
+
+fn refusal(error: &Error, private: &[String]) -> Refusal {
     let details = error
         .data
         .as_ref()
         .and_then(|data| data.get("details").unwrap_or(data).as_str())
         .unwrap_or_default();
     let detail = scrub(&format!("{} {details}", error.message), private);
-    Event::Error {
-        message: reason(error.code, &detail).into(),
-        cause: Some(BtwErrorCause {
-            code: error.code.into(),
-            detail,
-        }),
+    Refusal {
+        message: reason(error.code, &detail),
+        code: error.code.into(),
+        detail: loggable(&detail, private),
     }
 }
 
@@ -366,12 +402,13 @@ fn start_ask(
             let event = match result {
                 Ok(Ok(event)) => event,
                 Ok(Err(error)) => {
-                    let event = refusal(&error, &private);
-                    if matches!(&event, Event::Error { message, .. } if message == UNSUPPORTED) {
+                    let refusal = refusal(&error, &private);
+                    refusal.log(&state.session_id);
+                    if refusal.message == UNSUPPORTED {
                         live.backend = None;
                         state.sink.btw_capabilities(&state.session_id, None);
                     }
-                    event
+                    failure(refusal.message)
                 }
                 Err(_) => failure("No answer came within five minutes."),
             };
@@ -498,13 +535,8 @@ mod tests {
                 json!({"code": code, "message": "Internal error", "data": {"details": data}}),
             )
             .unwrap();
-            match refusal(&error, &[question.to_owned()]) {
-                Event::Error {
-                    message,
-                    cause: Some(cause),
-                } => (message, cause),
-                other => panic!("{other:?}"),
-            }
+            let refusal = refusal(&error, &[question.to_owned()]);
+            (refusal.message, refusal)
         };
         let (message, cause) = refuse(-32603, "Execution configuration is owned by Matrix", "hi");
         assert_eq!(message, UNSUPPORTED);
@@ -528,9 +560,58 @@ mod tests {
             "Internal error this failed on \"[text]\" [text]"
         );
         let (_, cause) = refuse(-32603, &"x".repeat(5000), "why\nsecret plan");
-        assert_eq!(cause.detail.chars().count(), MAX_BTW_CAUSE_CHARS);
+        assert_eq!(cause.detail.chars().count(), MAX_DETAIL_CHARS);
         let (_, cause) = refuse(-32603, "bad input: secret plan!", "why\nsecret plan");
         assert!(!cause.detail.contains("secret plan"));
+        // A shortened echo matches no line; a credential goes even when the
+        // question names it.
+        let long = "Where does the export file name come from?";
+        let (message, cause) = refuse(-32603, "rate limit at 'Where does the exp...'", long);
+        assert!(message.contains("usage limit"));
+        assert!(cause.detail.starts_with("[withheld"));
+        let (_, cause) = refuse(-32603, "refused: api_key=abc123 Bearer xyz789", "api_key");
+        assert!(!cause.detail.contains("abc123") && !cause.detail.contains("xyz789"));
+        let (_, cause) = refuse(
+            -32603,
+            "bad: my api_key=abc123 now",
+            "my api_key=abc123 now",
+        );
+        assert_eq!(cause.detail, "Internal error bad: [text]");
+    }
+
+    #[derive(Clone, Default)]
+    struct Lines(Arc<parking_lot::Mutex<Vec<u8>>>);
+    impl std::io::Write for Lines {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn btw_refusal_is_logged_in_the_worker_without_the_question() {
+        let error: Error = serde_json::from_value(json!({
+            "code": -32603, "message": "Internal error",
+            "data": {"details": "bridge closed at \"my private words\""},
+        }))
+        .unwrap();
+        let lines = Lines::default();
+        let writer = lines.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            refusal(&error, &["my private words".into()]).log("s");
+        });
+        let log = String::from_utf8(lines.0.lock().clone()).unwrap();
+        for part in ["session=s", "acp_code=-32603", "bridge closed", "[text]"] {
+            assert!(log.contains(part), "{part} missing in {log}");
+        }
+        assert!(!log.contains("private"));
     }
 
     #[test]
