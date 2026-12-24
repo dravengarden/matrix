@@ -933,16 +933,6 @@ async fn what_an_actor_does_not_offer_is_refused_with_a_reason() {
     let before = (desk.value(HUB), desk.value(ACTOR));
     let id = desk.ids(ACTOR, "drafts")[0].clone();
     desk.results();
-    let mut wrap_up = submit("w");
-    wrap_up["wrap_up"] = json!(true);
-    let activate = json!({"type": "activate_draft", "id": id, "cmid": "x", "wrap_up": true});
-    for command in [wrap_up, activate] {
-        assert!(!desk.ask(ACTOR, &command).await);
-        let results = desk.results();
-        assert_eq!(results.len(), 1, "{command}");
-        assert_eq!(results[0].1, CommandOutcome::Rejected);
-        assert_eq!(results[0].2, ACTOR_REFUSAL);
-    }
     // Neither from an actor to the Hub nor back.
     let hubs = desk.ids(HUB, "drafts")[0].clone();
     for (from, to, id) in [(ACTOR, HUB, id), (HUB, ACTOR, hubs)] {
@@ -1039,3 +1029,5 @@ mod settings;
 mod timers;
 #[path = "widget_tests.rs"]
 mod widgets;
+#[path = "wrap_up_tests.rs"]
+mod wrap_ups;

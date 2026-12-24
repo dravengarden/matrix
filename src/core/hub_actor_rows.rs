@@ -281,6 +281,24 @@ impl Hub {
         known.map_or_else(|| id.to_owned(), |row| row.item.clone())
     }
 
+    /// Whether this message of the owner is the next one that an actor's session
+    /// sends. The rows are those of its last commit, so an edit that is being
+    /// stored just now is not seen.
+    #[must_use]
+    pub fn actor_offers_next(&self, session_id: &str, message: super::WrapUpFollowUp<'_>) -> bool {
+        let actors = self.inner.actor_sessions.lock();
+        let rows = actors.rows.get(session_id);
+        let Some(head) = rows.and_then(|rows| rows.queue.first()) else {
+            return false;
+        };
+        let origin = head.row.origin.as_ref();
+        let same = match message {
+            super::WrapUpFollowUp::RowId(id) => head.item == id,
+            super::WrapUpFollowUp::Cmid(cmid) => head.row.cmid.as_deref() == Some(cmid),
+        };
+        same && !head.in_use && origin.is_some_and(crate::prompt_origin::DeliveryOrigin::is_owner)
+    }
+
     /// The first prompt that waits in an actor's session, as clients know it.
     #[must_use]
     pub fn first_queued(&self, session_id: &str) -> Option<String> {

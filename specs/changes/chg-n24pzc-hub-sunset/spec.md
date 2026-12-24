@@ -396,7 +396,8 @@ the ledger to the main Store in two steps would need a record on both sides for 
 session that nobody uses afterwards. Once new sessions are actors, the rows move
 like drafts between two actors. Until the session is back, the Hub refuses to
 start the new agent, to move the queue in either direction and to take a handoff
-back, before it makes or changes anything. An import therefore refuses a session
+back, before it makes or changes anything. An advance of the agent
+(`reserve_agent_advance`) is refused at its beginning too. An import therefore refuses a session
 whose first message still waits for its new agent.
 
 **Clicks in widgets.** A click in a widget of an actor's session is one prompt to
@@ -1601,7 +1602,9 @@ Conditions for the tests and for the lane, decided on 2026-12-23:
     | `withdraw_queued_by_cmid`, `cancel_steered`, `drop_unsteered` | `CancelQueued` | One command also finds a prompt on its way |
     | `reserve_recovery_draft_activation`, `begin_durable_recovery_draft_activation`, `commit_recovery_draft_activation` | `SendDraft` | One commit needs no reservation |
     | `fire_scheduled_draft_at`, `take_due_deferred_drafts`, `lift_hold` | None: the actor's own wakes and reports | The Hub has no timer for these drafts |
-    | `wrap_up_queued_row`, `activate_draft_wrap_up`, `front_submit_with_outcome`, `try_enqueue_wrap_up_hint`, `validate_recovery_draft_for_wrap_up` | Refused | The actor cannot fence a hint to a turn yet. Only Antigravity has wrap-up, so none of its sessions moves before that |
+    | `front_submit_with_outcome` | `SubmitFirst` | As a message for the front |
+    | `wrap_up_queued_row`, `activate_draft_wrap_up`, `validate_recovery_draft_for_wrap_up` | `WrapUp` | One command with all their checks: pause, editor, author and steering |
+    | `try_enqueue_wrap_up_hint` | None: it reads the rows of the actor | The hint names the turn that the client saw, and goes only while the message is the actor's next one. An edit in the same moment can come after the hint. Then the turn ends early and the edited message follows; nothing is sent twice |
     | `reserve_steer_source`, `commit_steer_reservation` | `Steer`, then `Steered` | The row is held under the ID of the operation until the worker has answered |
     | `publish_delivery_hold`, `dispatch_interrupt_once` | `HoldDelivery`, `ReplaceTurn`, `ReleaseDelivery` | The hold and the prompt that ends it are commits of the actor |
     | `move_draft` | `OfferDraft`, `Transfer`, `OfferEnded` | Two actors take part ("Moving a draft"). Between an actor and a session of the Hub it is refused |

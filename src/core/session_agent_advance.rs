@@ -80,6 +80,10 @@ impl Hub {
     /// not that lock, survives the subsequent store and Machine awaits.
     pub fn reserve_agent_advance(&self, session: &str, op: &str) -> Result<(), String> {
         let _projection = self.runtime_projection_exclusive();
+        if self.is_actor_session(session) {
+            // Its last commit would write settings that the actor has.
+            return Err(ACTOR_REFUSAL.into());
+        }
         let sessions = self.inner.sessions.lock();
         let state = sessions.get(session).ok_or("session unavailable")?;
         let waits = self.waiting(state);

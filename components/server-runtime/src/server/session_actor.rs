@@ -395,7 +395,7 @@ impl RustActor for SessionActor {
                 }
             }
             // The draft's own ID is in the state, which is not at hand here.
-            Rule::SendDraft { .. } | Rule::SendAllDrafts { .. } => {
+            Rule::SendDraft { .. } | Rule::SendAllDrafts { .. } | Rule::WrapUp { .. } => {
                 known.messages = rows::all_used(db, id)?;
             }
             Rule::CameBack { epoch, new, .. } => {
@@ -563,7 +563,7 @@ fn claimed(rule: &Rule, again: bool) -> Option<String> {
         Rule::Steer { operation, .. } => Some(operation.clone()),
         // The prompt that it was saved of may still be offered.
         Rule::AddDraft { new, .. } => saved(new).map(str::to_owned),
-        Rule::SendDraft { cmid, .. } => cmid.clone(),
+        Rule::SendDraft { cmid, .. } | Rule::WrapUp { cmid, .. } => cmid.clone(),
         _ => None,
     }
 }
@@ -751,7 +751,7 @@ impl Turn<'_> {
             | Rule::ReplaceTurn { new, .. }
             | Rule::AddDraft { new, .. }
             | Rule::ScheduleDraft { new, .. } => new.cmid.as_deref(),
-            Rule::SendDraft { cmid, .. } => cmid.as_deref(),
+            Rule::SendDraft { cmid, .. } | Rule::WrapUp { cmid, .. } => cmid.as_deref(),
             Rule::Transfer { ask, .. } => transfers::named(ask),
             Rule::Steer { operation, .. } | Rule::HoldDelivery { operation } => {
                 Some(operation.as_str())

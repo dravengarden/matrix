@@ -4,6 +4,7 @@
 mod trace;
 
 pub mod actor;
+pub mod wrap_up;
 
 use super::*;
 use std::ops::ControlFlow;
@@ -243,6 +244,36 @@ pub fn set_queue_editing_command(
     Ok(())
 }
 
+/// Why no wrap-up is asked for with this new message.
+fn wrap_up_refusal(
+    caller: &crate::prompt_origin::RequestCaller,
+    text: &str,
+    content: &[serde_json::Value],
+    cmid: Option<&str>,
+    force: bool,
+) -> Option<&'static str> {
+    const EMPTY: &str = "empty prompt: no substantive text or content";
+    if force {
+        return Some("wrap_up conflicts with force");
+    }
+    if !caller.is_person() {
+        return Some("wrap_up delivery is restricted to the session owner");
+    }
+    if !cmid.is_some_and(|id| {
+        crate::wrap_up::is_valid_wrap_up_operation_id(id) && crate::core::Hub::is_authored_cmid(id)
+    }) {
+        return Some("wrap_up requires a valid authored client message id");
+    }
+    let Some(built_blocks) = build_prompt_blocks(text, content) else {
+        return Some(EMPTY);
+    };
+    let json_blocks: Vec<serde_json::Value> = built_blocks
+        .iter()
+        .map(|b| serde_json::to_value(b).unwrap_or_default())
+        .collect();
+    (!crate::wrap_up::has_substantive_prompt_blocks(&json_blocks)).then_some(EMPTY)
+}
+
 /// Queue an authored prompt: plain, jump to the front, or force-push.
 #[allow(clippy::too_many_arguments)]
 fn submit_wrap_up_command(
@@ -263,38 +294,8 @@ fn submit_wrap_up_command(
         }
         ControlFlow::Continue(Err(message.to_owned()))
     };
-    if force {
-        return reject_wrap_up(cmid.as_deref(), "wrap_up conflicts with force");
-    }
-    if !caller.is_person() {
-        return reject_wrap_up(
-            cmid.as_deref(),
-            "wrap_up delivery is restricted to the session owner",
-        );
-    }
-    if !cmid.as_deref().is_some_and(|id| {
-        crate::wrap_up::is_valid_wrap_up_operation_id(id) && crate::core::Hub::is_authored_cmid(id)
-    }) {
-        return reject_wrap_up(
-            cmid.as_deref(),
-            "wrap_up requires a valid authored client message id",
-        );
-    }
-    let Some(built_blocks) = build_prompt_blocks(&text, &content) else {
-        return reject_wrap_up(
-            cmid.as_deref(),
-            "empty prompt: no substantive text or content",
-        );
-    };
-    let json_blocks: Vec<serde_json::Value> = built_blocks
-        .iter()
-        .map(|b| serde_json::to_value(b).unwrap_or_default())
-        .collect();
-    if !crate::wrap_up::has_substantive_prompt_blocks(&json_blocks) {
-        return reject_wrap_up(
-            cmid.as_deref(),
-            "empty prompt: no substantive text or content",
-        );
+    if let Some(refusal) = wrap_up_refusal(caller, &text, &content, cmid.as_deref(), force) {
+        return reject_wrap_up(cmid.as_deref(), refusal);
     }
     let cmid_for_reject = cmid.clone();
     match state

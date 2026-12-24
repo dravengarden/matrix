@@ -317,7 +317,7 @@ impl Turn<'_> {
         }
     }
 
-    fn send(&mut self, item: Item, by: Origin, requested: bool) {
+    pub(super) fn send(&mut self, item: Item, by: Origin, requested: bool) {
         self.s.came_back = None;
         self.fly(flight::Command::Dispatch);
         let epoch = self.s.flight.epoch;
