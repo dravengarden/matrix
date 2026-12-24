@@ -13,7 +13,8 @@ use crate::{
         request::{self, Receipts, Request},
         restart::Interruption,
         session::{
-            CameBack, Delivery, Identity, Item, Kind, Origin, Schedule, Session, Settings, State,
+            CameBack, Delivery, Editor, Identity, Item, Kind, Origin, Schedule, Session, Settings,
+            State,
         },
         snapshot, stop,
     },
@@ -257,6 +258,11 @@ pub fn import(sides: &Sides<'_>, generation: u64, now_ms: i64) -> Result<Import>
         stop_asked: flag(stored, keys::SESSION_STOP_ASKED_PREFIX),
         queue,
         drafts,
+        editing: (hub.editing.clone()).map(|(row, token)| Editor {
+            id: row.strip_prefix(RECOVERY).unwrap_or(&row).to_owned(),
+            token,
+        }),
+        editing_epoch: hub.editing_epoch,
         clear_generation: u64::try_from(stored.clear_generation)?,
         ..State::new(identity, hub.rule_status)
     };

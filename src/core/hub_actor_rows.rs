@@ -309,6 +309,8 @@ impl Hub {
     /// Whoever held this item of an actor for editing is gone. The report is
     /// repeated until the actor has it.
     pub fn release_actor_edit(&self, session_id: &str, id: String, epoch: u64) {
+        // The Hub may have given it out before the session went to its actor.
+        let id = id.strip_prefix(RECOVERY).map_or(id.clone(), str::to_owned);
         self.tell_actor(session_id, session::Command::AbandonEdit { id, epoch });
     }
 

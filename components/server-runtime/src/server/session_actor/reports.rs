@@ -218,9 +218,14 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Reports<B, E> {
 
     async fn bring_to(&self, session: &str, backlog: &mut Backlog) {
         while let Some(report) = backlog.reports.front_mut() {
-            // It was deleted for good, and nobody needs its reports.
+            // It was deleted for good, or the Hub has it. Then only an open
+            // editor is left of what the actor should hear.
             if !self.hub.is_actor_session(session) {
-                backlog.reports.clear();
+                for report in backlog.reports.drain(..) {
+                    if let Rule::AbandonEdit { id, epoch } = report.rule {
+                        self.hub.release_edit(session, id, epoch);
+                    }
+                }
                 backlog.again = None;
                 return;
             }

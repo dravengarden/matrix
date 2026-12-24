@@ -42,6 +42,8 @@ use crate::{
     transcript::sqlite::TranscriptTables,
 };
 
+mod editing;
+
 const S: &str = "sess-1";
 const SCOPE: &str = "owner/session";
 const DUE: i64 = 4_000_000_000_000;

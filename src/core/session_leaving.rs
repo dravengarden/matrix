@@ -34,6 +34,11 @@ pub struct Leaving {
     /// Only a restart ended its last turn, so its work may go on.
     pub interrupted_by_restart: bool,
     pub stop: stop::State,
+    /// The row that a client edits, and its token.
+    pub editing: Option<(String, Option<String>)>,
+    /// It counts on wherever the session is: a client that is gone releases its
+    /// row by this number, and must not release that of another.
+    pub editing_epoch: u64,
     /// Those that move, by prefix, without the ones that say nothing.
     pub settings: Vec<(&'static str, Option<serde_json::Value>)>,
     /// The message IDs that the Hub takes for a repeat.
@@ -63,6 +68,9 @@ pub struct Returning {
     pub config_preferences: Option<serde_json::Value>,
     pub paused: bool,
     pub stop: stop::State,
+    /// See [`Leaving::editing`].
+    pub editing: Option<(String, Option<String>)>,
+    pub editing_epoch: u64,
     /// Those that changed, by prefix.
     pub settings: Vec<(&'static str, serde_json::Value)>,
     pub dispatches: Vec<PromptDispatchRecord>,
@@ -129,6 +137,8 @@ impl Hub {
             rule_status: rule_status(s.meta.status),
             interrupted_by_restart: self.cut_off_by_restart(s),
             stop: s.exit_flags,
+            editing: (s.editing.clone()).map(|row| (row, s.editing_token.clone())),
+            editing_epoch: s.editing_epoch,
             settings: SETTINGS.iter().map(setting).collect(),
             known,
             reasons,
@@ -163,6 +173,9 @@ impl Hub {
             };
             s.queue.clear();
             s.explicit = hub_queue::ExplicitIntent::default();
+            (s.editing, s.editing_token) = (None, None);
+            // The timers of the actor find them again.
+            s.deferred_scheduled_drafts.clear();
             let scheduled = |draft: QueuedMessage| draft.schedule.is_some().then_some(draft.id);
             s.drafts.drain(..).filter_map(scheduled).collect()
         };
@@ -193,7 +206,9 @@ impl Hub {
             }
             s.meta.paused = back.paused;
             s.exit_flags = back.stop;
-            (s.editing, s.editing_token) = (None, None);
+            let (row, token) = back.editing.unzip();
+            (s.editing, s.editing_token) = (row, token.flatten());
+            s.editing_epoch = back.editing_epoch;
             self.forget_actor(session_id);
             let due = |draft: &QueuedMessage| {
                 Some((draft.id.clone(), draft.schedule.as_ref()?.fire_at_ms))
@@ -243,8 +258,6 @@ fn held(s: &Session) -> Vec<&'static str> {
         (s.unpersisted_min_seq.is_some(), "transcript"),
         (!s.steer_reservations.is_empty(), "steer"),
         (s.delivery_hold.is_some(), "delivery_hold"),
-        (s.editing.is_some(), "editing"),
-        (!s.deferred_scheduled_drafts.is_empty(), "deferred_draft"),
         (drafts, "draft_activation"),
         (wakeup, "wakeup"),
     ]
@@ -277,7 +290,7 @@ mod tests {
             "refuses while something is open",
             "trash_pending clear_pending active_turn_id lineage_pins unpersisted_min_seq \
              handoff_fences native_fork_staging cold_tail history_unavailable output_pause \
-             editing deferred_scheduled_drafts steer_reservations in_flight delivery_hold \
+             steer_reservations in_flight delivery_hold \
              dispatch_pending durable_handoff_head pending_echoes pending_retired_dispatches \
              reserved_recovery_cmids in_flight_dispatch_cmids activating_recovery_drafts \
              pending_wakeup_generation committed_wakeup active_echo",
@@ -285,15 +298,19 @@ mod tests {
         (
             "goes to the actor",
             "queue drafts config_preferences exit_flags dispatched_cmids dispatched_origins \
-             committed_parked_cmids meta log",
+             committed_parked_cmids meta log editing editing_token editing_epoch",
+        ),
+        (
+            "is found again by the timers, which start on both ways",
+            "deferred_scheduled_drafts",
         ),
         (
             "goes to the actor from the Store, where each change is written with its rows",
             "explicit",
         ),
         (
-            "belongs to an open editor or to a prompt on its way, and there is none",
-            "editing_token editing_epoch in_flight_epoch pending_echo_order \
+            "belongs to a prompt on its way, and there is none",
+            "in_flight_epoch pending_echo_order \
              turn_completion_latched active_turn_compacting wakeup_generation",
         ),
         ("an index of another field", "dispatched_origin_order"),
@@ -372,10 +389,6 @@ mod tests {
             ("output_paused", |s| s.output_pause = Some("why")),
             ("transcript", |s| s.unpersisted_min_seq = Some(1)),
             ("delivery_hold", |s| s.delivery_hold = Some("op".to_owned())),
-            ("editing", |s| s.editing = Some("row".to_owned())),
-            ("deferred_draft", |s| {
-                s.deferred_scheduled_drafts.push("d".to_owned());
-            }),
             ("draft_activation", |s| {
                 s.reserved_recovery_cmids.insert("c".to_owned());
             }),

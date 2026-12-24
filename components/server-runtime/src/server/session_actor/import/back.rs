@@ -42,10 +42,8 @@ pub fn refusals(state: &State) -> Vec<Refusal> {
         (state.moving, "handoff"),
         (state.fork_staging, "fork_staging"),
         (state.delivery_hold.is_some(), "delivery_hold"),
-        (!state.deferred.is_empty(), "deferred_draft"),
         (!state.steered.is_empty(), "steer"),
         (!state.held_drafts.is_empty(), "draft_transfer"),
-        (state.editing.is_some(), "editing"),
         (state.has_leases(), "work"),
         (!state.notices.is_empty(), "notice"),
         (state.supervisor.is_some(), "supervisor"),
@@ -88,6 +86,19 @@ fn rows(state: &State, texts: &shown::Texts) -> Result<(Vec<QueuedMessage>, Vec<
         rows.collect::<Result<Vec<_>>>()
     };
     Ok((give(shown.queue)?, give(shown.drafts)?))
+}
+
+/// The open row by the ID that the Hub has for it, and its token.
+pub fn editing(state: &State, drafts: &[QueuedMessage]) -> Option<(String, Option<String>)> {
+    let open = state.editing.as_ref()?;
+    let recovery = format!("{}{}", build::RECOVERY, open.id);
+    let is_recovery = drafts.iter().any(|draft| draft.id == recovery);
+    let row = if is_recovery {
+        recovery
+    } else {
+        open.id.clone()
+    };
+    Some((row, open.token.clone()))
 }
 
 /// The wait that the Hub reads of a queue. The one from before the move stays

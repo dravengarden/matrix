@@ -415,11 +415,11 @@ impl Client<'_> {
     async fn edit(&self, held: &mut Held, id: Option<String>, token: Option<String>) -> bool {
         let Some(id) = id else {
             if let Some((item, epoch)) = held.remove(self.session) {
-                let id = item.clone();
+                let id = self.known_item(&item);
                 let answer = self.give("edit", Rule::AbandonEdit { id, epoch }).await;
                 if matches!(answer, Answer::NotStored | Answer::Unknown) {
                     let hub = &self.state.hub;
-                    hub.release_actor_edit(self.session, item, epoch);
+                    hub.release_edit(self.session, item, epoch);
                 }
             }
             return true;
