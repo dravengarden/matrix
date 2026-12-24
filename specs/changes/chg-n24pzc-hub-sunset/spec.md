@@ -1751,16 +1751,16 @@ Conditions for the tests and for the lane, decided on 2026-12-23:
       back. No client gets there: both kinds of sessions refuse such an ID before
       (`send_native`). The Hub is not changed. The random comparison found this
       (seed 53438).
-    - A scheduled draft that came due and went back to the drafts keeps its
-      message ID. If a program and not its owner sends that draft to a Claude
-      session that failed, the actor counts this as the one automatic start after
-      a failure, and lets it wait after the next failure. The Hub counts it for
-      a timer that comes due but not for such a draft
-      (`stage_regular_draft_activation`), so a program can start a failing session
-      again and again. The actor starts less, and the draft stays in the queue
-      where the owner sees it. The Hub is not changed. The random comparison
-      found this (seed 191063). Test:
-      `a_program_that_sends_a_draft_of_a_timer_does_not_pass_the_hold`.
+
+    A scheduled draft that came due can go back to the drafts. If a program and not
+    the owner then sends it to a Claude session that failed, it counts as the one
+    automatic start. If that one is used, or the draft could not leave at once, the
+    command is refused and the draft stays where the owner sees it and can send it.
+    So does one that may have been delivered. This holds in the Hub since 2026-12-24
+    (`refuses_draft`) and in the actor; the random comparison had found that the Hub
+    let such a program start a failing session again and again (seed 191063). Tests:
+    `a_program_that_sends_a_draft_of_a_timer_does_not_pass_the_hold`, and in the Hub
+    `a_program_does_not_restart_a_failing_session_again_and_again` with a fake worker.
 
     Tests:
 

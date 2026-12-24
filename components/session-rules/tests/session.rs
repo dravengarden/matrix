@@ -1141,9 +1141,9 @@ fn a_program_that_sends_a_draft_of_a_timer_does_not_pass_the_hold() {
         id: id.into(),
         by: Origin::Owner,
     };
-    let send = |id: &str, by| Command::SendDraft {
+    let send = |id: &str, cmid: Option<&str>, by| Command::SendDraft {
         id: id.into(),
-        cmid: None,
+        cmid: cmid.map(str::to_owned),
         front: false,
         by,
     };
@@ -1155,20 +1155,36 @@ fn a_program_that_sends_a_draft_of_a_timer_does_not_pass_the_hold() {
     for command in [due("a"), back("a"), due("b"), back("b")] {
         state = decide(&state, command).unwrap().state;
     }
+    let all = Command::SendAllDrafts {
+        by: Origin::Automation,
+    };
+    // In the queue a new ID would hide what it is, so it leaves now or stays.
+    for cmid in [None, Some("new")] {
+        let waits = decide(&state, send("a", cmid, Origin::Automation));
+        assert_eq!(waits, Err(Refusal::StartsFail));
+    }
+    assert_eq!(decide(&state, all.clone()).unwrap().state, state);
     state = decide(&state, Command::Pause { on: false }).unwrap().state;
 
-    let first = decide(&state, send("a", Origin::Automation)).unwrap();
-    assert_eq!(sends(&first), 1);
-    assert_eq!(first.state.restart.as_ref().unwrap().cmid, "c-a");
-    state = first.state;
-    for to in [Status::Starting, Status::Crashed] {
-        state = decide(&state, status(to)).unwrap().state;
+    for cmid in [None, Some("new")] {
+        let first = decide(&state, send("a", cmid, Origin::Automation)).unwrap();
+        assert_eq!(sends(&first), 1);
+        assert_eq!(first.state.restart.as_ref().unwrap().cmid, "c-a");
+        let mut state = first.state;
+        for to in [Status::Starting, Status::Crashed] {
+            state = decide(&state, status(to)).unwrap().state;
+        }
+        for cmid in [None, Some("other")] {
+            let second = decide(&state, send("b", cmid, Origin::Automation));
+            assert_eq!(second, Err(Refusal::StartsFail));
+            let person = decide(&state, send("b", cmid, Origin::Owner)).unwrap();
+            assert_eq!(person.state.restart, None);
+        }
+        assert_eq!(decide(&state, all.clone()).unwrap().state, state);
+        state.drafts[0].kind = Kind::Recovery;
+        let parked = decide(&state, send("b", Some("other"), Origin::Automation));
+        assert_eq!(parked, Err(Refusal::StartsFail));
     }
-    let second = decide(&state, send("b", Origin::Automation)).unwrap();
-    assert_eq!((sends(&second), second.state.queue.len()), (0, 1));
-    assert!(second.events.contains(&Event::AutomaticPromptsWait));
-    let person = decide(&state, send("b", Origin::Owner)).unwrap();
-    assert_eq!(person.state.restart, None);
 }
 
 /// They wait for the session that took over, whoever asks for the queue.

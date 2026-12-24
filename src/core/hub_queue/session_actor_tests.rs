@@ -415,17 +415,6 @@ impl Pair {
         (id, text, new)
     }
 
-    /// Whether this draft is a timer that came due and that somebody else than
-    /// its owner sends to a session that failed. The Hub does not count such a
-    /// start, and lets it pass the hold after a second failure.
-    fn is_a_counted_start(&self, id: &str, by: &Origin) -> bool {
-        let mut drafts = self.state.drafts.iter();
-        let draft = drafts.find(|draft| draft.id == id).unwrap();
-        let owner = by.is_owner() && draft.origin.as_ref().is_some_and(Origin::is_owner);
-        let fails = self.state.identity.counts_restarts && self.state.stop.failed;
-        !owner && draft.kind.unasked() && draft.cmid.is_some() && fails
-    }
-
     /// One random step on both sides.
     fn step(&mut self, dice: &mut Dice) -> String {
         let choice = dice.roll(34);
@@ -485,9 +474,6 @@ impl Pair {
             13 => self.due(draft),
             14 => {
                 let Some(id) = draft else { return name };
-                if self.is_a_counted_start(&id, &by) {
-                    return name;
-                }
                 let front = dice.roll(2) == 0;
                 let row = self.hub_id(&id);
                 self.hub
@@ -922,10 +908,6 @@ impl Pair {
                 self.actor(Command::ClearDrafts, None)
             }
             2 => {
-                let mut drafts = self.state.drafts.iter();
-                if drafts.any(|draft| self.is_a_counted_start(&draft.id, &by)) {
-                    return None;
-                }
                 self.hub.activate_all_drafts(S, caller);
                 self.actor(Command::SendAllDrafts { by }, None)
             }
