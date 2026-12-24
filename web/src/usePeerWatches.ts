@@ -173,5 +173,6 @@ export function usePeerWatches(sessionId: string): readonly PeerWatch[] {
 export function useLiveAwaiting(
   awaiting: SessionAwaiting | undefined,
 ): SessionAwaiting | undefined {
-  return useConnected() ? awaiting : undefined;
+  // Rows without a watch must not render for a reconnect.
+  return useStoreSelector((state) => (state.connected ? awaiting : undefined));
 }
