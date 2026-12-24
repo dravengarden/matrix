@@ -16,6 +16,8 @@ pub struct ActorRow {
     pub item: String,
     pub row: QueuedMessage,
     pub text: bool,
+    /// Something else decides about it now: a steer or a move.
+    pub in_use: bool,
 }
 
 /// What the actor committed, with the texts as far as they came along.
@@ -41,8 +43,13 @@ impl ActorRow {
         if recovery {
             row.id = format!("{RECOVERY}{item}");
         }
-        let text = false;
-        Self { item, row, text }
+        let (text, in_use) = (false, false);
+        Self {
+            item,
+            row,
+            text,
+            in_use,
+        }
     }
 
     pub fn give(&mut self, text: String, content: Vec<serde_json::Value>) {
@@ -246,6 +253,17 @@ impl Hub {
         let rows = actors.rows.get(session_id).filter(|rows| rows.complete())?;
         let copy = |rows: &[ActorRow]| rows.iter().map(|row| row.row.clone()).collect();
         Some((copy(&rows.queue), copy(&rows.drafts)))
+    }
+
+    /// The drafts of an actor's session that a fork may copy.
+    pub(in crate::core) fn actor_drafts_for_fork(
+        &self,
+        session_id: &str,
+    ) -> Option<Vec<QueuedMessage>> {
+        let actors = self.inner.actor_sessions.lock();
+        let rows = actors.rows.get(session_id).filter(|rows| rows.complete())?;
+        let free = rows.drafts.iter().filter(|draft| !draft.in_use);
+        Some(free.map(|draft| draft.row.clone()).collect())
     }
 
     /// The item that a client means by this ID.

@@ -61,6 +61,8 @@ pub(super) fn rows(state: &State, mut texts: Texts) -> ActorRows {
         editing_token: (state.editing.as_ref()).and_then(|open| open.token.clone()),
     };
     for row in rows.all_mut() {
+        let steered = state.steered.iter().any(|it| it.id == row.item);
+        row.in_use = steered || state.is_held(&row.item);
         if let Some(text) = texts.remove(&row.item) {
             row.give(text.text, text.content);
         }

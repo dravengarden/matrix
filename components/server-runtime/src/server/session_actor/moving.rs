@@ -6,14 +6,8 @@
 /// of the table "Commands per Provider" of the design. Whoever makes a command
 /// work on the actor removes it here in the same commit.
 pub const RUNS_IN_THE_HUB: &[&str] = &[
-    "schedule_draft",
-    "unschedule_draft",
-    "drafts.schedule",
-    "drafts.unschedule",
     "move_draft",
     "drafts.move",
-    "sessions.fork",
-    "sessions.duplicate",
     "sessions.context_set",
     "sessions.context_send",
 ];

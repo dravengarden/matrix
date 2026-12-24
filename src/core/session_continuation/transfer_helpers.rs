@@ -5,6 +5,11 @@ use crate::core::{QueuedMessage, Session, hub_managed_calls::NoticeClaims};
 use crate::prompt_origin::DeliveryOrigin;
 use std::collections::HashMap;
 
+pub(super) const DRAFTS_NOT_READ: &str =
+    "The drafts of this session cannot be read now; retry shortly";
+pub(super) const MOVED_COPY: &str =
+    "Another part of Matrix keeps the messages of the copy now, so it gets no drafts";
+
 /// Per-session dispatch fences for Cancel Switch and cross-session pending transfer.
 #[derive(Default)]
 pub(in crate::core) struct HandoffFences {
@@ -317,18 +322,17 @@ fn pending_lists_equal(a: &[QueuedMessage], b: &[QueuedMessage]) -> bool {
     a.len() == b.len() && serde_json::to_value(a).ok() == serde_json::to_value(b).ok()
 }
 
+/// Copies of `drafts`, none of which anything else decides about now.
 pub(super) fn plan_fork_draft_copies(
-    src: &Session,
-    claims: &NoticeClaims,
+    drafts: Vec<QueuedMessage>,
     source_id: &str,
     mover: &DeliveryOrigin,
     mut mint_id: impl FnMut() -> String,
 ) -> Vec<QueuedMessage> {
-    src.drafts
-        .iter()
+    drafts
+        .into_iter()
         .filter(|draft| {
-            !draft_is_reserved(src, claims, source_id, &draft.id)
-                && !draft.id.starts_with("recovery-")
+            !draft.id.starts_with("recovery-")
                 && !draft
                     .cmid
                     .as_deref()
@@ -336,7 +340,7 @@ pub(super) fn plan_fork_draft_copies(
         })
         .map(|draft| {
             let orig_id = draft.id.clone();
-            let mut copied = prepare_moved_draft(draft.clone(), mover);
+            let mut copied = prepare_moved_draft(draft, mover);
             copied.id = mint_id();
             copied.schedule = None;
             copied.cmid = Some(format!("fork-draft:{source_id}:{orig_id}"));

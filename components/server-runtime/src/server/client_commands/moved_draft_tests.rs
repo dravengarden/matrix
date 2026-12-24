@@ -61,12 +61,14 @@ fn timers(desk: &Desk, session: &str) -> Vec<DraftSchedule> {
 async fn a_moved_draft_looks_the_same_for_both_kinds_of_sessions() {
     for provider in ["codex", "claude-code"] {
         let mut desk = four(provider).await;
-        for caller in [RequestCaller::Person, peer()] {
+        for (round, caller) in [RequestCaller::Person, peer()].into_iter().enumerate() {
+            let new = |cmid: &str| draft(&format!("{cmid}{round}"));
+            let timed = later(&format!("t{round}"));
             for (source, target) in [(HUB, HUB_TOO), (ACTOR, OTHER)] {
-                for command in [draft("a"), draft("recovery-gone"), later("t"), draft("b")] {
-                    assert!(desk.ask(source, &command).await, "{command}");
+                for command in [&new("a"), &new("recovery-"), &timed, &new("b")] {
+                    assert!(desk.ask(source, command).await, "{command}");
                 }
-                assert!(desk.ask(target, &draft("own")).await);
+                assert!(desk.ask(target, &new("own")).await);
                 let ids = desk.ids(source, "drafts");
                 for id in &ids[1..] {
                     assert!(desk.ask_as(source, &caller, &to(target, id)).await);

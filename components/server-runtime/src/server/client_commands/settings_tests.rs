@@ -155,6 +155,7 @@ async fn a_repeated_rename_does_not_undo_a_later_one() {
     assert!(desk.ask("", &synced(ACTOR, "m2", "second")).await);
     let confirmed = |desk: &mut Desk| {
         let mut all = Vec::new();
+        let mut title = Value::Null;
         while let Ok(frame) = desk.heard.try_recv() {
             if let Outbound::SyncPatch {
                 state,
@@ -164,10 +165,11 @@ async fn a_repeated_rename_does_not_undo_a_later_one() {
             } = frame.outbound()
                 && state == "title"
             {
-                assert_eq!(value[ACTOR], json!(desk.title(ACTOR)));
+                title = value[ACTOR].clone();
                 all.extend(confirmed.iter().cloned());
             }
         }
+        assert_eq!(title, "second");
         all
     };
     assert_eq!(confirmed(&mut desk), ["m1", "m2"]);

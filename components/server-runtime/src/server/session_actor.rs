@@ -34,6 +34,7 @@ pub mod moving;
 pub mod queue;
 pub mod reports;
 mod shown;
+mod timers;
 pub mod transfers;
 
 const PREFIX: &str = "session:";
@@ -135,12 +136,18 @@ pub struct Known {
 pub struct SessionActor {
     cas: LocalCas,
     hub: Option<Hub>,
+    /// A timer whose time is before this found no process.
+    started_ms: i64,
 }
 
 impl SessionActor {
     #[must_use]
-    pub const fn new(cas: LocalCas) -> Self {
-        Self { cas, hub: None }
+    pub fn new(cas: LocalCas) -> Self {
+        Self {
+            cas,
+            hub: None,
+            started_ms: chrono::Utc::now().timestamp_millis(),
+        }
     }
 
     /// Show the readers of the Hub what the actors commit.
@@ -463,7 +470,7 @@ impl RustActor for SessionActor {
                 turn.decide(input, text, message, request)
             }
             ActorInput::Delivered(Delivered::Wake { payload, .. }) => {
-                let due = Due::deserialize(&payload)?;
+                let due = timers::Due::deserialize(&payload)?;
                 // The session went back to the Hub, and its timers with it.
                 let Some(generation) = known.generation.filter(|now| *now == due.generation) else {
                     return Ok(Decision::keep(done()));
@@ -476,6 +483,9 @@ impl RustActor for SessionActor {
                     now_ms: call.now_ms,
                     before: load(state)?,
                 };
+                if let Some(later) = self.waits_its_turn(id, call.now_ms, &due, &turn.before)? {
+                    return Ok(later);
+                }
                 // A wake sees no worker. The draft goes to the queue, and the
                 // Controller lets the queue go on.
                 let input = Input {
@@ -603,14 +613,6 @@ impl Ended {
             _ => Rule::Unconfirmed { epoch },
         }
     }
-}
-
-/// The payload of a wake.
-#[derive(Serialize, Deserialize)]
-struct Due {
-    draft: String,
-    at_ms: i64,
-    generation: u64,
 }
 
 fn operation(session: &str, op: &str) -> String {
@@ -878,10 +880,11 @@ impl Turn<'_> {
                     });
                 }
                 Effect::Wake { id, at_ms } => {
-                    let due = Due {
+                    let due = timers::Due {
                         draft: id,
                         at_ms,
                         generation: self.generation,
+                        late: at_ms <= self.now_ms,
                     };
                     wakes.push((at_ms, serde_json::to_value(due)?));
                 }

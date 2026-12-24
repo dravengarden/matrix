@@ -362,6 +362,22 @@ worker. An installed release (`begin_provider_reload`) tells the actor `Reloadin
 in the same step in which the Hub shows the start, so nothing leaves for the old
 worker.
 
+**Fork and copy.** The new session is one of the Hub's, and the source only gives:
+title and options as its actor stored them, and copies of its drafts. A draft that
+is being steered or moved is left out. If the rows of the source cannot be read,
+the fork ends with an error and can be repeated under its ID. Queue and pause stay
+with the source. The archive of a lineage in the main Store takes its title from
+there, but only for a transcript that is there too, so never for an actor's
+session. An import refuses a session whose fork is still being set up.
+
+**Timers of drafts.** A wake that was set too late, or whose time passed before the
+process started, waits as in the Hub: until the Machine of its session is back, and
+until the last timer of its account is 15 seconds away. Hub and actors share that
+clock (`Hub::actor_timer`), so an account never sees two at once. A wake that waits
+is a commit with a later time. While a Machine is away the actor looks again after
+a tenth of the delay, at least one second and at most one minute. The wakeups that
+an agent asks for (`__wake__`) are not part of this; they move with the leases.
+
 **Managed calls** use fixed operation IDs from the call ID for creating the
 child, sending the prompt and telling the parent.
 

@@ -128,7 +128,6 @@ pub async fn run_scheduler_with_gap(
         overdue_gap_ms,
         pending: HashMap::new(),
         fires: HashMap::new(),
-        last_fired_ms: HashMap::new(),
     };
     loop {
         let next_delay = timers.next_delay();
@@ -152,8 +151,6 @@ struct Timers {
     /// session. A session absent here is counted from its recorded dispatches,
     /// so a restart does not start the count again.
     fires: HashMap<String, u32>,
-    /// When a timer last fired, per provider account.
-    last_fired_ms: HashMap<(String, String), i64>,
 }
 
 impl Timers {
@@ -242,8 +239,7 @@ impl Timers {
                     .session_runtime_reconciliation_pending(p.session_id());
             let account_fired = account
                 .as_ref()
-                .and_then(|account| self.last_fired_ms.get(account))
-                .copied();
+                .and_then(|account| self.hub.timer_fired_at(account));
             let at = Now::from_unix_ms(now);
             let due = p
                 .timer
@@ -258,7 +254,7 @@ impl Timers {
             if self.fire(p)
                 && let Some(account) = account
             {
-                self.last_fired_ms.insert(account, now);
+                self.hub.timer_fired(account, now);
             }
         }
     }

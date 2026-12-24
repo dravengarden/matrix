@@ -9,10 +9,10 @@ use super::{Hub, QueuedMessage, settings_keys};
 use crate::session_folders::{FolderActor, defaults::DefaultKey};
 use serde_json::json;
 use transfer_helpers::{
-    append_dedup, draft_is_reserved, has_row_or_cmid, mark_dirty_if_diverged,
-    plan_fork_draft_copies, plan_movable_drafts, plan_movable_queue, prepare_moved_draft,
-    queue_row_is_non_movable, sessions_accept_pending_transfer, take_live_drafts_by_ids,
-    take_live_queue_by_ids, waits_as_notice,
+    DRAFTS_NOT_READ, MOVED_COPY, append_dedup, draft_is_reserved, has_row_or_cmid,
+    mark_dirty_if_diverged, plan_fork_draft_copies, plan_movable_drafts, plan_movable_queue,
+    prepare_moved_draft, queue_row_is_non_movable, sessions_accept_pending_transfer,
+    take_live_drafts_by_ids, take_live_queue_by_ids, waits_as_notice,
 };
 
 impl Hub {
@@ -812,31 +812,48 @@ impl Hub {
     /// Copy non-reserved, non-recovery server drafts from `source` to a newly
     /// forked `destination` without transferring scheduled timers or live queue
     /// items. Deterministic per-source `cmid` keys make setup retries idempotent.
+    /// The source may belong to an actor.
+    ///
+    /// # Errors
+    /// An actor has the drafts of one of them, and they cannot be read or
+    /// written here. Nothing was copied, and the copying can be repeated.
     pub fn copy_drafts_for_fork(
         &self,
         source: &str,
         destination: &str,
         caller: &crate::prompt_origin::RequestCaller,
-    ) -> usize {
+    ) -> Result<usize, String> {
         if source == destination || self.is_managed_child(destination) {
-            return 0;
+            return Ok(0);
         }
         let mover = crate::prompt_origin::DeliveryOrigin::from_caller(caller);
         let added = {
             let mut sessions = self.inner.sessions.lock();
             if !sessions_accept_pending_transfer(&sessions, source, destination, false) {
-                return 0;
+                return Ok(0);
             }
-            let claims = self.inner.notice_claims.lock();
-            let Some(src) = sessions.get(source) else {
-                return 0;
+            let drafts = if self.actor_has_rows(source) {
+                (self.actor_drafts_for_fork(source)).ok_or(DRAFTS_NOT_READ)?
+            } else {
+                let claims = self.inner.notice_claims.lock();
+                let Some(src) = sessions.get(source) else {
+                    return Ok(0);
+                };
+                let free = |it: &&QueuedMessage| !draft_is_reserved(src, &claims, source, &it.id);
+                src.drafts.iter().filter(free).cloned().collect()
             };
-            let copies = plan_fork_draft_copies(src, &claims, source, &mover, || self.next_qid());
+            let copies = plan_fork_draft_copies(drafts, source, &mover, || self.next_qid());
             if copies.is_empty() {
-                return 0;
+                return Ok(0);
+            }
+            if self.actor_has_rows(destination) {
+                // The copy moved meanwhile. It has them, or it gets none.
+                let (_, has) = self.actor_rows(destination).ok_or(DRAFTS_NOT_READ)?;
+                let all = copies.iter().all(|copy| has_row_or_cmid(&has, copy));
+                return if all { Ok(0) } else { Err(MOVED_COPY.into()) };
             }
             let Some(dst) = sessions.get_mut(destination) else {
-                return 0;
+                return Ok(0);
             };
             let mut count = 0usize;
             for copy in copies {
@@ -850,7 +867,7 @@ impl Hub {
         if added > 0 {
             self.emit_pending(destination);
         }
-        added
+        Ok(added)
     }
 
     /// Place an admitted fork beside its source, like a continuation, under
@@ -2862,9 +2879,9 @@ mod cancel_restore_tests {
         );
 
         let first = hub.copy_drafts_for_fork("src", "dst", &caller);
-        assert_eq!(first, 2);
+        assert_eq!(first, Ok(2));
         let second = hub.copy_drafts_for_fork("src", "dst", &caller);
-        assert_eq!(second, 0, "retry must not duplicate copied drafts");
+        assert_eq!(second, Ok(0), "retry must not duplicate copied drafts");
 
         let (src_q, src_d) = hub.queue_and_drafts("src", |_| true).unwrap();
         assert_eq!(src_q.len(), 1);

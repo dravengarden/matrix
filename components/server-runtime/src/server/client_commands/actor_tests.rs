@@ -1019,7 +1019,11 @@ async fn submit_prompt(state: &Arc<AppState>, caller: &RequestCaller) -> Admissi
 
 #[path = "clear_tests.rs"]
 mod clears;
+#[path = "fork_tests.rs"]
+mod forks;
 #[path = "moved_draft_tests.rs"]
 mod moved_drafts;
 #[path = "settings_tests.rs"]
 mod settings;
+#[path = "timer_tests.rs"]
+mod timers;

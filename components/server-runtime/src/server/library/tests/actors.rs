@@ -360,7 +360,7 @@ async fn an_unreadable_answer_of_an_actor_stays_open() {
         let taken = sessions.take("a", transfer, restored(transfer, false));
         assert_eq!(taken.await.unwrap().answer, Answer::Moved);
     }
-    let file = actors.ledger.path().join("actors/home.sqlite3");
+    let file = actors.ledger.path().join("home.sqlite3");
     let db = crate::actor_ledger::Connection::open(file).unwrap();
     let broken = "UPDATE core_session_transfers SET record='{}' WHERE transfer_id='bad'";
     assert_eq!(db.execute(broken, []).unwrap(), 1);

@@ -19,6 +19,8 @@ mod clears;
 mod rows;
 #[path = "hub_actor_settings.rs"]
 mod settings;
+#[path = "hub_actor_timers.rs"]
+mod timers;
 pub(in crate::core) use rows::ShownRows;
 pub use rows::{ACTOR_REFUSAL, ActorRow, ActorRows};
 
@@ -105,6 +107,8 @@ pub(super) struct ActorSessions {
     reports: Option<mpsc::UnboundedSender<ActorReport>>,
     /// The Clears of this process that are not over.
     clears: HashMap<String, String>,
+    /// When a timer last fired, by provider and account.
+    timers: HashMap<(String, String), i64>,
     /// The Hub's number of what holds a session's slot, and the actor's number
     /// of the same prompt. None: the worker had it before this process.
     pub(super) slots: HashMap<String, (u64, Option<u64>)>,

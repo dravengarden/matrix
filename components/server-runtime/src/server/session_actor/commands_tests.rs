@@ -64,6 +64,12 @@ const ON_THE_ACTOR: &[&str] = &[
     "sessions.context_rollover_set",
     "tools.session_set",
     "sync",
+    "schedule_draft",
+    "unschedule_draft",
+    "drafts.schedule",
+    "drafts.unschedule",
+    "sessions.fork",
+    "sessions.duplicate",
 ];
 
 /// The commands of the table, each with its slice.

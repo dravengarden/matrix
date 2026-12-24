@@ -5,7 +5,7 @@ use crate::core::SessionInfo;
 use crate::session_context::{Context, Delivery, Injection, Link, NextAgent, Source};
 
 mod cancel;
-mod fork;
+pub(super) mod fork;
 mod inheritance;
 pub mod lineage;
 pub mod rollover;
