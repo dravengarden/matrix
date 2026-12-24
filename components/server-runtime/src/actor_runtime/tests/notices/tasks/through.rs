@@ -181,7 +181,8 @@ async fn browser(store: &Store, rng: &mut StdRng, step: usize) -> Result<String>
 }
 
 /// Everything that both Stores show. The answer of a session is only in the ledger, so
-/// a notice that it has is the same as one that waits.
+/// a notice that it has is the same as one that waits. The text of a notice is for the
+/// session alone after the move, and the host does not read it any more.
 async fn shown(store: &Store) -> Result<Vec<String>> {
     let mut all = Vec::new();
     for n in 0..COMMANDS {
@@ -191,9 +192,7 @@ async fn shown(store: &Store) -> Result<Vec<String>> {
         let notice = store.background_command_notice("s", &notice).await?;
         all.push(match notice {
             None => "no notice".into(),
-            Some(one) if one.state == NoticeDeliveryState::Enqueued => {
-                format!("unsent {}", text_without_clock(&one.notice_text))
-            }
+            Some(one) if one.state == NoticeDeliveryState::Enqueued => "unsent".into(),
             Some(one) => format!("{:?} {:?}", one.state, one.reason),
         });
     }
