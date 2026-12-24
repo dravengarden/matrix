@@ -514,17 +514,13 @@ fn a_deletion_waits_until_the_session_is_back() {
         let (state, hub) = (controller.state(), controller.hub());
         assert!(hub.is_actor_session(MOVED));
         assert_eq!(deleting::waiting(state).len(), 1);
-        give(
-            &controller,
-            Rule::Edit {
-                id: None,
-                token: None,
-            },
-        )
-        .await;
         // Its time in the Trash is not over, but somebody asked for it.
-        session_trash::retention_pass(state, 0).await;
-        until("it is deleted", async || hub.session_info(MOVED).is_none()).await;
+        // The editor is gone with the process.
+        until("it is deleted", async || {
+            session_trash::retention_pass(state, 0).await;
+            hub.session_info(MOVED).is_none()
+        })
+        .await;
         assert!(!hub.is_actor_session(MOVED));
         assert!(deleting::waiting(state).is_empty());
         assert!(hub.store_barrier().unwrap().await.unwrap().unwrap());
@@ -537,6 +533,59 @@ fn a_deletion_waits_until_the_session_is_back() {
         let hub = controller.hub();
         assert!(hub.session_info(MOVED).is_none() && !hub.is_actor_session(MOVED));
         assert!(hub.session_info(OTHER).is_some());
+        controller.end(End::Release).await;
+    });
+    gone(dir);
+}
+
+/// Change what the ledger has of the actor, and get what was there.
+fn change_actor(dir: &Path, state_of: &[u8]) -> Vec<u8> {
+    let db = Connection::open(state(dir).join("home.sqlite3")).unwrap();
+    let actor = format!("session:{MOVED}");
+    let read = "SELECT state FROM actors WHERE actor=?";
+    let before = db.query_row(read, [&actor], |row| row.get(0)).unwrap();
+    let write = "UPDATE actors SET state=? WHERE actor=?";
+    assert_eq!(db.execute(write, (state_of, &actor)).unwrap(), 1);
+    before
+}
+
+/// An actor that cannot be read takes only its own session with it.
+#[test]
+fn a_session_whose_actor_cannot_be_read_is_unavailable_and_the_others_work() {
+    let directory = tempfile::tempdir().unwrap();
+    let (dir, machine) = (directory.path(), Machine::default());
+    process(seeded(dir, &machine));
+    process(prepared(dir, &machine, false));
+    process(async {
+        let controller = runs(dir, &machine).await;
+        shifts(&controller, dir, "home").await;
+        controller.end(End::Release).await;
+    });
+    gone(dir);
+    let (old, readable) = (stored(dir), change_actor(dir, b"{"));
+    process(async {
+        let controller = runs(dir, &machine).await;
+        let hub = controller.hub();
+        let reason = hub.left_out_reason(MOVED).unwrap();
+        assert!(reason.contains("cannot be read"), "{reason}");
+        assert!(hub.is_left_out(MOVED) && hub.session_info(MOVED).is_none());
+        controller.submit(MOVED, "refused", "refused").await;
+        controller.submit(OTHER, "other", "other").await;
+        let sent = machine.wait_for(1).await;
+        assert!(sent, "{}", controller.explain().await);
+        let sent = machine.settled().await;
+        assert_eq!((sent.len(), sent[0].session.as_str()), (1, OTHER));
+        machine.finish(OTHER);
+        controller.end(End::Release).await;
+    });
+    gone(dir);
+    assert_eq!(stored(dir), old, "nobody writes the old rows");
+    change_actor(dir, &readable);
+    process(async {
+        let controller = runs(dir, &machine).await;
+        assert!(controller.hub().is_actor_session(MOVED));
+        assert_eq!(items(&controller)[1], waiting()[1]);
+        nothing_leaves(&machine, 1).await;
         controller.end(End::Release).await;
     });
     gone(dir);

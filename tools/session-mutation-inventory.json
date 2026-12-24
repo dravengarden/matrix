@@ -2240,6 +2240,7 @@
     "sql:update:sessions": 10
   },
   "components/store/src/store/session_marks.rs": {
+    "call:begin_with": 2,
     "call:mark_session": 4,
     "call:settle_move": 2,
     "sql:delete_from:settings": 1,
