@@ -591,7 +591,7 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    const ALLOWED: [&str; 26] = [
+    const ALLOWED: [&str; 27] = [
         // Core passkeys, their own source.
         "components/store/src/core_passkeys.rs",
         "components/store/src/store/auth/postgres/clients.rs",
