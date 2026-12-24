@@ -253,6 +253,12 @@ pub enum Command {
     },
     /// Change the folders, or the places of sessions.
     Folders(super::folders::Change),
+    /// Store what the Hub has decided: all folders of some owners, and places of
+    /// sessions. It can be repeated.
+    Put {
+        owners: Vec<(Option<String>, Vec<SessionFolder>)>,
+        places: Vec<(String, Option<String>)>,
+    },
     /// These sessions no longer exist.
     Forget {
         sessions: Vec<String>,

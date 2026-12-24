@@ -139,7 +139,7 @@ impl Store {
             .await
     }
 
-    async fn import_library_as(
+    pub(super) async fn import_library_as(
         &self,
         ledger: &Ledger,
         floor: &Path,

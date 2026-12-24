@@ -14,6 +14,7 @@ mod place;
 pub mod purge;
 pub mod removal;
 pub mod rows;
+pub mod side;
 pub mod trash;
 
 pub use place::LibraryCommands;

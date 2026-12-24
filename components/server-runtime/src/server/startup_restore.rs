@@ -31,16 +31,23 @@ pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<
         .await
         .context("loading persisted auth settings")?;
     hub.load_settings(settings);
-    store
-        .integrate_draft_folders()
-        .await
-        .context("integrating Draft directories")?;
+    let lost = store.library_lost().await;
+    if lost.is_none() {
+        store
+            .integrate_draft_folders()
+            .await
+            .context("integrating Draft directories")?;
+    }
     hub.restore_workspace_orders(store.load_workspace_orders().await?);
-    let folders = store
-        .load_session_folders()
-        .await
-        .context("loading session folders")?;
-    hub.restore_session_folders(folders);
+    if let Some(reason) = lost {
+        hub.lose_folders(reason);
+    } else {
+        let folders = store
+            .load_session_folders()
+            .await
+            .context("loading session folders")?;
+        hub.restore_session_folders(folders);
+    }
     // Restore the identity index before admitting any client or Machine.
     hub.remember_session_ids(
         store

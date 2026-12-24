@@ -277,6 +277,10 @@ pub(in crate::store) use receipts_here;
 
 impl Store {
     pub(in crate::store) async fn moved_mark<D: Domain>(&self) -> Result<Option<String>> {
+        self.mark(D::NAME).await
+    }
+
+    pub(in crate::store) async fn mark(&self, name: &str) -> Result<Option<String>> {
         Ok(main!(
             self,
             db,
@@ -285,7 +289,7 @@ impl Store {
                  WHERE owner_user_id=$1 AND parent_session_id='' AND operation_id=$2"
             )
             .bind(MARKS)
-            .bind(D::NAME)
+            .bind(name)
             .fetch_optional(&db.pool)
             .await?
         ))
@@ -295,6 +299,10 @@ impl Store {
         &self,
         mark: Option<&str>,
     ) -> Result<()> {
+        self.set_mark(D::NAME, mark).await
+    }
+
+    pub(in crate::store) async fn set_mark(&self, name: &str, mark: Option<&str>) -> Result<()> {
         main!(self, db, {
             if let Some(mark) = mark {
                 sql::query(
@@ -305,7 +313,7 @@ impl Store {
                      DO UPDATE SET request_hash=excluded.request_hash",
                 )
                 .bind(MARKS)
-                .bind(D::NAME)
+                .bind(name)
                 .bind(mark)
                 .execute(&db.pool)
                 .await?;
@@ -315,7 +323,7 @@ impl Store {
                      WHERE owner_user_id=$1 AND parent_session_id='' AND operation_id=$2",
                 )
                 .bind(MARKS)
-                .bind(D::NAME)
+                .bind(name)
                 .execute(&db.pool)
                 .await?;
             }

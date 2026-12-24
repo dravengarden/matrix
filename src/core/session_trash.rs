@@ -873,9 +873,24 @@ impl Hub {
         self.inner.folder_tx_lock.clone()
     }
 
+    /// The stored folders cannot be read, so the empty tree here is not true.
+    /// Every change of a folder, a place or the Trash is refused until the next
+    /// start: it would overwrite them, or wait in the write queue for ever.
+    pub fn lose_folders(&self, reason: std::sync::Arc<str>) {
+        let _ = self.inner.folders_lost.set(reason);
+    }
+
+    pub(super) fn ensure_folders_known(&self) -> Result<(), String> {
+        match self.inner.folders_lost.get() {
+            Some(reason) => Err(format!("Folders are unavailable: {reason}")),
+            None => Ok(()),
+        }
+    }
+
     /// Install the Hub-wide folder-transaction fence before draining the store
     /// barrier and running a single-transaction folder-only Trash or Undo.
     pub fn begin_folder_tx(&self) -> Result<FolderTxGuard, String> {
+        self.ensure_folders_known()?;
         let mut active = self.inner.folder_tx_in_flight.lock();
         if *active {
             return Err("Another folder Trash operation is in progress; try again".into());

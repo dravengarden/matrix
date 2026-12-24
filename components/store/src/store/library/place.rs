@@ -82,6 +82,8 @@ enum Source {
 #[derive(Default)]
 pub(in crate::store) struct Place {
     source: tokio::sync::RwLock<Source>,
+    /// Folders, places, drafts and Trash.
+    pub(super) side: tokio::sync::RwLock<super::side::Side>,
     files: OnceLock<(PathBuf, Option<PathBuf>)>,
 }
 
@@ -423,7 +425,9 @@ impl Store {
         if let Some(home) = home {
             let _ = self.library.files.set((home, floor));
         }
-        self.find_orders().await
+        self.find_orders().await?;
+        let home = self.library.files.get().map(|(home, _)| home.as_path());
+        self.find_library(home).await
     }
 
     async fn find_orders(&self) -> Result<()> {
@@ -469,6 +473,7 @@ impl Store {
         let Some((home, floor)) = self.library.files.get() else {
             return Ok(());
         };
+        self.open_library(ledger, &commands).await?;
         // The Hub has what the first look found. So lost orders stay lost
         // until the next start: a change of an empty order must not replace
         // one that can be read again.

@@ -351,7 +351,7 @@ impl Store {
         self.remove_fence().await
     }
 
-    async fn remove_fence(&self) -> Result<()> {
+    pub(super) async fn remove_fence(&self) -> Result<()> {
         main!(self, db, {
             sql::query("DELETE FROM library_moved")
                 .execute(&db.pool)

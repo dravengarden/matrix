@@ -33,6 +33,7 @@ mod futures;
 mod import;
 mod purge;
 mod removals;
+mod side;
 mod transfers;
 mod trash;
 

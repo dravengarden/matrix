@@ -189,6 +189,7 @@ impl RustActor for LibraryActor {
         // A move of folders waits for the end of a change of an Agent.
         if let ActorInput::Command(
             Command::Folders(_)
+            | Command::Put { .. }
             | Command::Record { .. }
             | Command::TrashFolderOnly(_)
             | Command::UndoFolderOnly(_),
@@ -317,6 +318,11 @@ impl RustActor for LibraryActor {
                 );
                 trash::refuse_while_open(open.as_deref())?;
                 let written = folders::decide(tree, &change)?;
+                write(move |tx| folders::write(tx, &written, now))
+            }
+            (Command::Put { owners, places }, Facts::Folders { open, .. }) => {
+                trash::refuse_while_open(open.as_deref())?;
+                let written = folders::Written::decided(owners, places);
                 write(move |tx| folders::write(tx, &written, now))
             }
             (Command::Forget { sessions }, Facts::Folders { open, .. }) => {
