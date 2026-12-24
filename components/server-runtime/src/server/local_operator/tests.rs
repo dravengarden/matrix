@@ -118,10 +118,15 @@ async fn unix_identity_requires_a_private_grant_and_ignores_supplied_credentials
     let _ = server.await;
 }
 
-/// The way there and back that needs no release: the socket of the running
-/// Controller. Without a grant nobody learns or moves anything.
-#[tokio::test]
-async fn a_domain_is_shown_and_moved_only_with_a_grant() {
+/// The routes of a Controller without a Home, over a socket of their own.
+struct Fixture {
+    _root: tempfile::TempDir,
+    directory: PathBuf,
+    client: reqwest::Client,
+    server: tokio::task::JoinHandle<()>,
+}
+
+async fn without_a_home() -> Fixture {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let fixture = super::super::peer_notices::tests::fixture().await;
     let root = tempfile::tempdir().unwrap();
@@ -138,6 +143,7 @@ async fn a_domain_is_shown_and_moved_only_with_a_grant() {
         },
     );
     let server = tokio::spawn(async move {
+        let _fixture = fixture;
         axum::serve(listener, app.into_make_service_with_connect_info::<Peer>())
             .await
             .unwrap();
@@ -147,33 +153,54 @@ async fn a_domain_is_shown_and_moved_only_with_a_grant() {
         .no_proxy()
         .build()
         .unwrap();
+    Fixture {
+        _root: root,
+        directory,
+        client,
+        server,
+    }
+}
+
+impl Fixture {
+    fn grant(&self) {
+        let grant = serde_json::json!({"schema": 1, "generation": "a".repeat(64)});
+        private_file(&self.directory.join("grant.json"), true)
+            .unwrap()
+            .write_all(grant.to_string().as_bytes())
+            .unwrap();
+    }
+
+    /// The answers to a look at `path`, and to `body` sent to `to`.
+    async fn ask(&self, path: &str, to: &str, body: serde_json::Value) -> (StatusCode, StatusCode) {
+        let url = |path: &str| format!("http://localhost/v1/{path}");
+        let shown = self.client.get(url(path)).send().await.unwrap().status();
+        let sent = self.client.post(url(to)).json(&body).send().await.unwrap();
+        (shown, sent.status())
+    }
+}
+
+/// The way there and back that needs no release: the socket of the running
+/// Controller. Without a grant nobody learns or moves anything.
+#[tokio::test]
+async fn a_domain_is_shown_and_moved_only_with_a_grant() {
+    let operator = without_a_home().await;
     let ask = async |domain: &str, to: &str| {
-        let path = "http://localhost/v1/home-domains";
-        let shown = client.get(path).send().await.unwrap().status();
-        let moved = client
-            .post(format!("{path}/{domain}/move"))
-            .json(&serde_json::json!({"to": to}));
-        (shown, moved.send().await.unwrap().status())
+        let (path, body) = ("home-domains", serde_json::json!({"to": to}));
+        operator
+            .ask(path, &format!("{path}/{domain}/move"), body)
+            .await
     };
     // Old copies of deleted drafts are counted and erased under the same rule.
     let drafts = async || {
-        let path = "http://localhost/v1/deleted-drafts";
-        let counted = client.get(path).send().await.unwrap().status();
-        let erase = client.post(format!("{path}/erase"));
-        let erase = erase.json(&serde_json::json!({"drafts": 0}));
-        (counted, erase.send().await.unwrap().status())
+        let body = serde_json::json!({"drafts": 0});
+        operator
+            .ask("deleted-drafts", "deleted-drafts/erase", body)
+            .await
     };
     let refused = (StatusCode::FORBIDDEN, StatusCode::FORBIDDEN);
     assert_eq!(ask("placement", "main").await, refused);
     assert_eq!(drafts().await, refused);
-    private_file(&directory.join("grant.json"), true)
-        .unwrap()
-        .write_all(
-            serde_json::json!({"schema":1,"generation":"a".repeat(64)})
-                .to_string()
-                .as_bytes(),
-        )
-        .unwrap();
+    operator.grant();
     // This fixture has no Home, so both say so.
     let no_home = StatusCode::CONFLICT;
     assert_eq!(ask("placement", "main").await, (no_home, no_home));
@@ -183,6 +210,36 @@ async fn a_domain_is_shown_and_moved_only_with_a_grant() {
     assert_eq!(ask("transcripts", "home").await, unknown);
     let unknown = (no_home, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(ask("placement", "elsewhere").await, unknown);
-    server.abort();
-    let _ = server.await;
+    operator.server.abort();
+    let _ = operator.server.await;
+}
+
+/// A held session is shown and settled only with a grant, and only when the
+/// person says which side stays.
+#[tokio::test]
+async fn a_held_session_is_shown_and_settled_only_with_a_grant() {
+    let operator = without_a_home().await;
+    let ask = async |path: &str, body| operator.ask(path, path, body).await;
+    let keep = |side: &str| serde_json::json!({"keep": side});
+    let refused = (StatusCode::FORBIDDEN, StatusCode::FORBIDDEN);
+    assert_eq!(ask("sessions/a/held", keep("hub")).await, refused);
+    assert_eq!(ask("session-hold", keep("hub")).await, refused);
+    operator.grant();
+    // Without a Home there is no other side to compare with.
+    let no_home = StatusCode::CONFLICT;
+    for side in ["hub", "actor"] {
+        let answers = ask("sessions/a/held", keep(side)).await;
+        assert_eq!(answers, (no_home, no_home));
+    }
+    let unsaid = (no_home, StatusCode::UNPROCESSABLE_ENTITY);
+    for body in [serde_json::json!({}), keep("both")] {
+        assert_eq!(ask("sessions/a/held", body).await, unsaid);
+    }
+    // The hold of every session needs no Home. Nothing is held here.
+    let nothing = (StatusCode::OK, StatusCode::CONFLICT);
+    for side in ["hub", "actor"] {
+        assert_eq!(ask("session-hold", keep(side)).await, nothing);
+    }
+    operator.server.abort();
+    let _ = operator.server.await;
 }

@@ -331,6 +331,11 @@ async fn a_session_comes_back_between_two_turns_of_its_worker() {
     scene.turn("fifth", 6).await;
     assert!(moved(&scene.mover().to_main(MOVED, &pace).await));
     scene.turn("sixth", 7).await;
+    until("the last answer is stored", async || {
+        let last = scene.messages().await.pop();
+        last.as_deref() == Some("answer to sixth")
+    })
+    .await;
     for prompt in ["second", "third", "fourth", "fifth", "sixth"] {
         let answer = format!("answer to {prompt}");
         let said = scene.messages().await;
