@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # Move every session of a private copy of a Store to its actor and back, and
-# compare every row: rehearse-session-move.sh <store.sqlite3> <test binary>
+# compare every row: rehearse-session-move.sh <store.sqlite3> <Home directory> <test binary>
 #
-# The Store is only read. The copy is in a directory that only this user can
+# The Home has the transcripts that moved before. With - for it, their sessions
+# are left out, and the report says how many.
+#
+# The Store and the Home are only read. The copy is in a directory that only this user can
 # read, and it is deleted at the end, also after a failure. The report has
 # counts, durations and reasons, and nothing of what a session says. Whatever
 # else the test prints stays in the directory and is deleted with it.
@@ -10,9 +13,10 @@
 # The test binary is that of matrix-server-runtime. It has no Machine, no agent
 # and no network here, and it sends nothing.
 set -euo pipefail
-(($# == 2)) || { echo "usage: rehearse-session-move.sh <store.sqlite3> <test binary>" >&2; exit 2; }
-store="$(realpath -- "$1")" binary="$(realpath -- "$2")"
-[[ "$store" != *[\'?#%]* ]] || { echo "the path of the Store has a character that a URI needs" >&2; exit 2; }
+(($# == 3)) || { echo "usage: rehearse-session-move.sh <store.sqlite3> <Home directory or -> <test binary>" >&2; exit 2; }
+store="$(realpath -e -- "$1")" binary="$(realpath -e -- "$3")" home=
+[[ "$2" == - ]] || home="$(realpath -e -- "$2")"
+[[ "$store$home" != *[\'?#%]* ]] || { echo "a path has a character that a URI needs" >&2; exit 2; }
 umask 077
 dir="$(mktemp -d -p "${TMPDIR:?}" session-move.XXXXXX)"
 trap 'rm -rf -- "$dir"' EXIT
@@ -22,10 +26,10 @@ size() { stat -c %s -- "$1"; }
 free=$(($(df --output=avail -B1 "$dir" | tail -1)))
 ((free > 3 * $(size "$store"))) || { echo "not enough room for the copy" >&2; exit 1; }
 
-started=$SECONDS
 # All pages in one step: a Store in use would make a copy in parts start again
 # with every write.
-python3 -I - "$store" "$dir/main.sqlite" 2>"$dir/copy.log" <<'PY' || { echo "the copy failed" >&2; exit 1; }
+copy() {
+  python3 -I - "$1" "$2" 2>"$dir/copy.log" <<'PY' || { echo "the copy failed" >&2; exit 1; }
 import sqlite3, sys
 source = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True, timeout=20)
 target = sqlite3.connect(sys.argv[2])
@@ -33,6 +37,18 @@ source.backup(target, pages=-1)
 target.close()
 source.close()
 PY
+}
+started=$SECONDS
+copy "$store" "$dir/main.sqlite"
+if [[ -n "$home" ]]; then
+  mkdir "$dir/ledger"
+  copy "$home/home.sqlite3" "$dir/ledger/home.sqlite3"
+  # What the ledger only names. Nothing changes a file there.
+  for part in objects packs; do
+    [[ ! -d "$home/$part" ]] || cp -r -- "$home/$part" "$dir/ledger/$part" 2>>"$dir/copy.log" || {
+      echo "the copy failed" >&2; exit 1; }
+  done
+fi
 echo "copied in $((SECONDS - started)) s"
 
 test=every_session_of_a_store_goes_out_and_in_again

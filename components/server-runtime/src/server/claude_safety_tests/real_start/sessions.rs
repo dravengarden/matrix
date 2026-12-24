@@ -13,6 +13,7 @@ use crate::prompt_origin::RequestCaller;
 use crate::server::actor_commands::{ActorCommand, Answer};
 use crate::server::claude_safety_tests::moved_session::owner;
 use crate::server::session_actor::deleting;
+use crate::server::session_actor::import::rehearsal::rehearse_copy;
 use crate::server::session_actor::returning::Draft;
 use crate::server::session_actor::service::runs::SessionMoves;
 use crate::server::session_trash;
@@ -675,4 +676,46 @@ fn a_session_with_its_actor_still_gets_the_release_that_it_waits_for() {
         controller.end(End::Release).await;
     });
     gone(dir);
+}
+
+/// Where [`the_rehearsal_reads_a_transcript_from_the_copied_ledger`] leaves its
+/// Store, to try the script that copies one.
+const MADE_UP: &str = "MATRIX_REHEARSAL_MADE_UP";
+
+/// One session has its transcript in the ledger and the other one in the main
+/// Store. Both go out and in on a copy, and a start finds both at their actors.
+#[test]
+fn the_rehearsal_reads_a_transcript_from_the_copied_ledger() {
+    let directory = tempfile::tempdir().unwrap();
+    let kept = std::env::var_os(MADE_UP).map(PathBuf::from);
+    let dir = kept.as_deref().unwrap_or(directory.path());
+    let machine = Machine::default();
+    process(seeded(dir, &machine));
+    process(prepared(dir, &machine, true));
+    gone(dir);
+    if kept.is_some() {
+        return;
+    }
+    let copy = tempfile::tempdir().unwrap();
+    let ledger = copy.path().join("ledger");
+    std::fs::create_dir(&ledger).unwrap();
+    let copied = |from: &Path, to: &Path| {
+        let db = Connection::open(from).unwrap();
+        db.execute("VACUUM INTO ?", [to.to_str().unwrap()]).unwrap();
+    };
+    let main = copy.path().join("main.sqlite");
+    copied(&dir.join("matrix.sqlite"), &main);
+    let without = process(rehearse_copy(copy.path()));
+    assert_eq!(without.left_out_without_ledger, 1);
+    assert_eq!((without.sessions, without.moved_and_returned), (2, 1));
+    assert!(without.is_good(), "{without:?}");
+    std::fs::remove_file(&main).unwrap();
+    copied(&dir.join("matrix.sqlite"), &main);
+    let home = state(dir);
+    copied(&home.join("home.sqlite3"), &ledger.join("home.sqlite3"));
+    let report = process(rehearse_copy(copy.path()));
+    assert_eq!((report.sessions, report.moved_and_returned), (2, 2));
+    assert_eq!(report.transcript_in_ledger, 1);
+    assert_eq!(report.left_out_without_ledger, 0);
+    assert!(report.is_good(), "{report:?}");
 }
