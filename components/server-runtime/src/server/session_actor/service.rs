@@ -119,7 +119,17 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Service<B, E> {
                 let error = format!("{error:#}");
                 tracing::error!(session, error, "an actor could not pause");
                 failed.push((session, format!("its actor could not pause: {error}")));
-            } else if let Err(error) = store.actor_has_paused(&session, &request).await {
+                continue;
+            }
+            // The pause told the Hub of the rows without their texts, and what is read
+            // later does not replace what an actor has shown.
+            let op = format!("show/{}", uuid::Uuid::new_v4().simple());
+            let op = (op.as_str(), now_ms());
+            let shown = give(&self.host, &self.scope, &session, op, &Command::Show).await;
+            if let Err(error) = shown {
+                tracing::error!(session, %error, "clients do not see the queue");
+            }
+            if let Err(error) = store.actor_has_paused(&session, &request).await {
                 // It has. The next start asks once more.
                 tracing::warn!(session, %error, "a pause of an actor is still noted");
             }
