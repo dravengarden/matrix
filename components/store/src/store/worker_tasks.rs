@@ -2,7 +2,11 @@ use crate::store::observed_sql as sql;
 use anyhow::Result;
 use matrix_wire::worker_task::{Report, Source};
 
-use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
+use super::{
+    PostgresStorage, SqliteStorage, StorageBackend, Store,
+    managed_calls::ledger::{CallTables, reads},
+    tasks::{TaskTables, commands},
+};
 
 #[derive(Clone, Debug, sqlx::FromRow)]
 struct Row {
@@ -39,10 +43,27 @@ const RETIRE_SUPERSEDED: &str = "UPDATE session_worker_task_observations SET wor
 
 impl Store {
     pub async fn active_task_session_ids(&self) -> Result<Vec<String>> {
-        match &self.backend {
-            StorageBackend::Postgres(db) => db.active_task_session_ids().await,
-            StorageBackend::Sqlite(db) => db.active_task_session_ids().await,
+        // The old rows of what has moved do not end any more. In the order of the
+        // move, and both are held until the end.
+        let calls = self.stay::<CallTables>().await?;
+        let tasks = self.stay::<TaskTables>().await?;
+        let here = (tasks.home().is_none(), calls.home().is_none());
+        let mut ids = match &self.backend {
+            StorageBackend::Postgres(db) => db.active_task_session_ids(here).await,
+            StorageBackend::Sqlite(db) => db.active_task_session_ids(here).await,
+        }?;
+        if let Some(home) = calls.home() {
+            ids.extend(home.read::<CallTables, _>(reads::busy_parents).await?);
         }
+        if let Some(home) = tasks.home() {
+            ids.extend(
+                home.read::<TaskTables, _>(commands::active_sessions)
+                    .await?,
+            );
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        Ok(ids)
     }
 
     pub async fn observe_worker_tasks(
@@ -157,17 +178,17 @@ impl Store {
 macro_rules! queries {
     ($backend:ty, $deleted:literal, $begin:literal, $lock:literal) => {
         impl $backend {
-            async fn active_task_session_ids(&self) -> Result<Vec<String>> {
+            async fn active_task_session_ids(&self, (tasks, calls): (bool, bool)) -> Result<Vec<String>> {
                 Ok(sql::query_scalar(concat!(
-                    "SELECT session_id FROM background_commands WHERE state IN ('starting','running','stopping')
+                    "SELECT session_id FROM background_commands WHERE $1 AND state IN ('starting','running','stopping')
                      UNION SELECT parent_session_id FROM subagent_sessions WHERE state IN ('starting','running')
-                     UNION SELECT parent_session_id FROM managed_agent_calls WHERE state IN ('queued','starting','running','waiting_input','stopping')
+                     UNION SELECT parent_session_id FROM managed_agent_calls WHERE $2 AND state IN ('queued','starting','running','waiting_input','stopping')
                      UNION SELECT observation.session_id FROM session_worker_task_observations observation
                      JOIN sessions s ON s.id = observation.session_id
                      LEFT JOIN session_widget_clears c ON c.session_id = s.id
                      WHERE NOT observation.worker_exited AND s.", $deleted, " IS NULL
                        AND COALESCE(c.generation, 0) = observation.clear_generation"
-                )).fetch_all(&self.pool).await?)
+                )).bind(tasks).bind(calls).fetch_all(&self.pool).await?)
             }
 
             async fn observe_worker_tasks(

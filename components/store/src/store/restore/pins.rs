@@ -10,13 +10,21 @@ impl Store {
     /// Elapsed waiting approvals expire first (under canonical sorted session
     /// locks) so they never pin a session.
     pub async fn load_restore_recovery_pins(&self) -> Result<HashSet<String>> {
-        self.expire_approvals(chrono::Utc::now().timestamp_millis())
-            .await?;
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        if !self.calls_have_moved().await? {
+            self.expire_approvals(now_ms).await?;
+        }
         let query = crate::store::session_work::RESTORE_PINS;
         let ids: Vec<String> = match &self.backend {
             StorageBackend::Postgres(db) => sql::query_scalar(query).fetch_all(&db.pool).await?,
             StorageBackend::Sqlite(db) => sql::query_scalar(query).fetch_all(&db.pool).await?,
         };
-        Ok(ids.into_iter().collect())
+        // Afterwards, so that a move in between is seen on both sides.
+        let moved = self.moved_work(None, now_ms).await?;
+        let moved = moved.rows.into_iter().filter(|row| row.pins_restore);
+        Ok(ids
+            .into_iter()
+            .chain(moved.map(|row| row.session_id))
+            .collect())
     }
 }

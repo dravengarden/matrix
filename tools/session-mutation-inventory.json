@@ -296,6 +296,7 @@
     "call:purge_deleted": 1,
     "call:purge_expired_unpinned_docs": 1,
     "call:purge_provider_usage": 1,
+    "call:settle_moved_work": 1,
     "call:upsert_event_batch_with_anchors": 1
   },
   "components/server-runtime/src/server/agent_api_bridge.rs": {
@@ -1822,7 +1823,8 @@
   },
   "components/store/src/store/notices/moving.rs": {
     "call:move_notices_as": 2,
-    "call:move_together": 1
+    "call:move_together": 1,
+    "call:settle_moved_work": 1
   },
   "components/store/src/store/observed_sql.rs": {
     "call:begin_with": 2
@@ -2128,6 +2130,7 @@
     "call:clear_on_transcript_clear_pg": 3,
     "call:clear_transcript_projections_pg": 1,
     "call:enqueue_released_on_clear_pg": 1,
+    "call:finish_work_clears": 1,
     "call:insert_session_idempotent_with_enrollment": 1,
     "call:release_fork_rows": 1,
     "call:update_session_usage": 2,
@@ -2257,6 +2260,7 @@
     "call:enqueue_released_on_clear_sqlite": 1,
     "call:insert_session_idempotent_with_enrollment": 1,
     "call:note_clear": 1,
+    "call:note_work_clear": 1,
     "sql:delete_from:events": 1,
     "sql:insert_into:sessions": 1,
     "sql:insert_into:settings": 1,
@@ -3304,5 +3308,10 @@
   },
   "src/worker/remote_sink.rs": {
     "call:finish_turn": 1
+  },
+  "components/store/src/store/notices/conversation.rs": {
+    "call:finish_work_clears": 1,
+    "sql:delete_from:settings": 1,
+    "sql:insert_into:settings": 1
   }
 }

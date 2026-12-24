@@ -6,7 +6,11 @@ use anyhow::ensure;
 
 use super::super::{Record, Request, State, matches_request};
 use super::projection::{Kinds, notice_tables};
-use super::{NoticeDeliveryState, Result, notice_table};
+use super::{NoticeDeliveryState, Result, notice_kind_or_call, notice_table};
+use crate::store::notices::{
+    ledger::{NoticeTables, moves},
+    reads as rows,
+};
 use crate::store::{StorageBackend, Store, observed_sql as sql};
 
 macro_rules! on_pool {
@@ -80,6 +84,14 @@ impl Store {
     /// Whether this notice of this session ended because nobody could read its
     /// echo. Only such a notice can be closed by a person.
     pub async fn notice_echo_unreadable(&self, session: &str, completion_id: &str) -> Result<bool> {
+        if moves(notice_kind_or_call(completion_id)) {
+            let stay = self.stay::<NoticeTables>().await?;
+            if let Some(home) = stay.home() {
+                let of = (session.to_owned(), completion_id.to_owned());
+                let read = move |db: &_| rows::ended_as(db, &of.0, &of.1, ECHO_UNREADABLE);
+                return home.read::<NoticeTables, _>(read).await;
+            }
+        }
         let select = format!(
             "SELECT EXISTS(SELECT 1 FROM {} WHERE parent_session_id = $1 \
              AND completion_id = $2 AND state = 'unknown' AND reason = $3)",
@@ -133,6 +145,9 @@ impl Store {
             }
         };
         ensure!(!reason.is_empty(), "a notice ends with a reason");
+        let _here = self
+            .change_notice_in_main(notice_kind_or_call(completion_id))
+            .await?;
         let update = format!(
             "UPDATE {} SET state = $3, reason = $4, \
                  updated_at_ms = CASE WHEN updated_at_ms >= $5 THEN updated_at_ms + 1 ELSE $5 END \

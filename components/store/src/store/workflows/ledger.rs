@@ -21,6 +21,7 @@ use crate::{
             MAX_ACTIVE_DURABLE_CHILDREN_PER_MACHINE, MAX_TOTAL_DURABLE_CHILDREN_PER_MACHINE,
         },
         ledger_place::{Domain, Place},
+        notices::start::Said,
     },
 };
 
@@ -87,6 +88,12 @@ impl CoreTables for WorkflowTables {
             at_ms INTEGER NOT NULL
         ) STRICT;
     "];
+}
+
+/// The actors `workflow:<id>` in the open Home.
+pub trait WorkflowCommands: Send + Sync {
+    /// The conversation of the parent was cleared.
+    fn cleared<'a>(&'a self, workflow: &'a str, at_ms: i64) -> Said<'a, ()>;
 }
 
 type Tx<'a> = CoreTx<'a, WorkflowTables>;
@@ -203,6 +210,12 @@ fn heads(db: &Connection, rest: &str, params: impl Params) -> Result<Vec<Record>
     rows.map(|entry| Ok(entry?.run.record)).collect()
 }
 
+/// # Errors
+/// When the ledger cannot be read.
+pub fn head_of(db: &Connection, workflow: &str) -> Result<Option<Record>> {
+    Ok(heads(db, "workflow=?", [workflow])?.pop())
+}
+
 /// The workflow that this operation of the session started.
 ///
 /// # Errors
@@ -251,6 +264,42 @@ pub fn purgeable(db: &Connection, limit: i64) -> Result<Vec<Record>> {
 pub fn held_agents(db: &Connection) -> Result<Vec<Agent>> {
     let sql = "SELECT entry FROM core_workflows_agents WHERE held ORDER BY workflow,position";
     all(db, sql, [])
+}
+
+/// # Errors
+/// When the ledger cannot be read.
+pub fn agent(db: &Connection, agent: &str) -> Result<Option<Agent>> {
+    let sql = "SELECT entry FROM core_workflows_agents WHERE agent=?";
+    Ok(all(db, sql, [agent])?.pop())
+}
+
+/// The agent that this request of the workflow created.
+///
+/// # Errors
+/// When the ledger cannot be read.
+pub fn created_by(db: &Connection, workflow: &str, rpc: &str) -> Result<Option<Agent>> {
+    let sql = "SELECT entry FROM core_workflows_agents WHERE workflow=? AND created_by=?";
+    Ok(all(db, sql, [workflow, rpc])?.pop())
+}
+
+/// Whether a workflow or an agent of this account runs, or is not cleaned up.
+///
+/// # Errors
+/// When the ledger cannot be read.
+pub fn holds_account(db: &Connection, account: &str) -> Result<bool> {
+    let sql = "SELECT EXISTS(SELECT 1 FROM core_workflows_runs WHERE account=?1 AND held)
+                   OR EXISTS(SELECT 1 FROM core_workflows_agents WHERE account=?1 AND held)";
+    Ok(db.query_row(sql, [account], |row| row.get(0))?)
+}
+
+/// The sessions of all agents.
+///
+/// # Errors
+/// When the ledger cannot be read.
+pub fn agent_sessions(db: &Connection) -> Result<Vec<String>> {
+    let mut query = db.prepare_cached("SELECT session FROM core_workflows_agents")?;
+    let rows = query.query_map([], |row| row.get(0))?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }
 
 /// The agent whose session this is.

@@ -340,6 +340,13 @@ impl NoticeCommands for Decides {
         };
         Box::pin(async move { Ok(self.give(&open.session, &command).await? == Reply::Done) })
     }
+
+    fn clear<'a>(&'a self, session: &'a str, generation: u64) -> Said<'a, ()> {
+        let command = Command::Clear {
+            clear_generation: generation,
+        };
+        Box::pin(async move { self.give(session, &command).await.map(drop) })
+    }
 }
 
 impl Decides {
