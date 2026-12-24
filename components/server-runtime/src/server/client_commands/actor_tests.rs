@@ -12,10 +12,10 @@ use crate::{
         Turn,
         tests::{Backend, Executor, Host, open, request},
     },
-    core::{DispatchReq, FanoutFrame, Hub, Outbound},
+    core::{DispatchReq, FanoutFrame, Hub, Outbound, SessionMark},
     matrix_session_rules::{
         Status as RuleStatus,
-        session::{Identity, Session, State},
+        session::{Identity, Session, Settings, State},
         snapshot, stop,
     },
     model::SessionMeta,
@@ -57,8 +57,8 @@ async fn ledger(path: &std::path::Path, hub: &Hub) -> Arc<Host> {
     Arc::new(host)
 }
 
-fn state_of(host: &Host) -> State {
-    let state = host.actor_state(&format!("session:{ACTOR}"), SCOPE);
+fn state_of(host: &Host, session: &str) -> State {
+    let state = host.actor_state(&format!("session:{session}"), SCOPE);
     let state = state.unwrap().unwrap().to_string();
     snapshot::decode::<Session>(state.as_bytes()).unwrap()
 }
@@ -70,12 +70,31 @@ async fn add(fixture: &Fixture, id: &str, provider: &str, account: &str) -> Sess
     let mut meta =
         crate::server::capability_exposure::test_support::register(&hub, id, provider, false);
     meta.provider_account_id = account.to_owned().try_into().unwrap();
-    let state = &fixture.state;
+    add_meta(fixture, meta).await
+}
+
+async fn add_meta(fixture: &Fixture, meta: SessionMeta) -> SessionMeta {
+    let (id, state) = (meta.id.as_str(), &fixture.state);
     let store = state.store.as_ref().unwrap();
     store.insert_session(&meta).await.unwrap();
     assert!(state.hub.project_persisted_session(meta.clone()));
     state.hub.set_status(id, Status::Running, None);
     meta
+}
+
+fn begin(hub: &Hub, session: &str, provider: &str) -> Command {
+    let title = hub.session_info(session).map(|info| info.meta.title);
+    let preferences = hub.config_preferences(session);
+    hub.mark_session(session, SessionMark::Moved);
+    Command::Begin {
+        identity: Identity {
+            counts_restarts: provider == "claude-code",
+            timer_prefix: format!("{}{session}-", crate::agent_model::SCHED_PREFIX),
+            ..Identity::default()
+        },
+        status: RuleStatus::Running,
+        settings: Settings { title, preferences },
+    }
 }
 
 fn from_the_worker(rule: Rule) -> Command {
@@ -91,8 +110,12 @@ fn from_the_worker(rule: Rule) -> Command {
 }
 
 async fn tell(host: &Host, op: &str, command: &Command) {
-    let op = format!("session/{ACTOR}/test/{op}");
-    let scope = format!("session:{ACTOR}");
+    tell_to(host, ACTOR, op, command).await;
+}
+
+async fn tell_to(host: &Host, session: &str, op: &str, command: &Command) {
+    let op = format!("session/{session}/test/{op}");
+    let scope = format!("session:{session}");
     let turn = Turn {
         component: Some("session"),
         input: serde_json::to_value(command).unwrap(),
@@ -121,7 +144,10 @@ impl Desk {
     }
 
     pub(in crate::server) async fn on(account: &str, provider: &str) -> Self {
-        let fixture = document_fixture().await;
+        Self::with(document_fixture().await, account, provider).await
+    }
+
+    async fn with(fixture: Fixture, account: &str, provider: &str) -> Self {
         let mut owner = None;
         for id in [HUB, ACTOR] {
             owner = add(&fixture, id, provider, account).await.owner_user_id;
@@ -150,14 +176,7 @@ impl Desk {
             commands,
             left,
         };
-        let begin = Command::Begin {
-            identity: Identity {
-                counts_restarts: provider == "claude-code",
-                timer_prefix: format!("{}{ACTOR}-", crate::agent_model::SCHED_PREFIX),
-                ..Identity::default()
-            },
-            status: RuleStatus::Running,
-        };
+        let begin = begin(desk.hub(), ACTOR, provider);
         desk.tell(&begin).await;
         desk
     }
@@ -290,7 +309,7 @@ impl Desk {
     }
 
     pub(in crate::server) fn state(&self) -> State {
-        state_of(&self.host)
+        state_of(&self.host, ACTOR)
     }
 
     /// The answers that name a client's message ID, since the last call.
@@ -496,7 +515,11 @@ impl Desk {
             let epoch = self.state().sent.expect("both sent one").epoch;
             drop(leaves);
             self.hub().clear_resource_wait_unless_held(HUB);
-            self.worker(Rule::Delivered { epoch }).await;
+            self.worker(Rule::Delivered {
+                epoch,
+                from_seq: None,
+            })
+            .await;
             self.both(Status::Busy, None, stop::Reason::Other).await;
             self.hub().note_turn_started(HUB, &turn);
             self.worker(Rule::TurnStarted { turn }).await;
@@ -629,6 +652,7 @@ async fn a_new_process_shows_the_same_rows() {
     let next = document_fixture_with_hub(Hub::new()).await;
     next.add(ACTOR, "codex", false).await;
     let hub = &next.state.hub;
+    hub.mark_session(ACTOR, SessionMark::Moved);
     let (tx, _left) = mpsc::channel(8);
     hub.set_dispatch_tx(tx);
     // The old process may still have its files open.
@@ -655,12 +679,12 @@ async fn a_new_process_shows_the_same_rows() {
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let run = tokio::spawn(reports.run(stopped));
     for _ in 0..200 {
-        if state_of(&host).editing.is_none() {
+        if state_of(&host, ACTOR).editing.is_none() {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
-    assert!(state_of(&host).editing.is_none());
+    assert!(state_of(&host, ACTOR).editing.is_none());
     assert_eq!(hub.editing_id(ACTOR), None);
     stop.send_replace(true);
     run.await.unwrap();
@@ -911,17 +935,7 @@ async fn what_an_actor_does_not_offer_is_refused_with_a_reason() {
     let before = (desk.value(HUB), desk.value(ACTOR));
     let id = desk.ids(ACTOR, "drafts")[0].clone();
     desk.results();
-    let mut wrap_up = submit("w");
-    wrap_up["wrap_up"] = json!(true);
-    let activate = json!({"type": "activate_draft", "id": id, "cmid": "x", "wrap_up": true});
-    for command in [wrap_up, activate] {
-        assert!(!desk.ask(ACTOR, &command).await);
-        let results = desk.results();
-        assert_eq!(results.len(), 1, "{command}");
-        assert_eq!(results[0].1, CommandOutcome::Rejected);
-        assert_eq!(results[0].2, ACTOR_REFUSAL);
-    }
-    // Neither from an actor nor to one.
+    // Neither from an actor to the Hub nor back.
     let hubs = desk.ids(HUB, "drafts")[0].clone();
     for (from, to, id) in [(ACTOR, HUB, id), (HUB, ACTOR, hubs)] {
         let command = json!({"type": "move_draft", "id": id, "to_session": to});
@@ -1002,3 +1016,20 @@ async fn submit_prompt(state: &Arc<AppState>, caller: &RequestCaller) -> Admissi
     let cmid = Some("a".to_owned());
     super::submit(state, caller, ACTOR, text, cmid, Place::Back).await
 }
+
+#[path = "clear_tests.rs"]
+mod clears;
+#[path = "context_tests.rs"]
+mod contexts;
+#[path = "fork_tests.rs"]
+mod forks;
+#[path = "moved_draft_tests.rs"]
+mod moved_drafts;
+#[path = "settings_tests.rs"]
+mod settings;
+#[path = "timer_tests.rs"]
+mod timers;
+#[path = "widget_tests.rs"]
+mod widgets;
+#[path = "wrap_up_tests.rs"]
+mod wrap_ups;

@@ -26,7 +26,7 @@ fn key(id: &str) -> String {
     format!("{SESSION_CONFIG_REVERT_PREFIX}{id}")
 }
 
-fn read(hub: &crate::core::Hub, id: &str) -> Revert {
+pub(in crate::server) fn read(hub: &crate::core::Hub, id: &str) -> Revert {
     hub.setting(&key(id))
         .and_then(|value| serde_json::from_value(value).ok())
         .unwrap_or_default()
@@ -146,6 +146,41 @@ pub fn apply(
     remember: bool,
     owner_authorized: bool,
 ) -> Result<(), String> {
+    check(state, session_id, &config_id, &value)?;
+    let previous = remember.then(|| previous(state, session_id, &config_id));
+    let choice = (config_id, value);
+    applied(state, session_id, choice, previous, owner_authorized, None)
+}
+
+/// The same for a session that an actor may have. It stores the choice first.
+pub async fn choose(
+    state: &AppState,
+    session_id: &str,
+    (config_id, value): (String, serde_json::Value),
+    remember: bool,
+    owner_authorized: bool,
+) -> Result<(), String> {
+    check(state, session_id, &config_id, &value)?;
+    let previous = remember.then(|| previous(state, session_id, &config_id));
+    let stored = actor_settings::store(state, session_id, &config_id, &value, owner_authorized);
+    let replaced = stored.await?;
+    let (choice, replaced) = ((config_id, value), replaced.as_ref());
+    applied(
+        state,
+        session_id,
+        choice,
+        previous,
+        owner_authorized,
+        replaced,
+    )
+}
+
+fn check(
+    state: &AppState,
+    session_id: &str,
+    config_id: &str,
+    value: &serde_json::Value,
+) -> Result<(), String> {
     // The call runner alone configures a managed child: its receipt records
     // the preset that passed admission, so another writer would falsify it.
     if state.hub.is_managed_child(session_id) {
@@ -158,13 +193,19 @@ pub fn apply(
         session_configuration::check_orchestrator_model_allowed(state, &info.meta, model)?;
     }
     session_configuration::prepare(state, session_id);
-    // Read what the change replaces before applying it; record it only once
-    // the change is accepted, so a refused value leaves nothing to go back to.
-    // For paid keepalive, record only the effective verified consent (never a
-    // raw legacy `true` default) so Back cannot promote unverified billing.
-    let (previous, previous_paid_verified) = if !remember {
-        (None, false)
-    } else if config_id == crate::managed_config::CACHE_PROTECTION_ID {
+    Ok(())
+}
+
+/// Read what the change replaces before applying it; record it only once
+/// the change is accepted, so a refused value leaves nothing to go back to.
+/// For paid keepalive, record only the effective verified consent (never a
+/// raw legacy `true` default) so Back cannot promote unverified billing.
+fn previous(
+    state: &AppState,
+    session_id: &str,
+    config_id: &str,
+) -> (Option<serde_json::Value>, bool) {
+    if config_id == crate::managed_config::CACHE_PROTECTION_ID {
         let prefs = state
             .hub
             .config_preferences(session_id)
@@ -173,11 +214,20 @@ pub fn apply(
             crate::managed_config::effective_cache_protection_consent(&prefs) == Some(true);
         (Some(serde_json::Value::Bool(effective_on)), effective_on)
     } else {
-        (
-            state.hub.current_config_value(session_id, &config_id),
-            false,
-        )
-    };
+        (state.hub.current_config_value(session_id, config_id), false)
+    }
+}
+
+/// Bring a choice to the worker. `replaced`: see
+/// [`crate::supervisor::Supervisor::set_managed_config_option_for_caller`].
+fn applied(
+    state: &AppState,
+    session_id: &str,
+    (config_id, value): (String, serde_json::Value),
+    previous: Option<(Option<serde_json::Value>, bool)>,
+    owner_authorized: bool,
+    replaced: Option<&serde_json::Value>,
+) -> Result<(), String> {
     let recorded = (config_id.clone(), value.clone());
     let revoking_cache_protection = config_id == crate::managed_config::CACHE_PROTECTION_ID
         && value == serde_json::Value::Bool(false);
@@ -186,6 +236,7 @@ pub fn apply(
         &config_id,
         value.clone(),
         owner_authorized,
+        replaced,
     ) {
         Ok(true) => Ok(()),
         Ok(false) => state
@@ -233,14 +284,14 @@ pub fn apply(
                 });
             }
         }
-        if remember {
+        if let Some((previous, paid_verified)) = previous {
             record(
                 &state.hub,
                 session_id,
                 &recorded.0,
                 previous,
                 &recorded.1,
-                previous_paid_verified,
+                paid_verified,
             );
         }
     }
@@ -271,35 +322,51 @@ pub async fn restore(
         )
             .into_response();
     }
-    let fences = state.plugin_lifecycle_fences.read();
-    if let Some(refusal) = provider_fence_key_for_session(&state.hub, &id)
-        .as_ref()
-        .and_then(|key| fences.get(key))
-        .and_then(|fence| provider_fence_refusal(*fence))
-    {
-        return (StatusCode::CONFLICT, refusal).into_response();
+    // An actor has to store each value first, and nobody may wait with the
+    // guard of the fences.
+    let error = if state.hub.is_actor_session(&id) {
+        restored_by_actor(&state, &id, &auth.caller).await
+    } else {
+        restored(&state, &id, &auth.caller)
+    };
+    if let Err(error) = error {
+        return (StatusCode::CONFLICT, error).into_response();
     }
-    let (values, paid_keepalive_owner_verified) = {
+    Json(read(&state.hub, &id)).into_response()
+}
+
+type Values = Vec<(String, serde_json::Value)>;
+
+fn fence_refusal(
+    state: &AppState,
+    fences: &HashMap<(String, String), PluginFenceState>,
+    id: &str,
+) -> Result<(), String> {
+    let key = provider_fence_key_for_session(&state.hub, id);
+    let fence = key.as_ref().and_then(|key| fences.get(key));
+    let refusal = fence.and_then(|fence| provider_fence_refusal(*fence));
+    refusal.map_or(Ok(()), |refusal| Err(refusal.to_owned()))
+}
+
+/// Take the values out of the record, in the order to apply them, and whether
+/// the owner chose the paid keepalive among them.
+fn take(hub: &crate::core::Hub, id: &str) -> Result<(Values, bool), String> {
+    let (values, verified) = {
         let _guard = REVERT_LOCK.lock();
-        let mut revert = read(&state.hub, &id);
+        let mut revert = read(hub, id);
         if revert.values.is_empty() {
-            return (
-                StatusCode::CONFLICT,
-                "Nothing to go back to: a message was sent since the change",
-            )
-                .into_response();
+            return Err("Nothing to go back to: a message was sent since the change".to_owned());
         }
         let values = std::mem::take(&mut revert.values);
         let verified = std::mem::take(&mut revert.paid_keepalive_owner_verified);
         revert.revision += 1;
-        write(&state.hub, &id, &revert);
+        write(hub, id, &revert);
         (values, verified)
     };
     // The agent's own option order (model before reasoning), so a value that
     // depends on the earlier one is applied after it.
-    let order = state
-        .hub
-        .persisted_config_options(&id)
+    let order = hub
+        .persisted_config_options(id)
         .and_then(|options| options.as_array().cloned())
         .unwrap_or_default()
         .iter()
@@ -317,39 +384,75 @@ pub async fn restore(
             .position(|known| known == config_id)
             .unwrap_or(usize::MAX)
     });
-    let mut remaining = pending.into_iter();
-    while let Some((config_id, value)) = remaining.next() {
-        let is_paid_enable = config_id == crate::managed_config::CACHE_PROTECTION_ID
-            && value == serde_json::Value::Bool(true);
-        let owner_authorized = matches!(auth.caller, crate::prompt_origin::RequestCaller::Person)
-            && (!is_paid_enable || paid_keepalive_owner_verified);
-        if let Err(error) = apply(
-            &state,
-            &id,
-            config_id.clone(),
-            value.clone(),
-            false,
-            owner_authorized,
-        ) {
-            // Keep Back for what was not applied.
-            let _guard = REVERT_LOCK.lock();
-            let mut revert = read(&state.hub, &id);
-            for (config_id, value) in std::iter::once((config_id, value)).chain(remaining) {
-                if config_id == crate::managed_config::CACHE_PROTECTION_ID
-                    && value == serde_json::Value::Bool(true)
-                    && paid_keepalive_owner_verified
-                {
-                    revert.paid_keepalive_owner_verified = true;
-                }
-                revert.values.entry(config_id).or_insert(value);
-            }
-            revert.revision += 1;
-            write(&state.hub, &id, &revert);
-            return (StatusCode::CONFLICT, error).into_response();
+    Ok((pending, verified))
+}
+
+fn is_paid(config_id: &str, value: &serde_json::Value) -> bool {
+    config_id == crate::managed_config::CACHE_PROTECTION_ID
+        && *value == serde_json::Value::Bool(true)
+}
+
+/// Keep Back for what was not applied.
+fn keep(hub: &crate::core::Hub, id: &str, values: Values, paid_keepalive_owner_verified: bool) {
+    let _guard = REVERT_LOCK.lock();
+    let mut revert = read(hub, id);
+    for (config_id, value) in values {
+        if is_paid(&config_id, &value) && paid_keepalive_owner_verified {
+            revert.paid_keepalive_owner_verified = true;
+        }
+        revert.values.entry(config_id).or_insert(value);
+    }
+    revert.revision += 1;
+    write(hub, id, &revert);
+}
+
+fn may_restore(
+    caller: &crate::prompt_origin::RequestCaller,
+    (config_id, value): &(String, serde_json::Value),
+    paid_keepalive_owner_verified: bool,
+) -> bool {
+    matches!(caller, crate::prompt_origin::RequestCaller::Person)
+        && (!is_paid(config_id, value) || paid_keepalive_owner_verified)
+}
+
+fn restored(
+    state: &AppState,
+    id: &str,
+    caller: &crate::prompt_origin::RequestCaller,
+) -> Result<(), String> {
+    let fences = state.plugin_lifecycle_fences.read();
+    fence_refusal(state, &fences, id)?;
+    let (values, verified) = take(&state.hub, id)?;
+    let mut remaining = values.into_iter();
+    while let Some(choice) = remaining.next() {
+        let owner = may_restore(caller, &choice, verified);
+        let (config_id, value) = choice.clone();
+        if let Err(error) = apply(state, id, config_id, value, false, owner) {
+            let rest = std::iter::once(choice).chain(remaining).collect();
+            keep(&state.hub, id, rest, verified);
+            return Err(error);
         }
     }
-    drop(fences);
-    Json(read(&state.hub, &id)).into_response()
+    Ok(())
+}
+
+async fn restored_by_actor(
+    state: &AppState,
+    id: &str,
+    caller: &crate::prompt_origin::RequestCaller,
+) -> Result<(), String> {
+    fence_refusal(state, &state.plugin_lifecycle_fences.read(), id)?;
+    let (values, verified) = take(&state.hub, id)?;
+    let mut remaining = values.into_iter();
+    while let Some(choice) = remaining.next() {
+        let owner = may_restore(caller, &choice, verified);
+        if let Err(error) = choose(state, id, choice.clone(), false, owner).await {
+            let rest = std::iter::once(choice).chain(remaining).collect();
+            keep(&state.hub, id, rest, verified);
+            return Err(error);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

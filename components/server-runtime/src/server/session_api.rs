@@ -434,12 +434,19 @@ pub async fn api_session_cache_protection_disable(
             .into_response();
     }
     let owner_authorized = matches!(auth.caller, crate::prompt_origin::RequestCaller::Person);
-    if let Err(error) = state.supervisor.set_managed_config_option_for_caller(
-        &session_id,
-        crate::managed_config::CACHE_PROTECTION_ID,
-        serde_json::Value::Bool(false),
-        owner_authorized,
-    ) {
+    let id = crate::managed_config::CACHE_PROTECTION_ID;
+    let off = serde_json::Value::Bool(false);
+    let stored =
+        super::actor_settings::store(&state, &session_id, id, &off, owner_authorized).await;
+    if let Err(error) = stored.and_then(|replaced| {
+        state.supervisor.set_managed_config_option_for_caller(
+            &session_id,
+            id,
+            off,
+            owner_authorized,
+            replaced.as_ref(),
+        )
+    }) {
         return (StatusCode::CONFLICT, error).into_response();
     }
     if let Err(error) = state
@@ -682,6 +689,34 @@ async fn replayed_submit_response(
     None
 }
 
+/// Why no wrap-up is asked for with this new message.
+fn wrap_up_refusal(
+    caller: &crate::prompt_origin::RequestCaller,
+    req: &SessionPromptRequest,
+    built_blocks: &[agent_client_protocol::v1::schema::ContentBlock],
+) -> Option<(StatusCode, &'static str)> {
+    if !caller.is_person() {
+        return Some((
+            StatusCode::FORBIDDEN,
+            "wrap_up delivery is restricted to the session owner",
+        ));
+    }
+    if let Some(op) = req.operation.as_deref()
+        && (!crate::wrap_up::is_valid_wrap_up_operation_id(op)
+            || !crate::core::Hub::is_authored_cmid(op))
+    {
+        return Some((StatusCode::BAD_REQUEST, "invalid wrap_up operation id"));
+    }
+    let json_blocks: Vec<serde_json::Value> = built_blocks
+        .iter()
+        .map(|b| serde_json::to_value(b).unwrap_or_default())
+        .collect();
+    (!crate::wrap_up::has_substantive_prompt_blocks(&json_blocks)).then_some((
+        StatusCode::BAD_REQUEST,
+        "empty prompt: no substantive text or content",
+    ))
+}
+
 fn submit_wrap_up_prompt(
     state: &AppState,
     session_id: &str,
@@ -689,29 +724,8 @@ fn submit_wrap_up_prompt(
     req: SessionPromptRequest,
     built_blocks: &[agent_client_protocol::v1::schema::ContentBlock],
 ) -> Response {
-    if !caller.is_person() {
-        return (
-            StatusCode::FORBIDDEN,
-            "wrap_up delivery is restricted to the session owner",
-        )
-            .into_response();
-    }
-    if let Some(op) = req.operation.as_deref()
-        && (!crate::wrap_up::is_valid_wrap_up_operation_id(op)
-            || !crate::core::Hub::is_authored_cmid(op))
-    {
-        return (StatusCode::BAD_REQUEST, "invalid wrap_up operation id").into_response();
-    }
-    let json_blocks: Vec<serde_json::Value> = built_blocks
-        .iter()
-        .map(|b| serde_json::to_value(b).unwrap_or_default())
-        .collect();
-    if !crate::wrap_up::has_substantive_prompt_blocks(&json_blocks) {
-        return (
-            StatusCode::BAD_REQUEST,
-            "empty prompt: no substantive text or content",
-        )
-            .into_response();
+    if let Some(refusal) = wrap_up_refusal(caller, &req, built_blocks) {
+        return refusal.into_response();
     }
     let cmid = Some(
         req.operation

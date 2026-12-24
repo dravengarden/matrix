@@ -1,0 +1,530 @@
+//! Which sessions have left the main Store for an actor in the Home ledger.
+//!
+//! The ledger decides who has a session. The main Store keeps a mark beside the
+//! rows that a session leaves behind, so that a start never takes them for the
+//! session, also when it cannot read the ledger:
+//!
+//! - "moving": the rows here are complete, and only the ledger can tell who has
+//!   the session. Written before the commit in the ledger, on both ways.
+//! - "moved": the rows here are old.
+//! - "held": the two databases contradicted each other. It stays until a person
+//!   settles it, because either side may be the wrong one.
+//!
+//! No mark means that the Hub has the session.
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
+
+use anyhow::{Context as _, Result, anyhow, bail, ensure};
+use rusqlite::{Connection, OpenFlags, OptionalExtension as _};
+use serde::{Deserialize, Serialize};
+use tokio::task::spawn_blocking;
+
+#[cfg(any(test, feature = "test-support"))]
+use super::preferences::faults;
+use super::{
+    StorageBackend, Store, observed_sql as sql,
+    session_fence::{self, MARK},
+    sqlite::SqliteStorage,
+};
+use crate::actor_ledger::Ledger;
+
+/// A purge keeps a session with a mark: its actor has to go first.
+pub(super) const NO_MARK: &str = " AND NOT EXISTS (SELECT 1 FROM settings AS mark \
+     WHERE mark.key = 'session_ledger:session:' || sessions.id)";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+enum Mark {
+    Moving { generation: u64 },
+    Moved { generation: u64 },
+    Held { reason: String },
+}
+
+/// A session that the Hub must not restore from its rows in the main Store.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LeftOut {
+    /// Its actor has it.
+    Moved { generation: u64 },
+    /// For this reason nobody may act for it.
+    Unavailable(String),
+}
+
+/// What the start found out, for the restore that follows.
+#[derive(Default)]
+pub(super) struct AtStart {
+    left_out: parking_lot::RwLock<Option<BTreeMap<String, LeftOut>>>,
+    /// This Controller runs the actors of sessions.
+    runs_actors: AtomicBool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Owner {
+    Hub,
+    Actor(u64),
+}
+
+type Owners = BTreeMap<String, Owner>;
+
+fn has_owners(db: &Connection) -> Result<bool> {
+    let query = "SELECT EXISTS(SELECT 1 FROM sqlite_schema \
+         WHERE type='table' AND name='core_session_owners')";
+    Ok(db.query_row(query, [], |row| row.get(0))?)
+}
+
+fn owner_of((owner, generation): (String, u64)) -> Result<Owner> {
+    match owner.as_str() {
+        "hub" => Ok(Owner::Hub),
+        "actor" => Ok(Owner::Actor(generation)),
+        _ => bail!("the ledger names an owner that this release does not know"),
+    }
+}
+
+/// Every session that the ledger knows. None: there is no ledger.
+fn read_owners(home: &Path) -> Result<Option<Owners>> {
+    let path = home.join("home.sqlite3");
+    if !path.try_exists()? {
+        return Ok(None);
+    }
+    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    db.busy_timeout(Duration::from_secs(5))?;
+    if !has_owners(&db)? {
+        return Ok(Some(Owners::new()));
+    }
+    let mut query = db.prepare("SELECT session_id, owner, generation FROM core_session_owners")?;
+    let rows = query.query_map([], |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))))?;
+    let owners = rows.map(|row| {
+        let (id, owner) = row?;
+        Ok((id, owner_of(owner)?))
+    });
+    owners.collect::<Result<_>>().map(Some)
+}
+
+/// The owner in the open ledger, and how often the session has moved to it.
+async fn ask(ledger: &Ledger, session_id: &str) -> Result<(Owner, u64)> {
+    let (ledger, id) = (ledger.clone(), session_id.to_owned());
+    let row: Option<(String, u64)> = spawn_blocking(move || {
+        ledger.read(|db| {
+            if !has_owners(db)? {
+                return Ok(None);
+            }
+            let query = "SELECT owner, generation FROM core_session_owners WHERE session_id=?";
+            Ok(db
+                .query_row(query, [&id], |row| Ok((row.get(0)?, row.get(1)?)))
+                .optional()?)
+        })
+    })
+    .await?
+    .context("ask the ledger who has the session")?;
+    let Some((owner, generation)) = row else {
+        return Ok((Owner::Hub, 0));
+    };
+    Ok((owner_of((owner, generation))?, generation))
+}
+
+/// What the start does with a mark.
+#[derive(Debug, PartialEq, Eq)]
+enum Change {
+    Nothing,
+    Remove,
+    Write(Mark),
+}
+
+/// What the start makes of one session.
+#[derive(Debug, PartialEq, Eq)]
+struct Verdict {
+    change: Change,
+    left_out: Option<LeftOut>,
+}
+
+fn held(reason: String) -> Verdict {
+    Verdict {
+        change: Change::Write(Mark::Held {
+            reason: reason.clone(),
+        }),
+        left_out: Some(LeftOut::Unavailable(reason)),
+    }
+}
+
+/// Compare a mark with a ledger that could be read.
+fn compare(mark: Option<&Mark>, owner: Option<Owner>) -> Verdict {
+    let unavailable = |reason: String| Verdict {
+        change: Change::Nothing,
+        left_out: Some(LeftOut::Unavailable(reason)),
+    };
+    match (mark, owner) {
+        (None, None | Some(Owner::Hub)) => Verdict {
+            change: Change::Nothing,
+            left_out: None,
+        },
+        // Without this mark a later start that cannot read the ledger would
+        // restore the old rows.
+        (None, Some(Owner::Actor(_))) => held(
+            "the ledger gives this session to an actor, but the main Store has no mark of a move"
+                .to_owned(),
+        ),
+        (Some(Mark::Held { reason }), _) => unavailable(reason.clone()),
+        (Some(Mark::Moving { .. }), None | Some(Owner::Hub)) => Verdict {
+            change: Change::Remove,
+            left_out: None,
+        },
+        (
+            Some(mark @ (Mark::Moving { generation } | Mark::Moved { generation })),
+            Some(Owner::Actor(has)),
+        ) if *generation == has => Verdict {
+            change: match mark {
+                Mark::Moving { .. } => Change::Write(Mark::Moved { generation: has }),
+                _ => Change::Nothing,
+            },
+            left_out: Some(LeftOut::Moved { generation: has }),
+        },
+        (
+            Some(Mark::Moving { generation } | Mark::Moved { generation }),
+            Some(Owner::Actor(has)),
+        ) => unavailable(format!(
+            "the main Store knows move {generation} of this session, and the ledger move {has}"
+        )),
+        // The right ledger may come back, so the mark stays as it is.
+        (Some(Mark::Moved { .. }), None | Some(Owner::Hub)) => unavailable(
+            "this session has moved to an actor, but the ledger does not give it to one".to_owned(),
+        ),
+    }
+}
+
+impl Store {
+    fn marks_in(&self) -> Result<&SqliteStorage> {
+        match &self.backend {
+            StorageBackend::Sqlite(db) => Ok(db),
+            StorageBackend::Postgres(_) => bail!("only a SQLite Store has a ledger"),
+        }
+    }
+
+    async fn session_marks(&self) -> Result<BTreeMap<String, Mark>> {
+        let StorageBackend::Sqlite(db) = &self.backend else {
+            return Ok(BTreeMap::new());
+        };
+        let rows: Vec<(String, String)> =
+            sql::query_as("SELECT key, value FROM settings WHERE substr(key, 1, length($1)) = $1")
+                .bind(MARK)
+                .fetch_all(&db.pool)
+                .await
+                .context("read the marks of moved sessions")?;
+        let marks = rows.into_iter().map(|(key, value)| {
+            let id = key[MARK.len()..].to_owned();
+            let mark = serde_json::from_str(&value)
+                .with_context(|| format!("the mark of the moved session {id} is unreadable"))?;
+            Ok((id, mark))
+        });
+        marks.collect()
+    }
+
+    async fn mark_session(&self, session_id: &str, mark: Option<&Mark>) -> Result<()> {
+        let db = self.marks_in()?;
+        let key = format!("{MARK}{session_id}");
+        // It reads first. A deferred transaction would fail at once when
+        // another connection writes in between.
+        let mut tx = sql::begin_with(&db.pool, "BEGIN IMMEDIATE").await?;
+        let query = match mark {
+            Some(mark) => {
+                // The start may write the first mark that this Store ever had.
+                session_fence::install(&mut tx).await?;
+                sql::query(
+                    "INSERT INTO settings (key, value) VALUES ($1, $2) \
+                     ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                )
+                .bind(key)
+                .bind(serde_json::to_string(mark)?)
+            }
+            None => sql::query("DELETE FROM settings WHERE key=$1").bind(key),
+        };
+        query
+            .execute(&mut *tx)
+            .await
+            .context("write the mark of a moved session")?;
+        sql::commit(tx).await?;
+        Ok(())
+    }
+
+    /// Give a session to its actor. `commit` gets the number of this move. It
+    /// stores the state of the session in the ledger, and in the same commit
+    /// makes the actor its owner. When this returns Ok, the ledger has the
+    /// session, and the actor may act.
+    ///
+    /// # Errors
+    /// The Hub still has the session, unless the ledger could not be asked. The
+    /// next start settles that.
+    pub async fn move_session<F: Future<Output = Result<()>> + Send>(
+        &self,
+        ledger: &Ledger,
+        session_id: &str,
+        commit: impl FnOnce(u64) -> F + Send,
+    ) -> Result<()> {
+        let db = self.marks_in()?;
+        let (owner, before) = ask(ledger, session_id).await?;
+        ensure!(owner == Owner::Hub, "an actor has this session already");
+        let generation = before + 1;
+        // It reads first. A deferred transaction would fail at once when
+        // another connection writes in between.
+        let mut tx = sql::begin_with(&db.pool, "BEGIN IMMEDIATE").await?;
+        session_fence::install(&mut tx).await?;
+        let marked = sql::query(
+            "INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT(key) DO NOTHING",
+        )
+        .bind(format!("{MARK}{session_id}"))
+        .bind(serde_json::to_string(&Mark::Moving { generation })?)
+        .execute(&mut *tx)
+        .await
+        .context("write the mark of a session that moves")?;
+        ensure!(
+            marked.rows_affected() == 1,
+            "the session has a mark of another move"
+        );
+        sql::commit(tx).await?;
+        let done = async {
+            #[cfg(any(test, feature = "test-support"))]
+            faults::hit("after the session mark")?;
+            commit(generation).await?;
+            #[cfg(any(test, feature = "test-support"))]
+            faults::hit("after the session commit")?;
+            Ok(())
+        };
+        self.settle_move(ledger, session_id, generation, done.await, true)
+            .await
+    }
+
+    /// Give a session back to the Hub. `export` makes the rows of the main Store
+    /// the current ones. `commit` makes the Hub its owner in the ledger.
+    ///
+    /// # Errors
+    /// The actor still has the session, unless the ledger could not be asked.
+    /// The next start settles that.
+    pub async fn return_session(
+        &self,
+        ledger: &Ledger,
+        session_id: &str,
+        export: impl Future<Output = Result<()>> + Send,
+        commit: impl Future<Output = Result<()>> + Send,
+    ) -> Result<()> {
+        let (owner, generation) = ask(ledger, session_id).await?;
+        ensure!(
+            owner == Owner::Actor(generation),
+            "no actor has this session"
+        );
+        let mark = self.session_marks().await?.remove(session_id);
+        ensure!(
+            mark == Some(Mark::Moved { generation }),
+            "the main Store and the ledger do not agree about this session"
+        );
+        export.await?;
+        #[cfg(any(test, feature = "test-support"))]
+        faults::hit("after the session export")?;
+        self.mark_session(session_id, Some(&Mark::Moving { generation }))
+            .await?;
+        let done = async {
+            #[cfg(any(test, feature = "test-support"))]
+            faults::hit("after the return mark")?;
+            commit.await?;
+            #[cfg(any(test, feature = "test-support"))]
+            faults::hit("after the return commit")?;
+            Ok(())
+        };
+        self.settle_move(ledger, session_id, generation, done.await, false)
+            .await
+    }
+
+    /// The last step of a move, on either way: the ledger tells whether its
+    /// commit happened, whatever the commit reported.
+    async fn settle_move(
+        &self,
+        ledger: &Ledger,
+        session_id: &str,
+        generation: u64,
+        done: Result<()>,
+        to_actor: bool,
+    ) -> Result<()> {
+        let (owner, _) = ask(ledger, session_id).await?;
+        let has = match owner {
+            Owner::Hub => None,
+            Owner::Actor(has) if has == generation => Some(Mark::Moved { generation }),
+            Owner::Actor(has) => bail!("the ledger has move {has} of this session"),
+        };
+        self.mark_session(session_id, has.as_ref()).await?;
+        if has.is_some() == to_actor {
+            if let Err(error) = done {
+                tracing::warn!(session = %session_id, error = %format!("{error:#}"), "the session moved, and its commit reported an error");
+            }
+            return Ok(());
+        }
+        done.and_then(|()| {
+            Err(anyhow!(
+                "the commit did not change the owner of the session"
+            ))
+        })
+    }
+
+    /// Compare the marks with the ledger, before anything reads a session.
+    /// `home` is the state directory of the configured Home. A ledger that
+    /// cannot be read makes the sessions with a mark unavailable, not the start.
+    ///
+    /// # Errors
+    /// When the marks cannot be read. Without them every session may be an old
+    /// one.
+    pub async fn settle_session_marks(&self, home: Option<PathBuf>) -> Result<()> {
+        let marks = self.session_marks().await?;
+        let owners = match (&self.backend, home) {
+            (StorageBackend::Sqlite(_), Some(home)) => {
+                match spawn_blocking(move || read_owners(&home)).await? {
+                    Ok(Some(owners)) => Ok(owners),
+                    Ok(None) => Err("there is no ledger".to_owned()),
+                    Err(error) => Err(format!("the ledger cannot be read: {error:#}")),
+                }
+            }
+            _ => Err("no ledger is configured".to_owned()),
+        };
+        let mut left_out = BTreeMap::new();
+        match owners {
+            Err(reason) => {
+                for (id, mark) in marks {
+                    let reason = match mark {
+                        Mark::Held { reason } => reason,
+                        _ => reason.clone(),
+                    };
+                    left_out.insert(id, LeftOut::Unavailable(reason));
+                }
+            }
+            Ok(owners) => {
+                let ids: HashSet<&String> = marks.keys().chain(owners.keys()).collect();
+                for id in ids {
+                    let verdict = compare(marks.get(id), owners.get(id).copied());
+                    let mut out = verdict.left_out;
+                    let changed = match verdict.change {
+                        Change::Nothing => Ok(()),
+                        Change::Remove => self.mark_session(id, None).await,
+                        Change::Write(mark) => self.mark_session(id, Some(&mark)).await,
+                    };
+                    if let Err(error) = changed {
+                        // What the next start will read is not known.
+                        out = Some(LeftOut::Unavailable(format!("{error:#}")));
+                    }
+                    if let Some(out) = out {
+                        left_out.insert(id.clone(), out);
+                    }
+                }
+            }
+        }
+        for (id, out) in &left_out {
+            if let LeftOut::Unavailable(reason) = out {
+                tracing::error!(session = %id, %reason, "a moved session is unavailable");
+            }
+        }
+        *self.moved.sessions.left_out.write() = Some(left_out);
+        Ok(())
+    }
+
+    /// Say so before the restore, which then brings back what the main Store
+    /// still has of the sessions that moved: all but their queues.
+    pub fn runs_session_actors(&self) {
+        self.moved
+            .sessions
+            .runs_actors
+            .store(true, Ordering::Relaxed);
+    }
+
+    /// Whether this session is one of an actor that this Controller runs.
+    #[must_use]
+    pub fn is_run_by_actor(&self, left_out: &LeftOut) -> bool {
+        let runs = self.moved.sessions.runs_actors.load(Ordering::Relaxed);
+        runs && matches!(left_out, LeftOut::Moved { .. })
+    }
+
+    /// The sessions that no longer belong to the Hub. If nobody has compared the
+    /// marks with the ledger, these are all sessions with one.
+    ///
+    /// # Errors
+    /// When the marks cannot be read.
+    pub async fn left_out_sessions(&self) -> Result<BTreeMap<String, LeftOut>> {
+        if let Some(settled) = &*self.moved.sessions.left_out.read() {
+            return Ok(settled.clone());
+        }
+        let marks = self.session_marks().await?.into_keys();
+        let reason = "its mark was not compared with the ledger";
+        Ok(marks
+            .map(|id| (id, LeftOut::Unavailable(reason.to_owned())))
+            .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_mark_and_the_ledger_agree_or_the_session_is_held() {
+        let moving = Mark::Moving { generation: 2 };
+        let moved = Mark::Moved { generation: 2 };
+        let outcome = |mark: Option<&Mark>, owner| {
+            let verdict = compare(mark, owner);
+            let left = match verdict.left_out {
+                None => "hub",
+                Some(LeftOut::Moved { generation: 2 }) => "actor",
+                Some(LeftOut::Moved { .. }) => "wrong",
+                Some(LeftOut::Unavailable(_)) => "unavailable",
+            };
+            (left, verdict.change)
+        };
+        for owner in [None, Some(Owner::Hub)] {
+            assert_eq!(outcome(None, owner), ("hub", Change::Nothing));
+            assert_eq!(outcome(Some(&moving), owner), ("hub", Change::Remove));
+            assert_eq!(
+                outcome(Some(&moved), owner),
+                ("unavailable", Change::Nothing)
+            );
+        }
+        let same = Some(Owner::Actor(2));
+        assert_eq!(
+            outcome(Some(&moving), same),
+            ("actor", Change::Write(moved.clone()))
+        );
+        assert_eq!(outcome(Some(&moved), same), ("actor", Change::Nothing));
+        for mark in [&moving, &moved] {
+            let other = Some(Owner::Actor(1));
+            assert_eq!(outcome(Some(mark), other), ("unavailable", Change::Nothing));
+        }
+        let (left, change) = outcome(None, same);
+        assert_eq!(left, "unavailable");
+        let Change::Write(held @ Mark::Held { .. }) = change else {
+            panic!("an actor without a mark gets one: {change:?}");
+        };
+        for owner in [None, Some(Owner::Hub), same] {
+            assert_eq!(
+                outcome(Some(&held), owner),
+                ("unavailable", Change::Nothing)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_purge_keeps_a_deleted_session_with_a_mark() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::connect("sqlite::memory:", dir.path().join("artifacts"))
+            .await
+            .unwrap();
+        store.migrate().await.unwrap();
+        for id in ["marked", "plain"] {
+            let session = crate::store::fixtures::session(id);
+            store.insert_session(&session).await.unwrap();
+            store.delete_session(id).await.unwrap();
+        }
+        let expired = sql::query("UPDATE sessions SET purge_after_at_ms=0");
+        let db = store.marks_in().unwrap();
+        expired.execute(&db.pool).await.unwrap();
+        let moved = Mark::Moved { generation: 1 };
+        store.mark_session("marked", Some(&moved)).await.unwrap();
+        assert_eq!(store.purge_deleted(0).await.unwrap(), 1);
+        store.mark_session("marked", None).await.unwrap();
+        assert_eq!(store.purge_deleted(0).await.unwrap(), 1);
+    }
+}

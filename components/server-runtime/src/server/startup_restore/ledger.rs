@@ -98,6 +98,14 @@ pub(super) async fn locate_transcripts(args: &ServeArgs, store: &Store) -> anyho
     Ok(())
 }
 
+/// Find out which sessions left the main Store for an actor, before anything
+/// reads a session row. A ledger that cannot be read now makes its sessions
+/// unavailable, not the start.
+pub(super) async fn settle_session_marks(args: &ServeArgs, store: &Store) -> anyhow::Result<()> {
+    let settled = store.settle_session_marks(home_directory(args)?).await;
+    settled.context("finding the sessions that moved to an actor")
+}
+
 /// Tell the Hub which sessions have their transcript in the ledger, before it
 /// takes any output of them. A cold session learns the rest with its history.
 pub(super) async fn keep_moved_output(store: &Store, hub: &Hub) -> anyhow::Result<()> {
@@ -111,6 +119,9 @@ pub(super) async fn keep_moved_output(store: &Store, hub: &Hub) -> anyhow::Resul
     });
     let moved = store.moved_sessions().await;
     for id in moved.context("listing the moved sessions")? {
+        if hub.is_absent(&id) {
+            continue;
+        }
         hub.keep_output_in_ledger(&id);
         if held.contains(&id) {
             hub.output_failed_before(&id);
@@ -209,13 +220,14 @@ pub(super) fn check(args: &ServeArgs) -> Option<LedgerCheck> {
 
 /// The same decision at an actual start, before anything is migrated or
 /// written. Only a newer ledger stops here: the Home recovers what a crash
-/// left behind, and refuses what it cannot open itself.
-pub(super) fn refuse_newer(args: &ServeArgs) -> anyhow::Result<()> {
+/// left behind, and refuses what it cannot open itself. `reader` is the newest
+/// format that this release reads.
+pub(super) fn refuse_newer(args: &ServeArgs, reader: u32) -> anyhow::Result<()> {
     let Some(config) = args.home_admission_config.as_deref() else {
         return Ok(());
     };
     if let Ok(dir) = state_dir(config)
-        && let LedgerState::TooNew(reason) = ledger_format::inspect(&dir)
+        && let LedgerState::TooNew(reason) = ledger_format::inspect_as(&dir, reader)
     {
         anyhow::bail!("this release cannot read the Home ledger: {reason}");
     }
@@ -263,7 +275,7 @@ mod tests {
         assert_eq!(status(&args), ("missing".into(), true));
         std::fs::write(&config, "{").unwrap();
         assert_eq!(status(&args), ("unreadable".into(), true));
-        refuse_newer(&args).unwrap();
+        refuse_newer(&args, ledger_format::READER).unwrap();
     }
 
     #[test]
@@ -294,9 +306,9 @@ mod tests {
         bytes[60..64].copy_from_slice(&u32::MAX.wrapping_shr(1).to_be_bytes());
         std::fs::write(&path, bytes).unwrap();
         let mut args = ServeArgs::test_plugin_check(root.path());
-        refuse_newer(&args).unwrap();
+        refuse_newer(&args, ledger_format::READER).unwrap();
         args.home_admission_config = Some(config);
         assert!(check(&args).unwrap().refusal.is_some());
-        assert!(refuse_newer(&args).is_err());
+        assert!(refuse_newer(&args, ledger_format::READER).is_err());
     }
 }

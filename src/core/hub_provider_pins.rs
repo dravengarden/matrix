@@ -577,6 +577,7 @@ impl Hub {
             session.meta = candidate;
             session.config_previews.initial = None;
             session.lifecycle_epoch = session.lifecycle_epoch.wrapping_add(1);
+            self.tell_actor(&expected.id, session::Command::Reloading);
             self.inner.provider_reload_rollbacks.lock().insert(
                 expected.id.clone(),
                 ProviderReloadRollbackSlot::new(rollback, commit, commit_ack),

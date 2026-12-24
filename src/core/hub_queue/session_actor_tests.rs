@@ -363,6 +363,39 @@ impl Pair {
         assert_eq!(hub, actor, "{step}: left is the Hub, right the actor");
     }
 
+    fn wrap_up(
+        &mut self,
+        dice: &mut Dice,
+        queued: Option<String>,
+        draft: Option<String>,
+        caller: &RequestCaller,
+        by: Origin,
+    ) -> Option<String> {
+        let cmid = (dice.roll(2) == 0).then(|| self.fresh("wrap-"));
+        let (id, cmid) = match (queued, draft) {
+            (Some(id), _) if dice.roll(2) == 0 => {
+                self.hub
+                    .wrap_up_queued_row(S, &self.hub_id(&id), caller, None);
+                (id, None)
+            }
+            (_, Some(id)) => {
+                let row = self.hub_id(&id);
+                self.hub
+                    .activate_draft_wrap_up(S, &row, cmid.clone(), caller, None);
+                (id, cmid)
+            }
+            _ => return None,
+        };
+        let token = None;
+        let command = Command::WrapUp {
+            id,
+            cmid,
+            by,
+            token,
+        };
+        self.actor(command, None)
+    }
+
     fn caller(dice: &mut Dice) -> (RequestCaller, Origin) {
         if dice.roll(4) == 0 {
             (RequestCaller::Automation, Origin::Automation)
@@ -384,7 +417,7 @@ impl Pair {
 
     /// One random step on both sides.
     fn step(&mut self, dice: &mut Dice) -> String {
-        let choice = dice.roll(33);
+        let choice = dice.roll(34);
         let (caller, by) = Self::caller(dice);
         let queued = dice.pick(&Self::ids(&self.state.queue));
         let draft = dice.pick(&Self::ids(&self.state.drafts));
@@ -493,6 +526,7 @@ impl Pair {
             }
             28 | 29 => self.maintain(),
             30 | 31 => self.first(dice, &caller, by),
+            33 => self.wrap_up(dice, queued, draft, &caller, by),
             _ => self.hold_or_clear(dice, &caller, by),
         };
         self.check(sent, &name);
@@ -503,6 +537,19 @@ impl Pair {
     /// Before everything that waits, and `now` as `submit_command` does it.
     fn first(&mut self, dice: &mut Dice, caller: &RequestCaller, by: Origin) -> Option<String> {
         let (_, text, new) = self.new_text();
+        if let Some(cmid) = new.cmid.clone().filter(|_| dice.roll(3) == 0) {
+            // A message with links.
+            self.hub
+                .submit_context(S, text.clone(), vec![], cmid, caller);
+            let command = Command::Submit {
+                new,
+                origin: Some(by.clone()),
+                by,
+                front: true,
+                managed: false,
+            };
+            return self.actor(command, Some(&text));
+        }
         let now = dice.roll(2) == 0;
         let (given, cmid) = (text.clone(), new.cmid.clone());
         let taken = (self.hub).force_submit_admission(S, given, vec![], cmid, now, caller);
@@ -663,7 +710,13 @@ impl Pair {
             drop(req);
             // As `finish_dispatch_outcome`.
             self.hub.clear_resource_wait_unless_held(S);
-            return self.actor(Command::Delivered { epoch }, None);
+            return self.actor(
+                Command::Delivered {
+                    epoch,
+                    from_seq: None,
+                },
+                None,
+            );
         }
         // By the actor's own ID: that of a fired draft differs from the Hub's.
         let returned = self.state.sent.as_ref();

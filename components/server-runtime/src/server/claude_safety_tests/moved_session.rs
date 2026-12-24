@@ -862,6 +862,10 @@ async fn a_prompt_with_its_echo_at_the_machine(kept: Kept) {
         machine.lose_worker(MOVED);
     }
     machine.drop_replays(0);
+    if kept == Kept::Lost {
+        // The waits between requests begin anew, however long the start took.
+        scene.controller.reconnect(&machine).await;
+    }
     until("the pause is over", async || scene.reason().is_none()).await;
     assert!(!scene.controller.settle_handoffs(true).await);
     let (said, drafts) = if kept == Kept::Lost { (0, 1) } else { (1, 0) };

@@ -47,14 +47,22 @@ fn row(item: &Item) -> ActorRow {
 
 /// The rows of the state, with those of their texts that are at hand.
 pub(super) fn rows(state: &State, mut texts: Texts) -> ActorRows {
+    let drafts = |offered: bool| -> Vec<_> {
+        let drafts = state.drafts.iter();
+        let these = drafts.filter(|item| state.is_offered(&item.id) == offered);
+        these.map(row).collect()
+    };
     let mut rows = ActorRows {
         queue: state.queue.iter().map(row).collect(),
-        drafts: state.drafts.iter().map(row).collect(),
+        drafts: drafts(false),
+        offered: drafts(true),
         sent: state.sent.as_ref().map(|sent| row(&sent.item)),
         editing: state.editing.as_ref().map(|open| open.id.clone()),
         editing_token: (state.editing.as_ref()).and_then(|open| open.token.clone()),
     };
     for row in rows.all_mut() {
+        let steered = state.steered.iter().any(|it| it.id == row.item);
+        row.in_use = steered || state.is_held(&row.item);
         if let Some(text) = texts.remove(&row.item) {
             row.give(text.text, text.content);
         }

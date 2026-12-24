@@ -33,7 +33,8 @@ fn derive_session_meta(
     let mut meta = session.meta.clone();
     meta.worker_pinned = session.worker_background.pinned();
     meta.startup_failed = session.startup_failed();
-    meta.history_unavailable = session.history_reason();
+    meta.history_unavailable =
+        (session.history_reason()).or_else(|| hub.left_out_reason(&session.meta.id));
     // Surface the soonest scheduled-draft fire so the session-row
     // clock badge can show it, without shipping the drafts here.
     meta.next_schedule_ms = hub.schedules(session).into_iter().min();
@@ -61,7 +62,7 @@ fn build_session_list(
     keep: impl Fn(Option<&str>) -> bool,
     for_client: bool,
 ) -> Vec<SessionMeta> {
-    order
+    let mut list: Vec<_> = order
         .iter()
         .filter_map(|id| {
             sessions.get(id).and_then(|s| {
@@ -74,7 +75,14 @@ fn build_session_list(
                 })
             })
         })
-        .collect()
+        .collect();
+    if for_client {
+        let left_out = hub.left_out_rows().into_iter();
+        let shown = left_out
+            .filter(|meta| !meta.is_orchestrated_child() && keep(meta.owner_user_id.as_deref()));
+        list.extend(shown.map(SessionMeta::for_client));
+    }
+    list
 }
 
 impl Hub {

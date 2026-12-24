@@ -14,13 +14,23 @@ use crate::server::client_commands;
 const LONGER_THAN_A_TURN: Duration = Duration::from_secs(25);
 const PI: Option<&str> = Some("matrix-pi-openai");
 
-/// Every session had one turn and was cleared, then the Controller stopped.
 async fn cleared(
     directory: &Path,
     machine: &Machine,
     sessions: &[&str],
     of: Option<&str>,
 ) -> HubController {
+    stopped_after_a_clear(directory, machine, sessions, of).await;
+    HubController::start(directory, machine).await
+}
+
+/// Every session had one turn and was cleared, then the Controller stopped.
+pub(super) async fn stopped_after_a_clear(
+    directory: &Path,
+    machine: &Machine,
+    sessions: &[&str],
+    of: Option<&str>,
+) {
     let before = HubController::start(directory, machine).await;
     before.start_without_gap();
     for (n, session) in sessions.iter().enumerate() {
@@ -54,7 +64,17 @@ async fn cleared(
     }
     before.end(End::Crash).await;
     machine.lose_resets(false);
-    HubController::start(directory, machine).await
+}
+
+/// Every session runs in the folder that it was made for, as without Git, where
+/// no workspace of its own is prepared. No Controller runs.
+pub(super) async fn on_its_source_root(directory: &Path) {
+    let url = format!("sqlite://{}", directory.join("matrix.sqlite").display());
+    let store = crate::store::Store::connect(&url, directory.join("artifacts"));
+    let store = store.await.unwrap();
+    let moved = "UPDATE sessions SET origin = 'web', workspace_id = 'project', \
+                 workspace_source_path = cwd";
+    store.execute_for_test(moved).await.unwrap();
 }
 
 fn ids(machine: &Machine) -> Vec<String> {
@@ -91,6 +111,26 @@ async fn the_next_prompt_replaces_a_claude_worker_once() {
 #[tokio::test]
 async fn the_next_prompt_replaces_another_worker_once() {
     the_next_prompt_replaces_the_worker(PI).await;
+}
+
+/// The new worker is not there yet when the workspace is looked at once more.
+/// The prompt waits for it, and is neither lost nor a reason for another start.
+#[tokio::test]
+async fn the_next_prompt_replaces_the_worker_in_a_folder_without_git() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    stopped_after_a_clear(directory.path(), &machine, &["one"], PI).await;
+    on_its_source_root(directory.path()).await;
+    let controller = HubController::start(directory.path(), &machine).await;
+    let info = controller.hub().session_info("one").unwrap();
+    assert!(info.meta.on_workspace_source_root());
+    let launches = machine.launches();
+    controller.submit("one", "next", "next").await;
+    assert!(machine.wait_for(2).await, "{}", controller.explain().await);
+    machine.settled().await;
+    assert_eq!(ids(&machine), ["one", "next"], "once");
+    assert_eq!(machine.launches(), launches + 1, "one start");
+    assert_eq!(machine.overlapping(), 0);
 }
 
 #[tokio::test]

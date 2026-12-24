@@ -1,7 +1,7 @@
 //! Drafts of today in one Store, and the same changes in the library of another
 //! Home.
 use super::{
-    super::transfers::{answer, moving, settle},
+    super::transfers::{answer, moving},
     folders::{Today, command, import, seed},
     *,
 };
@@ -202,7 +202,9 @@ impl Pair {
             turn,
         };
         let hub = Hub::new();
-        settle(&hub, &pair.store, &pair.home.service).await.unwrap();
+        settle_drafts(&hub, &pair.store, &pair.home.service)
+            .await
+            .unwrap();
         let ledger = pair.home.service.ledger().await.unwrap();
         assert_eq!(ledger.read(transfers).unwrap(), []);
         assert_eq!(pair.store.open_draft_transfers().await.unwrap(), []);

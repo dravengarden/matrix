@@ -10,28 +10,42 @@ use matrix_codeact_runtime::bluegreen_pool::PoolBackend;
 
 use crate::actor_ledger::{Connection, EffectClass, LocalCas, TransitionPriority};
 use crate::actor_runtime::{
-    ActorCall, ActorInput, ActorPackExecutor, ActorRuntimeHost, AfterCommit, Decision, Delivered,
-    NewEffect, PASSES, RustActor, Turn as HostTurn,
+    ActorCall, ActorInput, ActorPackExecutor, ActorRuntimeHost, AfterCommit, Decision, NewEffect,
+    RustActor, Turn as HostTurn,
 };
-use crate::core::{ActorView, ActorWay, Hub, attempt_cmid, is_attempt_cmid};
+use crate::agent_model::NoticeKind;
+use crate::core::{
+    ActorView, ActorWay, Hub, MANAGED_CALL_CMID_PREFIX, attempt_cmid, is_attempt_cmid,
+};
 use crate::home_admission::AdmissionOrigin;
 use crate::matrix_session_rules::{
     Now, Rules as _, Status,
     session::{
-        Command as Rule, Context, Effect, Event, Facts, Identity, Input, Item, Kind, New, Origin,
-        Refusal, Sent, Session, Stage, State, Text as Given,
+        Command as Rule, Context, Effect, Event, Facts, Identity, Input, Item, Kind, New,
+        NoticeRow, Origin, Refusal, Sent, Session, Settings, Stage, State, Text as Given,
     },
     snapshot,
+    transfer::Record,
+    work::{Answer, Command as ToSession, LeaseState, Refusal as NoWork, Work},
 };
 use crate::session_rows::{self as rows, Body, ClientId, PromptKey, SessionTables, Use};
 use crate::superagent::DispatchContext;
 
 pub mod commands;
+pub mod deleting;
+mod desk;
 pub mod dispatch;
 pub mod evidence;
+pub mod import;
+mod inbox;
+pub mod moving;
 pub mod queue;
 pub mod reports;
+pub mod returning;
+pub mod service;
 mod shown;
+mod timers;
+pub mod transfers;
 
 const PREFIX: &str = "session:";
 /// A client that could not deliver a prompt saves it as a draft, whose message
@@ -52,7 +66,12 @@ pub struct Text {
 #[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     /// The actor takes a session without prompts. The import replaces this.
-    Begin { identity: Identity, status: Status },
+    Begin {
+        identity: Identity,
+        status: Status,
+        /// What the Hub has. Without it a first choice would drop the others.
+        settings: Settings,
+    },
     Decide {
         rule: Rule,
         /// A prompt can leave now, as the Controller sees it.
@@ -67,6 +86,15 @@ pub enum Command {
         /// The Controller made this message ID, and makes it again when the
         /// owner asks for the same prompt again.
         again: bool,
+    },
+    /// The session comes from the Hub, or goes back to it.
+    Move(Box<import::Move>),
+    /// What work done for the session wants of it.
+    Work {
+        command: ToSession,
+        open: bool,
+        unread: bool,
+        context: Context,
     },
     /// A prompt of the superagent. It leaves now, or the actor refuses it.
     Supervise {
@@ -92,6 +120,8 @@ pub enum Reply {
         /// The prompt that leaves with this command.
         sent: Option<u64>,
     },
+    /// To [`Command::Work`]. None: the session took it before.
+    Worked { answer: Option<Answer> },
     /// The client gave this command before; nothing was done now.
     Repeated { waiting: bool },
 }
@@ -120,17 +150,26 @@ pub struct Known {
     texts: shown::Texts,
     /// For [`Rule::CameBack`], see [`rows::ended`].
     ended: bool,
+    work: inbox::Rows,
+    /// For [`Rule::Transfer`].
+    transfer: transfers::Known,
 }
 
 pub struct SessionActor {
     cas: LocalCas,
     hub: Option<Hub>,
+    /// A timer whose time is before this found no process.
+    started_ms: i64,
 }
 
 impl SessionActor {
     #[must_use]
-    pub const fn new(cas: LocalCas) -> Self {
-        Self { cas, hub: None }
+    pub fn new(cas: LocalCas) -> Self {
+        Self {
+            cas,
+            hub: None,
+            started_ms: chrono::Utc::now().timestamp_millis(),
+        }
     }
 
     /// Show the readers of the Hub what the actors commit.
@@ -138,6 +177,16 @@ impl SessionActor {
     pub fn shown_in(self, hub: Hub) -> Self {
         let hub = Some(hub);
         Self { hub, ..self }
+    }
+
+    /// The main Store must say that the session has moved. Until then a restart
+    /// that cannot read the ledger may give it back to the Hub. What another
+    /// actor sends is committed there already, and is not refused.
+    fn may_act(&self, id: &str) -> Result<()> {
+        let Some(hub) = &self.hub else {
+            return Ok(());
+        };
+        hub.actor_may_act(id).map_err(anyhow::Error::msg)
     }
 
     fn supervise(
@@ -168,6 +217,8 @@ impl SessionActor {
             now_ms,
             before: load(state)?,
             supervision: Some(supervision),
+            asked: None,
+            by_message: false,
         };
         let new = New {
             id: cmid.clone(),
@@ -193,8 +244,10 @@ impl SessionActor {
         id: &str,
         identity: Identity,
         status: Status,
+        settings: Settings,
     ) -> Result<Decision<Value, Reply>> {
-        let state = State::new(identity, status);
+        let mut state = State::new(identity, status);
+        state.settings = settings;
         let after = self.show(id, None, &state, shown::Texts::new(), Vec::new());
         let state = snapshot::encode::<Session>(&state)?;
         let mut decision = Decision::change(serde_json::from_slice(&state)?, done());
@@ -239,7 +292,13 @@ pub(crate) fn view(session: &str, generation: Option<u64>, state: &State) -> Act
             stage: sent.stage,
         })
     };
-    let due = |draft: &Item| draft.schedule.as_ref().map(|at| at.at_ms);
+    let due = |draft: &Item| {
+        let shown = draft
+            .schedule
+            .as_ref()
+            .filter(|_| !state.is_offered(&draft.id));
+        shown.map(|at| at.at_ms)
+    };
     let cmids = |items: &[Item]| items.iter().map(|item| item.cmid.clone()).collect();
     ActorView {
         queue: cmids(&state.queue),
@@ -253,6 +312,8 @@ pub(crate) fn view(session: &str, generation: Option<u64>, state: &State) -> Act
         taken: state.flight.taken,
         status: Some(state.status),
         stop_asked: state.stop_asked,
+        settings: state.settings.clone(),
+        clear: state.clear.clone(),
     }
 }
 
@@ -277,12 +338,20 @@ impl RustActor for SessionActor {
         input: &ActorInput<Command>,
     ) -> Result<Known> {
         let id = session(call.actor)?;
+        if let ActorInput::Command(
+            Command::Decide { .. } | Command::Work { .. } | Command::Supervise { .. },
+        ) = input
+        {
+            self.may_act(id)?;
+        }
         let mut known = Known {
             generation: rows::generation(db, id)?,
             messages: Vec::new(),
             request: None,
             texts: shown::Texts::new(),
             ended: false,
+            work: inbox::Rows::default(),
+            transfer: transfers::Known::default(),
         };
         if let ActorInput::Command(Command::Show) = input {
             known.texts = shown::texts(db, &self.cas, id)?;
@@ -292,8 +361,18 @@ impl RustActor for SessionActor {
                 || rows::used(db, id, cmid, Use::Ever)?;
             known.messages.extend(taken.then(|| cmid.clone()));
         }
+        if let Some(command) = inbox::asked(input)? {
+            known.work = inbox::Rows::read(db, id, &command)?;
+            let new = matches!(command, ToSession::Tell { .. } | ToSession::Round { .. });
+            if let Some(notice) = &inbox::told(&command).filter(|_| new) {
+                let taken = rows::command(db, id, ClientId::Message(notice))?.is_some()
+                    || rows::used(db, id, notice, Use::Ever)?;
+                known.messages.extend(taken.then(|| notice.clone()));
+            }
+        }
         let ActorInput::Command(Command::Decide {
             rule,
+            text,
             request,
             again,
             ..
@@ -338,7 +417,7 @@ impl RustActor for SessionActor {
                 }
             }
             // The draft's own ID is in the state, which is not at hand here.
-            Rule::SendDraft { .. } | Rule::SendAllDrafts { .. } => {
+            Rule::SendDraft { .. } | Rule::SendAllDrafts { .. } | Rule::WrapUp { .. } => {
                 known.messages = rows::all_used(db, id)?;
             }
             Rule::CameBack { epoch, new, .. } => {
@@ -353,7 +432,12 @@ impl RustActor for SessionActor {
                 if let Some(cmid) = &new.cmid {
                     let again = rows::used(db, id, cmid, Use::Now)?;
                     known.messages.extend(again.then(|| cmid.clone()));
+                    known.work.notice = inbox::notice(db, id, cmid)?;
                 }
+            }
+            Rule::Transfer { transfer, ask, .. } => {
+                let cas = &self.cas;
+                known.transfer = transfers::Known::read(db, cas, id, (transfer, ask), text)?;
             }
             _ => {}
         }
@@ -378,8 +462,13 @@ impl RustActor for SessionActor {
             );
         }
         match input {
-            ActorInput::Command(Command::Begin { identity, status }) => {
-                self.begin(id, identity, status)
+            ActorInput::Command(Command::Begin {
+                identity,
+                status,
+                settings,
+            }) => self.begin(id, identity, status, settings),
+            ActorInput::Command(Command::Move(step)) => {
+                self.moves(id, call.now_ms, state, *step, &known)
             }
             ActorInput::Command(command @ Command::Supervise { .. }) => {
                 self.supervise(id, call.now_ms, state, command, known)
@@ -392,7 +481,7 @@ impl RustActor for SessionActor {
                 Ok(decision)
             }
             ActorInput::Command(Command::Decide {
-                rule,
+                mut rule,
                 open,
                 unread,
                 context,
@@ -409,14 +498,29 @@ impl RustActor for SessionActor {
                 let turn = Turn {
                     actor: self,
                     supervision: None,
+                    asked: None,
+                    by_message: false,
                     id,
                     generation: known.generation.context("the Hub has this session")?,
                     now_ms: call.now_ms,
                     before: load(state)?,
                 };
                 turn.may_be(&rule)?;
+                // The row says it, and not the caller.
+                match &mut rule {
+                    Rule::CameBack { stored, .. } => *stored = known.work.notice,
+                    Rule::Lease { .. }
+                    | Rule::Tell { .. }
+                    | Rule::Untell { .. }
+                    | Rule::Round { .. }
+                    | Rule::Drop { .. } => {
+                        bail!("work is asked for in its own words")
+                    }
+                    _ => {}
+                }
                 let old = matches!(rule, Rule::CameBack { .. }) && !known.ended;
                 ensure!(!old, Refused(Refusal::NotCurrent));
+                let rule = known.transfer.tell(rule)?;
                 if let Some(cmid) = turn.kept(&rule, &known.messages) {
                     let events = vec![Event::Duplicate { cmid }];
                     return Ok(Decision::keep(Reply::Done { events, sent: None }));
@@ -433,74 +537,37 @@ impl RustActor for SessionActor {
                 };
                 turn.decide(input, text, message, request)
             }
-            ActorInput::Delivered(Delivered::Wake { payload, .. }) => {
-                let due = Due::deserialize(&payload)?;
-                // The session went back to the Hub, and its timers with it.
-                let Some(generation) = known.generation.filter(|now| *now == due.generation) else {
-                    return Ok(Decision::keep(done()));
-                };
+            ActorInput::Command(Command::Work {
+                command,
+                open,
+                unread,
+                context,
+            }) => {
                 let turn = Turn {
                     actor: self,
                     supervision: None,
+                    asked: Some(command.clone()),
+                    by_message: false,
                     id,
-                    generation,
+                    generation: known.generation.context("the Hub has this session")?,
                     now_ms: call.now_ms,
                     before: load(state)?,
                 };
-                // A wake sees no worker. The draft goes to the queue, and the
-                // Controller lets the queue go on.
+                let (rule, text) = known.work.rule(command, false);
                 let input = Input {
                     facts: Facts {
-                        open: false,
-                        unread: false,
-                        context: Context::Open,
-                        known: Vec::new(),
+                        open,
+                        unread,
+                        context,
+                        known: known.messages,
                     },
-                    command: Rule::DraftDue {
-                        id: due.draft,
-                        at_ms: Some(due.at_ms),
-                    },
+                    command: rule,
                 };
-                match turn.decide(input, None, None, None) {
-                    // A refused wake is over; the draft keeps its time.
-                    Err(error) if error.is::<Refused>() => Ok(Decision::keep(done())),
-                    decided => decided,
-                }
+                turn.decide(input, text, None, None)
             }
-            ActorInput::Delivered(Delivered::Effect { payload }) => {
-                let ended = Ended::deserialize(&payload)?;
-                // A prompt from before the session went to the Hub and back is
-                // not this one, whatever its number is.
-                let Some((generation, epoch)) = (known.generation)
-                    .and_then(|now| Some((now, prompt_epoch(id, now, &ended.effect_id)?)))
-                else {
-                    return Ok(Decision::keep(done()));
-                };
-                let turn = Turn {
-                    actor: self,
-                    supervision: None,
-                    id,
-                    generation,
-                    now_ms: call.now_ms,
-                    before: load(state)?,
-                };
-                // Nothing leaves by this: the Controller lets the queue go on.
-                let input = Input {
-                    facts: Facts {
-                        open: false,
-                        unread: false,
-                        context: Context::Open,
-                        known: Vec::new(),
-                    },
-                    command: ended.rule(epoch),
-                };
-                match turn.decide(input, None, None, None) {
-                    // Better evidence came first.
-                    Err(error) if error.is::<Refused>() => Ok(Decision::keep(done())),
-                    decided => decided,
-                }
+            ActorInput::Delivered(delivered) => {
+                self.delivered(id, call.now_ms, state, delivered, known)
             }
-            ActorInput::Delivered(_) => bail!("a session takes no messages yet"),
         }
     }
 }
@@ -521,7 +588,7 @@ fn claimed(rule: &Rule, again: bool) -> Option<String> {
         Rule::Steer { operation, .. } => Some(operation.clone()),
         // The prompt that it was saved of may still be offered.
         Rule::AddDraft { new, .. } => saved(new).map(str::to_owned),
-        Rule::SendDraft { cmid, .. } => cmid.clone(),
+        Rule::SendDraft { cmid, .. } | Rule::WrapUp { cmid, .. } => cmid.clone(),
         _ => None,
     }
 }
@@ -541,47 +608,6 @@ pub fn sought(session: &str, generation: u64, sent: &Sent) -> Vec<String> {
 
 fn prompt_effect(session: &str, generation: u64, epoch: u64) -> String {
     format!("session/{session}/prompt/{generation}/{epoch}")
-}
-
-fn prompt_epoch(session: &str, generation: u64, effect_id: &str) -> Option<u64> {
-    let epoch = effect_id.rsplit_once('/')?.1.parse().ok()?;
-    (prompt_effect(session, generation, epoch) == effect_id).then_some(epoch)
-}
-
-/// The ledger's report on the effect that sends a prompt.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Ended {
-    effect_id: String,
-    outcome: String,
-    #[serde(default)]
-    result: Value,
-}
-
-impl Ended {
-    /// Only a clear word counts as "not sent".
-    fn rule(&self, epoch: u64) -> Rule {
-        let says = |name| self.result.get(name).and_then(Value::as_bool);
-        match self.outcome.as_str() {
-            "applied" => Rule::Delivered { epoch },
-            "not_applied" if says(dispatch::DROPPED) == Some(true) => Rule::Dropped { epoch },
-            "not_applied" => Rule::Returned {
-                epoch,
-                keeps_request: says(dispatch::KEEPS_REQUEST).unwrap_or(true),
-                passes: says(PASSES) == Some(true),
-                reason: (self.result.get("reason").and_then(Value::as_str)).map(str::to_owned),
-            },
-            _ => Rule::Unconfirmed { epoch },
-        }
-    }
-}
-
-/// The payload of a wake.
-#[derive(Serialize, Deserialize)]
-struct Due {
-    draft: String,
-    at_ms: i64,
-    generation: u64,
 }
 
 fn operation(session: &str, op: &str) -> String {
@@ -688,10 +714,33 @@ enum Change {
     Message {
         id: String,
     },
+    Transfer {
+        id: String,
+        record: String,
+        ended: bool,
+    },
     Request {
         id: String,
         waiting: bool,
     },
+    Lease {
+        work: Work,
+        state: LeaseState,
+    },
+    Notice {
+        notice: String,
+        row: NoticeRow,
+    },
+}
+
+impl Change {
+    fn answered(id: String, record: &Record) -> Result<Self> {
+        Ok(Self::Transfer {
+            id,
+            ended: record.ended,
+            record: serde_json::to_string(record)?,
+        })
+    }
 }
 
 struct Turn<'a> {
@@ -702,18 +751,33 @@ struct Turn<'a> {
     before: State,
     /// Goes with the prompt that leaves in this turn.
     supervision: Option<DispatchContext>,
+    /// What work wants of the session in this turn, and whether an actor asks,
+    /// which hears by message.
+    asked: Option<ToSession>,
+    by_message: bool,
 }
 
 impl Turn<'_> {
     /// What the rules cannot know: the message IDs of the attempts.
     fn may_be(&self, rule: &Rule) -> Result<()> {
+        // Only the Controller names a message as a notice, or as that of a call.
+        let own_words = match rule {
+            Rule::Submit { managed: true, .. } => false,
+            Rule::Submit { new, .. }
+            | Rule::SubmitFirst { new, .. }
+            | Rule::AddDraft { new, .. }
+            | Rule::ScheduleDraft { new, .. } => new.kind == Kind::Prompt,
+            Rule::SendDraft { .. } => true,
+            _ => false,
+        };
         let given = match rule {
             Rule::Submit { new, .. }
             | Rule::SubmitFirst { new, .. }
             | Rule::ReplaceTurn { new, .. }
             | Rule::AddDraft { new, .. }
             | Rule::ScheduleDraft { new, .. } => new.cmid.as_deref(),
-            Rule::SendDraft { cmid, .. } => cmid.as_deref(),
+            Rule::SendDraft { cmid, .. } | Rule::WrapUp { cmid, .. } => cmid.as_deref(),
+            Rule::Transfer { ask, .. } => transfers::named(ask),
             Rule::Steer { operation, .. } | Rule::HoldDelivery { operation } => {
                 Some(operation.as_str())
             }
@@ -729,7 +793,11 @@ impl Turn<'_> {
             _ => None,
         };
         let plain = given.map(|cmid| cmid.strip_prefix(SAVED).unwrap_or(cmid));
-        let free = !plain.is_some_and(is_attempt_cmid);
+        let reserved = |cmid: &str| {
+            NoticeKind::from_cmid(cmid).is_some() || cmid.starts_with(MANAGED_CALL_CMID_PREFIX)
+        };
+        let notice = |cmid| own_words && reserved(cmid);
+        let free = !plain.is_some_and(|cmid| is_attempt_cmid(cmid) || notice(cmid));
         ensure!(free, Refused(Refusal::IdInUse));
         Ok(())
     }
@@ -785,10 +853,11 @@ impl Turn<'_> {
         for effect in out.effects {
             match effect {
                 Effect::Put { id } => {
+                    let fits = encoded.len() <= snapshot::MAX_BYTES - RESERVED_BYTES;
+                    let full = Refused(Refusal::Work(NoWork::Full));
+                    ensure!(fits || self.asked.is_none(), full);
                     ensure!(
-                        late.is_some()
-                            || inherited
-                            || encoded.len() <= snapshot::MAX_BYTES - RESERVED_BYTES,
+                        fits || late.is_some() || inherited,
                         "the session has too many prompts and drafts"
                     );
                     let text = text.take().context("the command has no text")?;
@@ -797,48 +866,30 @@ impl Turn<'_> {
                     changes.push(Change::Put { item: id, body });
                 }
                 Effect::Drop { id } => changes.push(Change::Drop { item: id }),
-                Effect::Send {
-                    id,
-                    cmid,
-                    epoch,
-                    origin,
-                    by,
-                } => {
+                Effect::Send { epoch, .. } => {
                     ensure!(sent.replace(epoch).is_none(), "two prompts at once");
-                    let effect_id = prompt_effect(self.id, self.generation, epoch);
-                    effects.push(NewEffect {
-                        effect_id: effect_id.clone(),
-                        class: EffectClass::Unverifiable,
-                        // Without the text, which is a row.
-                        payload: serde_json::to_value(dispatch::Prompt {
-                            kind: dispatch::KIND.to_owned(),
-                            session: self.id.to_owned(),
-                            generation: self.generation,
-                            epoch,
-                            item: id.clone(),
-                            cmid: cmid.clone(),
-                            requested: requested(&out.state),
-                            origin: origin.clone(),
-                            by: by.clone(),
-                            supervision: self.supervision.clone(),
-                        })?,
-                    });
-                    changes.push(Change::Leaves {
-                        epoch,
-                        item: id,
-                        cmid,
-                        origin: serde_json::to_string(&origin)?,
-                        sender: serde_json::to_string(&by)?,
-                        effect_id,
-                    });
+                    let (effect, row) = self.leaves(effect, requested(&out.state))?;
+                    effects.push(effect);
+                    changes.push(row);
                 }
                 Effect::Wake { id, at_ms } => {
-                    let due = Due {
+                    let due = timers::Due {
                         draft: id,
                         at_ms,
                         generation: self.generation,
+                        late: at_ms <= self.now_ms,
                     };
                     wakes.push((at_ms, serde_json::to_value(due)?));
+                }
+                Effect::Notice { notice, row } => changes.push(Change::Notice { notice, row }),
+                Effect::WakeLease { work, at_ms } => {
+                    let generation = self.generation;
+                    let due = inbox::LeaseDue { work, generation };
+                    wakes.push((at_ms, serde_json::to_value(due)?));
+                }
+                Effect::Lease { work, state } => changes.push(Change::Lease { work, state }),
+                Effect::Remember { transfer, record } => {
+                    changes.push(Change::answered(transfer, &record)?);
                 }
                 Effect::CommandEnded { command } => changes.push(Change::Request {
                     id: command,
@@ -880,20 +931,70 @@ impl Turn<'_> {
             texts,
             out.events.clone(),
         );
-        let reply = Reply::Done {
-            events: out.events,
-            sent,
+        let messages = self.reports(&out.events)?;
+        let reply = match &self.asked {
+            Some(asked) => Reply::Worked {
+                answer: inbox::answer(asked, &out.events, &out.state),
+            },
+            None => Reply::Done {
+                events: out.events,
+                sent,
+            },
         };
         if out.state == self.before && changes.is_empty() && wakes.is_empty() {
-            return Ok(Decision::keep(reply));
+            let mut decision = Decision::keep(reply);
+            decision.messages = messages;
+            return Ok(decision);
         }
         let mut decision = Decision::change(serde_json::from_slice(&encoded)?, reply);
         decision.events = events;
         decision.effects = effects;
         decision.wakes = wakes;
+        decision.messages = messages;
         decision.after = after;
         decision.rows = Some(self.write(changes));
         Ok(decision)
+    }
+
+    /// A prompt that leaves: the effect that sends it, and its row.
+    fn leaves(&self, effect: Effect, requested: bool) -> Result<(NewEffect, Change)> {
+        let Effect::Send {
+            id,
+            cmid,
+            epoch,
+            origin,
+            by,
+        } = effect
+        else {
+            bail!("no prompt")
+        };
+        let effect_id = prompt_effect(self.id, self.generation, epoch);
+        let row = Change::Leaves {
+            epoch,
+            item: id.clone(),
+            cmid: cmid.clone(),
+            origin: serde_json::to_string(&origin)?,
+            sender: serde_json::to_string(&by)?,
+            effect_id: effect_id.clone(),
+        };
+        let effect = NewEffect {
+            effect_id,
+            class: EffectClass::Unverifiable,
+            // Without the text, which is a row.
+            payload: serde_json::to_value(dispatch::Prompt {
+                kind: dispatch::KIND.to_owned(),
+                session: self.id.to_owned(),
+                generation: self.generation,
+                epoch,
+                item: id,
+                cmid,
+                requested,
+                origin,
+                by,
+                supervision: self.supervision.clone(),
+            })?,
+        };
+        Ok((effect, row))
     }
 
     /// What this command did to the prompt that was on its way before it.
@@ -969,12 +1070,25 @@ impl Turn<'_> {
                         Change::Message { id: message } => {
                             rows::set_command(tx, &id, ClientId::Message(&message), false, at_ms)?;
                         }
+                        Change::Transfer {
+                            id: transfer,
+                            record,
+                            ended,
+                        } => rows::set_transfer(tx, &id, &transfer, &record, ended)?,
                         Change::Request {
                             id: request,
                             waiting,
                         } => {
                             let request = ClientId::Request(&request);
                             rows::set_command(tx, &id, request, waiting, at_ms)?;
+                        }
+                        Change::Lease { work, state } => {
+                            let state = state.name().context("a lease without a state")?;
+                            let work = (work.kind.name(), work.id.as_str());
+                            rows::set_lease(tx, &id, work, state, at_ms)?;
+                        }
+                        Change::Notice { notice, row } => {
+                            inbox::set_notice(tx, &id, &notice, row, at_ms)?;
                         }
                     }
                 }

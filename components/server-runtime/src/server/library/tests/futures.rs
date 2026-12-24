@@ -1,7 +1,7 @@
 //! A thread of the Controller has a fixed stack, and a future is built on it
 //! before it moves to the heap. So those of the library must be small.
 use super::{
-    super::transfers::{Restored, ask, end, give, hold_open, settle, take},
+    super::transfers::{Restored, ask, end, give, hold_open, take},
     *,
 };
 use crate::{
@@ -69,7 +69,7 @@ async fn no_future_of_the_library_needs_much_of_a_stack() {
         ("ask", size_of_val(&ask(store, "s", "t"))),
         ("end", size_of_val(&end(hub, store, "s", "t"))),
         ("hold at a start", size_of_val(&hold_open(store, hub))),
-        ("settle", size_of_val(&settle(hub, store, home))),
+        ("settle", size_of_val(&settle_drafts(hub, store, home))),
         (
             "take",
             size_of_take(|| unreachable!("only its size is asked for")),

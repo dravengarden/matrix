@@ -8,10 +8,14 @@ use std::{sync::Arc, time::Duration};
 
 use anyhow::{Result, bail};
 
-use super::transfers::{Lists, decided, moving, settle_session};
+use super::{
+    sessions::Sessions,
+    transfers::{Lists, decided, moving},
+};
 use crate::{
     core::{Hub, PendingDraftTransferCommit},
     matrix_session_rules::transfer::{Answer, Direction, Move, Row},
+    server::actor_commands::Source,
     store::{
         Store,
         library::{
@@ -48,7 +52,12 @@ impl Place {
     /// # Errors
     /// When the Store or the ledger fails.
     pub async fn settle(&self) -> Result<()> {
-        settle_session((&self.hub, &self.store, &self.session), &self.home).await
+        let sessions = Sessions {
+            hub: &self.hub,
+            store: &self.store,
+            actors: &Source::default(),
+        };
+        sessions.settle_session(&self.session, &self.home).await
     }
 
     /// Move the draft into the Trash. [`Began::Recorded`] and

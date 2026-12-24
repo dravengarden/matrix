@@ -41,14 +41,21 @@ pub enum Refusal {
     Captured,
 }
 
-impl std::fmt::Display for Refusal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
+impl Refusal {
+    #[must_use]
+    pub const fn reason(self) -> &'static str {
+        match self {
             Self::Unavailable => "session unavailable for Clear",
             Self::Captured => {
                 "A fork or handoff is capturing this session's history; retry Clear in a moment"
             }
-        })
+        }
+    }
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.reason())
     }
 }
 

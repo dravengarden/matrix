@@ -120,12 +120,22 @@ pub(super) async fn to_actor(
 ) -> Response {
     use crate::send_delivery::SendDelivery;
     use client_commands::actor::{Admission, Place, submit};
-    if let Err(response) = prompt_blocks(state, session_id, &req) {
-        return response;
-    }
+    let blocks = match prompt_blocks(state, session_id, &req) {
+        Ok(blocks) => blocks,
+        Err(response) => return response,
+    };
     let place = match delivery {
         SendDelivery::WrapUp => {
-            return (StatusCode::CONFLICT, crate::core::ACTOR_REFUSAL).into_response();
+            if let Some(refusal) = super::wrap_up_refusal(caller, &req, &blocks) {
+                return refusal.into_response();
+            }
+            let new = || format!("api:{}", uuid::Uuid::new_v4());
+            let cmid = req.operation.unwrap_or_else(new);
+            let (text, target) = ((req.text, req.content), req.target.as_ref());
+            let wrap_up = client_commands::wrap_up::new_message;
+            return wrap_up(state, caller, session_id, text, cmid, target)
+                .await
+                .into_response();
         }
         SendDelivery::Interrupt => {
             let retired =

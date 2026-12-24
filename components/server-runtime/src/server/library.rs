@@ -11,6 +11,7 @@ use std::{
 use anyhow::{Context as _, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
+use super::actor_commands::Source;
 use super::home_admission_http::HomeAdmissionHttpService;
 use crate::actor_ledger::{Connection, CoreTx};
 use crate::actor_runtime::{ActorCall, ActorInput, CoreRows, Decision, RustActor};
@@ -28,6 +29,7 @@ use crate::store::library::{
 
 pub mod moves;
 pub mod removals;
+pub mod sessions;
 pub mod transfers;
 
 const LIBRARY: &str = "library";
@@ -522,14 +524,9 @@ pub async fn start(store: Option<&Store>, home: &Arc<HomeAdmissionHttpService>, 
     if !matches!(store.library_writer().await, Ok(Some(_))) {
         return;
     }
-    // Before anybody deletes a draft for ever: the library follows the answers
-    // that sessions gave to an earlier process.
-    if let Err(error) = transfers::settle(hub, store, home).await {
-        tracing::error!(
-            error = format!("{error:#}"),
-            "drafts stay on their way until the next start"
-        );
-    }
+    // Before anybody deletes a draft for ever. No actor is there yet, so their
+    // sessions wait for `settle_transfers` after they are.
+    settle_transfers(store, home, hub, &Source::default()).await;
     match commands(home).command(Command::ImportDraftFolders).await {
         Ok(Reply::DraftFolders(folders)) => {
             for folder in folders {
@@ -541,6 +538,25 @@ pub async fn start(store: Option<&Store>, home: &Arc<HomeAdmissionHttpService>, 
             error = format!("{error:#}"),
             "old draft folders wait for the next start"
         ),
+    }
+}
+
+/// The library follows the answers that sessions gave to an earlier process.
+pub async fn settle_transfers(
+    store: &Store,
+    home: &Arc<HomeAdmissionHttpService>,
+    hub: &Hub,
+    actors: &Source,
+) {
+    if !matches!(store.library_writer().await, Ok(Some(_))) {
+        return;
+    }
+    let sessions = sessions::Sessions { hub, store, actors };
+    if let Err(error) = sessions.settle(home).await {
+        tracing::error!(
+            error = format!("{error:#}"),
+            "drafts stay on their way until the next start"
+        );
     }
 }
 

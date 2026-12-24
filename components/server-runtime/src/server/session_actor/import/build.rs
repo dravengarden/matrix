@@ -1,0 +1,289 @@
+//! The state of the actor, made of what the main Store and the Hub have.
+use std::collections::BTreeSet;
+
+use anyhow::{Context as _, Result};
+use serde_json::Value;
+
+use super::{Import, Stays, Text, timers};
+use crate::{
+    agent_model::{SCHED_PREFIX, WAKEUP_PREFIX},
+    core::Leaving,
+    matrix_session_rules::{
+        Now, Status,
+        request::{self, Receipts, Request},
+        restart::Interruption,
+        session::{
+            CameBack, Delivery, Identity, Item, Kind, Origin, Schedule, Session, Settings, State,
+        },
+        snapshot, stop,
+    },
+    model::{Delivery as StoredDelivery, QueuedMessage, settings_keys as keys},
+    prompt_origin::DeliveryOrigin,
+    session_import::{self, Echo, Refusal, StoredSession},
+};
+
+/// The ID of a draft that Matrix made of a prompt that may have arrived is this
+/// and the ID of the item.
+pub(super) const RECOVERY: &str = super::super::SAVED;
+
+/// Both sides of a session that wants to leave.
+pub struct Sides<'a> {
+    pub stored: &'a StoredSession,
+    pub hub: &'a Leaving,
+    /// Every message ID of its transcript.
+    pub echoes: &'a [Echo],
+    pub managed: bool,
+    pub automated: bool,
+}
+
+fn setting<'a>(stored: &'a StoredSession, prefix: &str) -> Option<&'a Value> {
+    (stored.settings.get(prefix)).filter(|value| !value.is_null())
+}
+
+fn flag(stored: &StoredSession, prefix: &str) -> bool {
+    setting(stored, prefix) == Some(&Value::Bool(true))
+}
+
+/// What the two sides say differently.
+#[must_use]
+pub fn differences(sides: &Sides<'_>) -> Vec<Refusal> {
+    let (stored, hub) = (sides.stored, sides.hub);
+    let rows = |rows: Option<Vec<QueuedMessage>>| rows.map(|rows| serde_json::json!(rows));
+    let column = |name: &str| stored.columns.get(name).and_then(Value::as_str);
+    let preferences = column("config_preferences").map(serde_json::from_str::<Value>);
+    let flags = stop::State {
+        hibernated: flag(stored, keys::SESSION_HIBERNATED_PREFIX),
+        failed: flag(stored, keys::SESSION_FAILURE_HOLD_PREFIX),
+        // The Store does not have it.
+        recycled: hub.stop.recycled,
+    };
+    let checks = [
+        (
+            rows(stored.queue()) == Some(serde_json::json!(hub.queue)),
+            "queue_differs",
+        ),
+        (
+            rows(stored.drafts()) == Some(serde_json::json!(hub.drafts)),
+            "drafts_differ",
+        ),
+        (column("title") == Some(&hub.title), "title_differs"),
+        (
+            matches!(&preferences, Some(Ok(found)) if *found == hub.config_preferences),
+            "options_differ",
+        ),
+        (
+            flag(stored, keys::SESSION_QUEUE_PAUSED_PREFIX) == hub.paused,
+            "pause_differs",
+        ),
+        (flags == hub.stop, "stop_differs"),
+        (settings_match(stored, hub), "settings_differ"),
+    ];
+    let differs = checks.into_iter().filter(|(same, _)| !same);
+    differs.map(|(_, name)| Refusal::Hub(name)).collect()
+}
+
+fn settings_match(stored: &StoredSession, hub: &Leaving) -> bool {
+    (hub.settings.iter()).all(|(prefix, value)| setting(stored, prefix) == value.as_ref())
+}
+
+fn origin(from: &DeliveryOrigin) -> Result<Origin> {
+    Ok(serde_json::from_value(session_import::origin(from))?)
+}
+
+fn item(row: &QueuedMessage) -> Result<(Item, Text)> {
+    let recovery = row.id.strip_prefix(RECOVERY);
+    let cmid = row.cmid.as_deref().unwrap_or_default();
+    let kind = if recovery.is_some() {
+        Kind::Recovery
+    } else if cmid.starts_with(SCHED_PREFIX) || cmid.starts_with(WAKEUP_PREFIX) {
+        Kind::Timer
+    } else {
+        Kind::Prompt
+    };
+    let schedule = row.schedule.as_ref().map(|at| {
+        let by = at.scheduled_by.as_ref().map(origin).transpose()?;
+        let delivery = match at.delivery {
+            StoredDelivery::Back => Delivery::Queue,
+            StoredDelivery::Front => Delivery::Front,
+        };
+        anyhow::Ok(Schedule {
+            at_ms: at.fire_at_ms,
+            delivery,
+            by,
+        })
+    });
+    let item = Item {
+        id: recovery.unwrap_or(&row.id).to_owned(),
+        cmid: row.cmid.clone(),
+        kind,
+        origin: row.origin.as_ref().map(origin).transpose()?,
+        by: row.initiator.as_ref().map(origin).transpose()?,
+        schedule: schedule.transpose()?,
+        request: row.explicit.as_ref().map(|held| Request {
+            command: held.command.clone(),
+        }),
+    };
+    let text = Text {
+        text: row.text.clone(),
+        content: row.content.clone(),
+    };
+    Ok((item, text))
+}
+
+/// What of the queue has no place in the state of an actor.
+fn unfit(queue: &[Item], drafts: &[Item]) -> Vec<Refusal> {
+    let all = || queue.iter().chain(drafts);
+    let ids: BTreeSet<_> = all().map(|item| &item.id).collect();
+    let cmids: Vec<_> = all().filter_map(|item| item.cmid.as_ref()).collect();
+    let requested = |items: &[Item]| items.iter().any(|item| item.request.is_some());
+    let checks = [
+        (ids.len() != all().count(), "duplicate_row"),
+        (
+            cmids.iter().collect::<BTreeSet<_>>().len() != cmids.len(),
+            "duplicate_message_id",
+        ),
+        (
+            queue.iter().any(|item| item.kind == Kind::Recovery),
+            "queued_recovery_draft",
+        ),
+        (
+            queue.iter().any(|item| item.schedule.is_some()),
+            "queued_schedule",
+        ),
+        (
+            (drafts.iter()).any(|item| item.kind == Kind::Recovery && item.schedule.is_some()),
+            "scheduled_recovery_draft",
+        ),
+        (
+            requested(queue.get(1..).unwrap_or_default()) || requested(drafts),
+            "request_behind_the_head",
+        ),
+    ];
+    let unfit = checks.into_iter().filter(|(is, _)| *is);
+    unfit.map(|(_, name)| Refusal::Hub(name)).collect()
+}
+
+/// What the stored wait of the queue means for the actor.
+pub(super) struct Waits {
+    pub came_back: Option<CameBack>,
+    pub awaits_target: bool,
+}
+
+pub(super) fn waits(wait: Option<&Value>, head: Option<&Item>) -> Waits {
+    let text = |name: &str| wait.and_then(|wait| wait.get(name)?.as_str());
+    let named = head.filter(|head| {
+        let returned = text("retry_dispatch");
+        returned.is_some() && head.cmid.as_deref() == returned
+    });
+    Waits {
+        // Only one that nobody refused for good is named there.
+        came_back: named.map(|head| CameBack {
+            id: head.id.clone(),
+            passes: true,
+            reason: text("reason").map(str::to_owned),
+        }),
+        awaits_target: wait.is_some_and(request::awaits_target),
+    }
+}
+
+/// Everything that the actor gets, or why the session stays.
+///
+/// # Errors
+/// [`Stays`], or when a row cannot be read.
+pub fn import(sides: &Sides<'_>, generation: u64, now_ms: i64) -> Result<Import> {
+    let Sides { stored, hub, .. } = *sides;
+    let mut reasons = session_import::refusals(stored);
+    reasons.extend(hub.reasons.iter().map(|name| Refusal::Hub(name)));
+    reasons.extend(differences(sides));
+    Stays::check(reasons)?;
+
+    let mut texts = Vec::new();
+    let mut items = |rows: Option<Vec<QueuedMessage>>| {
+        let rows = rows.context("the queue cannot be read")?;
+        let items = rows.iter().map(|row| {
+            let (item, text) = item(row)?;
+            texts.push((item.id.clone(), text));
+            Ok(item)
+        });
+        items.collect::<Result<Vec<_>>>()
+    };
+    let (queue, drafts) = (items(stored.queue())?, items(stored.drafts())?);
+    Stays::check(unfit(&queue, &drafts))?;
+
+    let wait = setting(stored, keys::SESSION_RESOURCE_WAIT_PREFIX);
+    let now = Now::from_unix_ms(now_ms);
+    let receipts = setting(stored, keys::SESSION_HELD_SENDS_PREFIX);
+    let mut receipts = Receipts::restored(receipts, now);
+    let mut heads: Vec<_> = queue
+        .iter()
+        .map(|item| request::Row {
+            id: item.id.clone(),
+            request: item.request.clone(),
+        })
+        .collect();
+    let (requests, corrected) = request::restore(&mut receipts, wait, &mut heads, now);
+    // The Hub corrects this at its start and stores it with the next change.
+    Stays::check(corrected.then_some(Refusal::Hub("request_has_ended")))?;
+
+    let restart = setting(stored, keys::SESSION_AUTOMATIC_RESTART_PREFIX);
+    let provider = stored.columns.get("provider").and_then(Value::as_str);
+    let identity = Identity {
+        counts_restarts: provider == Some("claude-code"),
+        timer_prefix: format!("{SCHED_PREFIX}{}-", stored.id),
+        managed: sides.managed,
+        automated: sides.automated,
+        born_at_ms: (stored.columns.get("created_at_ms"))
+            .and_then(Value::as_i64)
+            .context("a session without a birth")?,
+    };
+    let waits = waits(wait, queue.first());
+    let state = State {
+        stop: hub.stop,
+        restart: restart.cloned().map(serde_json::from_value).transpose()?,
+        requests,
+        paused: hub.paused,
+        settings: Settings {
+            title: Some(hub.title.clone()),
+            preferences: Some(hub.config_preferences.clone()),
+        },
+        came_back: waits.came_back,
+        interrupted: (hub.rule_status == Status::Interrupted).then_some(
+            if hub.interrupted_by_restart {
+                Interruption::Restart
+            } else {
+                Interruption::Other
+            },
+        ),
+        stop_asked: flag(stored, keys::SESSION_STOP_ASKED_PREFIX),
+        queue,
+        drafts,
+        clear_generation: u64::try_from(stored.clear_generation)?,
+        ..State::new(identity, hub.rule_status)
+    };
+    let fits = snapshot::encode::<Session>(&state)
+        .is_ok_and(|bytes| bytes.len() <= snapshot::MAX_BYTES - super::super::RESERVED_BYTES);
+    Stays::check((!fits).then_some(Refusal::Hub("too_many_prompts")))?;
+    Ok(Import {
+        generation,
+        state,
+        texts,
+        ids: session_import::ids(stored, sides.echoes, &hub.known)?,
+        transfers: stored.transfers.clone(),
+    })
+}
+
+/// The timers of its drafts. One that is overdue says so: several of them do
+/// not fire at once on one account.
+pub(super) fn wakes(state: &State, generation: u64, now_ms: i64) -> Result<Vec<(i64, Value)>> {
+    let due = state.drafts.iter().filter_map(|draft| {
+        let at_ms = draft.schedule.as_ref()?.at_ms;
+        Some(timers::Due {
+            draft: draft.id.clone(),
+            at_ms,
+            generation,
+            late: at_ms <= now_ms,
+        })
+    });
+    due.map(|due| Ok((due.at_ms, serde_json::to_value(due)?)))
+        .collect()
+}
