@@ -11,8 +11,8 @@ use super::types::{
     COMMAND_PREVIEW_MAX_BYTES, NOTICE_TEXT_MAX_BYTES, OUTPUT_PREVIEW_MAX_BYTES, REASON_MAX_BYTES,
     SettleBackgroundCommand, completion_id_for_bg_command, sanitize_store_text,
 };
-use crate::account_controls::AccountState;
 use crate::store::NoticeDeliveryState;
+use crate::store::account_controls::ReadHold as _;
 use crate::store::provider_accounts::Registry;
 use crate::store::{PostgresStorage, SqliteStorage};
 
@@ -325,17 +325,8 @@ macro_rules! bg_impl {
                         message: "provider account is disabled or revoking".to_owned(),
                     }));
                 }
-                let ctrl_sql = concat!(
-                    "SELECT state FROM provider_account_controls WHERE account_id = $1",
-                    $for_share
-                );
-                let ctrl_state: Option<String> = sql::query_scalar(ctrl_sql)
-                    .bind(provider_account_id)
-                    .fetch_optional(&mut **tx)
-                    .await?;
-                if let Some(raw_state) = ctrl_state
-                    && AccountState::parse(&raw_state).is_none_or(AccountState::stops_units)
-                {
+                let hold = tx.hold_shared(provider_account_id).await?;
+                if let Some(raw_state) = hold.refuses_units() {
                     return Ok(Some(AdmitBackgroundCommandOutcome::Refused {
                         code: "account_suspended",
                         message: format!("provider account control state is {raw_state}"),

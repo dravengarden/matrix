@@ -25,7 +25,7 @@ use super::{
 use anyhow::{Context as _, Result};
 use tokio::sync::MutexGuard;
 
-use crate::account_controls::AccountState;
+use crate::store::account_controls::ReadHold as _;
 use crate::store::provider_accounts::Registry;
 
 /// Maximum active durable children (`subagent_sessions` starting/running +
@@ -183,18 +183,8 @@ pub async fn check_account_active_pg(
     if !active {
         return Ok(false);
     }
-    let ctrl_state: Option<String> = sql::query_scalar(
-        "SELECT state FROM provider_account_controls WHERE account_id = $1 FOR SHARE",
-    )
-    .bind(provider_account_id)
-    .fetch_optional(&mut **tx)
-    .await?;
-    if let Some(raw_state) = ctrl_state
-        && AccountState::parse(&raw_state).is_none_or(AccountState::stops_units)
-    {
-        return Ok(false);
-    }
-    Ok(true)
+    let hold = tx.hold_shared(provider_account_id).await?;
+    Ok(hold.refuses_units().is_none())
 }
 
 /// Step 2 of the global lock order (SQLite).
@@ -229,17 +219,8 @@ pub async fn check_account_active_sqlite(
     if !active {
         return Ok(false);
     }
-    let ctrl_state: Option<String> =
-        sql::query_scalar("SELECT state FROM provider_account_controls WHERE account_id = $1")
-            .bind(provider_account_id)
-            .fetch_optional(&mut **tx)
-            .await?;
-    if let Some(raw_state) = ctrl_state
-        && AccountState::parse(&raw_state).is_none_or(AccountState::stops_units)
-    {
-        return Ok(false);
-    }
-    Ok(true)
+    let hold = tx.hold_shared(provider_account_id).await?;
+    Ok(hold.refuses_units().is_none())
 }
 
 /// Check unified active & total runtime-Machine child capacity across both

@@ -149,7 +149,8 @@ mod plugin_operations;
 pub use plugin_installations::{InstallJournalFull, InstallNotWritten};
 pub use plugin_operations::PluginOperationPage;
 pub use plugin_operations::UninstallPreEffectRefusal;
-mod provider_action_reads;
+mod reset_actions;
+pub use reset_actions::{ProviderActionLog, ScheduledProviderAction};
 mod read_only;
 mod read_reservations;
 pub use read_reservations::{ContentReads, ControlReads};
@@ -379,20 +380,6 @@ fn validate_encryption_public_key(value: &str) -> Result<()> {
     Ok(())
 }
 
-fn ensure_reset_provider(provider: &str) -> Result<()> {
-    anyhow::ensure!(
-        (1..=64).contains(&provider.len())
-            && provider
-                .bytes()
-                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-            && !provider.starts_with('-')
-            && !provider.ends_with('-')
-            && !provider.contains("--"),
-        "invalid reset provider id"
-    );
-    Ok(())
-}
-
 use crate::digest::hex_sha256;
 
 /// Strip NUL (`U+0000`) code points from every string (and object key) inside a
@@ -517,28 +504,6 @@ struct PostgresStorage {
     runtime_policy: automations::RuntimePolicy,
     pool: PgPool,
     artifacts: crate::artifacts::ArtifactStore,
-}
-
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct ScheduledProviderAction {
-    pub fire_at_ms: i64,
-    pub idempotency_key: String,
-    pub attempt_count: i32,
-    pub next_attempt_at_ms: i64,
-}
-
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct ProviderActionLog {
-    pub id: i64,
-    pub provider: String,
-    pub action: String,
-    pub trigger: String,
-    pub status: String,
-    pub phase: String,
-    pub message: String,
-    pub credit_id: Option<String>,
-    pub idempotency_suffix: Option<String>,
-    pub created_at_ms: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -1123,7 +1088,11 @@ impl Store {
         self.migrate_eval_ledger().await?;
         self.reconcile_session_agents().await?;
         if !self.catalog_is_marked().await? {
+            // Right in the main Store: if a ledger has the catalog after all,
+            // it replaces these rows, or a person has to choose.
             self.index_catalog_rows().await?;
+            #[cfg(any(test, feature = "test-support"))]
+            self.moved.catalog.forget_early();
         }
         memory_settings_migration::run(self).await
     }
@@ -1214,86 +1183,6 @@ impl Store {
 
     pub async fn revoke_machine(&self, machine_id: &str) -> Result<()> {
         dispatch_storage!(self, revoke_machine(machine_id))
-    }
-
-    pub async fn upsert_provider_reset(
-        &self,
-        provider: &str,
-        fire_at_ms: i64,
-        idempotency_key: &str,
-    ) -> Result<()> {
-        ensure_reset_provider(provider)?;
-        dispatch_storage!(
-            self,
-            upsert_provider_reset(provider, fire_at_ms, idempotency_key)
-        )
-    }
-
-    pub async fn load_provider_reset(
-        &self,
-        provider: &str,
-    ) -> Result<Option<ScheduledProviderAction>> {
-        ensure_reset_provider(provider)?;
-        dispatch_storage!(self, load_provider_reset(provider))
-    }
-
-    pub async fn defer_provider_reset(
-        &self,
-        provider: &str,
-        idempotency_key: &str,
-        next_attempt_at_ms: i64,
-    ) -> Result<()> {
-        ensure_reset_provider(provider)?;
-        dispatch_storage!(
-            self,
-            defer_provider_reset(provider, idempotency_key, next_attempt_at_ms)
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub async fn append_provider_action_log(
-        &self,
-        provider: &str,
-        trigger: &str,
-        status: &str,
-        phase: &str,
-        message: &str,
-        credit_id: Option<&str>,
-        idempotency_key: Option<&str>,
-        created_at_ms: i64,
-    ) -> Result<()> {
-        ensure_reset_provider(provider)?;
-        dispatch_storage!(
-            self,
-            append_provider_action_log(
-                provider,
-                trigger,
-                status,
-                phase,
-                message,
-                credit_id,
-                idempotency_key,
-                created_at_ms
-            )
-        )
-    }
-
-    pub async fn provider_action_logs(&self, limit: i64) -> Result<Vec<ProviderActionLog>> {
-        dispatch_storage!(self, provider_action_logs(limit))
-    }
-
-    pub async fn delete_provider_reset(&self, provider: &str) -> Result<()> {
-        ensure_reset_provider(provider)?;
-        dispatch_storage!(self, delete_provider_reset(provider))
-    }
-
-    pub async fn claim_provider_reset(
-        &self,
-        provider: &str,
-        idempotency_key: &str,
-    ) -> Result<bool> {
-        ensure_reset_provider(provider)?;
-        dispatch_storage!(self, claim_provider_reset(provider, idempotency_key))
     }
 
     pub async fn next_session_number(&self) -> Result<u64> {
@@ -1840,179 +1729,6 @@ impl PostgresStorage {
         Ok(())
     }
 
-    pub async fn upsert_provider_reset(
-        &self,
-        provider: &str,
-        fire_at_ms: i64,
-        idempotency_key: &str,
-    ) -> Result<()> {
-        sql::query(
-            "INSERT INTO scheduled_provider_actions (provider, action, fire_at_ms, idempotency_key) \
-             VALUES ($1, 'rate_limit_reset', $2, $3) \
-             ON CONFLICT (provider) DO UPDATE SET action = EXCLUDED.action, \
-             fire_at_ms = EXCLUDED.fire_at_ms, idempotency_key = EXCLUDED.idempotency_key, \
-             attempt_count = 0, next_attempt_at_ms = EXCLUDED.fire_at_ms",
-        )
-        .bind(provider)
-        .bind(fire_at_ms)
-        .bind(idempotency_key)
-        .execute(&self.pool)
-        .await
-        .with_context(|| format!("UPSERT scheduled {provider} reset"))?;
-        Ok(())
-    }
-
-    pub async fn load_provider_reset(
-        &self,
-        provider: &str,
-    ) -> Result<Option<ScheduledProviderAction>> {
-        let row: Option<(i64, String, i32, Option<i64>)> = sql::query_as(
-            "SELECT fire_at_ms, idempotency_key, attempt_count, next_attempt_at_ms FROM scheduled_provider_actions \
-             WHERE provider = $1 AND action = 'rate_limit_reset'",
-        )
-        .bind(provider)
-        .fetch_optional(&self.pool)
-        .await
-        .with_context(|| format!("SELECT scheduled {provider} reset"))?;
-        Ok(row.map(
-            |(fire_at_ms, idempotency_key, attempt_count, next_attempt_at_ms)| {
-                ScheduledProviderAction {
-                    fire_at_ms,
-                    idempotency_key,
-                    attempt_count,
-                    next_attempt_at_ms: next_attempt_at_ms.unwrap_or(fire_at_ms),
-                }
-            },
-        ))
-    }
-
-    pub async fn defer_provider_reset(
-        &self,
-        provider: &str,
-        idempotency_key: &str,
-        next_attempt_at_ms: i64,
-    ) -> Result<()> {
-        sql::query(
-            "UPDATE scheduled_provider_actions SET attempt_count = attempt_count + 1, \
-             next_attempt_at_ms = $3 WHERE provider = $1 AND action = 'rate_limit_reset' \
-             AND idempotency_key = $2",
-        )
-        .bind(provider)
-        .bind(idempotency_key)
-        .bind(next_attempt_at_ms)
-        .execute(&self.pool)
-        .await
-        .with_context(|| format!("defer scheduled {provider} reset"))?;
-        Ok(())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub async fn append_provider_action_log(
-        &self,
-        provider: &str,
-        trigger: &str,
-        status: &str,
-        phase: &str,
-        message: &str,
-        credit_id: Option<&str>,
-        idempotency_key: Option<&str>,
-        created_at_ms: i64,
-    ) -> Result<()> {
-        let suffix = idempotency_key.map(|key| {
-            key.chars()
-                .rev()
-                .take(8)
-                .collect::<String>()
-                .chars()
-                .rev()
-                .collect::<String>()
-        });
-        sql::query(
-            "INSERT INTO provider_action_logs \
-             (provider, action, trigger, status, phase, message, credit_id, idempotency_suffix, created_at_ms) \
-             VALUES ($1, 'rate_limit_reset', $2, $3, $4, $5, $6, $7, $8)",
-        )
-        .bind(provider)
-        .bind(trigger)
-        .bind(status)
-        .bind(phase)
-        .bind(message)
-        .bind(credit_id)
-        .bind(suffix)
-        .bind(created_at_ms)
-        .execute(&self.pool)
-        .await
-        .context("append provider action log")?;
-        Ok(())
-    }
-
-    pub async fn provider_action_logs(&self, limit: i64) -> Result<Vec<ProviderActionLog>> {
-        sql::query_as::<
-            _,
-            (
-                i64,
-                String,
-                String,
-                String,
-                String,
-                String,
-                String,
-                Option<String>,
-                Option<String>,
-                i64,
-            ),
-        >(
-            "SELECT id, provider, action, trigger, status, phase, message, credit_id, \
-             idempotency_suffix, created_at_ms FROM provider_action_logs \
-             ORDER BY created_at_ms DESC, id DESC LIMIT $1",
-        )
-        .bind(limit.clamp(1, 200))
-        .fetch_all(&self.pool)
-        .await
-        .context("list provider action logs")
-        .map(|rows| {
-            rows.into_iter()
-                .map(|row| ProviderActionLog {
-                    id: row.0,
-                    provider: row.1,
-                    action: row.2,
-                    trigger: row.3,
-                    status: row.4,
-                    phase: row.5,
-                    message: row.6,
-                    credit_id: row.7,
-                    idempotency_suffix: row.8,
-                    created_at_ms: row.9,
-                })
-                .collect()
-        })
-    }
-
-    pub async fn delete_provider_reset(&self, provider: &str) -> Result<()> {
-        sql::query("DELETE FROM scheduled_provider_actions WHERE provider = $1")
-            .bind(provider)
-            .execute(&self.pool)
-            .await
-            .with_context(|| format!("DELETE scheduled {provider} reset"))?;
-        Ok(())
-    }
-
-    pub async fn claim_provider_reset(
-        &self,
-        provider: &str,
-        idempotency_key: &str,
-    ) -> Result<bool> {
-        let result = sql::query(
-            "DELETE FROM scheduled_provider_actions \
-             WHERE provider = $1 AND idempotency_key = $2",
-        )
-        .bind(provider)
-        .bind(idempotency_key)
-        .execute(&self.pool)
-        .await
-        .with_context(|| format!("claim scheduled {provider} reset"))?;
-        Ok(result.rows_affected() == 1)
-    }
     /// Open a pool against `url`.
     ///
     /// # Errors
@@ -3068,67 +2784,8 @@ impl PostgresStorage {
             let Ok(action_id) = action_id.parse::<i64>() else {
                 return Ok(None);
             };
-            let row = sql::query_as::<
-                _,
-                (
-                    String,
-                    String,
-                    String,
-                    String,
-                    String,
-                    String,
-                    Option<String>,
-                    Option<String>,
-                    i64,
-                ),
-            >(
-                "SELECT provider, action, trigger, status, phase, message, credit_id, \
-                 idempotency_suffix, created_at_ms FROM provider_action_logs WHERE id = $1 AND provider NOT LIKE 'account-%'",
-            )
-            .bind(action_id)
-            .fetch_optional(&self.pool)
-            .await
-            .context("load automation diagnostic detail")?;
-            let Some((
-                provider,
-                action,
-                trigger,
-                status,
-                phase,
-                message,
-                credit_id,
-                key,
-                occurred_at_ms,
-            )) = row
-            else {
-                return Ok(None);
-            };
-            let mut fields = vec![
-                diagnostic_field("Log ID", id, true),
-                diagnostic_field("Provider", provider.clone(), false),
-                diagnostic_field("Action", action.clone(), false),
-                diagnostic_field("Trigger", trigger, false),
-                diagnostic_field("Status", status, false),
-                diagnostic_field("Phase", phase, false),
-            ];
-            optional_diagnostic_field(&mut fields, "Credit ID", credit_id, true);
-            optional_diagnostic_field(&mut fields, "Idempotency suffix", key, true);
-            return Ok(Some(DiagnosticLogDetail {
-                id: id.to_owned(),
-                kind: "automation".to_owned(),
-                occurred_at_ms,
-                title: format!(
-                    "{} {}",
-                    diagnostic_title(&provider),
-                    action.replace('_', " ")
-                ),
-                summary: message,
-                sections: vec![DiagnosticLogSection {
-                    title: "Automation".to_owned(),
-                    fields,
-                }],
-                evidence: None,
-            }));
+            let log = self.service_action_log(action_id).await?;
+            return Ok(log.map(|log| log.into_diagnostic(id)));
         }
 
         let (kind, prefix) = if id.starts_with("provider:") {

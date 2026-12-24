@@ -30,7 +30,7 @@ impl Scene {
 
     /// It is gone from both databases after the retention, and nothing was sent
     /// or started for it since `before`.
-    async fn goes_for_good(self, before: (usize, usize)) {
+    pub(super) async fn goes_for_good(self, before: (usize, usize)) {
         until("it is deleted", async || self.deleted().await == [MOVED]).await;
         // Also for a Controller that starts now.
         let scene = self.crash().await;
@@ -41,7 +41,11 @@ impl Scene {
         let path = store.texts("SELECT file FROM pragma_database_list").await;
         let main = Connection::open(&path[0]).unwrap();
         let long_ago = "UPDATE sessions SET deleted_at_ms=1 WHERE id='moved'";
-        assert_eq!(main.execute(long_ago, []).unwrap(), 1);
+        // The Controller runs on this thread. If it holds the write lock, it can
+        // only commit while nothing here blocks.
+        let update = move || main.execute(long_ago, []);
+        let updated = tokio::task::spawn_blocking(update).await.unwrap();
+        assert_eq!(updated.unwrap(), 1);
         assert_eq!(store.purge_deleted(3).await.unwrap(), 1);
         store.forget_purged_transcripts().await.unwrap();
         let left = "SELECT session_id, '' FROM core_transcript_sessions";
@@ -56,7 +60,7 @@ impl Scene {
         assert_eq!(machine.settled().await.len(), before.0 + 1);
     }
 
-    async fn sent(&self) -> (usize, usize) {
+    pub(super) async fn sent(&self) -> (usize, usize) {
         (self.machine.settled().await.len(), self.machine.launches())
     }
 }

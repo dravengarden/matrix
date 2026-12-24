@@ -244,7 +244,8 @@ enum OperatorCommand {
         machine: String,
     },
     /// Show which parts of the Controller are in the Home ledger, or move one
-    /// there or back with --domain and --to.
+    /// there or back with --domain and --to. The library is only asked to move:
+    /// the next start of the Controller does it, and `asked` shows the result.
     HomeDomains {
         #[arg(long, requires = "to")]
         domain: Option<String>,

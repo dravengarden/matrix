@@ -267,3 +267,120 @@ fn other_providers_and_sessions_that_did_not_fail_are_not_counted() {
         finish_turn(&claude);
     }
 }
+
+/// A scheduled draft that came due and went back to the drafts.
+fn returned(hub: &Hub, text: &str) -> String {
+    hub.set_paused(S, true);
+    let draft = schedule(hub, text);
+    hub.fire_scheduled_draft(S, &draft);
+    let queue = hub.queue_and_drafts(S, |_| true).unwrap().0;
+    let row = queue.iter().find(|row| row.text == text).unwrap();
+    hub.queued_to_draft(S, &row.id, PERSON);
+    hub.set_paused(S, false);
+    let drafts = hub.queue_and_drafts(S, |_| true).unwrap().1;
+    drafts.into_iter().find(|row| row.text == text).unwrap().id
+}
+
+fn drafts(hub: &Hub) -> Vec<String> {
+    let drafts = hub.queue_and_drafts(S, |_| true).unwrap().1;
+    drafts.into_iter().map(|row| row.text).collect()
+}
+
+/// The ways a program can send the draft: under its ID, as a new message, in
+/// front, and with all others.
+fn program_sends(hub: &Hub, draft: &str, way: usize) {
+    let program = &RequestCaller::Automation;
+    match way {
+        0 => hub.activate_draft(S, draft, None, program),
+        1 => hub.activate_draft(S, draft, Some(format!("new {draft}")), program),
+        2 => hub.activate_draft_with_front(S, draft, None, true, program),
+        _ => hub.activate_all_drafts(S, program),
+    }
+}
+
+#[test]
+fn a_program_starts_a_failed_session_once_with_a_returned_timer() {
+    for way in 0..4 {
+        let (hub, mut rx) = session("claude-code");
+        // One that comes due after the failure waits in the drafts already.
+        let (first, second) = (returned(&hub, "first"), returned(&hub, "second"));
+        program_sends(&hub, &first, way);
+        assert_eq!(sent(&mut rx), ["first"], "way {way}");
+        crash(&hub);
+        for way in 0..4 {
+            program_sends(&hub, &second, way);
+            crash_report_again(&hub);
+        }
+        assert!(sent(&mut rx).is_empty(), "way {way}");
+        assert_eq!(
+            (drafts(&hub), queued(&hub)),
+            (vec!["second".into()], vec![])
+        );
+        // It counts for whatever comes due as well.
+        assert!(!wake(&hub, 9));
+        // The owner sends it, and that ends the hold.
+        hub.activate_draft(S, &second, None, PERSON);
+        assert_eq!(sent(&mut rx), ["second"], "way {way}");
+        assert!(hub.automatic_restart(S).is_none() && drafts(&hub).is_empty());
+    }
+}
+
+/// In the queue a new message ID would hide what the prompt is.
+#[test]
+fn after_a_failure_the_draft_of_a_program_leaves_now_or_stays() {
+    let (hub, mut rx) = session("claude-code");
+    let draft = returned(&hub, "later");
+    hub.set_paused(S, true);
+    for way in 0..4 {
+        program_sends(&hub, &draft, way);
+    }
+    hub.set_paused(S, false);
+    crash_report_again(&hub);
+    assert!(sent(&mut rx).is_empty());
+    assert_eq!((drafts(&hub).len(), queued(&hub).len()), (1, 0));
+    assert!(hub.automatic_restart(S).is_none(), "nothing has started");
+}
+
+/// Its delivery is uncertain, so after a failure it is for a person.
+#[test]
+fn a_program_does_not_start_a_failed_session_with_a_parked_timer() {
+    let (hub, mut rx) = session("claude-code");
+    let timer = returned(&hub, "later");
+    let parked = "recovery-q9".to_owned();
+    {
+        let mut sessions = hub.inner.sessions.lock();
+        let drafts = &mut sessions.get_mut(S).unwrap().drafts;
+        let row = drafts.iter_mut().find(|row| row.id == timer);
+        row.unwrap().id.clone_from(&parked);
+    }
+    let send = |id: &str, caller| hub.activate_draft(S, &parked, Some(id.into()), caller);
+    send("p", &RequestCaller::Automation);
+    assert!(sent(&mut rx).is_empty());
+    assert_eq!(drafts(&hub), ["later"]);
+    send("o", PERSON);
+    assert!(drafts(&hub).is_empty());
+}
+
+/// What the owner wrote and a program sends is a message like any other, and
+/// other Providers and working sessions are as before.
+#[test]
+fn only_a_returned_timer_of_a_failed_claude_session_is_limited() {
+    let (hub, mut rx) = spent();
+    hub.add_draft(S, "note".into(), vec![], Some("n".into()), PERSON);
+    let note = hub.queue_and_drafts(S, |_| true).unwrap().1[0].id.clone();
+    program_sends(&hub, &note, 0);
+    assert_eq!(sent(&mut rx), ["note"]);
+    for (provider, fails) in [("codex", true), ("claude-code", false)] {
+        let (hub, mut rx) = session(provider);
+        for text in ["one", "two"] {
+            if !fails {
+                hub.set_status(S, Status::Starting, None);
+                finish_turn(&hub);
+            }
+            let draft = returned(&hub, text);
+            program_sends(&hub, &draft, 0);
+            assert_eq!(sent(&mut rx), [text], "{provider}");
+            crash(&hub);
+        }
+    }
+}

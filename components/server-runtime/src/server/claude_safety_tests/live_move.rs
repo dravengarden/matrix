@@ -14,7 +14,7 @@ use crate::store::transcript_source::ANTHROPIC;
 use crate::transcript::import::{Pace, Unsealed};
 
 impl Scene {
-    fn mover(&self) -> Mover {
+    pub(super) fn mover(&self) -> Mover {
         let state = self.controller.state();
         Mover {
             store: self.controller.store(),
@@ -29,7 +29,7 @@ impl Scene {
 
     /// The session is in the main Store, and its worker has said something since
     /// the start: "hello". Without that nobody knows where it stands.
-    async fn ready() -> Self {
+    pub(super) async fn ready() -> Self {
         let scene = Self::with(false).await;
         for id in [MOVED, OTHER] {
             scene.machine.say(id, "hello", "hello");
@@ -38,7 +38,7 @@ impl Scene {
         scene
     }
 
-    async fn turn(&self, id: &str, count: usize) {
+    pub(super) async fn turn(&self, id: &str, count: usize) {
         self.controller.submit(MOVED, id, id).await;
         let why = self.controller.explain();
         assert!(self.machine.wait_for(count).await, "{}", why.await);
@@ -54,12 +54,12 @@ impl Scene {
 }
 
 /// Something else than expected happened if this takes long.
-async fn soon<T>(wait: impl Future<Output = T>) -> T {
+pub(super) async fn soon<T>(wait: impl Future<Output = T>) -> T {
     let limit = Duration::from_secs(20);
     tokio::time::timeout(limit, wait).await.unwrap()
 }
 
-fn moved(outcome: &anyhow::Result<Outcome>) -> bool {
+pub(super) fn moved(outcome: &anyhow::Result<Outcome>) -> bool {
     matches!(outcome, Ok(Outcome::Moved { .. }))
 }
 

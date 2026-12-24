@@ -368,6 +368,46 @@ impl HomeWriter {
         })
     }
 
+    /// For a move at a start, before [`Self::open`] opens the Home. It takes the
+    /// same lease, but it is no start of the Home: the epoch, open effects,
+    /// revocations and what tells a restored file stay for the real one.
+    ///
+    /// # Errors
+    /// When there is no ledger that an earlier start has opened, or when it was
+    /// put back from a backup and no start has admitted it yet.
+    pub fn open_before_start(home: &Path, wal_cap_frames: u64) -> Result<Self> {
+        let home = home.canonicalize()?;
+        let lease = File::open(&home)?;
+        lease.try_lock()?;
+        let lease = WriterLease(lease);
+        let path = home.join("home.sqlite3");
+        ensure!(path.is_file(), "no start has opened the Home ledger yet");
+        let cas = LocalCas::open(&home)?;
+        let mut db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        ensure!(
+            application_id(&db)? != SNAPSHOT_ID,
+            "the Home ledger was put back from a backup; a start has to admit it first"
+        );
+        let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        ensure!(
+            version == 1 && has_table(&db, "home")? && has_table(&db, "core_domains")?,
+            "this release has not opened the Home ledger yet"
+        );
+        configure(&db, true)?;
+        let checkpoints = CheckpointController::new(path, wal_cap_frames, cas.clone());
+        checkpoints.observe_commits(&mut db)?;
+        let epoch = db.query_row("SELECT epoch FROM home", [], |row| row.get(0))?;
+        Ok(Self {
+            db,
+            epoch,
+            pins: Vec::new(),
+            work_queued: false,
+            cas,
+            checkpoints,
+            _lease: lease,
+        })
+    }
+
     pub fn replay_journal(&mut self, evidence: RecoveryEvidence<'_>) -> Result<()> {
         let tx = self.immediate()?;
         apply_evidence(&tx, evidence)?;
