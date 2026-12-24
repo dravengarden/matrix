@@ -29,8 +29,9 @@ impl World {
     }
 
     /// What the main Store still notes about sessions in the ledger.
+    /// That the ledger names images is noted for good, and left out.
     async fn notes(&self) -> Vec<String> {
-        let notes = "SELECT key FROM settings WHERE key LIKE 'transcript_ledger:%' ORDER BY key";
+        let notes = "SELECT key FROM settings WHERE key LIKE 'transcript_ledger:%:%' ORDER BY key";
         self.store().texts(notes).await
     }
 
