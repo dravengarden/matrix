@@ -19,6 +19,7 @@ use crate::{
         sync_dataset,
     },
     store::{
+        ProductUser,
         draft_documents::{
             DraftArchiveOptions, DraftChange, DraftDocument, DraftKind, DraftMutation, DraftResult,
             FolderTrashOnlyReceiptPayload,
@@ -78,8 +79,9 @@ fn sorted(mut body: Value) -> Value {
 
 pub(super) async fn with_routes(dir: &Path) -> (Server, Fixture) {
     let server = Server::start(dir).await;
-    let routes = tokio::spawn(Fixture::over(server.store.clone(), server.hub.clone()));
-    (server, routes.await.unwrap())
+    let routes = Fixture::over(server.store.clone(), server.hub.clone());
+    let routes = Box::pin(routes).await;
+    (server, routes)
 }
 
 /// Call a route of today as this user. Err is the reason it gives.
@@ -89,146 +91,171 @@ pub(super) async fn route(
     folder: &str,
     undo: Option<&str>,
 ) -> std::result::Result<Value, String> {
-    Box::pin(async move {
-        let state = &routes.state;
-        let user = actor.user_id.clone().unwrap();
-        let role = if actor.sees_all {
-            AdminRole::Owner
-        } else {
-            AdminRole::Operator
-        };
-        let auth = AuthenticatedProductRequest {
-            principal: ProductPrincipal {
-                username: user.clone(),
-                user_id: user,
-                role,
-            },
-            caller: crate::prompt_origin::RequestCaller::Person,
-            cookie_session: None,
-            device_identity: None,
-            permissions: None,
-        };
-        let dataset = sync_dataset::descriptor(&state.service_id, &auth.principal);
-        let dataset = json!(dataset)["dataset_id"].as_str().unwrap().to_owned();
-        let headers = HeaderMap::from_iter([(
-            HeaderName::from_static(draft_documents::DATASET_HEADER),
-            dataset.parse().unwrap(),
-        )]);
-        let (state, auth) = (State(Arc::clone(state)), Extension(auth));
-        let folder = UrlPath(folder.to_owned());
-        let response = match undo {
-            None => draft_documents::trash_folder_only(state, auth, headers, folder).await,
-            Some(receipt) => {
-                let body = serde_json::from_value(json!({"receipt_id": receipt})).unwrap();
-                draft_documents::undo_trash_folder_only(state, auth, headers, folder, Json(body))
-                    .await
-            }
-        };
-        let status = response.status();
-        let body = axum::body::to_bytes(response.into_body(), 1 << 20).await;
-        let body: Value = serde_json::from_slice(&body.unwrap()).unwrap();
-        if status.is_success() {
-            return Ok(body);
+    let state = &routes.state;
+    let user = actor.user_id.clone().unwrap();
+    let role = if actor.sees_all {
+        AdminRole::Owner
+    } else {
+        AdminRole::Operator
+    };
+    let auth = AuthenticatedProductRequest {
+        principal: ProductPrincipal {
+            username: user.clone(),
+            user_id: user,
+            role,
+        },
+        caller: crate::prompt_origin::RequestCaller::Person,
+        cookie_session: None,
+        device_identity: None,
+        permissions: None,
+    };
+    let dataset = sync_dataset::descriptor(&state.service_id, &auth.principal);
+    let dataset = json!(dataset)["dataset_id"].as_str().unwrap().to_owned();
+    let headers = HeaderMap::from_iter([(
+        HeaderName::from_static(draft_documents::DATASET_HEADER),
+        dataset.parse().unwrap(),
+    )]);
+    let (state, auth) = (State(Arc::clone(state)), Extension(auth));
+    let folder = UrlPath(folder.to_owned());
+    let response = match undo {
+        None => draft_documents::trash_folder_only(state, auth, headers, folder).await,
+        Some(receipt) => {
+            let body = serde_json::from_value(json!({"receipt_id": receipt})).unwrap();
+            draft_documents::undo_trash_folder_only(state, auth, headers, folder, Json(body)).await
         }
+    };
+    let status = response.status();
+    let body = axum::body::to_bytes(response.into_body(), 1 << 20).await;
+    let body: Value = serde_json::from_slice(&body.unwrap()).unwrap();
+    if status.is_success() {
+        return Ok(body);
+    }
+    assert!(
+        [StatusCode::CONFLICT, StatusCode::FORBIDDEN].contains(&status),
+        "{status}: {body}"
+    );
+    Err(body["error"].as_str().unwrap().to_owned())
+}
+
+/// How often each case came up in the random changes.
+#[derive(Default)]
+pub(super) struct Seen(std::collections::BTreeMap<String, usize>);
+
+impl Seen {
+    pub(super) fn add(&mut self, case: &str, times: usize) {
+        *self.0.entry(case.to_owned()).or_default() += times;
+    }
+
+    /// Every one of these cases came up.
+    pub(super) fn require(&self, cases: &[&str]) {
+        println!("seen {:?}", self.0);
+        let missing: Vec<_> = cases
+            .iter()
+            .filter(|case| self.0.get(**case).is_none_or(|times| *times == 0))
+            .collect();
         assert!(
-            [StatusCode::CONFLICT, StatusCode::FORBIDDEN].contains(&status),
-            "{status}: {body}"
+            missing.is_empty(),
+            "never seen: {missing:?} in {:?}",
+            self.0
         );
-        Err(body["error"].as_str().unwrap().to_owned())
-    })
-    .await
+    }
 }
 
 impl Pair {
     pub(super) async fn new(old: &Path, new: &Path) -> Self {
-        Box::pin(async move {
-            let server = Server::start(old).await;
-            for (id, ..) in SESSIONS {
-                server.create(id);
-            }
-            for (user, id, parent, project) in [
-                (Some("alice"), "a0", None, None),
-                (Some("alice"), "a1", Some("a0"), Some("tmp")),
-                (Some("bob"), "b0", None, Some("tmp")),
-                (None, "shared", None, None),
-                (Some("bob"), "b1", Some("shared"), None),
-                (Some("alice"), "a2", Some("shared"), None),
-            ] {
-                let args = json!({"id": id, "name": id, "parent": parent, "project": project});
-                let id = format!("seed-{id}");
-                let made =
-                    server
-                        .hub
-                        .sync_apply_as(&actor(user, true), "folders", id, "create", &args);
-                made.unwrap();
-            }
-            server.flushed().await;
-            for (id, owner, folder, trashed) in SESSIONS {
-                let text = |value: Option<&str>| value.map_or("NULL".into(), |v| format!("'{v}'"));
-                server
-                    .store
-                    .execute_for_test(&format!(
-                        "UPDATE sessions SET owner_user_id={},folder_id={},trashed_at_ms={}
+        let server = Server::start(old).await;
+        for (id, ..) in SESSIONS {
+            server.create(id);
+        }
+        for (user, id, parent, project) in [
+            (Some("alice"), "a0", None, None),
+            (Some("alice"), "a1", Some("a0"), Some("tmp")),
+            (Some("bob"), "b0", None, Some("tmp")),
+            (None, "shared", None, None),
+            (Some("bob"), "b1", Some("shared"), None),
+            (Some("alice"), "a2", Some("shared"), None),
+        ] {
+            let args = json!({"id": id, "name": id, "parent": parent, "project": project});
+            let id = format!("seed-{id}");
+            let made = server
+                .hub
+                .sync_apply_as(&actor(user, true), "folders", id, "create", &args);
+            made.unwrap();
+        }
+        server.flushed().await;
+        for id in ["alice", "bob"] {
+            let user = ProductUser {
+                id: id.into(),
+                username: id.into(),
+                password_algo: "none".into(),
+                password_hash: "none".into(),
+                created_at_ms: 1,
+                updated_at_ms: 1,
+                disabled_at_ms: None,
+            };
+            server.store.insert_user(&user).await.unwrap();
+        }
+        for (id, owner, folder, trashed) in SESSIONS {
+            let text = |value: Option<&str>| value.map_or("NULL".into(), |v| format!("'{v}'"));
+            server
+                .store
+                .execute_for_test(&format!(
+                    "UPDATE sessions SET owner_user_id={},folder_id={},trashed_at_ms={}
                      WHERE id='{id}'",
-                        text(owner),
-                        text(folder),
-                        if trashed { "5" } else { "NULL" }
-                    ))
-                    .await
-                    .unwrap();
-            }
-            server.stop().await;
-            let copy = new.join("main.sqlite").display().to_string();
-            let source = Connection::open(old.join("main.sqlite")).unwrap();
-            source.execute("VACUUM INTO ?", [copy]).unwrap();
-            drop(source);
-            let (store, home) = (store(new).await, open(new).await);
-            import(&store, &home).await;
-            import_drafts(&store, &home).await;
-            let (today, routes) = with_routes(old).await;
-            Self {
-                today,
-                routes,
-                old: old.into(),
-                new: new.into(),
-                store,
-                home,
-                turn: 0,
-            }
-        })
-        .await
+                    text(owner),
+                    text(folder),
+                    if trashed { "5" } else { "NULL" }
+                ))
+                .await
+                .unwrap();
+        }
+        server.stop().await;
+        let copy = new.join("main.sqlite").display().to_string();
+        let source = Connection::open(old.join("main.sqlite")).unwrap();
+        source.execute("VACUUM INTO ?", [copy]).unwrap();
+        drop(source);
+        let (store, home) = (store(new).await, open(new).await);
+        import(&store, &home).await;
+        import_drafts(&store, &home).await;
+        let (today, routes) = with_routes(old).await;
+        Self {
+            today,
+            routes,
+            old: old.into(),
+            new: new.into(),
+            store,
+            home,
+            turn: 0,
+        }
     }
 
     pub(super) async fn restart(self) -> Self {
-        Box::pin(async move {
-            let Self {
-                today,
-                routes,
-                old,
-                new,
-                store,
-                home,
-                turn,
-            } = self;
-            drop(routes);
-            today.stop().await;
-            let runtime = Arc::downgrade(&home.runtime().unwrap());
-            home.shutdown().await.unwrap();
-            drop((home, store));
-            gone(&runtime).await;
-            let (store, home) = (super::store(&new).await, open(&new).await);
-            let (today, routes) = with_routes(&old).await;
-            Self {
-                today,
-                routes,
-                old,
-                new,
-                store,
-                home,
-                turn,
-            }
-        })
-        .await
+        let Self {
+            today,
+            routes,
+            old,
+            new,
+            store,
+            home,
+            turn,
+        } = self;
+        drop(routes);
+        today.stop().await;
+        let runtime = Arc::downgrade(&home.runtime().unwrap());
+        home.shutdown().await.unwrap();
+        drop((home, store));
+        gone(&runtime).await;
+        let (store, home) = (super::store(&new).await, open(&new).await);
+        let (today, routes) = with_routes(&old).await;
+        Self {
+            today,
+            routes,
+            old,
+            new,
+            store,
+            home,
+            turn,
+        }
     }
 
     pub(super) async fn close(self) {
@@ -267,41 +294,35 @@ impl Pair {
     }
 
     pub(super) async fn agree(&self, what: &str) {
-        Box::pin(async move {
-            self.today.flushed().await;
-            let (folders, mut drafts) = self.contents().await;
-            let store = &self.today.store;
-            assert_eq!(
-                folders,
-                timeless(store.main_folders().await.unwrap()),
-                "{what}"
-            );
-            let mut theirs = store.main_drafts().await.unwrap();
-            drafts.forget_times();
-            theirs.forget_times();
-            assert_eq!(drafts, theirs, "{what}");
-        })
-        .await
+        self.today.flushed().await;
+        let (folders, mut drafts) = self.contents().await;
+        let store = &self.today.store;
+        assert_eq!(
+            folders,
+            timeless(store.main_folders().await.unwrap()),
+            "{what}"
+        );
+        let mut theirs = store.main_drafts().await.unwrap();
+        drafts.forget_times();
+        theirs.forget_times();
+        assert_eq!(drafts, theirs, "{what}");
     }
 
     pub(super) async fn folders(&mut self, user: Option<&str>, mutation: &str, args: Value) {
-        Box::pin(async move {
-            let id = format!("today-{}", self.turn);
-            let theirs =
-                self.today
-                    .hub
-                    .sync_apply_as(&actor(user, true), "folders", id, mutation, &args);
-            self.today.flushed().await;
-            let change = Change {
-                user: user.map(Into::into),
-                sees_all: true,
-                mutation: mutation.into(),
-                args,
-            };
-            let ours = self.command(Command::Folders(change)).await;
-            assert_eq!(ours.map(drop), theirs.map(drop));
-        })
-        .await
+        let id = format!("today-{}", self.turn);
+        let theirs =
+            self.today
+                .hub
+                .sync_apply_as(&actor(user, true), "folders", id, mutation, &args);
+        self.today.flushed().await;
+        let change = Change {
+            user: user.map(Into::into),
+            sees_all: true,
+            mutation: mutation.into(),
+            args,
+        };
+        let ours = self.command(Command::Folders(change)).await;
+        assert_eq!(ours.map(drop), theirs.map(drop));
     }
 
     pub(super) async fn draft(
@@ -311,102 +332,96 @@ impl Pair {
         revision: i64,
         change: DraftChange,
     ) -> bool {
-        Box::pin(async move {
-            let shared: Vec<_> = self
-                .today
-                .store
-                .main_folders()
-                .await
-                .unwrap()
-                .tree()
-                .unwrap()
-                .folders()
-                .iter()
-                .filter(|f| f.owner_user_id.as_deref().is_none_or(|id| id == owner))
-                .cloned()
-                .collect();
-            let mutation = DraftMutation {
-                operation_id: format!("draft-{}", self.turn),
-                document_id: id.into(),
-                expected_revision: revision,
-                change,
-            };
-            let options = DraftArchiveOptions::default();
-            let theirs = self
-                .today
-                .store
-                .mutate_draft_document_with_options(owner, &mutation, &shared, &options)
-                .await
-                .unwrap();
-            let draft = Draft {
-                owner: owner.into(),
-                request_hash: hex_sha256(&serde_json::to_vec(&mutation).unwrap()),
-                mutation,
-                origin: None,
-            };
-            let (named, _kept) = self.home.service.drafts.put(draft).unwrap();
-            let ours = self.command(Command::Draft(named)).await.unwrap();
-            let Reply::Draft { result, .. } = ours else {
-                panic!("{ours:?}");
-            };
-            let applied = |result: &DraftResult| matches!(result, DraftResult::Applied(_));
-            assert_eq!(applied(&result), applied(&theirs.result));
-            applied(&result)
-        })
-        .await
+        let shared: Vec<_> = self
+            .today
+            .store
+            .main_folders()
+            .await
+            .unwrap()
+            .tree()
+            .unwrap()
+            .folders()
+            .iter()
+            .filter(|f| f.owner_user_id.as_deref().is_none_or(|id| id == owner))
+            .cloned()
+            .collect();
+        let mutation = DraftMutation {
+            operation_id: format!("draft-{}", self.turn),
+            document_id: id.into(),
+            expected_revision: revision,
+            change,
+        };
+        let options = DraftArchiveOptions::default();
+        let theirs = self
+            .today
+            .store
+            .mutate_draft_document_with_options(owner, &mutation, &shared, &options)
+            .await
+            .unwrap();
+        let draft = Draft {
+            owner: owner.into(),
+            request_hash: hex_sha256(&serde_json::to_vec(&mutation).unwrap()),
+            mutation,
+            origin: None,
+        };
+        let (named, _kept) = self.home.service.drafts.put(draft).unwrap();
+        let ours = self.command(Command::Draft(named)).await.unwrap();
+        let Reply::Draft { result, .. } = ours else {
+            panic!("{ours:?}");
+        };
+        let applied = |result: &DraftResult| matches!(result, DraftResult::Applied(_));
+        assert_eq!(applied(&result), applied(&theirs.result));
+        applied(&result)
     }
 
     /// What the Hub will tell the library about its sessions.
     async fn request(&self, actor: &FolderActor, id: &str, folder: &str, now: i64) -> Request {
-        Box::pin(async move {
-            let tree = ledger_folders(&self.home).await.tree().unwrap();
-            let by_project = SESSIONS.iter().filter(|(session, owner, _, trashed)| {
-                let own = self::actor(*owner, owner.is_none());
-                !trashed
-                    && tree.display_folder(&own, session, Some("tmp")).as_deref() == Some(folder)
-            });
-            let forbidden = SESSIONS
-                .iter()
-                .filter(|(_, owner, ..)| !actor.sees_all && *owner != actor.user_id.as_deref());
-            Request {
-                receipt: id.into(),
-                user: actor.user_id.clone(),
-                sees_all: actor.sees_all,
-                folder: folder.into(),
-                at_ms: now,
-                by_project: by_project.map(|(id, ..)| (*id).to_owned()).collect(),
-                forbidden: forbidden.map(|(id, ..)| (*id).to_owned()).collect(),
-            }
-        })
-        .await
+        let tree = ledger_folders(&self.home).await.tree().unwrap();
+        let by_project = SESSIONS.iter().filter(|(session, owner, _, trashed)| {
+            let own = self::actor(*owner, owner.is_none());
+            !trashed && tree.display_folder(&own, session, Some("tmp")).as_deref() == Some(folder)
+        });
+        let forbidden = SESSIONS
+            .iter()
+            .filter(|(_, owner, ..)| !actor.sees_all && *owner != actor.user_id.as_deref());
+        Request {
+            receipt: id.into(),
+            user: actor.user_id.clone(),
+            sees_all: actor.sees_all,
+            folder: folder.into(),
+            at_ms: now,
+            by_project: by_project.map(|(id, ..)| (*id).to_owned()).collect(),
+            forbidden: forbidden.map(|(id, ..)| (*id).to_owned()).collect(),
+        }
     }
 
     /// The receipt, if the folder went into the Trash.
-    async fn trash(&mut self, actor: &FolderActor, folder: &str) -> Option<String> {
-        Box::pin(async move {
-            let theirs = route(&self.routes, actor, folder, None).await;
-            let (id, now) = match &theirs {
-                Ok(body) => (
-                    body["receipt_id"].as_str().unwrap().to_owned(),
-                    body["trashed_at_ms"].as_i64().unwrap(),
-                ),
-                Err(_) => (format!("refused-{}", self.turn), 1),
-            };
-            let request = self.request(actor, &id, folder, now).await;
-            let ours = self.moved(Command::TrashFolderOnly(request)).await;
-            let ours = ours.map(|(receipt, moved)| {
-                let named = moved.iter().map(|(owner, draft)| (owner, &draft.id));
-                let receipts = receipt.moved_drafts.iter();
-                assert!(named.eq(receipts.map(|draft| (&draft.owner, &draft.id))));
-                let mut body = serde_json::to_value(receipt).unwrap();
-                // The route does not show it.
-                body.as_object_mut().unwrap().remove("owner").unwrap();
-                body
-            });
-            assert_eq!(ours.map(sorted), theirs.clone().map(sorted), "{folder}");
-            theirs.is_ok().then_some(id)
-        })
-        .await
+    async fn trash(
+        &mut self,
+        actor: &FolderActor,
+        folder: &str,
+    ) -> std::result::Result<Value, String> {
+        let theirs = route(&self.routes, actor, folder, None).await;
+        let (id, now) = match &theirs {
+            Ok(body) => (
+                body["receipt_id"].as_str().unwrap().to_owned(),
+                body["trashed_at_ms"].as_i64().unwrap(),
+            ),
+            Err(_) => (format!("refused-{}", self.turn), 1),
+        };
+        let request = self.request(actor, &id, folder, now).await;
+        let ours = self.moved(Command::TrashFolderOnly(request)).await;
+        let ours = ours.map(|(receipt, moved)| {
+            let named = moved.iter().map(|(owner, draft)| (owner, &draft.id));
+            let receipts = receipt.moved_drafts.iter();
+            assert!(named.eq(receipts.map(|draft| (&draft.owner, &draft.id))));
+            let mut body = serde_json::to_value(receipt).unwrap();
+            // The route does not show it.
+            body.as_object_mut().unwrap().remove("owner").unwrap();
+            body
+        });
+        assert_eq!(ours.map(sorted), theirs.clone().map(sorted), "{folder}");
+        theirs
     }
 
     /// The drafts that came back.
@@ -416,37 +431,34 @@ impl Pair {
         id: &str,
         folder: &str,
     ) -> std::result::Result<Vec<String>, String> {
-        Box::pin(async move {
-            let sessions = SESSIONS.iter().filter(|(_, owner, _, trashed)| {
-                !trashed && (actor.sees_all || *owner == actor.user_id.as_deref())
-            });
-            let undo = Undo {
-                receipt: id.into(),
-                user: actor.user_id.clone(),
-                sees_all: actor.sees_all,
-                caller: actor.user_id.clone().unwrap(),
-                folder: folder.into(),
-                sessions: sessions.map(|(id, ..)| (*id).to_owned()).collect(),
-            };
-            let theirs = route(&self.routes, actor, folder, Some(id))
-                .await
-                .map(|body| {
-                    assert_eq!(body["restored_folder_id"], json!(folder));
-                    let mut drafts: Vec<String> =
-                        serde_json::from_value(body["restored_drafts"].clone()).unwrap();
-                    drafts.sort();
-                    drafts
-                });
-            let ours = self.moved(Command::UndoFolderOnly(undo)).await;
-            let ours = ours.map(|(_, moved)| {
-                let mut drafts: Vec<_> = moved.into_iter().map(|(_, draft)| draft.id).collect();
+        let sessions = SESSIONS.iter().filter(|(_, owner, _, trashed)| {
+            !trashed && (actor.sees_all || *owner == actor.user_id.as_deref())
+        });
+        let undo = Undo {
+            receipt: id.into(),
+            user: actor.user_id.clone(),
+            sees_all: actor.sees_all,
+            caller: actor.user_id.clone().unwrap(),
+            folder: folder.into(),
+            sessions: sessions.map(|(id, ..)| (*id).to_owned()).collect(),
+        };
+        let theirs = route(&self.routes, actor, folder, Some(id))
+            .await
+            .map(|body| {
+                assert_eq!(body["restored_folder_id"], json!(folder));
+                let mut drafts: Vec<String> =
+                    serde_json::from_value(body["restored_drafts"].clone()).unwrap();
                 drafts.sort();
                 drafts
             });
-            assert_eq!(ours, theirs, "{folder}");
-            ours
-        })
-        .await
+        let ours = self.moved(Command::UndoFolderOnly(undo)).await;
+        let ours = ours.map(|(_, moved)| {
+            let mut drafts: Vec<_> = moved.into_iter().map(|(_, draft)| draft.id).collect();
+            drafts.sort();
+            drafts
+        });
+        assert_eq!(ours, theirs, "{folder}");
+        ours
     }
 
     async fn drafts_of(&self, owner: &str) -> Vec<DraftDocument> {
@@ -470,10 +482,10 @@ pub(super) fn new_draft(folder: &str) -> DraftChange {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_folder_goes_alone_and_comes_back_like_today_over_random_changes() {
-    let (mut trashed, mut undone, mut drafts, mut refusals) = (0, 0, 0, HashMap::new());
+    let mut seen = Seen::default();
     for seed in 0..4 {
         let (old, new) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let mut pair = Pair::new(old.path(), new.path()).await;
+        let mut pair = Box::pin(Pair::new(old.path(), new.path())).await;
         let mut random = StdRng::seed_from_u64(seed);
         let mut receipts: Vec<(String, String)> = Vec::new();
         for n in 0..90 {
@@ -524,12 +536,22 @@ async fn a_folder_goes_alone_and_comes_back_like_today_over_random_changes() {
                         pair.draft(caller, &draft.id, revision, change).await;
                     }
                 }
-                7..=9 => {
-                    if let Some(id) = pair.trash(&actor, &folder).await {
-                        trashed += 1;
+                7..=9 => match pair.trash(&actor, &folder).await {
+                    Ok(body) => {
+                        seen.add("trashed", 1);
+                        let sessions = body["moved_sessions"].as_array().unwrap();
+                        let by_project = |one: &&Value| one["was_implicit"] == json!(true);
+                        let by_project = sessions.iter().filter(by_project).count();
+                        seen.add("sessions by project", by_project);
+                        seen.add("placed sessions", sessions.len() - by_project);
+                        for list in ["moved_folders", "moved_drafts"] {
+                            seen.add(list, body[list].as_array().unwrap().len());
+                        }
+                        let id = body["receipt_id"].as_str().unwrap().to_owned();
                         receipts.push((id, folder));
                     }
-                }
+                    Err(reason) => seen.add(&reason, 1),
+                },
                 _ => {
                     let unknown = ("fto-unknown".to_owned(), folder.clone());
                     let (id, own) = match receipts.last() {
@@ -540,16 +562,16 @@ async fn a_folder_goes_alone_and_comes_back_like_today_over_random_changes() {
                     let of = if wrong { &other } else { &own };
                     match pair.undo(&actor, &id, of).await {
                         Ok(moved) => {
-                            undone += 1;
-                            drafts += moved.len();
+                            seen.add("undone", 1);
+                            seen.add("drafts back", moved.len());
                         }
-                        Err(reason) => *refusals.entry(reason).or_insert(0) += 1,
+                        Err(reason) => seen.add(&reason, 1),
                     }
                 }
             }
             pair.agree(&what).await;
             if n % 30 == 29 {
-                pair = pair.restart().await;
+                pair = Box::pin(pair.restart()).await;
                 pair.agree(&what).await;
             }
         }
@@ -563,8 +585,21 @@ async fn a_folder_goes_alone_and_comes_back_like_today_over_random_changes() {
         );
         assert_eq!(kept[0][0], "0");
     }
-    println!("{trashed} trashed, {undone} undone with {drafts} drafts, {refusals:?}");
-    assert!(trashed > 20 && undone > 5 && drafts > 0 && refusals.len() > 2);
+    seen.require(&[
+        "trashed",
+        "sessions by project",
+        "placed sessions",
+        "moved_folders",
+        "moved_drafts",
+        "undone",
+        "drafts back",
+        "Folder is already in Trash",
+        "not allowed to change this folder",
+        "Not allowed to move another user's session in this folder",
+        "This folder Trash action was already undone",
+        "Undo receipt does not match this folder",
+        "Not allowed to restore another user's drafts",
+    ]);
 }
 
 /// Sessions and drafts of two owners in one shared folder, with folders of both.
@@ -584,6 +619,7 @@ async fn an_undo_brings_back_only_what_has_not_moved_since_and_only_once() {
     let all = actor(Some("alice"), true);
     let bob = actor(Some("bob"), false);
     let one = pair.trash(&all, "shared").await.unwrap();
+    let one = one["receipt_id"].as_str().unwrap().to_owned();
     pair.agree("trashed").await;
 
     let find = |drafts: Vec<DraftDocument>, id: &str| {

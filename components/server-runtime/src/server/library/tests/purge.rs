@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use super::{
-    folder_only::{Pair, TEXT, actor, new_draft},
+    folder_only::{Pair, Seen, TEXT, actor, new_draft},
     folders::ledger_folders,
     trash::trash_today,
     *,
@@ -56,33 +56,30 @@ impl Pair {
         ids: &[String],
         off: (i64, i64),
     ) -> std::result::Result<Vec<(String, i64)>, PurgeDraftError> {
-        Box::pin(async move {
-            let mut targets = [Vec::new(), Vec::new()];
-            for id in ids {
-                for (targets, time) in targets.iter_mut().zip(self.times(owner, id).await) {
-                    let (revision, at) = time.unwrap_or((1, 1));
-                    targets.push(PurgeDraftTarget {
-                        id: id.clone(),
-                        expected_revision: revision + off.0,
-                        expected_trashed_at_ms: at + off.1,
-                    });
-                }
+        let mut targets = [Vec::new(), Vec::new()];
+        for id in ids {
+            for (targets, time) in targets.iter_mut().zip(self.times(owner, id).await) {
+                let (revision, at) = time.unwrap_or((1, 1));
+                targets.push(PurgeDraftTarget {
+                    id: id.clone(),
+                    expected_revision: revision + off.0,
+                    expected_trashed_at_ms: at + off.1,
+                });
             }
-            let [old, new] = targets;
-            let theirs = self.today.store.purge_trashed_drafts(owner, &old).await;
-            let step = Command::PurgeDrafts {
-                owner: owner.into(),
-                targets: new,
-            };
-            let ours = match self.try_command(step).await {
-                Ok(Reply::PurgedDrafts(purged)) => Ok(purged),
-                Ok(other) => panic!("{other:?}"),
-                Err(error) => Err(error.downcast_ref::<PurgeDraftError>().unwrap().clone()),
-            };
-            assert_eq!(ours, theirs.unwrap(), "{ids:?}");
-            ours
-        })
-        .await
+        }
+        let [old, new] = targets;
+        let theirs = self.today.store.purge_trashed_drafts(owner, &old).await;
+        let step = Command::PurgeDrafts {
+            owner: owner.into(),
+            targets: new,
+        };
+        let ours = match self.try_command(step).await {
+            Ok(Reply::PurgedDrafts(purged)) => Ok(purged),
+            Ok(other) => panic!("{other:?}"),
+            Err(error) => Err(error.downcast_ref::<PurgeDraftError>().unwrap().clone()),
+        };
+        assert_eq!(ours, theirs.unwrap(), "{ids:?}");
+        ours
     }
 
     async fn purge_expired(&mut self, owner: &str, id: &str, off: i64) -> bool {
@@ -111,74 +108,68 @@ impl Pair {
         actor: &FolderActor,
         folders: Vec<(String, Option<i64>)>,
     ) -> Vec<String> {
-        Box::pin(async move {
-            let hub = &self.today.hub;
-            let exact: Option<Vec<_>> = folders
-                .iter()
-                .map(|(id, at)| Some((id.clone(), (*at)?)))
-                .collect();
-            let theirs = match exact {
-                Some(exact) => hub.purge_trashed_folders_guarded(actor, &exact),
-                None => {
-                    let ids: Vec<_> = folders.iter().map(|(id, _)| id.clone()).collect();
-                    hub.purge_trashed_folders(actor, &ids)
-                }
-            };
-            self.today.flushed().await;
-            // Every session of this test exists.
-            let places = ledger_folders(&self.home).await.places;
-            let occupied: BTreeSet<_> = places.into_iter().map(|(_, folder)| folder).collect();
-            let step = Command::PurgeFolders(Folders {
-                user: actor.user_id.clone(),
-                sees_all: actor.sees_all,
-                folders,
-                occupied: occupied.into_iter().collect(),
-            });
-            let Ok(Reply::PurgedFolders(ours)) = self.try_command(step).await else {
-                panic!("folders have no other answer");
-            };
-            assert_eq!(ours, theirs);
-            ours
-        })
-        .await
+        let hub = &self.today.hub;
+        let exact: Option<Vec<_>> = folders
+            .iter()
+            .map(|(id, at)| Some((id.clone(), (*at)?)))
+            .collect();
+        let theirs = match exact {
+            Some(exact) => hub.purge_trashed_folders_guarded(actor, &exact),
+            None => {
+                let ids: Vec<_> = folders.iter().map(|(id, _)| id.clone()).collect();
+                hub.purge_trashed_folders(actor, &ids)
+            }
+        };
+        self.today.flushed().await;
+        // Every session of this test exists.
+        let places = ledger_folders(&self.home).await.places;
+        let occupied: BTreeSet<_> = places.into_iter().map(|(_, folder)| folder).collect();
+        let step = Command::PurgeFolders(Folders {
+            user: actor.user_id.clone(),
+            sees_all: actor.sees_all,
+            folders,
+            occupied: occupied.into_iter().collect(),
+        });
+        let Ok(Reply::PurgedFolders(ours)) = self.try_command(step).await else {
+            panic!("folders have no other answer");
+        };
+        assert_eq!(ours, theirs);
+        ours
     }
 
     /// Move whole folders with what they hold, in both.
     async fn whole(&mut self, folder: &str, trash: bool, now: i64) -> bool {
-        Box::pin(async move {
-            let folders = [folder.to_owned()];
-            let request = if trash {
-                trash_today(&self.today, &folders, &[], now)
-                    .await
-                    .map(|(request, _)| request)
-            } else {
-                let restored = self.today.hub.restore_items(&all(), &folders, &[]);
-                self.today.flushed().await;
-                restored.map(|restored| Request {
-                    user: all().user_id,
-                    sees_all: true,
-                    folders: folders.to_vec(),
-                    sessions: Sessions::Live {
-                        members: restored.sessions,
-                    },
-                })
-            };
-            let Ok(request) = request else {
-                return false;
-            };
-            let operation = format!("whole-{now}");
-            self.command(Command::Record {
-                operation: operation.clone(),
-                request,
+        let folders = [folder.to_owned()];
+        let request = if trash {
+            trash_today(&self.today, &folders, &[], now)
+                .await
+                .map(|(request, _)| request)
+        } else {
+            let restored = self.today.hub.restore_items(&all(), &folders, &[]);
+            self.today.flushed().await;
+            restored.map(|restored| Request {
+                user: all().user_id,
+                sees_all: true,
+                folders: folders.to_vec(),
+                sessions: Sessions::Live {
+                    members: restored.sessions,
+                },
             })
-            .await
-            .unwrap();
-            let commit = true;
-            let decided = self.command(Command::Decide { operation, commit });
-            assert!(matches!(decided.await, Ok(Reply::Final)));
-            true
+        };
+        let Ok(request) = request else {
+            return false;
+        };
+        let operation = format!("whole-{now}");
+        self.command(Command::Record {
+            operation: operation.clone(),
+            request,
         })
         .await
+        .unwrap();
+        let commit = true;
+        let decided = self.command(Command::Decide { operation, commit });
+        assert!(matches!(decided.await, Ok(Reply::Final)));
+        true
     }
 }
 
@@ -190,10 +181,10 @@ pub(super) fn native_purges(dir: &Path) -> String {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn drafts_and_folders_are_deleted_like_today_over_random_changes() {
-    let (mut drafts, mut expired, mut removed, mut refused) = (0, 0, 0, 0);
+    let mut seen = Seen::default();
     for seed in 0..4 {
         let (old, new) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let mut pair = Pair::new(old.path(), new.path()).await;
+        let mut pair = Box::pin(Pair::new(old.path(), new.path())).await;
         let conversations = "UPDATE sessions SET agent_session_id='native-'||id";
         pair.store.execute_for_test(conversations).await.unwrap();
         let mut random = StdRng::seed_from_u64(seed);
@@ -224,10 +215,12 @@ async fn drafts_and_folders_are_deleted_like_today_over_random_changes() {
                     }
                 }
                 8 | 9 => {
-                    pair.whole(&folder.id, true, 1_000 + n).await;
+                    let moved = pair.whole(&folder.id, true, 1_000 + n).await;
+                    seen.add("folder to the Trash", usize::from(moved));
                 }
                 10 => {
-                    pair.whole(&folder.id, false, 1_000 + n).await;
+                    let moved = pair.whole(&folder.id, false, 1_000 + n).await;
+                    seen.add("folder back", usize::from(moved));
                 }
                 11 | 12 => {
                     let mut chosen: Vec<_> = ids
@@ -243,15 +236,27 @@ async fn drafts_and_folders_are_deleted_like_today_over_random_changes() {
                         chosen.push("not an id".into());
                     }
                     let off = [(0, 0), (0, 0), (0, 0), (1, 0), (0, 1)][random.gen_range(0..5)];
+                    let [before, _] = pair.both(owner).await;
                     match pair.purge_drafts(owner, &chosen, off).await {
-                        Ok(purged) => drafts += purged.len(),
-                        Err(_) => refused += 1,
+                        Ok(purged) => {
+                            for (id, _) in purged {
+                                let draft = before.iter().find(|draft| draft.id == id);
+                                let case = match draft {
+                                    Some(draft) if draft.deleted => "draft of the Trash",
+                                    Some(_) => "draft of a folder in the Trash",
+                                    None => "draft deleted before",
+                                };
+                                seen.add(case, 1);
+                            }
+                        }
+                        Err(refused) => seen.add(&refused.to_string(), 1),
                     }
                 }
                 13 => {
                     if let Some((owner, id)) = ids.choose(&mut random).cloned() {
                         let off = i64::from(random.gen_bool(0.2));
-                        expired += usize::from(pair.purge_expired(&owner, &id, off).await);
+                        let purged = pair.purge_expired(&owner, &id, off).await;
+                        seen.add(["not expired", "expired"][usize::from(purged)], 1);
                     }
                 }
                 _ => {
@@ -267,20 +272,44 @@ async fn drafts_and_folders_are_deleted_like_today_over_random_changes() {
                         .collect();
                     chosen.shuffle(&mut random);
                     chosen.truncate(3);
-                    removed += pair.purge_folders(&user, chosen).await.len();
+                    let asked = chosen.len();
+                    let [before, _] = pair.both(owner).await;
+                    let gone = pair.purge_folders(&user, chosen).await;
+                    seen.add("folder removed", gone.len());
+                    seen.add("folder kept", asked.saturating_sub(gone.len()));
+                    let left = |draft: &&DraftDocument| {
+                        let parent = draft.parent_id.as_ref();
+                        !draft.deleted && parent.is_some_and(|parent| gone.contains(parent))
+                    };
+                    let left = before.iter().filter(left).count();
+                    seen.add("draft left by its folder", left);
                 }
             }
             pair.agree(&what).await;
             if n % 40 == 39 {
-                pair = pair.restart().await;
+                pair = Box::pin(pair.restart()).await;
                 pair.agree(&what).await;
             }
         }
         pair.close().await;
         assert_eq!(native_purges(new.path()), "0");
     }
-    println!("{drafts} drafts, {expired} expired, {removed} folders, {refused} refused");
-    assert!(drafts > 5 && expired > 1 && removed > 5 && refused > 5);
+    seen.require(&[
+        "folder to the Trash",
+        "folder back",
+        "draft of the Trash",
+        "draft of a folder in the Trash",
+        "draft deleted before",
+        "Draft changed since Trash was opened; refresh and try again",
+        "Only unchanged items still in Trash can be deleted permanently",
+        "Provide between 1 and 500 draft targets",
+        "Invalid draft id",
+        "expired",
+        "not expired",
+        "folder removed",
+        "folder kept",
+        "draft left by its folder",
+    ]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
