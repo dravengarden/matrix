@@ -79,7 +79,10 @@ fn kind(error: &anyhow::Error) -> String {
     let plain = |word: &&str| word.bytes().all(|c| c.is_ascii_alphabetic() || c == b':');
     let words: Vec<_> = error.split_whitespace().filter(plain).collect();
     let digest = Sha256::digest(words.join(" "));
-    format!("unknown {:02x}{:02x}{:02x}", digest[0], digest[1], digest[2])
+    format!(
+        "unknown {:02x}{:02x}{:02x}",
+        digest[0], digest[1], digest[2]
+    )
 }
 /// What the session gets while it is copied, and is left for the gate.
 const NEW_ROWS: usize = 20;

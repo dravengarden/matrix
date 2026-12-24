@@ -218,15 +218,16 @@ runs the Claude workers.
 
 | | Move | Then |
 | --- | --- | --- |
-| 1 | The 5 smallest that ended, without a fork | Compare rows and pages, one restart of the Controller, compare again, 1 hour |
+| 1 | The 5 smallest that ended, without a fork | Compare rows and pages at once, and again after the next go-live. No restart only for this |
 | 2 | The others that ended, by Machine, 25 at a time | Compare after each run |
 | 3 | The Trash without the parents of living Claude forks | Compare. Restore one, read it, and put it back |
-| 4 | One parent of a living Claude fork | Its owner opens the beginning of the fork. Nothing is sent to it, 1 hour |
+| 4 | One parent of a living Claude fork | Compare the rows and pages of the parent, 1 hour |
 | 5 | The other parents | Compare |
 
 Almost every parent with a living fork is in the Trash, and those forks are Claude
 sessions. They stay in the main Store and only read their beginning from the ledger, so
-they come last.
+they come last, and each run of steps 4 and 5 needs the owner's word. Nothing there
+sends to a Claude session, wakes it or starts it.
 
 ### Stop
 
@@ -300,6 +301,9 @@ queue.
 - The owner's cancel or stop of a held session does not reach its worker.
 - An idle worker of an older release that does not say whether something runs in the
   background keeps its session in the main Store.
+- A hard death of the Controller between the marker of a context renewal and the
+  forgotten context completes the renewal, but does not record the old conversation for
+  deletion on its Machine. It is so for sessions in either place, and was before the move.
 
 # Queries of `events` and `transcript_anchors`
 
