@@ -1176,7 +1176,8 @@ Slice 4 exists and Slice 5 does not:
   It also ends the request of the first prompt in the queue, since a request passes a
   pause. A prompt that was on its way becomes unconfirmed: the lane does not send a
   prompt that its actor no longer takes for one that leaves, and one without a trace
-  becomes a draft. The same request again changes nothing, also when a person has
+  becomes a draft. The lane gives prompts of an earlier process back as certainly unsent;
+  for such a prompt that word does not count. The same request again changes nothing, also when a person has
   resumed since. If the pause cannot be stored, the session stays unavailable, and the
   next start asks again. If the requests cannot be read, all sessions of actors do.
 - The lane sends nothing for a session that is unavailable. Such a prompt counts as

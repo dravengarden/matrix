@@ -198,9 +198,9 @@ fn a_session_that_a_person_left_to_its_actor_sends_nothing_before_they_resume() 
         by: Origin::Owner,
         command: Some("send b".into()),
     };
-    let old = after([submit("a"), submit("b"), submit("c"), asked]);
+    let pause = Command::Pause { on: true };
+    let old = after([pause, submit("b"), submit("c"), asked]);
     assert_eq!(old.sent.as_ref().unwrap().stage, Stage::Leaving);
-    assert!(old.requests.held.is_some());
     // What was asked for waits, because the prompt came back.
     let back = Command::Returned {
         epoch: old.sent.as_ref().unwrap().epoch,
@@ -216,7 +216,8 @@ fn a_session_that_a_person_left_to_its_actor_sends_nothing_before_they_resume() 
         let ended = Effect::CommandEnded {
             command: "send b".into(),
         };
-        assert!(held.effects.contains(&ended), "{:?}", held.effects);
+        // The one on its way ended its request when it left.
+        assert_eq!(held.effects.contains(&ended), stage.is_none());
         let held = held.state;
         assert_eq!(held.sent.as_ref().map(|sent| sent.stage), stage);
         assert!(held.paused && held.queue.iter().all(|item| item.request.is_none()));

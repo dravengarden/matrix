@@ -20,7 +20,7 @@ use crate::server::session_actor::service::runs::SessionMoves;
 use crate::server::session_trash;
 use crate::session_rows::Gate as SessionGate;
 use crate::store::fixtures::leave_one_connection;
-use crate::store::preferences::faults::KILL_AT;
+use crate::store::preferences::faults::{KILL_AT, failing_at};
 
 /// The only Provider whose sessions may move.
 const CODEX: &str = "codex";
@@ -658,8 +658,7 @@ fn asks_to_pause(dir: &Path) -> bool {
 }
 
 fn is_paused(controller: &HubController) -> bool {
-    let info = controller.hub().session_info(MOVED).unwrap();
-    info.meta.paused
+    controller.hub().actor_view(MOVED).unwrap().paused
 }
 
 /// A person left a held session to its actor. It pauses once for that, also when
@@ -722,15 +721,9 @@ fn a_session_whose_actor_cannot_pause_is_unavailable_and_asks_again() {
     });
     gone(dir);
     ask_to_pause(dir, "7");
-    let change = |sql: &str| {
-        let db = Connection::open(dir.join("matrix.sqlite")).unwrap();
-        db.execute_batch(sql).unwrap();
-    };
-    let unreadable =
-        "UPDATE settings SET value=x'ff' WHERE key GLOB 'session_ledger:pause_actor:*'";
-    let unavailable = |why: &str| {
+    let unavailable = |why: &str, fails_at: &'static str| {
         process(async {
-            let controller = runs(dir, &machine).await;
+            let controller = failing_at(fails_at, runs(dir, &machine)).await;
             let reason = controller.hub().left_out_reason(MOVED).unwrap();
             assert!(reason.contains(why), "{reason}");
             assert!(asks_to_pause(dir));
@@ -740,11 +733,9 @@ fn a_session_whose_actor_cannot_pause_is_unavailable_and_asks_again() {
         gone(dir);
     };
     let readable = change_actor(dir, b"{");
-    unavailable("could not pause");
+    unavailable("could not pause", "");
     change_actor(dir, &readable);
-    change(unreadable);
-    unavailable("not running");
-    ask_to_pause(dir, "7");
+    unavailable("not running", "before the pauses are read");
     process(async {
         let controller = runs(dir, &machine).await;
         assert!(is_paused(&controller) && !asks_to_pause(dir));

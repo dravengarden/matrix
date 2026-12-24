@@ -94,6 +94,8 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Service<B, E> {
         let Some(store) = &state.store else {
             return Ok(Vec::new());
         };
+        #[cfg(any(test, feature = "test-support"))]
+        crate::store::preferences::faults::hit("before the pauses are read")?;
         let asked = store.actors_to_pause().await;
         let mut failed = Vec::new();
         for (session, request) in asked.context("read which actors have to pause")? {
