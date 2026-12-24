@@ -224,7 +224,9 @@ impl Store {
     async fn mark_session(&self, session_id: &str, mark: Option<&Mark>) -> Result<()> {
         let db = self.marks_in()?;
         let key = format!("{MARK}{session_id}");
-        let mut tx = sql::begin(&db.pool).await?;
+        // It reads first. A deferred transaction would fail at once when
+        // another connection writes in between.
+        let mut tx = sql::begin_with(&db.pool, "BEGIN IMMEDIATE").await?;
         let query = match mark {
             Some(mark) => {
                 // The start may write the first mark that this Store ever had.
@@ -264,7 +266,9 @@ impl Store {
         let (owner, before) = ask(ledger, session_id).await?;
         ensure!(owner == Owner::Hub, "an actor has this session already");
         let generation = before + 1;
-        let mut tx = sql::begin(&db.pool).await?;
+        // It reads first. A deferred transaction would fail at once when
+        // another connection writes in between.
+        let mut tx = sql::begin_with(&db.pool, "BEGIN IMMEDIATE").await?;
         session_fence::install(&mut tx).await?;
         let marked = sql::query(
             "INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT(key) DO NOTHING",

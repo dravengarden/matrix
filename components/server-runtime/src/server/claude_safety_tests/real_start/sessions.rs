@@ -100,8 +100,10 @@ async fn prepared(dir: &Path, machine: &Machine, paused: bool) {
     let draft = ("a draft".to_owned(), Some("draft".to_owned()));
     let caller = RequestCaller::Person;
     hub.add_draft(MOVED, draft.0, Vec::new(), draft.1, &caller);
-    assert_eq!(items(&controller)[1], waiting()[1]);
+    // They are shown when they are stored.
     assert!(hub.store_barrier().unwrap().await.unwrap().unwrap());
+    let there = [usize::from(paused), 1];
+    assert_eq!(items(&controller).map(|rows| rows.len()), there);
     controller.end(End::Release).await;
 }
 

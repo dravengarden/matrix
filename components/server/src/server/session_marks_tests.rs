@@ -275,7 +275,9 @@ async fn give_back(store: &crate::store::Store, ledger: &Ledger, dir: &Path) -> 
         let tx = db.transaction()?;
         let write =
             |db: &Connection| db.execute("UPDATE sessions SET queue=? WHERE id=?", [&queue, S]);
-        let refused = write(&tx).unwrap_err().to_string();
+        // Another value than an export before this one wrote.
+        let other = "UPDATE sessions SET queue='[]' WHERE id=?";
+        let refused = tx.execute(other, [S]).unwrap_err().to_string();
         assert!(refused.contains("has left the main Store"), "{refused}");
         let query = "DELETE FROM settings WHERE key=? RETURNING value";
         let mark: String = tx.query_row(query, [MARK], |row| row.get(0))?;
