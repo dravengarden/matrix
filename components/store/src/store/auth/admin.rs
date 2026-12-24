@@ -1,7 +1,7 @@
 //! The sign-ins of administrators and the invitations. They are in the settings of
-//! the main Store and do not move with the others, but a restore ends them as well. The main Store
-//! remembers which restores of both files they have survived, in the commit that
-//! ends them, so a crash in between changes nothing.
+//! the main Store and do not move with the others, but a restore ends them as well.
+//! The main Store remembers which restores of both files they have survived, in the
+//! commit that ends them, so a crash in between changes nothing.
 
 use anyhow::{Context as _, Result};
 use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior};

@@ -613,10 +613,7 @@ fn invited(host: &Host) -> bool {
         let query = format!("SELECT {what} FROM settings WHERE key='{REGISTRATION_SETTING}'");
         count(&host.main(), &query)
     };
-    assert_eq!(
-        of("value->>'$.enabled'='1' AND value->>'$.mode'='token'"),
-        1
-    );
+    assert_eq!(of("value->>'$.enabled'=1 AND value->>'$.mode'='token'"), 1);
     let left = of("json_array_length(value,'$.tokens')");
     assert!([0, 2].contains(&left), "{left}");
     left == 2
