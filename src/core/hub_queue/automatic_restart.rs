@@ -9,16 +9,19 @@ use stop::{Restart, Unasked};
 /// a failure row of its own and never the reason of the failure before it.
 pub(in crate::core) const HELD_DETAIL: &str = "The session failed again after an automatic restart. Its wakeups, scheduled drafts and notices wait until you send a message or retry.";
 
-/// Why a program's draft stays one.
-pub(in crate::core) const DRAFT_HELD: &str = "The session failed, and this scheduled prompt cannot start it again by itself. The draft is kept; send it yourself or retry the session.";
+/// Why a program's draft or queued prompt stays where it is.
+pub(in crate::core) const PROMPT_KEPT: &str = "The session failed, and this automatic prompt cannot start it again by itself. It is kept; send it yourself or retry the session.";
 
-/// A wakeup or a scheduled draft that came due.
-pub(super) fn is_timer(cmid: &str) -> bool {
-    cmid.starts_with(crate::agent_model::WAKEUP_PREFIX) || cmid.starts_with(SCHED_PREFIX)
+/// A wakeup or a scheduled draft that came due, or a program's retry of a
+/// prompt that nobody asked for.
+pub(in crate::core) fn is_timer(cmid: &str) -> bool {
+    cmid.starts_with(crate::agent_model::WAKEUP_PREFIX)
+        || cmid.starts_with(SCHED_PREFIX)
+        || retry::by_program(cmid)
 }
 
 /// A wakeup, a scheduled draft or a completion notice.
-fn is_unasked(cmid: &str) -> bool {
+pub(super) fn is_unasked(cmid: &str) -> bool {
     is_timer(cmid) || crate::agent_model::is_tracked_notice_cmid(cmid)
 }
 
@@ -116,6 +119,94 @@ impl Hub {
                 Unasked::Counted => !leaves(),
                 Unasked::Held => true,
             }
+    }
+
+    /// Whether `by`, who is not the owner, may not start with prompt `cmid`,
+    /// because the one start after the failure is used.
+    pub(in crate::core) fn refuses_start(
+        &self,
+        s: &Session,
+        cmid: Option<&str>,
+        by: &crate::prompt_origin::DeliveryOrigin,
+    ) -> bool {
+        !by.is_owner() && self.unasked(s, cmid) == Unasked::Held
+    }
+
+    /// Whether a program retries a prompt that nobody asked for. Such a retry
+    /// is decided on before anything prepares a worker for it.
+    pub fn retries_unasked(
+        &self,
+        session_id: &str,
+        caller: &crate::prompt_origin::RequestCaller,
+        resolved_original: Option<&(String, crate::prompt_origin::DeliveryOrigin)>,
+    ) -> bool {
+        let provider = self.inspect_session(session_id, |s| s.meta.provider == "claude-code");
+        if caller.is_person() || provider != Some(true) {
+            return false;
+        }
+        let queued = |id: Option<String>| {
+            let (queue, _) = self.queue_and_drafts(session_id, |_| true)?;
+            let mut rows = queue.into_iter();
+            rows.find(|row| id.as_ref().is_none_or(|id| row.id == *id))?
+                .cmid
+        };
+        let cmid = match self.plan_retry(session_id, caller, resolved_original.cloned()) {
+            Retry::Nothing => None,
+            Retry::SendHead => queued(None),
+            Retry::SendQueued(id) => queued(Some(id)),
+            Retry::Again { cmid, .. } => Some(cmid),
+        };
+        cmid.as_deref().is_some_and(is_unasked)
+    }
+
+    /// The end of the message ID of a retry by `caller` of the prompt `cmid`:
+    /// it tells for good that nobody asked for that prompt. A prompt that is
+    /// not known, or that follows the counted start, is taken for one.
+    pub(super) fn retry_mark(
+        &self,
+        s: &Session,
+        cmid: Option<&str>,
+        caller: &crate::prompt_origin::RequestCaller,
+    ) -> &'static str {
+        let program = !caller.is_person();
+        let unasked = cmid.map_or(program, |cmid| is_unasked(cmid) || retry::of_unasked(cmid));
+        let counted = || program && self.automatic_restart(&s.meta.id).is_some();
+        match (s.meta.provider == "claude-code", program) {
+            (true, true) if unasked || counted() => retry::BY_PROGRAM,
+            (true, false) if unasked => retry::BY_PERSON,
+            _ => "",
+        }
+    }
+
+    /// Whether a program may not send the queued prompt `row` now, one that
+    /// nobody asked for ([`Self::refuses_draft`]). The row stays as it is.
+    pub(in crate::core) fn refuses_send_now(
+        &self,
+        session_id: &str,
+        row: &str,
+        caller: &crate::prompt_origin::RequestCaller,
+        command: Option<&str>,
+        may_leave: bool,
+    ) -> bool {
+        let by = crate::prompt_origin::DeliveryOrigin::from_caller(caller);
+        let wired = may_leave && self.inner.dispatch_tx.lock().is_some();
+        let refused = self.inspect_session(session_id, |s| {
+            let row = s.queue.iter().find(|queued| queued.id == row)?;
+            let leaves = || wired && self.leaves_if_asked(session_id, s, row);
+            Some(self.refuses_draft(s, row, &by, leaves))
+        });
+        let refused = refused.flatten().unwrap_or(false);
+        if refused {
+            self.tell_prompt_kept(session_id, command);
+        }
+        refused
+    }
+
+    pub(in crate::core) fn tell_prompt_kept(&self, session_id: &str, command: Option<&str>) {
+        if let Some(command) = command {
+            self.command_result(session_id, command, CommandOutcome::Rejected, PROMPT_KEPT);
+        }
+        self.broadcast_error(Some(session_id.to_owned()), PROMPT_KEPT.to_owned());
     }
 
     /// The counted start reached its worker: another failure is a new one.

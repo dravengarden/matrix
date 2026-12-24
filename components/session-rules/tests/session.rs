@@ -1187,6 +1187,111 @@ fn a_program_that_sends_a_draft_of_a_timer_does_not_pass_the_hold() {
     }
 }
 
+/// To send a queued timer or notice now is the one start as well, or refused.
+#[test]
+fn a_program_that_sends_a_queued_automatic_prompt_now_does_not_pass_the_hold() {
+    let identity = Identity {
+        counts_restarts: true,
+        ..Identity::default()
+    };
+    let mut state = State::new(identity, Status::Crashed);
+    state.stop.failed = true;
+    state.paused = true;
+    for (id, kind) in [("a", Kind::Timer), ("b", Kind::Notice)] {
+        let queue = Command::Submit {
+            new: New { kind, ..new(id) },
+            origin: Some(Origin::Owner),
+            by: Origin::controller("draft"),
+            front: false,
+            managed: false,
+        };
+        state = decide(&state, queue).unwrap().state;
+    }
+    let send = |id: &str, by| Command::SendNow {
+        id: id.into(),
+        by,
+        command: Some("ask".into()),
+    };
+    let again = Command::Drain {
+        by: Drain::RepeatedRequest,
+        row: None,
+        revive: true,
+    };
+    // It leaves at once or stays.
+    let shut = Input {
+        facts: Facts {
+            open: false,
+            ..open()
+        },
+        command: send("b", Origin::Automation),
+    };
+    let shut = Session::decide(&state, shut, Now::from_unix_ms(1_000));
+    assert_eq!(shut, Err(Refusal::StartsFail));
+
+    let first = decide(&state, send("b", Origin::Automation)).unwrap();
+    assert_eq!(sends(&first), 1);
+    assert_eq!(first.state.restart.as_ref().unwrap().cmid, "c-b");
+    let state = decide(&first.state, Command::Delivered { epoch: 1 });
+    let mut state = state.unwrap().state;
+    for to in [Status::Starting, Status::Crashed] {
+        let status = Command::StatusChanged {
+            to,
+            reason: stop::Reason::Other,
+            by_restart: false,
+        };
+        state = decide(&state, status).unwrap().state;
+    }
+    let second = decide(&state, send("a", Origin::Automation));
+    assert_eq!(second, Err(Refusal::StartsFail));
+    let person = decide(&state, send("a", Origin::Owner)).unwrap();
+    assert_eq!((sends(&person), person.state.restart), (1, None));
+    // One that waited for its Machine is still the one of whoever asked.
+    state.queue[0].request = Some(matrix_session_rules::request::Request { command: None });
+    for (by, leaves) in [(Origin::Automation, 0), (Origin::Owner, 1)] {
+        state.queue[0].by = Some(by);
+        assert_eq!(state.holds_unasked_head(), leaves == 0);
+        assert_eq!(sends(&decide(&state, again.clone()).unwrap()), leaves);
+    }
+}
+
+/// A program's retry of a timer comes as a timer, and is a start as well.
+#[test]
+fn a_program_that_retries_an_automatic_prompt_does_not_pass_the_hold() {
+    let identity = Identity {
+        counts_restarts: true,
+        ..Identity::default()
+    };
+    let mut state = State::new(identity, Status::Crashed);
+    state.stop.failed = true;
+    let retry = |id: &str, kind, by| Command::SubmitFirst {
+        new: New { kind, ..new(id) },
+        origin: Some(Origin::Owner),
+        by,
+        now: true,
+    };
+    let first = decide(&state, retry("a", Kind::Timer, Origin::Automation)).unwrap();
+    assert_eq!(sends(&first), 1);
+    assert_eq!(first.state.restart.as_ref().unwrap().cmid, "c-a");
+    let mut state = decide(&first.state, Command::Delivered { epoch: 1 });
+    for to in [Status::Starting, Status::Crashed] {
+        let status = Command::StatusChanged {
+            to,
+            reason: stop::Reason::Other,
+            by_restart: false,
+        };
+        state = decide(&state.unwrap().state, status);
+    }
+    let state = state.unwrap().state;
+    let second = decide(&state, retry("b", Kind::Timer, Origin::Automation));
+    assert_eq!(second, Err(Refusal::StartsFail));
+    for (kind, by) in [
+        (Kind::Timer, Origin::Owner),
+        (Kind::Prompt, Origin::Automation),
+    ] {
+        assert_eq!(sends(&decide(&state, retry("b", kind, by)).unwrap()), 1);
+    }
+}
+
 /// They wait for the session that took over, whoever asks for the queue.
 #[test]
 fn notices_of_a_session_that_was_taken_over_stay() {
