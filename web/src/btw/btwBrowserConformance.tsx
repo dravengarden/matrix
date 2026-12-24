@@ -83,7 +83,7 @@ export async function runBtwBrowserConformance() {
     click("button");
     await pause();
     check(
-      document.activeElement?.matches('textarea[aria-label="BTW question"]'),
+      document.activeElement?.matches('textarea[aria-label="Side question"]'),
       "direct Insert focus",
     );
     check(getTopDesktopFocusLayer()?.kind === "popup", "registered popup");
@@ -122,23 +122,45 @@ export async function runBtwBrowserConformance() {
         </SurfaceScope>,
       ),
     );
-    click('button[aria-label="Ask BTW"]');
+    click('button[aria-label="Ask a side question"]');
     await pause();
-    const sheet = document.querySelector<HTMLElement>("[data-detent-sheet]:has([data-btw-header])");
-    check(
-      sheet && Math.abs(sheet.offsetHeight - innerHeight * 0.58) < 4,
-      "raised sheet height " + sheet?.offsetHeight,
+    const sheet = document.querySelector<HTMLElement>(
+      '[role="dialog"][aria-label="Side question"]',
     );
+    check(sheet, "mobile sheet");
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    check(sheet.offsetHeight < innerHeight * 0.9, "conversation stays visible above the sheet");
     check(
       sheet.querySelector<HTMLElement>("[data-btw-body]")!.clientHeight > 0,
       "sheet answer is visible",
     );
-    flushSync(() => sheet.querySelector<HTMLButtonElement>("[data-btw-header] button")?.click());
-    check(Math.abs(sheet.offsetHeight - innerHeight * 0.88) < 4, "expanded sheet height");
-    flushSync(() => patchBtw(id, { draft: "kept" }));
-    flushSync(() => sheet.querySelector<HTMLButtonElement>('[aria-label="Minimize BTW"]')?.click());
-    check(getBtw(id)?.minimized && getBtw(id)?.draft === "kept", "dismiss preserves question");
-    check(frames.length === 2, "minimize never discards");
+    const failed = { question: "failed question", message: "Sign in again." };
+    flushSync(() => patchBtw(id, { draft: "kept", failed }));
+    check(sheet.textContent?.includes(failed.question), "failed question stays visible");
+    const retry = [...sheet.querySelectorAll("button")].find((b) => b.textContent === "Retry");
+    check(retry, "Retry beside the failed question");
+    flushSync(() => retry.click());
+    flushSync(() => retry.click());
+    check(
+      frames.filter((frame) => frame.type === "btw_ask").length === 2,
+      "Retry sends the question once",
+    );
+    flushSync(() => patchBtw(id, { activeRequest: null }));
+    const close = sheet.querySelector<HTMLButtonElement>('button[aria-label="Close"]');
+    check(close, "close button");
+    const target = close.getBoundingClientRect();
+    check(
+      target.width >= 44 &&
+        target.height >= 44 &&
+        close.contains(
+          document.elementFromPoint(target.x + target.width / 2, target.y + target.height / 2),
+        ),
+      "close button is a visible 44px target",
+    );
+    flushSync(() => close.click());
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    check(getBtw(id)?.minimized && getBtw(id)?.draft === "kept", "close preserves the question");
+    check(frames.length === 3, "closing never discards");
   } finally {
     root.unmount();
     host.remove();

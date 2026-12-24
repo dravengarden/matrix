@@ -25,11 +25,15 @@
     "call:record_browser_share_revocation": 1
   },
   "components/server-accounts/src/server/provider_accounts/controls.rs": {
+    "call:put_back_account_control": 1,
     "call:set_account_state": 1,
     "ordering:sessions": 4,
     "setting:SESSION_UNCERTAIN_EFFECT_ACK_PREFIX": 1
   },
   "components/server-accounts/src/server/provider_accounts/controls/claude.rs": {
+    "ordering:sessions": 1
+  },
+  "components/server-accounts/src/server/provider_accounts/controls/claude_restore.rs": {
     "ordering:sessions": 1
   },
   "components/server-accounts/src/server/provider_accounts/controls/logout.rs": {
@@ -663,14 +667,19 @@
   "components/server-runtime/src/server/home_domains.rs": {
     "call:move_catalog": 1,
     "call:move_experiments": 1,
-    "call:move_receipts": 1
+    "call:move_receipts": 1,
+    "call:settle_catalog": 1
   },
   "components/server-runtime/src/server/library.rs": {
     "call:begin_archive": 1,
     "call:begin_restore": 1,
+    "call:delete_drafts": 1,
     "call:set_order": 1,
     "call:settle_library": 1,
-    "ordering:folders": 5
+    "ordering:folders": 7
+  },
+  "components/server-runtime/src/server/library/removals.rs": {
+    "ordering:folders": 2
   },
   "components/server-runtime/src/server/library/transfers.rs": {
     "call:commit_durable_draft_transfer": 2,
@@ -768,6 +777,11 @@
     "call:record_ambiguous_notice_claim": 1,
     "call:remove_trusted_queued_by_cmid": 1,
     "call:retire_irrecoverable_dispatch_unconfirmed": 1,
+    "ordering:pending_commit_lock": 1
+  },
+  "components/server-runtime/src/server/managed_calls/notice_delivery/unanswered.rs": {
+    "call:mark_call_notice_unknown_if": 1,
+    "call:remove_queued_by_cmid": 1,
     "ordering:pending_commit_lock": 1
   },
   "components/server-runtime/src/server/managed_calls/runner.rs": {
@@ -888,7 +902,7 @@
     "call:update_pinned_doc_placement": 1
   },
   "components/server-runtime/src/server/pinned_docs/folders.rs": {
-    "call:clear_sidebar_folder_for_pinned_docs": 1,
+    "call:clear_sidebar_folder_for_pinned_docs": 2,
     "call:replace_session_folders": 1,
     "call:sync_value": 1
   },
@@ -1103,6 +1117,7 @@
   },
   "components/server-runtime/src/server/startup_restore/ledger.rs": {
     "call:observe_origin": 1,
+    "call:restore_pause": 1,
     "call:settle_transcript_marks": 1
   },
   "components/server-runtime/src/server/startup_restore/residency.rs": {
@@ -1221,7 +1236,6 @@
     "call:mark_workflow_cancelling": 1,
     "call:mark_workflow_target_cleanup_confirmed": 1,
     "call:mark_workflow_target_purged": 1,
-    "call:release_stale_workflow_notice_claim": 1,
     "call:settle_workflow_terminal": 1
   },
   "components/server-runtime/src/server/workflows/rpc.rs": {
@@ -1290,6 +1304,7 @@
     "setting:SESSION_LIMITS_SETTING": 3,
     "setting:SESSION_MCP_BINDINGS_PREFIX": 3,
     "setting:SESSION_MCP_DEFAULT_PREFIX": 3,
+    "setting:SESSION_OUTPUT_PAUSE_PREFIX": 3,
     "setting:SESSION_OWNER_TURN_LOST_PREFIX": 3,
     "setting:SESSION_PENDING_UNDELIVERED_NOTICES_PREFIX": 3,
     "setting:SESSION_PROVIDER_AUTH_RECOVERY_PREFIX": 3,
@@ -1334,8 +1349,6 @@
     "ordering:folders": 1
   },
   "components/store/src/store.rs": {
-    "call:add_cache_keepalive": 1,
-    "call:add_row": 3,
     "call:clear_conversation": 1,
     "call:delete_user": 1,
     "call:insert_session_idempotent": 1,
@@ -1357,8 +1370,12 @@
     "sql:update:sessions": 12
   },
   "components/store/src/store/account_controls.rs": {
-    "sql:insert_into:provider_account_controls": 1,
+    "sql:delete_from:provider_account_restores": 1,
+    "sql:delete_from:provider_account_unobserved_files": 1,
+    "sql:insert_into:provider_account_controls": 2,
     "sql:insert_into:provider_account_fences": 2,
+    "sql:insert_into:provider_account_restores": 1,
+    "sql:insert_into:provider_account_unobserved_files": 1,
     "sql:update:provider_account_fences": 1
   },
   "components/store/src/store/account_reset_schedules.rs": {
@@ -1387,6 +1404,7 @@
   },
   "components/store/src/store/agents/home/copy.rs": {
     "call:put_catalog": 1,
+    "call:put_position": 2,
     "call:record_approval": 1,
     "call:record_audit": 1,
     "call:repair_catalog": 2,
@@ -1397,6 +1415,9 @@
     "call:put_main_catalog": 1,
     "call:repair_catalog": 1,
     "call:repair_main_catalog": 1
+  },
+  "components/store/src/store/agents/home/restored.rs": {
+    "call:repair_catalog": 1
   },
   "components/store/src/store/agents/replacement.rs": {
     "call:commit_catalog": 1,
@@ -1586,7 +1607,7 @@
     "sql:insert_into:settings": 1
   },
   "components/store/src/store/ledger_place.rs": {
-    "call:set_moved_mark": 8,
+    "call:set_moved_mark": 9,
     "call:write_main": 1
   },
   "components/store/src/store/library/documents.rs": {
@@ -1595,7 +1616,14 @@
   "components/store/src/store/library/documents/transfers.rs": {
     "ordering:folders": 1
   },
+  "components/store/src/store/library/folder_only.rs": {
+    "call:move_draft": 1,
+    "ordering:folders": 4
+  },
   "components/store/src/store/library/folders.rs": {
+    "ordering:folders": 2
+  },
+  "components/store/src/store/library/import.rs": {
     "ordering:folders": 2
   },
   "components/store/src/store/library/place.rs": {
@@ -1604,6 +1632,12 @@
     "call:set_main_workspace_order": 4,
     "call:set_order": 2,
     "ordering:sessions": 3
+  },
+  "components/store/src/store/library/purge.rs": {
+    "ordering:folders": 4
+  },
+  "components/store/src/store/library/removal.rs": {
+    "ordering:folders": 10
   },
   "components/store/src/store/library/rows.rs": {
     "ordering:folders": 1,
@@ -2126,8 +2160,14 @@
   "components/store/src/store/turn_cache_facts/turns.rs": {
     "call:write_turn_cache_fact": 4
   },
-  "components/store/src/store/usage_execution.rs": {
+  "components/store/src/store/usage/execution.rs": {
     "call:set_usage_execution_machine": 2
+  },
+  "components/store/src/store/usage/postgres.rs": {
+    "call:add_row": 3
+  },
+  "components/store/src/store/usage/totals.rs": {
+    "call:add_cache_keepalive": 1
   },
   "components/store/src/store/worker_tasks.rs": {
     "call:observe_current_worker_tasks": 1,
@@ -2600,6 +2640,13 @@
     "ordering:sessions": 1,
     "store_write:Moved": 1
   },
+  "src/core/output_pause.rs": {
+    "call:mark_pause": 4,
+    "call:set_setting": 2,
+    "call:set_status": 1,
+    "ordering:sessions": 2,
+    "setting:SESSION_OUTPUT_PAUSE_PREFIX": 1
+  },
   "src/core/owner_turn_loss.rs": {
     "call:commit_setting_locked": 1,
     "ordering:sessions": 2,
@@ -2612,6 +2659,7 @@
     "setting:SESSION_CONTINUED_FROM_PREFIX": 1,
     "setting:SESSION_CREATED_BY_PREFIX": 1,
     "setting:SESSION_FORK_PREFIX": 1,
+    "setting:SESSION_OUTPUT_PAUSE_PREFIX": 1,
     "setting:SESSION_SIDEBAR_DETACHED_PREFIX": 1,
     "setting:SESSION_SPAWNED_FROM_PREFIX": 1,
     "setting:SESSION_SUBAGENT_PARENT_PREFIX": 1,
@@ -2998,6 +3046,7 @@
   },
   "src/supervisor/session_lifecycle.rs": {
     "call:clear_automation_dispatch_token": 1,
+    "call:clear_pending": 1,
     "call:set_status": 1,
     "call:update_session_cwd": 1
   },

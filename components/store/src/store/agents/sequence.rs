@@ -1431,9 +1431,9 @@ mod tests {
                 "store/portolan/routes.rs",
                 // The revision that a new session is bound to.
                 "store/session_agents.rs",
-                // The agent that a shortlist or a custom endpoint is for.
+                // The agent that a shortlist or a tool grant is for.
                 "store/supply.rs",
-                "store/supply/extensions.rs",
+                "store/supply/tool_grants.rs",
             ]
         );
     }

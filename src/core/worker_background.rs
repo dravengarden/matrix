@@ -74,9 +74,14 @@ impl Session {
 }
 
 impl Hub {
-    /// Pin evidence for the exact worker currently projected by the Hub.
+    /// Pin evidence for the exact worker currently projected by the Hub. While
+    /// its output is not taken, what the worker does is unknown, so whatever
+    /// looks for an idle one passes it by.
     #[must_use]
     pub fn worker_pins(&self, session_id: &str) -> Option<u32> {
+        if self.output_is_behind(session_id) {
+            return None;
+        }
         self.inner
             .sessions
             .lock()

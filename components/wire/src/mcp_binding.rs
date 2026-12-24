@@ -354,7 +354,7 @@ mod relay_tests {
 
     #[test]
     fn relay_inputs_cannot_supply_profiles_or_unbounded_messages() {
-        let input = json!({"binding":"acme","epoch":"a".repeat(32),"action":{"kind":"open"}});
+        let input = json!({"binding":"suger","epoch":"a".repeat(32),"action":{"kind":"open"}});
         serde_json::from_value::<RelayRequest>(input.clone())
             .unwrap()
             .validate()
@@ -363,7 +363,7 @@ mod relay_tests {
         injected["profile"] = json!({"execution_machine":"other"});
         assert!(serde_json::from_value::<RelayRequest>(injected).is_err());
         let request = RelayRequest {
-            binding: "acme".into(),
+            binding: "suger".into(),
             epoch: "a".repeat(32),
             action: RelayAction::Request {
                 handle: format!("relay-{}", "a".repeat(32)),
@@ -542,8 +542,8 @@ mod launch_plan_tests {
             schema: 1,
             command: "/bin/cowboy".into(),
             bindings: vec![NativeLaunchBinding {
-                name: "acme".into(),
-                descriptor: "/private/acme.json".into(),
+                name: "suger".into(),
+                descriptor: "/private/suger.json".into(),
             }],
         };
         assert!(plan.validate().is_ok());

@@ -28,8 +28,8 @@ use crate::server::background_jobs::moved_lane;
 use crate::server::capability_exposure::test_support::{Fixture, OWNER_ID};
 use crate::server::persistence_lifetime::moved_output;
 use crate::server::{
-    background_jobs, client_ws, peer_notices, provider_accounts, restore_hub_from_store,
-    send_delivery, session_maintenance, startup_tasks,
+    MACHINE_RECONNECT_SWEEP_INTERVAL, background_jobs, client_ws, peer_notices, provider_accounts,
+    restore_hub_from_store, send_delivery, session_maintenance, startup_restore, startup_tasks,
 };
 
 const SERVICE: &str = "svc-c1a0de5afe00000000000000000000c1";
@@ -80,6 +80,7 @@ pub(super) struct HubController {
     dispatcher: JoinHandle<()>,
     scheduler: JoinHandle<()>,
     writer: JoinHandle<()>,
+    reconciler: Option<JoinHandle<()>>,
 }
 
 impl HubController {
@@ -142,7 +143,10 @@ impl HubController {
         let mut lane = None;
         if let Some(Transcripts { home, record }) = &gate.transcripts {
             store.locate_transcripts(home.clone()).await.unwrap();
-            store.settle_transcript_marks().await.unwrap();
+            // As the real start, which goes on without the ledger.
+            if let Err(error) = store.settle_transcript_marks().await {
+                tracing::error!(error = %format!("{error:#}"), "the marks are not settled");
+            }
             let (reports, told) = mpsc::unbounded_channel();
             lane = Some(moved_lane::LaneConfig {
                 record: Arc::clone(record),
@@ -192,12 +196,13 @@ impl HubController {
             startup_tasks::start_scheduler(&hub, Some(&store), &state.runtime_health).await;
         provider_accounts::controls::start(&state.accounts);
         session_maintenance::start(state);
+        startup_restore::spawn_history_recovery(&hub, Some(&store), &shutdown);
         let dispatcher = tokio::spawn(background_jobs::run_dispatcher(
             Arc::clone(state),
             requests,
             shutdown,
         ));
-        let controller = Self {
+        let mut controller = Self {
             fixture,
             machine: machine.clone(),
             stop,
@@ -205,9 +210,17 @@ impl HubController {
             dispatcher,
             scheduler,
             writer,
+            reconciler: None,
         };
         controller.attach().await;
         hub.finalize_runtime_reconciliation();
+        controller.reconciler = Some(tokio::spawn(async move {
+            // A session without its history is judged once that is there.
+            while hub.runtime_reconciliation_pending() {
+                tokio::time::sleep(MACHINE_RECONNECT_SWEEP_INTERVAL).await;
+                hub.finalize_runtime_reconciliation();
+            }
+        }));
         controller
     }
 
@@ -474,6 +487,12 @@ impl Controller for HubController {
         login::sign_in_again(self.fixture.state.store.as_ref().unwrap()).await;
     }
 
+    async fn lose_holds(&self) {
+        let store = self.fixture.state.store.as_ref().unwrap();
+        let lose = "DELETE FROM provider_account_controls";
+        store.execute_for_test(lose).await.unwrap();
+    }
+
     async fn begin_sign_in(&self) -> login::Started {
         login::begin_again(self.fixture.state.store.as_ref().unwrap()).await
     }
@@ -635,9 +654,10 @@ impl Controller for HubController {
             let info = hub.session_info(&session.id).unwrap();
             let log = hub.snapshot(&session.id).map(|(log, _)| log);
             lines.push(format!(
-                "{} {:?} queued {} drafts {} waits {:?} log {:?}",
+                "{} {:?} {:?} queued {} drafts {} waits {:?} log {:?}",
                 session.id,
                 info.meta.status,
+                info.meta.history_unavailable,
                 info.queue_count,
                 info.drafts_count,
                 info.meta.resource_wait,
@@ -648,6 +668,11 @@ impl Controller for HubController {
                     .collect::<Vec<_>>()
             ));
         }
+        let pump = |machine: &str| {
+            let runtime = self.fixture.state.runtime_router.runtime(machine)?;
+            Some(format!("{:?}", runtime.pump_progress()))
+        };
+        lines.extend(pump(MACHINE));
         // A refused dispatch says why here.
         let store = self.fixture.state.store.as_ref().unwrap();
         lines.push(format!("{:?}", store.runtime_incidents(3).await));
@@ -656,6 +681,9 @@ impl Controller for HubController {
 
     async fn end(self, how: End) {
         let router = &self.fixture.state.runtime_router;
+        if let Some(reconciler) = &self.reconciler {
+            reconciler.abort();
+        }
         match how {
             End::Crash => {
                 self.writer.abort();

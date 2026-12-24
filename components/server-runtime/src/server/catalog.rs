@@ -50,7 +50,7 @@ impl RustActor for CatalogActor {
     ) -> Result<Option<Rows>> {
         match input {
             ActorInput::Command(Order::Write(_)) => Rows::read(db, owner(call)?).map(Some),
-            ActorInput::Command(Order::Settled { .. }) => Ok(None),
+            ActorInput::Command(Order::Settled { .. } | Order::Finished) => Ok(None),
             ActorInput::Delivered(_) => bail!("a catalog takes no messages"),
         }
     }
@@ -69,6 +69,7 @@ impl RustActor for CatalogActor {
         let state = state.unwrap_or_default();
         let write = match order {
             Order::Write(write) => write,
+            Order::Finished => return Ok(Decision::keep(Reply::Settled)),
             Order::Settled { write } => {
                 let mut decision = Decision::change(state, Reply::Settled);
                 decision.rows = Some(Box::new(move |home, _| {
@@ -87,7 +88,7 @@ impl RustActor for CatalogActor {
         decision.rows = Some(Box::new(move |home, _| {
             home.core::<CatalogTables, _>(|tx| {
                 after.store(&before, tx, &owner)?;
-                rows::owe(tx, &owner, &write)
+                rows::owe(tx, &owner, &write, &after)
             })
         }));
         Ok(decision)
@@ -140,6 +141,14 @@ impl CatalogCommands for Catalogs {
                 write: write.into(),
             },
         );
+        Box::pin(async { answer.await.map(drop) })
+    }
+
+    fn finished(&self, owner: &str) -> Pin<Box<dyn Future<Output = Result<()>> + Send>> {
+        // An actor's lane goes to the next turn only after the commit, also
+        // when the caller has gone. A turn that had to wait and whose caller
+        // has gone never runs.
+        let answer = self.order(owner, Order::Finished);
         Box::pin(async { answer.await.map(drop) })
     }
 }

@@ -31,6 +31,8 @@ struct Fake {
     models: parking_lot::Mutex<HashMap<String, String>>,
     /// `accounts.quota_holds` switched off.
     limit_only: AtomicBool,
+    /// `accounts.hold_after_restore` switched on.
+    hold_after_restore: AtomicBool,
     /// The time the controls see; the real clock when unset.
     clock: parking_lot::Mutex<Option<i64>>,
     /// The account's last usage observation's `rate_limits`.
@@ -73,6 +75,9 @@ impl Env for Fake {
     }
     fn quota_holds_enforced(&self) -> bool {
         !self.limit_only.load(Ordering::Relaxed)
+    }
+    fn hold_after_restore(&self) -> bool {
+        self.hold_after_restore.load(Ordering::Relaxed)
     }
     fn now_ms(&self) -> i64 {
         self.clock.lock().unwrap_or_else(now_ms)
@@ -798,9 +803,11 @@ async fn the_first_dispatch_after_a_rate_limit_ends_resumes_the_account() {
 }
 
 mod logout_tests;
+mod lost_row_tests;
 mod outage_tests;
 mod quota_hold_tests;
 mod rate_limit_tests;
+mod restore_tests;
 
 #[tokio::test]
 async fn the_account_card_shows_the_newest_plan_its_sessions_reported() {

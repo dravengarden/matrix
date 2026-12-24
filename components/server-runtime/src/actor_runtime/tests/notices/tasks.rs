@@ -165,7 +165,7 @@ fn begin_as(session: &str, operation: &str, args: &str) -> Begin {
         session: session.into(),
         owner: "owner".into(),
         account: String::new(),
-        machine: "hawk".into(),
+        machine: "host-b".into(),
         operation: operation.into(),
         args_hash: args.into(),
         clear_generation: 0,
@@ -283,10 +283,10 @@ impl Pair {
         let asked = self
             .host
             .ledger()
-            .read(|db| task_rows::to_reconcile(db, "hawk"))?;
+            .read(|db| task_rows::to_reconcile(db, "host-b"))?;
         assert!(asked.iter().all(|record| record.command_id != id));
         let missing = Task::Missing {
-            machine: "hawk".into(),
+            machine: "host-b".into(),
         };
         self.say(id, missing).await?;
         run_starts(&self.host, self.machine.clone()).await?;
@@ -412,7 +412,11 @@ impl Pair {
 }
 
 fn anything(rng: &mut StdRng, step: usize, id: &str) -> Task {
-    let machine = if rng.gen_bool(0.9) { "hawk" } else { "falcon" };
+    let machine = if rng.gen_bool(0.9) {
+        "host-b"
+    } else {
+        "host-a"
+    };
     let machine = machine.to_owned();
     let because = if rng.gen_bool(0.5) {
         Because::Read
@@ -440,7 +444,7 @@ fn anything(rng: &mut StdRng, step: usize, id: &str) -> Task {
             }
         }
         6 => Task::Missing {
-            machine: "hawk".into(),
+            machine: "host-b".into(),
         },
         7 => Task::Stopped {
             reason: "session_cleared".into(),
@@ -525,7 +529,7 @@ async fn a_command_starts_once_or_never() -> Result<()> {
     for (n, before) in [
         Task::Stop,
         Task::Missing {
-            machine: "hawk".into(),
+            machine: "host-b".into(),
         },
     ]
     .into_iter()
@@ -591,7 +595,7 @@ fn the_caller_sees_no_more_than_the_record() {
                 session_id: "s".into(),
                 owner_user_id: "owner".into(),
                 provider_account_id: String::new(),
-                target_machine_id: "hawk".into(),
+                target_machine_id: "host-b".into(),
                 operation_id: "o".into(),
                 args_hash: "a".into(),
                 expected_clear_generation: None,

@@ -11,7 +11,7 @@ use tokio::sync::{mpsc, watch};
 
 use crate::account_controls::AccountState;
 use crate::acp::AgentCommand;
-use crate::core::{Outbound, Status};
+use crate::core::Outbound;
 use crate::machine_protocol::workflow::{
     Command as MachineWorkflowCommand, DEFAULT_LEASE_TTL_MS, ReconcileEntry,
     Response as MachineWorkflowResponse,
@@ -24,6 +24,7 @@ use crate::store::workflows::{
 };
 
 use super::super::AppState;
+use super::super::managed_calls::settle_unanswered_notice;
 use super::super::subagents::confirmed_session_mode;
 use super::rpc::{on_child_turn_end_committed, recover_committed_turn_end_for_agent};
 use super::spawn::cleanup_workflow_agent;
@@ -34,11 +35,13 @@ use super::{
     submit_workflow_notice_if_enqueued,
 };
 
+#[cfg(test)]
+mod notice_tests;
+
 const RECONCILE_INTERVAL: Duration = Duration::from_secs(10);
 const HEARTBEAT_LEASE_INTERVAL: Duration = Duration::from_secs(45);
 const NOTICE_PAGE_SIZE: i64 = 100;
 const IN_FLIGHT_START_GRACE_MS: i64 = 20_000;
-const STALE_NOTICE_CLAIM_MS: i64 = 60_000;
 const ORPHAN_PENDING_RPC_AGE_MS: i64 = 30_000;
 const FULL_MANIFEST_SWEEP_EVERY_TICKS: u64 = 6;
 const TARGET_PURGE_BATCH_LIMIT: i64 = 50;
@@ -321,44 +324,6 @@ async fn reconcile_once_with_sweep(state: &Arc<AppState>, full_manifest_sweep: b
     purge_confirmed_target_workflows(state, store, now).await;
 }
 
-/// Whether the transcript shows the notice, `None` when it cannot be read.
-async fn notice_already_echoed_durably(
-    store: &crate::store::Store,
-    parent_session_id: &str,
-    notice_text: &str,
-) -> Option<bool> {
-    const PAGE_SIZE: i64 = 500;
-    let mut cursor = 0i64;
-    loop {
-        let rows = store
-            .durable_session_events_after(parent_session_id, cursor, PAGE_SIZE)
-            .await
-            .ok()?;
-        let count = i64::try_from(rows.len()).unwrap_or(0);
-        if rows.is_empty() {
-            return Some(false);
-        }
-        for (seq, payload) in rows {
-            cursor = seq;
-            if payload.get("kind").and_then(serde_json::Value::as_str) == Some("update")
-                && payload
-                    .pointer("/update/sessionUpdate")
-                    .and_then(serde_json::Value::as_str)
-                    == Some("user_message_chunk")
-                && payload
-                    .pointer("/update/content/text")
-                    .and_then(serde_json::Value::as_str)
-                    == Some(notice_text)
-            {
-                return Some(true);
-            }
-        }
-        if count < PAGE_SIZE {
-            return Some(false);
-        }
-    }
-}
-
 async fn reconcile_notices_and_agents(
     state: &Arc<AppState>,
     store: &crate::store::Store,
@@ -419,7 +384,8 @@ async fn recover_notices(state: &Arc<AppState>, store: &crate::store::Store, now
         }
     }
 
-    // 2. Dispatch unsettled `enqueued` workflow notices and recover stale claims (H19).
+    // 2. Dispatch unsettled `enqueued` workflow notices. One that was handed over
+    //    is never sent again; without an answer it ends `unknown` (H19).
     let mut after: Option<(i64, String)> = None;
     loop {
         let cursor = after.as_ref().map(|(ms, id)| (*ms, id.as_str()));
@@ -443,37 +409,21 @@ async fn recover_notices(state: &Arc<AppState>, store: &crate::store::Store, now
                     &notice.completion_id,
                 )
                 .await;
-            } else if let Some(started_ms) = notice.dispatch_started_at_ms
-                && now.saturating_sub(started_ms) >= STALE_NOTICE_CLAIM_MS
+            } else if let Err(error) = settle_unanswered_notice(
+                &state.hub,
+                store,
+                &notice.parent_session_id,
+                &notice.completion_id,
+                now,
+            )
+            .await
             {
-                let parent_idle = state
-                    .hub
-                    .session_info(&notice.parent_session_id)
-                    .is_some_and(|info| {
-                        !info.meta.closing && !matches!(info.meta.status, Status::Busy)
-                    });
-                if parent_idle
-                    && notice_already_echoed_durably(
-                        store,
-                        &notice.parent_session_id,
-                        &notice.notice_text,
-                    )
-                    .await
-                        == Some(false)
-                    && matches!(
-                        store
-                            .release_stale_workflow_notice_claim(&notice.completion_id, now)
-                            .await,
-                        Ok(true)
-                    )
-                {
-                    submit_workflow_notice_if_enqueued(
-                        state,
-                        &notice.parent_session_id,
-                        &notice.completion_id,
-                    )
-                    .await;
-                }
+                tracing::warn!(
+                    parent = %notice.parent_session_id,
+                    completion_id = %notice.completion_id,
+                    error = format!("{error:#}"),
+                    "unanswered workflow notice cannot be settled yet"
+                );
             }
         }
         if i64::try_from(page.len()).unwrap_or(0) < NOTICE_PAGE_SIZE {

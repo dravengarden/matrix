@@ -33,6 +33,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 mod claude;
 mod claude_pace;
+mod claude_restore;
 mod dispatch;
 pub mod http;
 mod logout;
@@ -45,6 +46,7 @@ pub use claude::{
     RunTurn, cut_off, hold_reason as claude_hold, machine_connects, refusal_recorder, run_turn,
     send_gate, start_wait,
 };
+pub use claude_restore::files_observed;
 pub use dispatch::{before_dispatch, handoff};
 pub use quota::{
     ConfirmedQuotaHold, QuotaHoldCheck, account_has_active_issue, account_is_stopped,
@@ -82,6 +84,11 @@ pub trait Env: Send + Sync + 'static {
     /// Off, the durable limit alone does.
     fn quota_holds_enforced(&self) -> bool {
         true
+    }
+    /// Whether a restored database holds the Claude accounts
+    /// (`accounts.hold_after_restore`).
+    fn hold_after_restore(&self) -> bool {
+        false
     }
     fn now_ms(&self) -> i64 {
         now_ms()
@@ -199,6 +206,12 @@ impl Env for AppEnv {
         self.0
             .service_config
             .get(&crate::config::schema::ACCOUNT_QUOTA_HOLDS)
+    }
+
+    fn hold_after_restore(&self) -> bool {
+        self.0
+            .service_config
+            .get(&crate::config::schema::ACCOUNT_HOLD_AFTER_RESTORE)
     }
 
     fn portable_machines(&self, account: &str) -> Result<Vec<String>, &'static str> {
@@ -427,6 +440,7 @@ pub struct Cache {
     /// account's dispatches and revivals wait for them (fail closed).
     pending_signals: parking_lot::Mutex<HashMap<String, usize>>,
     claude_paces: claude::Paces,
+    restore: claude_restore::Restore,
     /// Serializes this process's control writers (state, admission, logout)
     /// with every dispatch's eligibility check and handoff.
     writes: Arc<tokio::sync::Mutex<()>>,
@@ -441,11 +455,21 @@ pub struct Cache {
     loads_started: AtomicU64,
     load_applied: parking_lot::Mutex<u64>,
     loaded: AtomicBool,
+    /// The last load had no row for an account that had one.
+    rows_lost: AtomicBool,
 }
 
 impl Cache {
     fn control(&self, account: &str) -> Option<Control> {
         self.controls.read().get(account).cloned()
+    }
+
+    async fn blocked(&self, store: &Store, account: &str) -> Result<bool, &'static str> {
+        let stored = store.account_control(account).await;
+        Ok(stored
+            .map_err(|_| "unavailable")?
+            .or_else(|| self.control(account))
+            .is_some_and(|control| control.state == AccountState::Blocked))
     }
 
     fn account_fences(&self, account: &str) -> Vec<Fence> {
@@ -496,15 +520,14 @@ pub async fn stall_writes(state: &AppState) -> tokio::sync::OwnedMutexGuard<()> 
 
 /// The kill switch, checked wherever admission is (login, session creation),
 /// read from the store: an unloaded or stale cache is never permission.
+///
+/// A record that is gone was lost, so the last one known still counts.
 pub async fn blocked(state: &AppState, account: &ProviderAccountId) -> Result<bool, &'static str> {
+    let store = state.store.as_ref().ok_or("unavailable")?;
     state
-        .store
-        .as_ref()
-        .ok_or("unavailable")?
-        .account_control(account.as_str())
+        .account_controls
+        .blocked(store, account.as_str())
         .await
-        .map(|control| control.is_some_and(|control| control.state == AccountState::Blocked))
-        .map_err(|_| "unavailable")
 }
 
 fn governed(meta: &SessionMeta) -> bool {
@@ -596,7 +619,8 @@ impl Controls {
     /// Reload every record from the store. A failed reload marks the view
     /// unloaded, so no synchronous gate admits from a stale snapshot. Loads
     /// apply in the order they started, and a control record never moves
-    /// back to a lower revision.
+    /// back to a lower revision or goes away: nothing deletes one, so a
+    /// missing row was lost and says nothing about the account.
     pub async fn refresh(&self) -> Result<(), String> {
         let unavailable = |_| "account controls are unavailable".to_owned();
         let started = self.cache.loads_started.fetch_add(1, Ordering::AcqRel) + 1;
@@ -637,13 +661,18 @@ impl Controls {
             .into_iter()
             .map(|control| (control.account_id.clone(), control))
             .collect();
+        let mut lost = false;
         for (account, current) in cached.iter() {
-            if let Some(loaded) = next.get(account)
-                && loaded.revision < current.revision
-            {
+            let loaded = next.get(account).map(|loaded| loaded.revision);
+            lost |= loaded.is_none();
+            if loaded.is_none_or(|loaded| loaded < current.revision) {
                 next.insert(account.clone(), current.clone());
             }
         }
+        if lost && !self.cache.rows_lost.load(Ordering::Acquire) {
+            tracing::error!("account records are gone from the store; the last known ones stay");
+        }
+        self.cache.rows_lost.store(lost, Ordering::Release);
         *cached = next;
         *self.cache.fences.write() = fences;
         self.cache.loaded.store(true, Ordering::Release);
@@ -718,18 +747,23 @@ impl Controls {
         }
     }
 
-    /// Whether a backend signal of `account` is still being recorded.
-    fn signal_pending(&self, account: &ProviderAccountId) -> bool {
+    /// Why nothing is known yet about the account of `meta`: a restore is not
+    /// dealt with, or a backend signal is still being recorded.
+    fn unsettled(&self, meta: &SessionMeta) -> Option<&'static str> {
+        if self.restore_open(meta) {
+            return Some(wait_reason::CONTROLS_LOADING);
+        }
         self.cache
             .pending_signals
             .lock()
-            .get(account.as_str())
+            .get(meta.provider_account_id.as_str())
             .is_some_and(|pending| *pending > 0)
+            .then_some(SIGNAL_PENDING)
     }
 
     fn gate(&self, meta: &SessionMeta) -> Gate {
-        if self.signal_pending(&meta.provider_account_id) {
-            return Gate::Park(SIGNAL_PENDING.into());
+        if let Some(reason) = self.unsettled(meta) {
+            return Gate::Park(reason.into());
         }
         if let Some(reason) = self.orchestrator_gate_error(meta) {
             return Gate::Park(reason);
@@ -785,8 +819,8 @@ impl Controls {
         if !self.cache.loaded.load(Ordering::Acquire) {
             return Err(wait(wait_reason::CONTROLS_LOADING));
         }
-        if self.signal_pending(&meta.provider_account_id) {
-            return Err(wait(SIGNAL_PENDING));
+        if let Some(reason) = self.unsettled(meta) {
+            return Err(wait(reason));
         }
         if let Some(reason) = self.orchestrator_gate_error(meta) {
             return Err(wait(&reason));
@@ -796,6 +830,29 @@ impl Controls {
             || self.env.admitted(&meta.provider_account_id);
         self.decide_revival(meta, admitted, control.as_ref())
             .map_err(|reason| wait(&reason))
+    }
+
+    /// Store the last known record of `account`, or of every one, where the
+    /// store has lost it. Called under the writer lock and before a change, so
+    /// that the change follows the lost revision instead of starting over.
+    async fn put_back(&self, account: Option<&str>) -> Result<(), &'static str> {
+        let known: Vec<Control> = {
+            let controls = self.cache.controls.read();
+            let known = controls
+                .values()
+                .filter(|control| account.is_none_or(|account| control.account_id == account));
+            known.cloned().collect()
+        };
+        for control in &known {
+            if let Err(error) = self.store.put_back_account_control(control).await {
+                tracing::error!(
+                    error = format!("{error:#}"),
+                    "a lost account record stays lost"
+                );
+                return Err("unavailable");
+            }
+        }
+        Ok(())
     }
 
     /// The Machines that may run units of `account`: those holding its
@@ -837,6 +894,7 @@ impl Controls {
         force_stop: bool,
     ) -> Result<Control, &'static str> {
         let write = self.cache.writes.lock().await;
+        self.put_back(Some(&control.account_id)).await?;
         let stopped = self
             .cache
             .account_fences(&control.account_id)
@@ -926,6 +984,7 @@ impl Controls {
                 .unwrap_or_else(|| now.saturating_add(policy::DEFAULT_RATE_LIMIT_MS))
         });
         let write = self.cache.writes.lock().await;
+        self.put_back(Some(account)).await?;
         let holds = self.begin_quota_write(account).await;
         let machines = if transition.stop_units {
             self.account_machines(account).await?

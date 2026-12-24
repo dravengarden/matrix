@@ -47,8 +47,11 @@ pub const CATALOG: u32 = 10;
 /// `READER` reaches this number only in a release that shows, continues and
 /// forks such a session. Until then nothing may put it in use.
 pub const TRANSCRIPTS: u32 = 11;
-// 12 is for the folders, places, drafts and Trash of the library, 13 for
-// sessions that are actors.
+/// Folders, places, drafts and Trash of the library are in the ledger, no longer
+/// in the main Store. `READER` reaches this number only in a release that keeps
+/// the hold of restored drafts and serves all of it from there.
+pub const LIBRARY: u32 = 12;
+// 13 is for sessions that are actors.
 /// Settled notices of calls, commands, workflows, watches and approvals are in
 /// the ledger, and new ones are written there only.
 pub const NOTICES: u32 = 14;

@@ -19,8 +19,8 @@ use tokio::io::AsyncWrite;
 use super::pump_observation::WorkerStage;
 use super::{
     Frame, RuntimeEvent, Shared, WorkerState, fail_config_startup, foreign_session,
-    native_admission, notice_recovery, pending_prompt_for, reject_foreign_frame, snapshot,
-    sync_config_for_worker, turn_end, write_broker_frame,
+    native_admission, notice_recovery, paused_output, pending_prompt_for, reject_foreign_frame,
+    snapshot, sync_config_for_worker, turn_end, write_broker_frame,
 };
 use crate::runtime_trace::SpanRecord;
 use crate::store::provider_accounts::portable::PortableCall;
@@ -601,10 +601,12 @@ async fn record_before_projection(
 }
 
 /// Whether an event may be settled after the save of its returned prompt. A
-/// moved session is held instead of failing the connection.
+/// moved session is paused instead of failing the connection, and the Machine
+/// sends the event again.
 fn returned_prompt_saved(
     shared: &Shared,
     key: &(String, String),
+    runtime_seq: u64,
     settled: Result<()>,
 ) -> Result<bool> {
     let Err(error) = settled else {
@@ -615,8 +617,8 @@ fn returned_prompt_saved(
     }
     // The ledger may be the reason, and a new connection would stop every
     // other session of this Machine for it.
-    let reason = format!("a returned prompt is not saved: {error:#}");
-    shared.hub.hold_output(&key.0, &reason);
+    tracing::warn!(session = %key.0, error = %format!("{error:#}"), "a returned prompt is not saved");
+    shared.hub.pause_output(&key.0, &key.1, runtime_seq);
     Ok(false)
 }
 
@@ -724,7 +726,7 @@ async fn try_handle_new_worker_event(
                     undelivered_ack,
                 )
                 .await;
-                if !returned_prompt_saved(shared, key, settled)? {
+                if !returned_prompt_saved(shared, key, runtime_seq, settled)? {
                     return Ok(EventAttempt::Disconnected);
                 }
                 if !advanced_in_fence
@@ -831,31 +833,18 @@ async fn prepare_worker_event(shared: &Shared, session_id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Whether an event follows the last one seen. After a Cowboy restart the
+/// Fail unless an event follows the last one seen. After a Cowboy restart the
 /// worker has already discarded every acknowledged prefix, so the first replayed
 /// sequence may be greater than one. Once this controller observes a sequence,
 /// gaps are errors.
-fn continues(
-    shared: &Shared,
-    key: &(String, String),
-    previous: Option<u64>,
-    runtime_seq: u64,
-    moved: bool,
-) -> Result<bool> {
-    let Some(previous) = previous.filter(|seen| runtime_seq > seen.saturating_add(1)) else {
-        return Ok(true);
-    };
-    let (session_id, worker_epoch) = key;
-    if moved {
-        // A new connection would bring the same events. Nothing is skipped.
-        shared
-            .hub
-            .hold_output(session_id, "worker events before this one are missing");
-        return Ok(false);
+fn continues(key: &(String, String), previous: Option<u64>, runtime_seq: u64) -> Result<()> {
+    if let Some(previous) = previous.filter(|seen| runtime_seq > seen.saturating_add(1)) {
+        let (session_id, worker_epoch) = key;
+        anyhow::bail!(
+            "runtime event gap for {session_id}/{worker_epoch}: have {previous}, got {runtime_seq}"
+        );
     }
-    anyhow::bail!(
-        "runtime event gap for {session_id}/{worker_epoch}: have {previous}, got {runtime_seq}"
-    );
+    Ok(())
 }
 
 async fn finish_settled(
@@ -882,6 +871,27 @@ fn ack_when_stored(shared: &Shared, key: (String, String), runtime_seq: u64) {
         .entry(key)
         .and_modify(|sent| *sent = (*sent).min(before))
         .or_insert(before);
+}
+
+/// At once, or for a session in the ledger when its rows are stored there.
+async fn acknowledge<W: AsyncWrite + Unpin + Send>(
+    shared: &Shared,
+    writer: &mut W,
+    key: (String, String),
+    runtime_seq: u64,
+    moved: bool,
+) -> Result<()> {
+    if moved {
+        ack_when_stored(shared, key, runtime_seq);
+        return send_stored_acks(shared, writer).await;
+    }
+    let (session_id, worker_epoch) = key;
+    let ack = Frame::Ack {
+        session_id,
+        worker_epoch,
+        runtime_seq,
+    };
+    write_broker_frame(writer, &ack).await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -911,10 +921,18 @@ async fn handle_worker_event_in_gate<W: AsyncWrite + Unpin + Send>(
     let previous = highwaters
         .get(&key)
         .or_else(|| moved.then(|| shared.hub.durable_output(&session_id, &worker_epoch)));
-    if !continues(shared, &key, previous, runtime_seq, moved)? {
+    let new = previous.is_none_or(|previous| runtime_seq > previous);
+    let bytes = if moved {
+        paused_output::event_bytes(&event)
+    } else {
+        0
+    };
+    if !moved {
+        continues(&key, previous, runtime_seq)?;
+    } else if new && !paused_output::takes(shared, &key, runtime_seq, previous, bytes).await {
         return Ok(());
     }
-    if previous.is_none_or(|previous| runtime_seq > previous) {
+    if new {
         prepare_worker_event(shared, &session_id).await?;
         for attempt in 0..=RETRYABLE_EVENT_BACKOFF_MS.len() {
             if shared.shutdown.load(Ordering::Acquire)
@@ -936,6 +954,7 @@ async fn handle_worker_event_in_gate<W: AsyncWrite + Unpin + Send>(
                 EventAttempt::Disconnected => return Ok(()),
                 EventAttempt::Settled(left) => {
                     finish_settled(shared, &key, runtime_seq, &event, left).await;
+                    shared.hub.output_taken(&key.0, &key.1, runtime_seq, bytes);
                     break;
                 }
                 EventAttempt::Retryable { transient_store } => {
@@ -958,6 +977,7 @@ async fn handle_worker_event_in_gate<W: AsyncWrite + Unpin + Send>(
                             CapOutcome::Discarded => {
                                 let left = Unfinished::Refused(SkipReason::RetriesExhausted);
                                 finish_output(shared, &key, runtime_seq, left);
+                                shared.hub.output_taken(&key.0, &key.1, runtime_seq, bytes);
                                 break;
                             }
                         }
@@ -984,19 +1004,7 @@ async fn handle_worker_event_in_gate<W: AsyncWrite + Unpin + Send>(
         return Ok(());
     }
     let _stage = shared.pump_observation.enter_worker(WorkerStage::Ack);
-    if moved {
-        ack_when_stored(shared, key, runtime_seq);
-        return send_stored_acks(shared, writer).await;
-    }
-    write_broker_frame(
-        writer,
-        &Frame::Ack {
-            session_id,
-            worker_epoch,
-            runtime_seq,
-        },
-    )
-    .await
+    acknowledge(shared, writer, key, runtime_seq, moved).await
 }
 
 #[cfg(test)]

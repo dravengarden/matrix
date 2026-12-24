@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::store::cache_events::{Attempt, CacheObservation};
-use crate::store::usage_history::GatewayRequest;
+use crate::store::usage::history::GatewayRequest;
 
 use super::super::super::{EvalEnvelope, EvalFact, EvalLane, Family};
 use super::super::{measure, set_dim};

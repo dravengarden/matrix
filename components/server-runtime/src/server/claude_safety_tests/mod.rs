@@ -8,6 +8,7 @@
 
 mod automation;
 mod cases;
+mod cleared;
 mod hub;
 mod interrupted;
 mod launch;
@@ -16,6 +17,7 @@ mod login;
 mod machine;
 mod moved_session;
 mod notice_replay;
+mod restored;
 mod turn;
 
 use std::path::Path;
@@ -69,6 +71,8 @@ trait Controller: Sized {
     fn start_without_gap(&self);
     /// The owner releases the account's hold.
     async fn release_account(&self);
+    /// The store loses the records of all holds.
+    async fn lose_holds(&self);
     /// Lose the Machine connection and connect again.
     async fn reconnect(&mut self, machine: &machine::Machine);
     /// How many messages only the owner can send.
@@ -117,6 +121,10 @@ macro_rules! suite {
             #[tokio::test]
             async fn a_rejected_sign_in_holds_the_account_until_the_next_one() {
                 cases::a_rejected_sign_in_holds_the_account_until_the_next_one::<Subject>().await;
+            }
+            #[tokio::test]
+            async fn a_lost_hold_sends_nothing_until_it_is_really_released() {
+                cases::a_lost_hold_sends_nothing_until_it_is_really_released::<Subject>().await;
             }
             #[tokio::test]
             async fn a_requested_verification_holds_until_a_person_releases_it() {

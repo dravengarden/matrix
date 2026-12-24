@@ -15,8 +15,12 @@ pub const HISTORY_UNAVAILABLE: &str = "The history of this session cannot be rea
 
 impl Session {
     pub(super) fn history_reason(&self) -> Option<String> {
+        self.unavailable().map(str::to_owned)
+    }
+
+    fn unavailable(&self) -> Option<&'static str> {
         self.history_unavailable
-            .then(|| HISTORY_UNAVAILABLE.to_owned())
+            .then(|| self.output_pause.unwrap_or(HISTORY_UNAVAILABLE))
     }
 
     /// What the start could not learn from the history.
@@ -37,8 +41,7 @@ impl Hub {
     #[must_use]
     pub fn history_unavailable(&self, id: &str) -> Option<&'static str> {
         let sessions = self.inner.sessions.lock();
-        let held = sessions.get(id)?.history_unavailable;
-        held.then_some(HISTORY_UNAVAILABLE)
+        sessions.get(id)?.unavailable()
     }
 
     /// The history could not be read, and is not here either.
@@ -54,14 +57,17 @@ impl Hub {
         }
     }
 
-    /// The sessions held for their history, in the order of the session list.
+    /// The sessions held for their history or a pause that is over, in the order
+    /// of the session list.
     #[must_use]
     pub fn sessions_held_for_history(&self) -> Vec<String> {
         let sessions = self.inner.sessions.lock();
         let order = self.inner.order.lock();
         let held = |id: &&String| {
             let session = sessions.get(*id);
-            session.is_some_and(|session| session.history_unavailable) && !self.output_is_held(id)
+            session.is_some_and(|session| session.history_unavailable)
+                && !self.output_is_held(id)
+                && !self.output_is_paused(id)
         };
         order.iter().filter(held).cloned().collect()
     }
@@ -70,13 +76,14 @@ impl Hub {
     /// under the usual rules. Tells whether it had prompts waiting, `None` while
     /// the session is still held.
     pub fn release_history(&self, id: &str) -> Option<bool> {
-        if self.output_is_held(id) {
+        if self.output_is_held(id) || self.output_is_paused(id) {
             return None;
         }
         let waiting = {
             let mut sessions = self.inner.sessions.lock();
             let session = sessions.get_mut(id).filter(|s| s.cold_tail.is_none())?;
             session.history_unavailable = false;
+            session.output_pause = None;
             !session.queue.is_empty()
         };
         tracing::info!(session = %id, "session history is available again");

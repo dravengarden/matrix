@@ -32,7 +32,7 @@ fn new(n: usize, session: &str, now_ms: i64) -> AdmitBackgroundCommand {
         session_id: session.into(),
         owner_user_id: "owner".into(),
         provider_account_id: String::new(),
-        target_machine_id: "hawk".into(),
+        target_machine_id: "host-b".into(),
         operation_id: format!("o{n}"),
         args_hash: "h".into(),
         expected_clear_generation: None,
@@ -222,7 +222,7 @@ async fn only_finished_tasks_move() {
     let browser = NewBrowser {
         browser_id: "brw-abc123".into(),
         label: "one".into(),
-        machine_id: "hawk".into(),
+        machine_id: "host-b".into(),
         instance_id: "i".into(),
         start_url: None,
         folder_id: None,

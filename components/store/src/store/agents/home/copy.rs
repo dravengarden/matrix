@@ -13,12 +13,21 @@ use super::{
     rows::{CatalogTables, Cell, Domain, Rows, StoredRow, TABLES, Table},
 };
 use crate::store::{
-    PostgresStorage, SqliteStorage, StorageBackend, Store, observed_sql as sql,
+    PostgresStorage, SqliteStorage, StorageBackend, Store,
+    ledger_place::MARKS,
+    observed_sql as sql,
     preferences::rows::{Approval, Audit},
 };
 use anyhow::{Context as _, Result, bail, ensure};
 use sqlx::Row as _;
-use std::{cell::RefCell, collections::BTreeSet};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+};
+
+/// Before the owner, in the rows that say which write the copy has. They stand
+/// beside the mark of the move.
+const POSITION: &str = "catalog:";
 
 /// What one change took from outside the rows, so that the actor gets it too.
 #[derive(Default)]
@@ -221,6 +230,9 @@ macro_rules! copy {
                     return Ok(sql::commit(tx).await?);
                 };
                 let commands = turn.commands()?;
+                // Whatever ends this early, the next one repairs the copy
+                // first: it differs, or the ledger may be ahead.
+                let doubt = turn.doubt(owner);
                 let of = owner.to_owned();
                 let before = home
                     .read::<CatalogTables, _>(move |db| Rows::read(db, &of))
@@ -244,7 +256,9 @@ macro_rules! copy {
                     "the main Store and the ledger make different catalogs of this change"
                 );
                 if !changes {
-                    return Ok(sql::commit(tx).await?);
+                    sql::commit(tx).await?;
+                    doubt.end();
+                    return Ok(());
                 }
                 let write = Write {
                     owed: self
@@ -254,16 +268,12 @@ macro_rules! copy {
                     command,
                 };
                 let id = write.id.clone();
-                // From here on the ledger may be ahead.
-                let doubt = turn.doubt();
                 match commands.write(owner, write).await? {
                     Reply::Stored(stored) if stored == done => {}
-                    Reply::Refused(reason) => {
-                        doubt.end();
-                        bail!(reason);
-                    }
+                    Reply::Refused(reason) => bail!(reason),
                     _ => bail!("the ledger made something else of this change"),
                 }
+                self.put_position(&mut tx, owner, &id).await?;
                 #[cfg(any(test, feature = "test-support"))]
                 crate::store::preferences::faults::hit("before the main commit")?;
                 sql::commit(tx).await?;
@@ -272,6 +282,28 @@ macro_rules! copy {
                     // The next start does it.
                     tracing::warn!(%error, "a settled change of the catalog stays open");
                 }
+                Ok(())
+            }
+
+            /// The last write of this owner that the copy has.
+            async fn put_position(
+                &self,
+                tx: &mut sqlx::Transaction<'_, $db>,
+                owner: &str,
+                write: &str,
+            ) -> Result<()> {
+                sql::query(
+                    "INSERT INTO agent_api_operations \
+                     (owner_user_id,parent_session_id,operation_id,request_hash,created_at_ms) \
+                     VALUES ($1,'',$2,$3,0) ON CONFLICT \
+                     (owner_user_id,parent_session_id,operation_id) \
+                     DO UPDATE SET request_hash=excluded.request_hash",
+                )
+                .bind(MARKS)
+                .bind(format!("{POSITION}{owner}"))
+                .bind(write)
+                .execute(&mut **tx)
+                .await?;
                 Ok(())
             }
 
@@ -336,9 +368,13 @@ macro_rules! copy {
                 &self,
                 rows: &Domain,
                 owed: &[(String, String, Owed)],
+                newest: &[(String, String)],
             ) -> Result<()> {
                 let mut tx = self.policy_write_tx("agents::repair_catalog").await?;
                 self.put_catalog(&mut tx, rows).await?;
+                for (owner, write) in newest {
+                    self.put_position(&mut tx, owner, write).await?;
+                }
                 for (owner, _, owed) in owed {
                     for (operation, approval) in &owed.approvals {
                         self.record_approval(&mut tx, owner, operation, approval)
@@ -394,15 +430,31 @@ impl Store {
 
     /// Give the main Store exactly these rows.
     pub(super) async fn put_main_catalog(&self, rows: &Domain) -> Result<()> {
-        both!(self, db, db.repair_catalog(rows, &[]).await)
+        both!(self, db, db.repair_catalog(rows, &[], &[]).await)
     }
 
     pub(super) async fn repair_main_catalog(
         &self,
         rows: &Domain,
         owed: &[(String, String, Owed)],
+        newest: &[(String, String)],
     ) -> Result<()> {
-        both!(self, db, db.repair_catalog(rows, owed).await)
+        both!(self, db, db.repair_catalog(rows, owed, newest).await)
+    }
+
+    /// For each owner the last write that the main Store has.
+    pub(super) async fn catalog_positions(&self) -> Result<BTreeMap<String, String>> {
+        let rows: Vec<(String, String)> = both!(self, db, {
+            sql::query_as(
+                "SELECT operation_id,request_hash FROM agent_api_operations \
+                 WHERE owner_user_id=$1 AND parent_session_id=''",
+            )
+            .bind(MARKS)
+            .fetch_all(&db.pool)
+            .await?
+        });
+        let of = |(id, write): (String, String)| Some((id.strip_prefix(POSITION)?.into(), write));
+        Ok(rows.into_iter().filter_map(of).collect())
     }
 
     /// The newest number of the journal.

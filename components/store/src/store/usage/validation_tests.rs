@@ -1,7 +1,8 @@
 use super::*;
 use crate::machine_protocol::ProviderUsageEvent;
+use crate::store::*;
 
-pub(super) fn event() -> ProviderUsageEvent {
+pub(in crate::store) fn event() -> ProviderUsageEvent {
     ProviderUsageEvent {
         schema_version: 3,
         producer_id: "codex-deepseek".to_owned(),

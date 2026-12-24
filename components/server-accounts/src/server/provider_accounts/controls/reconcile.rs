@@ -191,8 +191,17 @@ impl Controls {
 
     /// One reconciliation pass: deliver fences and logouts.
     pub async fn tick(&self) {
+        self.hold_restored().await;
         if self.refresh().await.is_err() {
             return;
+        }
+        if self.cache.rows_lost.load(Ordering::Acquire) {
+            let _write = self.cache.writes.lock().await;
+            // If this fails the known records still count, and the stops below
+            // must go out all the same. The next pass tries again.
+            if self.put_back(None).await.is_ok() {
+                let _ = self.refresh().await;
+            }
         }
         self.release_renewed_logins().await;
         self.close_stop_fences().await;

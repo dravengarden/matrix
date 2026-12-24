@@ -4,10 +4,9 @@
 use crate::store::observed_sql as sql;
 use anyhow::{Context, Result};
 
-use super::{
-    PostgresStorage, Store, insert_provider_usage_event, valid_machine_id,
-    validate_provider_usage_event,
-};
+use super::super::{PostgresStorage, Store, valid_machine_id};
+use super::event::validate_provider_usage_event;
+use super::postgres::insert_provider_usage_event;
 
 impl Store {
     /// Newest usage event format this build reads.
@@ -35,12 +34,12 @@ impl Store {
         events: &[crate::machine_protocol::ProviderUsageEvent],
     ) -> Result<u64> {
         match &self.backend {
-            super::StorageBackend::Postgres(storage) => {
+            super::super::StorageBackend::Postgres(storage) => {
                 storage
                     .ingest_provider_usage(machine_id, None, producer_id, events)
                     .await
             }
-            super::StorageBackend::Sqlite(storage) => {
+            super::super::StorageBackend::Sqlite(storage) => {
                 storage
                     .ingest_provider_usage(machine_id, None, producer_id, events)
                     .await
@@ -60,12 +59,12 @@ impl Store {
         events: &[crate::machine_protocol::ProviderUsageEvent],
     ) -> Result<Option<u64>> {
         match &self.backend {
-            super::StorageBackend::Postgres(storage) => {
+            super::super::StorageBackend::Postgres(storage) => {
                 storage
                     .ingest_provider_usage(machine_id, Some(connection_epoch), producer_id, events)
                     .await
             }
-            super::StorageBackend::Sqlite(storage) => {
+            super::super::StorageBackend::Sqlite(storage) => {
                 storage
                     .ingest_provider_usage(machine_id, Some(connection_epoch), producer_id, events)
                     .await

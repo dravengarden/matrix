@@ -174,6 +174,7 @@ impl Supervisor {
         if runtime.hibernation_pending(session_id) {
             return Err("session is already hibernating".to_owned());
         }
+        self.refuse_output_behind(session_id)?;
         let Some(snapshot) = runtime.worker_snapshot(session_id) else {
             return Err("session is already hibernated".to_owned());
         };
@@ -193,6 +194,15 @@ impl Supervisor {
         }
         admit()?;
         runtime.hibernate_epoch(session_id, Some(snapshot.worker_epoch));
+        Ok(())
+    }
+
+    /// A worker that is stopped takes along what it has not delivered. Only a
+    /// person may decide that.
+    pub(super) fn refuse_output_behind(&self, session_id: &str) -> Result<(), String> {
+        if self.hub.output_is_behind(session_id) {
+            return Err("the worker still has output that could not be stored".to_owned());
+        }
         Ok(())
     }
 

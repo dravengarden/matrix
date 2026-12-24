@@ -2,7 +2,7 @@ import { requestPickSession } from "../sessionPickRequest";
 import { forkAvailability, promoteBtwSession } from "../sessionFork";
 import { send } from "../store";
 import { rt } from "../store/state";
-import { forgetBtw, getBtw, patchBtw, showBtw } from "./btwStore";
+import { type BtwState, forgetBtw, getBtw, patchBtw, showBtw } from "./btwStore";
 
 export const BTW_OPEN = "cowboy:open-btw";
 
@@ -19,9 +19,23 @@ export function askBtw(id: string, text: string) {
   if (!state || caps?.supported !== true || !question || state.activeRequest || state.promoting)
     return false;
   if (state.exchanges.length && !caps.multi_turn) {
-    patchBtw(id, { error: "This provider only supports one question. Discard to start again." });
+    patchBtw(id, { error: "Only one question at a time here. Clear it to ask another." });
     return false;
   }
+  deliverBtw(id, state, question);
+  patchBtw(id, { draft: "" });
+  return true;
+}
+
+/** Sends a failed question again. Only a person's tap calls this. */
+export function retryBtw(id: string) {
+  const state = getBtw(id);
+  if (!state?.failed || state.activeRequest || state.promoting) return;
+  if (rt.state.sessionsById.get(id)?.btw?.supported !== true) return;
+  deliverBtw(id, state, state.failed.question);
+}
+
+function deliverBtw(id: string, state: BtwState, question: string) {
   const requestId = crypto.randomUUID();
   const sent = send({
     type: "btw_ask",
@@ -31,14 +45,16 @@ export function askBtw(id: string, text: string) {
     question,
     history: state.exchanges,
   });
-  if (sent) {
-    patchBtw(id, {
-      draft: "",
-      error: null,
-      activeRequest: { requestId, question, status: "Thinking…", streamingText: "" },
-    });
-  } else patchBtw(id, { draft: question, error: "Reconnect to send this question." });
-  return true;
+  patchBtw(
+    id,
+    sent
+      ? {
+          failed: null,
+          error: null,
+          activeRequest: { requestId, question, status: "Thinking…", streamingText: "" },
+        }
+      : { failed: { question, message: "Matrix is offline. The question was not sent." } },
+  );
 }
 
 export function cancelBtw(id: string) {
@@ -53,7 +69,7 @@ export function cancelBtw(id: string) {
       request_id: state.activeRequest.requestId,
     })
   )
-    patchBtw(id, { error: "Reconnect to stop this question." });
+    patchBtw(id, { error: "Matrix is offline. The question is still running." });
 }
 
 export function discardBtw(id: string) {
@@ -88,7 +104,7 @@ export async function promoteBtw(
     if (getBtw(id)?.conversationId === state.conversationId)
       patchBtw(id, {
         promoting: false,
-        error: error instanceof Error ? error.message : "Promotion failed.",
+        error: error instanceof Error ? error.message : "The fork could not be created.",
       });
   }
 }
@@ -107,7 +123,7 @@ export function interceptBtw(id: string, text: string, attached: boolean, clear:
   const question = text.trimStart().slice("/btw".length).trim();
   openBtw(id, !question);
   if (attached)
-    patchBtw(id, { error: "BTW accepts text only. Remove attachments from Prompt first." });
+    patchBtw(id, { error: "Side questions are text only. Remove the attachments first." });
   else if (!question || askBtw(id, question)) clear();
   else if (getBtw(id)?.activeRequest)
     patchBtw(id, { error: "Wait for the current answer before sending another question." });

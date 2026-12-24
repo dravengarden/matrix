@@ -59,6 +59,7 @@ use highwaters::update_snapshot_from_event;
 mod native_admission;
 mod native_donor;
 mod notice_recovery;
+mod paused_output;
 mod pending_commands;
 mod prompt_tracking;
 mod protocol_gate;
@@ -159,6 +160,8 @@ pub struct Shared {
     /// Sessions of which this connection dropped events without an ACK, because
     /// their history cannot be read.
     withheld_events: Mutex<HashSet<String>>,
+    /// Sessions whose worker still has a conversation that was cleared.
+    cleared_workers: Mutex<HashSet<String>>,
     /// Workers of moved sessions, and up to where this connection has
     /// acknowledged their events.
     stored_acks: Mutex<HashMap<(String, String), u64>>,
@@ -374,6 +377,7 @@ impl RemoteRuntime {
                 pending_tail_reads: Mutex::new(HashSet::new()),
                 pending_worker_events: Mutex::new(HashMap::new()),
                 withheld_events: Mutex::new(HashSet::new()),
+                cleared_workers: Mutex::default(),
                 stored_acks: Mutex::default(),
                 pending: Mutex::new(PendingCommands::default()),
                 steering: Mutex::new(HashMap::new()),
@@ -441,6 +445,14 @@ impl RemoteRuntime {
     }
 
     #[cfg(any(test, feature = "test-support"))]
+    fn adopted(worker: &WorkerSnapshot) -> Option<(String, StartSession)> {
+        let mut session = worker.launch.clone()?;
+        session.adopt_only = true;
+        session.initial_config_preferences = None;
+        Some((session.session_id.clone(), session))
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     fn new_inner(
         hub: Hub,
         bootstrap: &RemoteBootstrap,
@@ -450,15 +462,7 @@ impl RemoteRuntime {
     ) -> Arc<Self> {
         let (notify, notify_rx) = mpsc::unbounded_channel();
         let workers = &bootstrap.workers;
-        let declarations = workers
-            .iter()
-            .filter_map(|worker| worker.launch.clone())
-            .map(|mut session| {
-                session.adopt_only = true;
-                session.initial_config_preferences = None;
-                (session.session_id.clone(), session)
-            })
-            .collect();
+        let declarations = workers.iter().filter_map(Self::adopted).collect();
         Arc::new(Self {
             shared: Arc::new(Shared {
                 socket: bootstrap.socket.clone(),
@@ -469,6 +473,7 @@ impl RemoteRuntime {
                 pending_tail_reads: Mutex::new(HashSet::new()),
                 pending_worker_events: Mutex::new(HashMap::new()),
                 withheld_events: Mutex::new(HashSet::new()),
+                cleared_workers: Mutex::default(),
                 stored_acks: Mutex::default(),
                 pending: Mutex::new(PendingCommands::default()),
                 steering: Mutex::new(HashMap::new()),
@@ -578,6 +583,11 @@ impl RemoteRuntime {
     #[cfg(any(test, feature = "test-support"))]
     pub fn pending_for_test(&self) -> Vec<CoreCommand> {
         self.shared.pending.lock().values().cloned().collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cleared_worker_for_test(&self, session_id: &str) {
+        self.shared.cleared_workers.lock().insert(session_id.into());
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -881,6 +891,14 @@ impl RemoteRuntime {
                 )
             })
             .collect()
+    }
+
+    /// Whether the Machine still has the worker of a cleared conversation, and
+    /// nothing replaces it yet.
+    #[must_use]
+    pub fn has_cleared_worker(&self, session_id: &str) -> bool {
+        !self.shared.resetting.lock().contains(session_id)
+            && self.shared.cleared_workers.lock().contains(session_id)
     }
 
     #[must_use]
@@ -1969,6 +1987,7 @@ async fn connection_manager(
         shared.sent.lock().clear();
         shared.sent_ensure_versions.lock().clear();
         shared.accepted_reset_ensure_versions.lock().clear();
+        paused_output::connected_anew(&shared);
         if let Err(error) =
             Box::pin(connected(&shared, reader, writer, buffered, &mut notify_rx)).await
         {
@@ -2100,6 +2119,7 @@ async fn send_pending<W: tokio::io::AsyncWrite + Unpin + Send>(
     writer: &mut W,
 ) -> Result<()> {
     highwaters::send_stored_acks(shared, writer).await?;
+    paused_output::ask_again(shared, writer).await?;
     let mut commands: Vec<_> = {
         let pending = shared.pending.lock();
         pending

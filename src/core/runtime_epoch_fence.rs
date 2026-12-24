@@ -147,17 +147,28 @@ impl Hub {
         epoch: &str,
         native: Option<&str>,
     ) -> RuntimeEpoch {
-        let cleared = native.map(|_| self.cleared_native(session_id));
+        let discarded = self.is_discarded(session_id, native);
         let mut sessions = self.inner.sessions.lock();
         let Some(session) = sessions.get_mut(session_id) else {
             return RuntimeEpoch::Current;
         };
-        let discarded = native.is_some_and(|native| {
-            cleared
-                .as_ref()
-                .is_some_and(|ids| ids.iter().any(|id| id == native))
-        });
         session.runtime_epochs.classify(epoch, discarded)
+    }
+
+    fn is_discarded(&self, session_id: &str, native: Option<&str>) -> bool {
+        native.is_some_and(|native| {
+            self.cleared_native(session_id)
+                .iter()
+                .any(|id| id == native)
+        })
+    }
+
+    /// Whether this worker has to be replaced before the next prompt, because a
+    /// Clear discarded its conversation. The Clear does that itself, unless the
+    /// Controller stops in between.
+    pub(crate) fn needs_new_worker(&self, worker: &crate::runtime_wire::WorkerSnapshot) -> bool {
+        worker.has_connected_owner()
+            && self.is_discarded(&worker.session_id, worker.agent_session_id.as_deref())
     }
 }
 

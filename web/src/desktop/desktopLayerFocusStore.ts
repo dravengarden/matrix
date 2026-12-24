@@ -34,6 +34,18 @@ export function desktopStatusLineZIndex(snackbarZ: number): string {
   return `calc(max(${snackbarZ}, var(${TOP_Z_PROPERTY}, 0)) + 10)`;
 }
 
+const LAYER_PAINT_FLOOR = 1400;
+const TOP_Z_HEADROOM = 32;
+
+/** The published z-index every tooltip, hint and status line sits above. It is
+ * rounded up, because writing an inherited property on `<html>` makes WebKit
+ * recalculate the style of the whole document: opening and closing an ordinary
+ * layer must leave it alone. */
+export function layerTopReserve(top: number): number {
+  return LAYER_PAINT_FLOOR +
+    TOP_Z_HEADROOM * Math.max(1, Math.ceil((top - LAYER_PAINT_FLOOR) / TOP_Z_HEADROOM));
+}
+
 function projectDesktopLayer(
   dataset: DOMStringMap | undefined,
   layers: readonly DesktopFocusLayerEntry[],
@@ -286,7 +298,7 @@ function layerPaintProjection(doc: Document, write: StyleWrite) {
         saved.delete(host);
       }
     }
-    const floor = Math.max(1400, ...[...saved.values()].map((slot) => slot.floor));
+    const floor = Math.max(LAYER_PAINT_FLOOR, ...[...saved.values()].map((slot) => slot.floor));
     let z = floor;
     for (const host of hosts) {
       const slot = saved.get(host)!;
@@ -294,12 +306,9 @@ function layerPaintProjection(doc: Document, write: StyleWrite) {
       if (host.style.zIndex !== next) write(host, () => host.style.setProperty("z-index", next));
       slot.applied = next;
     }
-    const top = hosts.size > 0 ? String(z) : previousTop;
+    const top = String(layerTopReserve(z));
     if (style.getPropertyValue(TOP_Z_PROPERTY) !== top) {
-      write(doc.documentElement, () => {
-        if (top) style.setProperty(TOP_Z_PROPERTY, top);
-        else style.removeProperty(TOP_Z_PROPERTY);
-      });
+      write(doc.documentElement, () => style.setProperty(TOP_Z_PROPERTY, top));
     }
   };
   return {

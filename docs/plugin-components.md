@@ -83,6 +83,12 @@ moving references are invalid.
 
 ## Independent Plugin releases
 
+Claude Code 3.20.191 applies the session's context renewal policy to subagents:
+a `SendMessage` to one idle past the policy with enough context is declined and
+tells the caller to start a new agent; sending again resumes it. See
+[context renewal](context-rollover.md#subagents). It stays on component release
+3.271.0.
+
 Claude Code 3.20.190 gives subagents the one-hour prompt cache that the main
 conversation already has, with `CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL=1h` (an
 explicit value wins). Claude Code defaults to five minutes there, so a subagent

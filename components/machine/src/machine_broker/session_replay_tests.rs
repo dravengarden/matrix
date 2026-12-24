@@ -10,7 +10,9 @@ use super::super::account_unit::new_registered_peer;
 use super::super::tests::test_provider_store;
 use super::super::{Broker, Controller, MachineBrokerArgs, SpawnMode, handle_core};
 use super::{GAP, UNFINISHED};
-use crate::runtime_wire::{Frame, PROTOCOL_VERSION, RuntimeEvent, write_frame};
+use crate::runtime_wire::{
+    Frame, PROTOCOL_VERSION, RuntimeEvent, StartSession, WorkerState, write_frame,
+};
 
 const LEASE: u64 = 7;
 
@@ -101,6 +103,20 @@ impl World {
             }
         }
         heard
+    }
+
+    /// The snapshots the Controller got since the last call, each with its epoch
+    /// and whether it says that the worker ended.
+    fn snapshots(&mut self) -> Vec<(String, bool)> {
+        let mut snapshots = Vec::new();
+        while let Ok(frame) = self.controller.try_recv() {
+            let Frame::Snapshot { worker } = frame else {
+                panic!("only a snapshot: {frame:?}");
+            };
+            let ended = matches!(worker.state, WorkerState::Crashed | WorkerState::Exited);
+            snapshots.push((worker.worker_epoch, ended));
+        }
+        snapshots
     }
 
     fn told(&mut self, worker: usize) -> Vec<Frame> {
@@ -200,4 +216,50 @@ fn a_replay_that_came_with_the_connection_is_not_doubled() {
     assert!(!world.ask("a", start));
     assert!(world.told(0).is_empty());
     assert!(world.ask("a", start + UNFINISHED), "it never finished");
+}
+
+/// Only the snapshot: no worker is started, stopped or asked for anything.
+#[test]
+fn a_request_for_a_worker_that_is_gone_is_answered_with_the_snapshot() {
+    let mut world = world();
+    let start = Instant::now();
+    let session: StartSession = serde_json::from_value(serde_json::json!({
+        "session_id": "a", "provider": "claude-code", "cwd": "/tmp", "generation": "gen-1",
+        "agent_session_id": null, "system": false,
+    }))
+    .unwrap();
+    (world.broker.sessions.lock()).insert("a".to_owned(), session);
+
+    // Another one took its place.
+    let broker = Arc::clone(&world.broker);
+    let ask = |epoch: &str, now| broker.replay_session_for_controller(LEASE, "a", epoch, now);
+    assert!(!ask("older", start));
+    assert_eq!(world.snapshots(), [("epoch".to_owned(), false)]);
+
+    let worker = broker.workers.lock().remove("a");
+    for state in [WorkerState::Crashed, WorkerState::Exited] {
+        let start = start + GAP * if state == WorkerState::Crashed { 1 } else { 2 };
+        broker.session_states.lock().insert("a".to_owned(), state);
+        assert!(!ask("epoch", start));
+        assert!(!ask("epoch", start + GAP / 2));
+        assert_eq!(world.snapshots(), [("broker-a".to_owned(), true)], "once");
+    }
+    // It may still come back after the Machine's own restart.
+    broker.session_states.lock().remove("a");
+    assert!(!ask("epoch", start + GAP * 3));
+    assert_eq!(world.snapshots(), [("broker-a".to_owned(), false)]);
+
+    // Neither an unknown nor a deleted session is told, nor an old Controller.
+    let later = start + GAP * 4;
+    assert!(!world.ask("unknown", later));
+    assert!(!broker.replay_session_for_controller(LEASE - 1, "a", "epoch", later));
+    broker.cancelled_sessions.lock().insert("a".to_owned());
+    assert!(!ask("epoch", later));
+    assert!(world.snapshots().is_empty());
+
+    assert!(broker.launching.lock().is_empty());
+    assert!(broker.pending_commands.lock().is_empty());
+    assert_eq!(broker.workers.lock().len(), 1, "only the other session's");
+    assert!(world.told(0).is_empty() && world.told(1).is_empty());
+    drop(worker);
 }

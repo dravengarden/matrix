@@ -36,14 +36,22 @@ use crate::{
     },
 };
 
+mod restored;
 pub(in crate::server) mod served;
 
 /// The directory a child process works in.
 const DIR: &str = "MATRIX_TEST_CATALOG_DIR";
 const FORMAT: u32 = ledger_format::CATALOG;
 
+/// The empty database that `just test-postgres` made for this process, or a
+/// file.
+fn main_store(dir: &Path) -> String {
+    std::env::var("MATRIX_TEST_POSTGRES_URL")
+        .unwrap_or_else(|_| format!("sqlite://{}?mode=rwc", dir.join("main.sqlite").display()))
+}
+
 async fn store(dir: &Path) -> Store {
-    let url = format!("sqlite://{}?mode=rwc", dir.join("main.sqlite").display());
+    let url = main_store(dir);
     let store = Store::connect(&url, dir.join("artifacts")).await.unwrap();
     store.migrate().await.unwrap();
     store

@@ -4,12 +4,14 @@
 //! the rows to the ledger. A worker event is acknowledged only once the ledger
 //! has it, so its position comes from there and not from what was projected.
 //!
-//! When the two can no longer agree, the session is held: it takes no output,
-//! starts no worker and sends nothing. The Hub's copy may then have rows that
+//! While the ledger takes nothing, the session is paused; see [`super::output_pause`].
+//! Only when the two can no longer agree is it held: it takes no output, starts
+//! no worker and sends nothing. The Hub's copy may then have rows that
 //! are stored nowhere, so nothing ends the hold but reading the session from
 //! the ledger again, which only a start of the Controller does.
 use std::collections::HashMap;
 
+use super::output_pause::{Backlog, Pause};
 use super::{Hub, MovedMark, Session, StoreWrite};
 use crate::transcript::writer::Output;
 
@@ -17,8 +19,24 @@ use crate::transcript::writer::Output;
 pub(super) struct Moved {
     /// The last event of each worker that the ledger has. `None` until it is
     /// read, together with the history of a cold session.
-    durable: Option<HashMap<String, u64>>,
-    held: bool,
+    pub(super) durable: Option<HashMap<String, u64>>,
+    pub(super) held: bool,
+    pub(super) backlog: Backlog,
+    /// Output waits at the Machine until the ledger works again.
+    pub(super) pause: Option<Pause>,
+}
+
+impl Moved {
+    pub(super) fn durable_of(&self, worker_epoch: &str) -> u64 {
+        let durable = self.durable.as_ref();
+        let durable = durable.and_then(|durable| durable.get(worker_epoch));
+        durable.copied().unwrap_or(0)
+    }
+
+    fn hold(&mut self) -> bool {
+        self.pause = None;
+        !std::mem::replace(&mut self.held, true)
+    }
 }
 
 /// The rows of one worker event. Dropped unfinished, by a panic or a cancelled
@@ -91,10 +109,8 @@ impl Hub {
     #[must_use]
     pub fn durable_output(&self, session_id: &str, worker_epoch: &str) -> u64 {
         let moved = self.inner.moved.lock();
-        let durable = moved
-            .get(session_id)
-            .and_then(|moved| moved.durable.as_ref()?.get(worker_epoch));
-        durable.copied().unwrap_or(0)
+        let moved = moved.get(session_id);
+        moved.map_or(0, |moved| moved.durable_of(worker_epoch))
     }
 
     /// The ledger has the worker's events up to here.
@@ -103,6 +119,7 @@ impl Hub {
             let durable = moved.durable.get_or_insert_default();
             let durable = durable.entry(worker_epoch.to_owned()).or_default();
             *durable = (*durable).max(runtime_seq);
+            moved.backlog.stored(worker_epoch, runtime_seq);
         }
     }
 
@@ -113,12 +130,13 @@ impl Hub {
             let Some(moved) = moved.get_mut(session_id) else {
                 return;
             };
-            if std::mem::replace(&mut moved.held, true) {
+            if !moved.hold() {
                 return;
             }
         }
         if let Some(session) = self.inner.sessions.lock().get_mut(session_id) {
             session.history_unavailable = true;
+            session.output_pause = None;
         }
         tracing::error!(session = %session_id, reason, "the output of a moved session is held");
         self.broadcast_session(session_id);
@@ -127,8 +145,9 @@ impl Hub {
     /// The store queue did not take a row of `s`, so the ledger gets a gap.
     pub(super) fn hold_lost_row(&self, session_id: &str, s: &mut Session) {
         if let Some(moved) = self.inner.moved.lock().get_mut(session_id) {
-            moved.held = true;
+            moved.hold();
             s.history_unavailable = true;
+            s.output_pause = None;
             tracing::error!(session = %session_id, "a row of a moved session is lost; it is held");
         }
     }
