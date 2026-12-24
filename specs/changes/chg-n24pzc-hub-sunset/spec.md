@@ -1231,7 +1231,7 @@ Otherwise it takes today's path, without an error, and the log has the reason:
   Antigravity follows when its sessions move.
 - The switch of this Provider is on. It is a setting, off by default. Only
   `matrix operator session-moves --begin codex on|off` changes it.
-- The host lets sessions and transcripts move (their `Gate`), the actors of this
+- This release and the host let sessions and transcripts move (their `Gate`), the actors of this
   Controller run, and no hold of all sessions is set.
 - It is a Machine session of a person or an agent. System and `local` sessions,
   children of managed calls and workers of experiments stay outside.
@@ -1244,10 +1244,10 @@ the registration becomes a function of the plan. The plan is stored as
 
 | Step | Where | What | Who has the session after it |
 | --- | --- | --- | --- |
-| 1 | Main Store, one transaction | Today's registration (row in `sessions`, policy, experiment), and with it the mark "moving" and the birth | Nobody. The Hub knows it as one whose actor was not read yet: paused and busy, in no list |
+| 1 | Main Store, one transaction | Today's registration (row in `sessions`, policy, experiment), and with it the birth and the mark "held" ("is being created") | Nobody. The Hub knows it as one whose actor was not read yet: paused and busy, in no list |
 | 2 | Main Store | What stays outside the actor: folder, Tools and MCP, delegation contract, lineage of a fork. Each write can be repeated | Nobody |
 | 3 | Ledger | Its transcript, empty, by the existing move | Nobody |
-| 4 | Ledger, one commit | State, first prompt in the queue, its message ID, owner "actor", generation 1. **This decides.** It is the commit of the import, so the actor needs no second way in | The actor, which takes no command yet |
+| 4 | Ledger, one commit | State, first prompt in the queue, its message ID, owner "actor", generation 1. **This decides.** It is the commit of the import (`Move::Actor`), so there is one way in. `Command::Begin` stores no prompt and stays for tests | The actor, which takes no command yet |
 | 5 | Main Store, one transaction | The mark becomes "moved", and the birth goes | The actor |
 | 6 | Memory | The session appears, the client gets its answer, and the preparation of the workspace starts | The actor |
 
@@ -1258,12 +1258,17 @@ works as for any session.
 **A crash.** The start reads the birth beside the mark, before the first row of a
 session. An open birth is finished by the start, whatever the switch says now.
 
-| Crash after step | The start finds | It does |
-| --- | --- | --- |
-| before 1 | Nothing, at most a reserved policy | As today: nothing was created |
-| 1, 2, 3 | "moving", a birth, no owner | Steps 3 to 5 from the birth. The first prompt becomes a **draft**, and the session says that its creation was interrupted |
-| 4 | "moving", a birth, owner "actor" | Step 5. The first prompt is in the queue and leaves when the worker is ready, as after any restart |
-| 5 | "moved" | An ordinary session of an actor. The preparation goes on as today |
+| Crash after step | The start finds | It does | The first prompt |
+| --- | --- | --- | --- |
+| before 1 | Nothing, at most a reserved policy | As today: nothing was created | Only the client has it |
+| 1, 2, 3 | "held", a birth, no owner | Steps 3 to 5 from the birth. The session says that its creation was interrupted | Never left. It becomes a **draft** |
+| 4 | "held", a birth, owner "actor" | Step 5 | Never left. It is in the queue, and leaves once when the worker is ready |
+| 5 | "moved" | An ordinary session of an actor. The preparation goes on as today | As the actor stored it. The lane gives back what certainly did not leave; the rest is never repeated |
+
+A birth that cannot be finished, because it cannot be read or does not fit the
+ledger, leaves its session held and visible, with the reason. The start goes on, and
+the Hub never gets the session by itself. Only the owner's command for held sessions
+decides that, and the text of the prompt stays in the birth until then.
 
 The draft has a reason: after a crash in step 2 nobody knows whether Tools and
 permissions are complete, and no prompt may leave with others than the owner chose.
@@ -1321,17 +1326,22 @@ at an actor stay there and work. `matrix operator session-moves --to hub` brings
 back like all others, with their prompts and drafts. The status shows the switch and
 the open births.
 
-**An older release** would remove the mark "moving", as it does for an import that
-never happened, and show an empty session without its prompt. So the birth gets a
-ledger format of its own, and the first birth raises the reader floor before step 1.
+**An older release** needs no new ledger format for this. A mark "held" makes every
+release that knows it show the session as unavailable, with the reason, whatever the
+ledger says: it neither restores nor removes it, and sends nothing. That is why step 1
+writes "held" and not "moving", which would be removed. The next release that knows
+births finishes it. The first birth puts `SESSIONS` in use before step 1, like the
+first move, so no release without the marks can run afterwards.
 
 **Tests.** On the real start with a fake Machine: a kill after each step and between
 the commit and its answer, each with a first prompt, without one, and for a fork and a
 successor; two starts after each. Every case counts the prompts that the Machine got:
 never two, and none after a crash before step 4. Also: a ledger that cannot be read or
 refuses step 4; the same request twice at once and after a restart; switch off with an
-open birth; the way back to the Hub of a session that began at an actor; Claude and
-Antigravity with every switch on, where not one row differs from today.
+open birth; the way back to the Hub, and the purge, of a session that began at an
+actor; the restore of batch 46 with an open birth, with and without an owner in the
+ledger; Claude and Antigravity with every switch on, where not one row differs from
+today.
 
 #### Clear, fork, Trash and purge
 
