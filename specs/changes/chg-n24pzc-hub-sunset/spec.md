@@ -996,6 +996,12 @@ Slice 4 exists and Slice 5 does not:
   prompt that waits for that (`stored_queue.rs`), with a record of a prompt in
   flight or a command in the transport of its Machine, or with output that is paused
   or missing. The checks run again in the transaction that sets the fence.
+- The import carries every message ID that the Hub or its Store would call a repeat:
+  of rows in the queue and of drafts, of dispatch rows, of the transcript, and those a
+  person removed. The recovery of widget clicks offers a click again by its ID, and
+  without that ID the actor would take it for new. A click whose prompt never came to
+  the queue is offered once, as today. A test compares the answer to every recorded
+  click before and after the move, and after the return.
 - A command of Slice 5 given to a moved session first brings the session back to the
   Hub and then runs there. It is stored before it is accepted, so a restart does not
   lose it. While a turn runs it waits, and the owner sees that.
@@ -1035,6 +1041,12 @@ release reads it before another one writes it, and the floor excludes older ones
 - **Purge.** `library` owns the operation. The session confirms the claim by its
   exact Trash time and stops its worker. Then one commit deletes its rows and the
   actor. Transcript rows that a fork reads stay until the fork gives them up.
+  The main Store still has the row in `sessions`, on which the widgets and other
+  tables hang. So the commit leaves the owner entry behind as "purging". Then that
+  row is deleted, and only then the entry. A start and the sweep repeat this. Without
+  the entry, a crash in between would leave a row that looks like a session of the
+  Hub. A missing row in `sessions` is no proof of a purge: the main Store may be an
+  older backup than the ledger. No ledger row is deleted for that reason.
 
 #### Work leases, notices and rounds
 
