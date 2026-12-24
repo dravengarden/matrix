@@ -8,8 +8,8 @@ use std::process::Stdio;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::matrix_session_rules::session::{Command as Rule, LeaseAsk};
-use crate::matrix_session_rules::work::{LeaseState, Role, Work, WorkKind};
+use crate::core::NamedReleaseCarry;
+use crate::matrix_session_rules::session::{Command as Rule, Release};
 use crate::prompt_origin::RequestCaller;
 use crate::server::actor_commands::{ActorCommand, Answer};
 use crate::server::claude_safety_tests::moved_session::owner;
@@ -149,15 +149,6 @@ fn first_draft(controller: &HubController) -> String {
     let hub = controller.hub();
     let (_, drafts) = hub.queue_and_drafts(MOVED, |_| true).unwrap();
     hub.actor_item(MOVED, &drafts[0].id)
-}
-
-/// Something works for the session, or no longer.
-async fn work(controller: &HubController, ask: LeaseAsk, stored: LeaseState) {
-    let work = Work {
-        kind: WorkKind::Call,
-        id: "a call".to_owned(),
-    };
-    give(controller, Rule::Lease { work, ask, stored }).await;
 }
 
 async fn give(controller: &HubController, rule: Rule) {
@@ -364,9 +355,9 @@ async fn move_draft(controller: &HubController, from: &str, to: &str) -> bool {
 }
 
 /// Only the Hub moves a draft between an actor's session and one of its own. The
-/// session comes back for it, after the work that runs, also over a kill.
+/// session comes back for it, after the operation that has it, also over a kill.
 #[test]
-fn a_draft_waits_for_the_end_of_the_work_and_then_moves_in_the_hub() {
+fn a_draft_waits_for_the_end_of_an_operation_and_then_moves_in_the_hub() {
     let directory = tempfile::tempdir().unwrap();
     let (dir, machine) = (directory.path(), Machine::default());
     process(seeded(dir, &machine));
@@ -376,11 +367,14 @@ fn a_draft_waits_for_the_end_of_the_work_and_then_moves_in_the_hub() {
     process(async {
         let controller = runs(dir, &machine).await;
         shifts(&controller, dir, "home").await;
-        let role = Role::Owner;
-        let deadline_ms = i64::MAX;
-        let grant = LeaseAsk::Grant { role, deadline_ms };
-        work(&controller, grant, LeaseState::Unknown).await;
-        work(&controller, LeaseAsk::Keep, LeaseState::Granted).await;
+        let reserve = Rule::Reserve {
+            operation: "an operation".to_owned(),
+            changing: false,
+            orchestrated: false,
+            system: false,
+            background: false,
+        };
+        give(&controller, reserve).await;
         assert!(!move_draft(&controller, MOVED, OTHER).await);
         // The second time is no second draft.
         assert!(!move_draft(&controller, MOVED, OTHER).await);
@@ -401,7 +395,11 @@ fn a_draft_waits_for_the_end_of_the_work_and_then_moves_in_the_hub() {
         nothing_leaves(&machine, 0).await;
         assert!(controller.hub().is_actor_session(MOVED));
         assert_eq!(items_of(&controller, OTHER), nothing);
-        work(&controller, LeaseAsk::End, LeaseState::Kept).await;
+        let release = Rule::Release {
+            operation: "an operation".to_owned(),
+            to: Release::GiveUp,
+        };
+        give(&controller, release).await;
         until("the draft moves", async || {
             items_of(&controller, OTHER) == here
         })
@@ -421,7 +419,7 @@ fn a_draft_waits_for_the_end_of_the_work_and_then_moves_in_the_hub() {
         let returns = state.session_maintenance.returns.get().unwrap();
         returns.bring_back(state, MOVED).await.unwrap();
         assert!(!controller.hub().is_actor_session(MOVED));
-        // Without work a draft moves at once, and the other way too.
+        // Without an operation a draft moves at once, and the other way too.
         shifts(&controller, dir, "home").await;
         assert!(move_draft(&controller, OTHER, MOVED).await);
         assert!(!controller.hub().is_actor_session(MOVED));
@@ -652,7 +650,14 @@ fn a_session_with_its_actor_still_gets_the_release_that_it_waits_for() {
         let hub = controller.hub();
         let meta = hub.session_info(MOVED).unwrap().meta;
         let behavior = crate::provider_behavior::legacy_behavior(CODEX);
-        hub.repin_dormant_provider(&meta, "new", "new-digest", &behavior, None)
+        // Its login is good for the new release, as the update pass has checked.
+        let carry = NamedReleaseCarry {
+            session_id: MOVED.to_owned(),
+            auth_generation: 1,
+            version: "new".to_owned(),
+            digest: "new-digest".to_owned(),
+        };
+        hub.repin_dormant_provider(&meta, "new", "new-digest", &behavior, Some(&carry))
     };
     process(async {
         let controller = runs(dir, &machine).await;
