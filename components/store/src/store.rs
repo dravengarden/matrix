@@ -1445,25 +1445,6 @@ impl Store {
         dispatch_storage!(self, update_mobile_review_state(session_id, value))
     }
 
-    pub async fn load_session_folders(&self) -> Result<Vec<SessionFolder>> {
-        dispatch_storage!(self, load_session_folders())
-    }
-
-    pub async fn replace_session_folders(
-        &self,
-        owner_user_id: Option<&str>,
-        folders: &[SessionFolder],
-    ) -> Result<()> {
-        dispatch_storage!(self, replace_session_folders(owner_user_id, folders))
-    }
-
-    pub async fn update_session_placement(
-        &self,
-        placements: &[(String, Option<String>)],
-    ) -> Result<()> {
-        dispatch_storage!(self, update_session_placement(placements))
-    }
-
     /// Move sessions into Trash (`Some(ms)`) or restore them (`None`).
     pub async fn set_sessions_trashed(
         &self,
@@ -1535,6 +1516,7 @@ impl Store {
     pub async fn delete_session(&self, session_id: &str) -> Result<()> {
         let _changing = self.rebuilding(session_id);
         dispatch_storage!(self, delete_session(session_id))?;
+        self.forget_place(session_id).await;
         self.forget_deleted_session(session_id).await;
         Ok(())
     }

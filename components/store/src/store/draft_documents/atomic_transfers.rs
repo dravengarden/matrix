@@ -5,8 +5,8 @@ use super::trash::{
     DraftArchiveOptions, RestoreReceiptRef, purge_doomed_draft_tx, sync_trash_meta_tx,
 };
 use super::{
-    DraftChange, DraftDocument, DraftMutation, DraftResult, StorageBackend, Store, apply,
-    legacy_stored,
+    DraftChange, DraftDocument, DraftMutation, DraftResult, FolderTrash, StorageBackend, Store,
+    apply, legacy_stored,
 };
 use crate::model::QueuedMessage;
 use crate::session_folders::{FolderOwner, SessionFolder};
@@ -617,6 +617,7 @@ macro_rules! atomic_restore_tx {
 impl Store {
     /// Atomically archive a session queue draft to Trash AND persist the
     /// session's updated `queue`/`drafts` inside one SQL transaction (R3-4).
+    /// Only while the main Store has the library; its mark refuses it otherwise.
     pub async fn atomic_archive_session_draft(
         &self,
         args: AtomicArchiveDraftArgs<'_>,
@@ -648,7 +649,8 @@ impl Store {
 
     /// Atomically insert a restored draft into `sessions.drafts`, purge its
     /// Trash archive, and persist the exact restore receipt on its tombstone
-    /// inside one SQL transaction (R3-4, R3-17).
+    /// inside one SQL transaction (R3-4, R3-17). Only while the main Store has
+    /// the library; its mark refuses it otherwise.
     pub async fn atomic_restore_session_draft(
         &self,
         args: AtomicRestoreDraftArgs<'_>,
@@ -663,20 +665,22 @@ impl Store {
     /// Atomically commit folder-only Trash across `session_folders` (all
     /// affected owners), `sessions.folder_id` pins, `draft_documents`
     /// reparenting, and a server-owned undo receipt in ONE SQL tx (R3-6, R3-7, R3-21).
-    #[allow(clippy::too_many_arguments)]
-    pub async fn atomic_folder_trash_only(
+    pub(in crate::store) async fn main_folder_trash_only(
         &self,
-        receipt_id: &str,
-        folder_id: &str,
-        owner_scope: Option<&str>,
-        trashed_at_ms: i64,
-        destination: Option<&str>,
-        previous_project: Option<&str>,
-        moved_folders: &[String],
-        moved_sessions: &[MovedSessionReceipt],
-        folders_by_owner: &[(FolderOwner, Vec<SessionFolder>)],
-        pins: &[(String, Option<String>)],
+        trash: FolderTrash<'_>,
     ) -> Result<AtomicFolderTrashOutcome> {
+        let FolderTrash {
+            receipt_id,
+            folder_id,
+            owner_scope,
+            trashed_at_ms,
+            destination,
+            previous_project,
+            moved_folders,
+            moved_sessions,
+            folders_by_owner,
+            pins,
+        } = trash;
         let now = chrono::Utc::now().timestamp_millis();
         macro_rules! run_tx {
             ($db:expr, $dialect:ident) => {{
@@ -730,7 +734,7 @@ impl Store {
     }
 
     /// Read one unconsumed server-owned folder-only Trash receipt.
-    pub async fn load_folder_trash_only_receipt(
+    pub(in crate::store) async fn main_folder_trash_only_receipt(
         &self,
         receipt_id: &str,
     ) -> Result<Option<(FolderTrashOnlyReceiptPayload, Option<i64>)>> {
@@ -758,7 +762,7 @@ impl Store {
     /// Atomically undo a server-owned folder-only Trash receipt across
     /// `session_folders`, `sessions.folder_id`, `draft_documents`, and the
     /// receipt's `undone_at_ms` marker in ONE SQL transaction (R3-6, R3-7).
-    pub async fn atomic_undo_folder_trash_only(
+    pub(in crate::store) async fn main_undo_folder_trash_only(
         &self,
         receipt: &FolderTrashOnlyReceiptPayload,
         folders_by_owner: &[(FolderOwner, Vec<SessionFolder>)],

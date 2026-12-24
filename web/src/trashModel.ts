@@ -11,6 +11,7 @@ import type { SessionMeta } from "./protocol";
 import {
   effectiveSessionFolder,
   folderAncestors,
+  folderIsWithin,
   projectFolderIndex,
   sessionFolderById,
   sessionFolderLocation,
@@ -298,7 +299,7 @@ export function buildTrashTree(
   };
   emit(null, 0, new Set());
   const deadlines = [
-    ...sessions.map((session) => session.trashed_at_ms ?? 0),
+    ...sessions.filter((session) => !session.trash_kept).map((session) => session.trashed_at_ms ?? 0),
     ...trashedFolders.map((folder) => folder.trashed_at_ms ?? 0),
     ...trashDrafts.map((draft) => draftTrashedAt(draft, containerOf(draft.parent_id))),
     ...trashDocs.map(docTrashedAt),
@@ -311,6 +312,28 @@ export function buildTrashTree(
     drafts: trashDrafts,
     pinnedDocs: trashDocs,
     soonest: deadlines.length ? Math.min(...deadlines) : null,
+  };
+}
+
+/** What Empty Trash can delete: not the kept sessions, nor anything in a
+ *  top-level Trash folder that holds one. */
+export function emptiableTrash(tree: TrashTree, value: SessionFoldersValue): TrashTree {
+  const kept = tree.sessions.filter((session) => session.trash_kept);
+  if (kept.length === 0) return tree;
+  const staying = tree.folders.filter((folder) =>
+    !tree.folders.some((other) => other.id === folder.parent) &&
+    kept.some((session) => folderIsWithin(value, value.placement[session.id] || null, folder.id))
+  );
+  const stays = (folder: string | null | undefined): boolean =>
+    staying.some((root) => folderIsWithin(value, folder ?? null, root.id));
+  return {
+    ...tree,
+    sessions: tree.sessions.filter((session) =>
+      !session.trash_kept && !stays(value.placement[session.id] || null)
+    ),
+    folders: tree.folders.filter((folder) => !stays(folder.id)),
+    drafts: tree.drafts.filter((draft) => !stays(draft.parent_id)),
+    pinnedDocs: (tree.pinnedDocs ?? []).filter((doc) => !stays(doc.sidebar_folder_id || null)),
   };
 }
 

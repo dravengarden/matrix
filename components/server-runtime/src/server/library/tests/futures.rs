@@ -59,7 +59,7 @@ async fn no_future_of_the_library_needs_much_of_a_stack() {
         ("library command", size_of_val(&commands.command(purge))),
         (
             "start",
-            size_of_val(&super::super::start(Some(store), home)),
+            size_of_val(&super::super::start(Some(store), home, hub)),
         ),
         ("import", size_of_val(&store.import_library(&ledger, floor))),
         ("read of the main Store", size_of_val(&store.main_library())),

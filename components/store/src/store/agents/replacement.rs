@@ -1,5 +1,6 @@
 //! Replacement is a new binding. Only explicitly selected future references move.
 use super::*;
+use crate::store::library::agent_folders::chosen;
 use crate::store::portolan;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -40,9 +41,6 @@ pub struct Replacement<'a> {
     /// For the automations staged for this Agent, with their revisions' IDs.
     pub private: &'a [PrivateRevision],
     pub staged: &'a [String],
-    /// From the library, which holds them and writes them afterwards. `None`
-    /// while the folders are in the main Store.
-    pub held: Option<&'a Folders>,
 }
 
 impl Replacement<'_> {
@@ -104,21 +102,8 @@ impl Store {
         source: &str,
         account: &str,
     ) -> Result<Inputs> {
-        self.replacement_inputs_with(owner, source, account, None)
-            .await
-    }
-
-    /// The same with the folders of the library.
-    ///
-    /// # Errors
-    /// Like `replacement_inputs`.
-    pub async fn replacement_inputs_with(
-        &self,
-        owner: &str,
-        source: &str,
-        account: &str,
-        held: Option<&Folders>,
-    ) -> Result<Inputs> {
+        let held = self.folders_using(owner, source).await?;
+        let held = held.as_ref();
         let _copy = self.catalog_copy().await?;
         Ok(both!(self, db, {
             let mut tx = sql::begin(&db.pool).await?;
@@ -166,10 +151,32 @@ impl Store {
         Ok(())
     }
     pub async fn replace_agent(&self, r: Replacement<'_>) -> Result<Value> {
-        Box::pin(noting(self.replace_agent_noted(r))).await
+        let Some(home) = self.library_writer().await? else {
+            return Box::pin(noting(self.replace_agent_noted(r, None))).await;
+        };
+        let (owner, operation, digest) = (r.owner, r.operation, r.digest);
+        let change = Change {
+            owner: owner.into(),
+            operation: operation.into(),
+            digest: digest.into(),
+            request: Request::Replace {
+                source: r.source.into(),
+                folders: chosen(&r.selected.folders, &r.inputs.folders),
+            },
+        };
+        let earlier = self.replacement_receipt(owner, operation, digest);
+        let decide =
+            async |held: Folders| Box::pin(noting(self.replace_agent_noted(r, Some(&held)))).await;
+        Box::pin(self.with_held_folders(&home, change, earlier, decide)).await
     }
 
-    async fn replace_agent_noted(&self, r: Replacement<'_>) -> Result<Value> {
+    /// With `held` the library has the folders. It holds them, and writes them
+    /// afterwards.
+    async fn replace_agent_noted(
+        &self,
+        r: Replacement<'_>,
+        held: Option<&Folders>,
+    ) -> Result<Value> {
         let guard = self.portolan.admit().await?;
         let owner = r.owner;
         if let Some(receipt) = self
@@ -200,7 +207,7 @@ impl Store {
             let locked = sql::query("UPDATE agents SET current_revision=current_revision WHERE owner_user_id=$1 AND id=$2 AND current_revision=$3 AND archived=FALSE")
                 .bind(owner).bind(r.source).bind(r.inputs.revision).execute(&mut *tx).await?;
             ensure!(locked.rows_affected() == 1, "agent_conflict");
-            let mut current = snapshot!(tx, owner, r.source, &d.account_id, r.held);
+            let mut current = snapshot!(tx, owner, r.source, &d.account_id, held);
             // The caller holds the automations' lock and checked these.
             current.automations.clone_from(&r.inputs.automations);
             ensure!(&current == r.inputs, "agent_conflict");
@@ -221,7 +228,7 @@ impl Store {
             }
             for key in &r.selected.folders {
                 let rev = current.folders.get(key).context("agent_conflict")?;
-                if r.held.is_some() {
+                if held.is_some() {
                     continue;
                 }
                 let raw:String=sql::query_scalar("SELECT defaults_json FROM session_folders WHERE owner_user_id=$1 AND id=$2 AND folder_revision=$3").bind(owner).bind(key).bind(rev).fetch_optional(&mut *tx).await?.context("agent_conflict")?;
@@ -253,7 +260,7 @@ impl Store {
             }
             let receipt = receipt(r.adopt, r.id, r.slug, r.operation, r.selected, r.staged);
             sql::query("INSERT INTO agent_replacements(owner_user_id,operation_id,digest,receipt) VALUES($1,$2,$3,$4)").bind(owner).bind(r.operation).bind(r.digest).bind(receipt.to_string()).execute(&mut *tx).await?;
-            let owes_folders = r.held.is_none();
+            let owes_folders = held.is_none();
             db.commit_catalog_owing(tx, &turn, owner, change, &[r.operation], owes_folders)
                 .await?;
             receipt

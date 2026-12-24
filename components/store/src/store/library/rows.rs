@@ -198,6 +198,16 @@ impl CoreTables for LibraryTables {
         CREATE UNIQUE INDEX core_library_agent_changes_open
             ON core_library_agent_changes(phase) WHERE phase='open';
     ",
+        "
+        -- Sessions in the Trash, as the main Store has them too. Only to compare
+        -- both after one of them came back from a backup.
+        CREATE TABLE core_library_trashed(
+            session TEXT PRIMARY KEY,
+            at_ms INTEGER NOT NULL,
+            -- 1 if only one side had it there: nothing deletes it.
+            kept INTEGER NOT NULL CHECK(kept IN (0,1))
+        ) STRICT;
+    ",
     ];
 }
 
@@ -253,6 +263,16 @@ pub enum Command {
     },
     /// Change the folders, or the places of sessions.
     Folders(super::folders::Change),
+    /// Store what the Hub has decided: all folders of some owners, and places of
+    /// sessions. It can be repeated.
+    Put {
+        owners: Vec<(Option<String>, Vec<SessionFolder>)>,
+        places: Vec<(String, Option<String>)>,
+    },
+    /// Sessions that went into the Trash without folders, or came out of it.
+    Mark {
+        marks: super::marks::Marks,
+    },
     /// These sessions no longer exist.
     Forget {
         sessions: Vec<String>,
@@ -287,6 +307,9 @@ pub enum Command {
     Agent(super::agents::Step),
     /// Change a draft. Its text comes beside the command.
     Draft(Named),
+    /// Turn live draft folders of early releases into folders of the sidebar, as
+    /// each start does.
+    ImportDraftFolders,
     /// Hide a new draft until its row has left the session. The caller makes a
     /// new `transfer` ID for each attempt.
     ArchiveDraft {
@@ -324,6 +347,8 @@ pub enum Reply {
         folder: Option<Box<SessionFolder>>,
     },
     Transfer(Began),
+    /// The folders that an import has made.
+    DraftFolders(Vec<SessionFolder>),
     PurgedDrafts(super::purge::Purged),
     Removal(super::removal::Answer),
     Agent(super::agents::Answer),

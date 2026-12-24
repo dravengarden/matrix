@@ -948,7 +948,7 @@ async fn start_home_actors(
         principal::start(state.store.as_ref(), &home.service).await;
         matrix_server_runtime::server::doc_translation::start(state.store.as_ref(), &home.service)
             .await;
-        library::start(state.store.as_ref(), &home.service).await;
+        library::start(state.store.as_ref(), &home.service, &state.hub).await;
     }
     matrix_server_runtime::server::session_supervisor::start(
         state,

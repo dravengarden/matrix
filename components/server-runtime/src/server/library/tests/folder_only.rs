@@ -9,14 +9,15 @@ use axum::{
     Extension, Json,
     extract::{Path as UrlPath, State},
     http::{HeaderMap, HeaderName, StatusCode},
+    response::Response,
 };
 
 use crate::{
     admin::AdminRole,
     product_auth::ProductPrincipal,
     server::{
-        AuthenticatedProductRequest, capability_exposure::test_support::Fixture, draft_documents,
-        sync_dataset,
+        AppState, AuthenticatedProductRequest, capability_exposure::test_support::Fixture,
+        draft_documents, sync_dataset,
     },
     store::{
         draft_documents::{
@@ -83,13 +84,15 @@ pub(super) async fn with_routes(dir: &Path) -> (Server, Fixture) {
     (server, routes)
 }
 
-/// Call a route of today as this user. Err is the reason it gives.
-pub(super) async fn route(
+/// What every route gets from this user.
+pub(super) fn request(
     routes: &Fixture,
     actor: &FolderActor,
-    folder: &str,
-    undo: Option<&str>,
-) -> std::result::Result<Value, String> {
+) -> (
+    State<Arc<AppState>>,
+    Extension<AuthenticatedProductRequest>,
+    HeaderMap,
+) {
     let state = &routes.state;
     let user = actor.user_id.clone().unwrap();
     let role = if actor.sees_all {
@@ -114,7 +117,23 @@ pub(super) async fn route(
         HeaderName::from_static(draft_documents::DATASET_HEADER),
         dataset.parse().unwrap(),
     )]);
-    let (state, auth) = (State(Arc::clone(state)), Extension(auth));
+    (State(Arc::clone(state)), Extension(auth), headers)
+}
+
+pub(super) async fn answered(response: Response) -> (StatusCode, Value) {
+    let status = response.status();
+    let body = axum::body::to_bytes(response.into_body(), 1 << 20).await;
+    (status, serde_json::from_slice(&body.unwrap()).unwrap())
+}
+
+/// Call a route of today as this user. Err is the reason it gives.
+pub(super) async fn route(
+    routes: &Fixture,
+    actor: &FolderActor,
+    folder: &str,
+    undo: Option<&str>,
+) -> std::result::Result<Value, String> {
+    let (state, auth, headers) = request(routes, actor);
     let folder = UrlPath(folder.to_owned());
     let response = match undo {
         None => draft_documents::trash_folder_only(state, auth, headers, folder).await,
@@ -123,9 +142,7 @@ pub(super) async fn route(
             draft_documents::undo_trash_folder_only(state, auth, headers, folder, Json(body)).await
         }
     };
-    let status = response.status();
-    let body = axum::body::to_bytes(response.into_body(), 1 << 20).await;
-    let body: Value = serde_json::from_slice(&body.unwrap()).unwrap();
+    let (status, body) = answered(response).await;
     if status.is_success() {
         return Ok(body);
     }
@@ -359,6 +376,7 @@ impl Pair {
             request_hash: hex_sha256(&serde_json::to_vec(&mutation).unwrap()),
             mutation,
             origin: None,
+            folders: Vec::new(),
         };
         let (named, _kept) = self.home.service.drafts.put(draft).unwrap();
         let ours = self.command(Command::Draft(named)).await.unwrap();
