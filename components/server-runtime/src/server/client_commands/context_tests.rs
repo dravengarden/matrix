@@ -113,12 +113,12 @@ async fn an_open_context_change_lets_only_its_own_message_leave() {
                 continue;
             }
             set(&open);
-            desk.drain().await;
+            goes_on(&mut desk, session).await;
             assert_eq!(on_its_way(&mut desk, session), None);
             // Applied: it goes on.
             open.applied_revision = 2;
             set(&open);
-            desk.drain().await;
+            goes_on(&mut desk, session).await;
             assert_eq!(on_its_way(&mut desk, session).as_deref(), Some("a"));
             // On its way: nobody changes the context under it.
             assert!(hub.begin_context_edit(session, true).is_err());
@@ -127,23 +127,37 @@ async fn an_open_context_change_lets_only_its_own_message_leave() {
     }
 }
 
+/// The queue is asked once more, with what the Hub knows now.
+async fn goes_on(desk: &mut Desk, session: &str) {
+    for paused in [true, false] {
+        let pause = json!({"type": "set_paused", "paused": paused});
+        assert!(desk.ask(session, &pause).await);
+    }
+}
+
 fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
-/// A message with links goes to the session itself, at once and through a pause.
+/// A message with links goes to the session itself, at once or after the pause.
 #[tokio::test]
 async fn a_message_with_links_leaves_first_in_both_kinds_of_sessions() {
     for provider in ["codex", "claude-code"] {
-        for session in [HUB, ACTOR] {
+        for (session, paused) in [(HUB, false), (ACTOR, false), (HUB, true), (ACTOR, true)] {
             let mut desk = two(provider).await;
-            let pause = json!({"type": "set_paused", "paused": true});
+            let pause = json!({"type": "set_paused", "paused": paused});
             assert!(desk.ask(session, &pause).await);
             link(&desk, session).await;
+            let revision = context(&desk, session).revision;
             let (status, text) = send(&desk, session, "one").await;
             assert_eq!(status, StatusCode::ACCEPTED, "{text}");
             let receipt: Value = serde_json::from_str(&text).unwrap();
             assert_eq!(receipt["state"], "accepted", "{text}");
+            if paused {
+                assert_eq!(on_its_way(&mut desk, session), None, "{provider} {session}");
+                assert_eq!(waiting(&desk, session), ["context-one"]);
+                goes_on(&mut desk, session).await;
+            }
             let way = on_its_way(&mut desk, session);
             assert_eq!(way.as_deref(), Some("context-one"), "{provider} {session}");
             let after = context(&desk, session);
@@ -151,11 +165,17 @@ async fn a_message_with_links_leaves_first_in_both_kinds_of_sessions() {
             assert_eq!(after.links[0].session_id, LINKED);
             assert!(after.waiting.is_empty());
 
-            // The answer was lost: the receipt says what happened.
-            let revision = json!({"revision": 1, "operation": "one", "text": "read that"});
-            let (status, _) = post(&desk, session, revision, session_context::send).await;
-            assert_eq!(status, StatusCode::CONFLICT, "another message");
+            // The answer was lost, so the client asks again: one effect.
+            let again = json!({"revision": revision, "operation": "one", "text": "read that"});
+            let (status, text) = post(&desk, session, again, session_context::send).await;
+            assert_eq!(status, StatusCode::ACCEPTED);
+            assert!(text.contains("\"accepted\""), "{text}");
+            // Another message under the same ID.
+            let other = json!({"revision": revision, "operation": "one", "text": "other"});
+            let (status, _) = post(&desk, session, other, session_context::send).await;
+            assert_eq!(status, StatusCode::CONFLICT);
             assert_eq!(waiting(&desk, session), Vec::<Value>::new());
+            assert!(desk.left.try_recv().is_err());
             desk.host.shutdown().await.unwrap();
         }
     }
@@ -182,9 +202,10 @@ async fn a_message_with_links_that_is_not_stored_is_sent_nowhere() {
     assert_eq!(receipt["state"], "unknown");
     assert_eq!(receipt["error"], UNKNOWN);
     desk.commands.faults.lock().clear();
-    assert!(desk.ask(ACTOR, &submit("later")).await);
+    // Every client is refused, as in the Hub, and keeps its text.
+    assert!(!desk.ask(ACTOR, &submit("later")).await);
     assert_eq!(on_its_way(&mut desk, ACTOR), None);
-    assert_eq!(waiting(&desk, ACTOR), ["later"]);
+    assert_eq!(waiting(&desk, ACTOR), Vec::<Value>::new());
     let (status, _) = send(&desk, ACTOR, "three").await;
     assert_eq!(status, StatusCode::CONFLICT);
 
@@ -192,7 +213,7 @@ async fn a_message_with_links_that_is_not_stored_is_sent_nowhere() {
     let looked = json!({"revision": revision, "sources": [], "resolve_operation": "two"});
     let (status, text) = post(&desk, ACTOR, looked, session_context::set).await;
     assert_eq!(status, StatusCode::OK, "{text}");
-    desk.drain().await;
+    assert!(desk.ask(ACTOR, &submit("later")).await);
     assert_eq!(on_its_way(&mut desk, ACTOR).as_deref(), Some("later"));
     assert_eq!(desk.scalar("SELECT count(*) FROM effects"), 1);
     desk.host.shutdown().await.unwrap();
