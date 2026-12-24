@@ -149,9 +149,16 @@ async fn a_change_that_was_not_taken_over_stops_the_move() {
     let gone = "DELETE FROM events WHERE seq=0";
     home.old.db.execute(gone, []).unwrap();
     kept(moving.seal(Handover::default(), 9).await);
-    // Only updates may change later.
+    // Only updates may change later. A write that ended late, with a row that was
+    // copied already, changes nothing.
     let mut moving = home.begin().await;
     home.write(&[(1, turn_end())], &[]).await;
+    assert!(moving.catch_up(None).await.unwrap());
+    let other = Event::TurnEnd {
+        stop_reason: "cancelled".into(),
+        usage: None,
+    };
+    home.write(&[(1, other)], &[]).await;
     assert!(moving.catch_up(None).await.is_err());
     drop(moving);
 

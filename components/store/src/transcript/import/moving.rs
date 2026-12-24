@@ -238,7 +238,11 @@ impl Moving {
             if !fits(&rows, left) {
                 return Ok(false);
             }
-            for row in &rows {
+            // A write that ended after the copy began is noted, and copied too.
+            let (id, old) = (self.session_id.clone(), rows.clone());
+            let work = move |db: &Connection, cas: &LocalCas| differing(db, cas, &id, &old);
+            let differ = read(&self.ledger, work).await?;
+            for row in rows.iter().filter(|row| differ.contains(&row.seq)) {
                 // The projection goes on from the others, which never change.
                 ensure!(
                     matches!(event_of(row)?, Event::Update { .. }),

@@ -581,7 +581,8 @@ async fn an_echo_during_a_release_is_stored_after_it() {
 
     let (ack, answer) = world.acks.allocate();
     world.send(give_back(ack));
-    latch.reached().await;
+    let reached = tokio::time::timeout(Duration::from_secs(20), latch.reached());
+    reached.await.expect("the release begins");
     world.send(echo(1));
     world.row("other", 1);
     tokio::time::sleep(Duration::from_millis(300)).await;

@@ -38,7 +38,7 @@ impl World {
         let next = HashMap::from([(PARENT.to_owned(), NEXT)]);
         old.store.upsert_event_batch(&rows(), &next).await.unwrap();
         home.take(&old.store, PARENT, &[("w", 7)]).await;
-        let spoil = "UPDATE events SET payload='{}' WHERE seq%2=0; DELETE FROM events WHERE seq=5;
+        let spoil = "UPDATE events SET payload='{}' WHERE seq%2=0; DELETE FROM events WHERE seq=(SELECT max(seq) FROM events);
                      INSERT INTO events(session_id,seq,ts_ms,payload) VALUES('parent',900,1,'{}')";
         old.db.execute_batch(spoil).unwrap();
         Self { old, home }
@@ -240,7 +240,7 @@ async fn what_is_not_applied_or_not_copied_stays_in_the_ledger() {
     kept(returning.settle().await, "were copied");
     // Somebody deleted an old row, or the disk lost it.
     let returning = world.begin().await;
-    let gone = "DELETE FROM events WHERE seq=3";
+    let gone = "DELETE FROM events WHERE seq=(SELECT min(seq) FROM events)";
     world.old.db.execute(gone, []).unwrap();
     kept(returning.settle().await, "were copied");
     // The main Store refuses the first of its two commits.

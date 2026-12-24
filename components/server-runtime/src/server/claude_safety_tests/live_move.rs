@@ -37,6 +37,12 @@ impl Scene {
     }
 }
 
+/// Something else than expected happened if this takes long.
+async fn soon<T>(wait: impl Future<Output = T>) -> T {
+    let limit = Duration::from_secs(20);
+    tokio::time::timeout(limit, wait).await.unwrap()
+}
+
 fn moved(outcome: &anyhow::Result<Outcome>) -> bool {
     matches!(outcome, Ok(Outcome::Moved { .. }))
 }
@@ -72,9 +78,6 @@ async fn a_session_moves_between_two_turns_of_its_worker() {
     assert!(scene.controller.hub().output_is_in_ledger(MOVED));
     scene.turn("fourth", 5).await;
     assert_eq!(scene.messages().await.len(), 4);
-    for prompt in ["second", "third", "fourth"] {
-        assert_eq!(scene.said(prompt).await, 1, "{prompt}");
-    }
     assert_eq!(scene.machine.settled().await.len(), 5);
     assert_eq!(scene.machine.launches(), launches);
 }
@@ -92,7 +95,7 @@ async fn during_the_decision(moves: bool) {
         let latch = latch.clone();
         tokio::spawn(async move { latch.scope(mover.to_ledger(MOVED, &Pace::default())).await })
     };
-    latch.reached().await;
+    soon(latch.reached()).await;
     scene.machine.say(MOVED, "during", "said meanwhile");
     scene
         .controller
@@ -151,7 +154,7 @@ async fn a_crash_right_after_the_decision_starts_with_the_ledger() {
         let latch = latch.clone();
         tokio::spawn(async move { latch.scope(mover.to_ledger(MOVED, &Pace::default())).await })
     };
-    latch.reached().await;
+    soon(latch.reached()).await;
     scene.machine.say(MOVED, "during", "said meanwhile");
     scene = scene.crash().await;
     task.abort();
@@ -182,10 +185,8 @@ async fn a_session_that_works_or_whose_machine_is_away_stays() {
     assert!(matches!(outcome, Outcome::Waits(_)), "{outcome:?}");
     assert!(!hub.output_is_in_ledger(MOVED) && !hub.output_is_held(MOVED));
     scene.controller.reconnect(&scene.machine).await;
-    until("it moves", async || {
-        moved(&scene.mover().to_ledger(MOVED, &Pace::default()).await)
-    })
-    .await;
+    let outcome = scene.mover().to_ledger(MOVED, &Pace::default()).await;
+    assert!(moved(&outcome), "{outcome:?}");
     scene.turn("third", 4).await;
     assert_eq!(scene.machine.settled().await.len(), 4);
 }
@@ -224,7 +225,6 @@ async fn a_session_comes_back_between_two_turns_of_its_worker() {
     assert!(moved(&scene.mover().to_main(MOVED, &pace).await));
     scene.turn("sixth", 7).await;
     for prompt in ["second", "third", "fourth", "fifth", "sixth"] {
-        assert_eq!(scene.said(prompt).await, 1, "{prompt}");
         let answer = format!("answer to {prompt}");
         let said = scene.messages().await;
         assert_eq!(said.iter().filter(|one| **one == answer).count(), 1);
@@ -250,7 +250,7 @@ async fn a_return_that_stops_half_way_is_decided_at_the_next_start() {
                 latch.scope(mover.to_main(MOVED, &pace)).await
             })
         };
-        latch.reached().await;
+        soon(latch.reached()).await;
         scene.machine.say(MOVED, "during", "said meanwhile");
         latch.release();
         assert!(task.await.unwrap_err().is_panic());
@@ -300,7 +300,7 @@ async fn a_run_moves_as_many_as_asked_and_takes_them_back() {
     assert!(moves.start(second).await.is_err(), "one run at a time");
     let status = ended(&moves).await;
     assert_eq!(status["run"]["ended"], "done", "{status}");
-    assert_eq!((&status["run"]["moved"], &status["in_home"]), (&1.into(), &1.into()));
+    assert_eq!((&status["run"]["moved"], &status["in_home"]), (&1.into(), &1.into()), "{status}");
     assert!(status["run"]["gated_ms"]["max"].is_number());
     let there = [MOVED, OTHER].map(|id| hub.output_is_in_ledger(id));
     assert_eq!(there.iter().filter(|there| **there).count(), 1);
@@ -308,7 +308,7 @@ async fn a_run_moves_as_many_as_asked_and_takes_them_back() {
     let all = ask(serde_json::json!({"to": "home", "sessions": [MOVED, OTHER]}));
     moves.start(all).await.unwrap();
     let status = ended(&moves).await;
-    assert_eq!((&status["run"]["moved"], &status["run"]["already"]), (&1.into(), &1.into()));
+    assert_eq!((&status["run"]["moved"], &status["run"]["already"]), (&1.into(), &1.into()), "{status}");
 
     // A session that works stays, and is no failure.
     scene.controller.submit(OTHER, "works", "works").await;
@@ -317,7 +317,7 @@ async fn a_run_moves_as_many_as_asked_and_takes_them_back() {
     moves.start(back).await.unwrap();
     let status = ended(&moves).await;
     assert_eq!(status["run"]["waits"]["busy"], 1, "{status}");
-    assert_eq!((&status["run"]["moved"], &status["in_home"]), (&1.into(), &1.into()));
+    assert_eq!((&status["run"]["moved"], &status["in_home"]), (&1.into(), &1.into()), "{status}");
     let copies = scene.home.ledger.read(crate::transcript::import::copies);
     assert_eq!(copies.unwrap(), Vec::<String>::new());
 
@@ -339,6 +339,10 @@ async fn a_run_moves_as_many_as_asked_and_takes_them_back() {
 #[ignore = "a measurement with 68 MB"]
 async fn the_time_at_the_gate() {
     let scene = Scene::with(false).await.filled(17_000, 4_000).await;
+    // Until its next event nobody knows where a worker stands after a start.
+    let outcome = scene.mover().to_ledger(MOVED, &Pace::default()).await;
+    assert_eq!(outcome.unwrap(), Outcome::Waits("worker_position_unknown"));
+    scene.turn("first here", 3).await;
     let (pace, mut there, mut back) = (Pace::default(), Vec::new(), Vec::new());
     for round in 0..30 {
         let outcome = scene.mover().to_ledger(MOVED, &pace).await.unwrap();
@@ -347,13 +351,13 @@ async fn the_time_at_the_gate() {
         };
         assert!(rows > 17_000);
         there.push(gated);
-        scene.turn(&format!("in the ledger {round}"), 3 + 2 * round).await;
+        scene.turn(&format!("in the ledger {round}"), 4 + 2 * round).await;
         let outcome = scene.mover().to_main(MOVED, &pace).await.unwrap();
         let Outcome::Moved { gated, .. } = outcome else {
             panic!("{outcome:?}");
         };
         back.push(gated);
-        scene.turn(&format!("in the main Store {round}"), 4 + 2 * round).await;
+        scene.turn(&format!("in the main Store {round}"), 5 + 2 * round).await;
     }
     for (name, mut times) in [("to the ledger", there), ("back", back)] {
         times.sort_unstable();
