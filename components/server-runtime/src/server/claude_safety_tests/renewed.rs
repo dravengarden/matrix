@@ -7,8 +7,10 @@ use std::time::Duration;
 use super::Controller as _;
 use super::live_move::moved;
 use super::moved_session::{MOVED, Scene, until};
+use crate::context_rollover::Rollover;
 use crate::core::FrontSubmitOutcome;
 use crate::prompt_origin::RequestCaller;
+use crate::session_context;
 use crate::transcript::import::Pace;
 
 const NATIVE: &str = "native-moved";
@@ -33,9 +35,39 @@ impl Scene {
         info.meta.agent_session_id
     }
 
+    /// The sequences of the stored markers, wherever the transcript is.
+    async fn markers(&self) -> Vec<String> {
+        if self.controller.hub().output_is_in_ledger(MOVED) {
+            let rows = self.home.pairs(MARKERS);
+            return rows.into_iter().map(|(_, seq)| seq).collect();
+        }
+        let rows = "SELECT CAST(seq AS TEXT) FROM events WHERE session_id='moved'
+             AND json_extract(payload,'$.update.sessionUpdate')='context_rolled_over'";
+        self.controller.store().texts(rows).await
+    }
+
     async fn stored_native(&self) -> String {
         let stored = "SELECT coalesce(agent_session_id,'') FROM sessions WHERE id='moved'";
         self.controller.store().texts(stored).await.concat()
+    }
+
+    /// The digest is stored before the marker, as `commit_rollover` does it.
+    async fn record_renewal(&self, before: u64) {
+        let (hub, store) = (self.controller.hub(), self.controller.store());
+        let (digest, _) = hub.rollover_digest(MOVED).unwrap();
+        let mut context = session_context::read(&hub, MOVED).unwrap();
+        context.rollover = Some(Rollover {
+            before,
+            idle_ms: 1,
+            context_used: 1,
+            digest,
+        });
+        let key = session_context::key(MOVED);
+        let context = serde_json::to_value(context).unwrap();
+        let before = hub.setting(&key);
+        let stored = store.compare_and_put_setting(&key, before.as_ref(), &context);
+        assert!(stored.await.unwrap());
+        hub.load_settings(vec![(key, context)]);
     }
 
     /// What `before_dispatch` does with a session that was idle for long.
@@ -72,9 +104,10 @@ impl Scene {
             .await
             .unwrap();
         let next = hub.last_event_seq(MOVED).unwrap() + 1;
+        self.record_renewal(next).await;
         assert!(supervisor.forget_dormant_context(MOVED, NATIVE, (next, 1, 1)));
         until("the marker is stored", async || {
-            self.home.pairs(MARKERS) == [(MOVED.to_owned(), next.to_string())]
+            self.markers().await == [next.to_string()]
         })
         .await;
         before + 1
@@ -88,6 +121,10 @@ impl Scene {
         let why = self.controller.explain();
         assert!(self.machine.wait_for(before + 1).await, "{}", why.await);
         assert_eq!(self.machine.settled().await.len(), before + 1);
+        let sent = self.machine.settled().await.pop().unwrap();
+        // The first prompt of a renewed context carries the digest of the old one.
+        let digest = "\nContext renewed: ";
+        assert!(sent.text.contains(digest) && sent.text.contains("<first_request>\nasked\n"));
         self.machine.launched(MOVED).unwrap().agent_session_id
     }
 }
@@ -112,11 +149,9 @@ async fn a_renewed_context_stays_forgotten() {
     assert_eq!(scene.messages().await, ["hello"]);
 }
 
-/// The marker is in one database and the context in the other. A crash between
-/// them goes on with the old context.
-#[tokio::test]
-async fn a_crash_after_the_marker_goes_on_with_the_old_context() {
-    let scene = Scene::in_ledger().await;
+/// A crash between the marker and the forgotten context ends the renewal all the
+/// same: the marker alone keeps the old context from being resumed.
+async fn crash_after_the_marker(scene: Scene) {
     let sent = scene.renew(BROKEN).await;
     assert_eq!(scene.native(), None);
     assert_eq!(scene.stored_native().await, NATIVE);
@@ -126,9 +161,20 @@ async fn a_crash_after_the_marker_goes_on_with_the_old_context() {
     store.execute_for_test("DROP TRIGGER broken").await.unwrap();
     assert_eq!(scene.machine.settled().await.len(), sent, "nothing is sent");
     assert_eq!(scene.native().as_deref(), Some(NATIVE));
-    assert_eq!(scene.home.pairs(MARKERS).len(), 1);
-    assert_eq!(scene.wakes_with().await.as_deref(), Some(NATIVE));
+    assert_eq!(scene.markers().await.len(), 1);
+    assert_eq!(scene.wakes_with().await, None);
     assert_eq!(scene.messages().await, ["hello"]);
+}
+
+/// The marker is in one database and the context in the other.
+#[tokio::test]
+async fn a_crash_after_the_marker_still_renews_the_context() {
+    crash_after_the_marker(Scene::in_ledger().await).await;
+}
+
+#[tokio::test]
+async fn so_does_a_session_that_has_not_moved() {
+    crash_after_the_marker(Scene::ready().await).await;
 }
 
 #[tokio::test]
