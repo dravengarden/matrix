@@ -502,6 +502,20 @@ impl Turn<'_> {
         }
     }
 
+    /// A request passes a pause, so none may stay. A prompt on its way may have
+    /// left before, and is not sent from here.
+    pub(super) fn after_hold(&mut self) {
+        self.pause(true);
+        if let Some(head) = self.s.queue.first_mut() {
+            head.request = None;
+        }
+        self.settle_requests();
+        if let Some(epoch) = self.s.sent.as_ref().map(|sent| sent.epoch) {
+            // It is this one, so nothing refuses it.
+            let _: Done = self.unconfirmed(epoch);
+        }
+    }
+
     fn sent(&mut self, epoch: u64) -> Result<&mut Sent, Refusal> {
         let sent = self.s.sent.as_mut().filter(|sent| sent.epoch == epoch);
         sent.ok_or(Refusal::NotCurrent)

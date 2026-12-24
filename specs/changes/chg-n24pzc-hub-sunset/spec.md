@@ -1172,6 +1172,18 @@ Slice 4 exists and Slice 5 does not:
   decision removes nothing. The setting also goes with the mark, so a session
   that went back or was purged does not start paused after a later move. A return that
   fails keeps it.
+- That pause is a rule of its own, `after_hold`, because what the ledger has may be old.
+  It also ends the request of the first prompt in the queue, since a request passes a
+  pause. A prompt that was on its way becomes unconfirmed: the lane does not send a
+  prompt that its actor no longer takes for one that leaves, and one without a trace
+  becomes a draft. The same request again changes nothing, also when a person has
+  resumed since. If the pause cannot be stored, the session stays unavailable, and the
+  next start asks again. If the requests cannot be read, all sessions of actors do.
+- The lane sends nothing for a session that is unavailable. Such a prompt counts as
+  unconfirmed.
+- A restored Hub has only the end of a transcript. Whether the last prompt of a session
+  arrived is therefore looked up in the whole transcript before a move or a return.
+  Without its echo the session stays, with the reason `prompt_unconfirmed`.
 - **Runbook: restore the main Store and the ledger together.** Before a Controller
   starts with a restored main Store, the ledger of the same Home must be there and
   readable. Never move the floor file away to get past a hold. If the ledger is lost for

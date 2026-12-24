@@ -9,9 +9,11 @@ use matrix_codeact_runtime::bluegreen_pool::PoolBackend;
 use tokio::time::Instant;
 
 use super::{
+    Command,
     commands::Commands,
     dispatch::{KIND, Prompts},
     evidence::{Evidence, Sources},
+    give,
     import::{Stays, moves::Moves},
     queue::Queues,
     reports::Reports,
@@ -20,6 +22,7 @@ use crate::{
     actor_ledger::WriteClass,
     actor_runtime::{ActorPackExecutor, ActorRuntimeHost, EffectHandlers},
     core::SessionMark,
+    matrix_session_rules::session::{Command as Rule, Context},
     server::{
         AppState, actor_commands::ActorCommands as _, home_domains::Target,
         startup_tasks::controller_machine_settled,
@@ -85,9 +88,45 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Service<B, E> {
         Self { host, scope }
     }
 
+    /// The actors to which a person left a held session pause before they do
+    /// anything else. For each that did not, the reason comes back.
+    async fn pause(&self, state: &AppState) -> Result<Vec<(String, String)>> {
+        let Some(store) = &state.store else {
+            return Ok(Vec::new());
+        };
+        let asked = store.actors_to_pause().await;
+        let mut failed = Vec::new();
+        for (session, request) in asked.context("read which actors have to pause")? {
+            // The same words for the same request: a repeat changes nothing, also
+            // when a person has resumed since.
+            let command = Command::Decide {
+                rule: Rule::AfterHold,
+                open: false,
+                unread: false,
+                context: Context::Open,
+                text: None,
+                request: None,
+                again: false,
+            };
+            let op = format!("after_hold/{request}");
+            let at = request.parse().unwrap_or_default();
+            let paused = give(&self.host, &self.scope, &session, (&op, at), &command).await;
+            if let Err(error) = paused {
+                let error = format!("{error:#}");
+                tracing::error!(session, error, "an actor could not pause");
+                failed.push((session, format!("its actor could not pause: {error}")));
+            } else if let Err(error) = store.actor_has_paused(&session, &request).await {
+                // It has. The next start asks once more.
+                tracing::warn!(session, %error, "a pause of an actor is still noted");
+            }
+        }
+        Ok(failed)
+    }
+
     async fn run(&self, state: &Arc<AppState>) -> Result<Prompts> {
         let (hub, host) = (&state.hub, &self.host);
         host.ledger().install_core::<SessionTables>()?;
+        let not_paused = self.pause(state).await?;
         // It listens from here on, so nothing of what follows is lost.
         let reports = Reports::new(Arc::clone(host), self.scope.clone(), hub.clone());
         reports
@@ -100,6 +139,10 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Service<B, E> {
                 let reason = "the actor of this session cannot be read".to_owned();
                 hub.leave_out(&session, None, SessionMark::Unavailable(reason));
             }
+        }
+        for (session, reason) in &not_paused {
+            let reason = SessionMark::Unavailable(reason.clone());
+            hub.leave_out(session, None, reason);
         }
         // Drafts that were on their way between two actors.
         if let Err(error) = commands.settle_moves().await {
@@ -114,7 +157,8 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Service<B, E> {
             "the actors of sessions run already"
         );
         let awaited = hub.awaited_actors();
-        let there = awaited.iter().filter(|(_, there)| *there);
+        let paused = |session: &String| !not_paused.iter().any(|(id, _)| id == session);
+        let there = (awaited.iter()).filter(|(session, there)| *there && paused(session));
         hub.admit_left_out(there.map(|(session, _)| session.as_str()));
         tokio::spawn(reports.run(state.shutdown.clone()));
         tokio::spawn(look_for_evidence(Arc::clone(state)));

@@ -233,7 +233,7 @@ mod tests {
         hub.await_actor("waits-for-its-actor");
         assert_eq!(hub.session_list().len(), 2);
         assert_eq!(ids(), ["s"]);
-        hub.admit_left_out("waits-for-its-actor");
+        hub.admit_left_out(["waits-for-its-actor"]);
         assert_eq!(ids().len(), 2);
         hub.hold_every_session("no ledger".to_owned());
         assert!(ids().is_empty());

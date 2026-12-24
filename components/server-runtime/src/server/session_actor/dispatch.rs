@@ -108,24 +108,32 @@ impl Prompts {
         }
     }
 
-    /// The text of the prompt, if it is still the one that leaves.
-    async fn text(&self, prompt: &Prompt) -> Result<Text> {
+    /// The text of the prompt. None when the actor no longer takes it for one that
+    /// leaves: then nobody knows whether it did.
+    async fn text(&self, prompt: &Prompt) -> Result<Option<Text>> {
         let (ledger, cas) = (self.ledger.clone(), self.cas.clone());
         let (session, item) = (prompt.session.clone(), prompt.item.clone());
-        let generation = prompt.generation;
+        let (generation, epoch) = (prompt.generation, prompt.epoch);
         let json = tokio::task::spawn_blocking(move || {
             ledger.read(|db| {
                 ensure!(
                     rows::generation(db, &session)? == Some(generation),
                     "the session has moved"
                 );
-                rows::item(db, &cas, &session, &item)
+                let key = rows::PromptKey {
+                    session: &session,
+                    generation,
+                    epoch,
+                };
+                if !rows::leaves(db, key)? {
+                    return Ok(None);
+                }
+                let text = rows::item(db, &cas, &session, &item)?;
+                text.context("the prompt has no text").map(Some)
             })
         })
         .await??;
-        Ok(serde_json::from_str(
-            &json.context("the prompt has no text")?,
-        )?)
+        Ok(json.map(|json| serde_json::from_str(&json)).transpose()?)
     }
 
     /// Whether this very attempt was made before, under its own message ID.
@@ -235,8 +243,13 @@ impl Prompts {
         if prompt.cmid.as_deref().is_some_and(reserved) {
             return Ok(refused("the session actor sends no notices yet"));
         }
+        // Its actor may not even have paused, so this may be an old prompt.
+        if let Some(reason) = self.state.hub.left_out_reason(&session) {
+            bail!("the session is unavailable: {reason}");
+        }
         let text = match self.text(&prompt).await {
-            Ok(text) => text,
+            Ok(Some(text)) => text,
+            Ok(None) => bail!("the actor does not know whether this prompt left before"),
             Err(error) => return Ok(refused(&error.to_string())),
         };
         let attempt = attempt_cmid(&session, prompt.generation, prompt.epoch);

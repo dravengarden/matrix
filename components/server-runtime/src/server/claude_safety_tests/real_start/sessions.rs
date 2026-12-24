@@ -638,6 +638,123 @@ fn a_session_whose_actor_cannot_be_read_is_unavailable_and_the_others_work() {
     gone(dir);
 }
 
+const ASKS_TO_PAUSE: &str = "session_ledger:pause_actor:";
+
+/// As `held-session --keep actor` leaves it behind.
+fn ask_to_pause(dir: &Path, request: &str) {
+    let db = Connection::open(dir.join("matrix.sqlite")).unwrap();
+    let write = "INSERT INTO settings(key,value) VALUES(?,?)
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value";
+    let key = format!("{ASKS_TO_PAUSE}{MOVED}");
+    db.execute(write, (key, request)).unwrap();
+}
+
+fn asks_to_pause(dir: &Path) -> bool {
+    let db = Connection::open(dir.join("matrix.sqlite")).unwrap();
+    let query = "SELECT count(*) FROM settings WHERE key=?";
+    let key = format!("{ASKS_TO_PAUSE}{MOVED}");
+    let there: i64 = db.query_row(query, [key], |row| row.get(0)).unwrap();
+    there == 1
+}
+
+fn is_paused(controller: &HubController) -> bool {
+    let info = controller.hub().session_info(MOVED).unwrap();
+    info.meta.paused
+}
+
+/// A person left a held session to its actor. It pauses once for that, also when
+/// the Controller is killed before the main Store hears of it.
+#[test]
+fn an_actor_pauses_before_anything_else_and_once_for_each_request() {
+    let directory = tempfile::tempdir().unwrap();
+    let (dir, machine) = (directory.path(), Machine::default());
+    process(seeded(dir, &machine));
+    process(prepared(dir, &machine, true));
+    process(async {
+        let controller = runs(dir, &machine).await;
+        shifts(&controller, dir, "home").await;
+        give(&controller, Rule::Pause { on: false }).await;
+        assert!(!is_paused(&controller));
+        controller.end(End::Crash).await;
+    });
+    gone(dir);
+    let paused = |then: bool| {
+        process(async {
+            let controller = runs(dir, &machine).await;
+            assert_eq!(items(&controller), waiting());
+            assert_eq!(is_paused(&controller), then);
+            assert!(!controller.hub().is_left_out(MOVED));
+            assert!(!asks_to_pause(dir));
+            nothing_leaves(&machine, 0).await;
+            controller.end(End::Crash).await;
+        });
+        gone(dir);
+    };
+    ask_to_pause(dir, "7");
+    paused(true);
+    // A person resumed, and the request is still there: the kill came before the
+    // main Store had the answer.
+    process(async {
+        let controller = runs(dir, &machine).await;
+        give(&controller, Rule::Pause { on: false }).await;
+        controller.end(End::Crash).await;
+    });
+    gone(dir);
+    ask_to_pause(dir, "7");
+    paused(false);
+    ask_to_pause(dir, "8");
+    paused(true);
+}
+
+/// Without the pause in the ledger the session stays away from everybody, and
+/// without the list of requests every session of an actor does.
+#[test]
+fn a_session_whose_actor_cannot_pause_is_unavailable_and_asks_again() {
+    let directory = tempfile::tempdir().unwrap();
+    let (dir, machine) = (directory.path(), Machine::default());
+    process(seeded(dir, &machine));
+    process(prepared(dir, &machine, true));
+    process(async {
+        let controller = runs(dir, &machine).await;
+        shifts(&controller, dir, "home").await;
+        give(&controller, Rule::Pause { on: false }).await;
+        controller.end(End::Crash).await;
+    });
+    gone(dir);
+    ask_to_pause(dir, "7");
+    let change = |sql: &str| {
+        let db = Connection::open(dir.join("matrix.sqlite")).unwrap();
+        db.execute_batch(sql).unwrap();
+    };
+    let unreadable =
+        "UPDATE settings SET value=x'ff' WHERE key GLOB 'session_ledger:pause_actor:*'";
+    let unavailable = |why: &str| {
+        process(async {
+            let controller = runs(dir, &machine).await;
+            let reason = controller.hub().left_out_reason(MOVED).unwrap();
+            assert!(reason.contains(why), "{reason}");
+            assert!(asks_to_pause(dir));
+            nothing_leaves(&machine, 0).await;
+            controller.end(End::Crash).await;
+        });
+        gone(dir);
+    };
+    let readable = change_actor(dir, b"{");
+    unavailable("could not pause");
+    change_actor(dir, &readable);
+    change(unreadable);
+    unavailable("not running");
+    ask_to_pause(dir, "7");
+    process(async {
+        let controller = runs(dir, &machine).await;
+        assert!(is_paused(&controller) && !asks_to_pause(dir));
+        assert_eq!(items(&controller), waiting());
+        nothing_leaves(&machine, 0).await;
+        controller.end(End::Release).await;
+    });
+    gone(dir);
+}
+
 /// The wish for a new release belongs to the Hub, so a move and a restart leave
 /// it, and the idle session takes the release.
 #[test]
