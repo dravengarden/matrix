@@ -9,7 +9,6 @@ use super::{
     *,
 };
 use crate::store::{
-    ProductUser,
     library::{
         folders::{Change, Refused},
         purge::Folders,
@@ -35,16 +34,7 @@ impl Home {
     async fn new(dir: &Path) -> Self {
         let store = store(dir).await;
         seed(&store).await;
-        let alice = ProductUser {
-            id: "alice".into(),
-            username: "alice".into(),
-            password_algo: "none".into(),
-            password_hash: "none".into(),
-            created_at_ms: 1,
-            updated_at_ms: 1,
-            disabled_at_ms: None,
-        };
-        store.insert_user(&alice).await.unwrap();
+        users(&store).await;
         let owned = "UPDATE sessions SET owner_user_id='alice'";
         store.execute_for_test(owned).await.unwrap();
         let home = open(dir).await;

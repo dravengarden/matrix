@@ -19,7 +19,6 @@ use crate::{
         sync_dataset,
     },
     store::{
-        ProductUser,
         draft_documents::{
             DraftArchiveOptions, DraftChange, DraftDocument, DraftKind, DraftMutation, DraftResult,
             FolderTrashOnlyReceiptPayload,
@@ -183,18 +182,7 @@ impl Pair {
             made.unwrap();
         }
         server.flushed().await;
-        for id in ["alice", "bob"] {
-            let user = ProductUser {
-                id: id.into(),
-                username: id.into(),
-                password_algo: "none".into(),
-                password_hash: "none".into(),
-                created_at_ms: 1,
-                updated_at_ms: 1,
-                disabled_at_ms: None,
-            };
-            server.store.insert_user(&user).await.unwrap();
-        }
+        users(&server.store).await;
         for (id, owner, folder, trashed) in SESSIONS {
             let text = |value: Option<&str>| value.map_or("NULL".into(), |v| format!("'{v}'"));
             server

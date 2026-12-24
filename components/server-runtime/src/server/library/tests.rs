@@ -64,6 +64,13 @@ pub(in crate::server) async fn move_to(
         .await
 }
 
+/// Owners with short names. An account of the server needs a longer ID.
+async fn users(store: &Store) {
+    let users = "INSERT INTO users(id,username,password_algo,password_hash)
+        VALUES ('alice','alice','none','none'),('bob','bob','none','none')";
+    store.execute_for_test(users).await.unwrap();
+}
+
 /// A Home can be opened again once the last user of this one has ended.
 async fn gone<T>(runtime: &Weak<T>) {
     let ended = async {
