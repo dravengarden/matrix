@@ -6,7 +6,7 @@
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use anyhow::{Context as _, Result, anyhow};
+use anyhow::{Context as _, Result, ensure};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 
 use super::file::{AuthFile, Lost, Place};
@@ -97,10 +97,10 @@ impl Store {
             },
             Place::Lost(lost) => At::Lost(*lost),
         };
-        self.auth
-            .0
-            .set(at)
-            .map_err(|_| anyhow!("the sign-ins were located before"))?;
+        ensure!(
+            self.auth.0.set(at).is_ok(),
+            "the sign-ins were located before"
+        );
         Ok(place)
     }
 

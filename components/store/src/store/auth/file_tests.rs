@@ -4,6 +4,7 @@ use super::*;
 use crate::file_origin::SNAPSHOT_ID;
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::ExitStatusExt as _;
 
 const SECRET: &str = "made-up-secret";
 
@@ -65,6 +66,36 @@ struct Host {
 
 type Prints = BTreeMap<&'static str, (u64, [u8; 32])>;
 
+fn sql(path: &Path, sql: &str) {
+    let db = Connection::open(path).unwrap();
+    db.execute_batch("PRAGMA foreign_keys=ON").unwrap();
+    db.execute_batch(sql).unwrap();
+}
+
+fn count(path: &Path, sql: &str) -> i64 {
+    let db = Connection::open(path).unwrap();
+    db.query_row(sql, [], |row| row.get(0)).unwrap()
+}
+
+fn prints(path: &Path) -> Prints {
+    let db = Connection::open(path).unwrap();
+    let print = |table| {
+        let list = columns(&db, "main", table).unwrap().join(",");
+        (table, fingerprint(&db, "main", table, &list).unwrap())
+    };
+    TABLES.into_iter().map(print).collect()
+}
+
+fn put_back(copy: &Path, to: &Path) {
+    for suffix in ["-wal", "-shm"] {
+        let mut name = to.to_owned().into_os_string();
+        name.push(suffix);
+        let _ = std::fs::remove_file(name);
+    }
+    std::fs::copy(copy, to).unwrap();
+    std::fs::set_permissions(to, PermissionsExt::from_mode(0o600)).unwrap();
+}
+
 impl Host {
     async fn new() -> Self {
         let host = Self {
@@ -76,7 +107,7 @@ impl Host {
         let store = crate::store::Store::connect(&url, host.root.path().join("artifacts"));
         let store = store.await.unwrap();
         store.migrate().await.unwrap();
-        host.sql(&host.main(), ROWS);
+        sql(&host.main(), ROWS);
         host
     }
 
@@ -108,26 +139,6 @@ impl Host {
         AuthFile::beside(&self.main(), &self.origins()).relocate()
     }
 
-    fn sql(&self, path: &Path, sql: &str) {
-        let db = Connection::open(path).unwrap();
-        db.execute_batch("PRAGMA foreign_keys=ON").unwrap();
-        db.execute_batch(sql).unwrap();
-    }
-
-    fn count(&self, path: &Path, sql: &str) -> i64 {
-        let db = Connection::open(path).unwrap();
-        db.query_row(sql, [], |row| row.get(0)).unwrap()
-    }
-
-    fn prints(&self, path: &Path) -> Prints {
-        let db = Connection::open(path).unwrap();
-        let print = |table| {
-            let list = columns(&db, "main", table).unwrap().join(",");
-            (table, fingerprint(&db, "main", table, &list).unwrap())
-        };
-        TABLES.into_iter().map(print).collect()
-    }
-
     /// Nothing is left of a move: no file, no mark, no refused change.
     fn untouched(&self, before: &Prints) {
         for suffix in ["", "-wal", "-shm"] {
@@ -135,10 +146,10 @@ impl Host {
             name.push(suffix);
             assert!(!Path::new(&name).exists(), "{suffix}");
         }
-        assert_eq!(&self.prints(&self.main()), before);
+        assert_eq!(&prints(&self.main()), before);
         let left = "SELECT (SELECT count(*) FROM sqlite_schema WHERE type='trigger'
             AND name LIKE '%_moved_%') + (SELECT count(*) FROM agent_api_operations)";
-        assert_eq!(self.count(&self.main(), left), 0);
+        assert_eq!(count(&self.main(), left), 0);
     }
 
     /// Copied the way a backup does it, with its mark unless `plain`.
@@ -150,7 +161,7 @@ impl Host {
         let db = Connection::open(from).unwrap();
         db.execute("VACUUM INTO ?", [to.to_str().unwrap()]).unwrap();
         if !plain {
-            self.sql(
+            sql(
                 &to,
                 &format!(
                     "BEGIN; CREATE TABLE snapshot_origin(id TEXT NOT NULL, taken_at_ms INTEGER NOT NULL);
@@ -160,16 +171,6 @@ impl Host {
             );
         }
         to
-    }
-
-    fn put_back(&self, copy: &Path, to: &Path) {
-        for suffix in ["-wal", "-shm"] {
-            let mut name = to.to_owned().into_os_string();
-            name.push(suffix);
-            let _ = std::fs::remove_file(name);
-        }
-        std::fs::copy(copy, to).unwrap();
-        std::fs::set_permissions(to, PermissionsExt::from_mode(0o600)).unwrap();
     }
 
     /// Do `what` in a process that dies at `step`, without any cleaning up.
@@ -187,7 +188,6 @@ impl Host {
             .stderr(std::process::Stdio::null())
             .status()
             .unwrap();
-        use std::os::unix::process::ExitStatusExt as _;
         assert_eq!(status.signal(), Some(libc::SIGKILL), "{what} {step:?}");
     }
 }
@@ -252,7 +252,7 @@ async fn the_tables_are_those_of_the_main_store() {
 async fn a_move_copies_every_row_once_and_keeps_everybody_signed_in() {
     let host = Host::new().await;
     assert_eq!(host.locate(), Place::Main);
-    let before = host.prints(&host.main());
+    let before = prints(&host.main());
     assert!(before.values().all(|(count, _)| *count > 0), "{before:?}");
     let counts = host.relocate().unwrap();
     assert_eq!(counts.len(), TABLES.len());
@@ -263,10 +263,10 @@ async fn a_move_copies_every_row_once_and_keeps_everybody_signed_in() {
     );
     for _ in 0..3 {
         assert_eq!(host.locate(), Place::File { voided: None });
-        assert_eq!(host.prints(&host.file()), before);
+        assert_eq!(prints(&host.file()), before);
     }
     assert!(host.relocate().is_err(), "a second time");
-    assert_eq!(host.prints(&host.file()), before);
+    assert_eq!(prints(&host.file()), before);
     let mode = std::fs::metadata(host.file()).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
 }
@@ -298,7 +298,7 @@ async fn the_rows_left_behind_refuse_every_change() {
 async fn a_crash_before_the_commit_leaves_all_in_the_main_store() {
     for step in BEFORE_COMMIT {
         let host = Host::new().await;
-        let before = host.prints(&host.main());
+        let before = prints(&host.main());
         host.dies("relocate", step);
         // Also when the next start dies while it cleans up.
         host.dies("locate", Step::Removed);
@@ -306,7 +306,7 @@ async fn a_crash_before_the_commit_leaves_all_in_the_main_store() {
         host.untouched(&before);
         host.relocate().unwrap();
         assert_eq!(host.locate(), Place::File { voided: None }, "{step:?}");
-        assert_eq!(host.prints(&host.file()), before);
+        assert_eq!(prints(&host.file()), before);
     }
 }
 
@@ -314,14 +314,14 @@ async fn a_crash_before_the_commit_leaves_all_in_the_main_store() {
 async fn a_crash_after_the_commit_leaves_all_in_the_file() {
     for step in AFTER_COMMIT {
         let host = Host::new().await;
-        let before = host.prints(&host.main());
+        let before = prints(&host.main());
         host.dies("relocate", step);
         if step == Step::Committed {
             host.dies("locate", Step::Completed);
         }
         assert_eq!(host.locate(), Place::File { voided: None }, "{step:?}");
         assert_eq!(host.locate(), Place::File { voided: None }, "{step:?}");
-        assert_eq!(host.prints(&host.file()), before);
+        assert_eq!(prints(&host.file()), before);
     }
 }
 
@@ -344,14 +344,14 @@ async fn a_file_that_cannot_be_trusted_is_lost_until_it_is_back() {
         }),
         (Lost::Foreign, |host| {
             std::fs::remove_file(host.file()).unwrap();
-            host.sql(&host.file(), "CREATE TABLE other(x)");
+            sql(&host.file(), "CREATE TABLE other(x)");
             std::fs::set_permissions(host.file(), PermissionsExt::from_mode(0o600)).unwrap();
         }),
         (Lost::NewerFormat, |host| {
-            host.sql(&host.file(), "UPDATE auth_file SET format=format+1");
+            sql(&host.file(), "UPDATE auth_file SET format=format+1");
         }),
         (Lost::OtherMove, |host| {
-            host.sql(&host.file(), "UPDATE auth_file SET move_id='another'");
+            sql(&host.file(), "UPDATE auth_file SET move_id='another'");
         }),
         (Lost::NotPrivate, |host| {
             std::fs::set_permissions(host.file(), PermissionsExt::from_mode(0o640)).unwrap();
@@ -368,7 +368,7 @@ async fn a_file_that_cannot_be_trusted_is_lost_until_it_is_back() {
         assert_eq!(host.locate(), Place::File { voided: None });
         // The last connection has closed, so the file is complete.
         let whole = std::fs::read(host.file()).unwrap();
-        let rows = host.prints(&host.file());
+        let rows = prints(&host.file());
         change(&host);
         for _ in 0..2 {
             assert_eq!(host.locate(), Place::Lost(lost));
@@ -379,9 +379,9 @@ async fn a_file_that_cannot_be_trusted_is_lost_until_it_is_back() {
         let _ = std::fs::remove_file(host.file());
         let same = host.root.path().join("same");
         std::fs::write(&same, whole).unwrap();
-        host.put_back(&same, &host.file());
+        put_back(&same, &host.file());
         assert_eq!(host.locate(), Place::File { voided: None }, "{lost:?}");
-        assert_eq!(host.prints(&host.file()), rows);
+        assert_eq!(prints(&host.file()), rows);
     }
 }
 
@@ -391,7 +391,7 @@ async fn a_main_store_of_before_the_move_does_not_answer_again() {
     let host = Host::new().await;
     let earlier = host.backup(&host.main(), true);
     host.relocate().unwrap();
-    host.put_back(&earlier, &host.main());
+    put_back(&earlier, &host.main());
     for _ in 0..2 {
         assert_eq!(host.locate(), Place::Lost(Lost::Unmarked));
         assert!(host.relocate().is_err());
@@ -405,13 +405,13 @@ async fn a_restored_file_signs_everybody_out_once() {
         let host = Host::new().await;
         host.relocate().unwrap();
         host.locate();
-        let before = host.prints(&host.file());
+        let before = prints(&host.file());
         let copy = host.backup(&host.file(), plain);
         host.locate();
-        host.put_back(&copy, &host.file());
+        put_back(&copy, &host.file());
         if dies {
             host.dies("locate", Step::Voided);
-            assert_eq!(host.prints(&host.file()), before, "nothing by halves");
+            assert_eq!(prints(&host.file()), before, "nothing by halves");
         }
         let Place::File {
             voided: Some(voided),
@@ -423,7 +423,7 @@ async fn a_restored_file_signs_everybody_out_once() {
         let ended: BTreeMap<_, _> = voided.rows.into_iter().collect();
         assert_eq!((ended["sign_ins"], ended["devices"]), (2, 1));
         assert_eq!((ended["api_tokens"], ended["push_subscriptions"]), (1, 1));
-        let after = host.prints(&host.file());
+        let after = prints(&host.file());
         for table in TABLES {
             let gone = [
                 "user_sessions",
@@ -444,14 +444,14 @@ async fn a_restored_file_signs_everybody_out_once() {
             }
         }
         // Who signs in now stays signed in.
-        host.sql(
+        sql(
             &host.file(),
             "INSERT INTO user_sessions(token_hash,session_id,user_id,expires_at_ms)
              VALUES('new','sign-in-3','aa',9999999999999)",
         );
         assert_eq!(host.locate(), Place::File { voided: None });
         let left = "SELECT count(*) FROM user_sessions";
-        assert_eq!(host.count(&host.file(), left), 1);
+        assert_eq!(count(&host.file(), left), 1);
     }
 }
 
@@ -460,16 +460,16 @@ async fn a_restored_file_signs_everybody_out_once() {
 async fn an_unknown_origin_refuses_and_ends_nothing() {
     let host = Host::new().await;
     host.relocate().unwrap();
-    let before = host.prints(&host.file());
+    let before = prints(&host.file());
     let nowhere = Origins::default();
     let file = AuthFile::beside(&host.main(), &nowhere);
     assert_eq!(file.locate().unwrap(), Place::Lost(Lost::UnknownOrigin));
-    assert_eq!(host.prints(&host.file()), before);
+    assert_eq!(prints(&host.file()), before);
     assert_eq!(host.locate(), Place::File { voided: None });
 
     // And nothing moves without one.
     let host = Host::new().await;
-    let before = host.prints(&host.main());
+    let before = prints(&host.main());
     assert!(AuthFile::beside(&host.main(), &nowhere).relocate().is_err());
     assert_eq!(host.locate(), Place::Main);
     host.untouched(&before);
@@ -486,8 +486,8 @@ async fn a_move_that_fails_changes_nothing_and_shows_no_secret() {
     ];
     for failure in failures {
         let host = Host::new().await;
-        host.sql(&host.main(), failure);
-        let before = host.prints(&host.main());
+        sql(&host.main(), failure);
+        let before = prints(&host.main());
         let error = format!("{:?}", host.relocate().unwrap_err());
         assert!(!error.contains(SECRET), "{error}");
         host.untouched(&before);
