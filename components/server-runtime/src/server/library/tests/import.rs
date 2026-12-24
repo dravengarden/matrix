@@ -3,8 +3,11 @@ use super::{
     folder_only::{Pair, actor, new_draft, route, with_routes},
     *,
 };
+use crate::session_folders::SessionFolder;
 use crate::store::{
-    draft_documents::DraftDocument,
+    ProductUser,
+    draft_documents::{DraftChange, DraftDocument, DraftMutation, DraftResult, PurgeDraftTarget},
+    fixtures::session,
     library::{documents::live_heads, folder_only::Undo, import::Library},
 };
 
@@ -139,6 +142,125 @@ async fn a_killed_import_stores_nothing_and_can_be_repeated() {
     home.shutdown().await.unwrap();
 }
 
+/// One row of every kind, written by today's Store.
+async fn import_contract(url: &str, dir: &Path) {
+    const OWNER: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let main = Store::connect(url, dir.join("artifacts")).await.unwrap();
+    main.migrate().await.unwrap();
+    let user = ProductUser {
+        id: OWNER.into(),
+        username: "owner".into(),
+        password_algo: "none".into(),
+        password_hash: "none".into(),
+        created_at_ms: 1,
+        updated_at_ms: 1,
+        disabled_at_ms: None,
+    };
+    main.insert_user(&user).await.unwrap();
+    for id in ["s0", "s1", "s2"] {
+        main.insert_session(&session(id)).await.unwrap();
+    }
+    let folder = |id: &str, parent: Option<&str>, trashed_at_ms| SessionFolder {
+        id: id.into(),
+        owner_user_id: Some(OWNER.into()),
+        name: format!("\u{e4} {id}"),
+        parent: parent.map(Into::into),
+        position: 3,
+        project: Some("tmp".into()),
+        defaults: Default::default(),
+        trashed_at_ms,
+    };
+    let folders = [
+        folder("f0", None, None),
+        folder("f1", Some("f0"), None),
+        folder("gone", None, Some(9)),
+    ];
+    let replaced = main.replace_session_folders(Some(OWNER), &folders);
+    replaced.await.unwrap();
+    let places = [
+        ("s0".into(), Some("f1".into())),
+        ("s1".into(), Some(String::new())),
+    ];
+    main.update_session_placement(&places).await.unwrap();
+    let steps = [
+        ("live", 0, new_draft("f0")),
+        (
+            "live",
+            1,
+            DraftChange::WriteText {
+                body: "second".into(),
+            },
+        ),
+        ("trashed", 0, new_draft("f1")),
+        ("trashed", 1, DraftChange::Trash),
+        ("purged", 0, new_draft("f1")),
+        ("purged", 1, DraftChange::Trash),
+    ];
+    for (n, (id, expected_revision, change)) in steps.into_iter().enumerate() {
+        let mutation = DraftMutation {
+            operation_id: format!("step-{n}"),
+            document_id: id.into(),
+            expected_revision,
+            change,
+        };
+        let changed = main.mutate_draft_document(OWNER, &mutation).await.unwrap();
+        assert!(matches!(changed, DraftResult::Applied(_)), "{changed:?}");
+    }
+    let purged = main.draft_document(OWNER, "purged").await.unwrap().unwrap();
+    let target = PurgeDraftTarget {
+        id: "purged".into(),
+        expected_revision: purged.revision,
+        expected_trashed_at_ms: purged.trashed_at_ms.unwrap(),
+    };
+    let purged = main.purge_trashed_drafts(OWNER, &[target]).await.unwrap();
+    assert_eq!(purged.unwrap().len(), 1);
+    let receipt = json!({
+        "receipt_id": "r", "folder_id": "gone", "owner": OWNER, "trashed_at_ms": 9,
+        "destination": null, "previous_project": null, "moved_folders": [],
+        "moved_sessions": [{"session_id": "s2", "was_implicit": true}], "moved_drafts": [],
+    });
+    main.execute_for_test(&format!(
+        "INSERT INTO folder_trash_only_receipts VALUES('r','{OWNER}','gone',9,'{receipt}',NULL)"
+    ))
+    .await
+    .unwrap();
+
+    let before = main.main_library().await.unwrap();
+    assert_eq!(
+        (before.folders.folders.len(), before.folders.places.len()),
+        (3, 2)
+    );
+    let [documents, versions, operations, tombstones] = before.drafts.counts();
+    assert_eq!((documents, tombstones), (2, 1));
+    assert!(versions > 0 && operations > 0);
+
+    let home = open(dir).await;
+    let ledger = home.service.ledger().await.unwrap();
+    let allowed = floor_of(dir, ledger_format::LIBRARY);
+    let orphans = main.import_library_for_test(&ledger, &allowed).await;
+    assert_eq!(orphans.unwrap(), [""; 0]);
+    assert_eq!(ledger.read(library).unwrap(), before);
+    assert_eq!(main.main_library().await.unwrap(), before);
+    drop(ledger);
+    home.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_kind_of_row_is_imported() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.sqlite");
+    let url = format!("sqlite://{}?mode=rwc", main.display());
+    import_contract(&url, dir.path()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
+async fn postgres_every_kind_of_row_is_imported() {
+    let dir = tempfile::tempdir().unwrap();
+    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("an isolated empty database");
+    import_contract(&url, dir.path()).await;
+}
+
 /// The tables of a real Store that the import reads.
 const TABLES: [&str; 9] = [
     "session_folders",
@@ -216,7 +338,10 @@ async fn a_real_library_moves_unchanged() {
     let started = Instant::now();
     let orphans = first.import_library_for_test(&ledger, &allowed).await;
     println!("imported in {:?}", started.elapsed());
-    let orphans = orphans.unwrap().len();
+    let Ok(orphans) = orphans else {
+        panic!("the import was refused");
+    };
+    let orphans = orphans.len();
     println!(
         "folders without a parent {orphans}, ledger {before:?} -> {:?}",
         size()
