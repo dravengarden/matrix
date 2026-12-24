@@ -516,6 +516,8 @@ number or a gap.
 run on this data. That is the exact point after which going back that far needs
 an export. No such export is built. The way back to the Hub ends when Stage 11
 deletes the Hub.
+Before that, agent advances are removed or have a path of the actor
+("Before the Hub is deleted: agent advances").
 
 ### Moving a session
 
@@ -1183,8 +1185,22 @@ what the actor offers (`begin_actor_prompt`). Tests for both kinds of session:
 `a_live_worker_is_replaced_after_its_turn_and_the_queue_goes_to_the_new_one`,
 `an_update_waits_for_a_prompt_and_its_turn_and_repeats_neither` and
 `a_session_without_a_worker_only_gets_a_new_binding`. An
-advance to another agent is refused for such a session. No release starts one yet; it
-needs a way (back to the Hub first, or in the actor) before one does.
+advance to another agent is refused for such a session (`reserve_agent_advance`), before
+anything is reserved.
+
+**Before the Hub is deleted: agent advances.** No client, API, command line or job can
+start one. Only tests begin an advance (`AgentAdvanceAction::Begin`); the product only
+resumes one at its start (`recover_session_agent_advances`). On 24 December 2026 the table
+`session_agent_advances` of the live main Store had no row at all, so none is unfinished.
+The refusal therefore holds up no move of a session. Before Stage 11 deletes the Hub, one of
+two things happens. A way through the Hub is not built.
+
+1. Preferred: they are removed as unused, together with the recovery at the start, the
+   reservations of the Hub, the driver and the checks for a pending advance. The count is
+   taken again right before; it must still be 0. The gate and the reservation for
+   maintenance stay: they also serve imports, deletion and recovery. The Machine protocol is
+   pinned, so its commands go in a change of their own.
+2. If a release is to start advances, they first get a path of the actor.
 
 **Back for a command** (`session_actor/returning.rs`). A draft that goes between a
 session with an actor and one of the Hub's is written to `session_waiting_moves:<session>`
