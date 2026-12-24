@@ -911,7 +911,7 @@ Where the actor checks it:
 | H1 | The worker is starting, crashed or in a turn; it stopped, and nobody may revive it | `hub_queue::gate`, `drain_head_inner` | Rules | `Gate::status`, `revive` | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, `random_commands_decide_the_same_as_in_the_hub` |
 | H2 | Another prompt is in flight or on its way | `gate` | Rules | `Gate::free`; an unconfirmed prompt counts as well | `random_commands_decide_the_same_as_in_the_hub`, `an_unconfirmed_prompt_holds_the_queue_until_there_is_evidence` |
 | H3 | In the Trash, or on its way there | `gate`, `refuse_trashed` | Rules | `Gate::trashed`; the handler asks again | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, `a_session_reserved_for_the_trash_sends_nothing` |
-| H4 | An interrupting message owns the next turn | `gate`, `dispatch_interrupt_once` | Rules | `Gate::delivery_hold` | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, `random_commands_decide_the_same_as_in_the_hub` |
+| H4 | An interrupting message owns the next turn | `gate`, `dispatch_interrupt_once` | Rules | `Gate::delivery_hold` | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, `random_commands_decide_the_same_as_in_the_hub`, `an_interrupt_that_nobody_confirms_holds_the_queue_until_a_person_releases_it` |
 | H5 | A Clear runs | `gate` | Rules | `Gate::clearing` | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, Slice 5 `a_clear_holds_the_queue_until_the_transcript_is_empty` |
 | H6 | The conversation moves to another session | `gate` | Rules | `Gate::moving` | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, Slice 5 `a_handoff_holds_the_queue_until_it_ends` |
 | H7 | A native fork is being prepared | `gate`, `dispatch_interrupt_once` | Rules | `Gate::fork_staging` | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, Slice 5 `a_fork_holds_the_queue_until_it_ends` |
@@ -1059,8 +1059,8 @@ Conditions for the tests and for the lane, decided on 2026-12-23:
 4. A command that waits in the transport while its account closes (H43) is not
    written after a restart of the Controller either.
 5. H13 has no counterpart yet and prevents the first move. H12, H17 and H20 have
-   one. The calls that steer, the Trash of `library` and the superagent do not
-   give it their commands yet; `session_actor::reports::supervise` is the way for
+   one. The calls that steer give it their commands. The Trash of `library` and
+   the superagent do not yet; `session_actor::reports::supervise` is the way for
    the superagent.
 6. A prompt that the worker returns after the Machine accepted it goes back to
    the actor, not into the Hub's queue. The worker's report is acknowledged only
@@ -1104,7 +1104,8 @@ Conditions for the tests and for the lane, decided on 2026-12-23:
     | `reserve_recovery_draft_activation`, `begin_durable_recovery_draft_activation`, `commit_recovery_draft_activation` | `SendDraft` | One commit needs no reservation |
     | `fire_scheduled_draft_at`, `take_due_deferred_drafts`, `lift_hold` | None: the actor's own wakes and reports | The Hub has no timer for these drafts |
     | `wrap_up_queued_row`, `activate_draft_wrap_up`, `front_submit_with_outcome`, `try_enqueue_wrap_up_hint`, `validate_recovery_draft_for_wrap_up` | Refused | The actor cannot fence a hint to a turn yet. Only Antigravity has wrap-up, so none of its sessions moves before that |
-    | `reserve_steer_source`, `commit_steer_reservation`, `publish_delivery_hold`, `dispatch_interrupt_once` | Refused | The rules know a steer and a hold, but the receipt of the operation has no row yet |
+    | `reserve_steer_source`, `commit_steer_reservation` | `Steer`, then `Steered` | The row is held under the ID of the operation until the worker has answered |
+    | `publish_delivery_hold`, `dispatch_interrupt_once` | `HoldDelivery`, `ReplaceTurn`, `ReleaseDelivery` | The hold and the prompt that ends it are commits of the actor |
     | `move_draft`, `with_restored_draft`, `reserve_draft_for_transfer`, `stage_atomic_draft_removal`, `stage_atomic_draft_restore`, `snapshot_for_staged_transfer`, `commit_durable_draft_transfer`, `remove_draft_if_unchanged` | Refused | Two owners take part: another session or `library` (Slice 5) |
     | `submit_context`, managed prompts, `submit_plain`, wakeups and notices through `submit_inner`, `remove_queued_by_cmid` | Refused | They move with the leases (Slice 5) |
     | `requeue_dispatch_inner`, `retry_held_for_editing`, `end_explicit_intent`, `explicit_head` | None | A returned prompt goes to the actor by `end_actor_prompt`; maintenance has the actor's own heads |
@@ -1122,6 +1123,23 @@ Conditions for the tests and for the lane, decided on 2026-12-23:
     repeat shows the rows again, so a client also sees a commit whose answer was
     lost. The prompt route answers 503 then and keeps no result, so the same
     request can be made again.
+
+    **A message for the running turn.** The actor remembers what the Controller
+    does with the worker, so that no message goes two ways:
+
+    - *Steer.* `Steer` uses up the message ID and holds the queued row, if there
+      is one, before the worker hears of it. After the answer the row leaves, or
+      it is free again. If the answer is not known, the row stays held. Nothing
+      sends it again; a person can remove it.
+    - *Interrupt.* `HoldDelivery` stops the queue before the turn is cancelled.
+      `ReplaceTurn` ends the hold and sends the message in one commit, also in a
+      pause. It is refused until the actor has heard that the turn ended, and the
+      Controller asks again for ten seconds. If the cancel was not confirmed, the
+      queue stays held until somebody releases it, as in the Hub. A crash between
+      both leaves it held too.
+    - A second operation is refused while one holds the session.
+    - If the ledger does not store the first of these commits, the worker hears
+      nothing.
 
     **Known differences from the Hub:**
 
@@ -1163,6 +1181,13 @@ Conditions for the tests and for the lane, decided on 2026-12-23:
       `what_an_actor_does_not_offer_is_refused_with_a_reason`,
       `a_saved_prompt_is_not_kept_twice_and_leaves_only_as_a_new_one`,
       `without_a_way_to_the_actor_nothing_is_queued`.
+    - For both kinds of session, with a fake worker:
+      `a_queued_prompt_joins_the_turn_once_or_stays_where_it_was`,
+      `a_row_that_did_not_join_the_turn_is_free_again`,
+      `a_message_id_reaches_the_agent_in_one_way`,
+      `a_message_that_ends_the_turn_is_next_and_passes_a_pause`,
+      `an_interrupt_that_nobody_confirms_holds_the_queue_until_a_person_releases_it`;
+      and `nothing_reaches_the_turn_if_the_ledger_does_not_take_it`.
     - `the_rows_of_an_actors_session_read_like_those_of_the_hub` for the Agent API.
 
 What the drains of an actor do not cover yet, each to be closed before the first

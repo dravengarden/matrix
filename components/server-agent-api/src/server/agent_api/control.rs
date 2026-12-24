@@ -1196,21 +1196,14 @@ async fn dispatch(
                 return Err("interrupt_requires_target_from_queue_options".into());
             }
             request.operation = Some(operation.ok_or("invalid_operation")?.to_owned());
-            return response_value(
-                web::send_delivery::submit(
-                    Arc::clone(state),
-                    session.to_owned(),
-                    auth.caller.clone(),
-                    request,
-                )
-                .await,
-                true,
-            )
-            .await;
+            let (state, caller) = (Arc::clone(state), auth.caller.clone());
+            let sent = web::send_delivery::submit(state, session.to_owned(), caller, request);
+            return response_value(sent.await, true).await;
         }
         let operation = operation.ok_or("invalid_operation")?;
         let (text, content) = (&request.text, &request.content);
         web::send_delivery::take_message(state, session, operation, None, text, content).await?;
+        let next = request.delivery == Some(crate::send_delivery::SendDelivery::NextCheckpoint);
         let effect = web::send_delivery::begin_recorded(
             state,
             session,
@@ -1219,7 +1212,7 @@ async fn dispatch(
             content,
             operation.to_owned(),
             request.target.as_ref(),
-            request.delivery == Some(crate::send_delivery::SendDelivery::NextCheckpoint),
+            next,
         )
         .await?;
         let mut receipt = web::send_delivery::result(&effect.outcome().await);

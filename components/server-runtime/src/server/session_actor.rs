@@ -377,21 +377,7 @@ impl RustActor for SessionActor {
                     let events = vec![Event::Duplicate { cmid }];
                     return Ok(Decision::keep(Reply::Done { events, sent: None }));
                 }
-                let message = match &rule {
-                    Rule::Submit { new, .. }
-                    | Rule::SubmitFirst { new, .. }
-                    | Rule::ReplaceTurn { new, .. }
-                        if !again =>
-                    {
-                        new.cmid.clone()
-                    }
-                    // It may reach the agent under this ID from here on.
-                    Rule::Steer { operation, .. } => Some(operation.clone()),
-                    // The prompt that it was saved of may still be offered.
-                    Rule::AddDraft { new, .. } => saved(new).map(str::to_owned),
-                    Rule::SendDraft { cmid, .. } => cmid.clone(),
-                    _ => None,
-                };
+                let message = claimed(&rule, again);
                 let input = Input {
                     facts: Facts {
                         open,
@@ -472,6 +458,25 @@ impl RustActor for SessionActor {
             }
             ActorInput::Delivered(_) => bail!("a session takes no messages yet"),
         }
+    }
+}
+
+/// The message ID that this command uses up.
+fn claimed(rule: &Rule, again: bool) -> Option<String> {
+    match rule {
+        Rule::Submit { new, .. }
+        | Rule::SubmitFirst { new, .. }
+        | Rule::ReplaceTurn { new, .. }
+            if !again =>
+        {
+            new.cmid.clone()
+        }
+        // It may reach the agent under this ID from here on.
+        Rule::Steer { operation, .. } => Some(operation.clone()),
+        // The prompt that it was saved of may still be offered.
+        Rule::AddDraft { new, .. } => saved(new).map(str::to_owned),
+        Rule::SendDraft { cmid, .. } => cmid.clone(),
+        _ => None,
     }
 }
 
