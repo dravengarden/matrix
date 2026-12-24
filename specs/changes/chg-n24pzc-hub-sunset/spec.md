@@ -2750,6 +2750,9 @@ methods of the Store as before.
 
 ### Moving incidents
 
+Moved on the live host on 2026-12-24 at 22:39 UTC, with f220edf62: 7,737 incidents,
+the same number before and after, without an error and without a restart.
+
 `runtime_incidents` becomes `core_signal_incidents`. The Store's methods stay and
 answer from either place. Core writes them, without an actor: the readers are the
 overview, the digest, the performance query, the diagnostic log and Evals, and
