@@ -32,18 +32,18 @@ use crate::{
     session_rows::SessionTables,
 };
 
-const HUB: &str = "of-the-hub";
-const ACTOR: &str = "of-an-actor";
+pub(in crate::server) const HUB: &str = "of-the-hub";
+pub(in crate::server) const ACTOR: &str = "of-an-actor";
 const SCOPE: &str = "owner/session";
 const HOUR: i64 = 3_600_000;
 
-struct Desk {
-    fixture: Fixture,
+pub(in crate::server) struct Desk {
+    pub(in crate::server) fixture: Fixture,
     host: Arc<Host>,
-    commands: Arc<Commands<Backend, Executor>>,
+    pub(in crate::server) commands: Arc<Commands<Backend, Executor>>,
     principal: ProductPrincipal,
     held: Held,
-    left: mpsc::Receiver<DispatchReq>,
+    pub(in crate::server) left: mpsc::Receiver<DispatchReq>,
     heard: broadcast::Receiver<Arc<FanoutFrame>>,
     ops: u64,
     _ledger: tempfile::TempDir,
@@ -78,9 +78,32 @@ async fn add(fixture: &Fixture, id: &str, provider: &str, account: &str) -> Sess
     meta
 }
 
+fn from_the_worker(rule: Rule) -> Command {
+    Command::Decide {
+        rule,
+        open: true,
+        unread: false,
+        context: Context::Open,
+        text: None,
+        request: None,
+        again: false,
+    }
+}
+
+async fn tell(host: &Host, op: &str, command: &Command) {
+    let op = format!("session/{ACTOR}/test/{op}");
+    let scope = format!("session:{ACTOR}");
+    let turn = Turn {
+        component: Some("session"),
+        input: serde_json::to_value(command).unwrap(),
+        ..request(host.ledger().epoch(), &scope, &op, 0)
+    };
+    host.turn_reply(&turn, None).await.unwrap();
+}
+
 impl Desk {
     /// Two sessions that run, one of each kind, on an account that lets them.
-    async fn new(provider: &str) -> Self {
+    pub(in crate::server) async fn new(provider: &str) -> Self {
         let desk = Self::on("00000000-0000-4000-8000-000000000001", provider).await;
         let accounts = &desk.fixture.state.accounts;
         let meta = desk.hub().session_info(ACTOR).unwrap().meta;
@@ -139,34 +162,38 @@ impl Desk {
         desk
     }
 
-    fn hub(&self) -> &Hub {
+    pub(in crate::server) fn hub(&self) -> &Hub {
         &self.fixture.state.hub
     }
 
     /// What the Controller tells the actor about its worker.
     async fn tell(&mut self, command: &Command) {
         self.ops += 1;
-        let op = format!("session/{ACTOR}/test/{}", self.ops);
-        let scope = format!("session:{ACTOR}");
-        let turn = Turn {
-            component: Some("session"),
-            input: serde_json::to_value(command).unwrap(),
-            ..request(self.host.ledger().epoch(), &scope, &op, 0)
-        };
-        self.host.turn_reply(&turn, None).await.unwrap();
+        tell(&self.host, &self.ops.to_string(), command).await;
     }
 
     async fn worker(&mut self, rule: Rule) {
-        let command = Command::Decide {
-            rule,
-            open: true,
-            unread: false,
-            context: Context::Open,
-            text: None,
-            request: None,
-            again: false,
-        };
-        self.tell(&command).await;
+        self.tell(&from_the_worker(rule)).await;
+    }
+
+    /// What the actor hears of its worker by and by.
+    pub(in crate::server) fn later(
+        &self,
+        rule: Rule,
+        after: std::time::Duration,
+    ) -> tokio::task::JoinHandle<()> {
+        let host = Arc::clone(&self.host);
+        tokio::spawn(async move {
+            tokio::time::sleep(after).await;
+            tell(&host, "later", &from_the_worker(rule)).await;
+        })
+    }
+
+    /// The queue goes on if it can.
+    pub(in crate::server) async fn drain(&mut self) {
+        let by = crate::matrix_session_rules::queue::Drain::Automatic;
+        let (row, revive) = (None, false);
+        self.worker(Rule::Drain { by, row, revive }).await;
     }
 
     async fn ask_as(&mut self, session: &str, caller: &RequestCaller, command: &Value) -> bool {
@@ -183,12 +210,12 @@ impl Desk {
         .await
     }
 
-    async fn ask(&mut self, session: &str, command: &Value) -> bool {
+    pub(in crate::server) async fn ask(&mut self, session: &str, command: &Value) -> bool {
         self.ask_as(session, &RequestCaller::Person, command).await
     }
 
     /// What every client gets of the queue.
-    fn value(&self, session: &str) -> Value {
+    pub(in crate::server) fn value(&self, session: &str) -> Value {
         match self.hub().queue_resync(session) {
             Some(Outbound::SyncPatch { value, .. }) => value,
             other => panic!("{session}: {other:?}"),
@@ -196,7 +223,7 @@ impl Desk {
     }
 
     /// The same without the IDs, which only the server makes.
-    fn seen(&self, session: &str) -> Value {
+    pub(in crate::server) fn seen(&self, session: &str) -> Value {
         let mut value = self.value(session);
         let editing = value["editing"].take();
         let mut at = Value::Null;
@@ -254,14 +281,14 @@ impl Desk {
         Some(row["origin"]["kind"].as_str().unwrap().to_owned())
     }
 
-    fn ids(&self, session: &str, list: &str) -> Vec<String> {
+    pub(in crate::server) fn ids(&self, session: &str, list: &str) -> Vec<String> {
         let value = self.value(session);
         let ids = value[list].as_array().unwrap().iter();
         ids.map(|row| row["id"].as_str().unwrap().to_owned())
             .collect()
     }
 
-    fn state(&self) -> State {
+    pub(in crate::server) fn state(&self) -> State {
         state_of(&self.host)
     }
 
@@ -297,11 +324,11 @@ impl Desk {
         all
     }
 
-    fn fail(&self, faults: &[Fault]) {
+    pub(in crate::server) fn fail(&self, faults: &[Fault]) {
         self.commands.faults.lock().extend(faults);
     }
 
-    fn scalar(&self, sql: &str) -> i64 {
+    pub(in crate::server) fn scalar(&self, sql: &str) -> i64 {
         let read = |db: &crate::actor_ledger::Connection| Ok(db.query_row(sql, [], |r| r.get(0))?);
         self.host.ledger().read(read).unwrap()
     }
@@ -437,7 +464,12 @@ fn command(dice: &mut Dice, desk: &Desk, step: usize) -> [Value; 2] {
 
 impl Desk {
     /// The same happens to both workers.
-    async fn both(&mut self, status: Status, detail: Option<&str>, reason: stop::Reason) {
+    pub(in crate::server) async fn both(
+        &mut self,
+        status: Status,
+        detail: Option<&str>,
+        reason: stop::Reason,
+    ) {
         for id in [HUB, ACTOR] {
             (self.hub()).set_status(id, status, detail.map(str::to_owned));
         }

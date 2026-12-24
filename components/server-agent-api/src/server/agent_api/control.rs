@@ -1208,13 +1208,16 @@ async fn dispatch(
             )
             .await;
         }
+        let operation = operation.ok_or("invalid_operation")?;
+        let (text, content) = (&request.text, &request.content);
+        web::send_delivery::take_message(state, session, operation, None, text, content).await?;
         let effect = web::send_delivery::begin_recorded(
             state,
             session,
             &auth.caller,
-            &request.text,
-            &request.content,
-            operation.ok_or("invalid_operation")?.to_owned(),
+            text,
+            content,
+            operation.to_owned(),
             request.target.as_ref(),
             request.delivery == Some(crate::send_delivery::SendDelivery::NextCheckpoint),
         )

@@ -233,6 +233,7 @@ pub(crate) fn view(state: &State) -> ActorView {
         paused: state.paused,
         leaving: state.flight.pending.is_some(),
         sent: (state.sent.as_ref()).and_then(|sent| sent.item.cmid.clone()),
+        delivery_hold: state.delivery_hold.clone(),
     }
 }
 
@@ -291,7 +292,9 @@ impl RustActor for SessionActor {
                     known.messages.extend(taken.then(|| cmid.to_owned()));
                 }
             }
-            Rule::Submit { new, .. } | Rule::SubmitFirst { new, .. } => {
+            Rule::Submit { new, .. }
+            | Rule::SubmitFirst { new, .. }
+            | Rule::ReplaceTurn { new, .. } => {
                 if let Some(cmid) = &new.cmid {
                     let taken = if *again {
                         rows::used(db, id, cmid, Use::Now)?
@@ -301,6 +304,11 @@ impl RustActor for SessionActor {
                     };
                     known.messages.extend(taken.then(|| cmid.clone()));
                 }
+            }
+            Rule::Steer { operation, .. } | Rule::HoldDelivery { operation } => {
+                let taken = rows::command(db, id, ClientId::Message(operation))?.is_some()
+                    || rows::used(db, id, operation, Use::Ever)?;
+                known.messages.extend(taken.then(|| operation.clone()));
             }
             // The draft's own ID is in the state, which is not at hand here.
             Rule::SendDraft { .. } | Rule::SendAllDrafts { .. } => {
@@ -370,9 +378,15 @@ impl RustActor for SessionActor {
                     return Ok(Decision::keep(Reply::Done { events, sent: None }));
                 }
                 let message = match &rule {
-                    Rule::Submit { new, .. } | Rule::SubmitFirst { new, .. } if !again => {
+                    Rule::Submit { new, .. }
+                    | Rule::SubmitFirst { new, .. }
+                    | Rule::ReplaceTurn { new, .. }
+                        if !again =>
+                    {
                         new.cmid.clone()
                     }
+                    // It may reach the agent under this ID from here on.
+                    Rule::Steer { operation, .. } => Some(operation.clone()),
                     // The prompt that it was saved of may still be offered.
                     Rule::AddDraft { new, .. } => saved(new).map(str::to_owned),
                     Rule::SendDraft { cmid, .. } => cmid.clone(),
@@ -645,9 +659,13 @@ impl Turn<'_> {
         let given = match rule {
             Rule::Submit { new, .. }
             | Rule::SubmitFirst { new, .. }
+            | Rule::ReplaceTurn { new, .. }
             | Rule::AddDraft { new, .. }
             | Rule::ScheduleDraft { new, .. } => new.cmid.as_deref(),
             Rule::SendDraft { cmid, .. } => cmid.as_deref(),
+            Rule::Steer { operation, .. } | Rule::HoldDelivery { operation } => {
+                Some(operation.as_str())
+            }
             Rule::NoTrace { absent, .. } => {
                 let Some(sent) = &self.before.sent else {
                     return Ok(());

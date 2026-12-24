@@ -177,7 +177,7 @@ impl Turn<'_> {
         Ok(())
     }
 
-    fn accepted(&self, cmid: &str) -> bool {
+    pub(super) fn accepted(&self, cmid: &str) -> bool {
         self.facts.knows(cmid)
             || has_cmid(&self.s.queue, cmid)
             || has_cmid(&self.s.drafts, cmid)

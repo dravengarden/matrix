@@ -5,6 +5,7 @@
 //! The state keeps no text. An item is named by its ID, and its text is a row
 //! that the caller stores in the same commit ([`Effect::Put`], [`Effect::Drop`]).
 
+mod delivery;
 mod items;
 mod lists;
 mod sending;
@@ -298,12 +299,24 @@ pub enum Command {
     Pause {
         on: bool,
     },
+    /// Nothing else leaves until the message of this operation, which ends the
+    /// running turn, did. The operation is its message ID.
     HoldDelivery {
-        operation: Option<String>,
+        operation: String,
+    },
+    /// The turn goes on, or a person decided so.
+    ReleaseDelivery {
+        operation: String,
+    },
+    /// The turn is over: the message that ended it takes the next one.
+    ReplaceTurn {
+        new: New,
+        by: Origin,
     },
     /// Hold an item for the operation that steers it into the running turn.
+    /// Without an item, a message of its own joins the turn.
     Steer {
-        id: String,
+        id: Option<String>,
         operation: String,
     },
     /// The operation ended. The agent has the text, or certainly not.
@@ -602,14 +615,17 @@ impl Turn<'_> {
                 self.pause(on);
                 Ok(())
             }
-            Command::HoldDelivery { operation } => {
-                self.s.delivery_hold = operation;
-                if self.s.delivery_hold.is_none() {
-                    self.drain_automatic();
-                }
-                Ok(())
-            }
-            Command::Steer { id, operation } => self.steer(&id, operation),
+            Command::HoldDelivery { operation } => self.hold_delivery(operation),
+            Command::ReleaseDelivery { operation } => self.release_delivery(&operation),
+            Command::ReplaceTurn { new, by } => self.replace_turn(new, by),
+            Command::Steer {
+                id: Some(id),
+                operation,
+            } => self.steer_item(&id, operation),
+            Command::Steer {
+                id: None,
+                operation,
+            } => self.steer_new(&operation),
             Command::Steered {
                 operation,
                 delivered,

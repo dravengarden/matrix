@@ -26,6 +26,8 @@ pub struct ActorView {
     pub leaving: bool,
     /// The message ID of that prompt.
     pub sent: Option<String>,
+    /// The message that ends the running turn and takes the next one.
+    pub delivery_hold: Option<String>,
 }
 
 /// What stands before a new prompt of a session, whoever has its queue.

@@ -154,6 +154,9 @@ impl Hub {
     ///
     /// Both require that nothing of ours is already in flight.
     pub fn delivery_hold(&self, session_id: &str) -> Option<String> {
+        if self.is_actor_session(session_id) {
+            return self.actor_view(session_id)?.delivery_hold;
+        }
         self.inner
             .sessions
             .lock()

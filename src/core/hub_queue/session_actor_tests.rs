@@ -804,6 +804,7 @@ impl Pair {
         };
         let text = self.texts[&id].clone();
         let _ = (self.hub).reserve_steer_source(S, &operation, &source, &text, &[]);
+        let id = Some(id);
         self.actor(Command::Steer { id, operation }, None)
     }
 
@@ -860,13 +861,14 @@ impl Pair {
                 None
             }
             5 => {
-                let operation = Some("interrupt".to_owned());
-                self.hub.publish_delivery_hold(S, operation.clone());
+                let operation = "interrupt".to_owned();
+                self.hub.publish_delivery_hold(S, Some(operation.clone()));
                 self.actor(Command::HoldDelivery { operation }, None)
             }
             _ => {
                 self.hub.publish_delivery_hold(S, None);
-                self.actor(Command::HoldDelivery { operation: None }, None)
+                let operation = "interrupt".to_owned();
+                self.actor(Command::ReleaseDelivery { operation }, None)
             }
         }
     }

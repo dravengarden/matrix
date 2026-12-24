@@ -129,7 +129,7 @@ fn a_repeated_timer_keeps_the_place_of_a_waiting_draft() {
         by: Origin::Owner,
     };
     let steer = |id: &str| Command::Steer {
-        id: id.into(),
+        id: Some(id.into()),
         operation: format!("steer-{id}"),
     };
     let due = |id: &str| Command::DraftDue {
@@ -218,7 +218,7 @@ fn a_row_that_is_steered_or_withdrawn_does_not_leave() {
         submit("a"),
         submit("b"),
         Command::Steer {
-            id: "a".into(),
+            id: Some("a".into()),
             operation: "op".into(),
         },
         Command::Pause { on: false },
@@ -286,7 +286,7 @@ fn a_cancelled_prompt_that_was_not_delivered_does_not_leave_again() {
         submit("a"),
         submit("b"),
         Command::Steer {
-            id: "a".into(),
+            id: Some("a".into()),
             operation: "op".into(),
         },
         Command::Pause { on: false },
@@ -379,7 +379,9 @@ fn a_prompt_that_waits_for_its_machine_leaves_by_a_retry_only() {
             reason: stop::Reason::Other,
             by_restart: false,
         },
-        Command::HoldDelivery { operation: None },
+        Command::ReleaseDelivery {
+            operation: "op".into(),
+        },
     ];
     for command in quiet {
         let outcome = decide(&state, command.clone()).unwrap();

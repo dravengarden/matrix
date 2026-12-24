@@ -732,4 +732,4 @@ impl Client<'_> {
 
 #[cfg(test)]
 #[path = "actor_tests.rs"]
-mod tests;
+pub(in crate::server) mod tests;

@@ -266,6 +266,15 @@ impl Hub {
         self.tell_actor(session_id, session::Command::AbandonEdit { id, epoch });
     }
 
+    /// How a steer of an actor's row ended. Also repeated until the actor has it.
+    pub fn settle_actor_steer(&self, session_id: &str, operation: String, delivered: bool) {
+        let ended = session::Command::Steered {
+            operation,
+            delivered,
+        };
+        self.tell_actor(session_id, ended);
+    }
+
     /// The same, whoever has the queue.
     pub fn release_edit(&self, session_id: &str, id: String, epoch: u64) {
         if self.is_actor_session(session_id) {
