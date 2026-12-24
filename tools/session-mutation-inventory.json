@@ -617,6 +617,9 @@
     "call:project_eval_session_batch": 2,
     "call:record_eval_event_progress": 1
   },
+  "components/server-runtime/src/server/evals/query/mod.rs": {
+    "call:begin_eval_read_snapshot": 1
+  },
   "components/server-runtime/src/server/execution/recovery.rs": {
     "call:commit_execution_binding": 2,
     "call:mark_execution_lost": 1,
@@ -1848,7 +1851,7 @@
     "call:recover_incident_at": 1,
     "call:recover_runtime_incident": 1,
     "call:upsert_incident_at": 1,
-    "call:upsert_runtime_incident": 1
+    "call:upsert_runtime_incident": 2
   },
   "components/store/src/store/runtime_incidents/ledger.rs": {
     "call:move_domain": 2
@@ -1999,6 +2002,9 @@
     "sql:insert_into:settings": 1,
     "sql:update:sessions": 4
   },
+  "components/store/src/store/sqlite/startup.rs": {
+    "call:restore_index_row": 1
+  },
   "components/store/src/store/standalone_browsers.rs": {
     "call:mutate_row": 2
   },
@@ -2024,6 +2030,7 @@
   },
   "components/store/src/store/task_notifications/ledger.rs": {
     "call:move_notifications_as": 2,
+    "call:note_ledger_has": 1,
     "call:note_notifications_moved": 1,
     "sql:delete_from:settings": 1,
     "sql:insert_into:settings": 1
@@ -2622,10 +2629,10 @@
     "call:cancel_draft_timer": 2,
     "call:emit_pending": 2,
     "call:finish_in_flight_pending_commit": 8,
-    "call:project_handoff_resumed": 1,
+    "call:project_handoff_resumed": 2,
     "call:remove_auth_parent": 2,
     "call:restore_sidebar_parents": 1,
-    "call:set_continued_from": 1,
+    "call:set_continued_from": 3,
     "call:set_setting": 6,
     "call:sync_apply_as_locked": 4,
     "call:sync_value": 1,
@@ -2642,7 +2649,7 @@
     "ordering:sessions": 6
   },
   "src/core/session_fork.rs": {
-    "call:set_forked_from": 1,
+    "call:set_forked_from": 2,
     "call:set_setting": 3,
     "call:settle_fork": 4,
     "ordering:sessions": 9,
