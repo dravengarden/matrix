@@ -115,6 +115,13 @@ impl EventReducer {
             .collect()
     }
 
+    /// Go on with the open rows of a session that somebody else wrote.
+    pub fn adopt_blocks(&mut self, session_id: &str, blocks: OpenBlocks) {
+        if !blocks.is_empty() {
+            self.sessions.insert(session_id.to_owned(), blocks);
+        }
+    }
+
     /// Whether this reducer already knows the anchor, without counting a hit.
     #[must_use]
     pub fn knows_anchor(&self, session_id: &str, key: &str) -> bool {

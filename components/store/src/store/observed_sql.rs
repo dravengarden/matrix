@@ -243,7 +243,12 @@ pub fn labeled_begin<D: Database>(
     label: &'static str,
 ) -> impl Future<Output = Result<::sqlx::Transaction<'static, D>, Error>> {
     let begin = begin_with(pool, statement);
-    async move { sqlite_observe::query_origin(label, begin).await }
+    async move {
+        let tx = sqlite_observe::query_origin(label, begin).await?;
+        #[cfg(any(test, feature = "test-support"))]
+        super::fixtures::SqliteWriteLatch::pause(label).await;
+        Ok(tx)
+    }
 }
 
 #[track_caller]
@@ -251,14 +256,7 @@ pub fn immediate(
     pool: &::sqlx::SqlitePool,
     label: &'static str,
 ) -> impl Future<Output = Result<::sqlx::Transaction<'static, ::sqlx::Sqlite>, Error>> {
-    let begin = labeled_begin(pool, "BEGIN IMMEDIATE", label);
-    #[cfg(any(test, feature = "test-support"))]
-    let begin = async move {
-        let tx = begin.await?;
-        super::fixtures::SqliteWriteLatch::pause(label).await;
-        Ok(tx)
-    };
-    begin
+    labeled_begin(pool, "BEGIN IMMEDIATE", label)
 }
 
 #[track_caller]

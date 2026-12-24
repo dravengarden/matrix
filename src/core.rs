@@ -104,9 +104,11 @@ mod hub_superagent;
 mod hub_sync;
 mod mobile_review;
 mod moved_output;
+mod output_handover;
 mod output_pause;
 mod stored_queue;
 use mobile_review::*;
+pub use output_handover::{Aside, AsideReport, Keeper, OpenRows};
 pub use output_pause::{OUTPUT_LOST, OUTPUT_NOT_REPEATED, OUTPUT_NOT_STORED};
 pub(crate) use output_pause::{Offer, Worker as OutputWorker};
 pub use stored_queue::{NOT_STORED, SaveTicket};
@@ -1355,11 +1357,17 @@ pub enum MovedMark {
     },
     /// The projection stopped in the middle. None of it counts.
     Abort,
+    /// The owner deletes a held session with what is not stored of it.
+    Abandon,
     /// The session was read from the ledger again after it was held.
     Resume,
     /// The Clear that somebody waited for is over. `applied` says that the Hub
     /// has forgotten all rows before this mark.
     Cleared { applied: bool },
+    /// Write what came before, and then set aside what comes for the session.
+    SetAside(#[serde(skip)] AsideReport),
+    /// Give what was set aside to whom keeps the transcript now.
+    Keep(#[serde(skip)] Keeper),
 }
 
 /// Persistence intent sent on the write-behind channel from `Hub` to the
@@ -3276,15 +3284,11 @@ impl Hub {
                 .provider_reload_rollbacks
                 .lock()
                 .remove(session_id);
-            // The per-session sync states die with the session. Their dedupe
-            // sets must not keep growing for ids no client can replay any more.
-            {
-                let mut sync = self.inner.sync.lock();
-                sync.remove(&format!("queue:{session_id}"));
-                sync.remove(&format!("mobile-review:{session_id}"));
-                self.forget_stored_rows(session_id);
-            }
+            self.forget_sync_states(session_id);
             if persist && let Some(tx) = self.inner.store_tx.as_ref() {
+                if self.output_is_abandoned(session_id) {
+                    self.mark_output(session_id, MovedMark::Abandon);
+                }
                 let _ = tx.send(StoreWrite::DeleteSession(session_id.to_owned()));
             }
             for prefix in settings_keys::SESSION_STATE_PREFIXES {

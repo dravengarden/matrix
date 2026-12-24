@@ -253,7 +253,7 @@ fn undelivered_mail_ends_only_what_was_never_taken() {
         notice: NOTICE.into(),
         text: "done".into(),
         source: NoticeSource::ManagedCall,
-        clear_generation: 0,
+        clear_generation: Some(0),
         ends: Some(lease),
     };
     let untell = ToSession::Untell {

@@ -1,0 +1,435 @@
+//! What a session gets without anybody waiting for its answer: its wakes, the
+//! end of its effects, and the messages of actors that work for it.
+use anyhow::{Context as _, Result, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::{
+    Command, Known, Refused, Reply, SessionActor, Text, Turn, dispatch, done, load, prompt_effect,
+    timers,
+};
+use crate::{
+    actor_ledger::{Connection, CoreTx},
+    actor_runtime::{ActorInput, Decision, Delivered, PASSES},
+    core::MANAGED_CALL_CMID_PREFIX,
+    matrix_session_rules::{
+        session::{
+            Command as Rule, Context, Event, Facts, Input, LeaseAsk, NoticeRow, Refusal, State,
+        },
+        work::{Answer, Command as ToSession, LeaseState, NoticeState, Refusal as NoWork, Work},
+    },
+    server::notice_actor::{self, Message, Report},
+    session_rows::{self as rows, SessionTables},
+};
+
+fn prompt_epoch(session: &str, generation: u64, effect_id: &str) -> Option<u64> {
+    let epoch = effect_id.rsplit_once('/')?.1.parse().ok()?;
+    (prompt_effect(session, generation, epoch) == effect_id).then_some(epoch)
+}
+
+/// The ledger's report on the effect that sends a prompt.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Ended {
+    effect_id: String,
+    outcome: String,
+    #[serde(default)]
+    result: Value,
+}
+
+impl Ended {
+    /// Only a clear word counts as "not sent".
+    fn rule(&self, epoch: u64) -> Rule {
+        let says = |name| self.result.get(name).and_then(Value::as_bool);
+        match self.outcome.as_str() {
+            "applied" => Rule::Delivered {
+                epoch,
+                from_seq: self.result.get(dispatch::FROM_SEQ).and_then(Value::as_u64),
+            },
+            "not_applied" if says(dispatch::DROPPED) == Some(true) => Rule::Dropped { epoch },
+            "not_applied" => Rule::Returned {
+                epoch,
+                keeps_request: says(dispatch::KEEPS_REQUEST).unwrap_or(true),
+                passes: says(PASSES) == Some(true),
+                reason: (self.result.get("reason").and_then(Value::as_str)).map(str::to_owned),
+            },
+            _ => Rule::Unconfirmed { epoch },
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct LeaseDue {
+    pub work: Work,
+    pub generation: u64,
+}
+
+/// Every payload of a wake.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Woken {
+    Draft(timers::Due),
+    Lease(LeaseDue),
+}
+
+impl Woken {
+    const fn generation(&self) -> u64 {
+        match self {
+            Self::Draft(due) => due.generation,
+            Self::Lease(due) => due.generation,
+        }
+    }
+
+    fn rule(self) -> Rule {
+        match self {
+            Self::Draft(due) => Rule::DraftDue {
+                id: due.draft,
+                at_ms: Some(due.at_ms),
+            },
+            // Only one that is still open can be due.
+            Self::Lease(due) => Rule::Lease {
+                work: due.work,
+                ask: LeaseAsk::Due,
+                stored: LeaseState::Unknown,
+            },
+        }
+    }
+}
+
+/// What the rows say of the work and the notice that a command is about.
+pub(super) struct Rows {
+    lease: LeaseState,
+    pub notice: Option<NoticeRow>,
+}
+
+impl Default for Rows {
+    fn default() -> Self {
+        Self {
+            lease: LeaseState::Unknown,
+            notice: None,
+        }
+    }
+}
+
+pub(super) fn lease(db: &Connection, session: &str, work: &Work) -> Result<LeaseState> {
+    let row = rows::lease(db, session, work.kind.name(), &work.id)?;
+    LeaseState::of_row(row.as_deref()).context("an unknown state of a lease")
+}
+
+pub(super) fn notice(db: &Connection, session: &str, notice: &str) -> Result<Option<NoticeRow>> {
+    let row = rows::notice(db, session, notice)?;
+    row.map(|row| {
+        Ok(NoticeRow {
+            state: NoticeState::of_row(&row.state).context("an unknown state of a notice")?,
+            revision: row.revision,
+            untold: row.untold,
+            reports: row.reports,
+            clear_generation: row.clear_generation,
+            from_seq: row.from_seq,
+        })
+    })
+    .transpose()
+}
+
+pub(super) fn set_notice(
+    tx: &CoreTx<'_, SessionTables>,
+    session: &str,
+    notice: &str,
+    row: NoticeRow,
+    at_ms: i64,
+) -> Result<()> {
+    let row = rows::Notice {
+        state: (row.state.name())
+            .context("a notice without a state")?
+            .to_owned(),
+        revision: row.revision,
+        untold: row.untold,
+        reports: row.reports,
+        clear_generation: row.clear_generation,
+        from_seq: row.from_seq,
+    };
+    rows::set_notice(tx, session, notice, &row, at_ms)
+}
+
+/// What work wants of the session with this input.
+pub(super) fn asked(input: &ActorInput<Command>) -> Result<Option<ToSession>> {
+    Ok(match input {
+        ActorInput::Command(Command::Work { command, .. }) => Some(command.clone()),
+        ActorInput::Delivered(Delivered::Message { payload, .. }) => {
+            let command = Message::deserialize(payload)?.command;
+            let prompt = matches!(command, ToSession::Round { .. } | ToSession::Drop { .. });
+            ensure!(
+                !prompt,
+                "whoever gives a call its prompt waits for the answer"
+            );
+            Some(command)
+        }
+        _ => None,
+    })
+}
+
+/// The message ID of the one prompt of a call.
+pub(super) fn round(call: &str) -> String {
+    format!("{MANAGED_CALL_CMID_PREFIX}{call}")
+}
+
+/// The message ID that the session keeps account of for this command.
+pub(super) fn told(command: &ToSession) -> Option<String> {
+    match command {
+        ToSession::Tell { notice, .. } | ToSession::Untell { notice } => Some(notice.clone()),
+        ToSession::Round { call, .. } | ToSession::Drop { call } => Some(round(call)),
+        _ => None,
+    }
+}
+
+impl Rows {
+    pub fn read(db: &Connection, session: &str, command: &ToSession) -> Result<Self> {
+        let work = match command {
+            ToSession::Lease { work, .. }
+            | ToSession::Keep { work }
+            | ToSession::Cleanup { work }
+            | ToSession::End { work } => Some(work),
+            ToSession::Tell { ends, .. } => ends.as_ref(),
+            _ => None,
+        };
+        let told = told(command);
+        let lease = work.map(|work| lease(db, session, work)).transpose()?;
+        let notice = told.map(|id| notice(db, session, &id)).transpose()?;
+        Ok(Self {
+            lease: lease.unwrap_or(LeaseState::Unknown),
+            notice: notice.flatten(),
+        })
+    }
+
+    pub fn rule(self, command: ToSession, reports: bool) -> (Rule, Option<Text>) {
+        let Self {
+            lease: stored,
+            notice: row,
+        } = self;
+        let ask = |work, ask| Rule::Lease { work, ask, stored };
+        match command {
+            ToSession::Lease {
+                work,
+                role,
+                deadline_ms,
+            } => (ask(work, LeaseAsk::Grant { role, deadline_ms }), None),
+            ToSession::Keep { work } => (ask(work, LeaseAsk::Keep), None),
+            ToSession::Cleanup { work } => (ask(work, LeaseAsk::Cleanup), None),
+            ToSession::End { work } => (ask(work, LeaseAsk::End), None),
+            ToSession::Tell {
+                notice,
+                text,
+                source,
+                clear_generation,
+                ends,
+            } => {
+                let rule = Rule::Tell {
+                    notice,
+                    source,
+                    clear_generation,
+                    ends: ends.map(|work| (work, stored)),
+                    reports,
+                    stored: row,
+                };
+                let content = Vec::new();
+                (rule, Some(Text { text, content }))
+            }
+            ToSession::Untell { notice } => {
+                let rule = Rule::Untell {
+                    notice,
+                    reports,
+                    stored: row,
+                };
+                (rule, None)
+            }
+            ToSession::Round { call, text } => {
+                let cmid = round(&call);
+                let rule = Rule::Round {
+                    call,
+                    cmid,
+                    stored: row,
+                };
+                let content = Vec::new();
+                (rule, Some(Text { text, content }))
+            }
+            ToSession::Drop { call } => {
+                let cmid = round(&call);
+                (Rule::Drop { cmid, stored: row }, None)
+            }
+        }
+    }
+}
+
+/// What the session says to `command`, if it did not take it before.
+pub(super) fn answer(command: &ToSession, events: &[Event], state: &State) -> Option<Answer> {
+    events.iter().find_map(|event| match (command, event) {
+        (ToSession::Tell { .. } | ToSession::Untell { .. }, _) => match event {
+            Event::NoticeAnswered { answer, .. } => Some(*answer),
+            _ => None,
+        },
+        (ToSession::Round { .. } | ToSession::Drop { .. }, _) => match event {
+            Event::NoticeAnswered { answer, .. } => Some(match answer {
+                Answer::Queued => Answer::Taken,
+                Answer::Withdrawn => Answer::NeverStarted,
+                other => *other,
+            }),
+            _ => None,
+        },
+        (_, Event::Lease { state: lease, .. }) => match lease {
+            LeaseState::Granted => Some(Answer::Granted {
+                born_at_ms: state.identity.born_at_ms,
+                clear_generation: state.clear_generation,
+            }),
+            LeaseState::Kept => Some(Answer::Kept),
+            LeaseState::Cleanup => Some(Answer::CleaningUp),
+            LeaseState::Ended => Some(Answer::Ended),
+            LeaseState::Unknown => None,
+        },
+        _ => None,
+    })
+}
+
+/// To the actor of the session's notices.
+fn say(session: &str, report: &Report) -> Result<(String, Value)> {
+    let recipient = format!("{}{session}", notice_actor::PREFIX);
+    Ok((recipient, serde_json::to_value(report)?))
+}
+
+/// The answer to a command about a notice, if it is one.
+fn answered(command: &ToSession, answer: Answer, revision: u64) -> Option<Report> {
+    match command {
+        ToSession::Tell { notice, .. } => Some(Report::Told {
+            notice: notice.clone(),
+            answer,
+            revision,
+        }),
+        ToSession::Untell { notice } => Some(Report::Untold {
+            notice: notice.clone(),
+            answer,
+            revision,
+        }),
+        _ => None,
+    }
+}
+
+impl Turn<'_> {
+    /// What the actor of the notices hears of this turn.
+    pub(super) fn reports(&self, events: &[Event]) -> Result<Vec<(String, Value)>> {
+        let asked = self.asked.as_ref().filter(|_| self.by_message);
+        let reports = events.iter().filter_map(|event| match event {
+            Event::NoticeAnswered {
+                answer, revision, ..
+            } => answered(asked?, *answer, *revision),
+            Event::NoticeChanged {
+                notice,
+                state,
+                revision,
+                reports: true,
+            } => Some(Report::State {
+                notice: notice.clone(),
+                state: *state,
+                revision: *revision,
+            }),
+            _ => None,
+        });
+        reports.map(|report| say(self.id, &report)).collect()
+    }
+}
+
+impl SessionActor {
+    /// Nothing leaves by a delivery: it sees no worker, and the Controller lets
+    /// the queue go on.
+    pub(super) fn delivered(
+        &self,
+        id: &str,
+        now_ms: i64,
+        state: Option<Value>,
+        delivered: Delivered,
+        known: Known,
+    ) -> Result<Decision<Value, Reply>> {
+        let facts = Facts {
+            open: false,
+            unread: false,
+            context: Context::Open,
+            known: known.messages,
+        };
+        let turn = |generation, asked: Option<ToSession>| -> Result<Turn<'_>> {
+            Ok(Turn {
+                actor: self,
+                supervision: None,
+                by_message: asked.is_some(),
+                asked,
+                id,
+                generation,
+                now_ms,
+                before: load(state)?,
+            })
+        };
+        let (turn, command, text) = match delivered {
+            Delivered::Wake { payload, .. } => {
+                let due = Woken::deserialize(&payload)?;
+                // The session went back to the Hub, and its timers with it.
+                let Some(generation) = known.generation.filter(|now| *now == due.generation())
+                else {
+                    return Ok(Decision::keep(done()));
+                };
+                let turn = turn(generation, None)?;
+                if let Woken::Draft(due) = &due
+                    && let Some(later) = self.waits_its_turn(id, now_ms, due, &turn.before)?
+                {
+                    return Ok(later);
+                }
+                (turn, due.rule(), None)
+            }
+            Delivered::Effect { payload } => {
+                let ended = Ended::deserialize(&payload)?;
+                // A prompt from before the session went to the Hub and back is
+                // not this one, whatever its number is.
+                let Some((generation, epoch)) = (known.generation)
+                    .and_then(|now| Some((now, prompt_epoch(id, now, &ended.effect_id)?)))
+                else {
+                    return Ok(Decision::keep(done()));
+                };
+                (turn(generation, None)?, ended.rule(epoch), None)
+            }
+            Delivered::Message { from, payload } => {
+                let command = Message::deserialize(&payload)?.command;
+                if matches!(command, ToSession::Tell { .. } | ToSession::Untell { .. }) {
+                    let its = from.strip_prefix(notice_actor::PREFIX) == Some(id);
+                    ensure!(its, "only the notices of this session speak of them");
+                }
+                // The Hub has it now, and whoever moves it takes care of them.
+                let Some(generation) = known.generation else {
+                    return refuse(id, &command, NoWork::Reserved);
+                };
+                let (rule, text) = known.work.rule(command.clone(), true);
+                (turn(generation, Some(command))?, rule, text)
+            }
+            // Nobody keeps the notices of this session, so nobody asks.
+            Delivered::Undelivered { .. } => return Ok(Decision::keep(done())),
+        };
+        let asked = turn.asked.clone();
+        match turn.decide(Input { facts, command }, text, None, None) {
+            Err(error) => match (error.downcast_ref::<Refused>(), asked) {
+                (Some(Refused(Refusal::Work(reason))), Some(asked)) => refuse(id, &asked, *reason),
+                // A refused wake is over, and its draft keeps its time. Of an
+                // effect, better evidence came first.
+                (Some(_), None) => Ok(Decision::keep(done())),
+                _ => Err(error),
+            },
+            decided => decided,
+        }
+    }
+}
+
+/// Nothing is stored, and whoever told a notice asks again.
+fn refuse(id: &str, command: &ToSession, reason: NoWork) -> Result<Decision<Value, Reply>> {
+    let refused = answered(command, Answer::Refused { reason }, 0);
+    let mut decision = Decision::keep(done());
+    decision.messages = refused
+        .map(|report| say(id, &report))
+        .transpose()?
+        .into_iter()
+        .collect();
+    Ok(decision)
+}

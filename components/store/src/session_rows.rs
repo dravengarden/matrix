@@ -87,6 +87,29 @@ impl CoreTables for SessionTables {
             PRIMARY KEY(session_id, kind, work_id)
         ) STRICT;
     ",
+        "
+        -- What the session knows of each notice that it was to tell its agent,
+        -- and of the one prompt of each call to it, by message ID, for as long
+        -- as the session exists. The actor's state has those that
+        -- may still change.
+        CREATE TABLE core_session_notices(
+            session_id TEXT NOT NULL,
+            notice_id TEXT NOT NULL,
+            state TEXT NOT NULL CHECK(state IN
+                ('waiting','sending','sent','over','unconfirmed','dropped','withdrawn')),
+            revision INTEGER NOT NULL,
+            -- Somebody took it back.
+            untold INTEGER NOT NULL CHECK(untold IN (0,1)),
+            -- Its actor hears by message what becomes of it.
+            reports INTEGER NOT NULL CHECK(reports IN (0,1)),
+            clear_generation INTEGER NOT NULL,
+            -- Of the prompt of a call: the first row of the transcript that can
+            -- belong to its turn.
+            from_seq INTEGER,
+            changed_at_ms INTEGER NOT NULL,
+            PRIMARY KEY(session_id, notice_id)
+        ) STRICT;
+    ",
     ];
 }
 
@@ -159,6 +182,20 @@ pub fn take(tx: &Tx<'_>, session: &str) -> Result<()> {
         [session],
     )?;
     ensure!(changed == 1, "the actor owns this session already");
+    Ok(())
+}
+
+/// The Hub owns the session from this commit on. What the actor's rows say of
+/// it stays.
+///
+/// # Errors
+/// When the actor does not own it.
+pub fn give_back(tx: &Tx<'_>, session: &str) -> Result<()> {
+    let changed = tx.execute(
+        "UPDATE core_session_owners SET owner='hub' WHERE session_id=? AND owner='actor'",
+        [session],
+    )?;
+    ensure!(changed == 1, "no actor owns this session");
     Ok(())
 }
 
@@ -470,6 +507,72 @@ pub fn set_lease(
         params![session, kind, work, state, at_ms],
     )?;
     ensure!(changed == 1, "the lease has ended");
+    Ok(())
+}
+
+/// What the session knows of a notice.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notice {
+    pub state: String,
+    pub revision: u64,
+    pub untold: bool,
+    pub reports: bool,
+    pub clear_generation: u64,
+    pub from_seq: Option<u64>,
+}
+
+/// # Errors
+/// When the ledger cannot be read.
+pub fn notice(db: &Connection, session: &str, notice: &str) -> Result<Option<Notice>> {
+    Ok(db
+        .query_row(
+            "SELECT state, revision, untold, reports, clear_generation, from_seq
+             FROM core_session_notices WHERE session_id=? AND notice_id=?",
+            [session, notice],
+            |row| {
+                Ok(Notice {
+                    state: row.get(0)?,
+                    revision: row.get(1)?,
+                    untold: row.get(2)?,
+                    reports: row.get(3)?,
+                    clear_generation: row.get(4)?,
+                    from_seq: row.get(5)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+/// # Errors
+/// When the row has a newer revision, or cannot be written.
+pub fn set_notice(
+    tx: &Tx<'_>,
+    session: &str,
+    notice: &str,
+    row: &Notice,
+    at_ms: i64,
+) -> Result<()> {
+    let changed = tx.execute(
+        "INSERT INTO core_session_notices VALUES(?,?,?,?,?,?,?,?,?)
+         ON CONFLICT(session_id, notice_id)
+         DO UPDATE SET state=excluded.state, revision=excluded.revision,
+             untold=excluded.untold, reports=excluded.reports,
+             clear_generation=excluded.clear_generation,
+             from_seq=excluded.from_seq, changed_at_ms=excluded.changed_at_ms
+         WHERE revision<=excluded.revision",
+        params![
+            session,
+            notice,
+            row.state,
+            row.revision,
+            row.untold,
+            row.reports,
+            row.clear_generation,
+            row.from_seq,
+            at_ms
+        ],
+    )?;
+    ensure!(changed == 1, "the notice has changed since");
     Ok(())
 }
 

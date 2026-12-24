@@ -137,7 +137,7 @@ impl Turn<'_> {
     }
 
     /// Whether the session takes something new to work on.
-    const fn takes_work(&self) -> Result<(), Refusal> {
+    pub(super) const fn takes_work(&self) -> Result<(), Refusal> {
         let refusal = if self.s.trash.closing {
             work::Refusal::Closing
         } else if self.s.trash.trashed.is_some() {

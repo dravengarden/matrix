@@ -267,7 +267,12 @@ impl Hub {
         }
     }
 
-    pub(super) fn forget_stored_rows(&self, session_id: &str) {
+    /// The sync states of a session die with it. Their dedupe sets must not keep
+    /// growing for ids no client can replay any more.
+    pub(super) fn forget_sync_states(&self, session_id: &str) {
+        let mut sync = self.inner.sync.lock();
+        sync.remove(&format!("queue:{session_id}"));
+        sync.remove(&format!("mobile-review:{session_id}"));
         let forgotten = self.inner.stored_queues.lock().sessions.remove(session_id);
         // Its prompts take the session lock when they are dropped.
         drop(forgotten);

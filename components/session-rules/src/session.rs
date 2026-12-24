@@ -11,13 +11,15 @@ mod delivery;
 mod items;
 mod leases;
 mod lists;
+mod notices;
 mod sending;
 mod transfers;
 mod trashing;
+mod wrapping;
 
 use serde::{Deserialize, Serialize};
 
-use super::work::{self, LeaseState, Work};
+use super::work::{self, LeaseState, NoticeSource, NoticeState, Work};
 use super::{
     Now, Outcome, Rules, Status, clear, configuration, flight, queue, request, restart, stop,
     transfer, trash,
@@ -25,7 +27,9 @@ use super::{
 pub use configuring::{Correction, Settings, corrections};
 pub use items::{CameBack, Delivery, Editor, Item, Kind, Origin, Schedule, Steered, Text};
 pub use leases::{Ask as LeaseAsk, Lease, Stage as LeaseStage};
+pub use notices::{Row as NoticeRow, Told};
 pub use transfers::{Ask, HeldDraft};
+pub use wrapping::Refusal as WrapUpRefusal;
 
 /// What does not change while the session exists.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,6 +43,8 @@ pub struct Identity {
     pub managed: bool,
     /// An automation run owns it.
     pub automated: bool,
+    #[serde(default)]
+    pub born_at_ms: i64,
 }
 
 /// How far the prompt on its way has come.
@@ -130,6 +136,12 @@ pub struct State {
     /// Open leases only.
     #[serde(default)]
     pub leases: Vec<Lease>,
+    /// Notices that may still change.
+    #[serde(default)]
+    pub notices: Vec<Told>,
+    /// Counts the Clears. A notice of an earlier conversation is not sent.
+    #[serde(default)]
+    pub clear_generation: u64,
     /// The session that supervises this one. Always empty for now.
     pub supervisor: Option<String>,
 }
@@ -164,6 +176,8 @@ impl State {
             interrupted: None,
             stop_asked: false,
             leases: Vec::new(),
+            notices: Vec::new(),
+            clear_generation: 0,
             supervisor: None,
         }
     }
@@ -319,6 +333,17 @@ pub enum Command {
     SendAllDrafts {
         by: Origin,
     },
+    /// Put a message of the owner first, so that the agent may be asked to come
+    /// to an end. Unlike [`Command::SendNow`] it respects a pause.
+    WrapUp {
+        /// A queued prompt or a draft.
+        id: String,
+        /// The message ID that the prompt of a draft gets.
+        cmid: Option<String>,
+        by: Origin,
+        /// See [`Editor::token`].
+        token: Option<String>,
+    },
     Edit {
         id: Option<String>,
         token: Option<String>,
@@ -413,6 +438,9 @@ pub enum Command {
     /// The worker has the prompt.
     Delivered {
         epoch: u64,
+        /// The first row of the transcript that can belong to its turn.
+        #[serde(default)]
+        from_seq: Option<u64>,
     },
     /// The prompt certainly did not reach the agent.
     Returned {
@@ -452,6 +480,9 @@ pub enum Command {
         by: Option<Origin>,
         /// Nobody can tell whether the agent has it: only a person sends it.
         parked: bool,
+        /// What the row of this notice says.
+        #[serde(default)]
+        stored: Option<NoticeRow>,
     },
     /// A prompt that the Hub sent before the actor had the session, and that
     /// came back or left no trace. It becomes a draft that only a person sends.
@@ -531,6 +562,42 @@ pub enum Command {
         /// What the row of this work says.
         stored: LeaseState,
     },
+    /// Tell the agent this notice, which is the message ID as well. The session
+    /// tells a repeat by the row.
+    Tell {
+        notice: String,
+        source: NoticeSource,
+        /// None: of the conversation as it is now.
+        clear_generation: Option<u64>,
+        /// This lease ends in the same turn. With what its row says.
+        ends: Option<(Work, LeaseState)>,
+        /// See [`NoticeRow::reports`].
+        reports: bool,
+        stored: Option<NoticeRow>,
+    },
+    /// Take the notice back. The session remembers it, also for one that it
+    /// does not know yet.
+    Untell {
+        notice: String,
+        reports: bool,
+        stored: Option<NoticeRow>,
+    },
+    /// The one prompt of a call to this session. It is kept like a notice, under
+    /// its message ID.
+    Round {
+        call: String,
+        cmid: String,
+        stored: Option<NoticeRow>,
+    },
+    /// Take that prompt back.
+    Drop {
+        cmid: String,
+        stored: Option<NoticeRow>,
+    },
+    /// The conversation was cleared this many times.
+    Cleared {
+        generation: u64,
+    },
     /// The session is being deleted, or that was given up.
     Close {
         on: bool,
@@ -559,6 +626,19 @@ pub enum Event {
     Parked { id: String },
     /// Scheduled drafts came due in the Trash. They are ordinary drafts now.
     TimersMissed,
+    /// The answer to a `Tell` or an `Untell`. Its state is that of `row`.
+    NoticeAnswered {
+        notice: String,
+        answer: work::Answer,
+        revision: u64,
+    },
+    /// A notice that the session took has changed.
+    NoticeChanged {
+        notice: String,
+        state: NoticeState,
+        revision: u64,
+        reports: bool,
+    },
     /// The answer about a lease, also when nothing changed.
     Lease { work: Work, state: LeaseState },
     /// What the session says about a transfer, now and for ever.
@@ -600,6 +680,12 @@ pub enum Effect {
     Lease {
         work: Work,
         state: LeaseState,
+    },
+    /// Store what the session knows of this notice. The row stays until the
+    /// session is purged.
+    Notice {
+        notice: String,
+        row: NoticeRow,
     },
     /// Wake the session at this time: the lease ends then, unless it was kept.
     WakeLease {
@@ -649,6 +735,7 @@ pub enum Refusal {
     Setting(configuration::Refusal),
     /// More than a session keeps of its title and options.
     TooLong,
+    WrapUp(wrapping::Refusal),
     /// It cannot go into the Trash, or out of it, now.
     Stays(trash::Refusal),
     Work(work::Refusal),
@@ -661,6 +748,8 @@ struct Turn<'a> {
     now: Now,
     events: Vec<Event>,
     effects: Vec<Effect>,
+    /// What became of notices that have left the lists.
+    left: notices::Left,
 }
 
 pub struct Session;
@@ -686,10 +775,13 @@ impl Rules for Session {
             now,
             events: Vec::new(),
             effects: Vec::new(),
+            left: notices::Left::default(),
         };
         turn.run(command)?;
+        turn.drop_unwanted();
         turn.settle_requests();
         turn.settle_wait();
+        turn.settle_notices(state);
         Ok(Outcome {
             state: turn.s,
             events: turn.events,
@@ -742,6 +834,7 @@ impl Turn<'_> {
                 by,
             } => self.send_draft(&id, cmid, front, by),
             Command::SendAllDrafts { by } => self.send_all_drafts(&by),
+            command @ Command::WrapUp { .. } => self.wraps_up(command),
             Command::Edit { id, token } => self.edit(id, token),
             Command::AbandonEdit { id, epoch } => self.abandon_edit(&id, epoch),
             Command::Pause { on } => {
@@ -764,7 +857,10 @@ impl Turn<'_> {
                 self.drain(by, revive, row.as_deref(), None, None);
                 Ok(())
             }
-            Command::Delivered { epoch } => self.delivered(epoch),
+            Command::Delivered { epoch, from_seq } => {
+                self.left.from_seq = from_seq;
+                self.delivered(epoch)
+            }
             Command::Returned {
                 epoch,
                 keeps_request,
@@ -780,7 +876,13 @@ impl Turn<'_> {
                 origin,
                 by,
                 parked,
-            } => self.came_back(epoch, new, origin, by, parked),
+                stored,
+            } => {
+                let notice = new.cmid.clone().filter(|_| new.kind == Kind::Notice);
+                self.came_back(epoch, new, origin, by, parked)?;
+                self.reopen(notice, stored);
+                Ok(())
+            }
             Command::Inherited { new, origin } => {
                 self.inherited(new, origin);
                 Ok(())
@@ -822,25 +924,13 @@ impl Turn<'_> {
                 Ok(())
             }
             Command::Supervise { new, by, pair } => self.supervise(new, by, pair),
-            Command::Reserve {
-                operation,
-                changing,
-                orchestrated,
-                system,
-                background,
-            } => {
-                let standing = trash::Standing {
-                    status: self.s.status,
-                    changing: changing || self.s.gate(false).changing(),
-                    orchestrated,
-                    system,
-                    in_flight: !self.s.gate(false).free,
-                    background: background || self.s.has_work(),
-                };
-                self.reserve(operation, standing)
-            }
-            Command::Release { operation, to } => self.release(&operation, to),
+            command @ (Command::Reserve { .. } | Command::Release { .. }) => self.library(command),
             Command::Lease { work, ask, stored } => self.lease(work, ask, stored),
+            command @ (Command::Tell { .. }
+            | Command::Untell { .. }
+            | Command::Round { .. }
+            | Command::Drop { .. }
+            | Command::Cleared { .. }) => self.notices(command),
             Command::Close { on } => {
                 self.s.trash.closing = on;
                 Ok(())

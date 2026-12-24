@@ -2,6 +2,7 @@
 use super::native_conversation_gc::{NativeGc, STARTUP_DELAY};
 use super::*;
 use crate::core_security::ControllerLock;
+use crate::transcript::sqlite::TranscriptTables;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 use tokio::task::JoinHandle;
@@ -51,8 +52,10 @@ pub struct PersistenceLifetime {
     // during normal quiescence. Keep its original producer alive until
     // explicit shutdown has signaled the writer.
     _writer_hub: Option<Hub>,
-    /// Only while sessions keep their transcripts in the ledger.
+    /// Only while sessions keep their transcripts in the ledger, or may.
     moved_output: Option<MovedOutput>,
+    /// This release moves transcripts, so it can need the ledger at any time.
+    may_move: bool,
 }
 
 impl Default for PersistenceLifetime {
@@ -66,6 +69,7 @@ impl Default for PersistenceLifetime {
             gc_stop: Arc::new(AtomicBool::new(false)),
             _writer_hub: None,
             moved_output: None,
+            may_move: crate::ledger_format::WRITES.contains(&crate::ledger_format::TRANSCRIPTS),
         }
     }
 }
@@ -73,6 +77,12 @@ impl Default for PersistenceLifetime {
 impl PersistenceLifetime {
     pub fn install_lock(&mut self, lock: ControllerLock) {
         self.lock = Some(Arc::new(lock));
+    }
+
+    /// As in a release that moves transcripts.
+    #[cfg(test)]
+    pub(super) fn move_transcripts(&mut self) {
+        self.may_move = true;
     }
 
     pub fn store_shutdown(&self) -> watch::Receiver<bool> {
@@ -87,14 +97,13 @@ impl PersistenceLifetime {
         runtime_health: Arc<RuntimeHealth>,
         persistence_health: Arc<PersistenceHealth>,
     ) -> anyhow::Result<()> {
-        let lane = match store.moved_sessions().await?.is_empty() {
-            true => None,
-            false => {
-                let (moved, lane) = MovedOutput::new();
-                self.moved_output = Some(moved);
-                Some(lane)
-            }
-        };
+        // Also for the rows of a purged session.
+        let needed = store.marks_moved_sessions().await?;
+        let lane = (needed || self.may_move).then(|| {
+            let (moved, lane) = MovedOutput::new(needed);
+            self.moved_output = Some(moved);
+            lane
+        });
         // Before the first client, and before the sessions are restored.
         tokio::spawn(hub.show_stored_rows_only());
         let writer = WriterWork::new(
@@ -130,10 +139,22 @@ impl PersistenceLifetime {
         state: &AppState,
     ) {
         if let Some(moved) = &mut self.moved_output {
-            let ledger = match home {
+            let mut ledger = match home {
                 Some(home) => home.service.ledger().await,
                 None => None,
             };
+            // The release that moved them may have had fewer tables.
+            if let Some(opened) = ledger.clone().filter(|_| moved.needed()) {
+                let install = move || opened.install_core::<TranscriptTables>();
+                let installed = tokio::task::spawn_blocking(install).await;
+                if let Err(error) = installed.map_err(Into::into).flatten() {
+                    tracing::error!(
+                        error = format!("{error:#}"),
+                        "the transcript tables cannot be used"
+                    );
+                    ledger = None;
+                }
+            }
             if let (Some(store), Some(ledger)) = (&state.store, &ledger) {
                 store.hold_fork_rows_in(ledger.clone());
                 // What a crash left between the two databases.

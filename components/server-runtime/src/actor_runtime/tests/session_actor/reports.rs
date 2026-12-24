@@ -149,7 +149,18 @@ async fn the_next_prompt_leaves_when_the_hub_sees_the_turn_end() -> Result<()> {
         give(&host, "request/begin", &begin()).await?;
         let epoch = sent(give(&host, "client/a", &submit("a", "a", "a")).await?).unwrap();
         give(&host, "client/b", &submit("b", "b", "b")).await?;
-        give(&host, "worker/1", &command(Rule::Delivered { epoch }, None)).await?;
+        give(
+            &host,
+            "worker/1",
+            &command(
+                Rule::Delivered {
+                    epoch,
+                    from_seq: None,
+                },
+                None,
+            ),
+        )
+        .await?;
         let heard = reports(&host, &hub);
         hub.set_status(S, Seen::Busy, None);
         hub.note_turn_started(S, "t");
@@ -337,7 +348,10 @@ async fn reports_lost_with_the_process_are_made_up_for_after_the_start() -> Resu
         let epoch = sent(give(&host, "client/a", &submit("a", "a", "a")).await?).unwrap();
         give(&host, "client/b", &submit("b", "b", "b")).await?;
         let word = match heard {
-            Some(true) => Some(Rule::Delivered { epoch }),
+            Some(true) => Some(Rule::Delivered {
+                epoch,
+                from_seq: None,
+            }),
             Some(false) => Some(Rule::Unconfirmed { epoch }),
             // The lane still decides, and nothing else may.
             None => None,

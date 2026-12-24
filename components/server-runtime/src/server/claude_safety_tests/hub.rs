@@ -12,6 +12,7 @@ use tokio::task::JoinHandle;
 
 use super::login::{self, MACHINE};
 use super::machine::Machine;
+use super::real_start::Served;
 use super::{Controller, End, cases};
 use crate::account_controls::{AccountState, Transition};
 use crate::acp::AgentCommand;
@@ -33,7 +34,7 @@ use crate::server::{
     restore_hub_from_store, send_delivery, session_maintenance, startup_restore, startup_tasks,
 };
 
-const SERVICE: &str = "svc-c1a0de5afe00000000000000000000c1";
+pub(super) const SERVICE: &str = "svc-c1a0de5afe00000000000000000000c1";
 
 /// A ledger that has transcripts, and the store writer's way to it.
 pub(super) struct Transcripts {
@@ -83,6 +84,8 @@ pub(super) struct HubController {
     scheduler: JoinHandle<()>,
     writer: JoinHandle<()>,
     reconciler: Option<JoinHandle<()>>,
+    /// Of a Controller that began as `serve` does. It has the writer.
+    pub(super) served: Option<Served>,
 }
 
 fn registration(provider: &str, session: &str) -> SessionRegistration {
@@ -258,6 +261,24 @@ impl HubController {
         store.locate_catalog(home.clone()).await.unwrap();
         store.locate_library(home, None).await.unwrap();
         restore_hub_from_store(&store, &hub).await.unwrap();
+        let stops = (stop, shutdown, stop_writer);
+        Self::run(fixture, machine, gate, stops, writer).await
+    }
+
+    /// What follows once the Hub is restored.
+    pub(super) async fn run(
+        fixture: Fixture,
+        machine: &Machine,
+        gate: &Gate,
+        (stop, shutdown, stop_writer): (
+            watch::Sender<bool>,
+            watch::Receiver<bool>,
+            watch::Sender<bool>,
+        ),
+        writer: JoinHandle<()>,
+    ) -> Self {
+        let state = &fixture.state;
+        let (hub, store) = (state.hub.clone(), state.store.clone().unwrap());
         let (dispatch, mut left) = mpsc::channel::<DispatchReq>(1_024);
         hub.set_dispatch_tx(dispatch);
         let (pass, requests) = mpsc::channel::<DispatchReq>(1_024);
@@ -299,6 +320,7 @@ impl HubController {
             scheduler,
             writer,
             reconciler: None,
+            served: None,
         };
         controller.attach().await;
         hub.finalize_runtime_reconciliation();
@@ -419,6 +441,7 @@ impl HubController {
             MACHINE_PROTOCOL_VERSION,
             recipient,
         );
+        runtime.attach_highwaters(state.runtime_router.highwaters_for(MACHINE, "key"));
         runtime.attach_adoption_catalog(Arc::clone(&state.provider_catalog));
         runtime.attach_native_admission(MACHINE.into(), store.clone());
         runtime.set_turn_end_listener(provider_accounts::controls::turn_end_listener(
@@ -761,6 +784,8 @@ impl Controller for HubController {
                 self.machine.drop_connection();
                 // The dead process must not reach the next one's Machine.
                 router.disconnect_all();
+                // Its writer stops where it is.
+                drop(self.served);
             }
             End::Release | End::Cut => {
                 self.stop.send_replace(true);
@@ -773,6 +798,9 @@ impl Controller for HubController {
                 }
                 self.stop_writer.send_replace(true);
                 self.writer.await.unwrap();
+                if let Some(served) = self.served {
+                    served.stop().await;
+                }
                 self.machine.drop_connection();
             }
         }

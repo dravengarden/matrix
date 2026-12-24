@@ -227,6 +227,21 @@ mod tests {
     }
 
     #[test]
+    fn the_agent_of_an_actor_does_not_advance() {
+        use crate::core::{ACTOR_REFUSAL, ActorView};
+        let hub = hub(&["a"]);
+        hub.show_actor("a", Some(ActorView::default()));
+        let refused = hub.reserve_agent_advance("a", "op");
+        assert_eq!(refused.unwrap_err(), ACTOR_REFUSAL);
+        assert!(!hub.agent_advance_reserved("a"));
+        hub.show_actor("a", None);
+        assert_ne!(
+            hub.reserve_agent_advance("a", "op"),
+            Err(ACTOR_REFUSAL.into())
+        );
+    }
+
+    #[test]
     fn a_fork_copies_the_drafts_of_an_actor_only_when_it_knows_them() {
         use crate::core::{ActorRow, ActorRows, ActorView};
         let hub = hub(&["src", "dst"]);
