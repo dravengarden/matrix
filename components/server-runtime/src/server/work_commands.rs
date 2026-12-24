@@ -29,6 +29,7 @@ use crate::{
             ledger::Open,
             moving::WorkCommands,
             start::{Followed, NoticeCommands, Page, Said, Verdict},
+            watches,
         },
         tasks::{
             TaskCommands,
@@ -196,6 +197,15 @@ impl NoticeCommands for Actors {
     fn follow<'a>(&'a self, session: &'a str, page: Page) -> Said<'a, Followed> {
         let command = notice_actor::Command::from(page);
         Box::pin(async move { self.give::<NoticeActor>(session, command).await?.followed() })
+    }
+
+    fn watch<'a>(&'a self, session: &'a str, command: watches::Command) -> Said<'a, ()> {
+        Box::pin(async move {
+            let command = notice_actor::Command::Watch(command);
+            let reply = self.give::<NoticeActor>(session, command).await?;
+            ensure!(reply == notice_actor::Reply::Done, "not heard: {reply:?}");
+            Ok(())
+        })
     }
 }
 

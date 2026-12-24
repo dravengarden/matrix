@@ -7,6 +7,7 @@ use tokio::sync::watch;
 use super::{
     ledger::{self as rows, NoticeTables, Open},
     rules::{Answers, Notice, Question, Step},
+    watches,
 };
 use crate::{
     actor_ledger::Ledger,
@@ -59,6 +60,8 @@ pub trait NoticeCommands: Send + Sync {
     fn clear<'a>(&'a self, session: &'a str, generation: u64) -> Said<'a, ()>;
     /// Settle its notices by the next rows of its transcript. Sends nothing.
     fn follow<'a>(&'a self, session: &'a str, page: Page) -> Said<'a, Followed>;
+    /// Say something about a watch of this session.
+    fn watch<'a>(&'a self, session: &'a str, command: watches::Command) -> Said<'a, ()>;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

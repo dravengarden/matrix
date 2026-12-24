@@ -353,6 +353,14 @@ impl NoticeCommands for Decides {
         let command = Command::from(page);
         Box::pin(async move { self.give(session, &command).await?.followed() })
     }
+
+    fn watch<'a>(&'a self, session: &'a str, command: Watches) -> Said<'a, ()> {
+        let command = Command::Watch(command);
+        Box::pin(async move {
+            assert_eq!(self.give(session, &command).await?, Reply::Done);
+            Ok(())
+        })
+    }
 }
 
 impl Decides {
@@ -764,6 +772,7 @@ async fn a_result_is_told_once() -> Result<()> {
                                 target,
                                 prompt,
                                 to: to.into(),
+                                born_ms: 7,
                             }
                         }
                     };
@@ -912,6 +921,7 @@ async fn an_idle_target_is_told_once() -> Result<()> {
         target,
         prompt,
         to: "b".into(),
+        born_ms: 7,
     };
     give(&host, "m", &Command::Watch(moved)).await?;
     settle(&host).await?;
@@ -956,6 +966,7 @@ async fn a_watch_is_not_lost_on_its_way() -> Result<()> {
         target: "t".into(),
         prompt: "p".into(),
         to: "gone".into(),
+        born_ms: 7,
     };
     give(&host, "m", &Command::Watch(moved)).await?;
     assert_eq!(count(&host), 0);
@@ -1014,6 +1025,7 @@ async fn a_full_home_takes_watches_that_move() -> Result<()> {
                 target: "t".into(),
                 prompt: format!("p{n}"),
                 to: to.into(),
+                born_ms: 7,
             });
             give(&host, &format!("m{n}"), &moved).await?;
             let other = begin(MOST + n);

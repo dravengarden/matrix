@@ -977,8 +977,8 @@ async fn start_home_actors(
         .start_actors(effects, state.shutdown.clone())
         .await;
     if let Some(store) = state.store.clone() {
-        let stop = state.shutdown.clone();
-        tokio::spawn(async move { store.follow_moved_notices(stop).await });
+        let (stop, hub) = (state.shutdown.clone(), state.hub.clone());
+        tokio::spawn(peer_notices::follow_moved_notices(hub, store, stop));
     }
     domains
 }

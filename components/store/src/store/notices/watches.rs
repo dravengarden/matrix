@@ -92,6 +92,57 @@ impl Watch {
     }
 }
 
+/// What is said about a watch to the actor of the session that waits. `target` and
+/// `prompt` name one of its watches.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "watch", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Command {
+    /// Both sessions hold a lease for [`work_id`], and keep it after this.
+    Begin {
+        target: String,
+        prompt: String,
+        owner: Option<String>,
+        kind: String,
+        sender_born_ms: Option<i64>,
+        target_born_ms: Option<i64>,
+        /// Of the conversation of this session.
+        clear_generation: u64,
+    },
+    /// The call that is still waiting gets the result.
+    Offer { target: String, prompt: String },
+    /// The turn has ended, and this is what to say.
+    Settle {
+        target: String,
+        prompt: String,
+        text: String,
+        may_wait: bool,
+    },
+    /// There is nothing to say.
+    Drop { target: String, prompt: String },
+    /// The target shows no activity. Without a text, somebody else was told.
+    Remind {
+        target: String,
+        prompt: String,
+        text: Option<String>,
+    },
+    /// It shows activity again.
+    Active { target: String, prompt: String },
+    /// The user wrote to this session, or another target needs the user: no
+    /// result waits any longer.
+    Flush,
+    /// Matrix has restarted. Nobody waits for the others any more, and each watch
+    /// ends a day after it began, wherever its row comes from.
+    Resume,
+    /// Another session took over the work of this one.
+    Move {
+        target: String,
+        prompt: String,
+        to: String,
+        /// When that session was created.
+        born_ms: i64,
+    },
+}
+
 fn watch(row: &Row<'_>) -> rusqlite::Result<Watch> {
     let reminders: String = row.get(11)?;
     Ok(Watch {
@@ -186,6 +237,93 @@ pub fn remove(tx: &Tx<'_>, sender: &str, target: &str, prompt: &str) -> Result<(
 pub fn work_id(sender: &str, target: &str, prompt: &str) -> String {
     let key = serde_json::to_vec(&(sender, target, prompt)).expect("watch keys serialize");
     format!("{:x}", Sha256::digest(key))
+}
+
+/// The generation of a watch in the ledger, which no Controller has.
+const HOME: &str = "home";
+
+/// The words that the main Store has for an open watch.
+fn as_it_was(sender: String, watch: Watch) -> PeerWatch {
+    let Reminders { sent, idle, .. } = watch.reminders;
+    let given = (sent > 0 || idle).then(|| {
+        serde_json::json!({
+            "cmid": format!("{PEER_NOTICE_PREFIX}{}:{}:r{sent}", watch.target, watch.prompt),
+            "kind": "idle",
+            "ids": [],
+        })
+    });
+    PeerWatch {
+        sender,
+        target: watch.target,
+        prompt: watch.prompt,
+        owner: watch.owner,
+        kind: watch.kind,
+        started_at_ms: watch.started_at_ms,
+        generation: HOME.into(),
+        sender_created_at_ms: watch.sender_born_ms,
+        target_created_at_ms: watch.target_born_ms,
+        terminal: None,
+        reminders: serde_json::Value::from_iter(given).to_string(),
+    }
+}
+
+/// Those whose turn may still run, the oldest first.
+pub(in crate::store) fn open(db: &Connection) -> Result<Vec<PeerWatch>> {
+    let all = WatchTables::read(db)?.into_iter();
+    let mut open: Vec<_> = all
+        .filter(|(_, watch)| watch.result.is_none())
+        .map(|(sender, watch)| as_it_was(sender, watch))
+        .collect();
+    open.sort_by_key(|watch| watch.started_at_ms);
+    Ok(open)
+}
+
+/// Whether nobody was told yet how the turn ended.
+pub(in crate::store) fn exists(
+    db: &Connection,
+    [sender, target, prompt]: [&str; 3],
+) -> Result<bool> {
+    let sql = "SELECT EXISTS(SELECT 1 FROM core_watches_rows \
+         WHERE sender=? AND target=? AND prompt=?)";
+    Ok(db.query_row(sql, [sender, target, prompt], |row| row.get(0))?)
+}
+
+impl Store {
+    /// Whether the actors have the watches.
+    ///
+    /// # Errors
+    /// When they are lost or cannot be read.
+    pub async fn watches_have_moved(&self) -> Result<bool> {
+        Ok(self.stay::<WatchTables>().await?.home().is_some())
+    }
+
+    /// Say something about a watch in the ledger. Saying it again changes nothing.
+    ///
+    /// # Errors
+    /// When its actor cannot be reached. Then nobody knows whether it was heard.
+    pub async fn say_to_watch(&self, sender: &str, command: Command) -> Result<()> {
+        ensure!(self.watches_have_moved().await?, "the main Store has it");
+        self.notice_commands()?.watch(sender, command).await
+    }
+
+    /// After a start: no result waits for another any longer.
+    ///
+    /// # Errors
+    /// When an actor cannot be reached. All may be told again.
+    pub async fn resume_moved_watches(&self) -> Result<()> {
+        let stay = self.stay::<WatchTables>().await?;
+        let Some(home) = stay.home() else {
+            return Ok(());
+        };
+        let all = home.read::<WatchTables, _>(WatchTables::read).await?;
+        drop(stay);
+        let mut senders: Vec<_> = all.into_iter().map(|(sender, _)| sender).collect();
+        senders.dedup();
+        for sender in senders {
+            self.say_to_watch(&sender, Command::Resume).await?;
+        }
+        Ok(())
+    }
 }
 
 /// How a watch of the main Store ended (`peer_notices/recovery.rs`). Only what the

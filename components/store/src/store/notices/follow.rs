@@ -11,6 +11,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, ensure};
+use futures::future::BoxFuture;
 use tokio::sync::{Notify, watch};
 
 use super::{
@@ -23,6 +24,9 @@ use crate::{model::Envelope, store::Store};
 /// A turn may be over without a new row, and only the actor knows it then.
 const LOOK: Duration = Duration::from_secs(30);
 const RETRY: Duration = Duration::from_secs(1);
+
+/// Waits until everything that the Hub had to store for this session is stored.
+pub type Stored<'a> = dyn Fn(String) -> BoxFuture<'static, Result<()>> + Send + Sync + 'a;
 
 /// The sessions with stored rows that nobody has read to their actors yet.
 #[derive(Default)]
@@ -74,17 +78,25 @@ impl Store {
         // Those of subagents and swarms are in the main Store, wherever the others are.
         self.project_moved_notices(session, from).await?;
         if self.notices_tell_themselves().await? {
-            self.follow_notices_from(session, Some(from)).await?;
+            // The Hub may still have rows to store, so nothing ends for want of a row.
+            self.follow_notices_from(session, Some(from), None).await?;
         }
         Ok(())
     }
 
     /// Read the transcript of a session to the actor of its notices, to the end.
-    /// Without `from`, the actor says which rows it still needs.
-    async fn follow_notices_from(&self, session: &str, from: Option<u64>) -> Result<()> {
+    /// Without `from`, the actor says which rows it still needs. Only with `stored`
+    /// may a notice end because its echo is missing: the report that a turn is over can
+    /// be earlier than the rows of that turn.
+    async fn follow_notices_from(
+        &self,
+        session: &str,
+        from: Option<u64>,
+        stored: Option<&Stored<'_>>,
+    ) -> Result<()> {
         // What was told before a Clear does not belong to the rows after it.
         self.finish_work_clears(Some(session)).await?;
-        let over = {
+        let mut over = {
             let stay = self.stay::<NoticeTables>().await?;
             let home = stay.home().context("the notices are not in the ledger")?;
             let of = session.to_owned();
@@ -94,6 +106,11 @@ impl Store {
                 .map(|entry| entry.id)
                 .collect::<Vec<_>>()
         };
+        match stored {
+            Some(stored) if !over.is_empty() => stored(session.to_owned()).await?,
+            Some(_) => {}
+            None => over.clear(),
+        }
         let commands = self.notice_commands()?;
         let mut from = match from {
             Some(from) => from,
@@ -141,14 +158,14 @@ impl Store {
     /// Until `stop`, settle the notices in the ledger by the rows that the main Store
     /// and the ledger get. Begins after the Home was connected. Does nothing while the
     /// main Store has the notices, because they only move before that.
-    pub async fn follow_moved_notices(&self, mut stop: watch::Receiver<bool>) {
+    pub async fn follow_moved_notices(&self, mut stop: watch::Receiver<bool>, stored: &Stored<'_>) {
         if matches!(self.notices_tell_themselves().await, Ok(false)) {
             return self.moved.notices.rows.follow(false);
         }
         let new = &self.moved.notices.rows;
         let (mut start, mut wait) = (true, RETRY);
         loop {
-            let failed = self.follow_new_rows(&mut start).await;
+            let failed = self.follow_new_rows(&mut start, stored).await;
             wait = if failed { (wait * 2).min(LOOK) } else { RETRY };
             let news = async {
                 if failed {
@@ -165,7 +182,7 @@ impl Store {
     }
 
     /// Whether some of them have to be tried again.
-    async fn follow_new_rows(&self, start: &mut bool) -> bool {
+    async fn follow_new_rows(&self, start: &mut bool, stored: &Stored<'_>) -> bool {
         let new = &self.moved.notices.rows;
         let mut failed = false;
         match self.notices_to_look_at(*start).await {
@@ -179,7 +196,7 @@ impl Store {
             }
         }
         for session in new.take() {
-            if let Err(error) = self.follow_notices_from(&session, None).await {
+            if let Err(error) = self.follow_notices_from(&session, None, Some(stored)).await {
                 failed = true;
                 let error = format!("{error:#}");
                 tracing::warn!(session, error, "notices wait for a transcript");

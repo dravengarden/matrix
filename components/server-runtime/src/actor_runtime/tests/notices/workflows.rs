@@ -297,7 +297,7 @@ async fn agent_in_main(store: &Store, id: &str, at_ms: i64, step: Step) -> Resul
 /// Who does it besides the main Store: a second one until it moves, then the
 /// actors.
 enum Other {
-    Store(Store),
+    Store(Box<Store>),
     Host(Arc<Host>),
 }
 
@@ -749,7 +749,7 @@ async fn a_workflow_does_what_it_does_today() -> Result<()> {
         let (main, second, home) = (tempdir()?, tempdir()?, tempdir()?);
         let mut pair = Pair {
             store: main_store(main.path()).await?,
-            other: Other::Store(main_store(second.path()).await?),
+            other: Other::Store(Box::new(main_store(second.path()).await?)),
             through: None,
             all: Vec::new(),
             rng: StdRng::seed_from_u64(seed),

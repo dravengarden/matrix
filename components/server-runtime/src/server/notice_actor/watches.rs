@@ -16,64 +16,20 @@ use crate::store::notices::{
     watches::{self as rows, MOST, Reminders, Watch},
 };
 
+pub use rows::Command;
+
 const LONGEST_MS: i64 = 24 * 60 * 60 * 1_000;
 const MOST_REMINDERS: usize = 3;
 /// For a lease that is kept in the same turn.
 const LEASE_MS: i64 = 60_000;
-
-/// `target` and `prompt` name one watch of the session.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "watch", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Command {
-    /// Both sessions hold a lease for [`work`], and keep it after this.
-    Begin {
-        target: String,
-        prompt: String,
-        owner: Option<String>,
-        kind: String,
-        sender_born_ms: Option<i64>,
-        target_born_ms: Option<i64>,
-        /// Of the conversation of this session.
-        clear_generation: u64,
-    },
-    /// The call that is still waiting gets the result.
-    Offer { target: String, prompt: String },
-    /// The turn has ended, and this is what to say.
-    Settle {
-        target: String,
-        prompt: String,
-        text: String,
-        may_wait: bool,
-    },
-    /// There is nothing to say.
-    Drop { target: String, prompt: String },
-    /// The target shows no activity. Without a text, somebody else was told.
-    Remind {
-        target: String,
-        prompt: String,
-        text: Option<String>,
-    },
-    /// It shows activity again.
-    Active { target: String, prompt: String },
-    /// The user wrote to this session, or another target needs the user: no
-    /// result waits any longer.
-    Flush,
-    /// Matrix has restarted. Nobody waits for the others any more, and each watch
-    /// ends a day after it began, wherever its row comes from.
-    Resume,
-    /// Another session took over the work of this one.
-    Move {
-        target: String,
-        prompt: String,
-        to: String,
-    },
-}
 
 /// From `notices:<sender>` to the notices of the session that took over.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Moved {
     moved: Watch,
+    /// When the session that gave it away was created.
+    born_ms: Option<i64>,
 }
 
 /// What the watches of a session have to decide about.
@@ -104,7 +60,9 @@ impl Event {
             ActorInput::Delivered(Delivered::Undelivered {
                 recipient, payload, ..
             }) if recipient.starts_with(PREFIX) => {
-                Some(Self::Back(Moved::deserialize(payload)?.moved))
+                let Moved { mut moved, born_ms } = Moved::deserialize(payload)?;
+                moved.sender_born_ms = born_ms;
+                Some(Self::Back(moved))
             }
             ActorInput::Delivered(Delivered::Wake { payload, .. }) => {
                 match Wake::deserialize(payload)? {
@@ -296,7 +254,9 @@ impl Turn<'_> {
                 }
                 Ok(())
             }
-            Event::Command(Command::Move { to, .. }) => self.move_to(at, &to, &mut facts),
+            Event::Command(Command::Move { to, born_ms, .. }) => {
+                self.move_to(at, (&to, born_ms), &mut facts)
+            }
             other => bail!("not about one watch: {other:?}"),
         }
     }
@@ -485,13 +445,14 @@ impl Turn<'_> {
         Ok(())
     }
 
-    fn move_to(&mut self, at: usize, to: &str, facts: &mut Facts) -> Result<()> {
+    fn move_to(&mut self, at: usize, (to, born_ms): (&str, i64), facts: &mut Facts) -> Result<()> {
         // A target that stays idle is reported to the new session.
         if !facts.all[at].reminders.standing.is_empty() {
             self.take_reminders_back(at, facts)?;
             facts.all[at].reminders.idle = false;
         }
-        let watch = facts.all.remove(at);
+        let mut watch = facts.all.remove(at);
+        let own = watch.sender_born_ms.replace(born_ms);
         self.changes.push(Change::RemoveWatch {
             target: watch.target.clone(),
             prompt: watch.prompt.clone(),
@@ -499,7 +460,11 @@ impl Turn<'_> {
         self.say(ToSession::End {
             work: lease(&watch),
         })?;
-        let moved = serde_json::to_value(Moved { moved: watch })?;
+        let moved = Moved {
+            moved: watch,
+            born_ms: own,
+        };
+        let moved = serde_json::to_value(moved)?;
         self.out.messages.push((format!("{PREFIX}{to}"), moved));
         self.release_if_last(facts)
     }

@@ -2945,12 +2945,37 @@ This part is built and connected. It changes nothing while the main Store has th
   session without it stays, because the main Store can be an older copy. The
   acknowledgements of tasks follow the same rule.
 
+**How the work changes after the move.** This too is built and changes nothing while
+the main Store has the work.
+
+- **The start holds and moves.** It holds the notices only if this release may move
+  them, or if the Home that is not open yet has them. Otherwise nothing waits. Once the
+  Home is open, all five kinds move before their first use. If the move is refused or
+  fails, all stay in the main Store and the start goes on as today.
+- **Every change goes to the actor:** of a call, a workflow, a background command, a
+  standalone browser and an approval. The callers are the same. They get the answers
+  that the main Store gives.
+- **Approvals** have the actor `approvals:<parent>`. It asks, decides and expires. A
+  declined or failed one is told through `notices:<parent>`. It launches nothing.
+- **One lock for all new children.** Calls and workflow agents count each other, and
+  after a move they are in different places. So each admission of a child holds one lock
+  from the count to the commit. The limits are those of today.
+- **The transcript settles the notices.** After each commit of rows that can settle
+  one, a loop reads them to `notices:<session>`. The actor says from where on it needs
+  them, so nothing is lost when the Controller stops in between. The loop sends nothing.
+- **"The turn is over" can come before the rows of that turn.** So the loop first waits
+  until everything that the Hub had for this session is stored. Only then may a notice
+  end because its echo is missing.
+- **Watches.** Whoever looks at a target goes on as today, and tells the actor of the
+  waiting session what it saw. A start takes the open watches from the ledger, looks at
+  their targets again and sends `Resume` once. Slots of Codex delegations count them.
+  When another session takes over, the watch gets the creation time of that session.
+
 Before either is switched on:
 
-1. The start: `hold_notices`, the move and the end of the hold are not called by the
-   server yet. New notices and `follow` do not reach the actors yet. Every session with an open notice needs
-   somebody who reads its transcript to the actor (`follow`). The import of a session
-   has to leave out the queued copies of moved notices.
+1. New notices, calls, commands, workflows and watches need a lease of the session
+   first. Until the session gives one, they are refused after the move. The import of a
+   session has to leave out the queued copies of moved notices.
 2. The session's side: it takes `Tell` and `Untell` as messages, answers them, and
    reports later states. The messages are `Message` and `Report` in
    `notice_actor.rs`. It also takes `Lease`, `Keep`, `Cleanup` and `End` as
@@ -2959,21 +2984,23 @@ Before either is switched on:
 3. What the actors of tasks, calls and workflows need before their switch, as listed
    with each of them.
 4. A notice that the session already has in its queue is taken back by a Clear only
-   when the session answers `Untell`. The recovery loops of notices and approvals
-   still call the old statements, which refuse after the move.
+   when the session answers `Untell`.
 5. Notices that a replaced session never got go to the new one. Today
    `peer_notices/handoff.rs::relay_notices` does this. The actor does not yet.
 6. For `NOTICES`, a private read-only proof on the live Store that no ID occurs
    twice, with counts only. In the ledger one key spans the five old tables: the
    notice ID everywhere, and the delivery ID within a session. A duplicate would
    fail the import, which leaves the notices in the main Store.
-7. Whoever looks at the target of a watch (`peer_notices.rs::watch_prompt`, and its
-   recovery) says what it saw to the actor, and sends `Resume` at a start. The slots of
-   Codex delegations count the watches of the ledger.
-8. A failed first start is still tidied up through the Hub
-   (`note_startup_failure_cleanup`). Whoever gives the result arms it, as today.
+7. A failed first start is still tidied up through the Hub
+   (`note_startup_failure_cleanup`), which waits for the notice with the ID of this
+   watch alone. If its result leaves together with others, or the Hub does not see the
+   echo, the failed session stays until a person removes it.
 
 - Verified-by: `test:components/server-runtime/src/server/work_commands/tests/startup.rs::a_controller_start_finds_the_work_where_it_is`
+- Verified-by: `test:components/server-runtime/src/server/peer_notices/in_ledger/tests.rs::a_start_tells_the_same_from_the_ledger`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/follow.rs::rows_of_the_main_store_settle_moved_notices`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/tasks/through.rs::a_moved_store_answers_as_it_did`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/calls/approvals.rs::moved_approvals_answer_as_they_did`
 - Verified-by: `test:components/server-runtime/src/server/work_commands/tests.rs::read_clear_and_purge_do_what_they_do_today`
 - Verified-by: `test:components/store/src/store/notices/reads_tests.rs::every_question_has_the_same_answer_after_the_move`
 - Verified-by: `test:components/store/src/store/notices/reads_tests.rs::notices_and_approvals_have_the_same_answer_after_the_move`
@@ -3192,9 +3219,8 @@ Before it is switched on:
 2. The handler of `command.start`. It checks the account again right before it
    sends. The account registry stays in the main Store, so a revocation that began
    after `Begin` is seen there, and one that begins later finds the row.
-3. The callers of today use the actor: `background_commands.rs`,
-   `background_commands/reconcile.rs`, `machine_control/background_command.rs`,
-   `standalone_browsers/lifecycle.rs`. Clear, purge and all readers do already.
+3. The start of a command goes through the actor. Every later change, Clear, purge and
+   all readers do already, and so does everything about browsers.
 4. A private read-only proof, with counts only, that no two owners have a browser
    with the same ID. The ledger finds a browser by its ID alone. A duplicate would
    fail the import, which leaves everything in the main Store.
@@ -3277,12 +3303,11 @@ Before it is switched on:
 3. The start looks for the place of the calls, connects the actors and calls the
    import. Runner, cancel, the list and `dismiss` use `store/managed_calls/place.rs`,
    which asks the right place. `result` (`Read`), Clear and purge are connected.
-   Admission is not. Until then a new call is refused.
+   A new call is refused until the session gives leases.
 4. The notifications take the ends from the ledger. `Take` may be repeated.
 5. The audit's `completed-calls` and Evals read the ledger.
-6. Approvals move and are read there, but nothing changes them in the ledger yet. Asking,
-   deciding, expiry, the recovery of allowed calls and the notice of a declined one
-   have to go through actors first. Route receipts do not move yet.
+6. The launch of an allowed call needs the leases of a new call. Until then the approval
+   stays allowed and is tried again. Route receipts do not move yet.
 
 - Verified-by: `test:components/store/src/store/managed_calls/ledger/tests.rs::open_calls_move_as_they_are`
 - Verified-by: `test:components/store/src/store/managed_calls/ledger/tests.rs::a_call_that_does_not_fit_keeps_all_in_the_main_store`
@@ -3331,16 +3356,16 @@ session and the reason, so the next attempt needs no guess.
 
 Before it is switched on:
 
-1. The host uses the actor: `server/workflows.rs` and its `rpc.rs`, `spawn.rs`,
-   `reconcile.rs`, the end of a turn, and the echo. The readers ask the right place.
+1. The host asks the actor for each change of a workflow that is there. A new one is
+   still refused after the move.
 2. The parent grants a lease before the start (Slice 3), and the import of a session
    gives it one for each open workflow.
 3. The account is checked in the commit of the caller (Stage 10). Until then the host
    checks it before.
 4. Subagents and swarms stay in the main Store until Stage 10. The room on a Machine
    is then counted over both places. Without more, two starts at the same moment could
-   go past the limit. So the switch has one condition: all admissions of children, in
-   both places, take one lock in the Controller. It is built with the switch.
+   go past the limit. So all admissions of children, in both places, take one lock in
+   the Controller.
 5. The agents are sessions, and move with the sessions.
 
 - Verified-by: `test:components/store/src/store/workflows/rules_tests.rs::the_rules_do_what_the_statements_do`

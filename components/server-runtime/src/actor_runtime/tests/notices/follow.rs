@@ -3,6 +3,7 @@
 use std::{collections::HashMap, time::Duration};
 
 use anyhow::Context as _;
+use futures::future::BoxFuture;
 use tokio::sync::watch;
 
 use super::{
@@ -142,8 +143,10 @@ async fn rows_of_the_main_store_settle_moved_notices() -> Result<()> {
             if step >= 3 && follows.is_none() {
                 let (stop, stopped) = watch::channel(false);
                 let store = other.clone();
-                let running =
-                    tokio::spawn(async move { store.follow_moved_notices(stopped).await });
+                let running = tokio::spawn(async move {
+                    let stored = |_: String| Box::pin(async { Ok(()) }) as BoxFuture<'static, _>;
+                    store.follow_moved_notices(stopped, &stored).await;
+                });
                 follows = Some((stop, running));
             }
             let expected = shown(&main).await?;

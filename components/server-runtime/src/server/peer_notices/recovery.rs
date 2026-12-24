@@ -131,6 +131,10 @@ pub(super) async fn save_reminders(
         return true;
     };
     let encoded = serde_json::to_string(reminders).expect("reminder metadata serializes");
+    // Only the advisory to the owner comes here once the ledger has the watch.
+    if in_ledger::moved(state).await == Some(true) {
+        return in_ledger::remind(store, record, None).await.is_ok();
+    }
     match store.save_peer_watch_reminders(record, &encoded).await {
         Ok(()) => true,
         Err(error) => {
@@ -468,13 +472,13 @@ pub(super) async fn capture_live(
     None
 }
 
-struct RecoveryJob {
+pub(super) struct RecoveryJob {
     record: PeerWatch,
     confirmed: bool,
 }
 
 impl RecoveryJob {
-    fn new(record: PeerWatch) -> Self {
+    pub(super) fn new(record: PeerWatch) -> Self {
         Self {
             record,
             confirmed: false,
@@ -494,6 +498,11 @@ impl RecoveryJob {
                 .as_deref()
                 .expect("terminal outcome captured");
             let terminal = serde_json::from_str::<Terminal>(encoded)?;
+            if store.watches_have_moved().await? {
+                in_ledger::settle(state, store, &self.record, &terminal, false).await?;
+                self.confirmed = true;
+                return Ok(());
+            }
             store
                 .save_peer_watch_terminal(&self.record, encoded)
                 .await?;
@@ -531,6 +540,13 @@ pub(super) async fn finish_live(
         terminal,
         deferrable,
     } = settled;
+    match in_ledger::moved(state).await {
+        Some(false) => {}
+        Some(true) => {
+            return in_ledger::finish(state, registration, record, &terminal, deferrable).await;
+        }
+        None => return,
+    }
     let Some(can_hold) = capture_live(state, record, &terminal).await else {
         return;
     };
@@ -607,6 +623,7 @@ pub async fn recover(state: Arc<AppState>) {
         }
         let scan = async {
             gate::ensure_recovered(&state).await?;
+            store.resume_moved_watches().await?;
             store.peer_watches_before_generation(&GENERATION).await
         };
         match scan.await {
@@ -682,7 +699,7 @@ fn restart_action(progress: PromptProgress, elapsed: Duration) -> RestartAction 
 
 /// Resolve each recovered watch once or defer it. Re-armed rows are owned
 /// exclusively by their new watch task after leaving this recovery pass.
-async fn recover_one(
+pub(super) async fn recover_one(
     state: &Arc<AppState>,
     store: &Store,
     mut job: RecoveryJob,
@@ -692,7 +709,7 @@ async fn recover_one(
         Ok(true) => {}
         Ok(false) => {
             gate::release_recovered(state, &job.record);
-            match store.delete_peer_watch(&job.record).await {
+            match in_ledger::retire(store, &job.record).await {
                 Ok(()) => return None,
                 Err(error) => {
                     tracing::warn!(sender = %job.record.sender, %error, "recycled peer watch retirement will retry");
