@@ -402,7 +402,8 @@ impl SessionActor {
                 let Some(generation) = known.generation else {
                     return match command {
                         ToSession::Untell { notice } => {
-                            taken_back(id, notice, known.work.notice, now_ms)
+                            let used = known.messages.contains(&notice);
+                            taken_back(id, notice, known.work.notice, used, now_ms)
                         }
                         command => refuse(id, &command, NoWork::Reserved),
                     };
@@ -429,18 +430,24 @@ impl SessionActor {
 
 /// Take a notice back while the Hub has the session. It got every notice that moved
 /// through this actor, or never. And it came back only once nothing could happen to
-/// one of them any more. So the row says all, and without one it was never told.
+/// one of them any more. So the row says all. Without one it was never told, unless
+/// its message ID was `used`: then it may have arrived.
 fn taken_back(
     id: &str,
     notice: String,
     row: Option<NoticeRow>,
+    used: bool,
     now_ms: i64,
 ) -> Result<Decision<Value, Reply>> {
     let mut decision = Decision::keep(done());
     let row = row.unwrap_or_else(|| {
         // It is remembered, so that a later `Tell` queues nothing.
         let row = NoticeRow {
-            state: NoticeState::Withdrawn,
+            state: if used {
+                NoticeState::Unconfirmed
+            } else {
+                NoticeState::Withdrawn
+            },
             revision: 1,
             untold: true,
             reports: true,
