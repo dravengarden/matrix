@@ -25,6 +25,7 @@ use crate::{
     matrix_session_rules::{
         Status as RuleStatus,
         session::{Command as Rule, Context as Ctx, Event, Kind, New, Origin, Text as Given},
+        work::NoticeSource,
     },
     model::{QueuedMessage, settings_keys as keys},
     prompt_origin::{DeliveryOrigin, PromptDispatchRecord, RequestCaller},
@@ -724,6 +725,37 @@ async fn a_return_that_stops_half_way_leaves_the_actor_with_the_session() {
         desk.state(),
         State::new(state.identity, RuleStatus::Running)
     );
+    desk.nothing_left();
+    desk.end().await;
+}
+
+/// The Hub sends no notice of an actor. One that waits would be neither told nor
+/// taken back there, and the purge of its session would wait for ever.
+#[tokio::test]
+async fn a_session_with_a_waiting_notice_stays_until_that_is_taken_back() {
+    let mut desk = Desk::new(full()).await;
+    desk.moves().to_actor(S).await.unwrap();
+    let tell = Rule::Tell {
+        notice: "a-notice".into(),
+        source: NoticeSource::ManagedCall,
+        clear_generation: None,
+        ends: None,
+        reports: true,
+        stored: None,
+    };
+    desk.give(tell, Some("it is done")).await.unwrap();
+    assert_eq!(desk.state().notices.len(), 1);
+    let error = desk.moves().to_hub(S).await.unwrap_err();
+    assert_eq!(reasons(&error), ["notice"]);
+    assert_eq!(desk.owned(), Some(1));
+    let untell = Rule::Untell {
+        notice: "a-notice".into(),
+        reports: true,
+        stored: None,
+    };
+    desk.give(untell, None).await.unwrap();
+    desk.moves().to_hub(S).await.unwrap();
+    assert_eq!(desk.owned(), None);
     desk.nothing_left();
     desk.end().await;
 }

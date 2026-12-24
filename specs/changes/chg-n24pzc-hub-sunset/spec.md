@@ -3738,7 +3738,9 @@ the main Store has the work.
 
 Before either is switched on:
 
-1. The import of a session has to leave out the queued copies of moved notices. A call
+1. The import of a session has to leave out the queued copies of moved notices. The Hub
+   has to remove those in the sessions that it keeps: they cannot be sent any more, and
+   would hold up what waits behind them. This is not built yet. A call
    whose child belongs to an actor has to give its prompt to that actor with `Round`. The
    runner still gives it to the Hub.
 2. The session's side: it takes `Tell` and `Untell` as messages, answers them, and

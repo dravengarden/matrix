@@ -76,6 +76,13 @@ impl World {
                 _ => {}
             }
         }
+        // A session goes back to the Hub only when it has no open notice. So each
+        // one that can still leave has to be among them.
+        for (notice, row) in &self.rows {
+            let leaves = matches!(row.state, NoticeState::Waiting | NoticeState::Sending);
+            let open = self.state.notices.iter().any(|told| told.notice == *notice);
+            assert!(!leaves || open, "{notice} is forgotten as {:?}", row.state);
+        }
         for event in &decided.events {
             let (notice, said) = match event {
                 Event::NoticeAnswered {
