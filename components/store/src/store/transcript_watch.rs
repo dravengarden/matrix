@@ -38,8 +38,7 @@ impl Watch {
         let mut watched = self.watched.0.lock();
         watched
             .get_mut(&self.session_id)
-            .map(std::mem::take)
-            .unwrap_or_default()
+            .map_or_default(std::mem::take)
     }
 }
 
