@@ -1,5 +1,5 @@
 //! A move of folders and sessions into the Trash, or out of it, in the Home
-//! ledger. Nothing uses it yet.
+//! ledger. `moves` runs these steps.
 //!
 //! 1. `Record` checks the folders and holds them: no other change until the end.
 //! 2. The sessions are reserved in the main Store, all or none.

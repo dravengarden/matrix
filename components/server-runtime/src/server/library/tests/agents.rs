@@ -562,6 +562,21 @@ async fn only_an_agent_without_folders_is_archived() {
     }
 }
 
+/// Also when this process has not looked where the folders are.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_old_rows_decide_nothing_after_the_mark() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, source) = seeded(dir.path()).await;
+    store.fence_library().await.unwrap();
+    let head = store.agent(OWNER, &source).await.unwrap().unwrap();
+    let archived = store.revise_agent(OWNER, &source, 1, &head.name, &head.definition, true);
+    assert_eq!(reason(archived.await), "library_moved");
+    let inputs = store.replacement_inputs(OWNER, &source, ACCOUNT);
+    assert_eq!(reason(inputs.await), "library_moved");
+    let head = store.agent(OWNER, &source).await.unwrap().unwrap();
+    assert!(!head.archived);
+}
+
 /// The ledger has the new Agent, and the main Store does not know it yet.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_mark_waits_for_folders_that_a_replacement_owes() {

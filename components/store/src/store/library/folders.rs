@@ -1,5 +1,5 @@
-//! Folders and the places of sessions in the Home ledger. Nothing uses them
-//! yet. The rules are those of [`SessionFolders`], which the Hub uses too.
+//! Folders and the places of sessions in the Home ledger. The rules are those
+//! of [`SessionFolders`], which the Hub uses too.
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Result, ensure};

@@ -674,7 +674,7 @@
     "call:delete_drafts": 1,
     "call:set_order": 1,
     "call:settle_library": 1,
-    "ordering:folders": 7
+    "ordering:folders": 9
   },
   "components/server-runtime/src/server/library/removals.rs": {
     "ordering:folders": 2
@@ -1106,6 +1106,7 @@
     "call:retire_legacy_card_rows": 1,
     "call:set_artifacts": 1,
     "call:set_residency_store": 1,
+    "call:settle_trash_moves": 1,
     "call:update_pending": 1,
     "call:withdraw_unclaimed_peer_reminder": 1
   },
@@ -1424,7 +1425,7 @@
   "components/store/src/store/agents/replacement.rs": {
     "call:commit_catalog_owing": 1,
     "call:insert_private_tx": 1,
-    "call:replace_agent_noted": 1,
+    "call:replace_agent_noted": 2,
     "sql:update:provider_account_registries": 2,
     "sql:update:session_folders": 1
   },
@@ -1610,8 +1611,12 @@
     "sql:insert_into:settings": 1
   },
   "components/store/src/store/ledger_place.rs": {
+    "call:set_mark": 1,
     "call:set_moved_mark": 9,
     "call:write_main": 1
+  },
+  "components/store/src/store/library/agent_folders.rs": {
+    "call:finish_agent_change": 2
   },
   "components/store/src/store/library/agents.rs": {
     "ordering:folders": 1
@@ -1647,6 +1652,13 @@
   "components/store/src/store/library/import.rs": {
     "ordering:folders": 2
   },
+  "components/store/src/store/library/moves.rs": {
+    "call:release_move": 3,
+    "call:release_sessions": 1,
+    "call:reserve_sessions": 1,
+    "call:settle_reserved_sessions": 1,
+    "ordering:folders": 1
+  },
   "components/store/src/store/library/place.rs": {
     "call:clear_orders_mark": 2,
     "call:move_library_as": 2,
@@ -1663,6 +1675,14 @@
   "components/store/src/store/library/rows.rs": {
     "ordering:folders": 1,
     "ordering:sessions": 1
+  },
+  "components/store/src/store/library/side.rs": {
+    "call:move_contents_as": 2,
+    "call:remove_fence": 2,
+    "call:replace_session_folders": 1,
+    "call:set_mark": 5,
+    "call:update_session_placement": 1,
+    "ordering:folders": 2
   },
   "components/store/src/store/library/trash.rs": {
     "call:release_sessions": 1,
@@ -2055,6 +2075,7 @@
   },
   "components/store/src/store/session_trash.rs": {
     "call:set_sessions_trashed": 2,
+    "call:trash_beside_library": 1,
     "call:trash_idle_sessions": 2,
     "call:trash_idle_sessions_checked": 1,
     "call:trash_idle_sessions_with_cascade": 1,
@@ -2915,6 +2936,9 @@
   "src/portolan/mirror/operations.rs": {
     "call:trash_retention_days": 1,
     "call:update_preferences_as": 1
+  },
+  "src/project_placement/home.rs": {
+    "call:set_mark": 5
   },
   "src/remote_runtime.rs": {
     "call:clear_recoverable_live_workers_for_machine": 1,
