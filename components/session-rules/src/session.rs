@@ -841,6 +841,15 @@ impl Rules for Session {
 }
 
 impl Turn<'_> {
+    fn stops(&mut self, command: Command) {
+        match command {
+            Command::AskStop { by } => self.ask_stop(&by),
+            Command::LiftHold => self.lift_hold(),
+            Command::StopOver => self.s.stop_asked = false,
+            _ => {}
+        }
+    }
+
     fn run(&mut self, command: Command) -> Result<(), Refusal> {
         match command {
             Command::Submit {
@@ -951,16 +960,8 @@ impl Turn<'_> {
                 self.status_changed(to, reason, by_restart);
                 Ok(())
             }
-            Command::AskStop { by } => {
-                self.ask_stop(&by);
-                Ok(())
-            }
-            Command::LiftHold => {
-                self.lift_hold();
-                Ok(())
-            }
-            Command::StopOver => {
-                self.s.stop_asked = false;
+            command @ (Command::AskStop { .. } | Command::LiftHold | Command::StopOver) => {
+                self.stops(command);
                 Ok(())
             }
             Command::WorkerIdle { epoch } => self.worker_idle(epoch),
