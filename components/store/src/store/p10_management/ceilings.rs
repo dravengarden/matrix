@@ -6,7 +6,10 @@
 //! callers can supply or inflate ceilings.
 
 use super::types::{P10AuthoritativeCeilings, valid_id};
-use crate::store::{StorageBackend, Store, observed_sql as sql, preferences::source::Part};
+use crate::store::{
+    StorageBackend, Store, machines::StableMachineRow, observed_sql as sql,
+    preferences::source::Part,
+};
 use anyhow::{Result, bail, ensure};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -113,8 +116,6 @@ fn parse_user_ceiling_caps(limits: Option<&str>) -> Result<UserCeilingCaps> {
     })
 }
 
-type StableMachineRow = (String, String, String, String, String);
-
 fn derive_stable_host_revision(machines: &[StableMachineRow]) -> u64 {
     let mut hasher = Sha256::new();
     hasher.update(b"p10-host-ceiling-v1\0");
@@ -148,8 +149,7 @@ struct RawCeilingRows {
 }
 
 macro_rules! fetch_ceilings_backend {
-    ($db:expr, $owner:expr, $machines_sql:literal) => {{
-        let machines = sql::query_as($machines_sql).fetch_all(&$db.pool).await?;
+    ($db:expr, $owner:expr, $machines:expr) => {{
         let reg_rev = sql::query_scalar(
             "SELECT MAX(revision) FROM provider_account_registries WHERE owner_user_id=$1",
         )
@@ -164,7 +164,7 @@ macro_rules! fetch_ceilings_backend {
         .fetch_all(&$db.pool)
         .await?;
         RawCeilingRows {
-            machines,
+            machines: $machines,
             reg_rev,
             offerings,
         }
@@ -181,19 +181,10 @@ impl Store {
     ) -> Result<P10AuthoritativeCeilings> {
         ensure!(valid_id(owner_user_id), "invalid_owner");
 
+        let machines = self.stable_machine_rows().await?;
         let raw = match &self.backend {
-            StorageBackend::Postgres(db) => fetch_ceilings_backend!(
-                db,
-                owner_user_id,
-                "SELECT id, COALESCE(public_key, ''), platform, architecture, connection_mode \
-                 FROM machines WHERE revoked_at IS NULL ORDER BY id ASC"
-            ),
-            StorageBackend::Sqlite(db) => fetch_ceilings_backend!(
-                db,
-                owner_user_id,
-                "SELECT id, COALESCE(public_key, ''), platform, architecture, connection_mode \
-                 FROM machines WHERE revoked_at_ms IS NULL ORDER BY id ASC"
-            ),
+            StorageBackend::Postgres(db) => fetch_ceilings_backend!(db, owner_user_id, machines),
+            StorageBackend::Sqlite(db) => fetch_ceilings_backend!(db, owner_user_id, machines),
         };
 
         let limits = self

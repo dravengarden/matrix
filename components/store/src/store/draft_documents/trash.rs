@@ -53,7 +53,7 @@ pub struct DraftTrashRestoreRecord {
 
 /// Recorded permanent-deletion tombstone (optionally carrying a winning
 /// session-restore receipt for idempotent replay after a lost response).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct DraftTombstone {
     pub revision: i64,
     pub purged_at_ms: i64,

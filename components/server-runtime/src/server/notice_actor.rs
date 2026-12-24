@@ -1,0 +1,731 @@
+//! The actor `notices:<session>` (Stage 9 of `chg-n24pzc-hub-sunset`). It keeps
+//! what is to be told to one session, how far each notice came, and the watches
+//! of that session (`watches.rs`). Nothing outside tests adds it to a Home yet.
+//!
+//! It proposes no effect, so it cannot prompt. A notice goes to the session as
+//! one message, and only the session decides whether and when its agent gets it.
+//! The message is repeated in one case only: the session has said that it did
+//! not take it.
+use crate::matrix_session_rules::work::{
+    Answer, Command as ToSession, NoticeSource, NoticeState, Refusal, Work,
+};
+use anyhow::{Context as _, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+
+use super::{
+    managed_calls::moved_session::{Settled, settled, told},
+    task_actor,
+};
+use crate::actor_ledger::Connection;
+use crate::actor_runtime::{ActorCall, ActorInput, Decision, Delivered, RustActor};
+use crate::store::notices::{
+    ledger::{self as rows, Entry, NoticeTables},
+    rules::{Answers, Notice, Question, Step, project},
+    watches::{self as watch_rows, Watch, WatchTables},
+};
+use crate::store::{NoticeDeliveryState as State, Store};
+
+const PREFIX: &str = "notices:";
+const SESSION: &str = "session:";
+/// The library decides about a session it holds after 10 s at most.
+const HELD_MS: i64 = 2_000;
+const REFUSED_MS: i64 = 60_000;
+
+/// Why a notice is taken back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Because {
+    /// The caller has read the result.
+    Read,
+    OutOfDate,
+    /// The caller has stopped the work.
+    Stopped,
+}
+
+impl Because {
+    const fn end(self) -> (State, &'static str) {
+        match self {
+            Self::Read => (State::Consumed, "result_read"),
+            Self::OutOfDate => (State::Unknown, "withdrawn"),
+            Self::Stopped => (State::Consumed, "stopped_by_caller"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Command {
+    /// Tell the session. Repeating it changes nothing.
+    Tell {
+        notice: String,
+        subject: String,
+        text: String,
+        source: NoticeSource,
+        clear_generation: u64,
+        /// The session's lease for the work ends with it.
+        ends: Option<Work>,
+    },
+    /// Take a notice back if the session has not sent it. One that does not
+    /// exist yet is remembered, and a later `Tell` tells nothing.
+    Untell {
+        notice: String,
+        subject: String,
+        because: Because,
+    },
+    /// The rows of the transcript from `from` up to `next`.
+    Follow {
+        from: u64,
+        next: u64,
+        steps: Vec<Step>,
+        known: Vec<(Question, bool)>,
+        /// Their turn was over before these rows were read, and there is no row
+        /// behind them.
+        over: Vec<String>,
+    },
+    /// The conversation was cleared, and has this generation now.
+    Clear {
+        clear_generation: u64,
+    },
+    /// The session was purged.
+    Forget,
+    Watch(watches::Command),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Reply {
+    Done,
+    /// Nothing was changed: the transcript has to answer these first.
+    Ask {
+        questions: Vec<Question>,
+    },
+    /// Nothing was changed: there are as many watches as there may be.
+    Full,
+}
+
+/// What the actor says to `session:<id>`. The operation ID is the one of the
+/// command, so the session takes it once.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Message {
+    pub operation: String,
+    pub command: ToSession,
+}
+
+/// What `session:<id>` says about a notice. The revision counts the changes of
+/// the notice in the session. A report that is not newer than the last one says
+/// nothing. `refused` and `late` do not name a state, so their revision does not
+/// count: a report of that state may still be on its way.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "about", rename_all = "snake_case")]
+pub enum Report {
+    /// The answer to a `Tell`.
+    Told {
+        notice: String,
+        answer: Answer,
+        revision: u64,
+    },
+    /// The answer to an `Untell`.
+    Untold {
+        notice: String,
+        answer: Answer,
+        revision: u64,
+    },
+    /// It changed since. It may wait again, if it certainly did not leave.
+    State {
+        notice: String,
+        state: NoticeState,
+        revision: u64,
+    },
+}
+
+/// The payload of a wake.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "wake", rename_all = "snake_case")]
+enum Wake {
+    /// The session did not take the command about this notice.
+    Again { notice: String },
+    /// A result has waited for others long enough.
+    Wave,
+    /// A watch ends after a day.
+    Expire { target: String, prompt: String },
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Notices {
+    /// Every row of the transcript before this one was read.
+    pub next: u64,
+    /// Of the conversation, as far as this actor was told.
+    #[serde(default)]
+    pub clear_generation: u64,
+}
+
+#[cfg(test)]
+mod tests;
+pub mod watches;
+pub mod wave;
+
+pub struct NoticeActor;
+
+/// The rows that the input is about.
+pub enum Facts {
+    One(Option<Entry>),
+    Following(Vec<Entry>),
+    Watches(watches::Facts),
+    None,
+}
+
+/// What a turn does to the rows.
+enum Change {
+    Insert(Entry),
+    Update(Entry),
+    Forget,
+    /// A new one, which counts against the limit.
+    BeginWatch(Watch),
+    PutWatch(Watch),
+    RemoveWatch {
+        target: String,
+        prompt: String,
+    },
+}
+
+type Decided = Decision<Notices, Reply>;
+
+impl RustActor for NoticeActor {
+    const COMPONENT: &'static str = "notices";
+    const PREFIX: &'static str = PREFIX;
+    type State = Notices;
+    type Command = Command;
+    type Facts = Facts;
+    type Reply = Reply;
+
+    fn facts(
+        &self,
+        db: &Connection,
+        call: ActorCall<'_>,
+        input: &ActorInput<Command>,
+    ) -> Result<Facts> {
+        let session = session(call)?;
+        let input = &by_producer(input.clone())?;
+        if let Some(event) = watches::Event::of(input)? {
+            return Ok(Facts::Watches(watches::facts(db, session, &event)?));
+        }
+        let one = |notice: &str| Ok(Facts::One(rows::one(db, session, notice)?));
+        match input {
+            ActorInput::Command(Command::Tell { notice, .. } | Command::Untell { notice, .. }) => {
+                one(notice)
+            }
+            ActorInput::Command(Command::Follow { .. } | Command::Clear { .. }) => {
+                Ok(Facts::Following(rows::following(db, session)?))
+            }
+            ActorInput::Command(Command::Forget) => Ok(Facts::Watches(watches::all(db, session)?)),
+            ActorInput::Command(Command::Watch(_)) => bail!("a watch command is a watch event"),
+            ActorInput::Delivered(delivered) => match concerns(delivered)? {
+                Some(notice) => one(&notice),
+                None => Ok(Facts::None),
+            },
+        }
+    }
+
+    fn apply(
+        &self,
+        call: ActorCall<'_>,
+        state: Option<Notices>,
+        input: ActorInput<Command>,
+        facts: Facts,
+    ) -> Result<Decided> {
+        let mut turn = Turn::new(call, state.unwrap_or_default())?;
+        let input = by_producer(input)?;
+        if let Facts::Watches(facts) = facts {
+            match watches::Event::of(&input)? {
+                Some(event) => turn.watch(event, facts)?,
+                None => turn.forget(facts)?,
+            }
+            return turn.end();
+        }
+        match (input, facts) {
+            (ActorInput::Command(tell @ Command::Tell { .. }), Facts::One(entry)) => {
+                turn.tell(tell, entry)?;
+            }
+            (
+                ActorInput::Command(Command::Untell {
+                    notice,
+                    subject,
+                    because,
+                }),
+                Facts::One(entry),
+            ) => turn.untell(notice, subject, because, entry)?,
+            (ActorInput::Command(follow @ Command::Follow { .. }), Facts::Following(entries)) => {
+                turn.follow(follow, entries)?;
+            }
+            (
+                ActorInput::Command(Command::Clear { clear_generation }),
+                Facts::Following(entries),
+            ) => {
+                turn.state.clear_generation = turn.state.clear_generation.max(clear_generation);
+                for before in entries {
+                    let mut entry = before.clone();
+                    entry.notice.clear();
+                    turn.update(&before, entry);
+                }
+            }
+            (ActorInput::Delivered(delivered), Facts::One(entry)) => {
+                turn.delivered(delivered, entry)?;
+            }
+            // A session that is gone needs no lease ended.
+            (ActorInput::Delivered(_), _) => {}
+            (ActorInput::Command(_), _) => bail!("missing facts"),
+        }
+        turn.end()
+    }
+}
+
+fn session(call: ActorCall<'_>) -> Result<&str> {
+    let id = call.actor.strip_prefix(PREFIX);
+    id.filter(|id| !id.is_empty())
+        .context("not the notices of a session")
+}
+
+/// What the work itself says about its end is the same as a command of the host.
+fn by_producer(input: ActorInput<Command>) -> Result<ActorInput<Command>> {
+    Ok(match input {
+        ActorInput::Delivered(Delivered::Message { from, payload })
+            if from.starts_with(task_actor::PREFIX) =>
+        {
+            let command = Command::deserialize(payload)?;
+            ensure!(
+                task_actor::commands::may_say(&from, &command),
+                "{from} speaks about other work"
+            );
+            ActorInput::Command(command)
+        }
+        input => input,
+    })
+}
+
+/// The notice that a delivered input is about, if any.
+fn concerns(delivered: &Delivered) -> Result<Option<String>> {
+    Ok(match delivered {
+        Delivered::Message { payload, .. } => match Report::deserialize(payload)? {
+            Report::Told { notice, .. }
+            | Report::Untold { notice, .. }
+            | Report::State { notice, .. } => Some(notice),
+        },
+        Delivered::Wake { payload, .. } => match Wake::deserialize(payload)? {
+            Wake::Again { notice } => Some(notice),
+            Wake::Wave | Wake::Expire { .. } => None,
+        },
+        Delivered::Undelivered { payload, .. } => match Message::deserialize(payload)?.command {
+            ToSession::Tell { notice, .. } | ToSession::Untell { notice } => Some(notice),
+            _ => None,
+        },
+        Delivered::Effect { .. } => bail!("this actor has no effects"),
+    })
+}
+
+/// One turn, as far as it is decided.
+struct Turn<'a> {
+    call: ActorCall<'a>,
+    session: &'a str,
+    before: Notices,
+    state: Notices,
+    changes: Vec<Change>,
+    out: Decided,
+}
+
+impl<'a> Turn<'a> {
+    fn new(call: ActorCall<'a>, state: Notices) -> Result<Self> {
+        Ok(Self {
+            call,
+            session: session(call)?,
+            before: state.clone(),
+            state,
+            changes: Vec::new(),
+            out: Decision::keep(Reply::Done),
+        })
+    }
+
+    fn end(self) -> Result<Decided> {
+        let Self {
+            call,
+            session,
+            before,
+            state,
+            changes,
+            mut out,
+        } = self;
+        out.state = (state != before).then_some(state);
+        if !changes.is_empty() {
+            let (session, at_ms) = (session.to_owned(), call.now_ms);
+            out.rows = Some(Box::new(move |home, _| {
+                let (notices, watches): (Vec<_>, Vec<_>) = changes
+                    .into_iter()
+                    .partition(|change| matches!(change, Change::Insert(_) | Change::Update(_)));
+                let forget = watches
+                    .iter()
+                    .any(|change| matches!(change, Change::Forget));
+                if forget || !notices.is_empty() {
+                    home.core::<NoticeTables, _>(|tx| {
+                        if forget {
+                            rows::forget(tx, &session)?;
+                        }
+                        notices.iter().try_for_each(|change| match change {
+                            Change::Insert(entry) => rows::insert(tx, &session, entry, at_ms),
+                            Change::Update(entry) => rows::update(tx, &session, entry, at_ms),
+                            _ => Ok(()),
+                        })
+                    })?;
+                }
+                if watches.is_empty() {
+                    return Ok(());
+                }
+                home.core::<WatchTables, _>(|tx| {
+                    for change in &watches {
+                        match change {
+                            Change::BeginWatch(watch) => {
+                                watch_rows::put(tx, &session, watch)?;
+                                watch_rows::within_limit(tx)?;
+                            }
+                            Change::PutWatch(watch) => watch_rows::put(tx, &session, watch)?,
+                            Change::RemoveWatch { target, prompt } => {
+                                watch_rows::remove(tx, &session, target, prompt)?;
+                            }
+                            _ => {}
+                        }
+                    }
+                    Ok(())
+                })
+            }));
+        }
+        Ok(out)
+    }
+
+    /// Store the entry if it differs from what it was.
+    fn update(&mut self, before: &Entry, after: Entry) {
+        if *before != after {
+            self.changes.push(Change::Update(after));
+        }
+    }
+
+    fn say_to(&mut self, session: &str, command: ToSession) -> Result<()> {
+        let message = Message {
+            operation: command.operation_id(session),
+            command,
+        };
+        let recipient = format!("{SESSION}{session}");
+        self.out
+            .messages
+            .push((recipient, serde_json::to_value(message)?));
+        Ok(())
+    }
+
+    fn say(&mut self, command: ToSession) -> Result<()> {
+        self.say_to(self.session, command)
+    }
+
+    fn wake(&mut self, at_ms: i64, wake: &Wake) -> Result<()> {
+        self.out.wakes.push((at_ms, serde_json::to_value(wake)?));
+        Ok(())
+    }
+
+    fn tell(&mut self, command: Command, entry: Option<Entry>) -> Result<()> {
+        let Command::Tell {
+            notice,
+            subject,
+            text,
+            source,
+            clear_generation,
+            ends,
+        } = command
+        else {
+            bail!("not a notice")
+        };
+        if let Some(entry) = entry {
+            ensure!(entry.subject == subject, "a notice of other work");
+            // It was read before anybody told it. Its lease still ends.
+            let never_told = !entry.notice.follows() && entry.tell.is_none();
+            if let Some(work) = ends.filter(|_| never_told) {
+                self.say(ToSession::End { work })?;
+            }
+            return Ok(());
+        }
+        let tell = ToSession::Tell {
+            notice: notice.clone(),
+            text,
+            source,
+            clear_generation,
+            ends,
+        };
+        self.changes.push(Change::Insert(Entry {
+            tell: Some(serde_json::to_string(&tell)?),
+            ..new(notice, subject)
+        }));
+        self.say(tell)
+    }
+
+    fn untell(
+        &mut self,
+        notice: String,
+        subject: String,
+        because: Because,
+        entry: Option<Entry>,
+    ) -> Result<()> {
+        let Some(mut entry) = entry else {
+            let mut entry = new(notice, subject);
+            let (state, reason) = because.end();
+            entry.notice.end(state, reason);
+            self.changes.push(Change::Insert(entry));
+            return Ok(());
+        };
+        ensure!(entry.subject == subject, "a notice of other work");
+        if entry.notice.state != State::Enqueued || entry.withdraw.is_some() {
+            return Ok(());
+        }
+        entry.withdraw = Some(serde_json::to_string(&because)?);
+        self.changes.push(Change::Update(entry));
+        self.say(ToSession::Untell { notice })
+    }
+
+    fn follow(&mut self, command: Command, entries: Vec<Entry>) -> Result<()> {
+        let Command::Follow {
+            from,
+            next,
+            steps,
+            known,
+            over,
+        } = command
+        else {
+            bail!("not a part of the transcript")
+        };
+        let read = self.state.next;
+        ensure!(
+            from <= read && from <= next,
+            "rows before {from} were not read"
+        );
+        let known: Answers = known.into_iter().collect();
+        let mut notices: Vec<Notice> = entries.iter().map(|entry| entry.notice.clone()).collect();
+        let mut questions = Vec::new();
+        for step in &steps {
+            questions.extend(project(&mut notices, step, &known));
+        }
+        if !questions.is_empty() {
+            self.out.reply = Reply::Ask { questions };
+            return Ok(());
+        }
+        for (before, notice) in entries.into_iter().zip(notices) {
+            let mut entry = Entry {
+                notice,
+                ..before.clone()
+            };
+            // Only what was over before the read, and only with every row seen.
+            if entry.turn_over && next >= read && over.contains(&entry.id) {
+                entry
+                    .notice
+                    .end(State::Unknown, crate::store::ECHO_UNREADABLE);
+            }
+            self.update(&before, entry);
+        }
+        self.state.next = read.max(next);
+        Ok(())
+    }
+
+    fn delivered(&mut self, delivered: Delivered, entry: Option<Entry>) -> Result<()> {
+        // The rows of a purged session are gone, and late answers with them.
+        let Some(entry) = entry else {
+            return Ok(());
+        };
+        match delivered {
+            Delivered::Message { from, payload } => {
+                ensure!(
+                    from.strip_prefix(SESSION) == Some(self.session),
+                    "only the session itself knows"
+                );
+                self.reported(entry, Report::deserialize(payload)?)
+            }
+            Delivered::Wake { .. } => self.again(&entry),
+            Delivered::Undelivered { payload, .. } => {
+                match Message::deserialize(payload)?.command {
+                    // Nobody has it, so nobody sends it.
+                    ToSession::Tell { .. } => self.reached(entry, NoticeState::Withdrawn),
+                    // The session may have sent it before it was deleted.
+                    _ => Ok(()),
+                }
+            }
+            Delivered::Effect { .. } => bail!("this actor has no effects"),
+        }
+    }
+
+    fn reported(&mut self, mut entry: Entry, report: Report) -> Result<()> {
+        let revision = match report {
+            Report::Told {
+                answer: Answer::Refused { reason },
+                ..
+            } => {
+                return if reason == Refusal::Deleted {
+                    self.reached(entry, NoticeState::Withdrawn)
+                } else {
+                    self.ask_again(entry.id, reason)
+                };
+            }
+            // It sends nothing more, but may have sent this.
+            Report::Untold {
+                answer:
+                    Answer::Refused {
+                        reason: Refusal::Deleted,
+                    },
+                ..
+            } => return Ok(()),
+            Report::Untold {
+                answer: Answer::Refused { reason },
+                ..
+            } => return self.ask_again(entry.id, reason),
+            // It is on its way or was sent. The session remembers the command:
+            // if the notice did not leave, it is withdrawn then.
+            Report::Untold {
+                answer: Answer::Late,
+                ..
+            } => return Ok(()),
+            Report::Told { revision, .. }
+            | Report::Untold { revision, .. }
+            | Report::State { revision, .. } => revision,
+        };
+        if revision <= entry.revision {
+            return Ok(());
+        }
+        let before = entry.clone();
+        entry.revision = revision;
+        let state = match report {
+            Report::Told { answer, .. } => match told(answer)? {
+                Some(state) => state,
+                None => bail!("no refusal, and not taken"),
+            },
+            Report::Untold { answer, .. } => match answer {
+                Answer::Withdrawn => NoticeState::Withdrawn,
+                other => bail!("unexpected answer to untell: {other:?}"),
+            },
+            Report::State { state, .. } => state,
+        };
+        self.changed_to(&before, entry, state)
+    }
+
+    /// A refusal is not stored, so the same command is decided anew.
+    fn ask_again(&mut self, notice: String, reason: Refusal) -> Result<()> {
+        let after = match reason {
+            Refusal::Reserved => HELD_MS,
+            _ => REFUSED_MS,
+        };
+        let at_ms = self.call.now_ms.saturating_add(after);
+        self.wake(at_ms, &Wake::Again { notice })
+    }
+
+    /// The session said that it did not take the command. Give it again.
+    fn again(&mut self, entry: &Entry) -> Result<()> {
+        if entry.notice.state != State::Enqueued {
+            return Ok(());
+        }
+        if entry.withdraw.is_some() {
+            let notice = entry.id.clone();
+            self.say(ToSession::Untell { notice })?;
+        } else if let Some(tell) = &entry.tell {
+            self.say(serde_json::from_str(tell)?)?;
+        }
+        Ok(())
+    }
+
+    fn reached(&mut self, entry: Entry, state: NoticeState) -> Result<()> {
+        let before = entry.clone();
+        self.changed_to(&before, entry, state)
+    }
+
+    fn changed_to(&mut self, before: &Entry, entry: Entry, state: NoticeState) -> Result<()> {
+        let (entry, never_taken) = after(entry, state)?;
+        self.update(before, entry);
+        // The lease would have ended with the notice.
+        if let Some(tell) = never_taken
+            && let ToSession::Tell {
+                ends: Some(work), ..
+            } = serde_json::from_str(&tell)?
+        {
+            self.say(ToSession::End { work })?;
+        }
+        Ok(())
+    }
+}
+
+/// The entry once its session has said `state`, and its `Tell` if the session
+/// never took that.
+fn after(mut entry: Entry, state: NoticeState) -> Result<(Entry, Option<String>)> {
+    match settled(state) {
+        Settled::Open => {}
+        Settled::ByTranscript => entry.turn_over = true,
+        Settled::Ended(end, reason) => {
+            let (end, reason) = match &entry.withdraw {
+                Some(because) if state == NoticeState::Withdrawn => {
+                    serde_json::from_str::<Because>(because)?.end()
+                }
+                _ => (end, reason),
+            };
+            entry.notice.end(end, reason);
+        }
+        Settled::NeverTaken => bail!("the session took {} and does not know it", entry.id),
+    }
+    let tell = entry.tell.take();
+    Ok((entry, tell.filter(|_| state == NoticeState::Withdrawn)))
+}
+
+fn new(notice: String, subject: String) -> Entry {
+    Entry {
+        notice: Notice {
+            delivery: notice.clone(),
+            state: State::Enqueued,
+            echo_seq: None,
+            reason: None,
+        },
+        id: notice,
+        subject,
+        tell: None,
+        withdraw: None,
+        turn_over: false,
+        revision: 0,
+    }
+}
+
+/// Settle the notices of a session by the rows of its transcript from `from`
+/// on. `over` are those whose turn was over before this call. Sends nothing, and
+/// may start again from any earlier row.
+///
+/// # Errors
+/// When the transcript or the actor cannot be reached. Nothing is settled by a
+/// row that was not read.
+pub async fn follow(
+    store: &Store,
+    session: &str,
+    from: u64,
+    over: &[String],
+    give: impl AsyncFn(Command) -> Result<Reply>,
+) -> Result<u64> {
+    let mut from = from;
+    loop {
+        let page = store.notice_steps(session, from).await?;
+        let mut known = Answers::new();
+        loop {
+            let reply = give(Command::Follow {
+                from,
+                next: page.next,
+                steps: page.steps.clone(),
+                known: known.clone().into_iter().collect(),
+                over: if page.end { over.to_vec() } else { Vec::new() },
+            });
+            match reply.await? {
+                Reply::Done => break,
+                Reply::Ask { questions } => {
+                    known.extend(store.answer_notice_questions(session, &questions).await?);
+                }
+                Reply::Full => bail!("a transcript adds no watch"),
+            }
+        }
+        from = page.next;
+        if page.end {
+            return Ok(from);
+        }
+    }
+}

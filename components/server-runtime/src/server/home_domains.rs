@@ -16,7 +16,10 @@ use crate::{
     ledger_format,
     project_placement::{self, Places},
     serve_args::ServeArgs,
-    store::{DomainPlace, Store, agents::home::place::CatalogCommands},
+    store::{
+        DomainPlace, Store,
+        agents::home::{place::CatalogCommands, restored::Keep},
+    },
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -166,7 +169,20 @@ impl Parts {
         })
     }
 
-    async fn move_to(self: &Arc<Self>, domain: Domain, target: Target) -> anyhow::Result<()> {
+    async fn move_to(
+        self: &Arc<Self>,
+        domain: Domain,
+        target: Target,
+        accept: Option<String>,
+    ) -> anyhow::Result<()> {
+        if let Some(accept) = accept {
+            anyhow::ensure!(domain == Domain::Catalog, "only the catalog can differ");
+            let keep = match target {
+                Target::Main => Keep::Main,
+                Target::Home => Keep::Home,
+            };
+            return self.store.settle_catalog(&self.ledger, keep, &accept).await;
+        }
         let mut place = self.place(domain).await?;
         if place == DomainPlace::Unreadable {
             // The last move may have ended with this, and with its commit.
@@ -226,17 +242,18 @@ impl HomeDomains {
         let mut domains = serde_json::Map::new();
         for domain in Domain::ALL {
             let format = domain.format();
-            domains.insert(
-                serde_json::to_value(domain)?
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_owned(),
-                json!({
-                    "place": self.parts.place(domain).await?,
-                    "format": format,
-                    "may_move": ledger_format::WRITES.contains(&format) && floor >= format,
-                }),
-            );
+            let mut shown = json!({
+                "place": self.parts.place(domain).await?,
+                "format": format,
+                "may_move": ledger_format::WRITES.contains(&format) && floor >= format,
+            });
+            if domain == Domain::Catalog
+                && let Some(difference) = self.parts.store.catalog_difference().await?
+            {
+                shown["difference"] = difference;
+            }
+            let name = serde_json::to_value(domain)?;
+            domains.insert(name.as_str().unwrap_or_default().to_owned(), shown);
         }
         Ok(json!({
             "schema": 1,
@@ -257,6 +274,29 @@ impl HomeDomains {
         domain: Domain,
         target: Target,
     ) -> Result<anyhow::Result<()>, Busy> {
+        self.run(domain, target, None).await
+    }
+
+    /// Go on with the rows of `target`, after a restore that left two catalogs
+    /// from different times. `accept` is what the status shows for them.
+    ///
+    /// # Errors
+    /// Like `move_to`.
+    pub async fn settle(
+        &self,
+        domain: Domain,
+        target: Target,
+        accept: String,
+    ) -> Result<anyhow::Result<()>, Busy> {
+        self.run(domain, target, Some(accept)).await
+    }
+
+    async fn run(
+        &self,
+        domain: Domain,
+        target: Target,
+        accept: Option<String>,
+    ) -> Result<anyhow::Result<()>, Busy> {
         let Ok(moving) = Arc::clone(&self.moving).try_lock_owned() else {
             return Err(Busy);
         };
@@ -264,7 +304,7 @@ impl HomeDomains {
         let moved = tokio::spawn(async move {
             let _moving = moving;
             let started = Instant::now();
-            let moved = parts.move_to(domain, target).await;
+            let moved = parts.move_to(domain, target, accept).await;
             let took_ms = started.elapsed().as_millis();
             match &moved {
                 Ok(()) => tracing::info!(?domain, ?target, took_ms, "a domain was moved"),

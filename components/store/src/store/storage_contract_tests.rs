@@ -725,7 +725,7 @@ async fn assert_provider_action_contract(store: &Store) -> Result<()> {
 
 async fn assert_cache_lineage_contract(store: &Store) -> Result<()> {
     let occurred_at_ms = chrono::Utc::now().timestamp_millis();
-    let mut hot = super::provider_usage_validation_tests::event();
+    let mut hot = super::usage::validation_tests::event();
     hot.sequence = 10;
     hot.occurred_at_ms = occurred_at_ms;
     hot.input_tokens = Some(10_000);
@@ -734,7 +734,7 @@ async fn assert_cache_lineage_contract(store: &Store) -> Result<()> {
 
     // This healthy but tiny request is outside the diagnostic lineage. It
     // must not hide the prior eligible hot observation from the next miss.
-    let mut ineligible = super::provider_usage_validation_tests::event();
+    let mut ineligible = super::usage::validation_tests::event();
     ineligible.sequence = 11;
     ineligible.occurred_at_ms = occurred_at_ms + 1;
 
@@ -2061,7 +2061,7 @@ async fn run_storage_contract(store: &Store, session_id: &str) -> Result<()> {
         Some("contract complete")
     );
 
-    let mut usage = super::provider_usage_validation_tests::event();
+    let mut usage = super::usage::validation_tests::event();
     usage.sequence = 1;
     usage.occurred_at_ms = chrono::Utc::now().timestamp_millis();
     usage.search_requests = Some(2);
@@ -2077,7 +2077,7 @@ async fn run_storage_contract(store: &Store, session_id: &str) -> Result<()> {
             .await?,
         1
     );
-    let mut failed_usage = super::provider_usage_validation_tests::event();
+    let mut failed_usage = super::usage::validation_tests::event();
     failed_usage.sequence = 2;
     failed_usage.occurred_at_ms = usage.occurred_at_ms;
     failed_usage.status = 401;

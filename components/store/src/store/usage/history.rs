@@ -1,24 +1,24 @@
 //! What Evals reads of the usage that producers on the Machines report.
 use anyhow::Result;
 
-use super::eval_sources::{millis, read_source};
-use super::{Store, observed_sql as sql};
+use super::super::eval_sources::{millis, read_source};
+use super::super::{Store, observed_sql as sql};
 
 #[derive(sqlx::FromRow)]
 pub struct GatewayRequest {
     pub sequence: i64,
-    pub(super) at_ms: i64,
-    pub(super) account_fingerprint: String,
-    pub(super) provider: String,
-    pub(super) model: Option<String>,
-    pub(super) reasoning_effort: String,
-    pub(super) input_tokens: Option<i64>,
-    pub(super) output_tokens: Option<i64>,
-    pub(super) reasoning_tokens: Option<i64>,
-    pub(super) cache_hit_tokens: Option<i64>,
-    pub(super) cache_miss_tokens: Option<i64>,
-    pub(super) duration_ms: Option<i64>,
-    pub(super) request_bytes: Option<i64>,
+    pub(in crate::store) at_ms: i64,
+    pub(in crate::store) account_fingerprint: String,
+    pub(in crate::store) provider: String,
+    pub(in crate::store) model: Option<String>,
+    pub(in crate::store) reasoning_effort: String,
+    pub(in crate::store) input_tokens: Option<i64>,
+    pub(in crate::store) output_tokens: Option<i64>,
+    pub(in crate::store) reasoning_tokens: Option<i64>,
+    pub(in crate::store) cache_hit_tokens: Option<i64>,
+    pub(in crate::store) cache_miss_tokens: Option<i64>,
+    pub(in crate::store) duration_ms: Option<i64>,
+    pub(in crate::store) request_bytes: Option<i64>,
 }
 
 impl Store {

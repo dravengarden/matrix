@@ -88,7 +88,7 @@ impl RustActor for CatalogActor {
         decision.rows = Some(Box::new(move |home, _| {
             home.core::<CatalogTables, _>(|tx| {
                 after.store(&before, tx, &owner)?;
-                rows::owe(tx, &owner, &write)
+                rows::owe(tx, &owner, &write, &after)
             })
         }));
         Ok(decision)

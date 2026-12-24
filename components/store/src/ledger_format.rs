@@ -47,13 +47,25 @@ pub const CATALOG: u32 = 10;
 /// `READER` reaches this number only in a release that shows, continues and
 /// forks such a session. Until then nothing may put it in use.
 pub const TRANSCRIPTS: u32 = 11;
-// 12 is for the folders, places, drafts and Trash of the library, 13 for
-// sessions that are actors.
+/// Folders, places, drafts and Trash of the library are in the ledger, no longer
+/// in the main Store. `READER` reaches this number only in a release that keeps
+/// the hold of restored drafts and serves all of it from there.
+pub const LIBRARY: u32 = 12;
+// 13 is for sessions that are actors.
+/// Settled notices of calls, commands, workflows, watches and approvals are in
+/// the ledger, and new ones are written there only.
+pub const NOTICES: u32 = 14;
+/// New watches are kept by the actor of the session that waits.
+pub const WATCHES: u32 = 15;
+/// Background commands and standalone browsers are in the ledger. They move
+/// after the notices and sessions, which they send messages to.
+pub const TASKS: u32 = 16;
+// 17 is for calls, 18 for workflows.
 
 /// The newest format this release reads.
 pub const READER: u32 = EXPERIMENTS;
 /// The formats this release puts in use. A newer one does not imply an older.
-pub const WRITES: &[u32] = &[PREFERENCES, PLACEMENT];
+pub const WRITES: &[u32] = &[PREFERENCES, PLACEMENT, RECEIPTS];
 /// The newest of `WRITES`; 0 while there is none.
 pub const WRITER: u32 = newest(WRITES);
 const _: () = assert!(WRITER <= READER, "a release reads every format it writes");

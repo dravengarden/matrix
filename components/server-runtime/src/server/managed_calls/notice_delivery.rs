@@ -16,7 +16,9 @@ use crate::store::{
 mod decision;
 mod handoff;
 mod s3;
+mod unanswered;
 pub use handoff::{HandedOff, handed_off_notice, settle_handed_off_notice};
+pub(in crate::server) use unanswered::settle_unanswered_notice;
 #[cfg(test)]
 mod recovery_tests;
 #[cfg(test)]

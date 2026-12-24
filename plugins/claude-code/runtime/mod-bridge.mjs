@@ -46,6 +46,7 @@ const BODY_KEYS = {
   "/agent-complete": ["agentId,answer,isAborted,reason"],
   "/agent-stop": ["agentId"],
   "/agent-resume": ["agentId"],
+  "/agent-idle": ["agentId"],
   "/permission": ["id,input,reason,source,tool", "id,input,owner,reason,source,tool"],
   "/resolve": ["path"],
   "/hook": null,
@@ -483,6 +484,10 @@ export async function startModBridge(
         }
         tools.cancelOwner(call.agentId).catch(() => {});
         answer(200, { cancelled: true });
+        return;
+      }
+      if (request.url === "/agent-idle") {
+        answer(200, (await tools.agentIdle(call.agentId)) ?? {});
         return;
       }
       if (["/agent", "/agent-complete", "/agent-resume"].includes(request.url)) {

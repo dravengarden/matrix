@@ -36,6 +36,7 @@ use crate::{
     },
 };
 
+mod restored;
 pub(in crate::server) mod served;
 
 /// The directory a child process works in.

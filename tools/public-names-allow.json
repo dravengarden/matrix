@@ -353,7 +353,7 @@
   "components/store/src/store/provider_accounts/portable/sign_in_tests.rs": 24,
   "components/store/src/store/provider_accounts/revocation.rs": 2,
   "components/store/src/store/provider_accounts/revocation/agent_stops.rs": 1,
-  "components/store/src/store/provider_usage_validation_tests.rs": 2,
+  "components/store/src/store/usage/validation_tests.rs": 2,
   "components/store/src/store/session_lineage/pg.rs": 1,
   "components/store/src/store/session_pinned_docs/tests.rs": 1,
   "components/store/src/store/session_work/tests.rs": 7,
