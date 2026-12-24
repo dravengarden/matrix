@@ -359,6 +359,7 @@ impl Pair {
             request_hash: hex_sha256(&serde_json::to_vec(&mutation).unwrap()),
             mutation,
             origin: None,
+            folders: Vec::new(),
         };
         let (named, _kept) = self.home.service.drafts.put(draft).unwrap();
         let ours = self.command(Command::Draft(named)).await.unwrap();

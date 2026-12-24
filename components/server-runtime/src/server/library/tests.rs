@@ -120,7 +120,7 @@ impl Server {
         ));
         restore_hub_from_store(&store, &hub).await.unwrap();
         let home = open(dir).await;
-        super::start(Some(&store), &home.service).await;
+        super::start(Some(&store), &home.service, &hub).await;
         Self {
             store,
             hub,
@@ -347,7 +347,7 @@ async fn nothing_moves_before_older_releases_are_refused() {
         .await
         .unwrap();
     let home = open(dir).await;
-    super::start(Some(&store), &home.service).await;
+    super::start(Some(&store), &home.service, &Hub::new()).await;
     assert_eq!(store.library_is_home().await, switched);
     assert_eq!(mark(dir).is_some(), switched);
     let used = ledger_format::inspect(&state(dir));
@@ -465,7 +465,7 @@ async fn an_unreadable_order_is_neither_guessed_nor_replaced() {
     assert!(store.load_workspace_orders().await.unwrap().is_empty());
     std::fs::rename(&away, &ledger).unwrap();
     let home = open(dir).await;
-    super::start(Some(&store), &home.service).await;
+    super::start(Some(&store), &home.service, &Hub::new()).await;
     let new = ["session:d".to_owned()];
     store.update_workspace_order("alice", &new).await.unwrap();
     store.update_session_order(&["d".to_owned()]).await.unwrap();
@@ -619,7 +619,7 @@ async fn real_orders_move_unchanged() {
         "a restart changed an order"
     );
     let home = open(&dir).await;
-    super::start(Some(&next), &home.service).await;
+    super::start(Some(&next), &home.service, &Hub::new()).await;
     sessions.reverse();
     let started = Instant::now();
     next.update_session_order(&sessions).await.unwrap();

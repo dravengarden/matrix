@@ -19,7 +19,7 @@ use crate::session_folders::SessionFolders;
 use crate::store::Store;
 use crate::store::library::{
     LibraryCommands, agents,
-    documents::{self, Began, Beside, Draft, Transfer},
+    documents::{self, Began, Beside, Draft, Transfer, draft_folders},
     folder_only::{self, Moved, Receipt},
     folders, purge, removal,
     rows::{self, Command, LibraryTables, Reply},
@@ -27,6 +27,7 @@ use crate::store::library::{
 };
 
 pub mod agent_folders;
+pub mod moves;
 pub mod removals;
 pub mod transfers;
 
@@ -68,6 +69,10 @@ pub enum Facts {
     Draft {
         draft: Arc<Draft>,
         facts: Box<documents::Facts>,
+        open: Option<Box<Operation>>,
+    },
+    DraftFolders {
+        import: Box<draft_folders::Import>,
         open: Option<Box<Operation>>,
     },
     /// The answer, and what to store for it.
@@ -153,6 +158,15 @@ fn single_commit(command: Command, facts: Facts, now: i64) -> Result<(Reply, Opt
             },
             Facts::PurgeDrafts { found, .. },
         ) => delete(owner, purge::expired(&found, &document, trashed_at_ms)),
+        (Command::ImportDraftFolders, Facts::DraftFolders { import, open }) => {
+            let reply = Reply::DraftFolders(import.folders());
+            if import.is_empty() {
+                return Ok((reply, None));
+            }
+            trash::refuse_while_open(open.as_deref())?;
+            let rows = write(move |tx| draft_folders::write(tx, &import, now));
+            (reply, Some(rows))
+        }
         (Command::Removal(step), Facts::Removal(facts)) => {
             let (answer, change) = removal::decide(*facts, &step, now)?;
             let rows = change
@@ -252,6 +266,10 @@ impl RustActor for LibraryActor {
                 tree: folders::read(db)?.tree()?,
                 live: documents::live_heads(db)?,
                 stored: folder_only::receipt(db, receipt)?.map(Box::new),
+                open: trash::open_operation(db)?.map(Box::new),
+            },
+            ActorInput::Command(Command::ImportDraftFolders) => Facts::DraftFolders {
+                import: Box::new(draft_folders::plan(db)?),
                 open: trash::open_operation(db)?.map(Box::new),
             },
             ActorInput::Command(Command::PurgeDrafts { owner, targets }) => Facts::PurgeDrafts {
@@ -363,6 +381,7 @@ impl RustActor for LibraryActor {
                 | Command::UndoFolderOnly(_)
                 | Command::PurgeDrafts { .. }
                 | Command::PurgeExpiredDraft { .. }
+                | Command::ImportDraftFolders
                 | Command::Removal(_)
                 | Command::Agent(_)),
                 facts,
@@ -455,7 +474,7 @@ pub fn commands(home: &Arc<HomeAdmissionHttpService>) -> Arc<dyn LibraryCommands
 
 /// Connect the Store to the library. After a failure, orders are written where
 /// they are, or stay pending; nothing is guessed.
-pub async fn start(store: Option<&Store>, home: &Arc<HomeAdmissionHttpService>) {
+pub async fn start(store: Option<&Store>, home: &Arc<HomeAdmissionHttpService>, hub: &Hub) {
     let (Some(store), Some(ledger)) = (store, home.ledger().await) else {
         return;
     };
@@ -464,6 +483,29 @@ pub async fn start(store: Option<&Store>, home: &Arc<HomeAdmissionHttpService>) 
             error = format!("{error:#}"),
             "the sidebar orders are not connected to the Home"
         );
+    }
+    if !matches!(store.library_writer().await, Ok(Some(_))) {
+        return;
+    }
+    // Before anybody deletes a draft for ever: the library follows the answers
+    // that sessions gave to an earlier process.
+    if let Err(error) = transfers::settle(hub, store, home).await {
+        tracing::error!(
+            error = format!("{error:#}"),
+            "drafts stay on their way until the next start"
+        );
+    }
+    match commands(home).command(Command::ImportDraftFolders).await {
+        Ok(Reply::DraftFolders(folders)) => {
+            for folder in folders {
+                hub.adopt_imported_draft_folder(folder);
+            }
+        }
+        Ok(_) => tracing::error!("the library answered something else"),
+        Err(error) => tracing::error!(
+            error = format!("{error:#}"),
+            "old draft folders wait for the next start"
+        ),
     }
 }
 

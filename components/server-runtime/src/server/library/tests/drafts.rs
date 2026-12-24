@@ -121,6 +121,7 @@ impl Pair {
             request_hash: sha(&mutation),
             mutation: mutation.clone(),
             origin: None,
+            folders: Vec::new(),
         };
         let (named, _kept) = self.home.service.drafts.put(draft).unwrap();
         let reply = self.command(Command::Draft(named)).await.unwrap();
@@ -303,6 +304,7 @@ impl Pair {
                 source_origin_json: None,
                 is_recovery: n % 3 == 0,
             }),
+            folders: Vec::new(),
         };
         let (named, _kept) = self.home.service.drafts.put(draft.clone()).unwrap();
         let row_key = row.cmid.clone().unwrap_or(row.id);
@@ -694,6 +696,7 @@ async fn drafts_are_imported_once_and_repaired_before() {
         request_hash: sha(&mutation),
         mutation,
         origin: None,
+        folders: Vec::new(),
     };
     let (named, kept) = home.service.drafts.put(draft).unwrap();
     drop(kept);
@@ -760,6 +763,7 @@ async fn every_step(store: &Store, home: &OpenedHomeAdmission, other: &OpenedHom
             request_hash: sha(&mutation),
             mutation: mutation.clone(),
             origin: origin.clone(),
+            folders: Vec::new(),
         };
         let (named, _kept) = home.service.drafts.put(draft).unwrap();
         let next = match origin {

@@ -30,6 +30,7 @@ use crate::{
 };
 
 mod copy;
+pub mod draft_folders;
 mod transfers;
 
 pub use copy::Drafts;
@@ -48,6 +49,9 @@ pub struct Draft {
     pub request_hash: String,
     /// Only for a draft that comes from a session.
     pub origin: Option<Origin>,
+    /// The folders that the Hub shows this owner. It writes them later, so the
+    /// ledger may not know a new one yet.
+    pub folders: Vec<SessionFolder>,
 }
 
 /// What a session draft has that a document cannot show.
@@ -164,6 +168,20 @@ fn stored(db: &Connection, owner: &str, id: &str) -> Result<Option<Stored>> {
 /// When the ledger cannot be read.
 pub fn list(db: &Connection, owner: &str) -> Result<Vec<DraftDocument>> {
     page(db, owner, None, i64::MAX, true)
+}
+
+/// Every draft in the Trash with its owner, and since when it is there.
+///
+/// # Errors
+/// When the ledger cannot be read.
+pub fn trashed(db: &Connection) -> Result<Vec<(String, String, i64)>> {
+    Ok(db
+        .prepare_cached(&format!(
+            "SELECT owner,id,trashed_at_ms FROM core_library_documents d
+             WHERE trashed_at_ms IS NOT NULL AND {VISIBLE} ORDER BY owner,id"
+        ))?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        .collect::<Result<_, _>>()?)
 }
 
 /// Without the texts, in the order of the IDs.
@@ -465,26 +483,28 @@ pub fn decide(facts: Facts, draft: &Draft, now_ms: i64) -> Result<(DraftResult, 
     {
         *parent_id = Some(folder.clone());
     }
-    let shared: Vec<SessionFolder> = facts
+    let mut shared: Vec<SessionFolder> = facts
         .folders
         .folders()
         .iter()
         .filter(|folder| visible_to(folder, &draft.owner))
         .cloned()
         .collect();
+    let parents: HashMap<_, _> = shared
+        .iter()
+        .map(|folder| {
+            let row = (folder.parent.clone(), folder.trashed_at_ms);
+            (folder.id.clone(), row)
+        })
+        .collect();
+    let unknown = |folder: &&SessionFolder| !facts.folders.contains_folder(&folder.id);
+    shared.extend(draft.folders.iter().filter(unknown).cloned());
     let mut next = match apply(&heads, &mutation, now_ms, &shared) {
         DraftResult::Applied(next) => next,
         other => return Ok((other, None)),
     };
     let mut folder = None;
     if matches!(mutation.change, DraftChange::Restore) {
-        let parents = shared
-            .iter()
-            .map(|folder| {
-                let row = (folder.parent.clone(), folder.trashed_at_ms);
-                (folder.id.clone(), row)
-            })
-            .collect();
         next.parent_id = resolve_live_restore_parent(next.parent_id, &parents, &shared);
         if next.kind == DraftKind::Folder {
             folder = Some(import_folder(
@@ -531,10 +551,7 @@ fn import_folder(
         let mut folders = folders.folders().iter();
         folders.any(|f| f.id == **id && f.trashed_at_ms.is_none() && visible_to(f, owner))
     };
-    let id = format!(
-        "f-draft-{}",
-        crate::digest::hex_sha256(&serde_json::to_vec(&(owner, &next.id))?)
-    );
+    let id = folder_id(owner, &next.id)?;
     let new = (!folders.contains_folder(&id)).then(|| SessionFolder {
         id: id.clone(),
         owner_user_id: Some(owner.to_owned()),
@@ -552,6 +569,12 @@ fn import_folder(
         trashed_at_ms: None,
     });
     Ok(FolderImport { id, new })
+}
+
+/// The folder that replaces a draft folder of an early release.
+fn folder_id(owner: &str, document: &str) -> Result<String> {
+    let digest = crate::digest::hex_sha256(&serde_json::to_vec(&(owner, document))?);
+    Ok(format!("f-draft-{digest}"))
 }
 
 /// Without the texts.

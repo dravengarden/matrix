@@ -4,7 +4,9 @@
 use super::trash_routes::{await_store_barrier, verify_operator_dataset};
 use super::*;
 use crate::session_folders::MovedSessionDelta;
-use crate::store::draft_documents::{MovedSessionReceipt, PurgeDraftError, PurgeDraftTarget};
+use crate::store::draft_documents::{
+    FolderTrash, MovedSessionReceipt, PurgeDraftError, PurgeDraftTarget,
+};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Deserialize)]
@@ -42,26 +44,29 @@ async fn run_trash_folder_only(
         .collect();
     let outcome = store
         .atomic_folder_trash_only(
-            &receipt_id,
-            &folder_id,
-            delta.owner.as_deref(),
-            delta.trashed_at_ms,
-            delta.destination.as_deref(),
-            delta.previous_project.as_deref(),
-            &delta.moved_folders,
-            &moved_sessions,
-            &folders_by_owner,
-            &delta.pins,
+            &actor,
+            FolderTrash {
+                receipt_id: &receipt_id,
+                folder_id: &folder_id,
+                owner_scope: delta.owner.as_deref(),
+                trashed_at_ms: delta.trashed_at_ms,
+                destination: delta.destination.as_deref(),
+                previous_project: delta.previous_project.as_deref(),
+                moved_folders: &delta.moved_folders,
+                moved_sessions: &moved_sessions,
+                folders_by_owner: &folders_by_owner,
+                pins: &delta.pins,
+            },
         )
         .await
         .map_err(|e| {
-            tracing::error!(error = %e, folder = %folder_id, "atomic folder-only trash");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Could not move folder to Trash".to_owned(),
+            failed(
+                &e,
+                "atomic folder-only trash",
+                "Could not move folder to Trash",
             )
         })?;
-    // Publish in Hub memory ONLY after the single SQL transaction committed.
+    // Publish in Hub memory ONLY after the single transaction committed.
     // A folder-only delete keeps the folder as an undo target, but no
     // promoted pin should be left inside it. Preserve each pin's Trash state.
     if let Err(error) = store
@@ -144,11 +149,8 @@ async fn run_undo_trash_folder_only(
         .load_folder_trash_only_receipt(&receipt_id)
         .await
         .map_err(|e| {
-            tracing::error!(error = %e, receipt = %receipt_id, "load folder trash receipt");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Could not undo folder deletion".to_owned(),
-            )
+            let message = "Could not undo folder deletion";
+            failed(&e, "load folder trash receipt", message)
         })?
     else {
         return Err((
@@ -200,17 +202,14 @@ async fn run_undo_trash_folder_only(
         )
         .map_err(|msg| (StatusCode::CONFLICT, msg))?;
     let restored_drafts = match store
-        .atomic_undo_folder_trash_only(&receipt, &folders_by_owner, &pins)
+        .atomic_undo_folder_trash_only(&actor, &caller_user_id, &receipt, &folders_by_owner, &pins)
         .await
     {
         Ok(Ok(docs)) => docs,
         Ok(Err(msg)) => return Err((StatusCode::CONFLICT, msg)),
         Err(e) => {
-            tracing::error!(error = %e, folder = %folder_id, "atomic undo folder trash");
-            return Err((
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Could not undo folder deletion".to_owned(),
-            ));
+            let message = "Could not undo folder deletion";
+            return Err(failed(&e, "atomic undo folder trash", message));
         }
     };
     state.hub.commit_folder_tx(candidate);
@@ -438,11 +437,8 @@ pub async fn purge_trash_plan(
                 return error(StatusCode::UNPROCESSABLE_ENTITY, &msg);
             }
             Err(e) => {
-                tracing::error!(error = %e, "purge drafts in Trash plan");
-                return error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Could not delete drafts permanently",
-                );
+                let message = "Could not delete drafts permanently";
+                return failure(&e, "purge drafts in Trash plan", message);
             }
         }
     };

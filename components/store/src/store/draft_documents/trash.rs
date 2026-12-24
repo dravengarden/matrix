@@ -1,7 +1,7 @@
 //! Rollback-safe revision-bound Draft Trash metadata, atomic optimistic purge,
-//! retention sweeps, tombstones, purged-op receipts, and folder-only reparenting.
+//! retention sweeps, tombstones, and purged-op receipts.
 
-use super::{DraftDocument, DraftKind, DraftResult, StorageBackend, Store, legacy_stored};
+use super::{DraftDocument, DraftResult, StorageBackend, Store};
 use crate::session_folders::SessionFolder;
 use crate::store::observed_sql as sql;
 use anyhow::Result;
@@ -443,7 +443,11 @@ pub(super) use purge_doomed_draft_tx;
 
 impl Store {
     /// Look up a permanent-deletion tombstone for `(owner, id)`.
-    pub async fn draft_tombstone(&self, owner: &str, id: &str) -> Result<Option<DraftTombstone>> {
+    pub(in crate::store) async fn main_draft_tombstone(
+        &self,
+        owner: &str,
+        id: &str,
+    ) -> Result<Option<DraftTombstone>> {
         macro_rules! read {
             ($db:expr) => {
                 sql::query_as::<
@@ -493,7 +497,7 @@ impl Store {
         })
     }
 
-    pub async fn draft_trash_for_restore(
+    pub(in crate::store) async fn main_draft_trash_for_restore(
         &self,
         owner: &str,
         id: &str,
@@ -540,19 +544,10 @@ impl Store {
         }))
     }
 
-    pub async fn purge_trashed_drafts(
-        &self,
-        owner: &str,
-        targets: &[PurgeDraftTarget],
-    ) -> Result<std::result::Result<Vec<(String, i64)>, PurgeDraftError>> {
-        self.purge_trashed_drafts_with_restore_receipt(owner, targets, None)
-            .await
-    }
-
     /// Permanently delete trashed drafts whose observed `revision` and
     /// revision-bound `trashed_at_ms` still match inside one serialized tx.
     #[allow(clippy::too_many_lines)] // dual-backend atomic transaction macro
-    pub async fn purge_trashed_drafts_with_restore_receipt(
+    pub(in crate::store) async fn purge_trashed_drafts_with_restore_receipt(
         &self,
         owner: &str,
         targets: &[PurgeDraftTarget],
@@ -673,7 +668,9 @@ impl Store {
     /// `(owner_user_id, id, trashed_at_ms)`. Any legacy deleted draft or
     /// rollback-mismatched draft has its revision-bound timestamp healed first
     /// under the owner's writer lock.
-    pub async fn list_trashed_drafts_for_retention(&self) -> Result<Vec<(String, String, i64)>> {
+    pub(in crate::store) async fn main_list_trashed_drafts_for_retention(
+        &self,
+    ) -> Result<Vec<(String, String, i64)>> {
         macro_rules! scan {
             ($db:expr, $cond:literal) => {{
                 sql::query_as::<_, (String, String, Option<i64>, Option<i64>)>(concat!(
@@ -719,7 +716,7 @@ impl Store {
 
     /// Permanently purge one expired trashed draft only if it is still deleted
     /// at the exact revision-bound `expected_trashed_at_ms`.
-    pub async fn purge_expired_draft(
+    pub(in crate::store) async fn main_purge_expired_draft(
         &self,
         owner: &str,
         id: &str,
@@ -812,171 +809,6 @@ impl Store {
         Ok(match &self.backend {
             StorageBackend::Postgres(db) => purge_one!(db),
             StorageBackend::Sqlite(db) => purge_one!(db),
-        })
-    }
-
-    /// Atomically move every live draft directly inside `folder_id` up to
-    /// `destination`. When `owner_scope` is `None` (an unowned shared folder),
-    /// reparents across every owner in `draft_document_owners`.
-    pub async fn reparent_drafts_out_of_folder(
-        &self,
-        owner_scope: Option<&str>,
-        folder_id: &str,
-        destination: Option<&str>,
-    ) -> Result<Vec<(String, DraftDocument)>> {
-        let now = chrono::Utc::now().timestamp_millis();
-        macro_rules! reparent {
-            ($db:expr) => {{
-                let mut tx = sql::begin(&$db.pool).await?;
-                let owners: Vec<String> = if let Some(owner) = owner_scope {
-                    vec![owner.to_owned()]
-                } else {
-                    sql::query_scalar(
-                        "SELECT owner_user_id FROM draft_document_owners ORDER BY owner_user_id",
-                    )
-                    .fetch_all(&mut *tx)
-                    .await?
-                };
-                let mut moved = Vec::new();
-                for owner in owners {
-                    sql::query(
-                        "INSERT INTO draft_document_owners (owner_user_id, revision) VALUES ($1, 1) \
-                         ON CONFLICT (owner_user_id) DO UPDATE SET revision = draft_document_owners.revision + 1",
-                    )
-                    .bind(&owner)
-                    .execute(&mut *tx)
-                    .await?;
-                    let rows: Vec<String> = sql::query_scalar(
-                        "SELECT metadata FROM draft_documents WHERE owner_user_id = $1 ORDER BY id",
-                    )
-                    .bind(&owner)
-                    .fetch_all(&mut *tx)
-                    .await?;
-                    for raw in rows {
-                        let meta: DraftDocument = serde_json::from_str(&raw)?;
-                        if meta.deleted
-                            || meta.kind != DraftKind::Document
-                            || meta.parent_id.as_deref() != Some(folder_id)
-                        {
-                            continue;
-                        }
-                        let full: String = sql::query_scalar(
-                            "SELECT value FROM draft_documents WHERE owner_user_id = $1 AND id = $2",
-                        )
-                        .bind(&owner)
-                        .bind(&meta.id)
-                        .fetch_one(&mut *tx)
-                        .await?;
-                        let mut doc: DraftDocument = serde_json::from_str(&full)?;
-                        doc.parent_id = destination.map(str::to_owned);
-                        doc.revision += 1;
-                        doc.metadata_revision += 1;
-                        doc.updated_at_ms = now;
-                        let stored = legacy_stored(&doc);
-                        let mut stored_meta = stored.clone();
-                        stored_meta.body.clear();
-                        stored_meta.attachments.clear();
-                        sql::query(
-                            "UPDATE draft_documents SET value = $3, metadata = $4 \
-                             WHERE owner_user_id = $1 AND id = $2",
-                        )
-                        .bind(&owner)
-                        .bind(&doc.id)
-                        .bind(serde_json::to_string(&stored)?)
-                        .bind(serde_json::to_string(&stored_meta)?)
-                        .execute(&mut *tx)
-                        .await?;
-                        moved.push((owner.clone(), doc));
-                    }
-                }
-                sql::commit(tx).await?;
-                moved
-            }};
-        }
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => reparent!(db),
-            StorageBackend::Sqlite(db) => reparent!(db),
-        })
-    }
-
-    /// Move back only those drafts from a folder-only Undo whose `parent_id`
-    /// and `metadata_revision` still match the original reparent.
-    pub async fn undo_reparent_drafts_to_folder(
-        &self,
-        folder_id: &str,
-        expected_parent: Option<&str>,
-        targets: &[(String, String, i64)],
-    ) -> Result<Vec<(String, DraftDocument)>> {
-        if targets.is_empty() {
-            return Ok(Vec::new());
-        }
-        let now = chrono::Utc::now().timestamp_millis();
-        let mut by_owner: std::collections::BTreeMap<&str, Vec<(&str, i64)>> =
-            std::collections::BTreeMap::new();
-        for (owner, doc_id, meta_rev) in targets {
-            by_owner
-                .entry(owner.as_str())
-                .or_default()
-                .push((doc_id.as_str(), *meta_rev));
-        }
-        macro_rules! undo_reparent {
-            ($db:expr) => {{
-                let mut tx = sql::begin(&$db.pool).await?;
-                let mut moved = Vec::new();
-                for (owner, items) in &by_owner {
-                    sql::query(
-                        "INSERT INTO draft_document_owners (owner_user_id, revision) VALUES ($1, 1) \
-                         ON CONFLICT (owner_user_id) DO UPDATE SET revision = draft_document_owners.revision + 1",
-                    )
-                    .bind(*owner)
-                    .execute(&mut *tx)
-                    .await?;
-                    for &(doc_id, expected_meta_rev) in items {
-                        let Some(full) = sql::query_scalar::<_, String>(
-                            "SELECT value FROM draft_documents WHERE owner_user_id = $1 AND id = $2",
-                        )
-                        .bind(*owner)
-                        .bind(doc_id)
-                        .fetch_optional(&mut *tx)
-                        .await?
-                        else {
-                            continue;
-                        };
-                        let mut doc: DraftDocument = serde_json::from_str(&full)?;
-                        if doc.deleted
-                            || doc.parent_id.as_deref() != expected_parent
-                            || doc.metadata_revision != expected_meta_rev
-                        {
-                            continue;
-                        }
-                        doc.parent_id = Some(folder_id.to_owned());
-                        doc.revision += 1;
-                        doc.metadata_revision += 1;
-                        doc.updated_at_ms = now;
-                        let stored = legacy_stored(&doc);
-                        let mut stored_meta = stored.clone();
-                        stored_meta.body.clear();
-                        stored_meta.attachments.clear();
-                        sql::query(
-                            "UPDATE draft_documents SET value = $3, metadata = $4 \
-                             WHERE owner_user_id = $1 AND id = $2",
-                        )
-                        .bind(*owner)
-                        .bind(&doc.id)
-                        .bind(serde_json::to_string(&stored)?)
-                        .bind(serde_json::to_string(&stored_meta)?)
-                        .execute(&mut *tx)
-                        .await?;
-                        moved.push(((*owner).to_owned(), doc));
-                    }
-                }
-                sql::commit(tx).await?;
-                moved
-            }};
-        }
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => undo_reparent!(db),
-            StorageBackend::Sqlite(db) => undo_reparent!(db),
         })
     }
 }

@@ -335,7 +335,7 @@ impl Store {
             "SELECT DISTINCT owner_user_id FROM draft_documents"
         );
         for (owner,) in owners {
-            self.draft_documents(&owner).await?;
+            self.main_draft_documents(&owner).await?;
         }
         let mut drafts = Drafts {
             documents: self.main_documents().await?,
