@@ -47,6 +47,10 @@ fixture_binary_for() {
 }
 fixture_binaries=()
 fixture_tests=()
+# These take 8 to 30 s against 0.5 s for most, so they start first; the longest
+# one used to start late and ran alone for half of the whole run.
+fixture_first_binaries=()
+fixture_first_tests=()
 for fixture_crate in cowboy:cowboy matrix-store:matrix_store matrix-server-auth:matrix_server_auth matrix-server-accounts:matrix_server_accounts matrix-server-runtime:matrix_server_runtime matrix-server-agent-api:matrix_server_agent_api matrix-server:matrix_server; do
   fixture_binary="$(fixture_binary_for "${fixture_crate#*:}")"
   if [[ ! -f "$fixture_binary" || ! -x "$fixture_binary" ]]; then
@@ -56,12 +60,19 @@ for fixture_crate in cowboy:cowboy matrix-store:matrix_store matrix-server-auth:
   fixture_listing="$("$fixture_binary" --ignored --list)"
   while IFS= read -r fixture_test; do
     case "$fixture_test" in
+      *::postgres_a_native_login_is_chosen_with_the_recorded_reads": test" | \
+        *::postgres_experiments_move_there_and_back": test" | \
+        *::postgres_an_event_read_twice_changes_no_notice": test")
+        fixture_first_binaries+=("$fixture_binary")
+        fixture_first_tests+=("${fixture_test%: test}");;
       *::postgres_*": test")
         fixture_binaries+=("$fixture_binary")
         fixture_tests+=("${fixture_test%: test}");;
     esac
   done <<< "$fixture_listing"
 done
+fixture_binaries=("${fixture_first_binaries[@]}" "${fixture_binaries[@]}")
+fixture_tests=("${fixture_first_tests[@]}" "${fixture_tests[@]}")
 if ((${#fixture_tests[@]} == 0)); then
   echo "no ignored postgres_ tests found; refusing an empty database gate" >&2
   exit 1
