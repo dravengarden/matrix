@@ -3625,6 +3625,61 @@ queue a notice that the actor has sent.
   once, only the actor's side changes its row, and the Hub queues nothing. The
   test needs the owner table of the session actor and is written with it.
 
+##### Work of a session with an actor
+
+Decided by the coordinator on 2026-12-24. **The rows of work stay in the main Store
+until the last session has moved**, those of Claude included. Only then do the
+formats `NOTICES` to `WORKFLOWS` come into use. So a session of the Hub keeps the
+path of today, and a session with an actor uses the same rows with a lease.
+
+The kinds come one at a time: commands, watches, calls with their approvals, then
+workflows. A kind that is not ready is refused with `session_has_moved`. Subagents
+and swarms are refused until Stage 10.
+
+**Two databases, one order.** The ledger has the lease and the notice, the main Store
+has the row of the work and the row of its notice. No commit covers both. The ID of
+the work is new, and every step can be repeated:
+
+| Step | Where | A crash after it |
+| --- | --- | --- |
+| 1. `Lease`, with a deadline | Ledger | There is a lease and no row. The start ends the lease; without a start its deadline does. Nothing has started |
+| 2. The row, `starting` | Main Store | The start gives `Keep`. The Machine does not know the command, so the reconciliation of today ends it as lost and forbids its start for good. The agent is told |
+| 3. `Keep` | Ledger | The same. If the lease is over, the row ends and nothing has started |
+| 4. Start on the Machine | Machine | The reconciliation of today finds out whether it runs. Nobody gives a second start |
+| 5. The end, and the row of the notice | Main Store, one commit | The start finds the waiting notice and goes on with 6 |
+| 6. `Tell`, which ends the lease in the same commit | Ledger | The session knows the ID and queues nothing again. Its own state settles the row of 7 |
+| 7. The row of the notice ends, by what the session and its transcript say | Main Store | Repeated |
+
+- **The start of the work needs both**, the row and the answer `Kept`.
+- **The lease follows the row.** One function compares them and may run at any time:
+  no row means `End`; an open row `Keep`; a row that is over, but whose process is not
+  cleaned up, `Cleanup`; a row that is over `Tell`, or `End` if nobody has to be told.
+  It runs after each change, at the start, and with the reconciliation of every 30 s.
+  It leaves out work that this process is about to record.
+- **One owner of each notice.** Who has the session decides, asked each time: the Hub
+  queues for its own sessions only, and this function tells only sessions whose mark
+  says that they have moved. If the owner cannot be told, nothing happens until it can.
+- **An end waits** in the main Store while the session is held or moves, and while its
+  actor cannot be reached. A session in the Trash, or one that is paused, takes the
+  notice and sends it when it may. The end is never dropped.
+- **Taken back.** If the agent reads the result first, the session gets `Untell`. Only
+  if it has not sent the notice, the row ends as read.
+- **A move** is refused while there is work or a notice that is not settled, on both
+  sides. The way to the actor asks `session_work`. The way back asks for the leases
+  and notices of the session, and for rows of the main Store that still wait: a notice
+  that the session has withdrawn would otherwise be sent again by the Hub.
+- **The mark lets no other row in.** Only the transaction that records leased work
+  passes the fence, and only while the mark says `moved`.
+
+**The five formats after that.** The move at a start by itself goes away. Each domain
+gets an explicit command, which is refused while any session is in the Hub. Two
+things are open, and have to be decided before each writer:
+
+- **The way back is not built** for any of `NOTICES`, `WATCHES`, `TASKS`, `CALLS` and
+  `WORKFLOWS`. It needs an export into the main Store.
+- Today all five move in one commit, because the end of a work and its notice are one
+  commit. A command for each domain needs an order in which that stays true.
+
 ##### The actor `notices:<session>`
 
 Built, and not in use: no Home has it, and no release reads or writes `NOTICES`
