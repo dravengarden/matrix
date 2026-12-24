@@ -440,6 +440,10 @@ impl LibraryCommands for Commands {
         })
     }
 
+    fn drafts(&self) -> Option<documents::Beside> {
+        self.0.upgrade().map(|home| home.drafts.clone())
+    }
+
     fn closed(&self) -> bool {
         self.0.strong_count() == 0
     }

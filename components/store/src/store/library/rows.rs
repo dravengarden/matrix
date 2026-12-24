@@ -293,6 +293,9 @@ pub enum Command {
     Agent(super::agents::Step),
     /// Change a draft. Its text comes beside the command.
     Draft(Named),
+    /// Turn live draft folders of early releases into folders of the sidebar, as
+    /// each start does.
+    ImportDraftFolders,
     /// Hide a new draft until its row has left the session. The caller makes a
     /// new `transfer` ID for each attempt.
     ArchiveDraft {
@@ -330,6 +333,8 @@ pub enum Reply {
         folder: Option<Box<SessionFolder>>,
     },
     Transfer(Began),
+    /// The folders that an import has made.
+    DraftFolders(Vec<SessionFolder>),
     PurgedDrafts(super::purge::Purged),
     Removal(super::removal::Answer),
     Agent(super::agents::Answer),
