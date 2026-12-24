@@ -40,6 +40,10 @@ async fn read_again(hub: &Hub, store: Option<&Store>, id: &str) -> anyhow::Resul
 }
 
 async fn recover(hub: &Hub, store: Option<&Store>, retry: Duration, gap: Duration) {
+    // The rows settle notices, which may be on their way to the Home.
+    if let Some(store) = store {
+        store.notices_ready().await;
+    }
     loop {
         tokio::time::sleep(retry).await;
         for id in hub.paused_cold_sessions() {

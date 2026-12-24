@@ -334,6 +334,41 @@ async fn reconcile_notices_and_agents(
         .fail_orphaned_pending_rpc_receipts(now.saturating_sub(ORPHAN_PENDING_RPC_AGE_MS), now)
         .await;
 
+    // The recovery of the calls does it for all notices that the actors have.
+    if matches!(store.notices_tell_themselves().await, Ok(false)) {
+        recover_notices(state, store, now).await;
+    }
+
+    // 3. Recover TurnEnds durably committed before a Controller restart (H15).
+    if let Ok(running_agents) = store.running_workflow_agents_with_dispatch().await {
+        for agent in running_agents {
+            recover_committed_turn_end_for_agent(state, store, &agent).await;
+        }
+    }
+
+    // 4. Reconcile workflow child agents (stopping cleanup + multi-turn cancel retry).
+    if let Ok(agents) = store.non_confirmed_workflow_agents().await {
+        for agent in agents {
+            if agent.state == WorkflowAgentState::Stopping
+                || (agent.state.is_terminal()
+                    && agent.cleanup_state != WorkflowCleanupState::Confirmed)
+            {
+                let _ = cleanup_workflow_agent(state, &agent).await;
+            } else if agent.cancel_requested_turn_seq == Some(agent.active_turn_seq)
+                && matches!(
+                    agent.state,
+                    WorkflowAgentState::Starting | WorkflowAgentState::Running
+                )
+            {
+                let _ = state
+                    .supervisor
+                    .send(&agent.session_id, AgentCommand::Cancel);
+            }
+        }
+    }
+}
+
+async fn recover_notices(state: &Arc<AppState>, store: &crate::store::Store, now: i64) {
     // 1. Notice-driven promotion of orphaned/expired `pending_sync` notices -> `enqueued`.
     if let Ok(promoted) = store
         .promote_orphaned_pending_sync_notices(current_boot_id(), now)
@@ -396,34 +431,6 @@ async fn reconcile_notices_and_agents(
         }
         let last = page.last().expect("non-empty page");
         after = Some((last.created_at_ms, last.completion_id.clone()));
-    }
-
-    // 3. Recover TurnEnds durably committed before a Controller restart (H15).
-    if let Ok(running_agents) = store.running_workflow_agents_with_dispatch().await {
-        for agent in running_agents {
-            recover_committed_turn_end_for_agent(state, store, &agent).await;
-        }
-    }
-
-    // 4. Reconcile workflow child agents (stopping cleanup + multi-turn cancel retry).
-    if let Ok(agents) = store.non_confirmed_workflow_agents().await {
-        for agent in agents {
-            if agent.state == WorkflowAgentState::Stopping
-                || (agent.state.is_terminal()
-                    && agent.cleanup_state != WorkflowCleanupState::Confirmed)
-            {
-                let _ = cleanup_workflow_agent(state, &agent).await;
-            } else if agent.cancel_requested_turn_seq == Some(agent.active_turn_seq)
-                && matches!(
-                    agent.state,
-                    WorkflowAgentState::Starting | WorkflowAgentState::Running
-                )
-            {
-                let _ = state
-                    .supervisor
-                    .send(&agent.session_id, AgentCommand::Cancel);
-            }
-        }
     }
 }
 

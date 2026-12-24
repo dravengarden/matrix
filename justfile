@@ -1248,10 +1248,10 @@ test-rust:
     python3 -m unittest discover -s tools -p ovh_machine_idle_sessions_test.py
 
 # The gate's two halves of the shared test graph. The clock tests are not bound
-# to the CPUs, so 24 run at once; the longest ones start first
-# (.config/nextest.toml) and alone decide how long this takes. NEXTEST is a
+# to the CPUs, so 48 run at once and one that starts late still ends before the
+# longest one (191 s), which alone decides how long this takes. NEXTEST is a
 # parameter so that `test-rust-halves-check` lists exactly what these run.
-test-rust-clock NEXTEST="run --no-fail-fast --test-threads 24":
+test-rust-clock NEXTEST="run --no-fail-fast --test-threads 48":
     {{rust_test_env}} cargo nextest {{NEXTEST}} {{rust_test_args}} -E '{{rust_clock_tests}}'
 
 test-rust-main NEXTEST="run --no-fail-fast":

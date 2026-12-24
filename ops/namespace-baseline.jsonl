@@ -674,6 +674,7 @@
 ["W2-core","components/server-runtime/src/server/managed_calls/moved_session.rs",{"cowboy":1}]
 ["W2-test","components/server-runtime/src/server/managed_calls/moved_session/tests.rs",{"cowboy":1}]
 ["W2-core","components/server-runtime/src/server/managed_calls/notice_delivery.rs",{"Cowboy":1,"cowboy.calls.result":1,"cowboy_read":1,"kind.cowboy_sources":1}]
+["W2-test","components/server-runtime/src/server/managed_calls/notice_delivery/moved_tests.rs",{"cowboy":2}]
 ["W2-test","components/server-runtime/src/server/managed_calls/notice_delivery/recovery_tests.rs",{"cowboy":3}]
 ["W2-core","components/server-runtime/src/server/managed_calls/notice_delivery/s3.rs",{"Cowboy":4,"Cowboy-origin":1,"kind.cowboy_sources":1}]
 ["W2-test","components/server-runtime/src/server/managed_calls/notice_delivery/tests.rs",{"Cowboy":3,"cowboy":6,"cowboy-notice-server-":1,"cowboy.clone":3}]

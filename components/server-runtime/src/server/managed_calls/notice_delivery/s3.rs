@@ -16,6 +16,7 @@ use crate::agent_model::is_peer_reminder_cmid;
 use crate::prompt_origin::DeliveryOrigin;
 use crate::server::AppState;
 use crate::store::in_flight_prompts::{parse_persisted_in_flight_state, persisted_in_flight_key};
+use crate::store::notices::ledger::moves;
 use crate::store::{
     IrrecoverableReason, NewPeerNotice, NoticeDispatchProvenance, NoticeLedgerFields,
     PeerNoticeKind, UnconfirmedNotice,
@@ -253,35 +254,38 @@ pub(super) async fn reconcile_unclaimed(
     notice: &CallNoticeDelivery,
     now: i64,
 ) -> super::Transition {
-    use super::Transition;
     let (parent, cmid) = (&notice.parent_session_id, &notice.completion_id);
-    let trusted_queued = hub.has_trusted_queued_cmid(parent, cmid);
-    let foreign_queued = hub.has_foreign_queued_cmid(parent, cmid);
-    let provenance = match store.notice_dispatch_provenance(parent, cmid).await {
-        Ok(provenance) => provenance,
+    let queued = hub.has_trusted_queued_cmid(parent, cmid);
+    match unclaimed(hub, store, notice, queued).await {
+        Ok(known) => carry_out(hub, store, notice, known, queued, now).await,
         Err(error) => {
-            tracing::warn!(parent, cmid, %error, "notice dispatch provenance unavailable");
-            return Transition::Retry;
+            tracing::warn!(parent, cmid, %error, "notice dispatch evidence unavailable");
+            super::Transition::Retry
         }
-    };
-    if let Some(known) = decision::queued(trusted_queued, foreign_queued, provenance) {
-        return carry_out(hub, store, notice, known, trusted_queued, now).await;
+    }
+}
+
+/// What to do with such a notice. `queued`: its trusted copy is in the queue.
+pub(super) async fn unclaimed(
+    hub: &Hub,
+    store: &Store,
+    notice: &CallNoticeDelivery,
+    queued: bool,
+) -> anyhow::Result<decision::Unclaimed> {
+    let (parent, cmid) = (&notice.parent_session_id, &notice.completion_id);
+    let foreign_queued = hub.has_foreign_queued_cmid(parent, cmid);
+    let provenance = store.notice_dispatch_provenance(parent, cmid).await?;
+    if let Some(known) = decision::queued(queued, foreign_queued, provenance) {
+        return Ok(known);
     }
     // Absent from `sessions.queue` without a trusted echo: the row was
     // handed to an S1 dispatcher (or its copy pruned) while S3 was down.
-    let in_flight = match in_flight_prompt(store, parent, cmid).await {
-        Ok(found) => found,
-        Err(error) => {
-            tracing::warn!(parent, cmid, %error, "persisted in-flight prompts unavailable");
-            return Transition::Retry;
-        }
-    };
+    let in_flight = in_flight_prompt(store, parent, cmid).await?;
     let reminder = matches!(
         store.peer_notice(parent, cmid).await,
         Ok(Some(row)) if row.notice_kind == PeerNoticeKind::Reminder
     );
-    let known = decision::missing(provenance, in_flight, reminder);
-    carry_out(hub, store, notice, known, false, now).await
+    Ok(decision::missing(provenance, in_flight, reminder))
 }
 
 async fn carry_out(
@@ -318,6 +322,11 @@ pub(super) async fn recover_ledgers(hub: &Hub, store: &Store) -> bool {
 
 /// Reconcile unsettled notices for one S3 ledger (`Peer` or `Approval`).
 pub(super) async fn recover_kind(hub: &Hub, store: &Store, kind: NoticeKind) -> bool {
+    // The actors have them, and `moved` has recovered those that were open.
+    match store.notices_tell_themselves().await {
+        Ok(false) => {}
+        moved => return moved.is_err(),
+    }
     let mut needs_retry = false;
     let mut cursor: Option<(i64, String)> = None;
     loop {
@@ -441,7 +450,14 @@ pub(super) async fn retire_irrecoverable_with(
     epoch_dead: impl Fn(&UnconfirmedNotice) -> Option<bool>,
 ) -> usize {
     let mut deferred = 0;
+    let Ok(moved) = store.notices_tell_themselves().await else {
+        return 1;
+    };
     for kind in NoticeKind::ALL {
+        // An actor leaves one unconfirmed for as long as nothing shows more.
+        if moved && moves(kind) {
+            continue;
+        }
         let mut cursor: Option<(i64, String)> = None;
         loop {
             let after = cursor.as_ref().map(|(ts, id)| (*ts, id.as_str()));
