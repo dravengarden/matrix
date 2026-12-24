@@ -1,9 +1,8 @@
 //! New work of each kind, asked for through the Store as every caller does, with made-up
 //! sessions that refuse, give a lease up, or lose a command or its answer.
-use cowboy::matrix_session_rules::work::{Answer, Command as ToSession, Look, Refusal, Seen};
-
 use super::*;
 use crate::{
+    matrix_session_rules::work::{Answer, Command as ToSession, Look, Refusal, Seen},
     server::managed_calls::moved_session::tests::{Fake, Lost},
     store::{
         agent_api_operations::peer_watches::{

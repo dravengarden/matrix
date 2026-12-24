@@ -974,8 +974,6 @@ async fn start_home_actors(
     let mut effects = swarms::install(state, &home.service).await;
     effects.extend(automations::install(state, &home.service).await);
     let effects = notifications::handlers(effects, state);
-    let effects =
-        matrix_server_runtime::server::background_commands::start::handlers(effects, state);
     home.service
         .start_actors(effects, state.shutdown.clone())
         .await;
