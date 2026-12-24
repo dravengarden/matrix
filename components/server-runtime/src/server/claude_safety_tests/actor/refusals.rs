@@ -489,7 +489,9 @@ async fn a_prompt_replaces_no_cleared_worker_before_the_workspace_is_there() {
     // With its workspace the same prompt leaves once, to a new worker.
     when_woken(&hub, || {});
     let prepared = directory.path().join("prepared").display().to_string();
-    hub.hub().update_session_cwd(S, prepared).unwrap();
+    let publish = |hub: &Hub| hub.update_session_cwd(S, prepared);
+    let supervisor = &hub.state().supervisor;
+    supervisor.finish_session_preparation(S, publish).unwrap();
     let reply = ask(&prompts, request).await;
     assert_eq!(reply.outcome, EffectOutcome::Applied, "{:?}", reply.result);
     assert_eq!(machine.settled().await.len(), 2, "{}", hub.explain().await);

@@ -1009,6 +1009,13 @@ Slice 4 exists and Slice 5 does not:
   draft and stays one.
 - A session that came back does not move again by itself. Only an explicit command
   moves sessions, one or a counted number at a time, and it can be stopped.
+- The restore of the Hub knows which sessions are actors before it reads their first
+  row, and it neither loads nor writes them. Today `restore_hub_from_store` reads all
+  sessions, and on the way it prunes notices and withdraws reminders. Without the list
+  of owners the start stops. The tests go through the real `open_persistence` after an
+  import: a restart makes no copy of the session in the Hub, changes none of its rows
+  and sends nothing, and neither does a second one. After the return the Hub has it.
+  Tests that call the restore themselves do not count.
 - The way back is proven before the first move: a crash at every step, and every
   eligible session in and out again on a private copy of the live database.
 
