@@ -148,7 +148,7 @@ impl Moving {
     ) -> Result<Self> {
         let watch = store.watch_transcript(session_id)?;
         let head = head(store, session_id).await?;
-        let copied = copy_rows(store, ledger, session_id, &head).await?;
+        let copied = copy_rows(gate, store, ledger, session_id, &head).await?;
         let mut moving = Self {
             gate: gate.clone(),
             store: store.clone(),

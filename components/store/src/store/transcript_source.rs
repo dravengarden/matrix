@@ -15,11 +15,12 @@ use super::{SqliteStorage, StorageBackend, Store, sql};
 /// `matrix-pi-anthropic`, `claude-deepseek`.
 pub const MOVABLE: &[&str] = &["codex"];
 
-/// The first of these Providers that keeps a session in the main Store.
+/// The first of these Providers that keeps a session in the main Store, when
+/// only those in `movable` may leave it.
 #[must_use]
-pub fn staying(providers: &[String]) -> Option<&str> {
+pub fn staying<'a>(providers: &'a [String], movable: &[&str]) -> Option<&'a str> {
     let mut providers = providers.iter().map(String::as_str);
-    providers.find(|provider| !MOVABLE.contains(provider))
+    providers.find(|provider| !movable.contains(provider))
 }
 
 /// Everything about a session's transcript beside its rows.
@@ -104,7 +105,7 @@ impl Store {
                 let providers: Vec<_> = providers.split(',').map(str::to_owned).collect();
                 let reasons = [
                     (moved, "moved"),
-                    (staying(&providers).is_some(), "provider"),
+                    (staying(&providers, MOVABLE).is_some(), "provider"),
                     (clearing, "clear_pending"),
                     (forking, "fork_pending"),
                     (advancing, "advance_pending"),

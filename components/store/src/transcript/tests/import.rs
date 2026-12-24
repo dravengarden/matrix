@@ -15,7 +15,7 @@ use crate::actor_ledger::{CoreTx, Ledger, WriteClass};
 use crate::ledger_format::{self, LedgerState, PREFERENCES, TRANSCRIPTS};
 use crate::store::Store;
 use crate::store::fixtures::session;
-use crate::store::transcript_source::staying;
+use crate::store::transcript_source::{MOVABLE, staying};
 use crate::store::transcripts::Find;
 use crate::transcript::import::{Gate, Handover, copy, finish, finish_unmarked, is_moved};
 use crate::transcript::position::{Arrival, Position};
@@ -432,7 +432,7 @@ async fn every_session_of_a_given_store_can_be_imported() {
     let mut stay = 0;
     for id in &sessions {
         let head = store.transcript_head(id).await.unwrap().unwrap();
-        if staying(&head.providers).is_some() {
+        if staying(&head.providers, MOVABLE).is_some() {
             stay += 1;
             continue;
         }
