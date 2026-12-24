@@ -297,6 +297,7 @@ impl Store {
     /// # Errors
     /// When a way back has not ended, or when a running change does not end.
     pub async fn fence_library(&self) -> Result<()> {
+        const MARK: &str = "INSERT INTO library_moved (singleton,state) VALUES (1,'moved')";
         match self.library_fence().await? {
             None => {}
             Some(Fence::Moved) => return Ok(()),
@@ -304,7 +305,6 @@ impl Store {
         }
         // A read repairs drafts of an earlier release. Later it could not.
         self.main_drafts().await?;
-        const MARK: &str = "INSERT INTO library_moved (singleton,state) VALUES (1,'moved')";
         match &self.backend {
             StorageBackend::Postgres(db) => {
                 let mut tx = sql::begin(&db.pool).await?;

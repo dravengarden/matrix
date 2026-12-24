@@ -713,6 +713,21 @@ async fn check_source(snapshot: &mut PgConnection) -> Result<SourceEras> {
     Ok(eras)
 }
 
+/// Once the library has moved, the rows here are old.
+async fn check_library(snapshot: &mut PgConnection, eras: &SourceEras) -> Result<()> {
+    if eras.skips("library_moved") {
+        return Ok(());
+    }
+    let marks: i64 = sql::query_scalar("SELECT COUNT(*) FROM library_moved")
+        .fetch_one(snapshot)
+        .await?;
+    anyhow::ensure!(
+        marks == 0,
+        "store-copy cannot copy folders and drafts that have moved to the home ledger"
+    );
+    Ok(())
+}
+
 async fn copy_snapshot(
     source: &mut PgConnection,
     main: &mut SqliteConnection,
@@ -754,15 +769,7 @@ async fn copy_snapshot(
         moved == 0,
         "store-copy cannot copy transcripts that have moved to the home ledger: {moved} sessions"
     );
-    if !eras.skips("library_moved") {
-        let library: i64 = sql::query_scalar("SELECT COUNT(*) FROM library_moved")
-            .fetch_one(&mut *snapshot)
-            .await?;
-        anyhow::ensure!(
-            library == 0,
-            "store-copy cannot copy folders and drafts that have moved to the home ledger"
-        );
-    }
+    check_library(&mut snapshot, &eras).await?;
 
     let mut main_tx = sql::begin_conn(main)
         .await

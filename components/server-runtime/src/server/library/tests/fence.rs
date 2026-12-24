@@ -184,7 +184,8 @@ async fn postgres_the_mark_waits_for_a_running_change() {
     running.await.unwrap().unwrap();
 }
 
-/// Switch, and change something of every kind in the ledger.
+/// Switch, and change something of every kind in the ledger. Without its format
+/// mark, which this release cannot read yet, so that the Home opens again.
 async fn moved(main: &Store, home: &OpenedHomeAdmission, dir: &Path) -> Library {
     let ledger = home.service.ledger().await.unwrap();
     main.fence_library().await.unwrap();
@@ -202,7 +203,8 @@ async fn moved(main: &Store, home: &OpenedHomeAdmission, dir: &Path) -> Library 
         DELETE FROM core_library_documents WHERE id='live';
         INSERT INTO core_library_document_receipts VALUES('other','o','h','d',4);
         INSERT INTO core_library_folder_imports VALUES('other','d','f9');
-        UPDATE core_library_receipts SET undone_at_ms=11;";
+        UPDATE core_library_receipts SET undone_at_ms=11;
+        DELETE FROM ledger_use;";
     let write = ledger.core::<LibraryTables, _>(WriteClass::Control, move |tx| {
         Ok(tx.execute_batch(changes)?)
     });
