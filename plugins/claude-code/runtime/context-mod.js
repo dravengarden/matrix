@@ -894,27 +894,12 @@ const declinedCalls = new Set();
 // The session's own context renewal policy (docs/context-rollover.md), read
 // when it is needed so a changed preference applies at once.
 async function renewalPolicy($) {
-  const run = await runTargetHook(
-    $,
-    { command: "cowboy mcp", argv: ["cowboy", "mcp"], timeout: 10 },
-    {
-      jsonrpc: "2.0",
-      id: 1,
-      method: "tools/call",
-      params: {
-        name: "cowboy_read",
-        arguments: {
-          code:
-            "const { id } = await matrix.session.info(); " +
-            'return (await matrix.control.read("sessions.context_rollover", { session_id: id }, ' +
-            '{ path: "/policy", describe: false })).page.data;',
-        },
-      },
-    },
-    undefined,
-    { abandoned: () => false, abandon() {}, hooks: [] },
-  );
-  return postEditValue(run);
+  return targetControlCall($, 10, "matrix_read", {
+    code:
+      "const { id } = await matrix.session.info(); " +
+      'return (await matrix.control.read("sessions.context_rollover", { session_id: id }, ' +
+      '{ path: "/policy", describe: false })).page.data;',
+  });
 }
 
 export function renewalReason(idle, policy) {
@@ -1686,6 +1671,19 @@ export function postEditValue(run) {
   }
 }
 
+// One control-plane tool call on the target, with the session's own gateway
+// context; null when it could not run or was refused.
+async function targetControlCall($, timeout, name, args) {
+  const run = await runTargetHook(
+    $,
+    { command: "cowboy mcp", argv: ["cowboy", "mcp"], timeout },
+    { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } },
+    undefined,
+    { abandoned: () => false, abandon() {}, hooks: [] },
+  );
+  return postEditValue(run);
+}
+
 function scheduleShellChanges($) {
   postEdit.changedTurnEpoch = postEdit.turnEpoch;
   if (!postEdit.running) runPostEdit($).catch(() => {});
@@ -1773,29 +1771,13 @@ async function runPostEdit($) {
         if (!fallbackEntries.length) continue;
       }
       const fallbackPaths = fallbackEntries.map(([path]) => path);
-      const input = {
-        jsonrpc: "2.0",
-        id: 1,
-        method: "tools/call",
-        params: {
-          name: "cowboy_execute",
-          arguments: {
-            action: "code.post_edit",
-            arguments: changed ? { changed: true } : { paths: fallbackPaths },
-            operation: "post-edit-" + crypto.randomUUID(),
-          },
-        },
-      };
-      const run = await runTargetHook(
-        $,
-        { command: "cowboy mcp", argv: ["cowboy", "mcp"], timeout: 20 },
-        input,
-        undefined,
-        { abandoned: () => false, abandon() {}, hooks: [] },
-      );
+      const value = await targetControlCall($, 20, "cowboy_execute", {
+        action: "code.post_edit",
+        arguments: changed ? { changed: true } : { paths: fallbackPaths },
+        operation: "post-edit-" + crypto.randomUUID(),
+      });
       // A file edited again meanwhile (by root or subagent) or a turn change
       // supersedes this fallback observation.
-      const value = postEditValue(run);
       const entryByPath = new Map(fallbackEntries);
       if (postEdit.turnEpoch !== batchTurnEpoch) {
         continue;
