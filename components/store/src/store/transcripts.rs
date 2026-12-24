@@ -673,6 +673,17 @@ fn any_moved(home: &Path) -> Result<bool> {
         && yes("SELECT EXISTS(SELECT 1 FROM core_transcript_sessions WHERE NOT importing)")?)
 }
 
+/// Every image that the ledger under `home` names. It is opened for this and
+/// not kept, and a ledger without transcripts is an error: somebody noted that
+/// it has them.
+fn images_in(home: &Path) -> Result<std::collections::HashSet<String>> {
+    use rusqlite::{Connection, OpenFlags};
+    let path = home.join("home.sqlite3");
+    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    db.busy_timeout(Duration::from_secs(5))?;
+    crate::transcript::sqlite::images(&db)
+}
+
 /// The rows in `events` that this reader may see.
 macro_rules! main_rows {
     ($tx:expr, $session:expr, $reader:expr) => {
@@ -721,6 +732,8 @@ impl Store {
                 })
             })
             .connect_lazy_with(options);
+        let images = home.clone();
+        self.read_ledger_images_with(move || images_in(&images));
         let home = Home {
             pool,
             objects: LocalCas::reader(&home),

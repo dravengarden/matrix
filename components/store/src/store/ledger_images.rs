@@ -9,7 +9,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use anyhow::{Context as _, Result, bail, ensure};
+use anyhow::{Context as _, Result, bail};
 use parking_lot::RwLock;
 
 use super::{SqliteStorage, StorageBackend, Store, observed_sql as sql};
@@ -62,16 +62,17 @@ impl Store {
     /// collector's grace period keeps it
     /// ([`crate::artifacts::ArtifactStore::prepare_images`]).
     pub(super) async fn ledger_images(&self, db: &SqliteStorage) -> Result<HashSet<String>> {
-        let read = self.ledger_images.0.read().clone();
-        let Some(read) = read else {
-            let in_use: Option<(i64,)> = sql::query_as("SELECT 1 FROM settings WHERE key = ?1")
-                .bind(IN_USE)
-                .fetch_optional(&db.pool)
-                .await
-                .context("ask whether the ledger holds transcripts")?;
-            ensure!(in_use.is_none(), "the ledger with its images is not open");
+        let in_use: Option<(i64,)> = sql::query_as("SELECT 1 FROM settings WHERE key = ?1")
+            .bind(IN_USE)
+            .fetch_optional(&db.pool)
+            .await
+            .context("ask whether the ledger holds transcripts")?;
+        if in_use.is_none() {
+            // The main Store still names every image.
             return Ok(HashSet::new());
-        };
+        }
+        let read = self.ledger_images.0.read().clone();
+        let read = read.context("the ledger with its images is not open")?;
         // The pins first: a commit gives its pins up only once it is durable.
         let mut images = crate::artifacts::pinned();
         let stored = tokio::task::spawn_blocking(move || read()).await?;
