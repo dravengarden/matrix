@@ -146,11 +146,11 @@ async fn each_kind_of_open_work_refuses_by_its_name() {
         ),
         (
             "subagent",
-            subagent("s", S, OTHER, "working", "unconfirmed"),
+            subagent("s", S, OTHER, "running", "unconfirmed"),
         ),
         (
             "subagent",
-            subagent("s", OTHER, S, "working", "unconfirmed"),
+            subagent("s", OTHER, S, "running", "unconfirmed"),
         ),
         ("swarm", swarm("w", S, "active")),
         (
