@@ -27,7 +27,7 @@ use crate::ledger_format::{self, TRANSCRIPTS};
 use crate::persistence::blocks::OpenKind;
 use crate::persistence::take_persisted_cmid;
 use crate::store::Store;
-use crate::store::transcript_source::{OldRow, TranscriptHead, staying};
+use crate::store::transcript_source::{MOVABLE, OldRow, TranscriptHead, staying};
 use crate::transcript_anchors::anchor_key;
 
 /// How much of the old rows one step reads, compares and writes.
@@ -41,6 +41,8 @@ type Tx<'a> = CoreTx<'a, TranscriptTables>;
 pub struct Gate {
     floor: PathBuf,
     writes: &'static [u32],
+    /// The Providers whose sessions may move.
+    providers: &'static [&'static str],
 }
 
 impl Gate {
@@ -50,6 +52,7 @@ impl Gate {
         Self {
             floor,
             writes: ledger_format::WRITES,
+            providers: MOVABLE,
         }
     }
 
@@ -59,7 +62,14 @@ impl Gate {
         Self {
             floor,
             writes: &[TRANSCRIPTS],
+            providers: MOVABLE,
         }
+    }
+
+    /// The gate of a later release with a longer list.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn moving(self, providers: &'static [&'static str]) -> Self {
+        Self { providers, ..self }
     }
 
     fn check(&self) -> Result<()> {
@@ -143,16 +153,17 @@ pub async fn copy(gate: &Gate, store: &Store, ledger: &Ledger, session_id: &str)
         .transcript_head(session_id)
         .await?
         .context("no such session")?;
-    copy_rows(store, ledger, session_id, &head).await
+    copy_rows(gate, store, ledger, session_id, &head).await
 }
 
 async fn copy_rows(
+    gate: &Gate,
     store: &Store,
     ledger: &Ledger,
     session_id: &str,
     head: &TranscriptHead,
 ) -> Result<Copied> {
-    if let Some(provider) = staying(&head.providers) {
+    if let Some(provider) = staying(&head.providers, gate.providers) {
         bail!("transcript_stays: a session that used {provider} does not move");
     }
     let id = session_id.to_owned();
@@ -275,7 +286,7 @@ pub(super) async fn finish_noted(
         .context("no such session")?;
     ensure!(!head.forking, "a fork of the session is being made");
     ensure!(!head.advancing, "the session is changing its agent");
-    let copied = copy_rows(store, ledger, session_id, &head).await?;
+    let copied = copy_rows(gate, store, ledger, session_id, &head).await?;
     let (id, reader) = (session_id.to_owned(), ledger.clone());
     let read = move || reader.read(|db| read_back(db, reader.cas(), &id));
     let stored = tokio::task::spawn_blocking(read).await??;

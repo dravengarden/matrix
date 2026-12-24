@@ -414,7 +414,8 @@ impl TranscriptHome {
             positions: positions.collect(),
             open_rows: Vec::new(),
         };
-        let gate = Gate::switched(floor);
+        // The second has an account in a whole Controller without a login.
+        let gate = Gate::switched(floor).moving(&["codex", "matrix-pi-openai"]);
         finish(&gate, store, &self.ledger, id, handover, 1)
             .await
             .unwrap();
