@@ -2498,7 +2498,7 @@ Before either is switched on:
 
 ##### Messages between `notices:<session>` and `session:<id>`
 
-Agreed with the session track, except for what is marked as proposed. The calls
+Agreed with the session track, except for what is marked as open. The calls
 side is built for everything up to the replacement; the session side is not. The
 types are `Message` and `Report` in `notice_actor.rs`, around those of
 `components/session-rules/src/work.rs`.
@@ -2580,7 +2580,7 @@ Slice 5. Agreed:
    only difference that it allows; random chains of handoffs test it in Slice 5.
 8. Open watches go to `notices:<new>`, which takes the lease of its own session.
 
-Proposed, for the session track to confirm:
+Agreed for Slice 5:
 
 | Message | From, to | Meaning |
 | --- | --- | --- |
@@ -2592,7 +2592,9 @@ Proposed, for the session track to confirm:
 
 - **Why `Taken`.** The ledger drops the messages of a deleted sender. Without it, a
   purge right after `Pass` could lose the notice.
-- **Purge of B in a chain A, B, C.** First A gets `Replaced {by: C}` with a higher
+- **Purge of B in a chain A, B, C.** The order is to be confirmed. The other one is
+  that B passes on first, C has taken it, and then A is told; but then A can still
+  pass something to B after B is empty. Here, first A gets `Replaced {by: C}` with a higher
   revision and answers `Following`. From then on nothing new reaches B from A. Then
   B gets `Drain` and answers `Drained`, and only then is B purged. A crash repeats
   the step it was in. While a step cannot finish, the purge waits.
@@ -2604,16 +2606,20 @@ Proposed, for the session track to confirm:
 - **Clear generation.** A `Tell` for a passed notice has `ends: None`. The generation
   of the old conversation means nothing in the new one, and the actor may know an
   older one. So `clear_generation` becomes optional in `work.rs`, and `None` is the
-  conversation as it is when the `Tell` arrives. Reminders can use the same, since
+  conversation as it is when the `Tell` first arrives. A repeat finds its row and
+  does not read the generation again. Reminders can use the same, since
   today they take the generation at the time of sending.
 
-Open questions for the session track:
+- **Watches** follow the rule of notices: held if the successor had them.
+
+Open, to be decided in Slice 5 with the comparison against the Hub:
 
 - "Continue here" can arrive while an `Untell` is open. The notice is then withdrawn
-  in the old session and cannot be told there again. Proposed: it still goes to the
-  successor that was named last.
-- A handoff back to an earlier session leaves two sessions that name each other.
-  Watches need the same rule as notices then: held if the successor had them.
+  in the old session. Sending it to the successor that was named last would start a
+  turn in the session that the user just left. The alternative: the old session takes
+  the same notice again, but only from `withdrawn`, which proves that it did not
+  leave, and only with a `Tell` that names a newer handoff than the withdrawal.
+  Every other `Tell` stays a repeat. Cycles stay held.
 
 ##### The actor `task:<id>`
 
@@ -2746,7 +2752,8 @@ Before it is switched on:
 
 1. Formats 13 (sessions) and 14 (notices), and the leases of both sessions (Slice 3).
    The import of the sessions has to give parent and child of every open call their
-   lease, because the import of the calls sends nothing.
+   lease, because the import of the calls sends nothing. It leaves out the queued copy
+   of a notice only if the ledger has that notice. Otherwise it refuses the session.
 2. The notices move first, at the same start and also when some are open. A call that
    has ended with an open notice then counts as told, and only the recovery of the
    notices goes on with it.
