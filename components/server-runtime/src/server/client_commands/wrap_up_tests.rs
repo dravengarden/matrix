@@ -2,7 +2,8 @@
 //! what waits, what leaves and what the client hears is the same.
 use super::*;
 
-const PROVIDER: &str = "antigravity";
+/// Any Provider: only the hint depends on it.
+const PROVIDER: &str = "codex";
 
 fn waiting(desk: &Desk, session: &str) -> Vec<Value> {
     let value = desk.value(session);

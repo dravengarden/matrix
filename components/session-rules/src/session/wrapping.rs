@@ -5,9 +5,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::super::queue;
 use super::items::position;
-use super::{Command, Event, Origin, Turn};
+use super::{Command, Origin, Turn};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -83,12 +82,17 @@ impl Turn<'_> {
         self.s.editing = None;
         let mut item = self.s.queue.remove(at);
         item.by = Some(by.clone());
-        self.s.queue.insert(0, item);
-        self.settle_requests();
-        self.drain(queue::Drain::Requested, false, Some(id), Some(&by), None);
-        if !self.events.contains(&Event::OwnerTurn) {
-            self.owner_turn();
+        // A stopped worker is not started for it, and what waited first with a
+        // request keeps that if this message leaves before it.
+        let allowed = self.facts.context.allows(item.cmid.as_deref());
+        if self.facts.open && allowed && self.s.gate(self.facts.unread).ready(false) {
+            item.request = None;
+            self.send(item, by, true);
+        } else {
+            self.s.queue.insert(0, item);
         }
+        self.settle_requests();
+        self.owner_turn();
         Ok(())
     }
 }
