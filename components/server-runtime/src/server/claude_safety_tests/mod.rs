@@ -12,6 +12,7 @@ mod broken;
 mod cases;
 mod cleared;
 mod hub;
+mod interrupt;
 mod interrupted;
 mod launch;
 mod library;
@@ -64,8 +65,9 @@ trait Controller: Sized {
     async fn finish_sign_in(&self, started: login::Started);
     /// Send a queued message into the turn that runs now.
     async fn steer(&self, session: &str, id: &str);
-    /// Cancel the turn that runs now and send this instead.
-    async fn interrupt(&self, session: &str, text: &str);
+    /// Cancel the turn that runs now and send this instead. Returns why this was
+    /// refused, or nothing once the Machine has been told to cancel.
+    async fn interrupt(&self, session: &str, text: &str) -> Option<String>;
     /// Ask something beside the turn that runs now.
     async fn ask_aside(&self, session: &str, question: &str);
     /// The store takes no change of an account until the result is dropped.
