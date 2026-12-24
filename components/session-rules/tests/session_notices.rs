@@ -615,7 +615,9 @@ fn a_call_has_one_prompt_and_needs_its_lease() {
     assert_eq!(world.said("m-a")[0], said(Answer::Queued, 1));
     assert_eq!(round(&world), RoundState::Sending);
     let from_seq = Some(7);
-    world.give(Command::Delivered { epoch: 1, from_seq }).unwrap();
+    world
+        .give(Command::Delivered { epoch: 1, from_seq })
+        .unwrap();
     assert_eq!(round(&world), RoundState::Started { from_seq: 7 });
     world.give(Command::Over { epoch: Some(1) }).unwrap();
     assert_eq!(round(&world), RoundState::Started { from_seq: 7 });
@@ -663,7 +665,9 @@ fn a_prompt_that_arrived_without_a_place_in_the_transcript_is_unconfirmed() {
     let unconfirmed = RoundState::Unconfirmed { from_seq: None };
     assert_eq!(round(&world), unconfirmed);
     let from_seq = None;
-    world.give(Command::Delivered { epoch: 1, from_seq }).unwrap();
+    world
+        .give(Command::Delivered { epoch: 1, from_seq })
+        .unwrap();
     assert_eq!(round(&world), unconfirmed);
     world.round().unwrap();
     assert_eq!(world.sent.len(), 1);
