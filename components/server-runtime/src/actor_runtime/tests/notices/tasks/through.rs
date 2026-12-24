@@ -114,7 +114,8 @@ async fn browser(store: &Store, rng: &mut StdRng, step: usize) -> Result<String>
     let hash = ["h", "other"][usize::from(rng.gen_bool(0.2))];
     let request = format!("r{}", rng.gen_range(0..2));
     let by = (operation.as_str(), hash);
-    let now = 1_000 + step as i64;
+    // The actor takes the time of the clock, and old receipts go by it.
+    let now = chrono::Utc::now().timestamp_millis();
     let revision = known.as_ref().map_or(1, |browser| browser.revision) + u64::from(wrong);
     let answer = match kind {
         0..=2 => {
@@ -181,7 +182,8 @@ async fn browser(store: &Store, rng: &mut StdRng, step: usize) -> Result<String>
 }
 
 /// Everything that both Stores show. The answer of a session is only in the ledger, so
-/// a notice that it has is the same as one that waits.
+/// a notice that it has is the same as one that waits. The text of a notice is for the
+/// session alone after the move, and the host does not read it any more.
 async fn shown(store: &Store) -> Result<Vec<String>> {
     let mut all = Vec::new();
     for n in 0..COMMANDS {
@@ -191,9 +193,7 @@ async fn shown(store: &Store) -> Result<Vec<String>> {
         let notice = store.background_command_notice("s", &notice).await?;
         all.push(match notice {
             None => "no notice".into(),
-            Some(one) if one.state == NoticeDeliveryState::Enqueued => {
-                format!("unsent {}", text_without_clock(&one.notice_text))
-            }
+            Some(one) if one.state == NoticeDeliveryState::Enqueued => "unsent".into(),
             Some(one) => format!("{:?} {:?}", one.state, one.reason),
         });
     }
