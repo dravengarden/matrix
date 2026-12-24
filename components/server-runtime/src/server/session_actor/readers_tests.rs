@@ -94,7 +94,6 @@ const OWN: &[(&str, Why, &str)] = &[
     ("src/core/hub_queue/turn_lifecycle.rs", Slot, "adopt_worker_pending_prompt"),
     ("src/core/hub_superagent.rs", Asks, "dispatch_superagent_once superagent_dispatch_current"),
     ("src/core/hub_superagent.rs", Slot, "abandon_superagent_prompt"),
-    ("src/core/hub_sync.rs", Asks, "queue_and_drafts"),
     ("src/core/hub_wrap_up.rs", Refuses, "validate_recovery_draft_for_wrap_up wrap_up_queued_row activate_draft_wrap_up try_enqueue_wrap_up_hint front_submit_with_outcome"),
     ("src/core/lost_handoffs.rs", Uncertain, "park_lost_handoff recovery_draft_stored"),
     ("src/core/session_broadcast.rs", Asks, "derive_session_meta"),
