@@ -426,6 +426,34 @@ impl Store {
         Ok(())
     }
 
+    /// Like `locate_domain`, for a domain that nothing could have moved yet on most
+    /// hosts. A ledger that cannot be read says nothing about it then: without a mark,
+    /// and while the host still activates releases that cannot read the format, the
+    /// rows of the main Store are the only ones.
+    ///
+    /// # Errors
+    /// When the main Store cannot be read.
+    pub(in crate::store) async fn locate_new_domain<D: Domain>(
+        &self,
+        home: Option<PathBuf>,
+        floor: Option<&Path>,
+    ) -> Result<()> {
+        self.locate_domain::<D>(home).await?;
+        let never = floor.is_none_or(|floor| {
+            // A damaged record says nothing.
+            !ledger_format::floor_recorded(floor)
+                || (1..D::FORMAT).contains(&ledger_format::reader_floor(floor))
+        });
+        let mut place = D::place(self).source.write().await;
+        if matches!(&*place, Source::Unreadable { .. })
+            && never
+            && self.moved_mark::<D>().await?.is_none()
+        {
+            *place = Source::Main;
+        }
+        Ok(())
+    }
+
     async fn find_domain<D: Domain>(&self, home: Option<PathBuf>) -> Result<Source> {
         let mark = self.moved_mark::<D>().await?;
         let ledger = &D::place(self).ledger;

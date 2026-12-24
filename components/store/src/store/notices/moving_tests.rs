@@ -207,3 +207,79 @@ async fn one_format_alone_moves_nothing() {
     assert!(format!("{late:#}").contains("only while the Controller starts"));
     assert_eq!(start.places().await, [DomainPlace::Main; 5]);
 }
+
+/// What a later start finds out before anything else, with the Home still closed.
+#[tokio::test]
+async fn a_start_finds_them_where_they_are() {
+    let start = Start::new().await;
+    let home = start.dir.path().join("home");
+    let floor = start.dir.path().join("floor");
+    let store = async || {
+        let file = start.dir.path().join("main.sqlite");
+        let url = format!("sqlite://{}", file.display());
+        let store = Store::connect(&url, start.dir.path().join("artifacts"));
+        store.await.unwrap()
+    };
+    let located = async || {
+        let store = store().await;
+        let found = store.locate_notices(Some(&home), Some(&floor)).await;
+        found.unwrap();
+        let places = store.notice_places().await.map(|(_, place)| place);
+        assert!(places.iter().all(|place| *place == places[0]), "{places:?}");
+        (store, places[0])
+    };
+    let call = async |store: &Store| {
+        let call = store.managed_call("a", "c").await;
+        call.map(|call| serde_json::to_value(call).unwrap())
+    };
+    let damage = |bytes: &[u8]| {
+        // Beside the open ledger, so that only a reader by its path sees it.
+        let (ledger, aside) = (home.join("home.sqlite3"), home.join("aside"));
+        std::fs::rename(&ledger, &aside).unwrap();
+        std::fs::write(&ledger, bytes).unwrap();
+    };
+    let repair = || std::fs::rename(home.join("aside"), home.join("home.sqlite3")).unwrap();
+    let broken = b"damaged".repeat(1_000);
+
+    let (first, place) = located().await;
+    assert_eq!(place, DomainPlace::Main);
+    let before = call(&first).await.unwrap();
+    assert!(before.is_object());
+    // Without a mark, a damaged ledger says something only if it can have them.
+    for (reader, expected) in [
+        (Some(ledger_format::EXPERIMENTS), DomainPlace::Main),
+        (None, DomainPlace::Main),
+        (Some(ledger_format::WORKFLOWS), DomainPlace::Unreadable),
+        (Some(0), DomainPlace::Unreadable),
+    ] {
+        match reader {
+            Some(reader) => start.reads(reader),
+            None => std::fs::remove_file(&floor).unwrap(),
+        }
+        damage(&broken);
+        let (_, place) = located().await;
+        repair();
+        assert_eq!(place, expected, "{reader:?}");
+    }
+
+    start.reads(ledger_format::WORKFLOWS);
+    let hold = start.store.hold_notices().unwrap();
+    start.moves(&hold).await.unwrap();
+    let (next, place) = located().await;
+    assert_eq!(place, DomainPlace::Home);
+    assert_eq!(call(&next).await.unwrap(), before);
+    next.connect_notice_rows(&start.ledger).await.unwrap();
+    assert_eq!(call(&next).await.unwrap(), before);
+    // Moved, so the floor does not matter any more.
+    start.reads(ledger_format::EXPERIMENTS);
+    damage(&broken);
+    let (torn, place) = located().await;
+    assert_eq!(place, DomainPlace::Unreadable);
+    let asked = call(&torn).await.unwrap_err();
+    assert!(asked.is::<crate::store::LedgerUnavailable>(), "{asked:#}");
+    repair();
+    let store = store().await;
+    store.locate_notices(None, Some(&floor)).await.unwrap();
+    let places = store.notice_places().await.map(|(_, place)| place);
+    assert_eq!(places, [DomainPlace::Lost; 5]);
+}

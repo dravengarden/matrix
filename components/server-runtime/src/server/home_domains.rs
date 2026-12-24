@@ -129,6 +129,12 @@ pub async fn connect(
             );
         }
     }
+    if let Err(error) = parts.store.connect_notice_rows(&parts.ledger).await {
+        tracing::error!(
+            error = format!("{error:#}"),
+            "calls, tasks, workflows, watches or notices are not connected to the Home"
+        );
+    }
     Some(Arc::new(HomeDomains {
         parts,
         moving: Arc::default(),
@@ -255,12 +261,18 @@ impl HomeDomains {
             let name = serde_json::to_value(domain)?;
             domains.insert(name.as_str().unwrap_or_default().to_owned(), shown);
         }
+        // They move together, and only while a Controller starts.
+        let at_start: serde_json::Map<_, _> = (self.parts.store.notice_places().await)
+            .into_iter()
+            .map(|(name, place)| (name.to_owned(), json!({ "place": place })))
+            .collect();
         Ok(json!({
             "schema": 1,
             "reader": ledger_format::READER,
             "writes": ledger_format::WRITES,
             "floor": floor,
             "domains": domains,
+            "at_start": at_start,
         }))
     }
 

@@ -2776,6 +2776,16 @@ this process may have a call, a command or a watch in hand, and the move is refu
 
 Notices of subagents and swarms move with their owners in Stage 10.
 
+**Every start looks where they are**, before the Hub reads a session
+(`locate_notices`). It moves nothing and sends nothing. Then the open Home is
+connected (`connect_notice_rows`). `matrix operator home-domains` shows the five places
+under `at_start`. As long as the host still activates releases that cannot read these
+formats, no ledger can have the rows. So a damaged ledger then does not stop calls and
+tasks, unless the main Store has the mark of a move. Afterwards it makes them
+unavailable, and nothing is taken for new.
+
+- Verified-by: `test:components/store/src/store/notices/moving_tests.rs::a_start_finds_them_where_they_are`
+
 **Open watches move as they are.** What the last Controller had only in memory is gone,
 as today: who still waits in a call, and which reminders are still in a queue. After
 the move each session with a watch gets `Resume`, once somebody has checked that both
