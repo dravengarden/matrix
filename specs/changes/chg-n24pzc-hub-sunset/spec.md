@@ -1009,13 +1009,26 @@ Slice 4 exists and Slice 5 does not:
   draft and stays one.
 - A session that came back does not move again by itself. Only an explicit command
   moves sessions, one or a counted number at a time, and it can be stopped.
-- The restore of the Hub knows which sessions are actors before it reads their first
-  row, and it neither loads nor writes them. Today `restore_hub_from_store` reads all
-  sessions, and on the way it prunes notices and withdraws reminders. Without the list
-  of owners the start stops. The tests go through the real `open_persistence` after an
-  import: a restart makes no copy of the session in the Hub, changes none of its rows
-  and sends nothing, and neither does a second one. After the return the Hub has it.
-  Tests that call the restore themselves do not count.
+- The import leaves a mark for the session in the main Store, as for a transcript:
+  "moving" before the ledger commit that decides, and "moved" after it. An actor takes
+  no command before the mark says "moved". The way back removes the mark last.
+- The restore of the Hub reads these marks before the first row of a session, and it
+  neither loads nor writes a marked one. Today `restore_hub_from_store` reads all
+  sessions, and on the way it prunes notices and withdraws reminders.
+- A ledger that cannot be read does not stop the start. Each marked session is shown
+  as unavailable, with the reason, and nothing is sent for it. All others work. Only
+  marks that cannot be read end the start, because then the main Store is broken.
+- With a readable ledger, "moving" without an actor means that the import never
+  committed: the mark goes, and the session is one of the Hub. "Moving" with an actor
+  becomes "moved". In every other case where mark and ledger disagree, such as "moved"
+  without an actor or an actor without a mark, one of the two is an older copy. The
+  session is then held, with the reason shown, until it is settled. It never comes back
+  as a session of the Hub from its old rows.
+- The tests for this go through the real `open_persistence` after an import. A restart
+  makes no copy of the session in the Hub, changes none of its rows and sends nothing,
+  and neither does a second one. After the return the Hub has it. One test has a ledger
+  that cannot be read, and one has each kind of disagreement; other sessions work in
+  both. Tests that call the restore themselves do not count.
 - The way back is proven before the first move: a crash at every step, and every
   eligible session in and out again on a private copy of the live database.
 
