@@ -12,6 +12,7 @@ use parking_lot::Mutex;
 use super::{tests::*, *};
 use crate::{
     actor_ledger::{Connection, CoreTx, WriteClass},
+    core::Status,
     model::{QueuedMessage, settings_keys as keys},
     remote_runtime::RemoteRuntime,
     session_import::StoredSession,
@@ -51,6 +52,12 @@ impl Times {
 #[derive(Debug, Default, serde::Serialize)]
 pub(super) struct Start {
     pub ms: u128,
+    /// The parts of it: compare the marks with the ledger, restore the Hub, read the
+    /// actors, and show their sessions.
+    pub marks_ms: u128,
+    pub restore_ms: u128,
+    pub actors_ms: u128,
+    pub show_ms: u128,
     /// Shown by their actors, with their queues.
     pub with_actors: usize,
     pub unavailable: usize,
@@ -94,6 +101,12 @@ pub(in crate::server) struct Report {
     differ: Counts,
     /// Failures without a reason. It has to be empty as well.
     failed: Counts,
+    /// Why, by the names in [`why`].
+    failed_because: BTreeMap<String, usize>,
+    /// What the sessions are like, see [`properties`].
+    failed_are: BTreeMap<String, usize>,
+    refused_when_tried_are: BTreeMap<String, usize>,
+    returned_are: BTreeMap<String, usize>,
     prompts_sent: usize,
     to_actor_us: Times,
     to_hub_us: Times,
@@ -105,6 +118,9 @@ pub(in crate::server) struct Report {
     took: [Vec<u128>; 2],
     #[serde(skip)]
     movable: Vec<String>,
+    /// They did not come back.
+    #[serde(skip)]
+    left_with_actors: usize,
 }
 
 impl Report {
@@ -136,6 +152,109 @@ fn at<E: Into<anyhow::Error>>(step: &'static str) -> impl FnOnce(E) -> Failed {
 fn plain(provider: &str) -> String {
     let letter = |c: char| if c.is_ascii_lowercase() { c } else { '_' };
     provider.chars().map(letter).collect()
+}
+
+/// What the code of a move says when something is wrong. Every other text stays
+/// here, because it could have something of a session.
+const KNOWN: &[&str] = &[
+    "the Store takes nothing",
+    "nobody knows what is stored",
+    "no actor has this session",
+    "nothing was exported",
+    "a prompt is still on its way",
+    "an item has no text",
+    "the records of its prompts",
+    "a peer without its session",
+    "a source without its name",
+    "an unknown origin of a prompt",
+    "a prompt without a sender",
+    "the rows cannot be read",
+    "the queue cannot be read",
+    "the queue differs",
+    "the drafts differ",
+    "the title differs",
+    "no options are stored",
+    "the options differ",
+    "the record of a prompt differs",
+    "the record of a draft's transfer differs",
+    "write the row of a returned session",
+    "write a setting of a returned session",
+    "write a prompt of a returned session",
+    "write a transfer of a returned session",
+    "the session is gone",
+    "write the mark of a moved session",
+    "write the mark of a session that moves",
+    "the main Store and the ledger do not agree about this session",
+    "the commit did not change the owner of the session",
+    "open the fence of a session",
+    "this session has no fence",
+    "close the fence of a session",
+    "this session has another fence",
+    "an actor has this session",
+    "the Hub has this session",
+    "the session has changed since",
+    "old texts are left",
+    "the texts differ",
+    "a text is missing",
+];
+
+/// The step and the reasons of a failure, all of them names in this program.
+fn why(step: &str, cause: Option<&anyhow::Error>) -> Vec<String> {
+    let Some(error) = cause else {
+        return vec![step.to_owned()];
+    };
+    if let Some(stays) = error.downcast_ref::<Stays>() {
+        let name = |reason: &Refusal| format!("{step}_refused_{}", plain(reason.name()));
+        return stays.0.iter().map(name).collect();
+    }
+    let said: Vec<_> = error.chain().map(ToString::to_string).collect();
+    let known = said.iter().find_map(|text| {
+        let setting = text.starts_with("the setting ") && text.ends_with(" differs");
+        let known = KNOWN.iter().copied().find(|known| known == text);
+        known.or(setting.then_some("a setting differs"))
+    });
+    vec![format!("{step}_{}", plain(known.unwrap_or("other")))]
+}
+
+/// What could make a difference to a move, as names and never as values.
+fn properties(stored: &StoredSession, status: Status, message_ids: usize) -> Vec<String> {
+    let some = |what: &str, count: usize| {
+        let size = match count {
+            0 => "none",
+            1 => "one",
+            2..10 => "few",
+            _ => "many",
+        };
+        format!("{what}_{size}")
+    };
+    let rows = [stored.queue(), stored.drafts()].map(Option::unwrap_or_default);
+    let timers = rows[1].iter().filter(|draft| draft.schedule.is_some());
+    let column = |name: &str| stored.columns.get(name).and_then(Value::as_str);
+    let options = column("config_preferences").is_some_and(|options| options != "{}");
+    let clears = usize::try_from(stored.clear_generation).unwrap_or(usize::MAX);
+    let mut found = vec![
+        format!("status_{}", plain(&format!("{status:?}").to_lowercase())),
+        some("message_ids", message_ids),
+        some("dispatches", stored.dispatches.len()),
+        some("queue", rows[0].len()),
+        some("drafts", rows[1].len()),
+        some("timers", timers.count()),
+        some("providers", stored.providers.len()),
+        some("clears", clears),
+        some("transfers", stored.transfers.len()),
+        some("options", usize::from(options)),
+    ];
+    let retired = stored.dispatches.iter().filter(|one| one.retired);
+    found.push(some("retired_dispatches", retired.count()));
+    for (prefix, _) in session_import::SETTINGS {
+        let name = plain(prefix.trim_end_matches(':'));
+        match stored.settings.get(*prefix) {
+            None => {}
+            Some(Value::Null) => found.push(format!("setting_null_{name}")),
+            Some(_) => found.push(format!("setting_{name}")),
+        }
+    }
+    found
 }
 
 fn count(into: &mut Counts, name: &'static str) {
@@ -286,7 +405,24 @@ async fn one(desk: &Desk, session: &str, report: &mut Report) -> Result<(), Fail
         .remove(&plain(provider))
         .unwrap_or_default();
     provider.sessions += 1;
+    let reasons = |provider: &Provider| provider.stay_when_tried.values().sum::<usize>();
+    let before = (reasons(&provider), report.moved_and_returned);
     let done = tried(desk, session, &stored, &mut provider, report).await;
+    let refused = reasons(&provider) != before.0;
+    let into = match &done {
+        Err(_) => Some(&mut report.failed_are),
+        Ok(()) if refused => Some(&mut report.refused_when_tried_are),
+        Ok(()) if report.moved_and_returned != before.1 => Some(&mut report.returned_are),
+        // It was not tried.
+        Ok(()) => None,
+    };
+    if let (Some(into), Some(info)) = (into, desk.hub.session_info(session)) {
+        let ids = |db: &_| Ok(session_import::echoes(db, session)?.len());
+        let ids = desk.host.ledger().read(ids).unwrap_or_default();
+        for name in properties(&stored, info.meta.status, ids) {
+            *into.entry(name).or_default() += 1;
+        }
+    }
     let name = stored.providers.first().map_or("none", String::as_str);
     report.providers.insert(plain(name), provider);
     done
@@ -336,7 +472,9 @@ async fn tried(
     let before = desk.main_of(session).await;
     let clock = Instant::now();
     if let Err(error) = desk.moves().to_actor(session).await {
-        let stays = error.downcast_ref::<Stays>().ok_or("move")?;
+        let Some(stays) = error.downcast_ref::<Stays>() else {
+            return Err(at("move")(error));
+        };
         for reason in &stays.0 {
             count(&mut provider.stay_when_tried, reason.name());
         }
@@ -358,7 +496,10 @@ async fn tried(
     report.message_ids += ids;
 
     let clock = Instant::now();
-    desk.moves().to_hub(session).await.map_err(at("return"))?;
+    if let Err(error) = desk.moves().to_hub(session).await {
+        report.left_with_actors += 1;
+        return Err(at("return")(error));
+    }
     report.took[1].push(clock.elapsed().as_micros());
     compare(&before, &desk.main_of(session).await, report);
     report.moved_and_returned += 1;
@@ -376,8 +517,11 @@ async fn all_at_once(desk: &Desk, copy: &Path, report: &mut Report) {
         let mark = desk.main_of(&session).await.settings.remove(TRANSCRIPT);
         desk.setting_of(&session, TRANSCRIPT, &serde_json::json!("moved"))
             .await;
-        if desk.moves().to_actor(&session).await.is_err() {
+        if let Err(error) = desk.moves().to_actor(&session).await {
             count(&mut report.failed, "second_move");
+            for name in why("second_move", Some(&error)) {
+                *report.failed_because.entry(name).or_default() += 1;
+            }
         }
         // The rest of its transcript is still in the main Store.
         if mark.is_none() {
@@ -386,7 +530,8 @@ async fn all_at_once(desk: &Desk, copy: &Path, report: &mut Report) {
     }
     report.start_with_actors = desk.start(copy).await;
     let start = &report.start_with_actors;
-    if (start.with_actors, start.unavailable) != (report.moved_and_returned, 0) {
+    let expected = report.moved_and_returned + report.left_with_actors;
+    if (start.with_actors, start.unavailable) != (expected, 0) {
         count(&mut report.failed, "start_with_actors");
     }
 }
@@ -417,6 +562,31 @@ async fn messages_are_compared_by_what_they_mean() {
     assert_eq!(compared(more, now), (1, vec![("unknown_fields", 1)]));
 }
 
+/// Nothing of a session can come into the report, whatever an error says.
+#[tokio::test]
+async fn a_report_names_only_what_this_program_knows() {
+    let said = |error: anyhow::Error| why("return", Some(&error));
+    let known = anyhow::anyhow!("sess-1 has the text x").context("the queue differs");
+    assert_eq!(said(known), ["return_the_queue_differs"]);
+    let setting = anyhow::anyhow!("the setting sess-1 differs");
+    assert_eq!(said(setting), ["return_a_setting_differs"]);
+    let stays = Stays(vec![Refusal::SettingValue("x"), Refusal::Hub("turn")]);
+    let refused = ["return_refused_setting_value", "return_refused_turn"];
+    assert_eq!(said(stays.into()), refused);
+    let secret = anyhow::anyhow!("the text of a prompt").context("sess-1");
+    assert_eq!(said(secret), ["return_other"]);
+
+    let desk = Desk::new(full()).await;
+    let stored = desk.main_of("sess-1").await;
+    desk.end().await;
+    let names = properties(&stored, Status::Running, 0);
+    let plain = |name: &String| name.chars().all(|c| c.is_ascii_lowercase() || c == '_');
+    assert!(names.iter().all(plain), "{names:?}");
+    for name in ["queue_few", "drafts_few", "timers_few", "message_ids_none"] {
+        assert!(names.iter().any(|found| found == name), "{name}: {names:?}");
+    }
+}
+
 async fn rehearse(desk: &mut Desk, copy: &Path) -> Report {
     let mut report = Report::default();
     let clock = Instant::now();
@@ -425,6 +595,9 @@ async fn rehearse(desk: &mut Desk, copy: &Path) -> Report {
         report.sessions += 1;
         if let Err(Failed { step, cause }) = one(desk, &session, &mut report).await {
             count(&mut report.failed, step);
+            for name in why(step, cause.as_ref()) {
+                *report.failed_because.entry(name).or_default() += 1;
+            }
             // Of real data the cause might say too much.
             if std::env::var_os(COPY).is_none() {
                 eprintln!("{step}: {cause:?}");

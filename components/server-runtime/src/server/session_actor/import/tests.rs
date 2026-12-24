@@ -165,17 +165,24 @@ impl Desk {
         store.runs_session_actors();
         let home = self.dir.path().join("home");
         store.settle_session_marks(Some(home)).await.unwrap();
+        let marks_ms = clock.elapsed().as_millis();
         locate(&store, copy).await;
         let (stop, stopped) = watch::channel(false);
         let (hub, writer) = hub_of(&store, stopped);
         restore_hub_from_store(&store, &hub).await.unwrap();
+        let restored = clock.elapsed().as_millis();
         let reports = Reports::new(Arc::clone(&self.host), SCOPE.to_owned(), hub.clone());
         reports.show_all().unwrap();
+        let read = clock.elapsed().as_millis();
         let awaited = hub.awaited_actors();
         let there = awaited.iter().filter(|(_, there)| *there);
         hub.admit_left_out(there.clone().map(|(session, _)| session.as_str()));
         let start = Start {
             ms: clock.elapsed().as_millis(),
+            marks_ms,
+            restore_ms: restored - marks_ms,
+            actors_ms: read - restored,
+            show_ms: clock.elapsed().as_millis() - read,
             with_actors: there.count(),
             unavailable: awaited.iter().filter(|(_, there)| !there).count(),
         };
