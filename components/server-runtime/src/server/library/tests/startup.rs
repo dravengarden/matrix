@@ -49,6 +49,9 @@ async fn a_controller_start_reads_the_library_where_it_is() {
     let main = Connection::open(dir.join("main.sqlite")).unwrap();
     let trashed = "UPDATE sessions SET trashed_at_ms=1 WHERE id='f'";
     assert_eq!(main.execute(trashed, []).unwrap(), 1);
+    // A real start refuses running sessions without an account.
+    main.execute("UPDATE sessions SET status='exited'", [])
+        .unwrap();
     drop(main);
 
     // A real start refuses a format that it does not read. The library has only

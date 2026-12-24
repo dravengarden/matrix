@@ -10,6 +10,7 @@ use super::{
 };
 use crate::{
     core_security::ControllerLock,
+    ledger_format::LedgerState,
     plugin_dir::PluginDir,
     server::{
         RuntimeHealth, open_persistence, persistence_lifetime::PersistenceLifetime,
@@ -47,7 +48,7 @@ async fn start(dir: &Path) -> Controller {
 /// provisional number yet, so give the ledger one of this release.
 fn readable(dir: &Path) {
     let ledger = state(dir).join("home.sqlite3");
-    if ledger.exists() {
+    if ledger.exists() && ledger_format::inspect(&state(dir)) != LedgerState::Unused {
         let lower = "UPDATE ledger_use SET reader=min(reader,?)";
         let ledger = Connection::open(ledger).unwrap();
         ledger.execute(lower, [ledger_format::READER]).unwrap();
