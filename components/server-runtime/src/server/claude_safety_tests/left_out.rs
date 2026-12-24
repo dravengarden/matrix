@@ -40,6 +40,8 @@ async fn nothing_happened(controller: &HubController, machine: &Machine, gate: &
         assert_eq!(controller.seen(session, session), (1, 0, 0), "{why}");
         assert_eq!(wait_of(controller, session), None, "{session}, {why}");
     }
+    let left = gate.all_left();
+    assert_eq!(left.len(), SESSIONS.len(), "{left:?}, {why}");
     assert!(wait_of(controller, WAITS).is_some(), "{why}");
     assert_eq!(machine.delivered(), [], "{why}");
     assert!(machine.asked_to_start().is_empty(), "{why}");
@@ -98,6 +100,8 @@ async fn a_refused_launch_is_not_a_failed_worker() {
         assert_eq!(supervisor.recycle_session(session), refused);
         assert_eq!(supervisor.wake_for_queued_prompt(session), refused);
         hub.context_state_changed(session);
+        hub.set_paused(session, false);
+        hub.drain_now(session, &RequestCaller::Person);
     }
     tokio::time::sleep(ROUNDS).await;
     nothing_happened(&controller, &machine, &gate, "asked again").await;
