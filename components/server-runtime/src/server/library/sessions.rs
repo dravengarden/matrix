@@ -135,6 +135,9 @@ impl Sessions<'_> {
         let ledger = home.ledger().await.context("the Home has no ledger")?;
         let library = commands(home);
         for left in ledger.read(documents::transfers)? {
+            if self.hub.is_left_out(&left.session) {
+                continue;
+            }
             let answered = async {
                 transfers::held(self.store, &left.session).await?;
                 self.ask(&left.session, &left.id).await
@@ -155,6 +158,9 @@ impl Sessions<'_> {
             open.extend(actors.open_transfers()?);
         }
         for (session, transfer) in open {
+            if self.hub.is_left_out(&session) {
+                continue;
+            }
             transfers::readable(&session, self.end(&session, &transfer).await)?;
         }
         Ok(())

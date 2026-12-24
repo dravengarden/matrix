@@ -28,11 +28,14 @@ const NO_OPEN_DRAFT_TRANSFER: &str = " AND NOT EXISTS (SELECT 1 FROM session_dra
      WHERE transfer.session_id = sessions.id AND transfer.ended_at_ms IS NULL)";
 
 /// Every purge guard: no session-owned work blocks purge and no Agent
-/// Provider Plugin uninstall is unfinished, and no draft is on its way
-/// (alias-correlated on `sessions`).
+/// Provider Plugin uninstall is unfinished, no draft is on its way, and no actor
+/// may have the session (alias-correlated on `sessions`).
 #[must_use]
 pub(in crate::store) fn work_purge_guards() -> String {
-    format!("{NO_PURGE_BLOCKING_WORK}{NO_PENDING_PLUGIN_UNINSTALL}{NO_OPEN_DRAFT_TRANSFER}")
+    let no_mark = super::session_marks::NO_MARK;
+    format!(
+        "{NO_PURGE_BLOCKING_WORK}{NO_PENDING_PLUGIN_UNINSTALL}{NO_OPEN_DRAFT_TRANSFER}{no_mark}"
+    )
 }
 
 /// `$1` session id: some session-owned work blocks Trash.

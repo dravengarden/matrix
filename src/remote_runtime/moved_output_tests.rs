@@ -510,3 +510,22 @@ async fn no_idle_worker_is_put_to_sleep_during_a_pause() {
     supervisor.hibernate_session("old").unwrap();
     assert!(world.runtime.hibernation_pending("old"));
 }
+
+/// Its worker keeps what it says until a Controller has the session again.
+#[tokio::test]
+async fn output_of_a_session_that_was_left_out_is_not_acknowledged() {
+    let mut world = world();
+    let reason = "the ledger cannot be read".to_owned();
+    let mark = crate::core::SessionMark::Unavailable(reason);
+    world.hub.leave_out("left", None, mark);
+    world.event("left", "w", 1).await;
+    assert!(world.written().is_empty());
+    assert!(world.acknowledged().is_empty());
+    assert!(!super::inventory::command_admitted(
+        &world.runtime.shared,
+        "left"
+    ));
+    // The others go on.
+    world.event("old", "w", 1).await;
+    assert_eq!(world.acknowledged(), [1]);
+}

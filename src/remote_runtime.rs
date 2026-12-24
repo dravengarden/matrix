@@ -2434,13 +2434,12 @@ fn acknowledge_pending_ensure_from_snapshot(shared: &Shared, worker: &WorkerSnap
     }
 }
 
-/// A known session placed on a different runtime Machine than this connection.
-/// `meta.machine_id` is the runtime Machine, also when execution is elsewhere.
+/// A known session placed on a different runtime Machine than this connection,
+/// or one that this Controller left out at its start. `meta.machine_id` is the
+/// runtime Machine, also when execution is elsewhere.
 fn foreign_session(shared: &Shared, session_id: &str) -> bool {
-    shared
-        .machine_id
-        .as_deref()
-        .is_some_and(|machine| shared.hub.session_runs_elsewhere(session_id, machine))
+    let elsewhere = |machine| shared.hub.session_runs_elsewhere(session_id, machine);
+    shared.hub.is_left_out(session_id) || shared.machine_id.as_deref().is_some_and(elsewhere)
 }
 
 fn reject_foreign_frame(shared: &Shared, session_id: &str, frame: &str) {
@@ -2448,7 +2447,7 @@ fn reject_foreign_frame(shared: &Shared, session_id: &str, frame: &str) {
         machine = shared.machine_id.as_deref().unwrap_or_default(),
         session = %session_id,
         frame,
-        "Machine frame names another Machine's session; dropped"
+        "Machine frame names a session of another Machine, or one that is unavailable; dropped"
     );
 }
 

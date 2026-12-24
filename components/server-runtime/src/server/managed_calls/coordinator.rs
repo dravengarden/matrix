@@ -1397,7 +1397,7 @@ async fn reap_expired_children(state: &Arc<AppState>) {
         let Some((parent, _)) = child_location(&meta) else {
             continue;
         };
-        let orphaned = state.hub.session_info(&parent).is_none();
+        let orphaned = state.hub.session_is_gone(&parent);
         let retiring = state.managed_calls.retiring.lock().contains(&meta.id);
         if !retiring && !orphaned {
             // Cheap prefilter; retire_child rechecks under the fence.

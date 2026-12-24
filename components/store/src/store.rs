@@ -119,6 +119,7 @@ pub mod session_dimensions;
 pub mod session_export;
 pub mod session_fence;
 pub mod session_lineage;
+pub mod session_marks;
 mod session_metadata;
 pub mod session_mutation;
 pub mod session_pinned_docs;
