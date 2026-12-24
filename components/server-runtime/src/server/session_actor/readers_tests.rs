@@ -59,6 +59,7 @@ const OWN: &[(&str, Why, &str)] = &[
     ("src/core/hub_actor_rows.rs", Theirs, "all all_mut complete shape show_actor_rows actor_rows actor_drafts_for_fork actor_offers_next actor_item first_queued"),
     ("src/core/hub_actor_evidence.rs", Slot, "holds_slot compare_actor"),
     ("src/core/hub_actor_sessions.rs", Asks, "waiting has_in_queue schedules"),
+    ("src/core/hub_actor_settings.rs", Slot, "discard_flight"),
     ("src/core/hub_config.rs", Display, "display_config_options set_dormant_config_choices"),
     ("src/core/hub_dispatch_origin.rs", Asks, "is_cmid_parked_or_fenced"),
     ("src/core/hub_dispatch_origin.rs", Restore, "arm_restored_dispatches"),
