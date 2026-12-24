@@ -20,11 +20,12 @@ pub(in crate::store) use approvals::{
 };
 pub use notice_delivery::{
     CallNoticeDelivery, DispatchClaim, ECHO_UNREADABLE, LegacyAdoptionOutcome, NoticeClaimRelease,
-    NoticeDeliveryState, NoticeEchoEvidence, completion_id_for_call, is_completed_turn_stop_reason,
+    NoticeDeliveryState, NoticeEchoEvidence, NoticeSteps, completion_id_for_call,
+    is_completed_turn_stop_reason,
 };
 pub(in crate::store) use notice_delivery::{
-    clear_calls_on_transcript_clear_pg, clear_calls_on_transcript_clear_sqlite, project_events_pg,
-    project_events_sqlite,
+    clear_calls_on_transcript_clear_pg, clear_calls_on_transcript_clear_sqlite,
+    echo_origin_compatible, kind_key, kind_table, project_events_pg, project_events_sqlite,
 };
 pub use peer_approval_notices::{
     ApprovalNoticeOutcome, ApprovalNoticeRecord, IrrecoverableReason, NewPeerNotice,

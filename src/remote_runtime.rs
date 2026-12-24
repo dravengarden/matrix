@@ -1987,6 +1987,7 @@ async fn connection_manager(
         shared.sent.lock().clear();
         shared.sent_ensure_versions.lock().clear();
         shared.accepted_reset_ensure_versions.lock().clear();
+        paused_output::connected_anew(&shared);
         if let Err(error) =
             Box::pin(connected(&shared, reader, writer, buffered, &mut notify_rx)).await
         {

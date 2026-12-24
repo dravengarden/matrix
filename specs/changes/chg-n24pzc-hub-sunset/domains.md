@@ -649,12 +649,10 @@ the catalog is served is in `spec.md`, "Moving the catalog".
    have to confirm that. The release must have the repair that waits for the owner's
    actor (`a_change_whose_caller_has_gone_reaches_the_copy`), because it is also the
    release that a rollback selects.
-2. **Claude.** The catalog moves as a whole, with the Agents of Claude. Its move waits
-   for Stage 8, or for a decision of the owner to do it earlier.
-3. **A restore.** Not tested: a main Store and a ledger from different backups. The
-   ledger decides. If it is the older one, the repair removes newer Agents from the
-   copy, or fails where a session refers to them, and then what needs the copy is
-   refused. Needed: a test for both orders, and the steps for a person.
+2. **Claude.** The catalog moves as a whole, with the Agents of Claude, and is not
+   split. Its move waits for Stage 8.
+3. **A restore.** The reader release must have the refusal of
+   [After a restore](#after-a-restore), because a rollback selects it too.
 4. **An alarm.** A copy that cannot be repaired, and a profile that does not follow its
    defaults, are only lines in the journal. A signal needs the approval of the owner.
 5. **PostgreSQL.** The tests with a moved catalog have to pass there too.
@@ -761,7 +759,75 @@ command. In addition:
 | `the copy of the catalog is not up to date` in the journal | The repair failed. Each use tries again and is refused until it succeeds | Report the error beside it. Do not go back: that needs the repair too |
 | `Session policy unavailable` at a prompt | The catalog could not be read. The prompt stays in the queue and is not sent by itself | Find the cause first. Then a person sends it |
 | `unreadable` | The ledger cannot be read now. Everything that needs the catalog is refused | Wait and read the status again. If it stays, report the error of the journal |
-| `lost` | The mark says moved, and the ledger has no catalog. The copy never answers for it | Stop. A person finds the ledger |
+| `lost` | The mark says moved, and the ledger has no catalog. The copy never answers for it | Stop. A person finds the ledger, see [After a restore](#after-a-restore) |
+| `catalog_differs_after_restore` | The main Store and the ledger are from different times | See [After a restore](#after-a-restore) |
+
+### After a restore
+
+The main Store and the ledger can come from different times, even in one backup, which
+copies the main Store first. The ledger commits every change first. In the same commit
+it remembers the ID of the write and a digest of all rows of the owner after it, for the
+last 256 writes of each owner (`core_catalog_past`). The main Store has the ID of the
+last write it knows, in a row beside the mark of the move.
+
+**The main Store is only older** if the ledger remembers that write with the digest of
+the rows in the main Store. Then nothing in the catalog is lost by following the ledger,
+and the start does so without a person. The digest alone would not do: rows can be equal
+to an earlier state and still be newer. No session may be bound to an Agent that is
+missing in the ledger or means something else there.
+
+**Anything else is refused**: the ledger is older, a copy is older than all remembered
+writes or from before the move, or one of them was changed by hand. Then there is no
+Agent, no new session, no prompt and no edit, and nothing is repaired
+(`home/restored.rs`). A prompt shows `catalog_differs_after_restore` and stays in the
+queue. No later start and no choice sends it.
+
+**What a restore of the main Store loses, as today.** Journal rows and approvals of
+Portolan and the folder defaults of a replacement are in the main Store. The ledger has
+them only until the main Store has committed them. An older main Store lacks those of
+all later changes, although it gets the Agents back. They are gone with the restore.
+
+`file_origin.rs` tells which file was restored, and from which backup. It does not
+decide: it sees the ledger only once the Home opens, which is after the sessions are
+restored, and it cannot see a copy that is put back before the next start.
+
+If it was refused, `$M home-domains` shows a `difference` for the catalog:
+
+| Field | Meaning |
+| --- | --- |
+| `files` | What `file_origin` found: `restored`, its cause, the backup and its time |
+| `home.loses`, `main.loses` | What is gone if this side goes on: `agents` by name, `newer_revisions_of` an Agent, the number of `rows`, and `bound_sessions` whose Agent this side lacks or defines differently |
+| `accept` | Stands for exactly these rows. The choice has to repeat it |
+
+What to do:
+
+1. If both sides lose something, restore both files from the same backup set and start
+   again. That is always the safest choice.
+2. If one side loses nothing, go on with it:
+   `$M home-domains --domain catalog --to home --accept <accept>`, or `--to main`. With
+   `main` the catalog is in the main Store afterwards and can move again later.
+3. A side with `bound_sessions` above 0 is refused. Otherwise a session could start
+   with another Agent or with other rights than it had.
+4. Afterwards read the Agents, and send the waiting prompts by hand.
+
+If the ledger is from before the move, the catalog is `lost`. The difference then only
+has the number of rows in the main Store. First look for the right ledger. `--to main`
+goes on with the copy, which can lack the very last change.
+
+In a debug build the first of these tests needs more than 1.5 MB of stack; a test
+thread has 2 MB. It is a deep call, not a recursion. A stack overflow there means
+that a large future came back: `Box::pin` it.
+
+- Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored.rs::an_older_ledger_takes_no_agent_away`
+- Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored.rs::an_older_main_store_gets_the_newer_agents_back`
+- Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored.rs::an_edit_between_the_two_copies_of_a_backup_needs_no_person`
+- Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored.rs::a_copy_older_than_all_remembered_writes_asks_a_person`
+- Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored.rs::the_same_rows_at_a_later_time_are_not_taken_for_older`
+- Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored.rs::a_main_store_from_before_the_move_asks_a_person`
+- Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored.rs::an_agent_without_sessions_is_lost_only_by_choice`
+- Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored.rs::a_ledger_from_before_the_move_is_lost_until_a_person_chooses`
+- Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored.rs::both_files_from_one_backup_belong_together`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/launch.rs::a_session_whose_agent_the_restored_ledger_lacks_sends_nothing`
 
 ## Slices
 

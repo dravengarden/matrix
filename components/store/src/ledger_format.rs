@@ -49,6 +49,13 @@ pub const CATALOG: u32 = 10;
 pub const TRANSCRIPTS: u32 = 11;
 // 12 is for the folders, places, drafts and Trash of the library, 13 for
 // sessions that are actors.
+/// Settled notices of calls, commands, workflows, watches and approvals are in
+/// the ledger, and new ones are written there only.
+pub const NOTICES: u32 = 14;
+/// New watches are kept by the actor of the session that waits.
+pub const WATCHES: u32 = 15;
+// 16 is for background commands and browsers (`task:<id>`), 17 for calls, 18
+// for workflows.
 
 /// The newest format this release reads.
 pub const READER: u32 = EXPERIMENTS;

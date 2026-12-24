@@ -407,6 +407,11 @@ another release writes it.
 | 11 | Transcripts | 6 |
 | 12 | Library: folders, places, draft documents, Trash | 7 |
 | 13 | Sessions are actors | 7 |
+| 14 | Notices of calls, commands, workflows, watches and approvals | 9 |
+| 15 | New watches | 9 |
+| 16 | Reserved: background commands and browsers | 9 |
+| 17 | Reserved: calls | 9 |
+| 18 | Reserved: workflows | 9 |
 
 | Situation | Way back |
 | --- | --- |
@@ -577,7 +582,8 @@ refused. The pause ends by itself:
    applied.
 2. The Controller sends `Frame::Replay` for this session. Its worker repeats what
    is not acknowledged. The request is repeated after 15 seconds, then less often,
-   down to every four minutes.
+   down to every four minutes. With a new connection it goes out at once and the
+   waits begin anew, so a loss is told about 30 seconds after it at the latest.
 3. The missed events were taken. The session goes on under the usual rules, one
    after the other when several come back.
 
@@ -609,6 +615,20 @@ it for an update or a new login. Its pins count as unknown, so whatever looks fo
 an idle worker passes it by and does not try again and again. A person who asks
 gets the reason. A new login reaches the worker with its next prompt. A reset by a
 person still stops it.
+
+**A restart of the Controller during a pause.** `session_output_pause:<id>` in
+`settings` names the workers with missed events, each with the first one. It is
+written when the pause begins, or misses another worker. The start restores the
+pause from it, so the session sends nothing, and the rules above end it: a worker
+that lives says how far it is and repeats everything, and a loss is told. When
+the worker is gone nobody knows what came after the first missed event, so the
+line is written even if the ledger has that one. It can be wrong in one case: the
+Controller crashes after a pause ended and before the mark is removed, and the
+worker is gone by the next start. The mark goes only after a
+barrier of the session, so the line or the missing rows are stored first; after
+that the queue goes on. After a crash in between the line is not written again.
+The mark is in the main Store. When that fails together with the ledger, or the
+Controller crashes before the mark is committed, a loss is not told.
 
 A burst may hold up the connection for about two seconds before its session is
 paused, so that a ledger that works never causes a pause in practice.
@@ -684,11 +704,17 @@ with its history.
 - Verified-by: `test:src/remote_runtime/moved_output_tests.rs::a_full_store_queue_loses_no_row`
 - Verified-by: `test:src/remote_runtime/moved_output_tests.rs::output_lost_with_its_worker_is_told_and_no_prompt_leaves_by_itself`
 - Verified-by: `test:src/remote_runtime/moved_output_tests.rs::a_worker_that_may_have_its_events_is_not_given_up`
+- Verified-by: `test:src/remote_runtime/moved_output_tests.rs::a_new_connection_asks_at_once_and_soon_tells_a_loss`
 - Verified-by: `test:src/remote_runtime/moved_output_tests.rs::no_idle_worker_is_put_to_sleep_during_a_pause`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::the_output_of_an_agent_that_ended_in_an_outage_is_requested`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::output_lost_with_its_worker_is_told_once_and_the_queue_waits`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::output_lost_with_its_worker_is_told_without_a_new_connection`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::nothing_stops_the_worker_of_a_paused_session_or_keeps_trying`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::output_lost_during_a_restart_is_told_once`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::a_pause_goes_on_after_a_restart_and_ends_with_the_output`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::a_pause_waits_for_the_history_and_ends_with_the_output`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::a_pause_waits_for_the_history_and_then_tells_the_loss`
+- Verified-by: `test:src/remote_runtime/moved_output_tests.rs::a_pause_that_comes_back_is_told_once_and_needs_a_missing_event`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::an_outage_longer_than_the_limits_ends_by_itself`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::an_older_machine_sends_the_missed_output_when_it_connects`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/moved_session.rs::a_prompt_returned_in_an_outage_is_sent_once_after_it`
@@ -1993,7 +2019,9 @@ If the process ends or the commit fails between 2 and 3, the ledger decides. The
 start, or the next use of the copy, makes the copy equal and records the journal once.
 A caller that goes away does not stop its actor, so the repair first passes a command
 through the lane of that owner's actor and reads the ledger after it. A copy that
-differs refuses one change and is repaired by the next use.
+differs refuses one change and is repaired by the next use. At a start, a copy that is not
+an earlier state of this ledger is not repaired but refused, see "After a restore" in
+`domains.md`.
 Changes of the catalog run one at a time. A change that alters no row stays in the
 main Store.
 
@@ -2462,6 +2490,77 @@ queue a notice that the actor has sent.
   once, only the actor's side changes its row, and the Hub queues nothing. The
   test needs the owner table of the session actor and is written with it.
 
+##### The actor `notices:<session>`
+
+Built, and not in use: no Home has it, and no release reads or writes formats 14
+and 15 yet. The code is `components/server-runtime/src/server/notice_actor.rs`
+with `notice_actor/`, and the rows are `components/store/src/store/notices/`.
+
+It is an actor of its own and not a part of `session:<id>`. The session decides
+when its agent gets a notice. This actor keeps what became of it, and the watches.
+So the rules of the session stay as they are, and this one can move first.
+
+- **It cannot prompt.** It has no effects. A notice is one message to the session.
+  The same message goes out again only after the session said that it did not take
+  it (`reserved`, `closing`), under the same operation ID.
+- **Uncertain stays uncertain.** `unconfirmed` ends as `dispatch_unconfirmed`. Only
+  a later row of the transcript changes that, and nothing sends it again.
+- **Rows of the transcript** come in order and without a gap. A row that comes
+  twice changes nothing. A question about older rows changes nothing until it is
+  answered.
+- **Taken back.** A result that was read, or a reminder that is wrong now, ends
+  only when the session says that it had not sent the notice.
+- **Watches.** Whoever looks at the target says what it saw. The actor keeps the
+  watch, the results that wait for others, the reminders, the end after a day and
+  the limit of 256. Only a new watch is refused at the limit. One that moves
+  between sessions always arrives. A notice and the end of its watches are one commit. The rules
+  for waves are shared with the tasks of today (`notice_actor/wave.rs`).
+- **A replaced session** hands its open watches over by message. If the new one is
+  gone, the watch comes back.
+
+What moves:
+
+| Format | Moves | Refused while | Afterwards the main Store |
+| --- | --- | --- | --- |
+| 14 | All settled notices of the five kinds, with every column | One is `enqueued`, `accepted` or `pending_sync` | Takes no new row and no change |
+| 15 | Nothing. Old watches end where they are | | Takes no new watch. Old ones change and end |
+
+Notices of subagents and swarms move with their owners in Stage 10.
+
+Before either is switched on:
+
+1. The session's side: it takes `Tell` and `Untell` as messages, answers them, and
+   reports later states. The messages are `Message` and `Report` in
+   `notice_actor.rs`. It also takes `Lease`, `Keep`, `Cleanup` and `End` as
+   messages, and nobody waits for those answers. This needs Slice 3 of the session
+   actor.
+2. Calls, commands, workflows and watches that are still rows of the main Store
+   give their notices to this actor. Otherwise their last commit is refused.
+3. The readers of the old tables, and the check of `notice_closed`, read the
+   ledger.
+4. Notices that a replaced session never got go to the new one. Today
+   `peer_notices/handoff.rs::relay_notices` does this. The actor does not yet.
+5. For format 14, a private read-only proof on the live Store that no ID occurs
+   twice, with counts only. In the ledger one key spans the five old tables: the
+   notice ID everywhere, and the delivery ID within a session. A duplicate would
+   fail the import, which leaves the notices in the main Store.
+6. A failed first start is still tidied up through the Hub
+   (`note_startup_failure_cleanup`). Whoever gives the result arms it, as today.
+
+- Verified-by: `test:components/store/src/transcript/tests/notices.rs::the_rules_settle_the_notices_as_the_main_store_does`
+- Verified-by: `test:components/server-runtime/src/server/notice_actor/tests.rs::an_answer_means_the_same_as_in_the_main_store`
+- Verified-by: `test:components/server-runtime/src/server/notice_actor/tests.rs::a_state_means_the_same_as_in_the_main_store`
+- Verified-by: `test:components/server-runtime/src/server/notice_actor/tests.rs::a_withdrawal_ends_as_in_the_main_store`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices.rs::no_order_sends_a_notice_twice`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices.rs::the_transcript_is_read_without_a_gap`
+- Verified-by: `test:components/server-runtime/src/server/peer_notices/wave.rs::the_actor_makes_the_same_waves`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices.rs::a_result_is_told_once`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices.rs::time_ends_what_waits`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices.rs::an_idle_target_is_told_once`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices.rs::a_watch_is_not_lost_on_its_way`
+- Verified-by: `test:components/store/src/store/notices/ledger_tests.rs::settled_notices_move_with_every_column`
+- Verified-by: `test:components/store/src/store/notices/watch_tests.rs::old_watches_end_in_the_main_store_and_new_ones_do_not_begin_there`
+
 #### Crash points
 
 | The Controller stops after | State | What a start does |
@@ -2571,8 +2670,8 @@ pure function that the old code calls, and compares both on random input.
 
 ### Moving accounts, auth and Machines
 
-Design only. Nothing here is built, and nothing moves before Stage 8. Every
-statement with file and line is in `inventory.md`, "Accounts, auth and Machines:
+Nothing moves before Stage 8. The first steps of the order below are built,
+without a change of behavior. Every statement with file and line is in `inventory.md`, "Accounts, auth and Machines:
 writers and readers". Rows are counts from the live database of 2026-12-23.
 
 These domains are **Core records**, not Packs: a Pack must not decide who may use
@@ -2626,7 +2725,7 @@ step of this plan reads them.
 | **Commands, subagents, workflows.** Lock the registry and refuse if the account is not available | `child_capacity.rs:140-230`, `background_commands/queries.rs:276-305` | `Accounts::admit(tx, account)`: the same pure decision on Core rows, called in the commit of the caller's actor |
 | **Account hold.** Control, revision and stop fences | `account_controls.rs:241,291` | One Core commit with the same rows |
 | **Quota outage.** The limit is a control; parked sessions wait on the cache, not in SQL | `SA/controls/quota.rs`, `SA/controls/dispatch.rs`, `RT/quota_actor.rs` | The control stays Core. `quota` gets a copy by message in the same commit and may only add a refusal |
-| **Usage ingest.** Checks that the Machine is not revoked and its connection epoch is current, stores events and watermark, then acknowledges | `RT/machine_events/usage_batch.rs`, `usage_ingest.rs:76`, `sqlite.rs:5609` | One `Stream` commit with the same check. Acknowledged only after it |
+| **Usage ingest.** Checks that the Machine is not revoked and its connection epoch is current, stores events and watermark, then acknowledges | `RT/machine_events/usage_batch.rs`, `store/usage/ingest.rs`, `store/usage/sqlite.rs` | One `Stream` commit with the same check. Acknowledged only after it |
 | **Enrolment.** Consumes the token and writes the Machine | `sqlite/machine_status.rs`, `RT/machine_api.rs`, `RT/machine_handshake.rs:321` | One Core commit |
 | **Machine revocation.** Machine and its tokens | `sqlite/machine_status.rs` | One Core commit under the gates of its accounts. The link is closed after it, as now |
 | **Account revocation.** Registry, receipt, logins, grants, shares; reads sessions, agents and placements | `provider_accounts.rs:506-640` | Gate alone, generation raised in one commit, gate released. Stops are effects |
@@ -2758,13 +2857,34 @@ today as well. Therefore all Claude accounts start held after a restore, see
 1. Write down today's answers as tests, and take the decisions out of the SQL as
    pure functions (hold, outage, placement). No move, no change.
 2. One source for each domain: main tables, ledger, or **lost**. A test names the
-   files that may contain the SQL. The other domains call its functions.
+   files that may contain the SQL. The other domains call its functions. The
+   slices, in this order, each on the main tables only:
+
+   | Slice | Source | State |
+   | --- | --- | --- |
+   | Usage: events, producers, execution Machines | `store/usage/` | Built |
+   | Machines: reads and status writes. Enrolment, revocation and the binding of the encryption key stay as they are | `store/machines/` | Built |
+   | Admission policy and tool grants | — | Next |
+   | Auth and push subscriptions | — | Needs `auth.sqlite3` |
+   | Registry, then holds and fences, then reset schedules | — | Last, as a whole: the registry is one document per owner, with the Claude accounts in it |
+
+   Some statements on `machines` stay where they are, because they belong to a
+   transaction of another domain: the accounts lock the row and check the key, the
+   Plugin journal and usage compare the epoch, a session writes the reserved local
+   Machine. The test in `store/machines.rs` names these files. They change with
+   their own domain.
+
+   The collector of Claude usage has to give the same results before and after each
+   slice (decided by the owner). What it sends and shows is recorded in
+   `usage/native_target_tests/collected.json`. The diagnostic views of PostgreSQL
+   still join usage with other tables in `store.rs`; they end with PostgreSQL in
+   Stage 11.
 3. Core tables, import and comparison, not connected. Generation and gate, first
    used by moved sessions of other providers next to the old protected write.
 4. A release that reads the new format. Then the host records the floor.
 5. After Stage 8, each at a person's request, each its own commit with its own
    record of the move, and with some days in between:
-   1. **C**, usage and Machines. No rule about accounts changes. It uses the barrier
+   1. **C**, usage and Machines, after the last session. No rule about accounts changes. It uses the barrier
       first, where a mistake cannot open an account.
    2. **A**, the registry.
    3. **B**, hold and fences. One row, compared by eye as well.
@@ -3054,12 +3174,6 @@ queries that still go to `events` directly. A session that uses or used
 - The same Machines answer a request for a worker that they do not have with the
   session's current snapshot (same branch). Without that, a worker whose process
   dies during a pause keeps its session paused until the Machine connects again.
-- Before any session moves: when the Controller restarts during a pause and the
-  worker is gone, nobody knows that events are missing. A running turn is shown as
-  cut off by the restart; the loss itself is not told. The smallest way is a mark
-  in `settings` with the missed worker epochs, written when a pause begins and
-  removed when it ends. The next start restores the pause from it, and the usual
-  rules end it or write the line. With a crash test.
 - Clear, fork and paging over the lineage in the ledger.
 - No session moves with a Controller from before the pause (batch 18 and older):
   there a large replay can overrun the store queue, and the lost row holds the

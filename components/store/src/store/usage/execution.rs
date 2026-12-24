@@ -1,6 +1,6 @@
 //! Account usage placement has its own durable owner, separate from auth settings.
 
-use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
+use super::super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
 use crate::store::observed_sql as sql;
 use anyhow::Result;
 use std::collections::BTreeMap;
