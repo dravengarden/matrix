@@ -186,8 +186,28 @@ async fn give_text(controller: &HubController, rule: Rule, text: Option<(String,
     assert!(matches!(said, Answer::Done { .. }), "{said:?}");
 }
 
+/// Why a release without the actors of sessions does not start here.
+async fn refused(dir: &Path) -> String {
+    let args = args(dir);
+    let plugins = PluginDir::open(&args.data_dir).unwrap();
+    let auth = provider_accounts::retirement::open_provider_auth(&args.data_dir).unwrap();
+    let health = Arc::new(RuntimeHealth::default());
+    let mut lifetime = PersistenceLifetime::default();
+    let opened = open_persistence(
+        &args,
+        None,
+        &plugins,
+        (SERVICE, &auth),
+        None,
+        &health,
+        &mut lifetime,
+    );
+    let error = Box::pin(opened).await.err().expect("it does not start");
+    format!("{error:#}")
+}
+
 /// Its actor has the session, over restarts of every kind. A release without
-/// actors leaves it alone. It comes back with what the actor made of it.
+/// actors does not start at all. It comes back with what the actor made of it.
 #[test]
 fn a_session_stays_with_its_actor_over_restarts_and_comes_back() {
     let directory = tempfile::tempdir().unwrap();
@@ -221,12 +241,9 @@ fn a_session_stays_with_its_actor_over_restarts_and_comes_back() {
     }
     gone(dir);
     process(async {
-        let controller = serve(dir, &machine, true).await;
-        let hub = controller.hub();
-        assert!(hub.is_left_out(MOVED) && hub.session_info(MOVED).is_none());
-        assert!(hub.session_info(OTHER).is_some());
+        let refused = refused(dir).await;
+        assert!(refused.contains("cannot read the Home ledger"), "{refused}");
         nothing_leaves(&machine, 0).await;
-        controller.end(End::Release).await;
     });
     assert_eq!(stored(dir), old);
     gone(dir);
@@ -364,7 +381,7 @@ async fn move_draft(controller: &HubController, from: &str, to: &str) -> bool {
 fn a_draft_waits_for_the_end_of_a_turn_and_then_moves_in_the_hub() {
     let directory = tempfile::tempdir().unwrap();
     let (dir, machine) = (directory.path(), Machine::default());
-    process(seeded(dir, &machine));
+    process(seeded_on(dir, &machine, None));
     process(prepared(dir, &machine, false));
     let here = [Vec::new(), vec!["draft".to_owned()]];
     let nothing: [Vec<String>; 2] = Default::default();
@@ -601,7 +618,11 @@ fn a_session_whose_actor_cannot_be_read_is_unavailable_and_the_others_work() {
         let hub = controller.hub();
         let reason = hub.left_out_reason(MOVED).unwrap();
         assert!(reason.contains("cannot be read"), "{reason}");
-        assert!(hub.is_left_out(MOVED) && hub.session_info(MOVED).is_none());
+        assert!(hub.is_left_out(MOVED) && !hub.is_absent(MOVED));
+        // People see it once, with the reason.
+        let shown = hub.session_list_for_client(|_| true).into_iter();
+        let why = (shown.filter(|meta| meta.id == MOVED)).map(|meta| meta.history_unavailable);
+        assert_eq!(why.collect::<Vec<_>>(), [Some(reason)]);
         controller.submit(MOVED, "refused", "refused").await;
         controller.submit(OTHER, "other", "other").await;
         let sent = machine.wait_for(1).await;
@@ -643,7 +664,7 @@ fn a_session_with_its_actor_still_gets_the_release_that_it_waits_for() {
         let hub = controller.hub();
         shifts(&controller, dir, "home").await;
         submit(&controller, "turn").await;
-        assert!(machine.wait_for(1).await);
+        assert!(machine.wait_for(1).await, "{}", controller.explain().await);
         hub.set_provider_update_when_idle(MOVED, true);
         assert!(repin(&controller).is_err(), "a turn runs");
         assert!(hub.store_barrier().unwrap().await.unwrap().unwrap());
