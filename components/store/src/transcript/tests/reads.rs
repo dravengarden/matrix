@@ -1,18 +1,20 @@
 //! Reading a transcript through [`crate::store::transcripts`], before and after
 //! its session moves.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use serde_json::{Value, json};
 
 use super::import::{Old, gate, small};
-use super::{directory, open_home};
+use super::{directory, open_home, text};
 use crate::actor_ledger::Ledger;
 use crate::ledger_format::TRANSCRIPTS;
-use crate::store::Store;
+use crate::model::Envelope;
 use crate::store::fixtures::session;
 use crate::store::transcript_source::{ANTHROPIC, MOVABLE};
 use crate::store::transcripts::{Find, Kind, Order, Outline, Row, Transcript, Within};
+use crate::store::{RestoreTail, Store};
 use crate::transcript::import::{Handover, Moving, copy, finish};
 
 /// What the read interface has to say about a row without its content.
@@ -74,6 +76,7 @@ async fn ask(rows: &mut Transcript<'_>) -> String {
                         order,
                         limit: 7,
                         bytes: usize::MAX,
+                        row_bytes: 0,
                     };
                     let expected = expected(&whole, &find);
                     assert_eq!(rows.find(&find).await.unwrap(), expected, "{find:?}");
@@ -335,6 +338,35 @@ async fn a_start_learns_the_same_about_a_moved_session() {
 
 /// Neither a damaged row nor a lost ledger stops the start, or shows a moved
 /// session with the old rows.
+/// Escaped text is longer in the row than in memory, so the size of the rows
+/// decides where the tail begins, and not the one that is counted later.
+#[tokio::test]
+async fn the_tail_of_a_long_session_begins_at_the_same_row() {
+    let old = Old::new().await;
+    let home = directory();
+    let ledger = Ledger::start(open_home(home.path()));
+    old.store.insert_session(&session("s")).await.unwrap();
+    let rows = (0..900).map(|seq| Envelope {
+        session_id: "s".to_owned(),
+        seq,
+        event: text(&"\n".repeat(1_000)),
+        cmid: None,
+    });
+    let rows: Vec<_> = rows.collect();
+    let next = HashMap::from([("s".to_owned(), 900)]);
+    old.store.upsert_event_batch(&rows, &next).await.unwrap();
+    let before = old.store.load_restore_tail("s", 900).await.unwrap();
+    assert!(before.events.len() > 400 && !before.reached_start);
+    let moved = finish(&old.gate, &old.store, &ledger, "s", Handover::default(), 5).await;
+    assert!(moved.unwrap().is_some());
+    let store = located(&old, home.path()).await;
+    let after = store.load_restore_tail("s", 900).await.unwrap();
+    let seen = |tail: &RestoreTail| format!("{:?}", tail.events);
+    assert_eq!(after.events.len(), before.events.len());
+    assert_eq!(seen(&after), seen(&before));
+    assert!(!after.reached_start);
+}
+
 #[tokio::test]
 async fn a_session_that_cannot_be_read_is_named_and_the_others_start() {
     let old = Old::new().await;

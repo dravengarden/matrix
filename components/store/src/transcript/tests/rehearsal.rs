@@ -59,6 +59,7 @@ fn say(line: &str) {
 #[derive(Default)]
 struct Seen {
     times: BTreeMap<&'static str, Vec<Duration>>,
+    last: BTreeMap<&'static str, Duration>,
     failures: BTreeMap<(&'static str, &'static str), usize>,
     unequal: BTreeMap<(&'static str, &'static str), usize>,
 }
@@ -67,6 +68,7 @@ impl Seen {
     async fn timed<T>(&mut self, what: &'static str, work: impl Future<Output = T>) -> T {
         let began = Instant::now();
         let done = work.await;
+        self.last.insert(what, began.elapsed());
         self.times.entry(what).or_default().push(began.elapsed());
         done
     }
@@ -115,6 +117,13 @@ impl Seen {
                 at(99),
                 at(100),
                 sum.as_secs_f64(),
+            ));
+        }
+        // Sessions come the smallest first.
+        for (what, times) in &self.last {
+            say(&format!(
+                "the largest session, {what}: {:.1} ms",
+                times.as_secs_f64() * 1e3
             ));
         }
         for ((stage, part), count) in &self.unequal {

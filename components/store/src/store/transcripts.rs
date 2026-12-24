@@ -87,6 +87,8 @@ pub struct Find<'a> {
     /// first one. To read a long transcript in steps, ask again from the last
     /// sequence on.
     pub bytes: usize,
+    /// How much each row counts beside its JSON.
+    pub row_bytes: usize,
 }
 
 impl Default for Find<'_> {
@@ -98,6 +100,7 @@ impl Default for Find<'_> {
             order: Order::Oldest,
             limit: usize::MAX,
             bytes: usize::MAX,
+            row_bytes: 0,
         }
     }
 }
@@ -412,7 +415,7 @@ impl Transcript<'_> {
             let (mut rows, mut bytes) = (Vec::new(), 0_usize);
             while let Some(row) = stored.try_next().await.context("read transcript rows")? {
                 let row = content(objects, row).await?;
-                bytes = bytes.saturating_add(row.2.len());
+                bytes = bytes.saturating_add(row.2.len() + find.row_bytes);
                 if bytes > find.bytes && !rows.is_empty() {
                     break;
                 }
