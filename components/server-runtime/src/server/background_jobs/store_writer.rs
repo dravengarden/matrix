@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use super::super::*;
 use super::in_flight_writes::{
-    fail_write_ack, refuse_queue_save, store_write_ack_id, store_write_session_id,
+    batch_gap, fail_write_ack, refuse_queue_save, store_write_ack_id, store_write_session_id,
 };
 use super::{NonEventWriteOutcome, apply_non_event_write};
 
@@ -1113,18 +1113,6 @@ async fn close_lane(
         if !active || changed.await.is_err() {
             return ok;
         }
-    }
-}
-
-/// How long a batch with this write waits for one more. Rows of other sessions
-/// that keep coming could hold a batch open for seconds. A person waits for a
-/// save with a ticket, so its batch only takes what is there already.
-const fn batch_gap(write: &StoreWrite) -> Duration {
-    match write {
-        StoreWrite::UpdatePending {
-            ticket: Some(_), ..
-        } => Duration::ZERO,
-        _ => Duration::from_millis(10),
     }
 }
 

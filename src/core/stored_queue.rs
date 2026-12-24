@@ -617,7 +617,7 @@ impl Hub {
             entry.version += 1;
             (entry.version, patch_value(rows, s, unsaved), confirmed)
         };
-        tracing::info!(target: "cowboy::oplog", op = "change", %state, version, confirmed = ?confirmed);
+        Self::log_queue_change(&state, version, &confirmed);
         self.fanout(Outbound::SyncPatch {
             state,
             version,

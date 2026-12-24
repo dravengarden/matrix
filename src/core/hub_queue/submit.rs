@@ -694,6 +694,10 @@ impl Hub {
         }
     }
 
+    pub(in crate::core) fn log_queue_change(state: &str, version: u64, confirmed: &[String]) {
+        tracing::info!(target: "cowboy::oplog", op = "change", %state, version, confirmed = ?confirmed);
+    }
+
     /// Confirm a `cmid` whose delivery the caller has proven, from this Hub or
     /// from the user echo in the stored transcript: the Hub's own evidence is
     /// bounded (hot log, recent dispatches) and partly lost on a restart.
