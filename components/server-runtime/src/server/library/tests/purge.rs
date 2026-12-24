@@ -188,8 +188,27 @@ pub(super) fn native_purges(dir: &Path) -> String {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn drafts_and_folders_are_deleted_like_today_over_random_changes() {
+    const CASES: &[&str] = &[
+        "folder to the Trash",
+        "folder back",
+        "draft of the Trash",
+        "draft of a folder in the Trash",
+        "draft deleted before",
+        "Draft changed since Trash was opened; refresh and try again",
+        "Only unchanged items still in Trash can be deleted permanently",
+        "Provide between 1 and 500 draft targets",
+        "Invalid draft id",
+        "expired",
+        "not expired",
+        "folder removed",
+        "folder kept",
+        "draft left by its folder",
+    ];
     let mut seen = Seen::default();
-    for seed in 0..4 {
+    for seed in 0..20 {
+        if seen.enough(seed, CASES) {
+            break;
+        }
         let (old, new) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let mut pair = Box::pin(Pair::new(old.path(), new.path())).await;
         let conversations = "UPDATE sessions SET agent_session_id='native-'||id";
@@ -301,22 +320,7 @@ async fn drafts_and_folders_are_deleted_like_today_over_random_changes() {
         pair.close().await;
         assert_eq!(native_purges(new.path()), "0");
     }
-    seen.require(&[
-        "folder to the Trash",
-        "folder back",
-        "draft of the Trash",
-        "draft of a folder in the Trash",
-        "draft deleted before",
-        "Draft changed since Trash was opened; refresh and try again",
-        "Only unchanged items still in Trash can be deleted permanently",
-        "Provide between 1 and 500 draft targets",
-        "Invalid draft id",
-        "expired",
-        "not expired",
-        "folder removed",
-        "folder kept",
-        "draft left by its folder",
-    ]);
+    seen.require(CASES);
 }
 
 #[tokio::test(flavor = "multi_thread")]
