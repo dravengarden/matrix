@@ -1729,9 +1729,9 @@ the files that may contain such SQL.
 
 ### Moving the library
 
-Status: both switches are built and in `WRITES`. Nothing moves until a person asks
-for it. Then a start moves B, and A follows in the same start
-(`domains.md`, "Switching the library").
+Status: both switches have moved live on 2026-12-24, in one start. How that is asked
+for, the result, and who still names the old rows: `domains.md`, "Switching the
+library".
 
 `library` is one Rust actor for the Home. It moves in two switches, and both
 come before the first session becomes an actor.
