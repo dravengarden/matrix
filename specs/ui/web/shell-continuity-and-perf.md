@@ -181,7 +181,10 @@ the opened transcript; coalesce delivery reads and replica writes.
 PERF-CI-16: creating an editor with an appearance already in use adds no
 CodeMirror style module. CodeMirror never removes a mounted module and
 rewrites its document `<style>` for a new one, which makes WebKit
-recalculate the style of the whole document.
+recalculate the style of the whole document. PERF-CI-17: for the same
+reason, on WebKit each new Emotion rule arrives in its own `<style>`
+element, and opening or closing an ordinary Desktop layer does not write
+an inherited property on the document root.
 
 - Verified-by: `test:web/src/transcriptScrollPerf.test.ts::[PERF-CI-11] detached viewport does not observe backfill rows`
 - Verified-by: `test:web/src/ui/workbench/forcedLayoutReads.test.ts::[PERF-CI-13] holding the dock's left edge never forces a layout`
@@ -194,6 +197,10 @@ recalculate the style of the whole document.
 - Verified-by: `test:web/src/sharedEditorThemes.test.ts::[PERF-CI-16] a second editor adds no module to the document stylesheet`
 - Verified-by: `test:web/src/sharedEditorThemes.test.ts::[PERF-CI-16] a different appearance still gets its own theme`
 - Verified-by: `test:web/src/sharedEditorThemes.test.ts::[PERF-CI-16] every module that mounts an editor shares its themes`
+- Verified-by: `test:web/src/appendOnlyStyles.test.tsx::[PERF-CI-17] only WebKit gets one style element per Emotion rule`
+- Verified-by: `test:web/src/appendOnlyStyles.test.tsx::[PERF-CI-17] the installed Emotion then appends one element per rule, in order`
+- Verified-by: `test:web/src/appendOnlyStyles.test.tsx::[PERF-CI-17] the product root applies it before any styled element`
+- Verified-by: `test:web/src/desktop/desktopLayerFocusStore.test.ts::[PERF-CI-17] opening ordinary layers leaves the root z-index property alone`
 
 ### req-30a54c: Telemetry callbacks are explicitly bounded
 
