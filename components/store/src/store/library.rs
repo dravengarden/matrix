@@ -5,8 +5,13 @@ use super::preferences::faults;
 use super::{StorageBackend, Store, observed_sql as sql};
 
 pub mod documents;
+pub mod fence;
+pub mod folder_only;
 pub mod folders;
+pub mod import;
 mod place;
+pub mod purge;
+pub mod removal;
 pub mod rows;
 pub mod trash;
 

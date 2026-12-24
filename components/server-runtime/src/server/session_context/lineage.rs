@@ -374,10 +374,7 @@ pub async fn get(
         } else if parent_state != "purged" {
             "live"
         } else if let Some(store) = state.store.as_ref()
-            && store
-                .session_has_live_events_before(&edge.parent_session_id, edge.before_seq)
-                .await
-                .unwrap_or(false)
+            && store.lineage_is_readable(&edge).await.unwrap_or(false)
         {
             // Logically deleted in Trash during the 3-day purge grace window:
             // events are still durably readable through the child-scoped route.

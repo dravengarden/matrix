@@ -201,7 +201,7 @@ fn marks(dir: &Path) -> [Vec<Vec<String>>; 2] {
 }
 
 /// The way of `move_to_trash`, as far as the stored rows go.
-async fn trash_today(
+pub(super) async fn trash_today(
     today: &Server,
     folders: &[String],
     sessions: &[String],
@@ -307,6 +307,8 @@ async fn trash_and_restore_store_the_same_as_today_wherever_the_process_ends() {
     for seed in 0..4 {
         let (old_dir, new_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let (today, mut library) = pair(old_dir.path(), new_dir.path()).await;
+        let conversations = "UPDATE sessions SET agent_session_id='native-'||id";
+        library.store.execute_for_test(conversations).await.unwrap();
         let mut random = StdRng::seed_from_u64(seed);
         let sessions = SESSIONS.map(String::from);
         for n in 0..40 {
@@ -427,6 +429,8 @@ async fn trash_and_restore_store_the_same_as_today_wherever_the_process_ends() {
                 "{stop:?}"
             );
         }
+        // Only a permanent deletion of the session may delete its conversation.
+        assert_eq!(super::purge::native_purges(new_dir.path()), "0");
         library.home.shutdown().await.unwrap();
         today.stop().await;
     }

@@ -42,7 +42,8 @@ pub use notice_delivery::{
     spawn_commit_windowed_result, wake_notices_for_machine,
 };
 pub(super) use notice_delivery::{
-    MAX_CONFLICT_RETRIES, Transition, transition_accepted_if, transition_unknown_if,
+    MAX_CONFLICT_RETRIES, Transition, settle_unanswered_notice, transition_accepted_if,
+    transition_unknown_if,
 };
 pub(crate) use runner::outcome::provider_refusal;
 pub(super) use runner::outcome::record_executor;

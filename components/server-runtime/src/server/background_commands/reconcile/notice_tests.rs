@@ -40,20 +40,22 @@ async fn finished(state: &AppState, id: &str) -> String {
         admitted,
         AdmitBackgroundCommandOutcome::Admitted(_)
     ));
-    let settled = store.settle_background_command(SettleBackgroundCommand {
-        command_id: id.into(),
-        state: BackgroundCommandState::Completed,
-        cleanup_state: BackgroundCleanupState::Confirmed,
-        exit_code: Some(0),
-        reason: None,
-        output_preview: None,
-        output_total_bytes: 0,
-        output_truncated: false,
-        finished_at_ms: 1_100,
-        now_ms: 1_100,
-        enqueue_notice: true,
-        notice_text: Some("finished".into()),
-    });
+    let settled = store.settle_background_command(
+        crate::store::background_commands::SettleBackgroundCommand {
+            command_id: id.into(),
+            state: BackgroundCommandState::Completed,
+            cleanup_state: BackgroundCleanupState::Confirmed,
+            exit_code: Some(0),
+            reason: None,
+            output_preview: None,
+            output_total_bytes: 0,
+            output_truncated: false,
+            finished_at_ms: 1_100,
+            now_ms: 1_100,
+            enqueue_notice: true,
+            notice_text: Some("finished".into()),
+        },
+    );
     settled.await.unwrap().unwrap();
     completion_id_for_bg_command(id)
 }

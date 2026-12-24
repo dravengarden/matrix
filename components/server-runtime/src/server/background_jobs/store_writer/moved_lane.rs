@@ -14,6 +14,11 @@
 //! A session is held when its rows do not fit the ledger, when a worker mark
 //! is missing, or when too much waits. What is not durable is dropped then and
 //! not acknowledged, and nothing resumes the session by itself.
+//!
+//! A Clear commits in the main Store, which notes it. Then the ledger clears, and
+//! whoever waits for the Clear hears of it only after that. What the session said
+//! in between belongs to the cleared conversation: the Hub forgets it, and it gets
+//! no row here.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::pin::Pin;
@@ -27,6 +32,7 @@ use tokio::time::Instant;
 
 use super::super::super::moved_rows::{self, Seen};
 use super::super::super::now_ms;
+use super::super::clear_settlement::CLEAR_OUTCOME_UNKNOWN;
 use super::super::in_flight_writes::{fail_write_ack, store_write_ack_id};
 use super::passive;
 use crate::actor_ledger::Ledger;
@@ -38,7 +44,7 @@ use crate::store::native_conversation_purges::envelope_subagent_child_uuid;
 use crate::transcript::images;
 use crate::transcript::record::{Commit, StoredSession};
 use crate::transcript::sqlite;
-use crate::transcript::writer::{Decided, TranscriptWriter, WriterPolicy};
+use crate::transcript::writer::{Change, Decided, TranscriptWriter, WriterPolicy};
 
 const NOT_STORED: &str = "the transcript ledger did not take earlier rows of this session";
 const HELD: &str = "the transcript of this session is held";
@@ -81,6 +87,8 @@ pub enum Report {
     },
     /// Rows were dropped. The session has to be read from the ledger again.
     Held { session_id: String, reason: String },
+    /// A Clear from before the start is finished.
+    Cleared { session_id: String },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -125,7 +133,19 @@ enum Item {
     Write(Box<StoreWrite>),
     /// A barrier over all sessions passes this one here.
     Fence(u64),
+    /// The main Store may have committed a Clear, and says so.
+    Cleared(Waiter),
+    /// The ledger has cleared what is before this. The note of it can go.
+    Forget(u64, Waiter),
+    /// The Hub has ended the Clear, and has cleared its copy too or not.
+    Ended {
+        applied: bool,
+    },
 }
+
+/// Who waits for a Clear. Nobody after a restart, and then the Hub has not seen
+/// the cleared rows either.
+type Waiter = Option<u64>;
 
 struct Waiting {
     item: Item,
@@ -164,9 +184,17 @@ struct Session {
     applying: bool,
     apply: Retry,
     quotas: BTreeMap<(String, u64), Vec<u8>>,
+    /// The note of a Clear is being read or removed.
+    noting: bool,
+    note: Retry,
+    /// Since when the Hub has to say that it ended the Clear.
+    ending: Option<Instant>,
 }
 
 enum Done {
+    /// Where the noted Clear begins the new conversation, if there is one.
+    Noted(anyhow::Result<Option<u64>>),
+    Forgotten(anyhow::Result<()>),
     Accepted(anyhow::Result<Box<Accepted>>),
     Committed(anyhow::Result<()>),
     Applied(anyhow::Result<()>),
@@ -183,13 +211,14 @@ enum Job {
     Accept(String),
     Commit,
     Apply(String),
+    Note(String),
 }
 
 impl Job {
     /// The session it works for. A commit can be for several.
     fn session(&self) -> Option<&str> {
         match self {
-            Self::Accept(id) | Self::Apply(id) => Some(id),
+            Self::Accept(id) | Self::Apply(id) | Self::Note(id) => Some(id),
             Self::Commit => None,
         }
     }
@@ -244,6 +273,42 @@ impl MovedLane {
         }
     }
 
+    /// With the sessions that have moved. A Clear that the main Store has noted
+    /// is finished before anything else of its session.
+    pub async fn start(
+        store: &Store,
+        config: LaneConfig,
+        acks: Option<StoreAckSink>,
+    ) -> anyhow::Result<Self> {
+        let moved = store.moved_sessions().await?;
+        let clears = store.pending_clears().await?;
+        let mut lane = Self::new(store.clone(), moved, config, acks);
+        for id in clears {
+            if lane.keeps(&id) {
+                lane.push(&id, Item::Cleared(None), 0);
+            }
+        }
+        Ok(lane)
+    }
+
+    /// The sessions whose usage the lane keeps, not the queue.
+    pub fn usage_in(&self, writes: &[StoreWrite]) -> HashSet<String> {
+        let metered = writes.iter().filter_map(|write| match write {
+            StoreWrite::UpdateSessionUsage { session_id, .. } => Some(session_id),
+            _ => None,
+        });
+        metered.filter(|id| self.keeps(id)).cloned().collect()
+    }
+
+    /// The sessions whose Clear the lane acknowledges, not the queue.
+    pub fn clears_in(&self, writes: &[StoreWrite]) -> HashSet<String> {
+        let clears = writes.iter().filter_map(|write| match write {
+            StoreWrite::ClearEvents { session_id, .. } => Some(session_id),
+            _ => None,
+        });
+        clears.filter(|id| self.keeps(id)).cloned().collect()
+    }
+
     pub fn keeps(&self, session_id: &str) -> bool {
         self.moved.contains(session_id)
     }
@@ -283,6 +348,14 @@ impl MovedLane {
         match write {
             StoreWrite::AppendEvent(envelope) => self.append(&id, envelope, bytes),
             StoreWrite::Moved { mark, .. } => self.mark(&id, mark),
+            StoreWrite::FreezeLineagePrefix { before_seq, .. } => {
+                self.change(&id, Change::Freeze { before_seq });
+                self.push(&id, Item::Write(Box::new(write)), bytes);
+            }
+            StoreWrite::ClearEvents { ack_id, .. } => {
+                self.push(&id, Item::Write(Box::new(write)), bytes);
+                self.push(&id, Item::Cleared(ack_id), 0);
+            }
             // Nothing precedes it.
             write if !self.sessions.contains_key(&id) && self.writer.unsaved(&id).is_none() => {
                 self.released(&write);
@@ -306,6 +379,7 @@ impl MovedLane {
                     self.held.remove(id);
                     // The last commit before the hold may have no effects yet.
                     self.sessions.entry(id.to_owned()).or_default().unapplied = true;
+                    self.push(id, Item::Cleared(None), 0);
                 }
                 None
             }
@@ -334,6 +408,14 @@ impl MovedLane {
             bytes,
             since: Instant::now(),
         });
+    }
+
+    fn change(&mut self, id: &str, change: Change) {
+        let step = Decided {
+            change: Some(change),
+            ..Decided::default()
+        };
+        self.push(id, Item::Rows(Rows { step, open: false }), 64);
     }
 
     fn append(&mut self, id: &str, envelope: Envelope, bytes: usize) {
@@ -387,6 +469,7 @@ impl MovedLane {
             }
             MovedMark::Abort => self.hold(id, "the projection of a worker event stopped"),
             MovedMark::Resume => {}
+            MovedMark::Cleared { applied } => self.push(id, Item::Ended { applied }, 0),
         }
     }
 
@@ -453,7 +536,13 @@ impl MovedLane {
             match waiting.item {
                 Item::Write(write) => fail_write_ack(&write, self.acks.as_ref(), HELD),
                 Item::Fence(fence) => self.fail_fence(fence, HELD),
-                Item::Rows(_) => {}
+                // The main Store may have cleared it already.
+                Item::Cleared(Some(waiter)) | Item::Forget(_, Some(waiter)) => {
+                    if let Some(acks) = &self.acks {
+                        acks.complete(waiter, Err(CLEAR_OUTCOME_UNKNOWN.to_owned()));
+                    }
+                }
+                Item::Rows(_) | Item::Ended { .. } | Item::Cleared(_) | Item::Forget(..) => {}
             }
         }
         self.passive.usage(id, None);
@@ -527,16 +616,41 @@ impl MovedLane {
         while let Some(session) = self.sessions.get(id) {
             match session.waiting.front().map(|first| &first.item) {
                 None => {
-                    if self.is_settled(id) {
+                    if self.is_settled(id) && session.ending.is_none() {
                         self.sessions.remove(id);
                         self.close_idle(id);
                     }
                     return;
                 }
                 Some(Item::Rows(_)) => {
+                    if session.ending.is_some() && !self.end_clear(id) {
+                        return;
+                    }
                     // The writes that were released come first.
                     if !released && !retrying {
                         self.start_accept(id);
+                    }
+                    return;
+                }
+                Some(Item::Ended { .. }) => {
+                    // Without a Clear in the ledger there is nothing to end.
+                    if session.ending.is_none() {
+                        self.pop(id);
+                    } else if !self.end_clear(id) {
+                        return;
+                    }
+                }
+                Some(Item::Cleared(_)) => {
+                    if !released && !retrying {
+                        self.start_note(id);
+                    }
+                    return;
+                }
+                Some(Item::Forget(..)) => {
+                    if self.is_settled(id) {
+                        self.start_note(id);
+                    } else {
+                        self.writer.flush_session(id);
                     }
                     return;
                 }
@@ -552,7 +666,7 @@ impl MovedLane {
                             ready.push(*write);
                         }
                         Some(Item::Fence(fence)) => ready.extend(self.pass_fence(fence)),
-                        Some(Item::Rows(_)) | None => return,
+                        _ => return,
                     }
                 }
             }
@@ -564,6 +678,146 @@ impl MovedLane {
         let first = session.waiting.pop_front()?;
         session.bytes = session.bytes.saturating_sub(first.bytes);
         Some(first.item)
+    }
+
+    /// Whether the first item is the one that an answer is for. Any other is
+    /// kept, and the session is held.
+    fn fronts(&mut self, id: &str, is: fn(&Item) -> bool) -> bool {
+        let first = self.sessions.get(id).and_then(|one| one.waiting.front());
+        let fits = first.is_some_and(|first| is(&first.item));
+        if !fits {
+            self.hold(id, "an answer about a Clear came out of turn");
+        }
+        fits
+    }
+
+    /// Read the note of a Clear, or remove it.
+    fn start_note(&mut self, id: &str) {
+        let Some(session) = self.sessions.get_mut(id) else {
+            return;
+        };
+        if session.noting || !session.note.ready() {
+            return;
+        }
+        let forget = match session.waiting.front().map(|first| &first.item) {
+            Some(Item::Forget(from, _)) => Some(*from),
+            _ => None,
+        };
+        session.noting = true;
+        let (store, session_id) = (self.store.clone(), id.to_owned());
+        self.spawn(Job::Note(id.to_owned()), async move {
+            match forget {
+                Some(from) => Done::Forgotten(store.finish_clear(&session_id, from).await),
+                None => Done::Noted(store.pending_clear(&session_id).await),
+            }
+        });
+    }
+
+    fn noted(&mut self, id: &str, noted: anyhow::Result<Option<u64>>) {
+        let Some(session) = self.sessions.get_mut(id) else {
+            return;
+        };
+        session.noting = false;
+        let from = match noted {
+            Ok(from) => from,
+            Err(error) => {
+                tracing::warn!(session = id, error = %format!("{error:#}"), "a pending Clear cannot be read; trying again");
+                session.note.failed(self.limits.retry);
+                return;
+            }
+        };
+        session.note = Retry::default();
+        if !self.fronts(id, |item| matches!(item, Item::Cleared(_))) {
+            return;
+        }
+        let Some(Item::Cleared(waiter)) = self.pop(id) else {
+            return;
+        };
+        let (Some(from), Some(session)) = (from, self.sessions.get_mut(id)) else {
+            // It was not committed, and the queue has said so.
+            return;
+        };
+        let step = Decided {
+            change: Some(Change::Clear { from }),
+            ..Decided::default()
+        };
+        let since = Instant::now();
+        for item in [
+            Item::Forget(from, waiter),
+            Item::Rows(Rows { step, open: false }),
+        ] {
+            session.waiting.push_front(Waiting {
+                item,
+                bytes: 0,
+                since,
+            });
+        }
+    }
+
+    fn forgotten(&mut self, id: &str, result: anyhow::Result<()>) {
+        let Some(session) = self.sessions.get_mut(id) else {
+            return;
+        };
+        session.noting = false;
+        if let Err(error) = result {
+            tracing::warn!(session = id, error = %format!("{error:#}"), "a finished Clear is still noted; trying again");
+            session.note.failed(self.limits.retry);
+            return;
+        }
+        session.note = Retry::default();
+        if !self.fronts(id, |item| matches!(item, Item::Forget(..))) {
+            return;
+        }
+        let Some(Item::Forget(_, waiter)) = self.pop(id) else {
+            return;
+        };
+        let Some(waiter) = waiter else {
+            self.tell(Report::Cleared {
+                session_id: id.to_owned(),
+            });
+            return;
+        };
+        if let Some(session) = self.sessions.get_mut(id) {
+            session.ending = Some(Instant::now());
+        }
+        if let Some(acks) = &self.acks {
+            acks.complete(waiter, Ok(true));
+        }
+    }
+
+    /// Once the Hub has ended its Clear: what came before that belongs to the
+    /// cleared conversation. Whether the rows can go on.
+    fn end_clear(&mut self, id: &str) -> bool {
+        let Some(session) = self.sessions.get_mut(id) else {
+            return false;
+        };
+        let ended = session
+            .waiting
+            .iter()
+            .enumerate()
+            .find_map(|(at, one)| match one.item {
+                Item::Ended { applied } => Some((at, applied)),
+                _ => None,
+            });
+        let Some((at, applied)) = ended else {
+            return false;
+        };
+        if !applied {
+            self.hold(id, "the Hub kept a conversation that is cleared");
+            return false;
+        }
+        for one in session.waiting.iter_mut().take(at) {
+            if let Item::Rows(rows) = &mut one.item {
+                if rows.open {
+                    return false;
+                }
+                let events = rows.step.events.iter().map(|event| event.seq);
+                rows.step.without_row.extend(events);
+            }
+        }
+        session.waiting.remove(at);
+        session.ending = None;
+        true
     }
 
     fn pass_fence(&mut self, fence: u64) -> Option<StoreWrite> {
@@ -602,6 +856,11 @@ impl MovedLane {
         let mut late = session.waiting.iter().filter(late);
         if late.any(|one| matches!(&one.item, Item::Rows(rows) if rows.open)) {
             self.hold(id, "the end of a worker event did not come");
+        } else if session
+            .ending
+            .is_some_and(|since| since.elapsed() >= self.limits.wait)
+        {
+            self.hold(id, "the Hub did not end a Clear");
         } else {
             self.refuse_waiting(id, Some(self.limits.wait));
         }
@@ -683,12 +942,15 @@ impl MovedLane {
                 Item::Rows(rows) => rows.open,
                 Item::Write(write) => needs_rows(write),
                 Item::Fence(_) => true,
+                Item::Cleared(_) | Item::Forget(..) | Item::Ended { .. } => false,
             };
             let oldest = session.waiting.iter().find(expires);
             let oldest = oldest.map(|one| one.since + self.limits.wait);
             let accept = session.accept.at.filter(|_| session.accepting == 0);
             let apply = session.apply.at.filter(|_| session.unapplied);
-            wake = [oldest, accept, apply]
+            let note = session.note.at.filter(|_| !session.noting);
+            let ending = session.ending.map(|since| since + self.limits.wait);
+            wake = [oldest, accept, apply, note, ending]
                 .into_iter()
                 .flatten()
                 .fold(wake, Instant::min);
@@ -719,6 +981,10 @@ impl MovedLane {
             (Some(Job::Accept(id)), Err(error)) => self.accepted(&id, Err(error)),
             (Some(Job::Apply(id)), Ok(Done::Applied(result))) => self.applied(&id, result),
             (Some(Job::Apply(id)), Err(error)) => self.applied(&id, Err(error)),
+            (Some(Job::Note(id)), Ok(Done::Noted(result))) => self.noted(&id, result),
+            (Some(Job::Note(id)), Ok(Done::Forgotten(result))) => self.forgotten(&id, result),
+            // Both can be repeated.
+            (Some(Job::Note(id)), Err(error)) => self.noted(&id, Err(error)),
             (job, _) => debug_assert!(job.is_none(), "a job answers for itself"),
         }
         if let Some(id) = session {

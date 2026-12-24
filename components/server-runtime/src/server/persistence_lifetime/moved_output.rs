@@ -94,6 +94,12 @@ pub(in crate::server) async fn tell_hub(
                 }
             }
             Report::Held { session_id, reason } => hub.hold_output(&session_id, &reason),
+            Report::Cleared { session_id } => {
+                hub.end_clear_conversation(&session_id);
+                // What was written since then goes out by the usual rules, as
+                // after a Clear that no restart interrupted.
+                hub.retry_resource_wait(&session_id);
+            }
         }
     }
 }

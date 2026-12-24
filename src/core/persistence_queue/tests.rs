@@ -288,6 +288,7 @@ fn pending_attachments_and_private_settings_are_not_counted_as_tiny_metadata() {
         require_claim_release: false,
         ack_id: None,
         consumed_wakeup: None,
+        ticket: None,
     };
     assert!(estimated_store_write_bytes(&write) >= content.len());
     let setting = StoreWrite::PutSetting {

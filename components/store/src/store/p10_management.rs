@@ -13,7 +13,41 @@ mod profiles;
 mod types;
 
 pub use environments::{EnvironmentWriteRefusal, ProjectEnvironmentDocument, read_selection};
+pub(super) use profiles::CURRENT_PROFILES;
 pub use types::*;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod source_tests {
+    /// A statement elsewhere would use the rows a move leaves behind.
+    #[test]
+    fn only_these_files_name_the_policy_and_grant_tables() {
+        assert_eq!(
+            crate::store::test_table_files::files_naming(&[
+                "p10_account_grants",
+                "p10_admission_freezes",
+                "p10_admission_records",
+                "p10_management_profiles",
+                "p10_profile_bindings",
+                "p10_reservation_ledger",
+                "passive_spend_ledger",
+                "specialized_tool_grants",
+                "specialized_tool_holds",
+            ]),
+            [
+                "components/store/src/store/admission_ledger.rs",
+                "components/store/src/store/admission_ledger/atomic.rs",
+                // The copy from PostgreSQL to SQLite.
+                "components/store/src/store/copy.rs",
+                "components/store/src/store/p10_management/grants.rs",
+                "components/store/src/store/p10_management/metrics.rs",
+                "components/store/src/store/p10_management/profiles.rs",
+                "components/store/src/store/supply/tool_grants.rs",
+                // Compiled for tests only.
+                "src/migration_policy.rs",
+            ]
+        );
+    }
+}

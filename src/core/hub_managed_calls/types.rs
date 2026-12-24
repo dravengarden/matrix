@@ -99,6 +99,8 @@ pub enum OwnerNoticeWithdrawalOp<'a> {
         id: &'a str,
         text: &'a str,
         content: &'a [serde_json::Value],
+        /// Who edits the prompt.
+        by: &'a crate::prompt_origin::DeliveryOrigin,
     },
     ClearQueue,
     QueuedToDraft {
@@ -126,7 +128,12 @@ pub(super) fn apply_withdrawal_to_lists(
             }
             (before != queue.len(), settled)
         }
-        OwnerNoticeWithdrawalOp::EditQueued { id, text, content } => {
+        OwnerNoticeWithdrawalOp::EditQueued {
+            id,
+            text,
+            content,
+            by,
+        } => {
             if text.trim().is_empty() && content.is_empty() {
                 let settled = notice_settlements(queue.iter().filter(|m| m.id == *id));
                 let before = queue.len();
@@ -142,6 +149,14 @@ pub(super) fn apply_withdrawal_to_lists(
                 }
                 m.text = (*text).to_owned();
                 m.content = content.to_vec();
+                // The text is the editor's now. The owner's own edit leaves an
+                // automation's prompt its prompt. The message ID stays: a sender
+                // that sends the prompt again must find it, and a wakeup or
+                // scheduled draft is known by it to the holds it waits for.
+                if !by.is_owner() {
+                    m.origin = Some((*by).clone());
+                    m.initiator = Some((*by).clone());
+                }
                 (true, settled)
             } else {
                 (false, Vec::new())

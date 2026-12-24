@@ -392,6 +392,40 @@ fn a_prompt_with_nothing_to_say_is_gone_and_the_next_one_can_leave() {
 }
 
 #[test]
+fn an_edited_timer_stays_a_timer() {
+    let peer = Origin::Peer {
+        from_session: "peer".into(),
+    };
+    let edit = |id: &str, by: &Origin| Command::EditQueued {
+        id: id.into(),
+        text: Text::Given,
+        by: by.clone(),
+    };
+    let timer = Command::Submit {
+        new: New {
+            kind: Kind::Timer,
+            ..new("a")
+        },
+        origin: Some(Origin::Automation),
+        by: Origin::Automation,
+        front: false,
+        managed: false,
+    };
+    let state = after([Command::Pause { on: true }, timer, submit("b")]);
+    for by in [&peer, &Origin::Owner] {
+        let edited = decide(&state, edit("a", by)).unwrap().state;
+        let item = &edited.queue[0];
+        assert_eq!(
+            (item.cmid.as_deref(), item.kind),
+            (Some("c-a"), Kind::Timer)
+        );
+        assert_eq!(item.origin.as_ref(), Some(by));
+    }
+    let edited = decide(&state, edit("b", &peer)).unwrap().state;
+    assert_eq!(edited.queue[1].cmid, None);
+}
+
+#[test]
 fn nothing_leaves_while_the_controller_sees_no_way() {
     let facts = Facts {
         open: false,

@@ -1,6 +1,6 @@
 import { accountIdentity, sessionAccountIdentity } from "../accountIdentity";
 import { useSessionHasPendingCallApproval, usePendingChildCallApprovals } from "../callApproval";
-import { useSyncStatusPhase } from "../store/replica";
+import { useSyncLive } from "../store/replica";
 import { contextCue } from "../contextCue";
 import { useExploreSessionState } from "../explore/exploreStore";
 import type { SessionMeta } from "../protocol";
@@ -41,8 +41,9 @@ export function useDesktopSessionRowFacts({
     context,
     (provider, account) => accountIdentity(accounts, provider, account).short,
   );
-  const phase = useSyncStatusPhase();
   const cached = useSessionTailCached(session.id);
+  // Only a row whose glyph depends on the connection renders when it changes.
+  const live = useSyncLive(!active && !cached);
   return {
     awaiting,
     attention,
@@ -57,7 +58,7 @@ export function useDesktopSessionRowFacts({
     projection: useExploreSessionState(session.id).projection,
     pending: useSessionObligations(session.id).pending,
     runningCalls: useRunningChildCallsCount(session.id),
-    uncached: !active && phase !== "live" && !cached,
+    uncached: !live,
   };
 }
 

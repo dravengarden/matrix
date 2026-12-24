@@ -795,8 +795,8 @@ impl Hub {
             .collect()
     }
 
-    /// The session's queued prompts and parked drafts, in order. `None` as well
-    /// when an actor has them: an empty list would be wrong.
+    /// The session's queued prompts and parked drafts, in order, as stored. `None`
+    /// as well when an actor has them: an empty list would be wrong.
     /// Authorize and copy under the same lock so an ownership change cannot
     /// expose a different user's messages between admission and observation.
     #[must_use]
@@ -810,7 +810,7 @@ impl Hub {
         if self.is_actor_session(session_id) {
             return None;
         }
-        visible(&s.meta).then(|| (s.queue.clone(), s.drafts.clone()))
+        visible(&s.meta).then(|| self.stored_queue_and_drafts(session_id, s))
     }
 
     /// At most `max` hot-log events: the first ones after `after_seq` when it
@@ -842,37 +842,6 @@ impl Hub {
             None => (end.saturating_sub(max), end),
         };
         Some((s.log[start..end].to_vec(), s.reached_start && start == 0))
-    }
-
-    /// A resync `SyncPatch` for one session's queue+drafts state — `resync: true`
-    /// so a (re)connecting client adopts it as ground truth. Confirmed = the cmids
-    /// present in the value, so any optimistic add that landed while the client was
-    /// away is dropped from its pending. `None` for an unknown session, and for one
-    /// whose rows an actor has: an empty value would remove them from the client.
-    #[must_use]
-    pub fn queue_resync(&self, session_id: &str) -> Option<Outbound> {
-        let state = format!("queue:{session_id}");
-        let reg = self.inner.sync.lock();
-        let sessions = self.inner.sessions.lock();
-        let s = sessions.get(session_id)?;
-        if self.is_actor_session(session_id) {
-            return None;
-        }
-        let version = reg.get(&state).map_or(0, |e| e.version);
-        let confirmed = Self::cmids_of(&s.queue, &s.drafts);
-        let value = serde_json::json!({
-            "queue": &s.queue,
-            "drafts": &s.drafts,
-            "editing": &s.editing,
-            "editing_token": &s.editing_token,
-        });
-        Some(Outbound::SyncPatch {
-            state,
-            version,
-            value,
-            confirmed,
-            resync: true,
-        })
     }
 }
 

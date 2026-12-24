@@ -34,8 +34,13 @@ enum Why {
     Continuation,
     /// Maintenance has the head of an actor's queue from the actor.
     Maintenance,
+    /// The Hub's own rows on their way to the main Store. A session may move only
+    /// when all of them are stored and no prompt waits for that.
+    Stored,
 }
-use Why::{Asks, Command, Continuation, Display, Maintenance, Notices, Restore, Slot, Uncertain};
+use Why::{
+    Asks, Command, Continuation, Display, Maintenance, Notices, Restore, Slot, Stored, Uncertain,
+};
 
 #[rustfmt::skip]
 const OWN: &[(&str, Why, &str)] = &[
@@ -70,13 +75,12 @@ const OWN: &[(&str, Why, &str)] = &[
     ("src/core/hub_queue/missed_timers.rs", Restore, "keep_missed_timers settle_timers"),
     ("src/core/hub_queue/retry.rs", Command, "retry_turn"),
     ("src/core/hub_queue/returned_cancels.rs", Command, "cancel_steered drop_unsteered settle_restored_cancels"),
-    ("src/core/hub_queue/submit.rs", Asks, "publish_pending_snapshot is_delivery_proven_in_hub"),
+    ("src/core/hub_queue/submit.rs", Asks, "is_delivery_proven_in_hub"),
     ("src/core/hub_queue/submit.rs", Command, "force_submit_with_provenance withdraw_queued_by_cmid prompt_already_accepted_excluding_draft"),
     ("src/core/hub_queue/submit.rs", Notices, "wake_queued_call_notice"),
     ("src/core/hub_queue/turn_lifecycle.rs", Slot, "adopt_worker_pending_prompt"),
     ("src/core/hub_superagent.rs", Asks, "dispatch_superagent_once superagent_dispatch_current"),
     ("src/core/hub_superagent.rs", Slot, "abandon_superagent_prompt"),
-    ("src/core/hub_sync.rs", Asks, "queue_and_drafts queue_resync"),
     ("src/core/hub_wrap_up.rs", Command, "validate_recovery_draft_for_wrap_up wrap_up_queued_row activate_draft_wrap_up try_enqueue_wrap_up_hint front_submit_with_outcome"),
     ("src/core/lost_handoffs.rs", Uncertain, "park_lost_handoff recovery_draft_stored"),
     ("src/core/session_broadcast.rs", Asks, "derive_session_meta"),
@@ -86,6 +90,8 @@ const OWN: &[(&str, Why, &str)] = &[
     ("src/core/session_trash.rs", Command, "drop"),
     ("src/core/session_trash.rs", Asks, "reserve_trash_items_inner"),
     ("src/core/startup_failure.rs", Asks, "can_auto_trash_startup_failure"),
+    ("src/core/stored_queue.rs", Asks, "publish_stored_rows queue_resync"),
+    ("src/core/stored_queue.rs", Stored, "of has row patch_value note_uncertain undo_refused_edits take_back_unstored stored_queue_and_drafts note_gone"),
 ];
 
 /// Who reads the queue that the main Store has of a session.

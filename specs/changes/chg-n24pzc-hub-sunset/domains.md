@@ -636,6 +636,50 @@ do not restart in order to repair.
 | `unreadable` | The ledger cannot be read now. After a move the last placement stays in use; after a start nothing is allowed until it can be read | Wait and read `project-policies` again, which looks once a second. If it stays, report the error of the journal |
 | `lost` | The mark says moved, and the ledger has no placement. No new session is placed anywhere | Stop. A person finds the ledger: a wrong `state_dir` or a restored old copy |
 
+## Switching the receipts
+
+The second of the three, in a release of its own with `WRITES` 2, 3 and 4 (`writer` 4).
+The steps are those of [the placement](#switching-the-placement). This section holds
+only what differs.
+
+**Before the release.** The placement is in the ledger, was seen there after a restart,
+and the release that put it there is accepted. That release and the bootstrap release
+must read 4. The activation raises the floor from 3 to 4, with that release as the
+anchor. From then on no release that reads less than 4 can start on the host.
+
+**What moves.** The receipts of all sessions that still have a row. On 2026-12-23 these
+were 2,379 of 104 sessions. Another 2,674 of 171 deleted sessions stay in the main
+Store. The newest of those is ten days old, and nothing can ask for them.
+
+**While it runs**, requests that need a receipt wait, and none is refused. On a copy of
+the live data it took 40 to 160 ms there and 95 to 330 ms back. An effect that was
+admitted before the move gets its answer in the ledger.
+
+| Read | Before | After |
+| --- | --- | --- |
+| `$M home-domains` | `floor` 4, `writes` `[2, 3, 4]`, receipts `main` with `may_move` true | receipts `home`, the others unchanged |
+| `core_receipts_moved` in the ledger, read-only | No such table | One row: the receipts that moved, and those that stayed |
+| Mark in the main Store: `agent_api_operations` with owner `matrix.moved` and operation `receipts` | No row | `request_hash` is `moved` |
+| `SELECT reader FROM ledger_use` | 3 | 4 |
+| Journal | | `the receipts are in the Home ledger` with the counts, `a domain was moved` |
+
+**Command**, and the way back at any time:
+
+    $M home-domains --domain receipts --to home
+    $M home-domains --domain receipts --to main
+
+The way back takes along every receipt written since. The old rows stay in the main
+Store after the move, but the mark closes them.
+
+**If the ledger cannot be read** after the move, a request that needs a receipt is
+refused before its effect: no message, no delegation, no wake-up. Nothing is taken for
+new, so nothing is sent twice. If only the answer cannot be stored, the operation stays
+"unknown", as before the move.
+
+**Restoring a backup.** Take the main Store and the Home from the same complete set. A
+main Store with the mark and a Home from before the move is `lost`: every request that
+needs a receipt is refused until the right ledger is back.
+
 ## Switching the catalog
 
 Later than the three, and not possible yet: no release has format 10 in `WRITES`. How

@@ -66,6 +66,7 @@ follow in Stage 8.
 | `_sqlx_migrations` | Ends with the main Store | 11 |
 | `session_reservations` | `session`, as its reservation; new for the library | 8 |
 | `session_draft_transfers` | `session`, its answers to draft transfers; new for the library | 8 |
+| `library_moved` | The mark of switch B: refuses writes to the old rows of the library; ends with the main Store | 11 |
 | `session_work_leases` | `session`, as its leases; new for the runs of automations | 9 |
 
 View `session_work`: ends in Stage 9. Until then the table of work leases is one
@@ -100,7 +101,7 @@ The in-memory request ledger of `external_intake` becomes `seen_ops` (Stage 10).
 
 | Keys | Target | Stage |
 | --- | --- | --- |
-| `session_in_flight_prompts`, `session_steer_reservations`, `session_delivery_hold`, `session_delivery_policy`, `session_held_sends`, `session_queue_paused`, `session_failure_hold`, `session_stop_asked`, `session_timer_restart`, `session_cancelled_prompts`, `session_resource_wait`, `session_uncertain_effect_ack`, `session_owner_turn_lost`, `session_turn_budget`, `session_turn_grants`, `session_pending_undelivered_notices`, `session_output_pause` | `session` turn state | 7 |
+| `session_in_flight_prompts`, `session_steer_reservations`, `session_delivery_hold`, `session_delivery_policy`, `session_held_sends`, `session_queue_paused`, `session_failure_hold`, `session_stop_asked`, `session_timer_restart`, `session_cancelled_prompts`, `session_removed_prompts`, `session_resource_wait`, `session_uncertain_effect_ack`, `session_owner_turn_lost`, `session_turn_budget`, `session_turn_grants`, `session_pending_undelivered_notices`, `session_output_pause` | `session` turn state | 7 |
 | `session_tools`, `session_capabilities`, `session_review_effort`, `session_mcp_default`, `session_mcp_bindings`, `session_config_revert`, `session_subagent_policy`, `session_swarm_policy`, `session_workflow_agent_policy`, `session_context_rollover` | `session` configuration | 7 |
 | `session_context`, `session_context_carrier`, `session_context_paid_consent`, `session_cleared_native`, `session_cleared_worker`, `session_fork`, `session_continued_from`, `session_spawned_from`, `session_created_by`, `session_handoff_resumed`, `session_subagent_parent`, `session_swarm_identity`, `session_workflow_agent_identity`, `session_trigger` | `session` lineage | 7 |
 | `session_hibernated`, `session_dormant_since`, `session_startup_history`, `session_startup_cleanup` | `session` state while the worker is stopped or its start failed | 7 |
@@ -119,7 +120,7 @@ Not constants, but keys of the same table:
 | Keys | What they are | Target | Stage |
 | --- | --- | --- | --- |
 | `session-create:<digest>` | Receipts of created sessions (`store/creation_receipts.rs`). A repeated request gets the first answer instead of a second session, and pending ones are finished after a restart | `session`, seen commands | 7 |
-| `transcript_ledger:in_use`, `transcript_ledger:session:<id>`, `notification_ledger:in_use` | Notes that the ledger has the data, for a start without it | End with the main Store | 11 |
+| `transcript_ledger:in_use`, `transcript_ledger:session:<id>`, `transcript_ledger:clear:<id>`, `notification_ledger:in_use` | Notes that the ledger has the data, for a start without it, and that it has yet to clear a session | End with the main Store | 11 |
 | `reset_schedules:restore` | The restore that scheduled resets have dealt with | `quota` | 10 |
 | `session.autoResume.default` | Retired | Not imported | — |
 
@@ -168,6 +169,7 @@ All retire with Stages 7 and 8. The code is deleted in Stage 11.
 | `actor_sessions` | Ends with the Hub: what it shows of a session whose actor decides, and the way its reports take to that actor | 8 |
 | `dispatch_places` | Limit of the session lane alone, when the dispatcher is gone | 8 |
 | `notice_claims` | Delivery state in `session` | 9 |
+| `stored_queues` | Not needed in `session`: one commit has the rows and the effect that sends | 7 |
 | `next_qid`, `next_error_id` | IDs from the operation ID | 7 |
 
 ## Shared memory outside `HubInner`

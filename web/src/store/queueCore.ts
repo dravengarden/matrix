@@ -12,7 +12,7 @@ import { emptyQueueValue } from "../queueMutators.ts";
 import { sessionActionSnapshot } from "../sessionActionWait";
 import { type ArgsOf, type ReplicatedStore, replicatedStore, snapshotPatch } from "@cowboy/state-sync";
 import { DELIVERY_RECHECK_MS, type QValue, type QueuedMessage, SEND_CHECK_MS, SEND_TIMEOUT_MS, contentOf, qMut } from "./types";
-import { clearOptTimers, currentTurnRequests, currentTurns, draftDispatches, holdStorePresentation, isConnected, notify, optTimers, qClients, qFailure, qNativeReceipts, qRestores, qStatus, queuePreviews, rt, setInteractiveState, stallTimers, suppressedInFlight, syncBase } from "./state";
+import { clearOptTimers, currentTurnRequests, currentTurns, draftDispatches, holdStorePresentation, isConnected, notify, optTimers, qClients, qFailure, qNativeReceipts, qRestores, qSaving, qStatus, queuePreviews, rt, setInteractiveState, stallTimers, suppressedInFlight, syncBase } from "./state";
 import { forgetSettledHeld, persistHeld, queueOutboxPersistence, reportSyncStorageFailure, restoreHeld } from "./replica";
 import { hydrateSession } from "./history";
 import { parkUnconfirmedSend } from "./queueParking";
@@ -505,7 +505,9 @@ function armDeliveryDeadline(
     const timers = optTimers.get(id);
     if (timers?.fail !== timer) return;
     if (rt.productSessionAbandoned) { clearOptTimers(id); return; }
-    if (deliveryDeadlineShouldWait(armedAt, delayMs)) {
+    // While the Controller still stores rows this message may leave yet, so
+    // it is late and not unsent.
+    if (qSaving.has(sessionId) || deliveryDeadlineShouldWait(armedAt, delayMs)) {
       // Keep the deadline owned even if the snapshot/probe itself fails.
       timers.fail = armDeliveryDeadline(sessionId, id, owner, DELIVERY_RECHECK_MS);
       if (isConnected()) rt.ops.checkUnconfirmedDelivery(sessionId, id);

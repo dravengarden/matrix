@@ -1,5 +1,7 @@
 //! In-flight prompt atomic store writes and store-write session/ack routing helpers.
 
+use std::time::Duration;
+
 use crate::core::StoreWrite;
 use crate::store::Store;
 
@@ -32,6 +34,76 @@ pub(super) fn fail_write_ack(
     if let (Some(id), Some(acks)) = (store_write_ack_id(write), acks) {
         acks.complete(id, Err(reason.to_owned()));
     }
+}
+
+/// The rows of a queue save will not be stored.
+pub(super) fn refuse_queue_save(write: &StoreWrite, reason: &str) {
+    if let StoreWrite::UpdatePending {
+        ticket: Some(ticket),
+        ..
+    } = write
+    {
+        ticket.refused(reason);
+    }
+}
+
+/// How long a batch with this write waits for one more. Rows of other sessions
+/// that keep coming could hold a batch open for seconds. A person waits for a
+/// save with a ticket, so its batch only takes what is there already.
+pub(super) const fn batch_gap(write: &StoreWrite) -> Duration {
+    match write {
+        StoreWrite::UpdatePending {
+            ticket: Some(_), ..
+        } => Duration::ZERO,
+        _ => Duration::from_millis(10),
+    }
+}
+
+/// Tell the Hub how an attempt to save its queue ended.
+pub(super) fn answer_queue_save(write: &StoreWrite, outcome: &NonEventWriteOutcome) {
+    if let StoreWrite::UpdatePending {
+        ticket: Some(ticket),
+        ..
+    } = write
+    {
+        match outcome {
+            NonEventWriteOutcome::Committed => ticket.stored(),
+            NonEventWriteOutcome::RetryableFailure => ticket.unclear(),
+            _ => {}
+        }
+    }
+}
+
+/// Save the queue and the drafts of a session, with what depends on them.
+pub(super) async fn save_queue(store: &Store, write: &StoreWrite) -> anyhow::Result<()> {
+    let StoreWrite::UpdatePending {
+        session_id,
+        queue,
+        drafts,
+        settled_notices,
+        released_claims,
+        retired_dispatches,
+        consumed_wakeup,
+        ..
+    } = write
+    else {
+        anyhow::bail!("not a save of a queue");
+    };
+    let there = store
+        .update_pending_consuming_wakeup(
+            session_id,
+            queue,
+            drafts,
+            settled_notices,
+            released_claims,
+            retired_dispatches,
+            *consumed_wakeup,
+        )
+        .await?;
+    if !there {
+        refuse_queue_save(write, "its session is not in the Store");
+    }
+    Ok(())
 }
 
 pub(super) async fn apply_update_pending_in_flight(

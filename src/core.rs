@@ -103,9 +103,11 @@ mod hub_sync;
 mod mobile_review;
 mod moved_output;
 mod output_pause;
+mod stored_queue;
 use mobile_review::*;
 pub use output_pause::{OUTPUT_LOST, OUTPUT_NOT_REPEATED, OUTPUT_NOT_STORED};
 pub(crate) use output_pause::{Offer, Worker as OutputWorker};
+pub use stored_queue::{NOT_STORED, SaveTicket};
 mod session_attention;
 mod session_residency;
 pub use session_attention::SessionAttention;
@@ -1351,6 +1353,9 @@ pub enum MovedMark {
     Abort,
     /// The session was read from the ledger again after it was held.
     Resume,
+    /// The Clear that somebody waited for is over. `applied` says that the Hub
+    /// has forgotten all rows before this mark.
+    Cleared { applied: bool },
 }
 
 /// Persistence intent sent on the write-behind channel from `Hub` to the
@@ -1493,6 +1498,9 @@ pub enum StoreWrite {
         /// Delete the wakeup due at this time: this queue holds its prompt.
         #[serde(default)]
         consumed_wakeup: Option<i64>,
+        /// Hears whether these rows are stored.
+        #[serde(skip)]
+        ticket: Option<SaveTicket>,
     },
     /// Atomically commit `sessions.queue`/`drafts` alongside a per-command
     /// in-flight prompt upsert or deduplicated salvage transaction (R5-H1, R5-H2).
@@ -1869,6 +1877,7 @@ struct HubInner {
     /// Active and pending-release completion-notice dispatch stamps. Never held with `sessions`.
     notice_claims: Mutex<hub_managed_calls::NoticeClaims>,
     store_acks: hub_managed_calls::StoreAckSink,
+    stored_queues: Mutex<stored_queue::StoredQueues>,
     /// Serialize read/compare/apply and ordered write-behind snapshots.
     sync_apply_gate: Mutex<()>,
     review_default_receipts: Mutex<review_defaults::Receipts>,
@@ -2002,6 +2011,7 @@ impl Hub {
                 review_default_receipts: Mutex::new(review_defaults::Receipts::default()),
                 notice_claims: Mutex::new(hub_managed_calls::NoticeClaims::default()),
                 store_acks: hub_managed_calls::StoreAckSink::default(),
+                stored_queues: Mutex::default(),
                 next_qid: AtomicU64::new(1),
                 next_error_id: AtomicU64::new(1),
             }),
@@ -2541,6 +2551,7 @@ impl Hub {
         for id in interrupted {
             self.record_restart_interruption(&id);
         }
+        self.take_rows_as_stored();
         // Persist repaired pending lists so a retired continuation cannot return
         // after another restart and healed ids remain globally unique.
         for id in pending_dirty {
@@ -3267,6 +3278,7 @@ impl Hub {
                 let mut sync = self.inner.sync.lock();
                 sync.remove(&format!("queue:{session_id}"));
                 sync.remove(&format!("mobile-review:{session_id}"));
+                self.forget_stored_rows(session_id);
             }
             if persist && let Some(tx) = self.inner.store_tx.as_ref() {
                 let _ = tx.send(StoreWrite::DeleteSession(session_id.to_owned()));
@@ -3767,6 +3779,9 @@ impl Hub {
             self.restart_history_cleared(session_id, session);
             session.clear_transcript_tail();
             self.inner.history_reducer.lock().clear_session(session_id);
+            // Under the lock, so that it stands exactly between the rows before
+            // the Clear and those after it.
+            self.end_ledger_clear(session_id, session, true);
         }
         if let Some(ledger) = self.inner.background.lock().get_mut(session_id) {
             ledger.marks.clear();

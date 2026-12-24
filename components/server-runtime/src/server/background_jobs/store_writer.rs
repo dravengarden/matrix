@@ -9,7 +9,9 @@ use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::time::Duration;
 
 use super::super::*;
-use super::in_flight_writes::{fail_write_ack, store_write_ack_id, store_write_session_id};
+use super::in_flight_writes::{
+    batch_gap, fail_write_ack, refuse_queue_save, store_write_ack_id, store_write_session_id,
+};
 use super::{NonEventWriteOutcome, apply_non_event_write};
 
 mod dependencies;
@@ -742,6 +744,8 @@ struct PendingQueue {
     /// below `before_seq` was dropped in this or a prior drain.
     dropped_session_min_seq: HashMap<String, u64>,
     retry_state: dependencies::RetryState,
+    /// Clears that the lane acknowledges, once the ledger has cleared too.
+    ledger_clears: HashSet<String>,
 }
 
 impl PendingQueue {
@@ -752,6 +756,7 @@ impl PendingQueue {
             quarantined_sessions: HashSet::new(),
             dropped_session_min_seq: HashMap::new(),
             retry_state: dependencies::RetryState::default(),
+            ledger_clears: HashSet::new(),
         }
     }
 
@@ -835,6 +840,7 @@ impl PendingQueue {
                 "dropping write for a quarantined session (identity conflict or unknown Clear)"
             );
             fail_write_ack(&write, acks, QUARANTINED_WRITE_ERROR);
+            refuse_queue_save(&write, QUARANTINED_WRITE_ERROR);
             return None;
         }
         match write {
@@ -1018,8 +1024,8 @@ pub async fn run_store_writer_with_floors(
 ) {
     let lane = match lane {
         None => None,
-        Some(config) => match store.moved_sessions().await {
-            Ok(moved) => Some(MovedLane::new(store.clone(), moved, config, acks.clone())),
+        Some(config) => match MovedLane::start(&store, config, acks.clone()).await {
+            Ok(lane) => Some(lane),
             Err(error) => {
                 tracing::error!(%error, "store writer failed to list the moved sessions");
                 health.mark_failed_batch();
@@ -1070,15 +1076,8 @@ async fn apply_released(
     acks: Option<&crate::core::StoreAckSink>,
 ) -> bool {
     // The lane sees the turn ends of its sessions, so it keeps their usage.
-    let metered: Vec<_> = writes
-        .iter()
-        .filter_map(|write| match write {
-            StoreWrite::UpdateSessionUsage { session_id, .. } if lane.keeps(session_id) => {
-                Some(session_id.clone())
-            }
-            _ => None,
-        })
-        .collect();
+    let metered = lane.usage_in(&writes);
+    queue.ledger_clears = lane.clears_in(&writes);
     let ok = apply_store_batch_with_acks(store, reducer, queue, writes, acks).await;
     for id in metered {
         queue.passive.usage(&id, None);
@@ -1210,11 +1209,13 @@ async fn write_until_closed(
             .saturating_sub(queue.retained_items())
             .clamp(1, 256);
         let mut bytes = crate::core::estimated_store_write_bytes(&first);
+        let mut gap = batch_gap(&first);
         let mut batch = vec![first];
         while batch.len() < item_budget && bytes < byte_budget {
-            match tokio::time::timeout(Duration::from_millis(10), rx.recv_ready()).await {
+            match tokio::time::timeout(gap, rx.recv_ready()).await {
                 Ok(Some(write)) => {
                     bytes = bytes.saturating_add(crate::core::estimated_store_write_bytes(&write));
+                    gap = gap.min(batch_gap(&write));
                     batch.push(write);
                 }
                 Ok(None) | Err(_) => break,

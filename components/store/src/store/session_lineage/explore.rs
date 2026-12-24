@@ -236,6 +236,9 @@ impl Store {
         if edge.before_seq == 0 {
             return Ok((Vec::new(), None, 0));
         }
+        if let Some(mut rows) = self.ledger_lineage(edge).await? {
+            return rows.lineage_question_pages(edge, before, limit).await;
+        }
         match &self.backend {
             StorageBackend::Postgres(db) => db.lineage_question_pages(edge, before, limit).await,
             StorageBackend::Sqlite(db) => db.lineage_question_pages(edge, before, limit).await,
@@ -253,6 +256,9 @@ impl Store {
     ) -> Result<Option<LineageQuestionPageDetail>> {
         if page_id >= edge.before_seq {
             return Ok(None);
+        }
+        if let Some(mut rows) = self.ledger_lineage(edge).await? {
+            return rows.lineage_question_page(edge, page_id, after_seq).await;
         }
         match &self.backend {
             StorageBackend::Postgres(db) => {
@@ -274,9 +280,9 @@ pub struct LineageQuestionPageDetail {
     pub reached_start: bool,
 }
 
-const MAX_QUESTION_PAGE_ROWS: i64 = 2000;
+pub(in crate::store) const MAX_QUESTION_PAGE_ROWS: i64 = 2000;
 
-fn decode_question_page_asc(
+pub(in crate::store) fn decode_question_page_asc(
     session_id: &str,
     rows: Vec<(i64, serde_json::Value)>,
     has_more_rows: bool,
