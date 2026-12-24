@@ -322,6 +322,14 @@ async fn read_clear_and_purge_do_what_they_do_today() {
         "a crash right after the purge"
     );
     let kept = moved.rows_of("a").await;
+    // An older main Store does not know the session either, and proves nothing.
+    let forget = "DELETE FROM session_purges";
+    moved.store.execute_for_test(forget).await.unwrap();
+    let there = moved.rows_of("b").await;
+    moved.store.settle_moved_work().await.unwrap();
+    assert_eq!(moved.rows_of("b").await, there);
+    let proof = "INSERT INTO session_purges(session_id,purged_at_ms) VALUES ('b',1)";
+    moved.store.execute_for_test(proof).await.unwrap();
     for _ in 0..2 {
         moved.store.settle_moved_work().await.unwrap();
         assert_eq!(moved.rows_of("b").await, 0);

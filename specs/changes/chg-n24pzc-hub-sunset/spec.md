@@ -2913,8 +2913,8 @@ one as it does today, but the actor carries it out:
   crash between the two, the next start does it.
 - **The main Store** still takes the events of a transcript. It no longer settles the
   moved notices by them (`Kinds` in `notice_delivery/projection.rs`).
-- A result that is read before the recovery: an unsent notice is taken back from the
-  session as usual. One that was handed out is not asked for, because the session
+- A result that is read before the recovery: an unsent notice ends at once, because
+  nobody outside the actor has it. One that was handed out is not asked for, because the session
   does not know it and would say that it never left.
 - **Differs from today.** An unconfirmed notice stays `dispatch_unconfirmed`. The main
   Store later calls it `dispatch_irrecoverable`.
@@ -2941,7 +2941,9 @@ This part is built and connected. It changes nothing while the main Store has th
   ends as `session_cleared`. A notice that already has the new generation stays.
 - **Purge:** the rows of a session in the ledger go after its row in the main Store is
   gone. The start and the purge sweep look for rows without a session, so a crash in
-  between leaves nothing behind.
+  between leaves nothing behind. They delete only with the note in `session_purges`. A
+  session without it stays, because the main Store can be an older copy. The
+  acknowledgements of tasks follow the same rule.
 
 Before either is switched on:
 

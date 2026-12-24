@@ -532,6 +532,12 @@ impl<'a> Turn<'a> {
         }
         let mut entry = before.clone();
         entry.withdraw = Some(serde_json::to_string(&because)?);
+        if open && before.left == Some(Left::Unsent) {
+            // No worker has it, and its session was never told.
+            let (end, reason) = because.end();
+            entry.notice.end(end, reason);
+            return self.update(&before, entry);
+        }
         if before.notice.state != State::Consumed {
             self.update(&before, entry)?;
         }

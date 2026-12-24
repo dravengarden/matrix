@@ -620,7 +620,8 @@ async fn only_open_work_in_the_ledger_holds_a_session() {
         }
     }
     db.execute_batch(
-        "INSERT INTO peer_watches(sender,target,prompt,kind,started_at_ms,generation,
+        "PRAGMA foreign_keys=OFF;
+         INSERT INTO peer_watches(sender,target,prompt,kind,started_at_ms,generation,
              sender_created_at_ms,target_created_at_ms)
              VALUES ('runs','watched','p','submit',1,'last',1,1);
          INSERT INTO workflow_notices(completion_id,workflow_id,parent_session_id,

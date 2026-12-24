@@ -3,14 +3,15 @@
 //! The main Store commits first, because the transcript is what a person cleared.
 //! Its commit notes the Clear, and the actors are told afterwards. After a crash
 //! between the two the note is still there, and the next start tells them. A purge
-//! needs no note: the ledger forgets the work of every session that is gone.
+//! leaves a note of its own, `session_purges`. Only with it does the ledger forget the
+//! work of a missing session, because the main Store can be an older copy.
 use anyhow::{Context as _, Result, ensure};
 use serde::{Deserialize, Serialize};
 
 use super::{ledger::NoticeTables, watches::WatchTables};
 use crate::store::{
     StorageBackend, Store,
-    ledger_place::{Domain, MARKS, main},
+    ledger_place::{Domain, MARKS},
     managed_calls::ledger::{self as calls, CallTables},
     observed_sql as sql,
     tasks::{TaskTables, commands as tasks},
@@ -241,20 +242,8 @@ impl Store {
                 Ok(all.collect::<Result<_, _>>()?)
             })
             .await?;
-        let mut gone = Vec::new();
-        for session in sessions {
-            let exists: bool = main!(
-                self,
-                db,
-                sql::query_scalar("SELECT EXISTS(SELECT 1 FROM sessions WHERE id=$1)")
-                    .bind(&session)
-                    .fetch_one(&db.pool)
-                    .await?
-            );
-            if !exists {
-                gone.push(session);
-            }
-        }
+        // The others may be missing because the main Store is an older copy.
+        let gone = self.missing_sessions(sessions).await?.purged;
         if gone.is_empty() {
             return Ok(());
         }
