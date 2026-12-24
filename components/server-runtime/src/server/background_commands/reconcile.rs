@@ -8,6 +8,7 @@ use std::time::Duration;
 use tokio::sync::watch;
 
 use super::{AppState, handle_terminal_report, now_ms, rules, submit_bg_notice_if_enqueued};
+use crate::core::WorkOwner;
 use crate::machine_protocol::background_command::{Command, ReconcileEntry, Response};
 use crate::server::managed_calls::{
     MAX_CONFLICT_RETRIES, Transition, transition_accepted_if, transition_unknown_if,
@@ -49,6 +50,7 @@ pub fn on_machine_connected(state: &Arc<AppState>, machine_id: String) {
 /// full Target Machine manifests (`include_all_manifests: true`) every 10 m.
 pub async fn run_reconciler(state: Arc<AppState>, mut shutdown: watch::Receiver<bool>) {
     let mut waiting = recover_unsettled_notices(&state).await;
+    super::leased::follow_all(&state).await;
     let mut tick_count: u64 = 0;
     loop {
         tokio::select! {
@@ -62,6 +64,7 @@ pub async fn run_reconciler(state: Arc<AppState>, mut shutdown: watch::Receiver<
         if *shutdown.borrow() {
             break;
         }
+        waiting.append(&mut state.background_commands.kept.lock());
         waiting = retry_notices(&state, waiting).await;
         tick_count = tick_count.saturating_add(1);
         let include_all = tick_count.is_multiple_of(FULL_MANIFEST_EVERY_TICKS);
@@ -71,6 +74,7 @@ pub async fn run_reconciler(state: Arc<AppState>, mut shutdown: watch::Receiver<
         for machine_id in machines {
             reconcile_machine(&state, &machine_id, include_all).await;
         }
+        super::leased::follow_all(&state).await;
     }
 }
 
@@ -327,6 +331,7 @@ async fn apply_tombstoned_entry(
         .await
     {
         submit_bg_notice_if_enqueued(state, &settled).await;
+        super::leased::follow_soon(state, &settled.session_id, &settled.command_id);
     }
 }
 
@@ -353,7 +358,7 @@ async fn should_purge_confirmed_terminal(
 /// Recover unsettled `background_command_notices` on Controller startup
 /// (including roll-forward adoption of already-echoed `bg-command-notice:*`).
 /// Returns the notices to try again, each of them logged once.
-async fn recover_unsettled_notices(state: &Arc<AppState>) -> Vec<NoticeId> {
+pub(in crate::server) async fn recover_unsettled_notices(state: &Arc<AppState>) -> Vec<NoticeId> {
     let mut waiting = Vec::new();
     let Some(store) = state.store.as_ref() else {
         return waiting;
@@ -424,6 +429,11 @@ async fn reconcile_one_bg_notice(
     store: &crate::store::Store,
     (parent, cid): &NoticeId,
 ) -> anyhow::Result<()> {
+    match state.hub.work_owner(parent) {
+        WorkOwner::Hub => {}
+        WorkOwner::Actor => return Ok(()),
+        WorkOwner::Nobody => anyhow::bail!("nobody has the session now"),
+    }
     for _ in 0..MAX_CONFLICT_RETRIES {
         if state.hub.is_notice_withdrawing(parent, cid) || state.hub.is_notice_claiming(parent, cid)
         {

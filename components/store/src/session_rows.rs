@@ -505,6 +505,19 @@ pub fn lease(db: &Connection, session: &str, kind: &str, work: &str) -> Result<O
         .optional()?)
 }
 
+/// The leases of this kind that have not ended, as session, work and state.
+///
+/// # Errors
+/// When the ledger cannot be read.
+pub fn open_leases(db: &Connection, kind: &str) -> Result<Vec<(String, String, String)>> {
+    let mut rows = db.prepare_cached(
+        "SELECT session_id, work_id, state FROM core_session_leases
+         WHERE kind=? AND state<>'ended' ORDER BY changed_at_ms, session_id, work_id",
+    )?;
+    let rows = rows.query_map([kind], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
 /// # Errors
 /// When the lease has ended already, or the row cannot be written.
 pub fn set_lease(

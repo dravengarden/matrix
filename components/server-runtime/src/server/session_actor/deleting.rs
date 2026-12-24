@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use crate::{
     model::settings_keys::SESSION_WAITING_DELETION_PREFIX as KEY,
-    server::{AppState, session_trash},
+    server::{AppState, background_commands::leased, session_trash},
 };
 
 /// Somebody asked for it, or the time in the Trash is over.
@@ -96,12 +96,18 @@ async fn run(state: &Arc<AppState>, root: &str, members: &[String]) {
         .broadcast_error(Some(root.to_owned()), format!("{told} ({reason})"));
 }
 
-async fn back(state: &AppState, members: &[String]) -> Result<(), String> {
+async fn back(state: &Arc<AppState>, members: &[String]) -> Result<(), String> {
     let returns = state.session_maintenance.returns.get();
     let returns = returns.ok_or("the actors of sessions do not run")?;
     for member in members {
-        let reasons = returns.give_back(state, member).await;
-        let reasons = reasons.map_err(|error| format!("{error:#}"))?;
+        let said = |error: anyhow::Error| format!("{error:#}");
+        let mut reasons = returns.give_back(state, member).await.map_err(said)?;
+        // Only when nothing else keeps it, so that a refused deletion stops nothing.
+        let work = |reason: &String| matches!(reason.as_str(), "work" | "notice");
+        if !reasons.is_empty() && reasons.iter().all(work) {
+            leased::give_up(state, member).await.map_err(said)?;
+            reasons = returns.give_back(state, member).await.map_err(said)?;
+        }
         if !reasons.is_empty() {
             return Err(reasons.join(", "));
         }

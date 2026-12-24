@@ -368,6 +368,18 @@ impl Store {
         )
     }
 
+    /// The notices of commands in the main Store that wait for an end, the oldest
+    /// first, as session and command.
+    pub async fn open_background_command_notices(&self) -> Result<Vec<(String, String)>> {
+        let _here = self.change_in_main::<NoticeTables>().await?;
+        const OPEN: &str = "SELECT parent_session_id, command_id FROM background_command_notices \
+             WHERE state IN ('enqueued', 'accepted') ORDER BY created_at_ms, completion_id";
+        Ok(match &self.backend {
+            StorageBackend::Postgres(db) => sql::query_as(OPEN).fetch_all(&db.pool).await?,
+            StorageBackend::Sqlite(db) => sql::query_as(OPEN).fetch_all(&db.pool).await?,
+        })
+    }
+
     pub async fn unsettled_background_command_notices_page(
         &self,
         after: Option<(i64, &str)>,

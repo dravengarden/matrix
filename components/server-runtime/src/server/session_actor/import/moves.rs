@@ -219,6 +219,13 @@ impl<B: PoolBackend, E: ActorPackExecutor> Moves<'_, B, E> {
         )
     }
 
+    /// The Hub would send a notice that has no end yet, also one that the session
+    /// has sent or taken back.
+    async fn waits_in_the_store(&self, session: &str) -> Result<Option<Refusal>> {
+        let waiting = self.store.waiting_notices(session).await?;
+        Ok((!waiting.is_empty()).then_some(Refusal::Hub("notice")))
+    }
+
     /// Write what the actor has into the main Store. The actor still decides.
     ///
     /// # Errors
@@ -228,6 +235,7 @@ impl<B: PoolBackend, E: ActorPackExecutor> Moves<'_, B, E> {
         Stays::check(back::refusals(&state))?;
         Stays::check(self.hub.holds_slot(session).then_some(Refusal::Hub("turn")))?;
         self.flushed(session).await?;
+        Stays::check(self.waits_in_the_store(session).await?)?;
         let cas = self.host.cas().clone();
         let held = self.host.ledger().read(|db| held(db, &cas, session))?;
         let held = held.context("no actor has this session")?;

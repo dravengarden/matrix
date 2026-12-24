@@ -25,7 +25,7 @@ pub(in crate::core) use rows::ShownRows;
 pub use rows::{ACTOR_REFUSAL, ActorRow, ActorRows};
 #[path = "unavailable_sessions.rs"]
 mod unavailable_sessions;
-pub use unavailable_sessions::SessionMark;
+pub use unavailable_sessions::{SessionMark, WorkOwner};
 
 /// What the Hub knows of an actor's session.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

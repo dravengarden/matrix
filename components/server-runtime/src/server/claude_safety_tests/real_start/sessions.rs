@@ -29,12 +29,12 @@ const DIR: &str = "MATRIX_TEST_SESSION_MOVES_DIR";
 const TO: &str = "MATRIX_TEST_SESSION_MOVES_TO";
 
 /// A release that runs the actors of sessions.
-async fn runs(dir: &Path, machine: &Machine) -> HubController {
+pub(super) async fn runs(dir: &Path, machine: &Machine) -> HubController {
     serve_as(dir, machine, true, true).await
 }
 
 /// The operator's endpoint, in a release and on a host that move sessions.
-fn moves(controller: &HubController, dir: &Path) -> Arc<SessionMoves> {
+pub(super) fn moves(controller: &HubController, dir: &Path) -> Arc<SessionMoves> {
     let floor = dir.join("sessions-floor.json");
     let reader = crate::ledger_format::SESSIONS;
     let text = json!({"schema": 1, "readerSchema": reader}).to_string();
@@ -46,7 +46,7 @@ fn moves(controller: &HubController, dir: &Path) -> Arc<SessionMoves> {
 }
 
 /// What the run did.
-async fn run(moves: &Arc<SessionMoves>, request: Value) -> Value {
+pub(super) async fn run(moves: &Arc<SessionMoves>, request: Value) -> Value {
     let request = serde_json::from_value(request).unwrap();
     moves.start(request).await.unwrap();
     until("the run ends", async || {
@@ -56,7 +56,7 @@ async fn run(moves: &Arc<SessionMoves>, request: Value) -> Value {
     moves.status()["run"].clone()
 }
 
-async fn shifts(controller: &HubController, dir: &Path, to: &str) {
+pub(super) async fn shifts(controller: &HubController, dir: &Path, to: &str) {
     let moves = moves(controller, dir);
     let done = run(&moves, json!({"to": to, "sessions": [MOVED]})).await;
     assert_eq!(done["moved"], json!([MOVED]), "{done}");
@@ -65,7 +65,7 @@ async fn shifts(controller: &HubController, dir: &Path, to: &str) {
 }
 
 /// The message IDs of what waits, for a client.
-fn items(controller: &HubController) -> [Vec<String>; 2] {
+pub(super) fn items(controller: &HubController) -> [Vec<String>; 2] {
     items_of(controller, MOVED)
 }
 
@@ -78,7 +78,7 @@ fn items_of(controller: &HubController, session: &str) -> [Vec<String>; 2] {
 
 /// Two sessions with a transcript in the ledger, whose queues are paused. Nobody has
 /// signed in to their account, so no prompt of theirs can leave.
-async fn seeded(dir: &Path, machine: &Machine) {
+pub(super) async fn seeded(dir: &Path, machine: &Machine) {
     seeded_with(dir, machine, &[MOVED, OTHER]).await;
 }
 
@@ -97,7 +97,7 @@ async fn seeded_with(dir: &Path, machine: &Machine, sessions: &[&str]) {
 
 /// The transcript is in the ledger, a draft is there, and with `paused` also a
 /// prompt that waits.
-async fn prepared(dir: &Path, machine: &Machine, paused: bool) {
+pub(super) async fn prepared(dir: &Path, machine: &Machine, paused: bool) {
     let controller = serve(dir, machine, true).await;
     shift(&controller, dir, "home").await;
     let hub = controller.hub();
@@ -135,7 +135,7 @@ fn stored(dir: &Path) -> (String, String, Option<String>) {
 }
 
 /// Nothing leaves in this time, also from the timers of a start.
-async fn nothing_leaves(machine: &Machine, before: usize) {
+pub(super) async fn nothing_leaves(machine: &Machine, before: usize) {
     assert_eq!(machine.settled().await.len(), before, "something was sent");
 }
 
