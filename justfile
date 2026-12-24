@@ -20,7 +20,7 @@ rust_test_args := "-p cowboy -p matrix-cli -p matrix-codeact-runtime -p matrix-s
 # invocation must agree, since the setting is part of Cargo's fingerprint.
 rust_test_env := "env -u MATRIX_PROVIDER_PACKAGE_PATH -u COWBOY_PROVIDER_PACKAGE_PATH -u CARGO_INCREMENTAL"
 # The tests of that graph which sleep through real start gaps, holds, heartbeats
-# and deadlines. Measured on Falcon: two thirds of the summed test time, for 8%
+# and deadlines. Measured on one host: two thirds of the summed test time, for 8%
 # of the CPU time. The gate runs them beside the others (`test-rust-clock`), not
 # in the places of tests that need a CPU. `test-rust-main` runs the complement,
 # so a test that is in neither or in both cannot exist.
