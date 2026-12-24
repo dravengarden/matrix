@@ -86,7 +86,7 @@ impl std::fmt::Display for LedgerUnavailable {
 impl std::error::Error for LedgerUnavailable {}
 
 /// Where a domain is, as a person sees it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DomainPlace {
     /// Where it always was: the main Store, or a file of the Controller.
@@ -570,25 +570,41 @@ impl Store {
         matches!(&*source, Source::Main).then(|| Stay(source))
     }
 
-    /// The domains that something asked for before a start had located them.
+    /// The Hub is restored from now on, so every domain has to be located. This
+    /// does not depend on what the restore happens to ask for.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn hub_restore_begins(&self) {
+        for (_, order) in self.orders() {
+            order.asked();
+        }
+    }
+
+    /// The domains that something asked for, or that the Hub was restored
+    /// without, before a start had located them.
     #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn asked_too_early(&self) -> Vec<&'static str> {
-        fn early<D: Domain>(store: &Store) -> Option<&'static str> {
-            let order = &D::place(store).order;
-            let early = order.asked_early.load(std::sync::atomic::Ordering::SeqCst);
-            early.then_some(D::NAME)
+        let early = |order: &Order| order.asked_early.load(std::sync::atomic::Ordering::SeqCst);
+        let orders = self.orders().into_iter();
+        orders
+            .filter(|(_, order)| early(order))
+            .map(|(name, _)| name)
+            .collect()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    fn orders(&self) -> [(&'static str, &Order); 6] {
+        fn of<D: Domain>(store: &Store) -> (&'static str, &Order) {
+            (D::NAME, &D::place(store).order)
         }
         [
-            early::<ReceiptTables>(self),
-            early::<ExperimentTables>(self),
-            early::<super::agents::home::rows::CatalogTables>(self),
-            early::<super::session_pinned_docs::home::PinTables>(self),
-            early::<super::runtime_incidents::SignalTables>(self),
+            of::<ReceiptTables>(self),
+            of::<ExperimentTables>(self),
+            of::<super::agents::home::rows::CatalogTables>(self),
+            of::<super::session_pinned_docs::home::PinTables>(self),
+            of::<super::runtime_incidents::SignalTables>(self),
+            of::<super::task_notifications::acknowledgements::AcknowledgementTables>(self),
         ]
-        .into_iter()
-        .flatten()
-        .collect()
     }
 
     /// Whether the ledger has the domain and the Home is open.

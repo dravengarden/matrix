@@ -15,6 +15,8 @@ mod residency;
 /// forks and artifacts. Persisted Busy turns stay guarded until their Machine
 /// runtime has had one bounded reconnect window.
 pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<()> {
+    #[cfg(test)]
+    store.hub_restore_begins();
     let started = std::time::Instant::now();
     let mut phase = started;
     let mut timings = Vec::new();
@@ -539,6 +541,9 @@ pub async fn open_persistence(
         let health = Arc::new(PersistenceHealth::default());
         let (sink, rx) = StoreSink::channel(STORE_QUEUE_CAPACITY, Arc::clone(&health));
         let hub = Hub::with_store(Some(sink));
+        // Nothing has read the library yet, and nothing else writes.
+        Box::pin(store.move_asked_library()).await;
+        super::startup_phases::done("library_move");
         restore_hub_from_store(&store, &hub).await?;
         lifetime
             .start_writer(

@@ -4,7 +4,8 @@
 //!
 //! A start only finds out where each of them is and serves it from there. A
 //! person moves one, or takes it back, through the local operator endpoint of
-//! the running Controller.
+//! the running Controller. The library is moved by the next start, which the
+//! endpoint only asks for it.
 use std::{
     path::PathBuf,
     sync::{Arc, Weak},
@@ -43,10 +44,12 @@ pub enum Domain {
     Incidents,
     /// Pushes that wait. They do not move back.
     Notifications,
+    /// Folders, places, drafts and Trash. Only a start moves them.
+    Library,
 }
 
 impl Domain {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Placement,
         Self::Receipts,
         Self::Experiments,
@@ -54,6 +57,7 @@ impl Domain {
         Self::PinnedDocuments,
         Self::Incidents,
         Self::Notifications,
+        Self::Library,
     ];
 
     const fn format(self) -> u32 {
@@ -65,6 +69,7 @@ impl Domain {
             Self::PinnedDocuments => ledger_format::PINS,
             Self::Incidents => ledger_format::INCIDENTS,
             Self::Notifications => ledger_format::NOTIFICATIONS,
+            Self::Library => ledger_format::LIBRARY,
         }
     }
 }
@@ -206,6 +211,8 @@ impl Parts {
                     .connect(Some(&self.store), Some(&home))
                     .await
             }
+            // `library::start` does it, once everything else is connected.
+            Domain::Library => Ok(()),
         }
     }
 
@@ -218,6 +225,7 @@ impl Parts {
             Domain::PinnedDocuments => self.store.pins_place().await,
             Domain::Incidents => self.store.incidents_place().await,
             Domain::Notifications => self.deliveries.domain_place(),
+            Domain::Library => self.store.library_place().await,
         })
     }
 
@@ -246,6 +254,9 @@ impl Parts {
                 _ => anyhow::bail!("this domain cannot differ"),
             };
         }
+        if domain == Domain::Library {
+            return self.store.ask_library(target.place()).await;
+        }
         let mut place = self.place(domain).await?;
         if place == DomainPlace::Unreadable {
             // The last move may have ended with this, and with its commit.
@@ -271,6 +282,7 @@ impl Parts {
                     "waiting pushes do not move back; \
                      every release that may run here sends them from the ledger"
                 ),
+                Domain::Library => unreachable!("a start moves the library"),
             };
         }
         let (Some(home), Some(floor)) = (&self.files.places.home, &self.files.floor) else {
@@ -301,6 +313,7 @@ impl Parts {
                     .move_there(&self.store, &service, moving)
                     .await
             }
+            Domain::Library => unreachable!("a start moves the library"),
         }
     }
 }
@@ -333,6 +346,13 @@ impl HomeDomains {
             };
             if let Some(difference) = difference {
                 shown["difference"] = difference;
+            }
+            if domain == Domain::Library {
+                // The orders of the sidebar follow the contents, and stay there.
+                shown["orders_in_home"] = self.parts.store.library_is_home().await.into();
+                if let Some(asked) = self.parts.store.library_asked().await? {
+                    shown["asked"] = serde_json::to_value(asked)?;
+                }
             }
             let name = serde_json::to_value(domain)?;
             domains.insert(name.as_str().unwrap_or_default().to_owned(), shown);
@@ -389,6 +409,7 @@ impl HomeDomains {
             let moved = parts.move_to(domain, target, accept).await;
             let took_ms = started.elapsed().as_millis();
             match &moved {
+                Ok(()) if domain == Domain::Library => {}
                 Ok(()) => tracing::info!(?domain, ?target, took_ms, "a domain was moved"),
                 Err(error) => tracing::error!(
                     ?domain,

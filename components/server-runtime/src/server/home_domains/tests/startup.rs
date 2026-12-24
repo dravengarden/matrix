@@ -67,6 +67,7 @@ impl Started {
             Domain::PinnedDocuments => store.pins_place().await,
             Domain::Incidents => store.incidents_place().await,
             Domain::Notifications => return None,
+            Domain::Library => store.library_place().await,
         })
     }
 

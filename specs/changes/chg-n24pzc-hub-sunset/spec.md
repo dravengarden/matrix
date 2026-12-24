@@ -1729,10 +1729,9 @@ the files that may contain such SQL.
 
 ### Moving the library
 
-Status: switch A is built and does not run yet. Of B, the reservation of
-sessions, the folders with their places, moving both into the Trash and back,
-draft documents, moving only a folder, and permanent deletion are built, and
-nothing uses them.
+Status: both switches are built and in `WRITES`. Nothing moves until a person asks
+for it. Then a start moves B, and A follows in the same start
+(`domains.md`, "Switching the library").
 
 `library` is one Rust actor for the Home. It moves in two switches, and both
 come before the first session becomes an actor.
@@ -1851,13 +1850,13 @@ of its session or an owner's Clear does.
 **The import** copies folders, places, drafts with their history and receipts, and
 the folder receipts in one commit, compares them with their source, and marks the
 ledger with format `LIBRARY` in the same commit. It is refused while a session is
-reserved or a draft transfer is open. It only copies: the switch, which is not
-built, stops every writer of the main Store first and leaves a mark there.
+reserved or a draft transfer is open. It only copies: the switch leaves a mark in the
+main Store first, and runs in a start, before anything writes there.
 
 The import checks for reserved sessions and open transfers before it reads, not
-inside its commit. So the switch checks both again once every writer of the main
-Store has stopped, and gives up if one is there. Then nothing can start one before
-the commit. At each start, before the first permanent deletion, it ends the
+inside its commit. So the switch checks both again in the start that moves, where no
+other writer exists yet, and gives up if one is there. Then nothing can start one
+before the commit. At each start, before the first permanent deletion, it ends the
 reservations and draft transfers that an earlier process left open. Open removals of folders are resumed at each start, those recorded
 before the process started, and from time to time after that.
 
@@ -2057,8 +2056,9 @@ the row of the agent, which every archiving takes.
 `fence_library` takes the turn of the catalog before it sets the mark. That
 writes the folders which a replacement still owes, and none is owed again
 afterwards. A later repair of the catalog would otherwise meet the trigger and
-fail. The turn needs the catalog connected, so the switch, and the end of open
-operations at a start, come after `connect_catalog`.
+fail. The turn needs the catalog connected. The start that moves the library comes
+before `connect_catalog`, so a move there is refused while the catalog is in the
+ledger: the library moves first.
 
 Loading and publishing the folders after a replacement, and the migration of old
 agents with its list for the Hub, read from the side that has them.
@@ -2221,8 +2221,16 @@ side. The rules, answers and order of the news are the same on both.
 *Several owners.* If a change of an administrator touches folders of more than one
 owner, the queue still stores only those of one owner, as today.
 
-The switch stops every writer of the main Store, and checks again under that stop
-that no session is reserved and no transfer is open.
+**The switch** (`store/library/switch.rs`). A person asks for it through the operator
+command of the running Controller. That only leaves a note in the main Store. The next
+start does it after the main Store is open and before the Hub reads anything: there is
+no writer yet that would have to be stopped. It checks again that no session is
+reserved and no transfer is open. If anything is refused or fails, the library stays
+where it is and the start goes on; each start tries at most once, and a start that ended
+during its try is followed by none until a person asks again. The writer of the ledger
+that it uses is closed before the Home opens. It raises no epoch and settles nothing
+there, and it refuses a ledger that no start has admitted. The way back is the same.
+Commands, checks and times are in `domains.md`, "Switching the library".
 
 **The fence of switch B.** Folders, places and drafts have more than thirty
 statements that write them. So triggers in the main Store refuse them all while
@@ -4564,20 +4572,27 @@ Every read goes through `Store::transcript` (`store/transcripts.rs`), which find
 out for each session where its rows are. A mark in the main Store, written before
 the commit that moves a session, closes the old rows: without the ledger the
 session is unavailable. [transcript-reads.md](transcript-reads.md) lists the
-queries that still go to `events` directly. A session that uses or used
-`claude-code` does not move in this release; `copy` and `finish` refuse it.
+queries that still go to `events` directly. A release names the Providers that it
+may move, now only `codex`. A session that uses or used `claude-code`,
+`matrix-pi-anthropic` or `claude-deepseek` is refused by name, before anything is
+written, also when a release lists them by mistake.
 
 - Verified-by: `test:components/store/src/transcript/tests/import.rs::no_session_moves_before_older_releases_are_refused`
 - Verified-by: `test:components/store/src/transcript/tests/reads.rs::a_moved_session_is_never_read_from_its_old_rows`
 - Verified-by: `test:components/store/src/transcript/tests/reads.rs::a_failed_move_keeps_the_session_readable`
 - Verified-by: `test:components/store/src/transcript/tests/lineage.rs::a_fork_of_a_moved_session_shows_the_same_beginning`
-- Verified-by: `test:components/store/src/transcript/tests/reads.rs::a_session_that_used_claude_code_does_not_move`
+- Verified-by: `test:components/store/src/transcript/tests/reads.rs::a_session_that_used_an_anthropic_account_does_not_move`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/live_move.rs::sessions_on_anthropic_accounts_are_refused_by_name`
+- Verified-by: `test:components/store/src/transcript/tests/rehearsal.rs::the_rehearsal_takes_codex_only_and_finds_no_difference`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start.rs::a_controller_start_finds_a_transcript_in_the_ledger`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start.rs::a_controller_start_finds_a_transcript_that_came_back`
 - Verified-by: `test:components/store/src/transcript/tests/purges.rs::a_crash_at_any_step_is_finished_by_the_next_pass`
 - Verified-by: `test:components/store/src/transcript/tests/purges.rs::a_missing_session_without_a_purge_keeps_its_rows`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/broken.rs::a_session_that_a_restart_holds_again_can_be_given_up`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/broken.rs::a_session_that_the_ledger_lost_can_be_given_up`
+
+The operating plan of the first moves and the known limits are in
+[transcript-reads.md](transcript-reads.md#the-first-moves).
 
 **Still open in this track:**
 

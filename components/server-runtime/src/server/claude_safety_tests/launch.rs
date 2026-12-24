@@ -114,6 +114,15 @@ async fn bind(state: &AppState, account: &str, agent: &str, revision: i64) -> i6
     adopted
 }
 
+/// The fixture connects only the runtime of the Machine. A policy also asks for
+/// this connection, which ends with the receiver.
+fn connect_machine(state: &AppState) -> (ConnectionToken, UnboundedReceiver<MachineCommand>) {
+    let (sender, commands) = tokio::sync::mpsc::unbounded_channel();
+    let control = &state.machine_control;
+    let connection = control.install(MACHINE.into(), MACHINE.into(), true, 70, sender);
+    (connection, commands)
+}
+
 /// The Machine's side of preparing the servers of a launch. Keeps what it was
 /// asked to offer.
 async fn prepare_servers(
@@ -171,11 +180,7 @@ pub(super) async fn register(controller: &HubController, bound: bool) -> Registe
     let profile = login::profile(store).await;
     let account = profile.account_id.as_str();
     let (agent, mut revision, installed) = generate(state, account).await;
-    let (sender, commands) = tokio::sync::mpsc::unbounded_channel();
-    let connection =
-        state
-            .machine_control
-            .install(MACHINE.into(), MACHINE.into(), true, 70, sender);
+    let (connection, commands) = connect_machine(state);
     let asked = Arc::new(Mutex::new(Vec::new()));
     // Otherwise the Machine stays connected and answers nothing.
     let mut silent = None;
@@ -384,6 +389,7 @@ async fn restarted(moved: bool) -> Value {
     assert_eq!(idle, (1, 1), "a start alone starts nothing");
     // The fixture gives this second process new files.
     set_up_files(controller.state());
+    let _connected = connect_machine(controller.state());
     let after = policy::current(controller.state(), SESSION).await.unwrap();
     assert_eq!(json!(after), json!(policy));
     controller.submit(SESSION, "second", "Again").await;

@@ -404,7 +404,9 @@ A release serves each of the three domains, formats 3 to 5, the catalog, the pin
 documents, the incidents and the deliveries of notifications from where they are
 (`rt/home_domains.rs`). A start only looks: `locate` before anything reads,
 `connect` once the Home is open. It never moves one. A person does that through the
-local operator endpoint of the running Controller, or takes one back:
+local operator endpoint of the running Controller, or takes one back. The library is
+the exception: the endpoint only notes the wish, and the next start carries it out
+(see [Switching the library](#switching-the-library)).
 
     matrix operator home-domains
     matrix operator home-domains --domain placement --to home
@@ -690,13 +692,12 @@ needs a receipt is refused until the right ledger is back.
 
 ## Switching the experiments
 
-The last of the three, in a release of its own with `WRITES` 2 to 5 (`writer` 5). The
-steps are those of [the placement](#switching-the-placement). This section holds only
+In the first release that has 5 in `WRITES`. The steps are those of [the placement](#switching-the-placement). This section holds only
 what differs.
 
 **Before the release.** The receipts are in the ledger, were seen there after a restart,
-and that release is accepted. It and the bootstrap release must read 5. The activation
-raises the floor from 4 to 5.
+and that release is accepted. It and the bootstrap release must read 5. The floor
+must be 5 or more, which it is since the library.
 
 **What moves.** The definitions, revisions, proposals, audit log and snapshots. The
 assignments stay with their sessions in the main Store, and so does a copy of the
@@ -707,10 +708,10 @@ move itself could cope, but nothing should be assigned while a person compares.
 
 | Read | Before | After |
 | --- | --- | --- |
-| `$M home-domains` | `floor` 5, `writes` `[2, 3, 4, 5]`, experiments `main` with `may_move` true | experiments `home`, the others unchanged |
+| `$M home-domains` | `floor` 5 or more, 5 in `writes`, experiments `main` with `may_move` true | experiments `home`, the others unchanged |
 | `core_experiments_moved` in the ledger, read-only | No such table | One row: the number of experiments, and the last ID of the audit log |
 | Mark in the main Store: `agent_api_operations` with owner `matrix.moved` and operation `experiments` | No row | `request_hash` is `moved` |
-| `SELECT reader FROM ledger_use` | 4 | 5, or higher if a later format is in use |
+| `SELECT reader FROM ledger_use` | | At least 5 |
 | The experiments in the app | | As before |
 
 **Command**, and the way back at any time:
@@ -726,6 +727,168 @@ created as before from the copy. Reading or changing an experiment is refused un
 ledger can be read again.
 
 - Verified-by: `test:components/store/src/store/experiments/ledger_tests.rs::nothing_moves_before_the_host_allows_it_or_while_an_experiment_runs`
+
+## Switching the library
+
+Folders, places, drafts and Trash, format 7 (`LIBRARY`), and the two orders of the
+sidebar, format 8 (`LIBRARY_ORDERS`). Both are in `WRITES` since the same release, and
+nothing moves until a person asks. The orders follow the contents in the same start,
+once the Home is open. **They have no way back:** `--to main` returns the contents, and
+the orders stay in the ledger. Both sides serve that mix, the reader release too.
+
+**The start moves it, not the running Controller.** More than thirty statements write
+these rows, and drafts move between them and the sessions. A start does it after the
+main Store is open and before the Hub reads anything, so there is no writer, timer,
+retention pass or route yet, and no hold is needed. The operator command only notes the
+wish in the main Store (`store/library/switch.rs`):
+
+| `asked.step` | Meaning | Next |
+| --- | --- | --- |
+| `waiting` | The next start tries it | Restart, or take it back |
+| `trying` | A start is at it. No running Controller shows it, unless the result could not be noted | Read the journal |
+| `done` | It is there. `took_ms` is how much longer that start took | Nothing |
+| `refused` | A check or a step failed. The library stayed, and the start went on. `reason` says why | Each later start tries once more. Remove the reason or take the wish back |
+| `stopped` | The start ended during its try. The library is where the commit left it, and no start tries again | Find out why it ended, then ask again |
+
+To take a wish back, ask for the place where the library is.
+
+### Before the release
+
+1. The reader release is active and accepted. It reads 8, serves the library from both
+   sides, finds it before the Hub is restored, and repairs the Trash marks. It is also
+   the release that a rollback selects, and the bootstrap release must read 8 as well.
+2. The migration with the fence (`library_moved`) has run live for one release.
+3. The rehearsal below was equal, with the code of the release that will move it.
+
+Raising the floor is the activation of the release with 7 and 8 in `WRITES`, as for
+[the placement](#raising-the-floor). It moves nothing. From then on no release that
+reads less than 8 can run on this host, also if nothing ever moves.
+
+### The move by a start
+
+**Preconditions**
+
+1. The floor is 8, and the release with 7 and 8 in `WRITES` serves.
+2. The newest backup set is complete and younger than a day, with the main Store and
+   the ledger in it.
+3. The catalog is still in the main Store. A change of its rows and of a folder is one
+   transaction there, and the library moves first. Otherwise the start refuses.
+4. A time when a restart is acceptable. It is an ordinary one.
+
+**Before**, with `$M` as for the placement. `S` is the file of the main Store and `L`
+is `home.sqlite3` in the state directory of the Home:
+
+| Read | Expected |
+| --- | --- |
+| `$M home-domains` | `floor` 8, 7 and 8 in `writes`, library `main` with `may_move` true, `orders_in_home` false and no `asked` |
+| `SELECT count(*) FROM session_reservations` in `S`, read-only | 0 |
+| `SELECT count(*) FROM session_draft_transfers WHERE ended_at_ms IS NULL` in `S` | 0 |
+| The counts below, for `S` | Keep them |
+
+    counts() {  # prints numbers only
+      sqlite3 -readonly "$S" "
+        SELECT 'folders', count(*) FROM session_folders UNION ALL
+        SELECT 'places', count(*) FROM sessions
+          WHERE folder_id IS NOT NULL AND deleted_at_ms IS NULL UNION ALL
+        SELECT 'documents', count(*) FROM draft_documents UNION ALL
+        SELECT 'versions', count(*) FROM draft_document_history UNION ALL
+        SELECT 'operations', (SELECT count(*) FROM draft_document_operations)
+          + (SELECT count(*) FROM draft_document_purged_ops) UNION ALL
+        SELECT 'tombstones', count(*) FROM draft_document_tombstones UNION ALL
+        SELECT 'folder_receipts', count(*) FROM folder_trash_only_receipts UNION ALL
+        SELECT 'trashed_sessions', count(*) FROM sessions
+          WHERE trashed_at_ms IS NOT NULL AND deleted_at_ms IS NULL;"
+    }
+
+**Command**
+
+    $M home-domains --domain library --to home
+
+It is refused with `rollback_release_unverified` until the release and the floor allow
+it, and with `a change of the library is still open` and two numbers while a session is
+reserved or a draft is on its way. Otherwise the status shows `asked` with `waiting` and
+the counts, and the library is still `main`. Compare the counts with those above. Then
+restart `matrix.service` once.
+
+The start checks everything again: permission, floor, Trash marks, reservations, drafts
+on their way, and that the ledger is one that a start has admitted and not a copy from a
+backup. Only then it sets the mark and the fence, copies in one ledger commit and
+compares every row in that commit.
+
+**After**
+
+| Read | Expected |
+| --- | --- |
+| `$M home-domains` | library `home` with `orders_in_home` true, the others unchanged; `asked` is `done`, with the counts of before plus what was changed until the restart |
+| `SELECT state FROM library_moved` in `S`, read-only | `moved` |
+| The counts, for `S` | As before the restart. The old rows stay and are fenced |
+| `SELECT count(*), sum(kept) FROM core_library_trashed` in `L` | `trashed_sessions`, and 0 |
+| `SELECT reader FROM ledger_use` in `L` | At least 8 |
+| Journal of `matrix.service` | `the library was moved`; no `the library was not moved` |
+| The app | The sidebar, the drafts and the Trash as before |
+
+Then rename a folder and back, and edit a draft made for this. Look once more after the
+next ordinary restart.
+
+**The way back**, at any time, with this release or the reader, and again one restart:
+
+    $M home-domains --domain library --to main
+
+It needs neither the format in `WRITES` nor the floor. It takes along every change made
+since. Afterwards the library is `main`, `library_moved` has no row, and the library
+tables of the ledger are empty, except the orders. `orders_in_home` stays true, and
+`ledger_use` and the floor stay.
+
+**If only the orders fail** to follow, the journal has `the sidebar orders are not
+connected to the Home` and `orders_in_home` is false. The main Store goes on with them,
+and each later start tries again.
+
+**If the ledger cannot be read** after the move, sessions still start. The sidebar shows
+no folders, folder and draft requests get the reason, and nothing is written.
+
+### The rehearsal
+
+`real_rows_move_there_and_back_by_a_start` runs the start of the Controller itself on a
+private copy that is deleted afterwards. It compares every row there and back, kills the
+process at each step, takes marks out of the main Store and prints counts and times only.
+
+Last run on 2026-12-24, in a debug build and before the orders followed. The copy had 10 folders, 911 places, 27
+documents, 34 versions, 173 operations and 297 sessions in the Trash.
+
+| | Time |
+| --- | --- |
+| The question, with its checks and counts | 34 ms |
+| The start took longer by, there (5 rounds) | 372 to 397 ms |
+| The start took longer by, back (5 rounds) | 269 to 311 ms |
+| The next start after a kill, in place of about 140 ms | 134 to 274 ms |
+
+All rows were equal there and back, and after each of the nine kills. Of the 297 Trash
+marks, 99 were taken out of the main Store. The start repaired and kept all 99, and they
+stayed kept on the way back. The copy had only these tables and an empty ledger, so the
+live start can take a little longer. There is no limit on the whole move, only the busy
+timeout of SQLite on each step.
+
+| Killed | The next start has it | `asked` |
+| --- | --- | --- |
+| There: after the note, after the mark, inside the ledger commit | `main` | `stopped` |
+| There: after the commit, before the result is noted | `home` | `done` |
+| There: while the orders follow, at three steps | `home`, with the orders | `done` |
+| Back: after the note, inside the transaction of the main Store | `home` | `stopped` |
+| Back: after that transaction, after the ledger is cleared, before the result is noted | `main` | `done` |
+
+**Restoring a backup.** Take the main Store and the Home from the same complete set. A
+main Store from before the move with a ledger from after it is `lost`: nothing is
+guessed, and the wish in it is refused. A set taken while a wish was `waiting` has that
+wish too. Its first start refuses it, because the ledger comes from a backup, and the
+one after it would move. Take the wish back first if that is not wanted.
+
+- Verified-by: `test:components/server-runtime/src/server/library/tests/switch.rs::the_next_start_moves_what_was_asked_for_and_nothing_else_does`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/switch.rs::a_refused_move_holds_up_no_start`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/switch.rs::one_connection_is_enough_for_a_move_a_change_and_the_way_back`
+- Verified-by: `test:components/server-runtime/src/server/library/tests.rs::nothing_moves_before_older_releases_are_refused`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/switch.rs::a_start_killed_at_any_step_is_followed_by_one_that_serves`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/switch.rs::a_failed_step_leaves_one_side_that_serves_this_start`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/switch.rs::the_rehearsal_finds_made_up_rows_equal`
 
 ## Switching the catalog
 
