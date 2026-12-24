@@ -83,7 +83,14 @@ async fn the_rules_do_what_the_statements_do() {
             // The hour of the many starts is over.
             now_ms += 3_600_000;
         }
-        let at = (!all.is_empty()).then(|| rng.gen_range(all.len().saturating_sub(10)..all.len()));
+        let open: Vec<_> = (0..all.len())
+            .filter(|at| all[*at].state.is_active())
+            .collect();
+        let at = if !open.is_empty() && rng.gen_bool(0.4) {
+            Some(open[rng.gen_range(0..open.len())])
+        } else {
+            (!all.is_empty()).then(|| rng.gen_range(all.len().saturating_sub(10)..all.len()))
+        };
         let step = rng.gen_range(0..10);
         let Some(at) = at.filter(|_| step >= 3) else {
             let owner = "owner";
