@@ -112,7 +112,8 @@ async fn serve_as(dir: &Path, machine: &Machine, moves: bool, actors: bool) -> H
     store.connect_incidents(&ledger).await.unwrap();
     lifetime.connect_ledger(Some(&home), &fixture.state).await;
     if let Some(sessions) = &home.service.sessions {
-        let effects = sessions.begin(&fixture.state, EffectHandlers::default());
+        let gate = transcript_gate(dir);
+        let effects = sessions.begin(&fixture.state, EffectHandlers::default(), gate);
         let effects = effects.await;
         home.service.start_actors(effects, shutdown.clone()).await;
         let (state, gate) = (

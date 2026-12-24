@@ -33,6 +33,7 @@ use super::{
 use crate::{actor_ledger::Ledger, ledger_format};
 use hold::Look;
 
+pub mod births;
 mod hold;
 mod settle;
 pub use settle::Side;
@@ -405,6 +406,7 @@ impl Store {
         home: Option<PathBuf>,
         floor: Option<&Path>,
     ) -> Result<()> {
+        let births = self.settle_births().await?;
         let marks = self.session_marks().await?;
         // A Store that never had a ledger is no evidence of anything.
         let sqlite = matches!(self.backend, StorageBackend::Sqlite(_));
@@ -445,7 +447,13 @@ impl Store {
             Look::Readable { .. } => {
                 let ids: HashSet<&String> = marks.keys().chain(owners.keys()).collect();
                 for id in ids {
-                    let verdict = compare(marks.get(id), owners.get(id).copied());
+                    let (mark, owner) = (marks.get(id), owners.get(id).copied());
+                    if births.contains(id) && births::may_finish(mark, owner) {
+                        // The start finishes it once the ledger is open.
+                        left_out.insert(id.clone(), LeftOut::Moved { generation: 1 });
+                        continue;
+                    }
+                    let verdict = compare(mark, owner);
                     let mut out = verdict.left_out;
                     let changed = match verdict.change {
                         Change::Nothing => Ok(()),

@@ -93,7 +93,7 @@ pub(super) struct HubController {
     pub(super) served: Option<Served>,
 }
 
-fn registration(provider: &str, session: &str) -> SessionRegistration {
+pub(super) fn registration(provider: &str, session: &str) -> SessionRegistration {
     SessionRegistration {
         id: session.into(),
         provider: provider.into(),

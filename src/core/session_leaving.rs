@@ -44,6 +44,33 @@ pub struct Leaving {
 }
 
 impl Leaving {
+    /// A new session that the Hub never had.
+    #[must_use]
+    pub fn of_a_birth(
+        queue: Vec<QueuedMessage>,
+        drafts: Vec<QueuedMessage>,
+        (title, config_preferences): (String, serde_json::Value),
+        paused: bool,
+        status: Status,
+    ) -> Self {
+        let ids = queue.iter().chain(&drafts);
+        Self {
+            known: ids.filter_map(|row| row.cmid.clone()).collect(),
+            reasons: Vec::new(),
+            queue,
+            drafts,
+            title,
+            config_preferences,
+            paused,
+            status,
+            rule_status: rule_status(status),
+            interrupted_by_restart: false,
+            stop: stop::State::default(),
+            settings: Vec::new(),
+            awaited: BTreeSet::new(),
+        }
+    }
+
     /// Whether nothing happened between two looks.
     #[must_use]
     pub fn is_same(&self, other: &Self) -> bool {

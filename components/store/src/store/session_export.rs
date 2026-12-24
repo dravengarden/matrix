@@ -228,6 +228,8 @@ pub const TABLES: &[(&str, &str, Rows)] = {
         ("session_agent_segments", "session_id", Stays),
         ("session_agents", "session_id", Stays),
         ("session_agents", "agent_session_id", Other),
+        // Only until its actor has it.
+        ("session_births", "session_id", Stays),
         ("session_cache_events", "session_id", Stays),
         ("session_cache_events", "native_session_id", Other),
         ("session_draft_transfers", "session_id", Moves),

@@ -21,13 +21,16 @@ use super::{
 use crate::{
     actor_ledger::WriteClass,
     actor_runtime::{ActorPackExecutor, ActorRuntimeHost, EffectHandlers},
-    core::SessionMark,
+    core::{Hub, SessionMark},
     matrix_session_rules::session::{Command as Rule, Context},
+    runtime_router::RuntimeRouter,
     server::{
         AppState, actor_commands::ActorCommands as _, home_domains::Target,
         startup_tasks::controller_machine_settled,
     },
     session_rows::{self as rows, Gate, SessionTables},
+    store::Store,
+    transcript::import::Gate as TranscriptGate,
 };
 
 pub mod runs;
@@ -45,6 +48,7 @@ pub trait SessionActors: Send + Sync {
         &'a self,
         state: &'a Arc<AppState>,
         effects: EffectHandlers,
+        transcripts: TranscriptGate,
     ) -> BoxFuture<'a, EffectHandlers>;
 
     /// Move one session to its actor, or back to the Hub.
@@ -137,10 +141,60 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Service<B, E> {
         Ok(failed)
     }
 
-    async fn run(&self, state: &Arc<AppState>) -> Result<Prompts> {
+    /// The sessions whose creation an earlier process did not finish. For each that
+    /// still cannot be finished, the reason comes back.
+    async fn finish_births(
+        &self,
+        state: &AppState,
+        transcripts: &TranscriptGate,
+    ) -> Result<Vec<(String, String)>> {
+        let mut failed = Vec::new();
+        let (Some(store), None) = (&state.store, state.hub.every_session_held()) else {
+            return Ok(failed);
+        };
+        let moves = self.moves(&state.hub, store, &state.runtime_router);
+        for (session, plan) in store.births().await? {
+            // It is left out already, with its reason.
+            if !state.hub.is_actor_session(&session) {
+                continue;
+            }
+            let begun = async {
+                let plan = plan.map_err(anyhow::Error::msg)?.interrupted();
+                moves.give_birth(&session, &plan, transcripts).await
+            };
+            match begun.await {
+                Ok(()) => tracing::warn!(session, "the creation of a session was interrupted"),
+                Err(error) => {
+                    let error = format!("{error:#}");
+                    tracing::error!(session, error, "a new session has no actor yet");
+                    failed.push((session, format!("its creation is not finished: {error}")));
+                }
+            }
+        }
+        Ok(failed)
+    }
+
+    fn moves<'a>(
+        &'a self,
+        hub: &'a Hub,
+        store: &'a Store,
+        router: &'a RuntimeRouter,
+    ) -> Moves<'a, B, E> {
+        let (host, scope) = (&*self.host, self.scope.as_str());
+        Moves {
+            host,
+            scope,
+            hub,
+            store,
+            router,
+        }
+    }
+
+    async fn run(&self, state: &Arc<AppState>, transcripts: &TranscriptGate) -> Result<Prompts> {
         let (hub, host) = (&state.hub, &self.host);
         host.ledger().install_core::<SessionTables>()?;
-        let not_paused = self.pause(state).await?;
+        let mut unavailable = self.pause(state).await?;
+        unavailable.extend(self.finish_births(state, transcripts).await?);
         // It listens from here on, so nothing of what follows is lost.
         let reports = Reports::new(Arc::clone(host), self.scope.clone(), hub.clone());
         reports
@@ -154,7 +208,7 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Service<B, E> {
                 hub.leave_out(&session, None, SessionMark::Unavailable(reason));
             }
         }
-        for (session, reason) in &not_paused {
+        for (session, reason) in &unavailable {
             let reason = SessionMark::Unavailable(reason.clone());
             hub.leave_out(session, None, reason);
         }
@@ -171,8 +225,8 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Service<B, E> {
             "the actors of sessions run already"
         );
         let awaited = hub.awaited_actors();
-        let paused = |session: &String| !not_paused.iter().any(|(id, _)| id == session);
-        let there = (awaited.iter()).filter(|(session, there)| *there && paused(session));
+        let ready = |session: &String| !unavailable.iter().any(|(id, _)| id == session);
+        let there = (awaited.iter()).filter(|(session, there)| *there && ready(session));
         hub.admit_left_out(there.map(|(session, _)| session.as_str()));
         tokio::spawn(reports.run(state.shutdown.clone()));
         tokio::spawn(look_for_evidence(Arc::clone(state)));
@@ -212,9 +266,10 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> SessionActors for
         &'a self,
         state: &'a Arc<AppState>,
         effects: EffectHandlers,
+        transcripts: TranscriptGate,
     ) -> BoxFuture<'a, EffectHandlers> {
         Box::pin(async move {
-            match self.run(state).await {
+            match self.run(state, &transcripts).await {
                 Ok(prompts) => effects.with("session", KIND, prompts),
                 Err(error) => {
                     let error = format!("{error:#}");
@@ -241,13 +296,8 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> SessionActors for
             if owned == (to == Target::Home) {
                 return Ok(Shifted::Already);
             }
-            let moves = Moves {
-                host: &*self.host,
-                scope: &self.scope,
-                hub,
-                store: state.store.as_ref().context("there is no Store")?,
-                router: &state.runtime_router,
-            };
+            let store = state.store.as_ref().context("there is no Store")?;
+            let moves = self.moves(hub, store, &state.runtime_router);
             if to == Target::Main {
                 return shifted(moves.to_hub(session).await);
             }

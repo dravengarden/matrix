@@ -100,7 +100,7 @@ impl<B: PoolBackend, E: ActorPackExecutor> Moves<'_, B, E> {
         }
     }
 
-    async fn flushed(&self, session: &str) -> Result<()> {
+    pub(super) async fn flushed(&self, session: &str) -> Result<()> {
         if !self.hub.has_store_writer() {
             return Ok(());
         }

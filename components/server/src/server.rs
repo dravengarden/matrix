@@ -994,7 +994,10 @@ async fn start_home_actors(
     effects.extend(automations::install(state, &home.service).await);
     let mut effects = notifications::handlers(effects, state);
     if let Some(sessions) = &home.service.sessions {
-        effects = sessions.begin(state, effects).await;
+        let floor = domains.as_ref().and_then(|domains| domains.ledger().1);
+        let transcripts =
+            matrix_server_runtime::transcript::import::Gate::new(floor.unwrap_or_default());
+        effects = sessions.begin(state, effects, transcripts).await;
         if let Some(store) = &state.store {
             let actors = &state.session_maintenance.commands;
             library::settle_transfers(store, &home.service, &state.hub, actors).await;
