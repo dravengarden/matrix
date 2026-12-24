@@ -21,7 +21,7 @@ async fn a_copy_of_an_actors_session_is_like_one_of_the_hubs() {
             caller: RequestCaller::Person,
             cookie_session: None,
             device_identity: None,
-            permissions: None,
+            permissions: hub.observe_product_permissions("owner"),
         };
         let mut copies = Vec::new();
         for source in [HUB, ACTOR] {
