@@ -252,6 +252,8 @@ fn admissible_hub(
             .execution_binding
             .as_ref()
             .is_some_and(|binding| binding.managed().is_some())
+        // The actor of a session takes no widget answers yet.
+        || hub.is_actor_session(session_id)
     {
         return Err((StatusCode::CONFLICT, "session_unavailable"));
     }

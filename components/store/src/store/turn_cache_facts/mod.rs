@@ -25,7 +25,7 @@ use serde_json::Value;
 use crate::agent_model::TurnUsage;
 
 pub(in crate::store) use queries::{
-    project_events_pg, project_events_sqlite, project_missing_for_session_pg,
+    BackfillState, project_events_pg, project_events_sqlite, project_missing_for_session_pg,
     project_missing_for_session_sqlite, upsert_event_row_pg, upsert_event_row_sqlite,
 };
 

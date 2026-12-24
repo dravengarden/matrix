@@ -98,7 +98,7 @@ pub use in_flight_prompts::{
 pub use ledger_place::{DomainPlace, LedgerUnavailable};
 pub mod colocated_binding;
 pub mod colocated_recovery;
-mod managed_calls;
+pub mod managed_calls;
 mod memory_settings_migration;
 pub mod notices;
 mod passkey_step_up;
@@ -137,6 +137,7 @@ pub mod session_lineage;
 mod session_metadata;
 pub mod session_mutation;
 pub mod session_pinned_docs;
+pub(crate) mod session_presence;
 pub mod session_work;
 pub mod standalone_browsers;
 pub use native_conversation_purges::{
@@ -1306,7 +1307,8 @@ impl Store {
     }
 
     pub async fn next_session_number(&self) -> Result<u64> {
-        dispatch_storage!(self, next_session_number())
+        let next: u64 = dispatch_storage!(self, next_session_number())?;
+        Ok(next.max(self.next_number_of_cache_events().await?))
     }
 
     pub async fn history_page(

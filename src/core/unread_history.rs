@@ -84,7 +84,7 @@ impl Hub {
             let session = sessions.get_mut(id).filter(|s| s.cold_tail.is_none())?;
             session.history_unavailable = false;
             session.output_pause = None;
-            !session.queue.is_empty()
+            self.waiting(session).queued > 0
         };
         tracing::info!(session = %id, "session history is available again");
         self.broadcast_session(id);

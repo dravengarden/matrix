@@ -46,9 +46,19 @@ mod session_parent;
 pub use session_fork::{FORK_ORIGIN_UPDATE, ForkPoint, ForkRecord, ForkState};
 pub use session_lineage::{AuthParentEntry, AuthParentStatus, LineageCaptureGuard};
 pub use session_parent::SessionPublication;
+mod hub_actor_evidence;
+mod hub_actor_prompt;
+mod hub_actor_sessions;
 mod hub_config;
 pub use crate::matrix_session_rules::configuration::accepts as config_option_accepts;
 use crate::matrix_session_rules::configuration::reconcile as reconcile_config_preferences;
+pub use hub_actor_evidence::ActorEvidence;
+pub use hub_actor_prompt::{
+    ATTEMPT_TAKEN, ActorPrompt, ActorPromptEnd, ActorPromptWait, Of, attempt_cmid, is_attempt_cmid,
+};
+pub use hub_actor_sessions::{
+    ACTOR_REFUSAL, ActorFacts, ActorReport, ActorRow, ActorRows, ActorView, ActorWay, Late,
+};
 mod hub_dispatch_origin;
 pub use hub_dispatch_origin::RetainedOwnerPrompts;
 mod hub_in_flight;
@@ -87,8 +97,8 @@ mod hub_queue;
 pub use context_rollover::{KeepaliveInactiveProof, status_allows_sleep};
 pub use hub_queue::{
     HELD_SEND_CLOCK_SKEW_MS, HELD_SEND_REPLAY_HORIZON_MS, HoldOutcome, MAX_HELD_COMMAND_BYTES,
-    PROMPT_CANCEL_UNCERTAIN, PROMPT_CANCELLED, SteerSource, SteerSourceKind, TARGET_RETRY_FIELD,
-    TARGET_WAIT_REASON, next_wait, wait_awaits_target,
+    PROMPT_CANCEL_UNCERTAIN, PROMPT_CANCELLED, Retry, SteerSource, SteerSourceKind,
+    TARGET_RETRY_FIELD, TARGET_WAIT_REASON, next_wait, wait_awaits_target,
 };
 mod hub_superagent;
 mod hub_sync;
@@ -1855,6 +1865,10 @@ struct HubInner {
     dispatch_tx: Mutex<Option<mpsc::Sender<DispatchReq>>>,
     /// See [`Hub::dispatch_places`].
     dispatch_places: Arc<tokio::sync::Semaphore>,
+    /// The prompt of each session's actor that is on its way. Lock after
+    /// `sessions`.
+    actor_prompts: Mutex<HashMap<String, hub_actor_prompt::Travelling>>,
+    actor_sessions: Mutex<hub_actor_sessions::ActorSessions>,
     /// Hand-off to the background scheduler task that fires agent-armed
     /// `ScheduleWakeup`s. Set once at startup via [`Hub::set_scheduler_tx`];
     /// `None` until then (and in tests) ⇒ wakeups are simply not honored.
@@ -1991,6 +2005,8 @@ impl Hub {
                 moved: Mutex::default(),
                 dispatch_tx: Mutex::new(None),
                 dispatch_places: Arc::new(tokio::sync::Semaphore::new(MAX_DISPATCHES)),
+                actor_prompts: Mutex::default(),
+                actor_sessions: Mutex::default(),
                 scheduler_tx: Mutex::new(None),
                 sync: Mutex::new(HashMap::new()),
                 sync_apply_gate: Mutex::new(()),
@@ -2602,13 +2618,9 @@ impl Hub {
     pub fn managed_turn(&self, session_id: &str, after_seq: u64) -> Option<ManagedTurn> {
         let sessions = self.inner.sessions.lock();
         let s = sessions.get(session_id)?;
-        let queued = s.queue.iter().any(|m| {
-            m.cmid
-                .as_deref()
-                .is_some_and(|c| c.starts_with(MANAGED_CALL_CMID_PREFIX))
-        });
+        let queued = self.has_in_queue(s, |cmid| cmid.starts_with(MANAGED_CALL_CMID_PREFIX));
         let mut turn = ManagedTurn {
-            prompted: s.in_flight || queued,
+            prompted: self.waiting(s).in_flight || queued,
             stop_reason: None,
             final_text: String::new(),
             generated_images: Vec::new(),
@@ -2735,11 +2747,14 @@ impl Hub {
         meta.worker_pinned = s.worker_background.pinned();
         meta.startup_failed = s.startup_failed();
         meta.history_unavailable = s.history_reason();
+        let waits = self.waiting(s);
+        meta.paused = waits.paused;
+        let view = self.actor_view(session_id);
         Some(SessionInfo {
             meta,
             event_count: s.event_count,
-            queue_count: s.queue.len(),
-            drafts_count: s.drafts.len(),
+            queue_count: waits.queued,
+            drafts_count: view.map_or(s.drafts.len(), |view| view.drafts.len()),
         })
     }
 
@@ -3247,6 +3262,7 @@ impl Hub {
             self.inner.folders.lock().forget_session(session_id);
             drop(order);
             if removed_owner.is_some() {
+                self.forget_actor(session_id);
                 self.inner.history_reducer.lock().clear_session(session_id);
                 self.reproject_sidebar_parents(&mut sessions, before, None);
             }
@@ -3421,7 +3437,7 @@ impl Hub {
         let sessions = self.inner.sessions.lock();
         let session = sessions.get(id).ok_or("Session unavailable")?;
         if self.agent_advance_reserved(id)
-            || session.dispatch_pending.is_some()
+            || self.waiting(session).leaving
             || session.delivery_hold.is_some()
         {
             return Err("Wait for the current submission, or clear the pending context to release queued messages".into());
@@ -3442,12 +3458,8 @@ impl Hub {
     }
 
     pub fn has_queued_cmid(&self, id: &str, cmid: &str) -> bool {
-        self.inner.sessions.lock().get(id).is_some_and(|session| {
-            session
-                .queue
-                .iter()
-                .any(|entry| entry.cmid.as_deref() == Some(cmid))
-        })
+        let sessions = self.inner.sessions.lock();
+        (sessions.get(id)).is_some_and(|s| self.has_in_queue(s, |queued| queued == cmid))
     }
 
     pub fn context_state_changed(&self, id: &str) {
@@ -3479,6 +3491,9 @@ impl Hub {
     /// in-flight turn to end, then advances). Persisted and broadcast so every
     /// terminal and a restarted Controller retain the user's decision.
     pub fn set_paused(&self, session_id: &str, paused: bool) {
+        if self.refuses_actor(session_id, None) {
+            return;
+        }
         let (changed, revive_hibernated) = {
             let mut sessions = self.inner.sessions.lock();
             match sessions.get_mut(session_id) {
@@ -3841,6 +3856,11 @@ impl Hub {
             }
             let Some(stop) = Self::stop_after(s, was, status, detail.as_deref()) else {
                 let changed = Self::stopped_after_failure(s);
+                let report = Self::status_report(s, was, status, detail.as_deref());
+                self.tell_actor(session_id, report);
+                if !s.in_flight {
+                    self.tell_actor_over(session_id, s.in_flight_epoch);
+                }
                 drop(sessions);
                 if changed {
                     self.broadcast_session(session_id);
@@ -3848,7 +3868,20 @@ impl Hub {
                 return true;
             };
             let (from, to) = (rule_status(was), rule_status(status));
-            Self::settle_flight(s, flight::Command::StatusChanged { from, to });
+            // Before `s` changes: a report says what the status became.
+            let report = Self::status_report(s, was, status, detail.as_deref());
+            let over = Self::settle_flight(s, flight::Command::StatusChanged { from, to });
+            // Such a repeat comes with every step of a turn, and changes nothing
+            // unless a prompt waits.
+            let steady = from == to
+                && (status == Status::Busy
+                    || (status == Status::Running && self.waiting(s).queued == 0));
+            if !steady {
+                self.tell_actor(session_id, report);
+            }
+            if over.is_some_and(|over| over.freed) {
+                self.tell_actor_over(session_id, s.in_flight_epoch);
+            }
             self.advance_restart_epoch(session_id, s, status, detail.as_deref());
             // Background work belongs to one live worker. A recoverable Crashed
             // hold keeps that worker, so only a restart or exit clears it.

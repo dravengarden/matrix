@@ -1,8 +1,11 @@
 //! The Session actor over a real ledger. No prompt leaves here: its effects
 //! have no handler.
+mod reports;
+
 use super::*;
 use crate::{
     actor_ledger::EffectClass,
+    core::Hub,
     matrix_session_rules::{
         Status,
         queue::Drain,
@@ -12,7 +15,7 @@ use crate::{
         },
         snapshot,
     },
-    server::session_actor::{Command, Refused, Reply, SessionActor, Text},
+    server::session_actor::{Command, Refused, Reply, SessionActor, Text, sought},
     session_rows::{self as rows, SessionTables},
 };
 use rand::{Rng as _, SeedableRng as _, rngs::StdRng};
@@ -29,11 +32,15 @@ async fn sessions(path: &Path) -> Result<Arc<Host>> {
 }
 
 async fn give(host: &Host, op: &str, command: &Command) -> Result<Option<Reply>> {
-    let op = format!("session/{S}/{op}");
+    give_to(host, S, op, command).await
+}
+
+async fn give_to(host: &Host, id: &str, op: &str, command: &Command) -> Result<Option<Reply>> {
+    let (actor, op) = (format!("session:{id}"), format!("session/{id}/{op}"));
     let turn = Turn {
         component: Some("session"),
         input: serde_json::to_value(command)?,
-        ..request(host.ledger().epoch(), ACTOR, &op, 0)
+        ..request(host.ledger().epoch(), &actor, &op, 0)
     };
     let reply = host.turn_reply(&turn, None).await?.reply;
     Ok(reply.map(serde_json::from_value).transpose()?)
@@ -83,6 +90,21 @@ fn submit(id: &str, cmid: &str, text: &str) -> Command {
         managed: false,
     };
     command(rule, Some(text))
+}
+
+fn returned(epoch: u64) -> Rule {
+    Rule::Returned {
+        epoch,
+        keeps_request: true,
+        passes: true,
+        reason: None,
+    }
+}
+
+/// The message IDs that a search for the prompt on its way needs.
+fn absent(state: &State) -> Vec<String> {
+    let sent = state.sent.as_ref();
+    sent.map(|sent| sought(S, 1, sent)).unwrap_or_default()
 }
 
 fn state(host: &Host) -> State {
@@ -165,7 +187,13 @@ async fn a_prompt_its_text_and_its_effect_are_one_commit() -> Result<()> {
         None
     );
     give(&host, "worker/1", &command(Rule::Delivered { epoch }, None)).await?;
-    let ended = command(Rule::TurnEnded { turn: None }, None);
+    let ended = command(
+        Rule::TurnEnded {
+            turn: None,
+            normal: false,
+        },
+        None,
+    );
     let next = sent(give(&host, "worker/2", &ended).await?);
     assert!(next.is_some());
     assert_eq!(stored(&host, "a"), None);
@@ -218,7 +246,7 @@ async fn a_very_old_repeat_is_seen_and_a_returned_prompt_is_not_a_repeat() -> Re
     // It never arrived: it waits as a draft and leaves under its own ID.
     let hold = command(Rule::Pause { on: true }, None);
     give(&host, "client/pause", &hold).await?;
-    give(&host, "worker/1", &command(Rule::Returned { epoch }, None)).await?;
+    give(&host, "worker/1", &command(returned(epoch), None)).await?;
     let by = Origin::Owner;
     let to_draft = Rule::QueuedToDraft { id: "a".into(), by };
     give(&host, "client/d", &command(to_draft, None)).await?;
@@ -250,7 +278,10 @@ async fn a_very_old_repeat_is_seen_and_a_returned_prompt_is_not_a_repeat() -> Re
         &command(Rule::Unconfirmed { epoch }, None),
     )
     .await?;
-    give(&host, "worker/3", &command(Rule::NoTrace { epoch }, None)).await?;
+    let absent = absent(&state(&host));
+    assert_eq!(absent.len(), 2, "its own, and that of the attempt");
+    let no_trace = Rule::NoTrace { epoch, absent };
+    give(&host, "worker/3", &command(no_trace, None)).await?;
     for cmid in [None, Some("a".to_owned())] {
         let error = give(&host, "client/s2", &send(cmid)).await.unwrap_err();
         assert_eq!(error.downcast_ref(), Some(&Refused(Refusal::IdInUse)));
@@ -311,7 +342,13 @@ async fn an_id_the_controller_makes_again_is_refused_only_while_it_is_open() -> 
     give(
         &host,
         "worker/4",
-        &command(Rule::TurnEnded { turn: None }, None),
+        &command(
+            Rule::TurnEnded {
+                turn: None,
+                normal: false,
+            },
+            None,
+        ),
     )
     .await?;
     let next = sent(give(&host, "request/3", &retry("c")).await?);
@@ -414,6 +451,7 @@ async fn a_due_draft_joins_the_queue_and_leaves_with_the_next_drain() -> Result<
     );
     assert_eq!(stages(&host), []);
     let drain = Rule::Drain {
+        row: None,
         by: Drain::Automatic,
         revive: false,
     };
@@ -455,6 +493,7 @@ async fn a_full_session_still_hears_what_became_of_its_prompt() -> Result<()> {
             turn: "t".repeat(64),
         },
         Rule::Drain {
+            row: None,
             by: Drain::Retry,
             revive: false,
         },
@@ -549,10 +588,74 @@ fn random(state: &State, n: usize, dice: &mut StdRng) -> (Rule, bool) {
         }
         9 => (Rule::SendAllDrafts { by }, false),
         10 => (Rule::Delivered { epoch }, false),
-        11 => (Rule::TurnEnded { turn: None }, false),
-        12 => (Rule::Returned { epoch }, false),
+        11 => (
+            Rule::TurnEnded {
+                turn: None,
+                normal: false,
+            },
+            false,
+        ),
+        12 => (returned(epoch), false),
         13 => (Rule::Unconfirmed { epoch }, false),
-        14 => (Rule::NoTrace { epoch }, false),
+        14 => (
+            Rule::NoTrace {
+                epoch,
+                absent: absent(state),
+            },
+            false,
+        ),
         _ => (Rule::ClearQueue, false),
     }
+}
+
+/// Maintenance asks for all heads every two seconds.
+#[tokio::test]
+async fn the_heads_of_many_sessions_are_read_quickly() -> Result<()> {
+    use crate::server::{
+        session_actor::queue::Queues, session_maintenance::actor_queues::ActorQueues as _,
+    };
+    use std::time::Instant;
+    const OWNED: usize = 1_500;
+    let tmp = tempfile::tempdir()?;
+    let host = sessions(tmp.path()).await?;
+    let give_to = async |session: &str, op: &str, command: &Command| {
+        let (actor, op) = (
+            format!("session:{session}"),
+            format!("session/{session}/{op}"),
+        );
+        let turn = Turn {
+            component: Some("session"),
+            input: serde_json::to_value(command)?,
+            ..request(host.ledger().epoch(), &actor, &op, 0)
+        };
+        host.turn_reply(&turn, None).await.map(drop)
+    };
+    let begin = Command::Begin {
+        identity: Identity::default(),
+        status: Status::Running,
+    };
+    for n in 0..OWNED {
+        give_to(&format!("s{n}"), "begin", &begin).await?;
+    }
+    let pause = command(Rule::Pause { on: true }, None);
+    for session in ["s7", "s8"] {
+        give_to(session, "pause", &pause).await?;
+        give_to(session, "submit", &submit("i", "c", "text")).await?;
+    }
+    let queues = Queues::new(host.clone(), AUTH.owner_scope.to_owned(), Hub::new());
+    queues.heads().await?;
+    let began = Instant::now();
+    let heads = queues.heads().await?;
+    let took = began.elapsed();
+    eprintln!("the heads of {OWNED} sessions took {took:?}");
+    assert_eq!(heads.len(), OWNED);
+    let mut queued: Vec<_> = (heads.iter())
+        .filter(|(_, head)| head.is_some())
+        .map(|(session, _)| session.as_str())
+        .collect();
+    queued.sort_unstable();
+    assert_eq!(queued, ["s7", "s8"]);
+    // Far above what it takes, and far below a round.
+    assert!(took < Duration::from_millis(500), "{took:?}");
+    Ok(())
 }

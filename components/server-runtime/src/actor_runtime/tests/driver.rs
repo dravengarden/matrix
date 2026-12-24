@@ -6,9 +6,9 @@ use futures::future::BoxFuture;
 use std::sync::atomic::AtomicBool;
 use tokio::sync::watch;
 
-type Pack = fn(&Value, &Value) -> Result<Value>;
+pub(super) type Pack = fn(&Value, &Value) -> Result<Value>;
 
-struct Scripted(Pack);
+pub(super) struct Scripted(Pack);
 
 impl ActorPackExecutor for Scripted {
     async fn execute(
@@ -39,9 +39,9 @@ impl ActorPackExecutor for Scripted {
     }
 }
 
-type Actors = ActorRuntimeHost<Backend, Scripted>;
+pub(super) type Actors = ActorRuntimeHost<Backend, Scripted>;
 
-async fn actors(path: &Path, pack: Pack) -> Result<Arc<Actors>> {
+pub(super) async fn actors(path: &Path, pack: Pack) -> Result<Arc<Actors>> {
     let writer = HomeWriter::open(path, 10, 1024, Startup::Live, EMPTY)?;
     let admission = TurnAdmission::new(
         "example.com",
@@ -79,7 +79,7 @@ fn input<'a>(host: &Actors, op_id: &'a str, input: Value) -> Turn<'a> {
     }
 }
 
-fn state(host: &Actors, actor: &str) -> Value {
+pub(super) fn state(host: &Actors, actor: &str) -> Value {
     host.actor_state(actor, AUTH.owner_scope)
         .unwrap()
         .unwrap_or_default()
@@ -93,7 +93,7 @@ fn fail(host: &Actors, attempts: i64) -> Result<()> {
 }
 
 /// Keeps every input, and does what a `send` input says.
-fn mailbox(state: &Value, input: &Value) -> Result<Value> {
+pub(super) fn mailbox(state: &Value, input: &Value) -> Result<Value> {
     if input["payload"] == "poison" {
         anyhow::bail!("refused by the Pack");
     }

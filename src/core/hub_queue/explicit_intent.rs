@@ -366,6 +366,9 @@ impl Hub {
         command: Option<&str>,
         reason: &str,
     ) -> HoldOutcome {
+        if self.refuses_actor(session_id, None) {
+            return HoldOutcome::Missing;
+        }
         if self.is_managed_child(session_id) || self.is_automation_run(session_id) {
             return HoldOutcome::Missing;
         }

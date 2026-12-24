@@ -5,6 +5,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::*;
+use crate::core::OwnerNoticeWithdrawalOp;
 use crate::matrix_session_rules::session as actor;
 use crate::matrix_session_rules::{Rules, Status as RuleStatus, stop};
 use crate::prompt_origin::{DeliveryOrigin, RequestCaller};
@@ -12,7 +13,7 @@ use actor::{Command, Effect, Origin, Text};
 use tokio::sync::mpsc;
 
 const S: &str = "s";
-const RUNS: u64 = 3_000;
+const RUNS: u64 = 5_000;
 const STEPS: usize = 60;
 const HOUR: i64 = 3_600_000;
 
@@ -63,6 +64,12 @@ fn same_timer(restart: stop::Restart) -> stop::Restart {
     stop::Restart { cmid, ..restart }
 }
 
+fn sorted(of: impl Iterator<Item = (String, String)>) -> Vec<(String, String)> {
+    let mut all: Vec<_> = of.collect();
+    all.sort();
+    all
+}
+
 type Row = (
     String,
     Option<String>,
@@ -82,9 +89,14 @@ struct Seen {
     queue: Vec<Row>,
     drafts: Vec<Row>,
     deferred: Vec<String>,
+    steered: Vec<(String, String)>,
     editing: Option<String>,
     editing_epoch: u64,
     restart: Option<stop::Restart>,
+    /// Only a restart ended the turn, and somebody asked to stop it.
+    interrupted: (bool, bool),
+    /// Only the retry for the execution Machine sends the head.
+    awaits_target: bool,
 }
 
 struct Pair {
@@ -100,6 +112,8 @@ struct Pair {
     unread: bool,
     count: usize,
     now: i64,
+    /// The actor hears of its worker from the Hub itself, not from the test.
+    reports: Option<mpsc::UnboundedReceiver<ActorReport>>,
 }
 
 impl Pair {
@@ -136,7 +150,51 @@ impl Pair {
             unread: false,
             count: 0,
             now: now_ms(),
+            reports: None,
         }
+    }
+
+    /// The same, but the Hub's own reports replace what the test would say about
+    /// the worker, its turns and a stop.
+    fn reported(provider: &str) -> Self {
+        let mut pair = Self::new(provider);
+        pair.hub.keep_rows_beside_actor();
+        pair.reports = Some(pair.hub.listen_for_actors());
+        pair.show();
+        pair
+    }
+
+    /// What the actor committed. The Hub's own doings are not for the actor.
+    fn show(&mut self) {
+        if let Some(reports) = &mut self.reports {
+            while reports.try_recv().is_ok() {}
+            let view = ActorView {
+                queue: vec![None; self.state.queue.len()],
+                drafts: vec![None; self.state.drafts.len()],
+                paused: self.state.paused,
+                ..ActorView::default()
+            };
+            self.hub.show_actor(S, Some(view));
+        }
+    }
+
+    /// The Hub has done something with the worker. `command` says what.
+    fn heard(&mut self, command: Command) -> Option<String> {
+        let Some(mut reports) = self.reports.take() else {
+            return self.actor(command, None);
+        };
+        let mut sent = None;
+        while let Ok(report) = reports.try_recv() {
+            assert_eq!(report.session, S);
+            let left = self.actor(report.rule, None);
+            assert!(
+                left.is_none() || sent.is_none(),
+                "one change sent two prompts"
+            );
+            sent = sent.or(left);
+        }
+        self.reports = Some(reports);
+        sent
     }
 
     fn flight(hub: &Hub) -> flight::State {
@@ -158,10 +216,10 @@ impl Pair {
 
     /// The Hub's ID of the item, found by its text, which is unique.
     fn hub_id(&self, id: &str) -> String {
-        let (queue, drafts) = self.hub.queue_and_drafts(S, |_| true).unwrap();
-        let text = &self.texts[id];
-        let mut rows = queue.into_iter().chain(drafts);
-        rows.find(|row| row.text == *text).unwrap().id
+        let sessions = self.hub.inner.sessions.lock();
+        let (s, text) = (&sessions[S], &self.texts[id]);
+        let mut rows = s.queue.iter().chain(&s.drafts);
+        rows.find(|row| row.text == *text).unwrap().id.clone()
     }
 
     fn ids(items: &[actor::Item]) -> Vec<String> {
@@ -204,7 +262,18 @@ impl Pair {
         assert_eq!(left.as_ref().map(|req| req.text.clone()), sent, "{step}");
         if left.is_some() {
             assert!(self.leaving.is_none(), "{step}: two prompts on their way");
+            // As `begin_actor_prompt` does it for a prompt of the actor.
+            let epoch = left.as_ref().map(|req| req.ownership.epoch());
+            (self.hub).actor_takes_slot(
+                S,
+                epoch.unwrap(),
+                epoch.filter(|_| self.reports.is_some()),
+            );
             self.leaving = left;
+        }
+        // Maintenance ends the wait of an empty queue.
+        if self.state.queue.is_empty() {
+            self.hub.clear_idle_resource_wait(S);
         }
         let row = |row: &QueuedMessage| -> Row {
             let schedule = row.schedule.as_ref();
@@ -239,10 +308,15 @@ impl Pair {
                 deferred: (s.deferred_scheduled_drafts.iter())
                     .filter_map(|id| text(s, id))
                     .collect(),
+                steered: sorted(s.steer_reservations.iter().filter_map(|(operation, held)| {
+                    Some((operation.clone(), text(s, &held.row_id)?))
+                })),
                 editing: s.editing.as_ref().and_then(|id| text(s, id)),
                 editing_epoch: s.editing_epoch,
                 restart: (restart.and_then(|value| serde_json::from_value(value).ok()))
                     .map(same_timer),
+                interrupted: (self.hub.cut_off_by_restart(s), self.hub.is_stop_asked(S)),
+                awaits_target: s.explicit.awaits_target(),
             }
         };
         let hub = Seen {
@@ -274,11 +348,17 @@ impl Pair {
             queue: s.queue.iter().map(item).collect(),
             drafts: s.drafts.iter().map(item).collect(),
             deferred: s.deferred.iter().map(|id| self.texts[id].clone()).collect(),
+            steered: sorted(
+                (s.steered.iter())
+                    .map(|held| (held.operation.clone(), self.texts[&held.id].clone())),
+            ),
             editing: (s.editing.as_ref())
                 .filter(|open| listed(&open.id))
                 .map(|open| self.texts[&open.id].clone()),
             editing_epoch: s.editing_epoch,
             restart: s.restart.clone().map(same_timer),
+            interrupted: (s.cut_off(), s.stop_asked),
+            awaits_target: s.requests.awaits_target,
         };
         assert_eq!(hub, actor, "{step}: left is the Hub, right the actor");
     }
@@ -304,7 +384,7 @@ impl Pair {
 
     /// One random step on both sides.
     fn step(&mut self, dice: &mut Dice) -> String {
-        let choice = dice.roll(24);
+        let choice = dice.roll(33);
         let (caller, by) = Self::caller(dice);
         let queued = dice.pick(&Self::ids(&self.state.queue));
         let draft = dice.pick(&Self::ids(&self.state.drafts));
@@ -396,10 +476,49 @@ impl Pair {
             19 | 20 => self.outcome(dice),
             21 => self.turn(dice),
             22 => self.status(dice),
+            23 | 24 => self.steer(dice, queued, draft),
+            25 => self.cancel(dice),
+            26 => {
+                // As `cancel_session_command`, and then the supervisor.
+                if caller == RequestCaller::Person {
+                    self.hub.lift_automatic_hold(S);
+                }
+                self.hub.note_stop_asked(S);
+                self.heard(Command::AskStop { by })
+            }
+            // A person resumes a queue that may not even be paused.
+            27 => {
+                self.hub.end_stop(S);
+                self.heard(Command::StopOver)
+            }
+            28 | 29 => self.maintain(),
+            30 | 31 => self.first(dice, &caller, by),
             _ => self.hold_or_clear(dice, &caller, by),
         };
         self.check(sent, &name);
+        self.show();
         name
+    }
+
+    /// Before everything that waits, and `now` as `submit_command` does it.
+    fn first(&mut self, dice: &mut Dice, caller: &RequestCaller, by: Origin) -> Option<String> {
+        let (_, text, new) = self.new_text();
+        let now = dice.roll(2) == 0;
+        let (given, cmid) = (text.clone(), new.cmid.clone());
+        let taken = (self.hub).force_submit_admission(S, given, vec![], cmid, now, caller);
+        if now {
+            let runs = matches!(self.state.status, RuleStatus::Busy | RuleStatus::Starting);
+            if !(runs && taken == PromptAdmission::Accepted { interrupt: true }) {
+                self.hub.drain_now(S, caller);
+            }
+        }
+        let command = Command::SubmitFirst {
+            new,
+            origin: Some(by.clone()),
+            by,
+            now,
+        };
+        self.actor(command, Some(&text))
     }
 
     fn edit_queued(
@@ -542,6 +661,8 @@ impl Pair {
         let open = self.state.editing.as_ref().map(|open| open.id.as_str());
         if (open.is_some() && open == sent) || dice.roll(3) > 0 {
             drop(req);
+            // As `finish_dispatch_outcome`.
+            self.hub.clear_resource_wait_unless_held(S);
             return self.actor(Command::Delivered { epoch }, None);
         }
         // By the actor's own ID: that of a fired draft differs from the Hub's.
@@ -549,30 +670,81 @@ impl Pair {
         if let Some(cmid) = returned.and_then(|sent| sent.item.cmid.as_ref()) {
             self.known.remove(cmid);
         }
-        self.hub.requeue_dispatch(
-            S,
-            req.text.clone(),
-            vec![],
-            req.cmid.clone(),
-            req.origin.clone(),
-            req.initiator.clone(),
-            req.explicit,
+        // As `retain_failed_dispatch`: a reason that passes is kept as a wait,
+        // and a lasting refusal ends the wait and the request.
+        let passes = dice.roll(2) == 0;
+        let reason = if dice.roll(2) == 0 {
+            TARGET_WAIT_REASON
+        } else {
+            "waiting for memory"
+        };
+        let (text, cmid) = (req.text.clone(), req.cmid.clone());
+        let (origin, by) = (req.origin.clone(), req.initiator.clone());
+        if passes {
+            let named = cmid.as_deref().filter(|_| !req.explicit);
+            self.hub.wait_for_dispatch(S, reason, named);
+            let explicit = req.explicit;
+            (self.hub).requeue_dispatch(S, text, vec![], cmid, origin, by, explicit);
+        } else {
+            self.hub.requeue_prompt(S, text, vec![], cmid, origin, by);
+            self.hub.clear_resource_wait_unless_held(S);
+        }
+        let returned = Command::Returned {
+            epoch,
+            keeps_request: req.explicit && passes,
+            passes,
+            reason: Some(reason.to_owned()),
+        };
+        self.actor(returned, None)
+    }
+
+    /// Maintenance finds the way free for a prompt that came back. The Hub
+    /// needs a wait on record; the actor's own rules must know by themselves.
+    fn maintain(&mut self) -> Option<String> {
+        let awaits_target = self.state.requests.awaits_target;
+        let back = self.state.queue.first()?.id.clone();
+        let ready = matches!(
+            self.state.status,
+            RuleStatus::Running | RuleStatus::Exited | RuleStatus::Interrupted
         );
-        self.actor(Command::Returned { epoch }, None)
+        if self.state.queue[0].request.is_some()
+            || !(awaits_target || ready && self.state.returned_head().is_some())
+        {
+            return None;
+        }
+        // An interrupted session goes on only after a restart, or when its
+        // execution Machine is back and nobody stopped it.
+        let named = self.hub.returned_row_at_head(S);
+        let stopped = self.state.status == RuleStatus::Interrupted
+            && named.is_some()
+            && self.hub.returned_dispatch_head(S).is_none()
+            && (!awaits_target || self.hub.is_stop_asked(S));
+        if !stopped && (awaits_target || named.is_some()) {
+            self.hub.retry_connected_head(S, named.as_deref());
+        }
+        let retry = Command::Drain {
+            by: queue::Drain::Retry,
+            row: Some(back),
+            revive: true,
+        };
+        self.actor(retry, None)
     }
 
     fn turn(&mut self, dice: &mut Dice) -> Option<String> {
         let turn = format!("turn-{}", dice.roll(2));
         if dice.roll(3) == 0 {
             self.hub.note_turn_started(S, &turn);
-            return self.actor(Command::TurnStarted { turn }, None);
+            return self.heard(Command::TurnStarted { turn });
         }
-        self.hub.complete_turn_for(S, Some(&turn));
-        self.actor(Command::TurnEnded { turn: Some(turn) }, None)
+        let normal = dice.roll(2) == 0;
+        self.hub.end_turn(S, Some(&turn), normal);
+        let turn = Some(turn);
+        self.heard(Command::TurnEnded { turn, normal })
     }
 
     fn status(&mut self, dice: &mut Dice) -> Option<String> {
-        const STOPS: [(Status, Option<&str>, stop::Reason); 7] = [
+        const RESTARTED: Option<&str> = Some(crate::core::RESTART_DETAIL);
+        const STOPS: [(Status, Option<&str>, stop::Reason); 10] = [
             (Status::Running, None, stop::Reason::Other),
             (Status::Busy, None, stop::Reason::Other),
             (Status::Busy, None, stop::Reason::Other),
@@ -584,11 +756,82 @@ impl Pair {
                 stop::Reason::CleanRecycle,
             ),
             (Status::Crashed, Some("boom"), stop::Reason::Other),
+            (Status::Interrupted, None, stop::Reason::Other),
+            (Status::Interrupted, RESTARTED, stop::Reason::Other),
+            (Status::Interrupted, RESTARTED, stop::Reason::Other),
         ];
         let (status, detail, reason) = STOPS[dice.roll(STOPS.len())];
         self.hub.set_status(S, status, detail.map(str::to_owned));
         let to = rule_status(status);
-        self.actor(Command::StatusChanged { to, reason }, None)
+        let changed = Command::StatusChanged {
+            to,
+            reason,
+            by_restart: detail == RESTARTED,
+        };
+        self.heard(changed)
+    }
+
+    fn steer(
+        &mut self,
+        dice: &mut Dice,
+        queued: Option<String>,
+        draft: Option<String>,
+    ) -> Option<String> {
+        let operation = format!("steer-{}", dice.roll(3));
+        let ends = dice.roll(4);
+        if ends < 2 {
+            let delivered = ends == 0;
+            if delivered {
+                self.hub.commit_steer_reservation(S, &operation);
+            } else {
+                self.hub.release_steer_reservation(S, &operation);
+            }
+            let ended = Command::Steered {
+                operation,
+                delivered,
+            };
+            return self.actor(ended, None);
+        }
+        let from_queue = dice.roll(2) == 0;
+        let id = if from_queue { queued } else { draft }?;
+        let source = SteerSource {
+            kind: if from_queue {
+                SteerSourceKind::Queued
+            } else {
+                SteerSourceKind::Draft
+            },
+            id: self.hub_id(&id),
+        };
+        let text = self.texts[&id].clone();
+        let _ = (self.hub).reserve_steer_source(S, &operation, &source, &text, &[]);
+        let id = Some(id);
+        self.actor(Command::Steer { id, operation }, None)
+    }
+
+    /// A client takes back a prompt that waits, or that is on its way.
+    fn cancel(&mut self, dice: &mut Dice) -> Option<String> {
+        let way = self.state.sent.as_ref().filter(|_| self.leaving.is_some());
+        let mut cmids: Vec<_> = (self.state.queue.iter())
+            .chain(way.map(|sent| &sent.item))
+            .filter_map(|item| item.cmid.clone())
+            // The ID of a timer differs on both sides.
+            .filter(|cmid| !cmid.starts_with(SCHED_PREFIX))
+            .collect();
+        cmids.sort();
+        let cmid = dice.pick(&cmids)?;
+        // Intended: the Hub keeps the editor of a row that is cancelled, and so
+        // holds the queue for nobody. The actor closes it with the row.
+        let open = self.state.editing.as_ref().map(|open| open.id.as_str());
+        let row = (self.state.queue.iter()).find(|item| item.cmid.as_ref() == Some(&cmid));
+        let edited = |item: &&actor::Item| open == Some(&item.id);
+        if row.is_some_and(|item| edited(&item) && !self.state.is_steered(&item.id)) {
+            let mut sessions = self.hub.inner.sessions.lock();
+            let s = sessions.get_mut(S).unwrap();
+            (s.editing, s.editing_token) = (None, None);
+        }
+        let op = OwnerNoticeWithdrawalOp::CancelSubmitted { cmid: &cmid };
+        let _ = self.hub.apply_or_preview_owner_notice_withdrawal(S, &op);
+        self.actor(Command::CancelQueued { cmid }, None)
     }
 
     fn hold_or_clear(
@@ -618,38 +861,50 @@ impl Pair {
                 None
             }
             5 => {
-                let operation = Some("interrupt".to_owned());
-                self.hub.publish_delivery_hold(S, operation.clone());
+                let operation = "interrupt".to_owned();
+                self.hub.publish_delivery_hold(S, Some(operation.clone()));
                 self.actor(Command::HoldDelivery { operation }, None)
             }
             _ => {
                 self.hub.publish_delivery_hold(S, None);
-                self.actor(Command::HoldDelivery { operation: None }, None)
+                let operation = "interrupt".to_owned();
+                self.actor(Command::ReleaseDelivery { operation }, None)
             }
         }
     }
 }
 
-fn compare(provider: &str) {
+fn compare(new: impl Fn() -> Pair) {
+    // Every seed that differs, so that one run shows them all.
+    let mut differ = Vec::new();
     for seed in 1..=RUNS {
         let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
-        let mut pair = Pair::new(provider);
+        let mut pair = new();
         for step in 0..STEPS {
             let done = std::panic::AssertUnwindSafe(|| pair.step(&mut dice));
-            if let Err(error) = std::panic::catch_unwind(done) {
+            if std::panic::catch_unwind(done).is_err() {
                 eprintln!("seed {seed}, step {step}");
-                std::panic::resume_unwind(error);
+                differ.push(seed);
+                break;
             }
         }
     }
+    assert!(differ.is_empty(), "these seeds differ: {differ:?}");
 }
 
 #[test]
 fn random_commands_decide_the_same_as_in_the_hub() {
-    compare("codex");
+    compare(|| Pair::new("codex"));
 }
 
 #[test]
 fn random_commands_hold_automatic_restarts_as_in_the_hub() {
-    compare("claude-code");
+    compare(|| Pair::new("claude-code"));
+}
+
+/// The Hub's reports alone keep the actor in step.
+#[test]
+fn an_actor_that_hears_of_its_worker_decides_the_same_as_the_hub() {
+    compare(|| Pair::reported("codex"));
+    compare(|| Pair::reported("claude-code"));
 }

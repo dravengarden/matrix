@@ -66,6 +66,7 @@ follow in Stage 8.
 | `_sqlx_migrations` | Ends with the main Store | 11 |
 | `session_reservations` | `session`, as its reservation; new for the library | 8 |
 | `session_draft_transfers` | `session`, its answers to draft transfers; new for the library | 8 |
+| `session_purges` | Proof that a missing session was purged; ends with the main Store | 11 |
 | `library_moved` | The mark of switch B: refuses writes to the old rows of the library; ends with the main Store | 11 |
 | `session_work_leases` | `session`, as its leases; new for the runs of automations | 9 |
 
@@ -165,6 +166,8 @@ All retire with Stages 7 and 8. The code is deleted in Stage 11.
 | `tx`, `session_fanout_seq`, `broadcast_last_bytes`, `full_settings_snapshots`, `full_session_list_snapshots`, `sync`, `sync_apply_gate`, `boot_epoch` | Edge fan-out from committed state; ledger position as version | 7 |
 | `store_tx`, `store_acks` | End; the ledger commit is the acknowledgement | 7 |
 | `dispatch_tx`, `scheduler_tx` | Effect scheduler and wake driver | 7 |
+| `actor_prompts` | Ends with the dispatcher: the handler of the session lane sends itself | 8 |
+| `actor_sessions` | Ends with the Hub: what it shows of a session whose actor decides, and the way its reports take to that actor | 8 |
 | `dispatch_places` | Limit of the session lane alone, when the dispatcher is gone | 8 |
 | `notice_claims` | Delivery state in `session` | 9 |
 | `stored_queues` | Not needed in `session`: one commit has the rows and the effect that sends | 7 |
@@ -319,11 +322,11 @@ only), preferences (moved), notifications (built, not in use).
 | Subagents | `subagent_sessions`, `subagent_turns`, `subagent_notices`, `subagent_events` | 77k events | Design in [domains.md](domains.md#subagents). The code |
 | Experiments | `experiments` and four tables | 3 | Design in [domains.md](domains.md#experiments). The code |
 | Widgets and pinned documents | `session_widgets` and six tables, `session_doc_snapshots`, `session_pinned_docs` | 12, 60, 46 | Designed: widgets with `session`, pinned documents in `principal`. Clear and purge change them in the session's transaction |
-| Incidents | `runtime_incidents` | 7729 | Built, not in use. Needs a reader of format 9 first |
-| Task acknowledgements | `task_acknowledgements` | 9 | Built in `principal`, not in use. Needs a reader of format 6 first |
+| Incidents | `runtime_incidents` | 7729 | Built, not in use. Needs a reader of `INCIDENTS` first |
+| Task acknowledgements | `task_acknowledgements` | 9 | Built in `principal`, not in use. Needs a reader of `ACKNOWLEDGEMENTS` first |
 | Notification outbox | `notification_intents` | 900 a week | Its writers are the event batch and calls. It ends with them and is nobody's step yet |
 | Push subscriptions | `web_push_subscriptions`, capabilities | 0 | A Core table. The sign-in session owns a subscription, so with auth |
-| Cache facts | `session_cache_events`, `turn_cache_facts`, `turn_cache_backfill_state` | 73k, 17k, 1 | Projection from the transcript exists for `turn_cache_facts` (transcript reader). The other two have no step |
+| Cache facts | `session_cache_events`, `turn_cache_facts`, `turn_cache_backfill_state` | 73k, 17k, 1 | Projection from the transcript exists for `turn_cache_facts` (transcript reader). `session_cache_events` is written to `evals.sqlite`, and the backfill state ended |
 | Experiment facts | `experiment_mcp_call_facts` | 201 | With Evals |
 | Route receipts | `route_receipts` | 1365 | With calls; not in that design |
 | Evals | `evals.sqlite` and its sources | — | See the next table |

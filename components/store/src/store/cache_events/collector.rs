@@ -122,6 +122,11 @@ struct Turn {
 }
 
 async fn collect(store: Store, mut rx: mpsc::Receiver<Capture>) {
+    // Here rather than in the first request that needs the events. After an
+    // error the next user of the events tries again.
+    if let Err(error) = store.cache_events().await {
+        tracing::warn!(%error, "cache events of the main database are not copied yet");
+    }
     let mut collector = Collector::default();
     let mut tick = tokio::time::interval(Duration::from_secs(5));
     loop {

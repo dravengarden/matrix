@@ -58,7 +58,7 @@ code_enum!(DeferredDispatchState {
     Discarded => "discarded",
 });
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ManagedCallApproval {
     pub approval_id: String,
     pub parent_session_id: String,
@@ -244,6 +244,19 @@ impl Row {
 
 fn decode_all(rows: Vec<Row>) -> Result<Vec<ManagedCallApproval>> {
     rows.into_iter().map(Row::decode).collect()
+}
+
+/// Every approval, and the prompt revision of each parent, sorted.
+pub(super) async fn everything(
+    db: &SqliteStorage,
+) -> Result<(Vec<ManagedCallApproval>, Vec<(String, i64)>)> {
+    let sql = format!("SELECT {COLS} FROM managed_call_approvals ORDER BY approval_id");
+    let rows = sql::query_as::<_, Row>(&sql).fetch_all(&db.pool).await?;
+    let revisions = sql::query_as(
+        "SELECT parent_session_id, prompt_revision FROM managed_call_approval_revisions \
+         ORDER BY 1",
+    );
+    Ok((decode_all(rows)?, revisions.fetch_all(&db.pool).await?))
 }
 
 macro_rules! dispatch {

@@ -553,6 +553,10 @@
     "call:submit": 2,
     "ordering:pending_commit_lock": 2
   },
+  "components/server-runtime/src/server/client_commands/actor.rs": {
+    "call:add_draft": 1,
+    "call:release_actor_edit": 1
+  },
   "components/server-runtime/src/server/client_commands/clear.rs": {
     "call:begin_clear_discarding": 1,
     "call:finish_clear_conversation": 1,
@@ -568,7 +572,7 @@
     "call:clear_queue": 1,
     "call:edit_draft": 1,
     "call:move_draft": 1,
-    "call:release_queue_editing_if_epoch": 1,
+    "call:release_edit": 1,
     "call:remove_draft": 1,
     "call:remove_queued": 1,
     "call:schedule_draft": 1,
@@ -665,8 +669,10 @@
   "components/server-runtime/src/server/home_domains.rs": {
     "call:move_catalog": 1,
     "call:move_experiments": 1,
+    "call:move_pins": 1,
     "call:move_receipts": 1,
-    "call:settle_catalog": 1
+    "call:settle_catalog": 1,
+    "call:settle_pins": 1
   },
   "components/server-runtime/src/server/library.rs": {
     "call:begin_archive": 1,
@@ -762,6 +768,10 @@
     "call:mark_call_notice_unknown_if": 1,
     "call:remove_queued_by_cmid": 1,
     "ordering:pending_commit_lock": 1
+  },
+  "components/server-runtime/src/server/managed_calls/notice_delivery/moved.rs": {
+    "call:remove_queued_by_cmid": 1,
+    "call:remove_trusted_queued_by_cmid": 1
   },
   "components/server-runtime/src/server/managed_calls/notice_delivery/s3.rs": {
     "call:begin_call_notice_dispatch": 1,
@@ -927,17 +937,32 @@
   },
   "components/server-runtime/src/server/send_delivery.rs": {
     "call:admit_agent_operation": 1,
-    "call:commit_steer_reservation": 2,
     "call:finish_agent_operation": 2,
-    "call:publish_delivery_hold": 2,
     "call:record_prompt_dispatch": 2,
     "call:record_prompt_dispatch_if_compatible": 1,
-    "call:release_steer_reservation": 1,
     "call:reserve_in_flight_dispatch_cmid": 1,
-    "call:reserve_steer_source": 1,
     "call:trash_refuses_interrupt": 2,
-    "setting:SESSION_DELIVERY_HOLD_PREFIX": 2,
     "setting:SESSION_DELIVERY_POLICY_PREFIX": 1
+  },
+  "components/server-runtime/src/server/send_delivery/holds.rs": {
+    "call:commit_steer_reservation": 1,
+    "call:publish_delivery_hold": 2,
+    "call:release_steer_reservation": 1,
+    "call:reserve_steer_source": 1,
+    "call:settle_actor_steer": 1,
+    "setting:SESSION_DELIVERY_HOLD_PREFIX": 1
+  },
+  "components/server-runtime/src/server/session_actor/dispatch.rs": {
+    "call:begin_actor_prompt": 1
+  },
+  "components/server-runtime/src/server/session_actor/evidence.rs": {
+    "call:park_actor_handoff": 1,
+    "call:retire_lost_handoff": 2,
+    "call:settle_actor_prompt": 1
+  },
+  "components/server-runtime/src/server/session_actor/reports.rs": {
+    "call:release_actor_edit": 1,
+    "call:release_edit": 1
   },
   "components/server-runtime/src/server/session_api.rs": {
     "call:drain_now": 1,
@@ -1035,6 +1060,9 @@
     "call:publish_setting": 1,
     "call:set_resource_wait": 2,
     "setting:SESSION_RESOURCE_WAIT_PREFIX": 1
+  },
+  "components/server-runtime/src/server/session_maintenance/actor_queues.rs": {
+    "call:set_resource_wait": 2
   },
   "components/server-runtime/src/server/session_provider_updates.rs": {
     "call:clear_provider_generation_missing": 3,
@@ -1216,6 +1244,12 @@
   "components/server-runtime/src/server/usage_api.rs": {
     "call:delete_provider_reset": 1,
     "call:upsert_provider_reset": 1
+  },
+  "components/server-runtime/src/server/workflow_actor.rs": {
+    "call:admit_agent": 1,
+    "call:admit_turn": 1,
+    "call:cancel_rpc": 1,
+    "call:release_lost": 1
   },
   "components/server-runtime/src/server/workflows.rs": {
     "call:admit_workflow": 1,
@@ -1495,6 +1529,9 @@
   "components/store/src/store/cache_events/model.rs": {
     "call:write_retention_ms": 1
   },
+  "components/store/src/store/cache_events/place.rs": {
+    "sql:insert_into:session_cache_events": 1
+  },
   "components/store/src/store/child_capacity.rs": {
     "sql:update:provider_account_registries": 2
   },
@@ -1626,7 +1663,8 @@
     "sql:insert_into:settings": 1
   },
   "components/store/src/store/ledger_place.rs": {
-    "call:set_moved_mark": 9,
+    "call:move_together": 1,
+    "call:set_moved_mark": 6,
     "call:write_main": 1
   },
   "components/store/src/store/library/agents.rs": {
@@ -1684,9 +1722,6 @@
     "call:release_sessions": 1,
     "ordering:folders": 2
   },
-  "components/store/src/store/managed_calls.rs": {
-    "call:admit_managed_call_in_turn": 1
-  },
   "components/store/src/store/managed_calls/approvals.rs": {
     "call:bump_revision": 5,
     "call:insert_approval_notice": 2,
@@ -1717,6 +1752,9 @@
     "call:commit_peer_notice_and_retire_watches": 2,
     "sql:update:sessions": 2
   },
+  "components/store/src/store/managed_calls/place.rs": {
+    "call:admit_managed_call_in_turn": 1
+  },
   "components/store/src/store/memory_settings_migration.rs": {
     "setting:SESSION_TOOLS_PREFIX": 2,
     "setting:SESSION_TURN_BUDGET_PREFIX": 2,
@@ -1736,13 +1774,9 @@
     "sql:insert_into:settings": 4,
     "sql:update:session_agents": 2
   },
-  "components/store/src/store/notices/ledger.rs": {
-    "call:move_domain": 1,
-    "call:move_notices_as": 2
-  },
-  "components/store/src/store/notices/watches.rs": {
-    "call:move_domain": 1,
-    "call:move_watches_as": 2
+  "components/store/src/store/notices/moving.rs": {
+    "call:move_notices_as": 2,
+    "call:move_together": 1
   },
   "components/store/src/store/observed_sql.rs": {
     "call:begin_with": 2
@@ -2063,15 +2097,36 @@
   "components/store/src/store/session_pinned_docs.rs": {
     "call:create_or_update_pinned_doc_preview": 1
   },
+  "components/store/src/store/session_pinned_docs/home.rs": {
+    "call:move_domain": 2,
+    "call:put_all_pins": 1
+  },
   "components/store/src/store/session_pinned_docs/queries.rs": {
-    "call:put_snapshot_tx": 2,
+    "call:put_snapshot_tx": 3,
     "call:update_placement": 1,
     "call:update_presentation": 1,
-    "sql:delete_from:session_doc_snapshots": 1,
-    "sql:delete_from:session_pinned_docs": 3,
+    "sql:delete_from:session_doc_snapshots": 2,
+    "sql:delete_from:session_pinned_docs": 4,
     "sql:insert_into:session_doc_snapshots": 1,
     "sql:insert_into:session_pinned_docs": 1,
     "sql:update:session_pinned_docs": 4
+  },
+  "components/store/src/store/session_pinned_docs/rules.rs": {
+    "call:put_snapshot": 2,
+    "call:update_placement": 1,
+    "call:update_presentation": 1
+  },
+  "components/store/src/store/session_pinned_docs/sequence.rs": {
+    "call:clear_sidebar_folder_for_pinned_docs": 1,
+    "call:create_or_update_pinned_doc_preview": 1,
+    "call:delete_pinned_doc": 1,
+    "call:delete_session": 1,
+    "call:insert_session": 1,
+    "call:insert_user": 1,
+    "call:purge_deleted": 1,
+    "call:purge_expired_unpinned_docs": 1,
+    "call:update_pinned_doc_placement": 1,
+    "call:upsert_event_batch": 1
   },
   "components/store/src/store/session_trash.rs": {
     "call:set_sessions_trashed": 2,
@@ -2108,6 +2163,20 @@
     "call:admit_widget_write": 1,
     "ordering:order_session_clear": 1,
     "ordering:order_widget_write": 1
+  },
+  "components/store/src/store/session_widgets/sequence.rs": {
+    "call:admit_widget_write": 1,
+    "call:clear_events": 1,
+    "call:delete_session": 1,
+    "call:insert_session": 1,
+    "call:publish_session_widget": 2,
+    "call:purge_deleted": 1,
+    "call:record_widget_interaction": 1,
+    "call:retire_widget_interactions": 1,
+    "call:update_session_widget": 1,
+    "call:upsert_event_batch": 1,
+    "ordering:order_widget_write": 2,
+    "sql:update:session_widget_interactions": 1
   },
   "components/store/src/store/session_work/leases.rs": {
     "sql:delete_from:session_work_leases": 2,
@@ -2170,10 +2239,6 @@
     "sql:delete_from:settings": 1,
     "sql:insert_into:settings": 1
   },
-  "components/store/src/store/tasks.rs": {
-    "call:move_domain": 1,
-    "call:move_tasks_as": 2
-  },
   "components/store/src/store/transcript_anchors.rs": {
     "sql:update:events": 1
   },
@@ -2198,7 +2263,7 @@
     "sql:update:sessions": 1
   },
   "components/store/src/store/turn_cache_facts/queries.rs": {
-    "call:begin_turn_cache_reconcile": 2,
+    "call:repair_unmetered_cache_writes": 2,
     "sql:insert_into:events": 4
   },
   "components/store/src/store/turn_cache_facts/transactions.rs": {
@@ -2227,6 +2292,9 @@
   },
   "components/store/src/store/workflows/queries.rs": {
     "call:insert_terminal_notice_tx": 1
+  },
+  "components/store/src/store/workflows/rules.rs": {
+    "call:stop_agents": 2
   },
   "components/store/src/store/workspace_documents.rs": {
     "sql:insert_into:draft_document_trash_meta": 1,
@@ -2367,6 +2435,28 @@
   },
   "src/core/experiments.rs": {
     "call:set_session_experiment_overrides": 1
+  },
+  "src/core/hub_actor_evidence.rs": {
+    "call:remove_pending_echo": 1,
+    "call:settle_flight": 1,
+    "ordering:sessions": 3
+  },
+  "src/core/hub_actor_prompt.rs": {
+    "call:note_attempt": 1,
+    "call:note_dispatched": 1,
+    "call:remove_pending_echo": 1,
+    "call:settle_flight": 2,
+    "ordering:DispatchOwnership": 1,
+    "ordering:sessions": 2
+  },
+  "src/core/hub_actor_rows.rs": {
+    "call:publish_pending_snapshot": 2,
+    "call:release_actor_edit": 1,
+    "call:release_queue_editing_if_epoch": 1,
+    "ordering:sessions": 1
+  },
+  "src/core/hub_actor_sessions.rs": {
+    "ordering:sessions": 2
   },
   "src/core/hub_config.rs": {
     "call:apply_config_option_filter": 6,
@@ -2637,7 +2727,7 @@
     "call:remove_pending_echo": 1,
     "call:settle_flight": 1,
     "ordering:DispatchOwnership": 1,
-    "ordering:sessions": 5
+    "ordering:sessions": 6
   },
   "src/core/hub_sync.rs": {
     "call:apply_folders": 1,
@@ -2683,6 +2773,7 @@
   "src/core/lost_handoffs.rs": {
     "call:mutate_in_flight_prompts": 1,
     "call:park_recovery_draft": 1,
+    "call:park_with_actor": 1,
     "call:remove_draft_if_unchanged": 1,
     "call:retire_lost_handoff": 1
   },
@@ -2893,6 +2984,7 @@
     "call:clear_durable_handoff_head_if_matching": 1,
     "call:note_removed": 1,
     "call:note_uncertain": 1,
+    "call:publish_actor_rows": 1,
     "call:publish_stored_rows": 2,
     "call:release_matching_in_flight_guard": 1,
     "call:release_stored_prompts": 1,
