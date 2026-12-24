@@ -4,6 +4,7 @@ mod approvals;
 mod history;
 mod notice_delivery;
 mod peer_approval_notices;
+pub mod rules;
 mod wait_observation;
 use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
 use crate::managed_calls::Request;
@@ -262,24 +263,6 @@ impl Store {
     }
 }
 
-/// A Call's ending is its notification occurrence, committed with the ledger
-/// transition (docs/task-notifications.md). Findings are not a failure, and a
-/// cancelled Call was asked to stop.
-fn call_occurrence(next: &Record) -> Option<crate::task_notifications::Occurrence> {
-    use crate::task_notifications::{Category, Occurrence};
-    let category = match next.state {
-        State::Failed => Category::Failure,
-        State::Completed => Category::Completion,
-        _ => return None,
-    };
-    Some(Occurrence::call(
-        &next.placement.parent_session_id,
-        &next.call_id,
-        category,
-        next.finished_at_ms.unwrap_or(next.updated_at_ms),
-    ))
-}
-
 macro_rules! implementation {
     ($backend:ty, $begin:literal, $for_share:literal) => {
         impl $backend {
@@ -301,26 +284,20 @@ macro_rules! implementation {
                 let mut identity = identity.to_owned();
                 // Retain failed owners too. Replacing their reservation would
                 // silently redirect existing waiters to a later retry.
-                for _ in 0..128 {
+                for _ in 0..rules::MAX_ATTEMPTS {
                     sql::query("INSERT INTO managed_review_inputs (parent_session_id, input_identity, call_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING")
                         .bind(parent).bind(&identity).bind(&record.call_id).execute(&self.pool).await?;
                     let (owner,): (String,) = sql::query_as("SELECT call_id FROM managed_review_inputs WHERE parent_session_id = $1 AND input_identity = $2")
                         .bind(parent).bind(&identity).fetch_one(&self.pool).await?;
                     let original = self.managed_call(parent, &owner).await?
                         .ok_or_else(|| anyhow::anyhow!("review input owner missing"))?;
-                    if owner == record.call_id
-                        || !original.state.terminal()
-                        || crate::managed_calls::review::complete(&original)
-                        || original.finished_at_ms.is_none_or(|finished| record.created_at_ms <= finished)
-                    {
+                    if rules::takes_from(&original, record) {
                         sql::query("INSERT INTO managed_review_sources (parent_session_id, call_id, source_call_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING")
                             .bind(parent).bind(&record.call_id).bind(&owner).execute(&self.pool).await?;
                         return self.review_input_source(parent, &record.call_id).await?
                             .ok_or_else(|| anyhow::anyhow!("review source missing"));
                     }
-                    identity = crate::managed_calls::canonical_digest(&serde_json::json!({
-                        "input": identity, "after": owner
-                    }));
+                    identity = rules::next_input(&identity, &owner);
                 }
                 anyhow::bail!("review retry history limit")
             }
@@ -494,8 +471,7 @@ macro_rules! implementation {
                 sql::commit(tx).await?;
                 let existing = self.managed_call_request(&record.placement.parent_session_id, &record.request_id)
                     .await?.ok_or_else(|| anyhow::anyhow!("managed call admission missing"))?;
-                ensure!(existing.request_digest == record.request_digest && existing.provider == record.provider
-                    && existing.placement == record.placement, "managed call request conflict");
+                ensure!(rules::same_request(&existing, record), "managed call request conflict");
                 Ok(existing)
             }
 
@@ -505,7 +481,7 @@ macro_rules! implementation {
                 for next in steps {
                     let old_document = serde_json::to_string(current)?;
                     let document = serde_json::to_string(next)?;
-                    let notice_finished = wait_observation::notice_finished_at(next);
+                    let notice_finished = rules::notice_finished_at(next);
                     let result = sql::query("UPDATE managed_agent_calls SET revision = $1, document = $2, document_sha256 = $3, state = $8, notice_finished_at_ms = $9, notice_parent = $10, dismissed = CASE WHEN $10 THEN FALSE ELSE dismissed END WHERE call_id = $4 AND parent_session_id = $5 AND revision = $6 AND document_sha256 = $7")
                         .bind(i64::try_from(next.revision)?).bind(&document).bind(checksum(&document))
                         .bind(&current.call_id).bind(&current.placement.parent_session_id)
@@ -526,7 +502,7 @@ macro_rules! implementation {
                             .execute(&mut *tx)
                             .await?;
                     }
-                    if let Some(occurrence) = call_occurrence(next) {
+                    if let Some(occurrence) = rules::occurrence(next) {
                         let now = chrono::Utc::now().timestamp_millis();
                         let category = occurrence.category;
                         sql::query(crate::store::task_notifications::INSERT_INTENT)

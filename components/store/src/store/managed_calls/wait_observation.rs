@@ -1,7 +1,7 @@
 //! Compare the terminal Call ledger and the receiver's durable prompt echo.
 //! The echo precedes native acceptance. A missing echo can reflect a queue
 //! hold, transcript clear, or write-behind gap.
-use super::{Record, Result, StorageBackend, Store};
+use super::{Result, StorageBackend, Store};
 use crate::agent_model::CALL_NOTICE_PREFIX;
 use crate::store::observed_sql as sql;
 use crate::store::transcript_steps::PROMPT;
@@ -17,15 +17,6 @@ pub struct NoticeReconciliation {
     pub terminal_calls: u64,
     pub durable_echoes: u64,
     pub truncated: bool,
-}
-
-pub(super) fn notice_finished_at(record: &Record) -> Option<i64> {
-    (record.state.terminal()
-        && record
-            .labels
-            .get(crate::managed_calls::review::NOTIFY)
-            .is_some_and(|value| value == "parent"))
-    .then(|| record.finished_at_ms.unwrap_or(record.updated_at_ms))
 }
 
 const CALLS: &str = "SELECT parent_session_id, call_id FROM managed_agent_calls \
