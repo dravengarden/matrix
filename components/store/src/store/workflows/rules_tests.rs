@@ -103,7 +103,7 @@ impl Both {
         if self.rng.gen_bool(0.6) {
             new.sync_wait_reserved = true;
             new.sync_wait_owner = Some(self.boot().into());
-            new.sync_wait_lease_until_ms = Some(self.now_ms + self.rng.gen_range(0..600));
+            new.sync_wait_lease_until_ms = Some(self.now_ms + self.rng.gen_range(0..3_000));
         }
         let held = self.all.iter().filter(|run| run.record.is_held());
         let own = held
@@ -540,27 +540,7 @@ impl Both {
                 let main = main.await.unwrap();
                 assert_eq!(self.all[at].echo(child, seq, now_ms), main);
             }
-            4 => {
-                let finish = Finish {
-                    agent_id: agent_id.into(),
-                    turn_seq: turn,
-                    turn_token: agent.active_turn_token.clone().unwrap_or_default(),
-                    worker_epoch: self.rng.gen_bool(0.9).then(|| "epoch".into()),
-                    finish_json: ["{}", "no json"][self.rng.gen_range(0..2)].into(),
-                    head_commit: self.rng.gen_bool(0.7).then(|| "0a".repeat(20)),
-                    now_ms,
-                };
-                let main = self.store.record_workflow_agent_finish(finish.clone());
-                let main = main.await.unwrap();
-                self.seen.insert(name(&main));
-                assert_eq!(self.all[at].finish(finish.clone()), main);
-                if matches!(main, Finished::Recorded(_)) && self.rng.gen_bool(0.5) {
-                    let main = self.store.record_workflow_agent_finish(finish.clone());
-                    let main = main.await.unwrap();
-                    self.seen.insert(name(&main));
-                    assert_eq!(self.all[at].finish(finish), main);
-                }
-            }
+            4 => self.finish_step(at, &agent, turn).await,
             5 => {
                 let end = TurnEnd {
                     agent_id: agent_id.into(),
@@ -578,6 +558,28 @@ impl Both {
                 assert_eq!(self.all[at].turn_end(&end), main);
             }
             _ => self.agent_end_step(at, step, &id, agent_id).await,
+        }
+    }
+
+    async fn finish_step(&mut self, at: usize, agent: &Agent, turn: i32) {
+        let finish = Finish {
+            agent_id: agent.agent_id.clone(),
+            turn_seq: turn,
+            turn_token: agent.active_turn_token.clone().unwrap_or_default(),
+            worker_epoch: self.rng.gen_bool(0.9).then(|| "epoch".into()),
+            finish_json: ["{}", "no json"][self.rng.gen_range(0..2)].into(),
+            head_commit: self.rng.gen_bool(0.7).then(|| "0a".repeat(20)),
+            now_ms: self.now_ms,
+        };
+        let main = self.store.record_workflow_agent_finish(finish.clone());
+        let main = main.await.unwrap();
+        self.seen.insert(name(&main));
+        assert_eq!(self.all[at].finish(finish.clone()), main);
+        if matches!(main, Finished::Recorded(_)) && self.rng.gen_bool(0.5) {
+            let main = self.store.record_workflow_agent_finish(finish.clone());
+            let main = main.await.unwrap();
+            self.seen.insert(name(&main));
+            assert_eq!(self.all[at].finish(finish), main);
         }
     }
 
@@ -663,11 +665,10 @@ async fn the_rules_do_what_the_statements_do() {
         let waited = first(&both, |run| run.held_notice.is_some());
         let waits = waited.is_some();
         let at = both.pick().filter(|_| waits || kind >= 60);
-        let next = both.rng.gen_range(3..5);
         // The others wait until their process is gone.
         let waited = waited
             .filter(|_| (60..200).contains(&kind))
-            .map(|at| (at, next));
+            .map(|at| (at, 4 - n % 2));
         if let Some((at, step)) = talks.map(|at| (at, 1)).or(waited) {
             both.workflow_step(at, step).await;
             both.compare(at, &format!("{n}: {step}")).await;
@@ -681,7 +682,14 @@ async fn the_rules_do_what_the_statements_do() {
             0..70 => {
                 let step = if waits { 0 } else { both.rng.gen_range(0..5) };
                 both.wide_step(step).await;
-                for at in 0..both.all.len() {
+                // The others are compared with `compare_all`.
+                let open: Vec<_> = (0..both.all.len())
+                    .filter(|at| {
+                        let run = &both.all[*at];
+                        run.record.is_held() || both.written[*at].run != *run
+                    })
+                    .collect();
+                for at in open {
                     both.compare(at, &format!("{n}: wide {step}")).await;
                 }
                 continue;

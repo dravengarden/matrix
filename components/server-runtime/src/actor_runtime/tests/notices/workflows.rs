@@ -14,8 +14,8 @@ use crate::store::{
             RecordWorkflowAgentFinishOutcome as Finished, RecordWorkflowEvent,
             RecordWorkflowEventOutcome as Told, RpcReserveOutcome as Reserved,
             SettleWorkflowAgentTurnEnd, SettleWorkflowTerminal,
-            WorkflowAgentCloseOutcome as Closed, WorkflowEventKind,
-            WorkflowHandoffState as Handoff, WorkflowRpcKind, WorkflowState,
+            WorkflowAgentCloseOutcome as Closed, WorkflowAgentRecord, WorkflowEventKind,
+            WorkflowHandoffState as Handoff, WorkflowRecord, WorkflowRpcKind, WorkflowState,
             completion_id_for_workflow,
         },
     },
@@ -70,6 +70,20 @@ async fn give_step(
 fn row(host: &Host, id: &str) -> Option<Row> {
     let read = |db: &Connection| rows::one(db, id, Touches::All);
     host.ledger().read(read).unwrap()
+}
+
+/// A clear takes the clock of the main Store and not the one of this test. The rules
+/// are compared with their times in `the_rules_do_what_the_statements_do`.
+fn timeless(mut record: WorkflowRecord) -> WorkflowRecord {
+    record.updated_at_ms = 0;
+    record
+}
+
+fn agents(mut agents: Vec<WorkflowAgentRecord>) -> Vec<WorkflowAgentRecord> {
+    for agent in &mut agents {
+        agent.updated_at_ms = 0;
+    }
+    agents
 }
 
 fn no(code: &str) -> Said {
@@ -631,10 +645,10 @@ impl Pair {
         for (id, parent) in &self.all {
             let case = format!("{case} {id}");
             let run = row(host, id).unwrap().run;
-            let main = self.store.get_workflow_by_id(id).await?;
-            assert_eq!(main.as_ref(), Some(&run.record), "{case}");
+            let main = self.store.get_workflow_by_id(id).await?.unwrap();
+            assert_eq!(timeless(main), timeless(run.record.clone()), "{case}");
             let main = self.store.list_workflow_agents(id).await?;
-            assert_eq!(main, run.agents, "{case}");
+            assert_eq!(agents(main), agents(run.agents.clone()), "{case}");
             for (rpc, receipt) in &run.receipts {
                 let main = self.store.workflow_rpc_receipt(id, rpc).await?;
                 assert_eq!(main.as_ref(), Some(receipt), "{case}");
