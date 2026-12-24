@@ -4,9 +4,9 @@ use super::*;
 mod history_recovery;
 mod ledger;
 pub(super) use history_recovery::spawn_history_recovery;
-#[cfg(test)]
-pub(super) use ledger::locate_moved;
 pub use ledger::{home_directory, locate_domains};
+#[cfg(test)]
+pub(super) use ledger::{locate_moved, locate_records};
 mod residency;
 
 /// Warm the Hub from durable state before any client connects: settings,

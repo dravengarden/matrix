@@ -65,6 +65,7 @@ impl Started {
             Domain::Experiments => store.definitions_place().await,
             Domain::Catalog => store.catalog_domain_place().await,
             Domain::PinnedDocuments => store.pins_place().await,
+            Domain::Incidents => store.incidents_place().await,
         })
     }
 
@@ -90,16 +91,21 @@ fn in_its_own_process<T, F: Future<Output = T>>(dir: &Path, process: F) -> T {
     result
 }
 
-/// A real start refuses a format that this release does not read, and the
-/// kinds without a reader have a provisional number. Give the ledger one of this
-/// release. A start also refuses live sessions on the retired default account.
-fn admit(dir: &Path) {
-    let ledger = Connection::open(state(dir).join("home.sqlite3")).unwrap();
-    let lower = "UPDATE ledger_use SET reader=min(reader,?)";
-    assert_eq!(ledger.execute(lower, [ledger_format::READER]).unwrap(), 1);
+/// A real start refuses live sessions on the retired default account.
+fn admit_sessions(dir: &Path) {
     let main = Connection::open(dir.join("main.sqlite")).unwrap();
     let ended = "UPDATE sessions SET status='exited'";
     assert_eq!(main.execute(ended, []).unwrap(), 1);
+}
+
+/// It also refuses a format that this release does not read, and the kinds
+/// without a reader have a provisional number. Give the ledger one of this
+/// release.
+fn admit(dir: &Path) {
+    admit_sessions(dir);
+    let ledger = Connection::open(state(dir).join("home.sqlite3")).unwrap();
+    let lower = "UPDATE ledger_use SET reader=min(reader,?)";
+    assert_eq!(ledger.execute(lower, [ledger_format::READER]).unwrap(), 1);
 }
 
 /// A real start answers `before`, already before the Home is open. Returns the
@@ -118,11 +124,11 @@ async fn start_and_change(dir: &Path, domain: Domain, before: &Value, number: us
     let (placement, files) = open_placement(args).unwrap();
     assert_eq!(&answers(store, &placement).await, before, "{domain:?}");
     let home = open(dir).await;
-    let domains = connect(Some(store), &placement, files, &home.service).await;
+    let domains = connected(store, &placement, files, &home).await;
     let server = Server {
         store: store.clone(),
         placement,
-        domains: domains.unwrap(),
+        domains,
         home,
     };
     assert_eq!(&server.answers().await, before, "{domain:?}");
@@ -147,7 +153,7 @@ fn copy_of(dir: &Path) -> PathBuf {
 /// them, and one that cannot read the ledger still starts, and changes nothing.
 #[test]
 fn a_controller_start_finds_each_domain_where_it_is() {
-    for domain in Domain::ALL {
+    for domain in DOMAINS {
         let dir = tempfile::tempdir().unwrap();
         let dir = dir.path();
         let answers = in_its_own_process(dir, async {

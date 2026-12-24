@@ -2361,9 +2361,10 @@ the row. The triage is in the digest's own file.
 
 - **Format** `INCIDENTS`. An older release would show old incidents as if they
   were all. Built, and neither read nor written by a release yet.
-- **The move** has the same steps as that of the acknowledgements, and no way
-  back either. It takes 7,700 rows with 2.5 MB of detail. It refuses PostgreSQL,
-  which ends in Stage 11.
+- **The move** is a command, `matrix operator home-domains --domain incidents --to home`,
+  with the steps of [the placement](domains.md#switching-the-placement). `--to main` is
+  the way back at any time, with every incident since. It takes 7,700 rows with 2.5 MB
+  of detail. It refuses PostgreSQL, which ends in Stage 11.
 - **Independent of the event batch.** Incidents are written after the batch, each in
   a transaction of its own, so nothing that was atomic is split.
 - **Without the ledger** a moved Store refuses to read incidents.
@@ -2377,8 +2378,9 @@ the row. The triage is in the digest's own file.
 - **Moved sessions: a condition for this move.** Each start applies the last rows
   of moved sessions (`moved_rows::catch_up`) before the Home is open, and would
   pass over their incidents for good. So with `INCIDENTS` and `TRANSCRIPTS` both in use, the
-  ledger commit of a row also stores its incident. Not built. Whichever of the two
-  formats is switched on second needs a release that does this:
+  ledger commit of a row also stores its incident. Not built. Until then the move is
+  refused once a transcript has moved, and a release with both formats in `WRITES` does
+  not compile. Whichever of the two is switched on second needs a release that does this:
   - Recoveries go into the same commit, in the order of the rows.
   - The write is known by session and event sequence and has the time of the event,
     so the same row can come again.
@@ -2413,7 +2415,7 @@ the row. The triage is in the digest's own file.
   - The reason is a limit on growth and on old error texts, not space.
 
 - Verified-by: `test:components/store/src/store/runtime_incidents/tests.rs::the_ledger_answers_like_the_main_store`
-- Verified-by: `test:components/store/src/store/runtime_incidents/tests.rs::the_move_keeps_every_incident_and_happens_once`
+- Verified-by: `test:components/store/src/store/runtime_incidents/tests.rs::the_move_and_the_way_back_keep_every_incident`
 - Verified-by: `test:components/store/src/store/runtime_incidents/tests.rs::a_failing_ledger_costs_only_the_incident`
 - Verified-by: `test:components/store/src/store/runtime_incidents/tests.rs::a_ledger_that_hangs_holds_up_nobody_for_long`
 - Verified-by: `test:components/server-runtime/src/server/persistence_tests.rs::transcripts_are_stored_while_the_home_of_incidents_is_missing`

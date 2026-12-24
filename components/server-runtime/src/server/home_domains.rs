@@ -1,5 +1,5 @@
 //! The project placement, the receipts of the Agent API, the definitions of the
-//! experiments, the catalog and the pinned documents, in their first place or in the Home ledger.
+//! experiments, the catalog, the pinned documents, and the incidents, in their first place or in the Home ledger.
 //!
 //! A start only finds out where each of them is and serves it from there. A
 //! person moves one, or takes it back, through the local operator endpoint of
@@ -32,15 +32,17 @@ pub enum Domain {
     /// Agents, what they may use, and routes.
     Catalog,
     PinnedDocuments,
+    Incidents,
 }
 
 impl Domain {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Placement,
         Self::Receipts,
         Self::Experiments,
         Self::Catalog,
         Self::PinnedDocuments,
+        Self::Incidents,
     ];
 
     const fn format(self) -> u32 {
@@ -50,6 +52,7 @@ impl Domain {
             Self::Experiments => ledger_format::EXPERIMENTS,
             Self::Catalog => ledger_format::CATALOG,
             Self::PinnedDocuments => ledger_format::PINS,
+            Self::Incidents => ledger_format::INCIDENTS,
         }
     }
 }
@@ -167,6 +170,7 @@ impl Parts {
                 let commands = Arc::clone(&self.pins);
                 self.store.connect_pins(&self.ledger, commands).await
             }
+            Domain::Incidents => self.store.connect_incidents(&self.ledger).await,
         }
     }
 
@@ -177,6 +181,7 @@ impl Parts {
             Domain::Experiments => self.store.definitions_place().await,
             Domain::Catalog => self.store.catalog_domain_place().await,
             Domain::PinnedDocuments => self.store.pins_place().await,
+            Domain::Incidents => self.store.incidents_place().await,
         })
     }
 
@@ -225,6 +230,7 @@ impl Parts {
                 Domain::Experiments => self.store.return_experiments(ledger).await,
                 Domain::Catalog => self.store.return_catalog(ledger).await,
                 Domain::PinnedDocuments => self.store.return_pins(ledger).await,
+                Domain::Incidents => self.store.return_incidents(ledger).await,
             };
         }
         let (Some(home), Some(floor)) = (&self.files.places.home, &self.files.floor) else {
@@ -247,6 +253,7 @@ impl Parts {
             Domain::Experiments => self.store.move_experiments(home, ledger, floor).await,
             Domain::Catalog => self.store.move_catalog(home, ledger, floor).await,
             Domain::PinnedDocuments => self.store.move_pins(home, ledger, floor).await,
+            Domain::Incidents => self.store.move_incidents(home, ledger, floor).await,
         }
     }
 }
