@@ -756,6 +756,10 @@
     "call:remove_queued_by_cmid": 1,
     "ordering:pending_commit_lock": 1
   },
+  "components/server-runtime/src/server/managed_calls/notice_delivery/moved.rs": {
+    "call:remove_queued_by_cmid": 1,
+    "call:remove_trusted_queued_by_cmid": 1
+  },
   "components/server-runtime/src/server/managed_calls/notice_delivery/s3.rs": {
     "call:begin_call_notice_dispatch": 1,
     "call:commit_peer_notice_and_retire_watches": 1,
