@@ -62,6 +62,7 @@ async fn in_ledger(directory: &Path, machine: &Machine, sessions: &[&str]) -> In
     let mut gate = Gate::default();
     gate.transcripts = Some(Transcripts {
         home: home.path(),
+        ledger: home.ledger.clone(),
         record: Arc::new(home.ledger.clone()),
     });
     InLedger { gate, _home: home }

@@ -1,3 +1,4 @@
+import { AppendOnlyStyles } from "./appendOnlyStyles";
 import { clientCause, recordActionFailure, recordActionCompleted } from "./clientFailure";
 import { lazy, StrictMode, Suspense, useEffect, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
@@ -109,6 +110,7 @@ function Root(): React.JSX.Element {
     : <MobileApp themeMode={mode} onSetThemeMode={setMode} />;
   return (
     <ThemeProvider theme={theme} storageManager={null}>
+      <AppendOnlyStyles />
       {/* `enableColorScheme` writes `:root { color-scheme: light|dark }` from the
           ACTIVE theme's `palette.mode`. Without it the iOS keyboard (and UA form
           controls / scrollbars) followed the DEVICE system appearance, so a

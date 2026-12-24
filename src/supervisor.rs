@@ -760,11 +760,15 @@ impl Supervisor {
                 .runtime_for_session(session_id)?
                 .btw(session_id, command);
         }
-        let _admission = self.delivery_admission(session_id, &command, recovery.is_some())?;
+        let recovering = recovery.is_some();
+        let _admission = self.delivery_admission(session_id, &command, recovering)?;
         if let Some(handoff) = recovery {
             self.recover_execution_session_inner(session_id, handoff.intent)?;
         }
-        self.prepare_session_inner(session_id)?;
+        let prompt = matches!(command, AgentCommand::Prompt(..));
+        if !prompt || recovering || !self.replace_cleared_worker(session_id)? {
+            self.prepare_session_inner(session_id)?;
+        }
         self.refuse_unprepared_workspace(session_id)?;
         let runtime = self.runtime_for_session(session_id)?;
         match command {
@@ -878,7 +882,9 @@ impl Supervisor {
             .clone()
             .map(|admit| admit(session_id))
             .transpose()?;
-        self.prepare_session_inner(session_id)?;
+        if !self.replace_cleared_worker(session_id)? {
+            self.prepare_session_inner(session_id)?;
+        }
         self.refuse_unprepared_workspace(session_id)?;
         let session = self.start_session(session_id)?;
         if self.is_dormant(&runtime, session_id) {
@@ -2975,6 +2981,29 @@ mod tests {
                 .expect("open preparing session")
         );
         assert!(runtime.pending_for_test().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_worker_of_a_cleared_conversation_is_not_replaced_without_a_workspace() {
+        let root = TestDir::new();
+        let source = root.path().join("columbus");
+        std::fs::create_dir_all(&source).expect("source");
+        let hub = Hub::new();
+        preparing_web_session(&hub, source.to_string_lossy().as_ref());
+        let status = hub.status("s");
+        let runtime = RemoteRuntime::for_test(hub.clone(), Vec::new());
+        runtime.cleared_worker_for_test("s");
+        let supervisor = remote_supervisor(hub.clone(), runtime.clone(), root.0.clone());
+
+        let prompt = AgentCommand::Prompt(vec![], Some("c".into()), None);
+        let sent = supervisor.send("s", prompt);
+        let woken = supervisor.wake_for_queued_prompt("s");
+        for refused in [sent, woken] {
+            let reason = refused.expect_err("a worker on the source checkout");
+            assert!(reason.contains("preparing the workspace"), "{reason}");
+        }
+        assert!(runtime.pending_for_test().is_empty());
+        assert_eq!(hub.status("s"), status);
     }
 
     #[tokio::test]

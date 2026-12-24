@@ -12,7 +12,8 @@ pub struct SessionTables;
 
 impl CoreTables for SessionTables {
     const NAME: &'static str = "session";
-    const STEPS: &'static [&'static str] = &["
+    const STEPS: &'static [&'static str] = &[
+        "
         -- Who decides about a session. No row means the Hub.
         CREATE TABLE core_session_owners(
             session_id TEXT PRIMARY KEY,
@@ -60,7 +61,21 @@ impl CoreTables for SessionTables {
             at_ms INTEGER NOT NULL,
             PRIMARY KEY(session_id, kind, id)
         ) STRICT;
-    "];
+    ",
+        "
+        -- What the session answered to each move of a draft from or to the Trash,
+        -- as JSON, for as long as the session exists.
+        CREATE TABLE core_session_transfers(
+            session_id TEXT NOT NULL,
+            transfer_id TEXT NOT NULL,
+            record TEXT NOT NULL,
+            ended INTEGER NOT NULL CHECK(ended IN (0,1)),
+            PRIMARY KEY(session_id, transfer_id)
+        ) STRICT;
+        CREATE INDEX core_session_transfers_open
+            ON core_session_transfers(session_id) WHERE ended=0;
+    ",
+    ];
 }
 
 type Tx<'a> = CoreTx<'a, SessionTables>;
@@ -409,4 +424,53 @@ pub fn set_command(
         params![session, kind, id, state, at_ms],
     )?;
     Ok(())
+}
+
+/// What the session remembers of a transfer.
+///
+/// # Errors
+/// When the ledger cannot be read.
+pub fn transfer(db: &Connection, session: &str, transfer: &str) -> Result<Option<String>> {
+    Ok(db
+        .query_row(
+            "SELECT record FROM core_session_transfers WHERE session_id=? AND transfer_id=?",
+            [session, transfer],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+/// Remember a transfer, or that it ended.
+///
+/// # Errors
+/// When it has ended already, or the row cannot be written.
+pub fn set_transfer(
+    tx: &Tx<'_>,
+    session: &str,
+    transfer: &str,
+    record: &str,
+    ended: bool,
+) -> Result<()> {
+    let changed = tx.execute(
+        "INSERT INTO core_session_transfers VALUES(?,?,?,?)
+         ON CONFLICT(session_id, transfer_id)
+         DO UPDATE SET record=excluded.record, ended=excluded.ended WHERE ended=0",
+        params![session, transfer, record, ended],
+    )?;
+    ensure!(changed == 1, "the transfer has ended");
+    Ok(())
+}
+
+/// The transfers that have not ended, with their records. The session can be
+/// neither purged nor moved while there is one.
+///
+/// # Errors
+/// When the ledger cannot be read.
+pub fn open_transfers(db: &Connection, session: &str) -> Result<Vec<(String, String)>> {
+    let mut query = db.prepare(
+        "SELECT transfer_id, record FROM core_session_transfers
+         WHERE session_id=? AND ended=0 ORDER BY transfer_id",
+    )?;
+    let open = query.query_map([session], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(open.collect::<Result<_, _>>()?)
 }

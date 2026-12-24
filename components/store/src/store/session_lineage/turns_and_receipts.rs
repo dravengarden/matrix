@@ -89,7 +89,27 @@ impl Store {
         session_id: &str,
         message_id: &str,
     ) -> Result<Option<u64>> {
-        dispatch!(self, find_message_turn_before_seq(session_id, message_id))
+        let StorageBackend::Sqlite(db) = &self.backend else {
+            return dispatch!(self, find_message_turn_before_seq(session_id, message_id));
+        };
+        // Before the rows: a turn that ends or begins in between is seen there.
+        let status: Option<String> = sql::query_scalar(
+            "SELECT status FROM sessions WHERE id = ?1 AND deleted_at_ms IS NULL",
+        )
+        .bind(session_id)
+        .fetch_optional(&db.pool)
+        .await
+        .with_context(|| format!("read SQLite session state for cold fork {session_id}"))?;
+        let Some(status) = status else {
+            return Ok(None);
+        };
+        match self.ledger_transcript(session_id).await? {
+            Some(mut rows) => rows.turn_after_message(message_id, status == "busy").await,
+            None => {
+                db.find_message_turn_before_seq(session_id, message_id)
+                    .await
+            }
+        }
     }
 
     /// Look up a durable Linked Fork receipt by `(owner, source, operation)`.
@@ -206,7 +226,7 @@ impl Store {
         setting_key: &str,
         setting_value: &serde_json::Value,
     ) -> Result<bool> {
-        dispatch!(
+        let cancelled = dispatch!(
             self,
             commit_handoff_cancellation(
                 destination_session_id,
@@ -214,7 +234,9 @@ impl Store {
                 setting_key,
                 setting_value,
             )
-        )
+        )?;
+        self.release_fork_rows(Some(destination_session_id)).await;
+        Ok(cancelled)
     }
 
     /// Atomically CAS-cancel a handoff destination AND restore its carried
@@ -235,7 +257,7 @@ impl Store {
         setting_key: &str,
         setting_value: &serde_json::Value,
     ) -> Result<bool> {
-        dispatch!(
+        let cancelled = dispatch!(
             self,
             commit_handoff_cancellation_with_restore(
                 destination_session_id,
@@ -248,13 +270,18 @@ impl Store {
                 setting_key,
                 setting_value,
             )
-        )
+        )?;
+        self.release_fork_rows(Some(destination_session_id)).await;
+        Ok(cancelled)
     }
 
     /// Highest `seq` of a `context_cleared` event persisted for `session_id`.
     /// Used by reserved fork recovery to detect whether a Clear wiped an
     /// un-edged prefix after crash/restart.
     pub async fn latest_context_clear_seq(&self, session_id: &str) -> Result<Option<u64>> {
+        if let Some(mut rows) = self.ledger_transcript(session_id).await? {
+            return rows.latest_clear().await;
+        }
         dispatch!(self, latest_context_clear_seq(session_id))
     }
 

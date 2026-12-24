@@ -1,0 +1,103 @@
+//! A notice that was handed over and never showed up in its session.
+use super::{
+    Hub, LiveNotice, NoticeDeliveryState, Store, carry_out, decision, decision::Live as _,
+};
+use crate::store::CallNoticeDelivery;
+
+/// How long a notice may stay unanswered while its session does nothing.
+const ANSWER_WAIT_MS: i64 = 60_000;
+
+/// The claim of this Controller counts like any other: the wait is over.
+struct Overdue<'a>(LiveNotice<'a>);
+
+impl decision::Live for Overdue<'_> {
+    fn parent_busy(&self) -> bool {
+        self.0.parent_busy()
+    }
+
+    fn parent_gone(&self) -> bool {
+        self.0.parent_gone()
+    }
+
+    fn owns_claim(&self, _stamp: i64) -> bool {
+        false
+    }
+}
+
+/// Settle a claimed notice by what its session shows. Without an echo it may
+/// have arrived, so it ends `unknown` and nothing sends it again. A late echo
+/// or a proof of non-delivery still corrects that.
+pub(in crate::server) async fn settle_unanswered_notice(
+    hub: &Hub,
+    store: &Store,
+    parent: &str,
+    completion_id: &str,
+    now: i64,
+) -> anyhow::Result<()> {
+    let Some(notice) = store
+        .call_notice_by_parent_completion_id(parent, completion_id)
+        .await?
+    else {
+        return Ok(());
+    };
+    if !overdue(hub, &notice, now) {
+        return Ok(());
+    }
+    let evidence = store
+        .call_notice_echo_outcome(parent, completion_id)
+        .await?;
+    let live = Overdue(LiveNotice {
+        hub,
+        notice: &notice,
+    });
+    match decision::settle(&notice, evidence, &live) {
+        decision::Action::Unknown {
+            reason: reason @ "dispatch_unconfirmed",
+            drop_copy,
+            ..
+        } => {
+            let _commit_guard = hub.pending_commit_lock(parent).await;
+            if !overdue(hub, &notice, now) {
+                return Ok(());
+            }
+            let written = store
+                .mark_call_notice_unknown_if(
+                    parent,
+                    completion_id,
+                    notice.state,
+                    notice.dispatch_started_at_ms,
+                    notice.echo_seq,
+                    reason,
+                    None,
+                    now,
+                )
+                .await?;
+            if written && drop_copy {
+                let _ = hub.remove_queued_by_cmid(parent, completion_id);
+            }
+        }
+        // The next pass repeats what could not be written.
+        action => {
+            let _ = carry_out(hub, store, &notice, action, now).await;
+        }
+    }
+    Ok(())
+}
+
+/// Whether nothing can be expected any more for this claim.
+fn overdue(hub: &Hub, notice: &CallNoticeDelivery, now: i64) -> bool {
+    let (parent, id) = (&notice.parent_session_id, &notice.completion_id);
+    let Some(stamp) = notice.dispatch_started_at_ms else {
+        return false;
+    };
+    let live = LiveNotice { hub, notice };
+    // Refused before it left and back in the queue: the next dispatch
+    // releases the claim.
+    let refused = live.owns_claim(stamp) && hub.has_queued_cmid(parent, id);
+    notice.state == NoticeDeliveryState::Enqueued
+        && now.saturating_sub(stamp) >= ANSWER_WAIT_MS
+        && !hub.is_notice_withdrawing(parent, id)
+        && !hub.is_notice_claiming(parent, id)
+        && !live.parent_busy()
+        && !refused
+}

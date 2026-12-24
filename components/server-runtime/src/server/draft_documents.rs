@@ -5,6 +5,8 @@ use crate::store::draft_documents::{DraftArchiveOptions, DraftChange, DraftMutat
 mod folder_trash_routes;
 mod trash_routes;
 pub use folder_trash_routes::{purge_trash_plan, trash_folder_only, undo_trash_folder_only};
+#[cfg(test)]
+pub(super) use trash_routes::DATASET_HEADER;
 pub(super) use trash_routes::schedule_exact_eq;
 pub use trash_routes::{purge, read_literal_purge, restore_to_session, trash_session_draft};
 

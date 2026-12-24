@@ -39,6 +39,7 @@ session_provider_auto_update:
 session_provider_reload_rollback:
 session_provider_update_when_idle:
 session_queue_paused:
+session_removed_prompts:
 session_resource_wait:
 session_review_effort:
 session_sidebar_detached:

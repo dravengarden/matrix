@@ -7,17 +7,14 @@ use std::time::Duration;
 
 use tokio::sync::watch;
 
-use super::{
-    AppState, format_completion_notice, handle_terminal_report, now_ms,
-    submit_bg_notice_if_enqueued,
-};
+use super::{AppState, handle_terminal_report, now_ms, rules, submit_bg_notice_if_enqueued};
 use crate::machine_protocol::background_command::{Command, ReconcileEntry, Response};
 use crate::server::managed_calls::{
     MAX_CONFLICT_RETRIES, Transition, transition_accepted_if, transition_unknown_if,
 };
 use crate::store::background_commands::{
     BackgroundCleanupState, BackgroundCommandRecord, BackgroundCommandState,
-    SettleBackgroundCommand, completion_id_for_bg_command,
+    completion_id_for_bg_command,
 };
 use crate::store::{CallNoticeDelivery, NoticeDeliveryState, NoticeEchoEvidence};
 
@@ -325,37 +322,8 @@ async fn apply_tombstoned_entry(
     let Some(row) = by_id.get(&command_id) else {
         return;
     };
-    let terminal_state = if row.state == BackgroundCommandState::Starting {
-        BackgroundCommandState::Failed
-    } else {
-        BackgroundCommandState::Interrupted
-    };
-    let reason = if row.state == BackgroundCommandState::Starting {
-        "not_found_tombstoned"
-    } else {
-        "unit_missing_tombstoned"
-    };
-    let mut preview = row.clone();
-    preview.state = terminal_state;
-    preview.cleanup_state = BackgroundCleanupState::Confirmed;
-    preview.reason = Some(reason.to_owned());
-    preview.finished_at_ms = Some(now);
-    let notice_text = format_completion_notice(&preview);
     if let Ok(Some(settled)) = store
-        .settle_background_command(SettleBackgroundCommand {
-            command_id,
-            state: terminal_state,
-            cleanup_state: BackgroundCleanupState::Confirmed,
-            exit_code: None,
-            reason: Some(reason.to_owned()),
-            output_preview: None,
-            output_total_bytes: row.output_total_bytes,
-            output_truncated: row.output_truncated,
-            finished_at_ms: now,
-            now_ms: now,
-            enqueue_notice: true,
-            notice_text: Some(notice_text),
-        })
+        .settle_background_command(rules::missing(row, now))
         .await
     {
         submit_bg_notice_if_enqueued(state, &settled).await;

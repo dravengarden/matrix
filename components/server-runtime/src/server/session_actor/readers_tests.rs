@@ -39,10 +39,13 @@ enum Why {
     Continuation,
     /// Maintenance has the head of an actor's queue from the actor.
     Maintenance,
+    /// The Hub's own rows on their way to the main Store. A session may move only
+    /// when all of them are stored and no prompt waits for that.
+    Stored,
 }
 use Why::{
-    Asks, Continuation, Display, Maintenance, Notices, Refuses, Restore, Slot, Theirs, Uncertain,
-    Within,
+    Asks, Continuation, Display, Maintenance, Notices, Refuses, Restore, Slot, Stored, Theirs,
+    Uncertain, Within,
 };
 
 #[rustfmt::skip]
@@ -101,6 +104,8 @@ const OWN: &[(&str, Why, &str)] = &[
     ("src/core/session_trash.rs", Within, "drop"),
     ("src/core/session_trash.rs", Asks, "reserve_trash_items_inner"),
     ("src/core/startup_failure.rs", Asks, "can_auto_trash_startup_failure"),
+    ("src/core/stored_queue.rs", Asks, "publish_stored_rows queue_resync"),
+    ("src/core/stored_queue.rs", Stored, "of has row patch_value note_uncertain undo_refused_edits take_back_unstored stored_queue_and_drafts note_gone"),
 ];
 
 /// Who reads the queue that the main Store has of a session.

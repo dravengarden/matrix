@@ -306,7 +306,10 @@ Shift Shift opens the same list as a switcher: up to five sessions waiting
 elsewhere (approvals and questions, longest first, snoozed ones left out),
 then Recent, nine rows in total and no filter. The cursor starts on the
 previous item, so `⇧ ⇧` `Enter` is Alt-Tab whatever is waiting. Rows are
-fixed while it is open. It works from Insert because Shift types nothing.
+fixed while it is open. A row is one line: digit, the sidebar's own state
+glyph (live, unlike the order), Provider, title and project, then the sidebar
+fact line (model, machine, account, badges) in a fixed column and the waiting
+reason or age. An age under a minute is left out. It works from Insert because Shift types nothing.
 `doubleShift.ts` counts only two clean taps within 300 ms: another key, a
 modifier, a hold, a pointer press or a composition starts over. It observes
 and never consumes Shift, so an input method still toggles as usual. Open

@@ -74,6 +74,9 @@ pub(super) async fn apply_clear_events(
                     }
                 }
             }
+            if queue.ledger_clears.contains(session_id) {
+                return drain.all_ok;
+            }
             Ok(true)
         }
         ClearOutcome::NotCommitted => Err("Clear was not saved".to_owned()),

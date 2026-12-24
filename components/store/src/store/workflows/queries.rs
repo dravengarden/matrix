@@ -1412,28 +1412,6 @@ macro_rules! workflow_queries_impl {
                     .await?;
                 rows.into_iter().map(WorkflowRow::decode).collect()
             }
-
-            pub(super) async fn release_stale_workflow_notice_claim(
-                &self,
-                completion_id: &str,
-                now_ms: i64,
-            ) -> Result<bool> {
-                let sql = format!(
-                    "UPDATE workflow_notices \
-                     SET dispatch_started_at_ms = NULL, dispatch_command_id = NULL, \
-                         dispatch_worker_epoch = NULL, \
-                         updated_at_ms = {}(updated_at_ms + 1, $2) \
-                     WHERE completion_id = $1 AND state = 'enqueued' \
-                       AND dispatch_started_at_ms IS NOT NULL",
-                    $max_fn
-                );
-                let res = sql::query(&sql)
-                    .bind(completion_id)
-                    .bind(now_ms)
-                    .execute(&self.pool)
-                    .await?;
-                Ok(res.rows_affected() == 1)
-            }
         }
     };
 }

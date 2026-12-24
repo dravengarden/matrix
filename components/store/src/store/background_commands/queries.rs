@@ -4,11 +4,11 @@
 use crate::store::observed_sql as sql;
 use anyhow::Result;
 
+use super::rules::{CWD_MAX_BYTES, Counts, over_limit};
 use super::types::{
     AdmitBackgroundCommand, AdmitBackgroundCommandOutcome, BackgroundCleanupState,
     BackgroundCommandNoticeRecord, BackgroundCommandRecord, BackgroundCommandState,
-    COMMAND_PREVIEW_MAX_BYTES, MAX_CONCURRENT_PER_OWNER, MAX_CONCURRENT_PER_SESSION,
-    MAX_STARTS_PER_SESSION_HOUR, NOTICE_TEXT_MAX_BYTES, OUTPUT_PREVIEW_MAX_BYTES, REASON_MAX_BYTES,
+    COMMAND_PREVIEW_MAX_BYTES, NOTICE_TEXT_MAX_BYTES, OUTPUT_PREVIEW_MAX_BYTES, REASON_MAX_BYTES,
     SettleBackgroundCommand, completion_id_for_bg_command, sanitize_store_text,
 };
 use crate::account_controls::AccountState;
@@ -237,7 +237,7 @@ macro_rules! bg_impl {
             ) -> Result<BackgroundCommandRecord> {
                 let command_preview =
                     sanitize_store_text(&req.command_preview, COMMAND_PREVIEW_MAX_BYTES);
-                let cwd = sanitize_store_text(&req.cwd, 4096);
+                let cwd = sanitize_store_text(&req.cwd, CWD_MAX_BYTES);
                 let insert_sql = format!(
                     "INSERT INTO background_commands \
                      (command_id, session_id, owner_user_id, provider_account_id, \
@@ -335,14 +335,6 @@ macro_rules! bg_impl {
                 .bind(session_id)
                 .fetch_one(&mut **tx)
                 .await?;
-                if sess_active >= MAX_CONCURRENT_PER_SESSION {
-                    return Ok(Some(AdmitBackgroundCommandOutcome::Refused {
-                        code: "session_capacity",
-                        message: format!(
-                            "session already has {sess_active}/{MAX_CONCURRENT_PER_SESSION} active background commands"
-                        ),
-                    }));
-                }
                 let owner_active: i64 = sql::query_scalar(
                     "SELECT COUNT(*) FROM background_commands \
                      WHERE owner_user_id = $1 AND state IN ('starting', 'running', 'stopping')",
@@ -350,14 +342,6 @@ macro_rules! bg_impl {
                 .bind(owner_user_id)
                 .fetch_one(&mut **tx)
                 .await?;
-                if owner_active >= MAX_CONCURRENT_PER_OWNER {
-                    return Ok(Some(AdmitBackgroundCommandOutcome::Refused {
-                        code: "owner_capacity",
-                        message: format!(
-                            "owner already has {owner_active}/{MAX_CONCURRENT_PER_OWNER} active background commands"
-                        ),
-                    }));
-                }
                 let hour_ago = now_ms.saturating_sub(3_600_000);
                 let hourly: i64 = sql::query_scalar(
                     "SELECT COUNT(*) FROM background_commands \
@@ -367,15 +351,13 @@ macro_rules! bg_impl {
                 .bind(hour_ago)
                 .fetch_one(&mut **tx)
                 .await?;
-                if hourly >= MAX_STARTS_PER_SESSION_HOUR {
-                    return Ok(Some(AdmitBackgroundCommandOutcome::Refused {
-                        code: "rate_limited",
-                        message: format!(
-                            "session exceeded {MAX_STARTS_PER_SESSION_HOUR} background command starts per hour"
-                        ),
-                    }));
-                }
-                Ok(None)
+                let counts = Counts {
+                    session_active: sess_active,
+                    owner_active,
+                    session_hour: hourly,
+                };
+                Ok(over_limit(counts)
+                    .map(|(code, message)| AdmitBackgroundCommandOutcome::Refused { code, message }))
             }
 
             pub(super) async fn mark_background_command_running(
@@ -807,3 +789,26 @@ bg_impl!(
     "",
     "MAX"
 );
+
+impl SqliteStorage {
+    /// All commands by ID, and whether each has a notice.
+    pub(in crate::store) async fn all_background_commands(
+        &self,
+    ) -> Result<Vec<(BackgroundCommandRecord, bool)>> {
+        let told: Vec<String> =
+            sql::query_scalar("SELECT command_id FROM background_command_notices")
+                .fetch_all(&self.pool)
+                .await?;
+        let told: std::collections::HashSet<_> = told.into_iter().collect();
+        let all = format!("SELECT {BG_COLS} FROM background_commands ORDER BY command_id");
+        let rows = sql::query_as::<_, BgRow>(&all)
+            .fetch_all(&self.pool)
+            .await?;
+        let rows = rows.into_iter().map(|row| {
+            let record = row.decode()?;
+            let told = told.contains(&record.command_id);
+            Ok((record, told))
+        });
+        rows.collect()
+    }
+}

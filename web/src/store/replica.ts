@@ -538,12 +538,12 @@ export function useSyncStatus(): SyncStatus {
   return useSyncExternalStore(subscribeSyncStatus, currentSyncStatus, currentSyncStatus);
 }
 
-function currentSyncPhase(): SyncStatus["phase"] {
-  return currentSyncStatus().phase;
-}
-
-export function useSyncStatusPhase(): SyncStatus["phase"] {
-  return useSyncExternalStore(subscribeSyncStatus, currentSyncPhase, currentSyncPhase);
+/** Whether the Hub is live, for list rows: every other phase looks the same
+ * there, so a reconnect that walks through several renders a row twice at
+ * most. `watch: false` rows never render for it. */
+export function useSyncLive(watch = true): boolean {
+  const snapshot = () => !watch || currentSyncStatus().phase === "live";
+  return useSyncExternalStore(subscribeSyncStatus, snapshot, snapshot);
 }
 
 export function getSyncStatus(): SyncStatus {

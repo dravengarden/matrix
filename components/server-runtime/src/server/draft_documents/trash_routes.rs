@@ -9,6 +9,9 @@ use crate::store::draft_documents::{
 };
 use sha2::Sha256;
 
+/// Which dataset of drafts the client has.
+pub(in crate::server) const DATASET_HEADER: &str = "x-cowboy-dataset";
+
 pub(super) fn verify_operator_dataset(
     state: &Arc<AppState>,
     auth: &AuthenticatedProductRequest,
@@ -21,10 +24,7 @@ pub(super) fn verify_operator_dataset(
             format!("{action_label} requires an operator account"),
         ));
     }
-    let Some(dataset) = headers
-        .get("x-cowboy-dataset")
-        .and_then(|v| v.to_str().ok())
-    else {
+    let Some(dataset) = headers.get(DATASET_HEADER).and_then(|v| v.to_str().ok()) else {
         return Err((StatusCode::CONFLICT, "Draft dataset is required".to_owned()));
     };
     if !sync_dataset::matches(&state.service_id, &auth.principal, dataset) {

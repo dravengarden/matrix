@@ -171,10 +171,12 @@ impl Hub {
         lost
     }
 
-    /// Whether its worker, or the draft on its way to the store, decides.
+    /// Whether its worker, output that the Machine keeps, or the draft on its way
+    /// to the store decides.
     #[must_use]
     pub fn lost_handoff_waits(&self, lost: &LostHandoff, owner: &HandoffOwner) -> bool {
-        self.is_cmid_parked_or_fenced(&lost.session.id, lost.cmid())
+        self.misses_output(&lost.session.id)
+            || self.is_cmid_parked_or_fenced(&lost.session.id, lost.cmid())
             || owner.may_have(&lost.handoff.turn_id)
     }
 
