@@ -153,8 +153,22 @@ macro_rules! suite {
                 cases::released_sessions_start_in_turn_whatever_they_wait_for::<Subject>().await;
             }
             #[tokio::test]
-            async fn after_an_outage_the_sessions_of_an_account_start_in_turn() {
-                cases::after_an_outage_the_sessions_of_an_account_start_in_turn::<Subject>().await;
+            async fn after_an_outage_the_sessions_of_an_account_start_in_turn_crash() {
+                let how = Some(super::End::Crash);
+                cases::after_an_outage_the_sessions_of_an_account_start_in_turn::<Subject>(how)
+                    .await;
+            }
+            #[tokio::test]
+            async fn after_an_outage_the_sessions_of_an_account_start_in_turn_release() {
+                let how = Some(super::End::Release);
+                cases::after_an_outage_the_sessions_of_an_account_start_in_turn::<Subject>(how)
+                    .await;
+            }
+            #[tokio::test]
+            async fn after_an_outage_the_sessions_of_an_account_start_in_turn_connection() {
+                let how = None;
+                cases::after_an_outage_the_sessions_of_an_account_start_in_turn::<Subject>(how)
+                    .await;
             }
             #[tokio::test]
             async fn a_prompt_returned_after_the_gate_goes_out_when_released() {
