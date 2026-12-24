@@ -336,6 +336,55 @@ async fn a_session_comes_back_between_two_turns_of_its_worker() {
     assert_eq!(scene.machine.connections(), connections + 1, "the crash");
 }
 
+/// The way back does not touch a running turn. It leaves the session behind, names
+/// it, and the same command brings it back after the turn.
+#[tokio::test]
+async fn a_session_comes_back_only_after_the_running_turn_of_its_worker() {
+    let mut scene = Scene::with(true).await;
+    let hub = scene.controller.hub();
+    let moves = TranscriptMoves::with(scene.mover(), None);
+    ended(&moves).await;
+    let back = || serde_json::json!({"to": "main", "sessions": [MOVED]});
+    scene.controller.submit(MOVED, "second", "second").await;
+    assert!(scene.machine.wait_for(3).await);
+    scene.machine.say(MOVED, "a", "first half");
+    scene.taken(MOVED).await;
+    let (launches, commands) = (scene.machine.launches(), scene.machine.commands().len());
+    let request = serde_json::from_value(back()).unwrap();
+    moves.start(request).await.unwrap();
+    let status = ended(&moves).await;
+    let left = serde_json::json!([{"session_id": MOVED, "reason": "busy"}]);
+    assert_eq!(status["run"]["left"], left, "{status}");
+    assert_eq!(status["run"]["ended"], "done", "{status}");
+    assert!(hub.output_is_in_ledger(MOVED) && !hub.output_is_held(MOVED));
+    assert_eq!(scene.machine.commands().len(), commands, "nothing is sent");
+
+    scene.machine.say(MOVED, "b", "second half");
+    scene.machine.finish(MOVED);
+    scene.taken(MOVED).await;
+    until("the turn ends", async || {
+        hub.handover_refusal(MOVED).is_none()
+    })
+    .await;
+    let request = serde_json::from_value(back()).unwrap();
+    moves.start(request).await.unwrap();
+    let status = ended(&moves).await;
+    assert_eq!(status["run"]["moved"], 1, "{status}");
+    assert_eq!(status["run"]["left"], serde_json::json!([]), "{status}");
+    assert!(!hub.output_is_in_ledger(MOVED));
+    moves.shutdown().await;
+
+    // Its worker is still the same, and the main Store has all of it for good.
+    scene.turn("third", 4).await;
+    let said = ["first half", "second half", "answer to third"];
+    until("all is stored", async || scene.messages().await == said).await;
+    assert_eq!(scene.machine.launches(), launches);
+    scene = scene.crash().await;
+    assert!(!scene.controller.hub().output_is_in_ledger(MOVED));
+    assert_eq!(scene.messages().await, said);
+    assert_eq!(scene.machine.settled().await.len(), 4);
+}
+
 /// The process stops, or its task does, on each side of the commit in which the
 /// ledger gives the session up.
 #[tokio::test]
