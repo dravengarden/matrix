@@ -163,11 +163,13 @@ pub(super) async fn settled(hub: &Hub, store: &Store, session_id: &str) -> Resul
 
 /// A deletion waits in the store queue behind the rows of the session. Those of
 /// a held session never come, so its deletion is refused at once. Those of a
-/// paused one do.
+/// paused one do. The owner can give a broken one up (`broken_session`).
 pub(super) fn may_delete(hub: &Hub, session_id: &str) -> Result<(), String> {
     match hub.history_unavailable(session_id) {
         Some(reason)
-            if hub.output_is_in_ledger(session_id) && !hub.output_is_paused(session_id) =>
+            if hub.output_is_in_ledger(session_id)
+                && !hub.output_is_paused(session_id)
+                && !hub.output_is_abandoned(session_id) =>
         {
             Err(reason.into())
         }

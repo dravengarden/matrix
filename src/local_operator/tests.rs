@@ -139,6 +139,19 @@ fn installation_reconciliation_cli_requires_the_exact_fenced_identity() {
 }
 
 #[test]
+fn a_broken_session_is_deleted_only_with_the_confirmation() {
+    let verb = ["operator", "delete-broken-session", "--session", "s"];
+    assert!(TestCli::try_parse_from(verb).is_err());
+    let args = verb.iter().chain(&["--lose-unstored-output"]);
+    let args = TestCli::try_parse_from(args).unwrap().args;
+    assert!(matches!(
+        args.command,
+        OperatorCommand::DeleteBrokenSession { session, lose_unstored_output: true }
+            if session == "s"
+    ));
+}
+
+#[test]
 fn transcripts_move_only_with_a_place() {
     let request = |args: &[&str]| {
         let args = ["operator", "transcript-moves"].iter().chain(args);

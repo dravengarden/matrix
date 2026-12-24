@@ -47,6 +47,12 @@ impl MovedLane {
         ready
     }
 
+    /// Drop what waits for the session, and let its deletion pass.
+    pub(super) fn abandon(&mut self, id: &str) {
+        self.hold(id, "its owner deletes it with what is not stored");
+        self.abandoned.insert(id.to_owned());
+    }
+
     /// The queue has closed. Nobody will say any more who keeps these sessions,
     /// and until somebody does it is whoever had them.
     pub fn end_handovers(&self) -> Vec<StoreWrite> {

@@ -235,6 +235,8 @@ pub(super) struct MovedLane {
     moved: HashSet<String>,
     /// Held, and why while a job or commit of the session still has to end.
     held: HashMap<String, Option<String>>,
+    /// Held ones that the owner deletes all the same.
+    abandoned: HashSet<String>,
     /// The sessions with anything to do.
     sessions: HashMap<String, Session>,
     writer: TranscriptWriter,
@@ -266,6 +268,7 @@ impl MovedLane {
             acks,
             moved: moved.into_iter().collect(),
             held: HashMap::new(),
+            abandoned: HashSet::new(),
             sessions: HashMap::new(),
             writer: TranscriptWriter::new(WriterPolicy::default()),
             open: HashSet::new(),
@@ -347,6 +350,14 @@ impl MovedLane {
         else {
             return Some(write);
         };
+        if let StoreWrite::Moved {
+            mark: MovedMark::Abandon,
+            ..
+        } = write
+        {
+            self.abandon(&id);
+            return None;
+        }
         if self.held.contains_key(&id) {
             return self.take_held(&id, write);
         }
@@ -395,6 +406,7 @@ impl MovedLane {
                 tracing::debug!(session = id, "a row of a held session is dropped");
                 None
             }
+            StoreWrite::DeleteSession(_) if self.abandoned.contains(id) => Some(write),
             // It would come back with rows whose effects nobody has seen.
             StoreWrite::DeleteSession(_) => {
                 tracing::error!(session = id, "a held session is not deleted");
@@ -476,7 +488,10 @@ impl MovedLane {
                 }
             }
             MovedMark::Abort => self.hold(id, "the projection of a worker event stopped"),
-            MovedMark::Resume | MovedMark::SetAside(_) | MovedMark::Keep(_) => {}
+            MovedMark::Resume
+            | MovedMark::Abandon
+            | MovedMark::SetAside(_)
+            | MovedMark::Keep(_) => {}
             MovedMark::Cleared { applied } => self.push(id, Item::Ended { applied }, 0),
         }
     }

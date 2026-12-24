@@ -320,6 +320,35 @@ async fn move_domain(
     }
 }
 
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct BrokenSession {
+    #[serde(default)]
+    lose_unstored_output: bool,
+}
+
+/// Delete a session whose history no start can read any more.
+async fn delete_broken_session(
+    State(state): State<Arc<AppState>>,
+    Extension(grant): Extension<Arc<Grant>>,
+    Path(session_id): Path<String>,
+    Json(request): Json<BrokenSession>,
+) -> Response {
+    if !grant.current() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if !request.lose_unstored_output {
+        let confirm =
+            "what is not stored of the session would be lost; confirm it with lose_unstored_output";
+        return (StatusCode::BAD_REQUEST, confirm).into_response();
+    }
+    tracing::info!(actor = ?grant.actor(), session = %session_id, "local Operator deletes a broken session");
+    match super::broken_session::delete(&state, &session_id).await {
+        Ok(()) => no_store_json(StatusCode::OK, serde_json::json!({"deleted": session_id})),
+        Err(error) => (StatusCode::CONFLICT, error).into_response(),
+    }
+}
+
 /// `None` without a Home.
 type Transcripts = Option<Arc<TranscriptMoves>>;
 
@@ -539,6 +568,10 @@ fn router(
         .route(
             "/v1/sessions/{id}/provider-update",
             post(session_provider_update),
+        )
+        .route(
+            "/v1/sessions/{id}/delete-broken",
+            post(delete_broken_session),
         )
         .route("/v1/execution-sessions", get(execution::recovery::list))
         .route(

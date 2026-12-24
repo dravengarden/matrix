@@ -8,6 +8,7 @@
 
 mod actor;
 mod automation;
+mod broken;
 mod cases;
 mod cleared;
 mod hub;

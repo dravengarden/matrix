@@ -22,6 +22,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
 use super::{StorageBackend, Store, observed_sql as sql};
 use crate::actor_ledger::LocalCas;
 
+mod abandoned;
 mod anchors;
 mod clears;
 #[cfg(test)]

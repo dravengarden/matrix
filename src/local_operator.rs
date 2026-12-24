@@ -271,6 +271,15 @@ enum OperatorCommand {
         #[arg(long, conflicts_with = "to")]
         stop: bool,
     },
+    /// Delete a session whose history stays broken after a restart. A session
+    /// that can go on, or be deleted as any other, is refused.
+    DeleteBrokenSession {
+        #[arg(long)]
+        session: String,
+        /// Confirm that output which was never stored is lost.
+        #[arg(long, required = true)]
+        lose_unstored_output: bool,
+    },
     /// Read Machine runtime policies and the preferred AI Machine.
     ProjectPolicies,
     /// Adopt current bootstrap projects into Cowboy without changing their roots.
@@ -606,6 +615,15 @@ pub async fn run(args: OperatorArgs) -> Result<()> {
             count,
             stop,
         } => transcript_moves(to, sessions, count, stop),
+        OperatorCommand::DeleteBrokenSession {
+            session,
+            lose_unstored_output,
+        } => (
+            reqwest::Method::POST,
+            vec!["sessions".into(), session, "delete-broken".into()],
+            Some(json!({"lose_unstored_output": lose_unstored_output})),
+            None,
+        ),
         OperatorCommand::ProjectPolicies => (
             reqwest::Method::GET,
             vec!["project-policies".into()],

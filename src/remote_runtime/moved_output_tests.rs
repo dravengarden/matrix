@@ -110,6 +110,7 @@ impl World {
                         Some(reason) => format!("end {} {reason:?}", one.runtime_seq),
                     },
                     MovedMark::Abort => "abort".to_owned(),
+                    MovedMark::Abandon => "abandon".to_owned(),
                     MovedMark::Resume => "resume".to_owned(),
                     MovedMark::Cleared { applied } => format!("cleared {applied}"),
                     MovedMark::SetAside(_) => "set aside".to_owned(),

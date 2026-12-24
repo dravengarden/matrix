@@ -102,7 +102,7 @@ pub(super) struct Scene {
 impl Scene {
     /// Both sessions had one turn, and then one of them moved while no
     /// Controller ran.
-    async fn new() -> Self {
+    pub(super) async fn new() -> Self {
         Self::with(true).await
     }
 

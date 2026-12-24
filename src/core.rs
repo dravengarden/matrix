@@ -1355,6 +1355,8 @@ pub enum MovedMark {
     },
     /// The projection stopped in the middle. None of it counts.
     Abort,
+    /// The owner deletes a held session with what is not stored of it.
+    Abandon,
     /// The session was read from the ledger again after it was held.
     Resume,
     /// The Clear that somebody waited for is over. `applied` says that the Hub
@@ -3289,6 +3291,9 @@ impl Hub {
                 self.forget_stored_rows(session_id);
             }
             if persist && let Some(tx) = self.inner.store_tx.as_ref() {
+                if self.output_is_abandoned(session_id) {
+                    self.mark_output(session_id, MovedMark::Abandon);
+                }
                 let _ = tx.send(StoreWrite::DeleteSession(session_id.to_owned()));
             }
             for prefix in settings_keys::SESSION_STATE_PREFIXES {

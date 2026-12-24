@@ -718,7 +718,8 @@ async fn an_old_projection_does_not_run_beside_a_new_one() {
 }
 
 /// A deletion orders all sessions of the queue, so it needs its own place here:
-/// behind the rows of its session, and nowhere for a held one.
+/// behind the rows of its session, and nowhere for a held one, unless its owner
+/// gives it up.
 #[tokio::test]
 async fn a_deletion_follows_the_rows_of_its_session() {
     let mut world = world(quick()).await;
@@ -745,6 +746,13 @@ async fn a_deletion_follows_the_rows_of_its_session() {
     world.send(StoreWrite::DeleteSession("other".to_owned()));
     assert_eq!(world.barrier(None).await, Ok(true));
     assert_eq!(world.store.texts(deleted).await, ["moved", "old"]);
+    world.send(StoreWrite::Moved {
+        session_id: "other".to_owned(),
+        mark: MovedMark::Abandon,
+    });
+    world.send(StoreWrite::DeleteSession("other".to_owned()));
+    assert_eq!(world.barrier(None).await, Ok(true));
+    assert_eq!(world.store.texts(deleted).await, ["moved", "old", "other"]);
     world.stop().await;
 }
 

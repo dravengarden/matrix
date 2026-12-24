@@ -21,6 +21,11 @@ pub(super) struct Moved {
     /// read, together with the history of a cold session.
     pub(super) durable: Option<HashMap<String, u64>>,
     pub(super) held: bool,
+    /// The start could not read it, or it was held before the start already.
+    /// So a hold now is one that a start does not end.
+    failed_before: bool,
+    /// The owner deletes it all the same.
+    abandoned: bool,
     pub(super) backlog: Backlog,
     /// Output waits at the Machine until the ledger works again.
     pub(super) pause: Option<Pause>,
@@ -150,7 +155,55 @@ impl Hub {
             session.output_pause = None;
         }
         tracing::error!(session = %session_id, reason, "the output of a moved session is held");
+        self.note_hold(session_id);
         self.broadcast_session(session_id);
+    }
+
+    /// The start could not read what it needs of the session, or the Controller
+    /// before had held it. If it is held now, no start ends that.
+    pub fn output_failed_before(&self, session_id: &str) {
+        if let Some(moved) = self.inner.moved.lock().get_mut(session_id) {
+            moved.failed_before = true;
+        }
+    }
+
+    /// Whether a start has tried the held session in vain.
+    #[must_use]
+    pub fn output_stays_held(&self, session_id: &str) -> bool {
+        let moved = self.inner.moved.lock();
+        let moved = moved.get(session_id);
+        moved.is_some_and(|moved| moved.held && moved.failed_before)
+    }
+
+    /// For the next start. Without the note it takes one more to know that the
+    /// session stays broken.
+    fn note_hold(&self, session_id: &str) {
+        let (Some(store), Ok(runtime)) = (
+            self.residency_store(),
+            tokio::runtime::Handle::try_current(),
+        ) else {
+            return;
+        };
+        let id = session_id.to_owned();
+        runtime.spawn(async move {
+            if let Err(error) = store.note_held(&id).await {
+                tracing::warn!(session = %id, error = %format!("{error:#}"), "a hold is not noted");
+            }
+        });
+    }
+
+    /// Whether a held session may be deleted with what is not stored of it.
+    /// Only its owner decides that.
+    pub fn abandon_output(&self, session_id: &str, abandoned: bool) {
+        if let Some(moved) = self.inner.moved.lock().get_mut(session_id) {
+            moved.abandoned = abandoned;
+        }
+    }
+
+    #[must_use]
+    pub fn output_is_abandoned(&self, session_id: &str) -> bool {
+        let moved = self.inner.moved.lock();
+        moved.get(session_id).is_some_and(|moved| moved.abandoned)
     }
 
     /// The store queue did not take a row of `s`, so the ledger gets a gap.
@@ -160,6 +213,7 @@ impl Hub {
             s.history_unavailable = true;
             s.output_pause = None;
             tracing::error!(session = %session_id, "a row of a moved session is lost; it is held");
+            self.note_hold(session_id);
         }
     }
 

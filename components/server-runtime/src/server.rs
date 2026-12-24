@@ -121,6 +121,7 @@ mod c_auth_tests;
 pub mod cardea_authorization;
 pub mod session_tasks;
 pub use matrix_server_code_buffers::server::code_buffers;
+mod broken_session;
 pub mod draft_documents;
 pub mod execution;
 pub mod external_intake;
