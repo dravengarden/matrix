@@ -47,6 +47,8 @@ struct Side {
 struct Known {
     /// Of folders that went into the Trash alone.
     receipts: Vec<(String, String)>,
+    /// Drafts deleted for good, with their owner.
+    gone: Vec<(String, String)>,
     /// The time that the first request of an operation named.
     times: HashMap<String, i64>,
 }
@@ -72,6 +74,11 @@ impl Plain {
                 .into_iter()
                 .map(|(name, value)| {
                     let time = name.ends_with("_at_ms") && value.is_number();
+                    let mut value = value;
+                    // Today these come from a hash map, in any order.
+                    if let ("moved_sessions", Value::Array(list)) = (&*name, &mut value) {
+                        list.sort_by_key(|moved| moved["session_id"].to_string());
+                    }
                     let value = if time { json!(0) } else { self.value(value) };
                     (name, value)
                 })
@@ -233,7 +240,13 @@ impl Side {
                     Self::answer(routes::purge_trash_plan(state, auth, headers, Json(body))).await
                 } else {
                     let body = serde_json::from_value(json!({ "targets": targets })).unwrap();
-                    Self::answer(routes::purge(state, auth, headers, Json(body))).await
+                    let answer =
+                        Self::answer(routes::purge(state, auth, headers, Json(body))).await;
+                    if answer.0 == 200 {
+                        let gone = drafts.iter().map(|id| (owner.to_owned(), id.clone()));
+                        self.known.gone.extend(gone);
+                    }
+                    answer
                 }
             }
             What::Expire { draft } => {
@@ -247,6 +260,7 @@ impl Side {
                 let early = store.purge_expired_draft(owner, draft, time - 1).await;
                 assert_eq!(early.unwrap(), None);
                 let gone = store.purge_expired_draft(owner, draft, *time).await;
+                self.known.gone.push((owner.to_owned(), draft.clone()));
                 (200, json!(gone.unwrap()))
             }
             What::TrashFolder(folder) => {
@@ -406,7 +420,18 @@ async fn next(random: &mut StdRng, side: &Side, n: usize) -> Step {
             What::TrashFolder((*folders.choose(random).unwrap()).into())
         }
         8 => What::UndoFolder(random.gen_range(0..=side.known.receipts.len())),
-        _ => What::Mutate(random_mutation(random, &shown, n)),
+        kind => {
+            let mut mutation = random_mutation(random, &shown, n);
+            let gone = side.known.gone.iter();
+            let gone: Vec<_> = gone.filter(|(of, _)| of == owner).collect();
+            // A client that has not heard of the deletion.
+            if kind == 9
+                && let Some((_, id)) = gone.choose(random)
+            {
+                mutation.document_id.clone_from(id);
+            }
+            What::Mutate(mutation)
+        }
     };
     Step { owner, what }
 }

@@ -114,6 +114,8 @@ impl Server {
         let (sink, writes) = StoreSink::channel(1_024, health.clone());
         let hub = Hub::with_store(Some(sink));
         let (stop, stopped) = watch::channel(false);
+        // Before the write queue, which would get in the way of its writes.
+        restore_hub_from_store(&store, &hub).await.unwrap();
         let writer = tokio::spawn(background_jobs::run_store_writer_with_acks(
             store.clone(),
             writes,
@@ -121,7 +123,6 @@ impl Server {
             stopped,
             Some(hub.store_ack_sink()),
         ));
-        restore_hub_from_store(&store, &hub).await.unwrap();
         let home = open(dir).await;
         super::start(Some(&store), &home.service, &hub).await;
         Self {
