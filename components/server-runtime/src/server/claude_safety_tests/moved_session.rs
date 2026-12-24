@@ -760,7 +760,11 @@ async fn output_lost_with_its_worker_is_told_once_and_the_queue_waits() {
     assert_eq!(machine.settled().await.len(), 3, "nothing by itself");
     assert_eq!(machine.launches(), 2, "no worker starts");
     assert_eq!(scene.queued(MOVED), 1);
-    assert_eq!(scene.said("second").await, 1, "the owner sees what was sent");
+    assert_eq!(
+        scene.said("second").await,
+        1,
+        "the owner sees what was sent"
+    );
 
     let person = &RequestCaller::Person;
     controller.hub().drain_now(MOVED, person);
