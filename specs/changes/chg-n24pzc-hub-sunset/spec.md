@@ -491,11 +491,7 @@ another release writes it. The numbers are in `components/store/src/ledger_forma
 | 12 | `INCIDENTS` | Incidents | 10 |
 | 13 | `SESSIONS` | Sessions are actors | 7 |
 | Provisional | `ACKNOWLEDGEMENTS` | Task acknowledgements | 9 |
-| Provisional | `NOTICES` | Notices of calls, commands, workflows, watches and approvals | 9 |
-| Provisional | `WATCHES` | Watches | 9 |
-| Provisional | `TASKS` | Background commands and browsers | 9 |
-| Provisional | `CALLS` | Calls and their approvals | 9 |
-| Provisional | `WORKFLOWS` | Workflows | 9 |
+| Provisional | `WORK` | Notices, watches, background commands, browsers, calls, approvals and workflows, in one move | 9 |
 | Provisional | `WIDGETS` | Widgets | 10 |
 
 13 has a reader first: the release that reads it runs the actors of sessions and moves

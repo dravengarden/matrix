@@ -60,25 +60,15 @@ pub const SESSIONS: u32 = 13;
 pub const PROVISIONAL: u32 = 1001;
 /// What users have seen of their sessions' tasks is in the ledger.
 pub const ACKNOWLEDGEMENTS: u32 = 1001;
-/// The notices of calls, commands, workflows, watches and approvals are in the
-/// ledger. This format and the four after it move in one commit (`NOTICE_WRITERS`).
-pub const NOTICES: u32 = 1009;
-/// Watches are kept by the actor of the session that waits.
-pub const WATCHES: u32 = 1010;
-/// Background commands and standalone browsers are in the ledger. They move
-/// after the notices and sessions, which they send messages to.
-pub const TASKS: u32 = 1011;
-/// Managed calls, the review inputs that they reserve and their approvals are in the
-/// ledger. They move after the sessions, which they send messages to.
-pub const CALLS: u32 = 1012;
-/// Workflows are in the ledger. They move in the one commit with the notices.
-pub const WORKFLOWS: u32 = 1013;
+/// Notices, watches, background commands, browsers, calls with their approvals, and
+/// workflows are in the ledger. All of them move in one commit, after the sessions
+/// that they send messages to: once the notices are gone, no other row of the main
+/// Store could commit its end.
+pub const WORK: u32 = 1002;
 /// Widgets are in the ledger. All of them move at once, after the last session.
-pub const WIDGETS: u32 = 1014;
-/// Everything that writes notices. A release writes all of them or none, and they
-/// move in one commit: once the notices are gone, no other row of the main Store
-/// could commit its end.
-pub const NOTICE_WRITERS: &[u32] = &[NOTICES, WATCHES, TASKS, CALLS, WORKFLOWS];
+pub const WIDGETS: u32 = 1003;
+/// Everything that writes notices.
+pub const NOTICE_WRITERS: &[u32] = &[WORK];
 
 /// Every kind, once.
 const KINDS: &[u32] = &[
@@ -95,11 +85,7 @@ const KINDS: &[u32] = &[
     INCIDENTS,
     SESSIONS,
     ACKNOWLEDGEMENTS,
-    NOTICES,
-    WATCHES,
-    TASKS,
-    CALLS,
-    WORKFLOWS,
+    WORK,
     WIDGETS,
 ];
 
