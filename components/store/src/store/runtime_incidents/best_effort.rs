@@ -33,6 +33,11 @@ pub(in crate::store) struct Incidents {
 }
 
 impl Incidents {
+    pub(super) fn count_lost(&self, count: usize) {
+        let count = u64::try_from(count).unwrap_or(u64::MAX);
+        self.lost.fetch_add(count, Ordering::Relaxed);
+    }
+
     fn cautious(&self) -> bool {
         let last = self.last_loss.lock();
         let last = *last.unwrap_or_else(PoisonError::into_inner);
@@ -111,15 +116,16 @@ impl Store {
     pub async fn note_incident_recovery(
         &self,
         session_id: &str,
+        seq: u64,
         recovered_at_ms: i64,
         outcome: &str,
     ) -> Result<u64> {
         if let Some(place) = self.stay_in_main::<SignalTables>().await {
             return self
-                .recover_incident_at(&place, session_id, recovered_at_ms, outcome)
+                .recover_incident_at(&place, session_id, seq, recovered_at_ms, outcome)
                 .await;
         }
-        let write = || self.recover_runtime_incident(session_id, recovered_at_ms, outcome);
+        let write = || self.recover_runtime_incident(session_id, seq, recovered_at_ms, outcome);
         let open = self.is_open::<SignalTables>().await;
         let recovered = self.incidents.bounded(session_id, open, write).await;
         Ok(recovered.unwrap_or_default())

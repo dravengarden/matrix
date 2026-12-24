@@ -36,7 +36,8 @@ const SHOW_WITHDRAWN_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(tag = "kind", content = "message", rename_all = "snake_case")]
 pub enum ResetNotice {
-    /// No scheduled reset runs in this process.
+    /// The scheduled reset does not run now: none runs in this process, or its
+    /// account is on hold.
     Paused(&'static str),
     /// The last schedule was withdrawn after a restore.
     Withdrawn(&'static str),

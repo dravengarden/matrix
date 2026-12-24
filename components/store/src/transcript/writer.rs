@@ -937,6 +937,7 @@ impl TranscriptWriter {
             at_ms: now_ms,
             bytes,
             sessions: commits,
+            incidents: Vec::new(),
         })
     }
 

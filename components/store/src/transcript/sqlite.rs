@@ -20,6 +20,7 @@ use crate::actor_ledger::{CoreTables, CoreTx, Ledger, LocalCas, ObjectRef, Write
 use crate::artifacts::collect_references;
 use crate::persistence::PERSISTED_CMID_KEY;
 use crate::persistence::blocks::OpenKind;
+use crate::store::runtime_incidents::{self, RowIncident};
 pub use crate::store::transcripts::images;
 use crate::transcript_anchors::{SUBAGENT_PREFIX, mark_of};
 
@@ -70,7 +71,8 @@ impl TranscriptRecord for Ledger {
         let commit = commit.clone();
         self.write(class(&commit), move |home| {
             home.core(|tx: &Tx<'_>| apply(tx, &commit, staged))
-        })
+        })?;
+        Ok(())
     }
 }
 
@@ -85,8 +87,8 @@ fn class(commit: &Commit) -> WriteClass {
 /// Store a commit. Success means durable, and only then may the caller report
 /// [`super::writer::TranscriptWriter::settled`]. On an error, also
 /// [`crate::actor_ledger::LedgerBusy`], it reports `failed`, and the writer
-/// repeats the commit.
-pub async fn store(ledger: &Ledger, commit: Arc<Commit>) -> Result<()> {
+/// repeats the commit. Returns how many incidents were given up.
+pub async fn store(ledger: &Ledger, commit: Arc<Commit>) -> Result<usize> {
     let (cas, large) = (ledger.cas().clone(), commit.clone());
     let staged = tokio::task::spawn_blocking(move || stage(&cas, &large)).await??;
     ledger
@@ -162,13 +164,31 @@ fn decision_holder(session_id: &str, source: &str) -> String {
     format!("{session_id}/{source}")
 }
 
-/// Apply one group commit. Repeating it changes nothing.
-pub fn apply(tx: &Tx<'_>, commit: &Commit, mut staged: Staged) -> Result<()> {
+/// The incidents of rows that the ledger does not have yet.
+fn new_incidents<'a>(tx: &Tx<'_>, commit: &'a Commit) -> Result<Vec<&'a RowIncident>> {
+    let mut new = Vec::new();
+    for incident in &commit.incidents {
+        let next: Option<i64> = tx
+            .prepare_cached("SELECT next_seq FROM core_transcript_sessions WHERE session_id=?")?
+            .query_row([&incident.session_id], |row| row.get(0))
+            .optional()?;
+        if next.is_none_or(|next| sql_int(incident.seq).is_ok_and(|seq| seq >= next)) {
+            new.push(incident);
+        }
+    }
+    Ok(new)
+}
+
+/// Apply one group commit. Repeating it changes nothing. Returns how many
+/// incidents were given up; their rows are stored.
+pub fn apply(tx: &Tx<'_>, commit: &Commit, mut staged: Staged) -> Result<usize> {
+    let incidents = new_incidents(tx, commit)?;
+    let lost = runtime_incidents::store_with_rows(tx, &incidents)?;
     for session in &commit.sessions {
         apply_session(tx, session, &mut staged, commit.at_ms)
             .with_context(|| format!("transcript commit of {}", session.session_id))?;
     }
-    Ok(())
+    Ok(lost)
 }
 
 /// What the stored session allows a commit to change.

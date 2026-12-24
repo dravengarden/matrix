@@ -13,6 +13,7 @@ mod clear;
 mod left_out;
 mod open;
 mod residency;
+mod retry;
 use clear::clear_conversation;
 
 /// Commands that are rejected at the client-command gateway when targeting an
@@ -47,6 +48,7 @@ pub(in crate::server) use clear::{
     clear_conversation_checked, clear_conversation_with, clear_fenced,
 };
 pub use open::open_session_command;
+pub use retry::retry_turn_command;
 
 /// Refuse a command for a missing, foreign, view-only, trashed or
 /// context-pending session, reporting why. Returns whether it was refused.
@@ -1471,26 +1473,6 @@ pub(crate) async fn resolve_retry_original_in(
     let store = store?;
     let record = store.prompt_dispatch(session_id, &cmid).await.ok()??;
     Some((cmid, record.origin))
-}
-
-/// Retry the last prompt using its proven original dispatch origin (if
-/// recorded) and the retrying caller as trigger.
-pub fn retry_turn_command(
-    state: &Arc<AppState>,
-    caller: &crate::prompt_origin::RequestCaller,
-    session_id: &str,
-    resolved_original: Option<(String, crate::prompt_origin::DeliveryOrigin)>,
-) -> Result<(), String> {
-    if super::colocated_preparation::pending(&state.hub, session_id).is_some() {
-        super::colocated_preparation::retry_admitted(state, session_id);
-        return Ok(());
-    }
-    state.supervisor.prepare_session(session_id).map(|_| {
-        state.hub.retry_turn(session_id, caller, resolved_original);
-        if caller.is_person() {
-            state.hub.lift_automatic_hold(session_id);
-        }
-    })
 }
 
 #[cfg(test)]

@@ -46,6 +46,7 @@ fn commit(rows: Vec<RowWrite>, floor: u64, decisions: Vec<NewDecision>) -> Commi
             decisions,
             ops: Vec::new(),
         }],
+        incidents: Vec::new(),
     }
 }
 

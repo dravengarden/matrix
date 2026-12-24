@@ -378,6 +378,9 @@ impl Hub {
         {
             return HoldOutcome::Replayed { waiting };
         }
+        if self.refuses_send_now(session_id, id, caller, command, false) {
+            return HoldOutcome::Missing;
+        }
         let key = resource_wait_key(session_id);
         let previous = self.setting(&key);
         let previous_reason = self

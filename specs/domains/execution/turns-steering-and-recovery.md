@@ -241,7 +241,12 @@ cancel by the owner, or a turn that ends normally, starts the count again. The
 owner's message goes first; the notices follow one per turn, and overdue timers
 fire in turn. A scheduled draft that came due and went back to the drafts counts
 too when a program and not the owner sends it: it is the one start, or the program
-is refused and the draft stays. The owner can always send it. The count is stored with the session and survives a restart. An
+is refused and the draft stays. The same holds when a program sends a queued
+wakeup, scheduled draft or notice now, also if that request first waits for the
+Machine or the account, and when a program retries a turn whose prompt was one
+of them, however often it was retried before. The owner can always send and retry
+them. The count is stored with
+the session and survives a restart. An
 older Controller ignores it. Other providers have no such limit.
 
 The prompt API answers 202 only after the Store commit. If the commit is
@@ -284,7 +289,12 @@ Source: `src/core/hub_in_flight.rs`, `src/core/dispatch_wait.rs`,
 - Verified-by: `test:src/core/hub_queue/automatic_restart_tests.rs::the_count_survives_a_restart_and_an_older_controller_ignores_it`
 - Verified-by: `test:src/core/hub_queue/automatic_restart_tests.rs::a_program_starts_a_failed_session_once_with_a_returned_timer`
 - Verified-by: `test:src/core/hub_queue/automatic_restart_tests.rs::a_program_does_not_start_a_failed_session_with_a_parked_timer`
+- Verified-by: `test:src/core/hub_queue/automatic_restart_tests.rs::a_program_starts_a_failed_session_once_with_a_queued_prompt`
+- Verified-by: `test:src/core/hub_queue/automatic_restart_tests.rs::a_send_now_of_a_program_that_waits_starts_no_failed_session`
+- Verified-by: `test:src/core/hub_queue/automatic_restart_tests.rs::a_program_retries_an_automatic_prompt_of_a_failed_session_once`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/returned_draft.rs::a_program_does_not_retry_a_failing_automatic_prompt_again_and_again`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/returned_draft.rs::a_program_does_not_restart_a_failing_session_again_and_again`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/returned_draft.rs::a_program_does_not_restart_a_failing_session_from_its_queue`
 - Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests.rs::a_handed_off_prompt_is_not_restored_to_the_queue`
 - Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests.rs::a_restart_never_resends_a_claude_prompt_that_may_have_been_sent`
 - Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests.rs::a_claude_handoff_during_another_queue_commit_is_not_sent_again`

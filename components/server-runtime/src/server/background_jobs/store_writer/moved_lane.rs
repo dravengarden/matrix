@@ -36,6 +36,7 @@ use super::super::super::moved_rows::{self, Seen};
 use super::super::super::now_ms;
 use super::super::clear_settlement::CLEAR_OUTCOME_UNKNOWN;
 use super::super::in_flight_writes::{fail_write_ack, store_write_ack_id};
+use super::super::lifecycle_incidents::incidents_of;
 use super::passive;
 use crate::actor_ledger::Ledger;
 use crate::artifacts::EventPins;
@@ -60,7 +61,8 @@ pub type Answer<T> = Pin<Box<dyn Future<Output = anyhow::Result<T>> + Send>>;
 /// Where the rows go.
 pub trait Record: Send + Sync {
     fn load(&self, session_id: String) -> Answer<Option<StoredSession>>;
-    fn commit(&self, commit: Arc<Commit>) -> Answer<()>;
+    /// How many incidents of its rows were given up.
+    fn commit(&self, commit: Arc<Commit>) -> Answer<usize>;
 }
 
 impl Record for Ledger {
@@ -72,7 +74,7 @@ impl Record for Ledger {
         })
     }
 
-    fn commit(&self, commit: Arc<Commit>) -> Answer<()> {
+    fn commit(&self, commit: Arc<Commit>) -> Answer<usize> {
         let ledger = self.clone();
         Box::pin(async move { sqlite::store(&ledger, commit).await })
     }
@@ -613,11 +615,17 @@ impl MovedLane {
             self.pump_session(&id, &mut ready, retrying.contains(id.as_str()));
         }
         if !self.committing
-            && let Some(commit) = self.writer.prepare(now_ms())
+            && let Some(mut commit) = self.writer.prepare(now_ms())
         {
             self.committing = true;
-            let commit = self.record.commit(Arc::new(commit));
-            self.spawn(Job::Commit, async move { Done::Committed(commit.await) });
+            let (store, record) = (self.store.clone(), Arc::clone(&self.record));
+            self.spawn(Job::Commit, async move {
+                // Also while the main Store has them: a move may come first.
+                commit.incidents = incidents_of(&commit);
+                store.name_machines(&mut commit.incidents).await;
+                let lost = record.commit(Arc::new(commit)).await;
+                Done::Committed(lost.map(|lost| store.count_lost_incidents(lost)))
+            });
         }
         ready
     }

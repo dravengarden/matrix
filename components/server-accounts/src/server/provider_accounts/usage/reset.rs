@@ -319,7 +319,7 @@ async fn consume(
         // Protocol 51: the Machine also keeps it from the identity read.
         min_spacing_ms: Some(spacing),
     };
-    let held = || trigger == Trigger::Scheduled && controls::usage_held_now(state, id);
+    let held = || trigger == Trigger::Scheduled && controls::scheduled_reset_waits_now(state, id);
     let reply = match &route.target {
         RouteTarget::Native(target) => dispatch(state, owner, target, request, timing, held).await,
         RouteTarget::Portable { target, machine } => {
