@@ -1608,6 +1608,21 @@
   "components/store/src/store/library/documents/transfers.rs": {
     "ordering:folders": 1
   },
+  "components/store/src/store/library/fence.rs": {
+    "call:put_library_back": 1,
+    "call:remove_fence": 3,
+    "sql:insert_into:draft_document_history": 1,
+    "sql:insert_into:draft_document_operations": 1,
+    "sql:insert_into:draft_document_owners": 1,
+    "sql:insert_into:draft_document_purged_ops": 1,
+    "sql:insert_into:draft_document_tombstones": 1,
+    "sql:insert_into:draft_document_trash_meta": 1,
+    "sql:insert_into:draft_documents": 1,
+    "sql:insert_into:draft_workspace_folder_imports": 1,
+    "sql:insert_into:folder_trash_only_receipts": 1,
+    "sql:insert_into:session_folders": 1,
+    "sql:update:sessions": 1
+  },
   "components/store/src/store/library/folder_only.rs": {
     "call:move_draft": 1,
     "ordering:folders": 4

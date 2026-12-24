@@ -25,7 +25,7 @@ type Receipt = (String, String, Option<i64>);
 pub struct Library {
     pub folders: Contents,
     pub drafts: Drafts,
-    receipts: Vec<Receipt>,
+    pub(super) receipts: Vec<Receipt>,
 }
 
 impl Library {

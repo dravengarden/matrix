@@ -11,7 +11,7 @@ use crate::store::{
     library::{documents::live_heads, folder_only::Undo, import::Library},
 };
 
-fn library(db: &Connection) -> Result<Library> {
+pub(super) fn library(db: &Connection) -> Result<Library> {
     Library::read(db)
 }
 
@@ -142,9 +142,10 @@ async fn a_killed_import_stores_nothing_and_can_be_repeated() {
     home.shutdown().await.unwrap();
 }
 
+pub(super) const OWNER: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
 /// One row of every kind, written by today's Store.
-async fn import_contract(url: &str, dir: &Path) {
-    const OWNER: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+pub(super) async fn filled(url: &str, dir: &Path) -> Store {
     let main = Store::connect(url, dir.join("artifacts")).await.unwrap();
     main.migrate().await.unwrap();
     let user = ProductUser {
@@ -224,7 +225,16 @@ async fn import_contract(url: &str, dir: &Path) {
     ))
     .await
     .unwrap();
+    main.execute_for_test(&format!(
+        "INSERT INTO draft_workspace_folder_imports VALUES('{OWNER}','early','f0')"
+    ))
+    .await
+    .unwrap();
+    main
+}
 
+async fn import_contract(url: &str, dir: &Path) {
+    let main = filled(url, dir).await;
     let before = main.main_library().await.unwrap();
     assert_eq!(
         (before.folders.folders.len(), before.folders.places.len()),
@@ -257,7 +267,7 @@ async fn every_kind_of_row_is_imported() {
 #[ignore = "run nix develop -c just test-postgres (owns an isolated database)"]
 async fn postgres_every_kind_of_row_is_imported() {
     let dir = tempfile::tempdir().unwrap();
-    let url = std::env::var("COWBOY_TEST_POSTGRES_URL").expect("an isolated empty database");
+    let url = std::env::var("MATRIX_TEST_POSTGRES_URL").expect("an isolated empty database");
     import_contract(&url, dir.path()).await;
 }
 
