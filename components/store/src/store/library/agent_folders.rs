@@ -116,9 +116,9 @@ impl Store {
         // If the caller goes away here, the lock stays until the hold is stored
         // or not. Otherwise it could be stored after somebody has looked.
         let holding = Arc::clone(home);
-        let held = tokio::spawn(async move { (step(&holding, hold).await, live) });
-        let (held, live) = held.await.context("the hold of the folders stopped")?;
-        let folders = match held? {
+        let asked = tokio::spawn(async move { (step(&holding, hold).await, live) });
+        let (answer, live) = asked.await.context("the hold of the folders stopped")?;
+        let folders = match answer? {
             Answer::Held(folders) => folders,
             // Without a receipt it was applied before a restore.
             Answer::Conflict => bail!("agent_conflict"),

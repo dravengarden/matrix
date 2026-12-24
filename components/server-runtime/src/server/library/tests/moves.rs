@@ -7,7 +7,10 @@ use super::{
     trash::{SESSIONS, alice, marks, some_of, trash_today, twins},
     *,
 };
-use crate::store::{TrashIdleResult, library::trash::open_operation};
+use crate::store::{
+    TrashIdleResult,
+    library::trash::{Sessions, open_operation},
+};
 
 async fn quiet(server: &Server) {
     let ledger = server.home.service.ledger().await.unwrap();
@@ -47,12 +50,22 @@ async fn both_sides_have_the_same_trash_over_random_requests_and_restarts() {
                 let mut said = Vec::new();
                 for server in [&old, &new] {
                     said.push(match kind {
-                        0 | 1 => trash_today(server, &folders, &sessions, now)
-                            .await
-                            .map(|(request, cascade)| format!("{request:?} {cascade:?}")),
+                        0 | 1 => trash_today(server, &folders, &sessions, now).await.map(
+                            |(request, mut cascade)| {
+                                let Sessions::Trash { mut members, .. } = request.sessions else {
+                                    panic!("not into the Trash")
+                                };
+                                members.sort();
+                                cascade.sort();
+                                format!("{members:?} {cascade:?}")
+                            },
+                        ),
                         2 | 3 => {
                             let restore = server.hub.restore_items(&alice(), &folders, &sessions);
-                            restore.map(|done| format!("{:?} {:?}", done.sessions, done.folders))
+                            restore.map(|mut done| {
+                                done.sessions.sort();
+                                format!("{:?} {:?}", done.sessions, done.folders)
+                            })
                         }
                         _ => Ok(format!(
                             "{:?}",

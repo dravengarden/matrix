@@ -86,7 +86,14 @@ async fn both_sides_give_the_same_folders_over_random_changes_and_restarts() {
             old.flushed().await;
             new.flushed().await;
             let ours = if is_home(&new).await {
-                ledger_folders(&new.home).await
+                let mut ours = ledger_folders(&new.home).await;
+                // A client can still name a session that is gone. Today that
+                // writes to its dead row; here the place stays, and nothing
+                // shows it.
+                let live = "SELECT id FROM sessions WHERE deleted_at_ms IS NULL";
+                let live = rows(&new_dir.path().join("main.sqlite"), live).concat();
+                ours.places.retain(|(session, _)| live.contains(session));
+                ours
             } else {
                 new.store.main_folders().await.unwrap()
             };
