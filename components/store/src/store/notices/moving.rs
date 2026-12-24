@@ -1,6 +1,5 @@
 //! The one commit that takes the notices to the Home ledger, with everything that
-//! writes them: watches, tasks, calls and their approvals. Workflows come with it
-//! once they can.
+//! writes them: watches, tasks, calls with their approvals, and workflows.
 use std::path::Path;
 
 use anyhow::{Result, ensure};
@@ -21,6 +20,7 @@ use crate::{
             ledger::{self as calls, CallTables},
         },
         tasks::{self, TaskTables},
+        workflows::ledger::{self as workflows, WorkflowTables},
     },
 };
 
@@ -82,23 +82,27 @@ impl Store {
         let there = [
             self.stay::<CallTables>().await?.home().is_some(),
             self.stay::<TaskTables>().await?.home().is_some(),
+            self.stay::<WorkflowTables>().await?.home().is_some(),
             self.stay::<WatchTables>().await?.home().is_some(),
             self.stay::<NoticeTables>().await?.home().is_some(),
         ];
-        if there == [true; 4] {
+        if there == [true; 5] {
             return Ok(());
         }
-        ensure!(there == [false; 4], "only some of them are in the ledger");
+        ensure!(there == [false; 5], "only some of them are in the ledger");
         self.moved.calls.none_runs()?;
         // Before the marks, so that a refusal does not even hold anything up.
         CallTables::read_main(self).await?;
         TaskTables::read_main(self).await?;
+        WorkflowTables::read_main(self).await?;
         WatchTables::read_main(self).await?;
         NoticeTables::read_main(self).await?;
         let changes = ["INSERT", "UPDATE"];
         self.fence_moved::<CallTables>(&calls::FENCED, &changes)
             .await?;
         self.fence_moved::<TaskTables>(&tasks::FENCED, &changes)
+            .await?;
+        self.fence_moved::<WorkflowTables>(&workflows::FENCED, &changes)
             .await?;
         self.fence_moved::<WatchTables>(&["peer_watches"], &changes)
             .await?;
@@ -108,11 +112,12 @@ impl Store {
         let all = [
             self.leave::<CallTables>(ledger).await?,
             self.leave::<TaskTables>(ledger).await?,
+            self.leave::<WorkflowTables>(ledger).await?,
             self.leave::<WatchTables>(ledger).await?,
             self.leave::<NoticeTables>(ledger).await?,
         ];
         let all: Vec<_> = all.into_iter().flatten().collect();
-        ensure!(all.len() == 4, "only some of them are in the ledger");
+        ensure!(all.len() == 5, "only some of them are in the ledger");
         self.move_together(all, home, ledger, floor, writes).await
     }
 }

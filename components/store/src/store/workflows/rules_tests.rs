@@ -2,13 +2,14 @@ use std::collections::BTreeSet;
 
 use rand::{Rng as _, SeedableRng as _, rngs::StdRng, seq::SliceRandom as _};
 
-use super::*;
+use super::{
+    super::ledger::{self as rows, Entry, Touches, WorkflowTables},
+    *,
+};
+use crate::actor_ledger::{HomeWriter, Ledger, RecoveryEvidence, Startup, WriteClass};
 use crate::store::{
     NoticeDeliveryState, Store,
-    child_capacity::{
-        MAX_ACTIVE_DURABLE_CHILDREN_PER_MACHINE, MAX_TOTAL_DURABLE_CHILDREN_PER_MACHINE,
-    },
-    fixtures::session,
+    fixtures::{session, workflow, workflow_agent},
     workflows::types::{
         AdmitWorkflowOutcome as Admission, WorkflowAgentWorkspaceMode as Workspace,
         WorkflowNoticeRecord, completion_id_for_workflow,
@@ -21,9 +22,16 @@ const SESSIONS: [&str; 3] = ["a", "b", "c"];
 struct Both {
     store: Store,
     all: Vec<Run>,
+    /// The rows of the same workflows, and what was last written to them.
+    ledger: Ledger,
+    written: Vec<Entry>,
+    /// The step said it.
+    event: Option<Event>,
     rng: StdRng,
     now_ms: i64,
     next: usize,
+    /// A script that says very much.
+    talks: bool,
     /// Every answer that was not simply "done".
     seen: BTreeSet<String>,
 }
@@ -45,12 +53,24 @@ impl Both {
         for id in SESSIONS {
             store.insert_session(&session(id)).await.unwrap();
         }
+        std::fs::create_dir(dir.join("home")).unwrap();
+        let evidence = RecoveryEvidence {
+            deleted: &[],
+            revoked: &[],
+        };
+        let home = dir.join("home");
+        let mut home = HomeWriter::open(&home, 10, 1024, Startup::Live, evidence).unwrap();
+        home.install_core::<WorkflowTables>().unwrap();
         Self {
             store,
             all: Vec::new(),
+            ledger: Ledger::start(home),
+            written: Vec::new(),
+            event: None,
             rng: StdRng::seed_from_u64(18),
             now_ms: 1_000,
             next: 0,
+            talks: false,
             seen: BTreeSet::new(),
         }
     }
@@ -64,36 +84,26 @@ impl Both {
         BOOTS[self.rng.gen_range(0..2)]
     }
 
+    /// Mostly the process whose caller waits for it.
+    fn boot_of(&mut self, at: usize) -> String {
+        match &self.all[at].record.sync_wait_owner {
+            Some(owner) if self.rng.gen_bool(0.8) => owner.clone(),
+            _ => self.boot().into(),
+        }
+    }
+
     async fn start(&mut self) {
         let n = self.number();
         let parent = SESSIONS[self.rng.gen_range(0..3)];
         let mut new = New {
-            workflow_id: format!("wf-{n:04}"),
-            run_incarnation: format!("run-{n}"),
-            parent_session_id: parent.into(),
-            owner_user_id: String::new(),
-            provider_account_id: String::new(),
-            runtime_machine_id: "host-a".into(),
-            target_machine_id: "host-b".into(),
-            operation_id: format!("op-{n}"),
-            args_hash: "hash".into(),
             description: "é\0".repeat(400),
-            cwd: "/tmp".into(),
             script_path: Some("a\0b".into()),
-            admitted_mode_rev: 2,
-            parent_cutoff_seq: 3,
-            trajectory_snapshot_json: "[]".into(),
-            definitions_json: "{}".into(),
-            sync_wait_reserved: false,
-            sync_wait_owner: None,
-            sync_wait_lease_until_ms: None,
-            deadline_ms: self.now_ms + 99,
-            now_ms: self.now_ms,
+            ..workflow(&format!("wf-{n:04}"), parent, self.now_ms)
         };
         if self.rng.gen_bool(0.6) {
             new.sync_wait_reserved = true;
             new.sync_wait_owner = Some(self.boot().into());
-            new.sync_wait_lease_until_ms = Some(self.now_ms + self.rng.gen_range(0..60));
+            new.sync_wait_lease_until_ms = Some(self.now_ms + self.rng.gen_range(0..600));
         }
         let held = self.all.iter().filter(|run| run.record.is_held());
         let own = held
@@ -108,6 +118,7 @@ impl Both {
             (Admission::Admitted(main), None) => {
                 self.all.push(admitted(new));
                 assert_eq!(self.all.last().unwrap().record, *main);
+                self.write(self.all.len() - 1);
             }
             (Admission::SessionConcurrencyLimit, Some(Full::Session))
             | (Admission::MachineConcurrencyLimit, Some(Full::Machine)) => {
@@ -118,27 +129,82 @@ impl Both {
         }
     }
 
-    fn room(&self, total: i64) -> Room {
+    fn load(&self) -> Load {
         let agents = || self.all.iter().flat_map(|run| &run.agents);
-        let works = agents().filter(|agent| works(agent.state)).count();
-        let held = agents().filter(|agent| agent.is_held()).count();
-        let stops = agents().any(|one| {
-            one.state == AgentState::Stopping && one.cleanup_state != Cleanup::Confirmed
-        });
-        Room {
-            full: if count(works) + 1 > MAX_ACTIVE_DURABLE_CHILDREN_PER_MACHINE {
-                Some(MachineChildCapRejection::ActiveLimit)
-            } else if total > 0 && count(held) + total > MAX_TOTAL_DURABLE_CHILDREN_PER_MACHINE {
-                Some(MachineChildCapRejection::TotalLimit)
-            } else {
-                None
-            },
-            progressing: works > 0 || stops,
+        Load {
+            active: count(agents().filter(|agent| agent.works()).count()),
+            total: count(agents().filter(|agent| agent.is_held()).count()),
+            progressing: agents().any(Agent::progresses),
         }
     }
 
+    fn room(&self, new: bool) -> Room {
+        self.load().room(Load::default(), new)
+    }
+
+    /// Write what the step changed, as the actor does.
+    fn write(&mut self, at: usize) {
+        let entry = Entry {
+            run: self.all[at].clone(),
+            asked: true,
+            told: false,
+            clear_generation: 0,
+        };
+        let (event, before) = (self.event.take(), self.written.get(at).cloned());
+        let after = entry.clone();
+        let write = move |home: &mut HomeWriter| {
+            home.core::<WorkflowTables, _>(|tx| match &before {
+                None => rows::begin(tx, &after),
+                Some(before) => rows::update(tx, before, &after, event.as_ref()),
+            })
+        };
+        self.ledger.write(WriteClass::Control, write).unwrap();
+        match self.written.get_mut(at) {
+            Some(written) => *written = entry,
+            None => self.written.push(entry),
+        }
+    }
+
+    /// Every question has the same answer on both sides.
+    async fn compare_all(&self) {
+        let (store, ledger) = (&self.store, &self.ledger);
+        for entry in &self.written {
+            let id = &entry.run.record.workflow_id;
+            let own = ledger.read(|db| rows::one(db, id, Touches::All)).unwrap();
+            assert_eq!(own.as_ref(), Some(entry));
+            let main = store.list_workflow_events(id, 9).await.unwrap();
+            assert_eq!(ledger.read(|db| rows::events(db, id, 9)).unwrap(), main);
+        }
+        for parent in SESSIONS {
+            let main = store.list_workflows(parent).await.unwrap();
+            assert_eq!(ledger.read(|db| rows::of_parent(db, parent)).unwrap(), main);
+            for run in main {
+                let operation = &run.operation_id;
+                let own = ledger.read(|db| rows::by_operation(db, parent, operation));
+                assert_eq!(own.unwrap(), Some(run));
+            }
+        }
+        let mut main = store.non_terminal_or_unconfirmed_workflows().await.unwrap();
+        main.sort_by(|a, b| a.workflow_id.cmp(&b.workflow_id));
+        assert_eq!(ledger.read(rows::held).unwrap(), main);
+        let main = store.list_workflows_pending_target_purge(9).await.unwrap();
+        assert_eq!(ledger.read(|db| rows::purgeable(db, 9)).unwrap(), main);
+        let mut main = store.non_confirmed_workflow_agents().await.unwrap();
+        let mut own = ledger.read(rows::held_agents).unwrap();
+        for agent in &own {
+            let same = ledger.read(|db| rows::agent_in(db, &agent.session_id));
+            assert_eq!(same.unwrap().as_ref(), Some(agent));
+        }
+        main.sort_by(|a, b| a.agent_id.cmp(&b.agent_id));
+        own.sort_by(|a, b| a.agent_id.cmp(&b.agent_id));
+        assert_eq!(own, main);
+        let load = ledger.read(|db| rows::load(db, "host-a")).unwrap();
+        assert_eq!(load, self.load());
+    }
+
     /// The workflow of both is the same.
-    async fn compare(&self, at: usize, step: &str) {
+    async fn compare(&mut self, at: usize, step: &str) {
+        self.write(at);
         let (run, store) = (&self.all[at], &self.store);
         let id = &run.record.workflow_id;
         let main = store.get_workflow_by_id(id).await.unwrap();
@@ -198,7 +264,7 @@ impl Both {
                 assert_eq!(self.all[at].run(&incarnation, now_ms), main);
             }
             1 => {
-                let long = self.rng.gen_bool(0.2);
+                let long = self.rng.gen_bool(if self.talks { 1.0 } else { 0.2 });
                 let new = NewEvent {
                     workflow_id: id,
                     rpc_id: self.an_rpc(at),
@@ -211,22 +277,25 @@ impl Both {
                 let main = self.store.record_workflow_event(new.clone()).await.unwrap();
                 self.seen.insert(name(&main));
                 assert_eq!(self.all[at].event(new), main);
+                if let EventOutcome::Recorded(event) = main {
+                    self.event = Some(event);
+                }
             }
             2 => self.end(at, &id).await,
             3 => {
-                let boot = self.boot();
+                let boot = self.boot_of(at);
                 let main = self
                     .store
-                    .try_consume_sync_wait_notice(&id, boot, "{}", now_ms);
+                    .try_consume_sync_wait_notice(&id, &boot, "{}", now_ms);
                 let main = main.await.unwrap().is_some();
-                assert_eq!(self.all[at].take(boot, "{}", now_ms), main);
+                assert_eq!(self.all[at].take(&boot, "{}", now_ms), main);
                 self.seen.insert(format!("taken {main}"));
             }
             4 => {
-                let boot = self.boot();
-                let main = self.store.release_sync_wait_and_enqueue(&id, boot, now_ms);
+                let boot = self.boot_of(at);
+                let main = self.store.release_sync_wait_and_enqueue(&id, &boot, now_ms);
                 let main = main.await.unwrap();
-                assert_eq!(self.all[at].release(boot, now_ms).is_some(), main);
+                assert_eq!(self.all[at].release(&boot, now_ms).is_some(), main);
                 self.seen.insert(format!("released {main}"));
             }
             5 => {
@@ -271,7 +340,7 @@ impl Both {
             output_truncated: true,
             target_cleanup_confirmed: self.rng.gen_bool(0.5),
             notice_text: "n\0é".repeat(20_000),
-            current_boot_id: self.boot().into(),
+            current_boot_id: self.boot_of(at),
             suppress_notice: self.rng.gen_bool(0.1),
             now_ms: self.now_ms,
         };
@@ -373,33 +442,18 @@ impl Both {
         let id = self.all[at].record.workflow_id.clone();
         let rpc = self.an_rpc(at);
         self.reserve(at, &id, &rpc, RpcKind::AgentRun).await;
+        let of = workflow(&id, &self.all[at].record.parent_session_id, now_ms);
         let new = AdmitWorkflowAgentRun {
-            agent_id: format!("agent-{n:05}"),
-            workflow_id: id,
-            parent_session_id: self.all[at].record.parent_session_id.clone(),
-            session_id: format!("child-{n}"),
-            owner_user_id: String::new(),
-            provider_account_id: String::new(),
-            runtime_machine_id: "host-a".into(),
-            target_machine_id: "host-b".into(),
-            create_rpc_id: format!("create-{n}"),
-            rpc_id: rpc,
             phase_name: Some("p\0".into()),
             role: Some("é".repeat(200)),
-            type_name: "t".into(),
             workspace_mode: Workspace::Branch,
-            workspace_path: "/w".into(),
-            branch_name: None,
-            model: "m".into(),
             enable_write_tools: self.rng.gen_bool(0.3),
-            enable_mcp_tools: false,
             system_prompt: Some("s\0".into()),
             single_shot: self.rng.gen_bool(0.3),
-            turn_token: format!("token-{n}"),
             schema_json: self.rng.gen_bool(0.3).then(|| "{}".into()),
-            now_ms,
+            ..workflow_agent(&format!("agent-{n:05}"), &of, &rpc, now_ms)
         };
-        let room = self.room(1);
+        let room = self.room(true);
         let main = self
             .store
             .admit_workflow_agent_run(new.clone())
@@ -443,7 +497,7 @@ impl Both {
                     schema_json: None,
                     now_ms,
                 };
-                let full = self.room(0).full.is_some();
+                let full = self.room(false).full.is_some();
                 let main = self
                     .store
                     .admit_workflow_agent_turn(new.clone())
@@ -589,8 +643,25 @@ async fn the_rules_do_what_the_statements_do() {
     let mut both = Both::new(dir.path()).await;
     for n in 0..6_000 {
         both.now_ms += both.rng.gen_range(0..3) * i64::from(both.rng.gen_bool(0.5));
-        let kind = both.rng.gen_range(0..1_000);
+        // Now and then the Machine fills up, a script talks very much, or a caller
+        // waits for the end.
+        let phase = n % 1_000;
+        let mut kind = both.rng.gen_range(0..1_000);
+        if (200..300).contains(&phase) && both.rng.gen_bool(0.8) {
+            kind = 300;
+        }
+        both.talks = (600..680).contains(&phase);
+        let first = |both: &Both, fits: fn(&Run) -> bool| both.all.iter().position(fits);
+        let talks = first(&both, |run| runs(run.record.state)).filter(|_| both.talks);
+        let waited = first(&both, |run| run.held_notice.is_some());
         let at = both.pick().filter(|_| kind >= 60);
+        let next = both.rng.gen_range(3..5);
+        let waited = waited.filter(|_| kind < 200).map(|at| (at, next));
+        if let Some((at, step)) = talks.map(|at| (at, 1)).or(waited) {
+            both.workflow_step(at, step).await;
+            both.compare(at, &format!("{n}: {step}")).await;
+            continue;
+        }
         let Some(at) = at else {
             both.start().await;
             continue;
@@ -621,7 +692,11 @@ async fn the_rules_do_what_the_statements_do() {
             }
         };
         both.compare(at, &step).await;
+        if phase == 999 {
+            both.compare_all().await;
+        }
     }
+    both.compare_all().await;
     let seen: Vec<_> = both.seen.iter().map(String::as_str).collect();
     for answer in [
         "\"machine_active_child_limit\"",

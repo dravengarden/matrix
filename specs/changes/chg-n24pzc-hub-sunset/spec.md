@@ -111,7 +111,8 @@ then. Today that is the incident of a broken usage event
 | `call:<id>`, `task:<id>` | Managed call; background command, subagent or browser job | Rust, taken from existing code |
 | `doc:<id>`, `principal:<user>` | Widget bodies; preferences | Rust |
 | `catalog`, `plugin:<machine>/<plugin>`, `agent:<id>`, `signal`, `experiment:<id>` | Models, routes, installs, agent definitions, incidents, experiments | Rust |
-| `quota:<account>`, `swarm:<id>`, `workflow:<id>`, `automation:<id>` | Policy and orchestration at a low rate | TypeScript Pack |
+| `workflow:<id>` | A script, its agents, requests and events | Rust, taken from existing code |
+| `quota:<account>`, `swarm:<id>`, `automation:<id>` | Policy and orchestration at a low rate | TypeScript Pack |
 | Accounts, auth, Machines, Home admission | Credentials references, grants, identity, lanes | Core record |
 
 The rule: extract rules that already work in Rust; use a Pack for policy that
@@ -2175,7 +2176,7 @@ from the live database of 2026-12-23. Paths below `store/` mean
 | `background_commands` | 38, all ended | `task:<id>` |
 | `standalone_browsers`, `standalone_browser_operations` | 0, 6 | `task:<id>` with a K3 binding |
 | `session_worker_task_observations` | 1944 | `task:<session>:native`. Reports of the session's current clear generation, also those of exited workers: the task list shows them. Of all other rows only the worker's ID, which refuses a late report |
-| `workflows` and its four tables | 0 | `workflow:<id>`, a Pack |
+| `workflows` and its four tables | 0 | `workflow:<id>` |
 
 #### Who owns what
 
@@ -2588,7 +2589,7 @@ does and the old tables stay in charge. Once the notices are gone, no row of the
 Store could commit its end any more, because its notice is written in the same commit.
 Nothing is handed over from the main Store to an actor later. Each kind keeps its own
 format number, and one release writes all five. If one of them is not ready, the switch
-waits. Format 18 has no code yet, so the move is always refused today.
+waits. No release writes the five formats yet, so the move is always refused today.
 
 The move happens while a Controller starts, before `Coordinator::start`. From then on
 this process may have a call, a command or a watch in hand, and the move is refused.
@@ -2652,7 +2653,8 @@ Before either is switched on:
    `notice_actor.rs`. It also takes `Lease`, `Keep`, `Cleanup` and `End` as
    messages, and nobody waits for those answers. This needs Slice 3 of the session
    actor.
-3. Workflows have an actor and join the one commit. Until then the switch waits.
+3. What the actors of tasks, calls and workflows need before their switch, as listed
+   with each of them.
 4. The readers of the old tables, and the check of `notice_closed`, read the
    ledger.
 5. Notices that a replaced session never got go to the new one. Today
@@ -2987,6 +2989,65 @@ Before it is switched on:
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/calls.rs::a_call_does_what_it_does_today`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/calls.rs::a_call_outlives_a_clear`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/calls.rs::a_call_speaks_for_itself`
+
+##### The actor `workflow:<id>`
+
+Built, and not in use: no Home has it, and no release reads or writes format 18
+yet. The code is `components/server-runtime/src/server/workflow_actor.rs`, the rows
+are `components/store/src/store/workflows/ledger.rs`, and the decisions of today's SQL
+are in `workflows/rules.rs`. It is a Rust slot and not a Pack, because the rules
+already work in Rust and a test can compare them with the statements of today.
+
+- **It only records and allows.** The host runs the script and the agents as today,
+  and says what happened. The actor has no effects and no wakes, so it can never
+  prompt or start anything.
+- **A start is allowed once.** If the answer of the Machine is lost, nobody asks it to
+  start again. The next question to the Machine tells what became of it.
+- **A prompt of an agent is allowed once per turn.** Today a second request for the
+  same turn is allowed too, but nothing makes one. The other conditions are those of
+  today: the script runs, was not cleared or fenced, and still wants the answer.
+- **The end is one commit:** the end itself, the stop of its agents and the message to
+  `notices:<parent>`. If a caller waits for the result, the text stays in the row until
+  the caller has the result or waits no more. The parent hears of the end from one of
+  the two, never from both. A result that a caller took leaves no notice.
+- **The lease of the parent** ends when nothing is left to clean up.
+- **Limits** are counted over the rows in the turn, and again in its commit. Children
+  that are not agents of a workflow are in other tables, and the host passes their
+  count.
+- **Large bodies stay in rows,** not in Objects. The trajectory and the definitions
+  have columns of their own that a change does not write again.
+
+What moves with format 18, in the one commit with the notices: workflows, agents,
+receipts of requests, and events. Open ones move in the state that they have, and the
+import sends and starts nothing. Whether the last Controller had asked the Machine to
+start one is not known, so each counts as asked. The move is refused if a caller may
+still take a result, a workflow has a notice but is not over, an agent belongs to
+another session, or an event is missing.
+
+Before it is switched on:
+
+1. The host uses the actor: `server/workflows.rs` and its `rpc.rs`, `spawn.rs`,
+   `reconcile.rs`, the end of a turn, and the echo. Nothing asks for the place of the
+   workflows yet.
+2. The parent grants a lease before the start (Slice 3), and the import of a session
+   gives it one for each open workflow.
+3. The account is checked in the commit of the caller (Stage 10). Until then the host
+   checks it before.
+4. Subagents and swarms stay in the main Store until Stage 10. The room on a Machine
+   is then counted over both places, and two starts at the same moment could go past
+   the limit by one. Their admissions need one lock in the Controller until then.
+5. The end of an account revocation, Clear, purge and Trash read or change the old
+   tables.
+6. The agents are sessions, and move with the sessions.
+
+- Verified-by: `test:components/store/src/store/workflows/rules_tests.rs::the_rules_do_what_the_statements_do`
+- Verified-by: `test:components/store/src/store/workflows/ledger_tests.rs::workflows_move_as_they_are`
+- Verified-by: `test:components/store/src/store/workflows/ledger_tests.rs::what_does_not_fit_is_refused`
+- Verified-by: `test:components/store/src/store/notices/moving_tests.rs::all_that_writes_notices_moves_in_one_commit`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/workflows.rs::a_workflow_does_what_it_does_today`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/workflows.rs::others_take_room_too`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/workflows.rs::a_workflow_speaks_for_itself`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/workflows.rs::a_lost_caller_is_replaced_by_a_notice`
 
 #### Crash points
 
@@ -3718,7 +3779,7 @@ Three domains wait, although their tables are empty or small:
 - **Workflow moves with calls in Stage 9.** The end of a workflow and the notice
   to its parent are one SQL transaction today, and the notice uses the delivery
   of call notices. Capacity and account checks share transactions with
-  subagents and calls, and large bodies need Objects. Moving it earlier would
+  subagents and calls. Moving it earlier would
   need a bridge that Stage 9 deletes again. Clearing a transcript also updates
   workflow rows, in the transaction that clears every session, Claude's
   included. Account revocation counts them too. All five tables are empty and

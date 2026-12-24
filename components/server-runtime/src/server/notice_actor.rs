@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     call_actor,
     managed_calls::moved_session::{Settled, settled, told},
-    task_actor,
+    task_actor, workflow_actor,
 };
 use crate::actor_ledger::Connection;
 use crate::actor_runtime::{ActorCall, ActorInput, Decision, Delivered, RustActor};
@@ -310,14 +310,19 @@ fn session(call: ActorCall<'_>) -> Result<&str> {
 fn by_producer(input: ActorInput<Command>) -> Result<ActorInput<Command>> {
     Ok(match input {
         ActorInput::Delivered(Delivered::Message { from, payload })
-            if [task_actor::PREFIX, call_actor::PREFIX]
-                .iter()
-                .any(|prefix| from.starts_with(prefix)) =>
+            if [
+                task_actor::PREFIX,
+                call_actor::PREFIX,
+                workflow_actor::PREFIX,
+            ]
+            .iter()
+            .any(|prefix| from.starts_with(prefix)) =>
         {
             let command = Command::deserialize(payload)?;
             ensure!(
                 task_actor::commands::may_say(&from, &command)
-                    || call_actor::may_say(&from, &command),
+                    || call_actor::may_say(&from, &command)
+                    || workflow_actor::may_say(&from, &command),
                 "{from} speaks about other work"
             );
             ActorInput::Command(command)

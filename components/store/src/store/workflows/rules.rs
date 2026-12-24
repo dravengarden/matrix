@@ -24,7 +24,11 @@ use super::types::{
     WorkflowRpcReceiptRecord as Receipt, WorkflowRpcState as RpcState, WorkflowState as State,
 };
 use crate::store::{
-    background_commands::sanitize_store_text, child_capacity::MachineChildCapRejection,
+    background_commands::sanitize_store_text,
+    child_capacity::{
+        MAX_ACTIVE_DURABLE_CHILDREN_PER_MACHINE, MAX_TOTAL_DURABLE_CHILDREN_PER_MACHINE,
+        MachineChildCapRejection,
+    },
 };
 
 /// How many workflows are open before a new one starts.
@@ -58,13 +62,45 @@ pub struct Room {
     pub progressing: bool,
 }
 
+/// The agents on a Machine, of any workflow or of one kind of other work.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Load {
+    /// They have a turn.
+    pub active: i64,
+    /// Not over, or not cleaned up.
+    pub total: i64,
+    /// One of them works or is being stopped.
+    pub progressing: bool,
+}
+
+impl Load {
+    /// The room for one more turn, of a new agent if `new`.
+    #[must_use]
+    pub const fn room(self, others: Self, new: bool) -> Room {
+        let full = if self.active + others.active >= MAX_ACTIVE_DURABLE_CHILDREN_PER_MACHINE {
+            Some(MachineChildCapRejection::ActiveLimit)
+        } else if new && self.total + others.total >= MAX_TOTAL_DURABLE_CHILDREN_PER_MACHINE {
+            Some(MachineChildCapRejection::TotalLimit)
+        } else {
+            None
+        };
+        Room {
+            full,
+            progressing: self.progressing || others.progressing,
+        }
+    }
+}
+
 /// One workflow, and what a step of it can touch.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Run {
     pub record: Record,
-    /// All of them, in the order of their creation.
+    /// All of them, in the order of their creation. A row of its own each.
+    #[serde(skip)]
     pub agents: Vec<Agent>,
-    /// Those that the step can touch.
+    /// Those that the step can touch. A row of its own each.
+    #[serde(skip)]
     pub receipts: BTreeMap<String, Receipt>,
     pub receipt_count: i64,
     pub event_count: i64,
@@ -125,6 +161,12 @@ impl Record {
         self.state.is_active() || self.cleanup_state != Cleanup::Confirmed
     }
 
+    /// Nothing is left to do but to let its Machine forget it.
+    #[must_use]
+    pub fn is_purgeable(&self) -> bool {
+        self.state.is_terminal() && !self.is_held() && !self.target_purged
+    }
+
     fn end_wait(&mut self) {
         self.sync_wait_reserved = false;
         self.sync_wait_owner = None;
@@ -142,6 +184,18 @@ impl Record {
 }
 
 impl Agent {
+    /// It has a turn.
+    #[must_use]
+    pub const fn works(&self) -> bool {
+        works(self.state)
+    }
+
+    #[must_use]
+    pub fn progresses(&self) -> bool {
+        self.works()
+            || (self.state == AgentState::Stopping && self.cleanup_state != Cleanup::Confirmed)
+    }
+
     /// It counts against the Machine: it is not over, or its cleanup is not
     /// confirmed.
     #[must_use]

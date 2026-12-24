@@ -1219,6 +1219,12 @@
     "call:delete_provider_reset": 1,
     "call:upsert_provider_reset": 1
   },
+  "components/server-runtime/src/server/workflow_actor.rs": {
+    "call:admit_agent": 1,
+    "call:admit_turn": 1,
+    "call:cancel_rpc": 1,
+    "call:release_lost": 1
+  },
   "components/server-runtime/src/server/workflows.rs": {
     "call:admit_workflow": 1,
     "call:mark_call_notice_unknown": 1,
@@ -2169,6 +2175,9 @@
   },
   "components/store/src/store/workflows/queries.rs": {
     "call:insert_terminal_notice_tx": 1
+  },
+  "components/store/src/store/workflows/rules.rs": {
+    "call:stop_agents": 2
   },
   "components/store/src/store/workspace_documents.rs": {
     "sql:insert_into:draft_document_trash_meta": 1,

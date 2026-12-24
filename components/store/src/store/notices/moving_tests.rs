@@ -4,13 +4,14 @@ use crate::{
     actor_ledger::{Connection, HomeWriter, RecoveryEvidence, Startup},
     managed_calls::lifecycle::State,
     store::{
-        fixtures::{managed_call, managed_call_in, session},
+        fixtures::{managed_call, managed_call_in, session, workflow},
         ledger_place::DomainPlace,
         preferences::faults::failing_at,
+        workflows::types::AdmitWorkflowOutcome,
     },
 };
 
-/// An open watch, and a browser.
+/// An open watch.
 const OPEN: &str = "
     INSERT INTO peer_watches(sender,target,prompt,kind,started_at_ms,generation,
         sender_created_at_ms,target_created_at_ms)
@@ -38,6 +39,8 @@ impl Start {
         }
         let (queued, request) = managed_call(["a", "c", "k", "r"], "look", true, 1);
         store.admit_managed_call(&queued, &request).await.unwrap();
+        let run = store.admit_workflow(workflow("w", "a", 1)).await.unwrap();
+        assert!(matches!(run, AdmitWorkflowOutcome::Admitted(_)));
         let db = Connection::open(file).unwrap();
         db.execute_batch(OPEN).unwrap();
         let evidence = RecoveryEvidence {
@@ -68,18 +71,19 @@ impl Start {
             .await
     }
 
-    async fn places(&self) -> [DomainPlace; 4] {
+    async fn places(&self) -> [DomainPlace; 5] {
         [
             self.store.place_of::<CallTables>().await,
             self.store.place_of::<TaskTables>().await,
+            self.store.place_of::<WorkflowTables>().await,
             self.store.place_of::<WatchTables>().await,
             self.store.place_of::<NoticeTables>().await,
         ]
     }
 
     /// Whether the main Store takes changes: the end of the call, a new watch, a
-    /// change of the old one, and a new command.
-    fn takes(&self) -> [bool; 4] {
+    /// change of the old one, a change of the call and the start of the workflow.
+    fn takes(&self) -> [bool; 5] {
         [
             "INSERT INTO managed_call_notices(completion_id,call_id,parent_session_id,state,
                  created_at_ms,updated_at_ms) VALUES ('call-notice:c','c','a','enqueued',1,1)",
@@ -88,6 +92,7 @@ impl Start {
              VALUES ('a','b','q','submit',1,'last',1,1)",
             "UPDATE peer_watches SET terminal='{}'",
             "UPDATE managed_agent_calls SET revision=revision+1",
+            "UPDATE workflows SET state='running'",
         ]
         .map(|change| {
             let probe = self.db.unchecked_transaction().unwrap();
@@ -102,15 +107,15 @@ async fn all_that_writes_notices_moves_in_one_commit() {
     let hold = start.store.hold_notices().unwrap();
     for point in ["after the mark", "before the ledger commit"] {
         assert!(failing_at(point, start.moves(&hold)).await.is_err());
-        assert_eq!(start.places().await, [DomainPlace::Main; 4], "{point}");
-        assert_eq!(start.takes(), [true; 4], "{point}");
+        assert_eq!(start.places().await, [DomainPlace::Main; 5], "{point}");
+        assert_eq!(start.takes(), [true; 5], "{point}");
     }
     // The commit decides, also when its answer is lost.
     let moved = failing_at("after the ledger commit", start.moves(&hold));
     moved.await.unwrap();
     for _ in 0..2 {
-        assert_eq!(start.places().await, [DomainPlace::Home; 4]);
-        assert_eq!(start.takes(), [false; 4]);
+        assert_eq!(start.places().await, [DomainPlace::Home; 5]);
+        assert_eq!(start.takes(), [false; 5]);
         start.moves(&hold).await.unwrap();
     }
     // Deleting a session still takes its old rows with it.
@@ -131,6 +136,11 @@ async fn one_row_that_does_not_fit_keeps_everything_where_it_is() {
             "the call c",
         ),
         (
+            "INSERT INTO workflow_events(workflow_id,seq,kind,body,created_at_ms)
+             VALUES ('w',2,'log','x',1)",
+            "the workflow w",
+        ),
+        (
             // Fits by itself, and is refused by the ledger, in the same commit.
             "INSERT INTO standalone_browsers(owner_user_id,browser_id,label,machine_id,
                  instance_id,position,created_ms,revision)
@@ -143,9 +153,14 @@ async fn one_row_that_does_not_fit_keeps_everything_where_it_is() {
         let hold = start.store.hold_notices().unwrap();
         let refused = start.moves(&hold).await.unwrap_err();
         assert!(format!("{refused:#}").contains(why), "{refused:#}");
-        assert_eq!(start.places().await, [DomainPlace::Main; 4], "{why}");
-        assert_eq!(start.takes(), [true; 4], "{why}");
-        for table in ["calls_records", "watches_rows", "notices_rows"] {
+        assert_eq!(start.places().await, [DomainPlace::Main; 5], "{why}");
+        assert_eq!(start.takes(), [true; 5], "{why}");
+        for table in [
+            "calls_records",
+            "watches_rows",
+            "notices_rows",
+            "workflows_runs",
+        ] {
             let sql = format!("SELECT count(*) FROM core_{table}");
             let rows = start.ledger.read(|db| {
                 let there = "SELECT count(*) FROM sqlite_schema WHERE name=?";
@@ -190,5 +205,5 @@ async fn one_format_alone_moves_nothing() {
     start.store.calls_may_run();
     let late = start.moves(&hold).await.unwrap_err();
     assert!(format!("{late:#}").contains("only while the Controller starts"));
-    assert_eq!(start.places().await, [DomainPlace::Main; 4]);
+    assert_eq!(start.places().await, [DomainPlace::Main; 5]);
 }

@@ -29,6 +29,7 @@ const SESSION: &str = "session:s";
 pub(crate) mod calls;
 mod moved;
 mod tasks;
+mod workflows;
 
 struct FakeSession;
 
