@@ -665,6 +665,8 @@ mod tests {
         assert_eq!(
             found,
             [
+                // A trial on a private copy.
+                "server-runtime/src/server/home_domains/tests/real_rows.rs",
                 // That a move leaves nothing new there.
                 "server-runtime/src/server/principal/tests/pins.rs",
                 // PostgreSQL to SQLite.

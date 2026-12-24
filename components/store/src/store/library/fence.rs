@@ -236,7 +236,7 @@ macro_rules! put_back {
 }
 
 /// Nothing may still move between the ledger and the main Store.
-fn ensure_settled(db: &Connection) -> Result<()> {
+pub(super) fn ensure_settled(db: &Connection) -> Result<()> {
     let open: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM core_library_transfers)
              OR EXISTS(SELECT 1 FROM core_library_operations WHERE phase='open')

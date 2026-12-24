@@ -681,6 +681,8 @@
   "components/server-runtime/src/server/home_domains.rs": {
     "call:move_catalog": 1,
     "call:move_experiments": 1,
+    "call:move_incidents": 1,
+    "call:move_notifications": 1,
     "call:move_pins": 1,
     "call:move_receipts": 1,
     "call:settle_catalog": 1,
@@ -865,7 +867,6 @@
     "call:upsert_web_push_subscription": 1
   },
   "components/server-runtime/src/server/notifications/place.rs": {
-    "call:move_notifications": 1,
     "call:note_notifications_moved": 1
   },
   "components/server-runtime/src/server/peer_notices.rs": {
@@ -1135,6 +1136,7 @@
   "components/server-runtime/src/server/startup_restore.rs": {
     "call:apply_session_experiment_assignments": 1,
     "call:freeze_lineage_prefix": 3,
+    "call:move_asked_library": 1,
     "call:observe_origin": 1,
     "call:restore_agent_advance_reservations": 1,
     "call:restore_continuations": 1,
@@ -1757,6 +1759,12 @@
     "call:update_session_placement": 1,
     "ordering:folders": 2
   },
+  "components/store/src/store/library/switch.rs": {
+    "call:move_before_start": 1,
+    "call:move_contents_as": 1,
+    "call:note_library": 5,
+    "call:set_mark": 1
+  },
   "components/store/src/store/library/trash.rs": {
     "call:release_sessions": 1,
     "ordering:folders": 2
@@ -2051,7 +2059,8 @@
     "call:upsert_runtime_incident": 1
   },
   "components/store/src/store/runtime_incidents/ledger.rs": {
-    "call:move_domain": 2
+    "call:move_domain": 1,
+    "call:move_incidents_as": 2
   },
   "components/store/src/store/serialized_requirements.rs": {
     "call:remove_serialized_account_requirement": 2
