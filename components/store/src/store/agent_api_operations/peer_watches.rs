@@ -3,6 +3,7 @@ use super::{StorageBackend, Store};
 use crate::prompt_origin::DeliveryOrigin;
 use crate::store::notices::watches::{self, WatchTables};
 use crate::store::observed_sql as sql;
+use crate::store::session_fence::HAS_LEFT;
 use crate::store::transcript_steps::{PROMPT, TURN_END};
 use crate::store::transcripts::{Find, Read, Row};
 use anyhow::Result;
@@ -38,9 +39,10 @@ pub enum PeerWatchAdmissionMode {
 pub enum PeerWatchAdmission {
     /// Recorded (or already present) with both exact session births.
     Admitted,
-    /// The sender is missing, trashed or soft-deleted.
+    /// The sender is missing, trashed, soft-deleted or has moved to an actor.
     SenderUnavailable,
-    /// The target is missing or soft-deleted (or trashed for live admission).
+    /// The target is missing, soft-deleted or has moved to an actor (or trashed
+    /// for live admission).
     TargetUnavailable,
 }
 
@@ -53,7 +55,8 @@ pub enum PeerWatchRetarget {
     Duplicate,
     /// No unsettled record exists for the old sender.
     Missing,
-    /// The new sender is missing, trashed or deleted; nothing changed.
+    /// The new sender is missing, trashed, deleted or has moved to an actor;
+    /// nothing changed.
     Unavailable,
 }
 
@@ -169,6 +172,20 @@ impl Store {
                     sql::rollback(tx).await?;
                     return Ok(PeerWatchAdmission::TargetUnavailable);
                 };
+                // An actor cannot keep a watch of the main Store yet, nor end one.
+                for (session, refused) in [
+                    (&watch.sender, PeerWatchAdmission::SenderUnavailable),
+                    (&watch.target, PeerWatchAdmission::TargetUnavailable),
+                ] {
+                    let left: bool = sql::query_scalar(HAS_LEFT)
+                        .bind(session)
+                        .fetch_one(&mut *tx)
+                        .await?;
+                    if left {
+                        sql::rollback(tx).await?;
+                        return Ok(refused);
+                    }
+                }
                 sql::query(INSERT_WATCH)
                     .bind(&watch.sender)
                     .bind(&watch.target)
@@ -238,6 +255,14 @@ impl Store {
                     sql::rollback(tx).await?;
                     return Ok(PeerWatchRetarget::Unavailable);
                 };
+                let left: bool = sql::query_scalar(HAS_LEFT)
+                    .bind(sender)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                if left {
+                    sql::rollback(tx).await?;
+                    return Ok(PeerWatchRetarget::Unavailable);
+                }
                 let duplicate: Option<i64> = sql::query_scalar(
                     "SELECT started_at_ms FROM peer_watches \
                      WHERE sender=$1 AND target=$2 AND prompt=$3 AND generation=$4",

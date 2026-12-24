@@ -26,6 +26,7 @@ use crate::machine_protocol::workflow::{
     Response as MachineWorkflowResponse, TerminalReport,
 };
 use crate::store::NoticeDeliveryState;
+use crate::store::session_fence::{HAS_MOVED, NO_NEW_WORK};
 use crate::store::workflows::{
     AdmitWorkflow, AdmitWorkflowOutcome, SYNC_WAIT_LEASE_MS, SettleWorkflowTerminal,
     WorkflowCleanupState, WorkflowHandoffState, WorkflowRecord, WorkflowState,
@@ -669,6 +670,9 @@ async fn admit_start_workflow_record(
                 "session_not_found",
                 "parent session is missing or trashed",
             ));
+        }
+        AdmitWorkflowOutcome::ParentHasMoved => {
+            return Err(WorkflowError::new(HAS_MOVED, NO_NEW_WORK));
         }
         AdmitWorkflowOutcome::SessionConcurrencyLimit => {
             return Err(WorkflowError::new(

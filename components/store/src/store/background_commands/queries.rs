@@ -2,6 +2,7 @@
 //! and `background_command_notices`.
 
 use crate::store::observed_sql as sql;
+use crate::store::session_fence::{HAS_LEFT, HAS_MOVED, NO_NEW_WORK};
 use anyhow::Result;
 
 use super::rules::{CWD_MAX_BYTES, Counts, over_limit};
@@ -181,6 +182,18 @@ macro_rules! bg_impl {
                         code: "operation_conflict",
                         message: "operation ID was already used with different arguments"
                             .to_owned(),
+                    });
+                }
+
+                let left: bool = sql::query_scalar(HAS_LEFT)
+                    .bind(&req.session_id)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                if left {
+                    sql::rollback(tx).await?;
+                    return Ok(AdmitBackgroundCommandOutcome::Refused {
+                        code: HAS_MOVED,
+                        message: NO_NEW_WORK.to_owned(),
                     });
                 }
 

@@ -239,6 +239,9 @@ pub struct Notices {
     /// What the session still has to hear.
     #[serde(default)]
     pub owed: replaced::Owed,
+    /// Watches on their way to the sessions that took over.
+    #[serde(default)]
+    pub leaving: Vec<watches::Leaving>,
 }
 
 pub mod replaced;

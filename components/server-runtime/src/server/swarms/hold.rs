@@ -28,7 +28,8 @@ pub(super) async fn before(
         Ok(true) => Ok(Some(swarm.to_owned())),
         Ok(false) => Err(SwarmError::new(
             "session_not_found",
-            "the coordinator session is gone or in the Trash",
+            "the coordinator session is gone, in the Trash, or has moved to the new session \
+             store, which cannot open a swarm yet",
         )),
         Err(error) => {
             let error = format!("{error:#}");
