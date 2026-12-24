@@ -148,6 +148,15 @@ impl Scene {
         Self { controller, ..self }
     }
 
+    /// Stop, and give the moved session so many old rows of so many bytes.
+    pub(super) async fn filled(self, rows: i64, bytes: i64) -> Self {
+        self.controller.end(End::Release).await;
+        let path = self.directory.path();
+        crate::store::fixtures::fill_transcript(&path.join("matrix.sqlite"), MOVED, rows, bytes);
+        let controller = HubController::start_held(path, &self.machine, None, &self.gate).await;
+        Self { controller, ..self }
+    }
+
     pub(super) async fn taken(&self, session: &str) {
         let taken = async || self.machine.unread(session) == 0;
         for _ in 0..6_000 {

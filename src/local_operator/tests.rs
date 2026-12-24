@@ -137,3 +137,43 @@ fn installation_reconciliation_cli_requires_the_exact_fenced_identity() {
             if operation_id == "macbook-air-claude-code-3-1-30-converge"
     ));
 }
+
+#[test]
+fn transcripts_move_only_with_a_place() {
+    let request = |args: &[&str]| {
+        let args = ["operator", "transcript-moves"].iter().chain(args);
+        let cli = TestCli::try_parse_from(args).ok()?;
+        let OperatorCommand::TranscriptMoves {
+            to,
+            sessions,
+            count,
+            stop,
+        } = cli.args.command
+        else {
+            panic!("transcript-moves");
+        };
+        let (method, path, body, _) = transcript_moves(to, sessions, count, stop);
+        Some((method, path.join("/"), body))
+    };
+    let (get, post) = (reqwest::Method::GET, reqwest::Method::POST);
+    assert_eq!(request(&[]), Some((get, "transcript-moves".into(), None)));
+    let start = |body| Some((post.clone(), "transcript-moves/start".into(), Some(body)));
+    assert_eq!(
+        request(&["--to", "home", "--count", "3"]),
+        start(json!({"to": "home", "sessions": [], "count": 3}))
+    );
+    assert_eq!(
+        request(&["--to", "main", "--session", "a", "--session", "b"]),
+        start(json!({"to": "main", "sessions": ["a", "b"]}))
+    );
+    let stop = (post.clone(), "transcript-moves/stop".into(), None);
+    assert_eq!(request(&["--stop"]), Some(stop));
+    for wrong in [
+        &["--count", "3"][..],
+        &["--session", "a"],
+        &["--to", "home", "--stop"],
+        &["--to", "home", "--session", "a", "--count", "1"],
+    ] {
+        assert_eq!(request(wrong), None, "{wrong:?}");
+    }
+}

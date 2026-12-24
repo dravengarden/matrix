@@ -256,6 +256,21 @@ enum OperatorCommand {
         #[arg(long, requires = "domain")]
         accept: Option<String>,
     },
+    /// Show how the move of transcripts goes, begin one with --to, or --stop it.
+    TranscriptMoves {
+        /// `home`, or `main` for the way back.
+        #[arg(long)]
+        to: Option<String>,
+        /// Move these sessions, one after the other.
+        #[arg(long = "session", requires = "to", conflicts_with = "count")]
+        sessions: Vec<String>,
+        /// Move so many of those that can move, the smallest first.
+        #[arg(long, requires = "to")]
+        count: Option<usize>,
+        /// End the run after the session that it is moving.
+        #[arg(long, conflicts_with = "to")]
+        stop: bool,
+    },
     /// Read Machine runtime policies and the preferred AI Machine.
     ProjectPolicies,
     /// Adopt current bootstrap projects into Cowboy without changing their roots.
@@ -585,6 +600,12 @@ pub async fn run(args: OperatorArgs) -> Result<()> {
             None,
         ),
         OperatorCommand::HomeDomains { domain, to, accept } => home_domains(domain, to, accept),
+        OperatorCommand::TranscriptMoves {
+            to,
+            sessions,
+            count,
+            stop,
+        } => transcript_moves(to, sessions, count, stop),
         OperatorCommand::ProjectPolicies => (
             reqwest::Method::GET,
             vec!["project-policies".into()],
@@ -823,6 +844,30 @@ fn home_domains(domain: Option<String>, to: Option<String>, accept: Option<Strin
         body["accept"] = accept.into();
     }
     (reqwest::Method::POST, path, Some(body), None)
+}
+
+/// Without a place nothing begins to move.
+fn transcript_moves(
+    to: Option<String>,
+    sessions: Vec<String>,
+    count: Option<usize>,
+    stop: bool,
+) -> Request {
+    let path = |last: &str| vec!["transcript-moves".into(), last.into()];
+    match to {
+        Some(to) => {
+            let mut body = json!({"to": to, "sessions": sessions});
+            if let Some(count) = count {
+                body["count"] = count.into();
+            }
+            (reqwest::Method::POST, path("start"), Some(body), None)
+        }
+        None if stop => (reqwest::Method::POST, path("stop"), None, None),
+        None => {
+            let path = vec!["transcript-moves".into()];
+            (reqwest::Method::GET, path, None, None)
+        }
+    }
 }
 
 mod converge;

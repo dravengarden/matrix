@@ -12,6 +12,9 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail, ensure};
 use rusqlite::{Connection, OptionalExtension as _, params};
@@ -40,6 +43,56 @@ const STEP_BYTES: usize = 1024 * 1024;
 
 type Tx<'a> = CoreTx<'a, TranscriptTables>;
 
+/// Leaves the databases to everybody else between two steps of a copy, and can
+/// end it there.
+#[derive(Debug, Clone, Default)]
+pub struct Pace {
+    stop: Arc<AtomicBool>,
+    rests: bool,
+}
+
+/// Somebody stopped the copy. Nothing moved.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Stopped;
+
+impl std::fmt::Display for Stopped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the copy was stopped")
+    }
+}
+
+impl std::error::Error for Stopped {}
+
+impl Pace {
+    /// After each step rest as long as it took.
+    #[must_use]
+    pub fn resting() -> Self {
+        Self {
+            rests: true,
+            ..Self::default()
+        }
+    }
+
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Release);
+    }
+
+    #[must_use]
+    pub fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Acquire)
+    }
+
+    async fn rest(&self, began: Instant) -> Result<(), Stopped> {
+        if self.stopped() {
+            return Err(Stopped);
+        }
+        if self.rests {
+            tokio::time::sleep(began.elapsed().min(Duration::from_secs(1))).await;
+        }
+        Ok(())
+    }
+}
+
 /// Whether sessions may move at all: this release has to put the format in use,
 /// and the host has to refuse every release that cannot read it.
 #[derive(Debug, Clone)]
@@ -48,6 +101,7 @@ pub struct Gate {
     writes: &'static [u32],
     /// The Providers whose sessions may move.
     providers: &'static [&'static str],
+    pace: Pace,
 }
 
 impl Gate {
@@ -58,6 +112,7 @@ impl Gate {
             floor,
             writes: ledger_format::WRITES,
             providers: MOVABLE,
+            pace: Pace::default(),
         }
     }
 
@@ -68,6 +123,7 @@ impl Gate {
             floor,
             writes: &[TRANSCRIPTS],
             providers: MOVABLE,
+            pace: Pace::default(),
         }
     }
 
@@ -77,7 +133,20 @@ impl Gate {
         Self { providers, ..self }
     }
 
-    fn check(&self) -> Result<()> {
+    #[must_use]
+    pub fn paced(self, pace: Pace) -> Self {
+        Self { pace, ..self }
+    }
+
+    /// Whether a session with these Providers may move.
+    #[must_use]
+    pub fn admits(&self, providers: &[String]) -> bool {
+        staying(providers, self.providers).is_none()
+    }
+
+    /// # Errors
+    /// Says why this release, or this host, moves nothing.
+    pub fn check(&self) -> Result<()> {
         ensure!(
             self.writes.contains(&TRANSCRIPTS),
             "this release does not move transcripts"
@@ -178,6 +247,7 @@ async fn copy_rows(
     ledger.core(WriteClass::Command, begin).await?;
     let (mut copied, mut digest, mut from) = (Copied::default(), RowDigest::default(), 0);
     loop {
+        let began = Instant::now();
         let rows = store.transcript_rows(session_id, from, STEP_BYTES).await?;
         for row in &rows {
             digest.add(row.seq, row.at_ms, row.payload.as_bytes())?;
@@ -203,6 +273,7 @@ async fn copy_rows(
             break;
         };
         from = next;
+        gate.pace.rest(began).await?;
     }
     copied.end = from;
     (copied.rows, copied.digest) = digest.finish();

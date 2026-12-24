@@ -93,7 +93,12 @@ fn step(
 impl Returning {
     /// Copy the transcript, without any gate and while the session goes on.
     /// `None` when the ledger does not keep it.
-    pub async fn begin(store: &Store, ledger: &Ledger, session_id: &str) -> Result<Option<Self>> {
+    pub async fn begin(
+        pace: &Pace,
+        store: &Store,
+        ledger: &Ledger,
+        session_id: &str,
+    ) -> Result<Option<Self>> {
         if !super::moving::asks_moved(ledger, session_id).await? {
             return Ok(None);
         }
@@ -107,6 +112,7 @@ impl Returning {
         returning.ready().await?;
         let mut from = 0;
         loop {
+            let began = Instant::now();
             let (_, newer, next) = returning.step(from).await?;
             let rows: Vec<_> = newer.iter().map(|newer| newer.row.clone()).collect();
             store.renew_old_rows(session_id, from, next, &rows).await?;
@@ -115,6 +121,7 @@ impl Returning {
                 break;
             };
             from = next;
+            pace.rest(began).await?;
         }
         Ok(Some(returning))
     }
@@ -305,6 +312,14 @@ fn give_up(tx: &Tx<'_>, session_id: &str, next: u64) -> Result<()> {
 /// The sessions that the ledger has only a copy of, which nobody reads. While
 /// there is one, no image is collected.
 pub fn copies(db: &Connection) -> Result<Vec<String>> {
+    let installed: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='core_transcript_sessions')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !installed {
+        return Ok(Vec::new());
+    }
     let sql = "SELECT session_id FROM core_transcript_sessions WHERE importing ORDER BY session_id";
     let mut query = db.prepare(sql)?;
     let ids = query.query_map([], |row| row.get(0))?;
@@ -314,13 +329,15 @@ pub fn copies(db: &Connection) -> Result<Vec<String>> {
 /// Delete the copy that a move or a return left. Does nothing to a session that
 /// the ledger keeps. Repeating it does no harm; nobody may be moving the
 /// session.
-pub async fn drop_copy(ledger: &Ledger, session_id: &str) -> Result<()> {
+pub async fn drop_copy(pace: &Pace, ledger: &Ledger, session_id: &str) -> Result<()> {
     loop {
+        let began = Instant::now();
         let id = session_id.to_owned();
         let part = move |tx: &Tx<'_>| sqlite::drop_import(tx, &id, DROP_ROWS);
         let bytes = STEP_BYTES;
         if ledger.core(WriteClass::Background { bytes }, part).await? {
             return Ok(());
         }
+        pace.rest(began).await?;
     }
 }

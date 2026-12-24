@@ -51,7 +51,7 @@ pub struct PersistenceLifetime {
     // during normal quiescence. Keep its original producer alive until
     // explicit shutdown has signaled the writer.
     _writer_hub: Option<Hub>,
-    /// Only while sessions keep their transcripts in the ledger.
+    /// Only while sessions keep their transcripts in the ledger, or may.
     moved_output: Option<MovedOutput>,
 }
 
@@ -87,14 +87,14 @@ impl PersistenceLifetime {
         runtime_health: Arc<RuntimeHealth>,
         persistence_health: Arc<PersistenceHealth>,
     ) -> anyhow::Result<()> {
-        let lane = match store.moved_sessions().await?.is_empty() {
-            true => None,
-            false => {
-                let (moved, lane) = MovedOutput::new();
-                self.moved_output = Some(moved);
-                Some(lane)
-            }
-        };
+        let needed = !store.moved_sessions().await?.is_empty();
+        // A release that moves transcripts can need it at any time.
+        let may_move = crate::ledger_format::WRITES.contains(&crate::ledger_format::TRANSCRIPTS);
+        let lane = (needed || may_move).then(|| {
+            let (moved, lane) = MovedOutput::new(needed);
+            self.moved_output = Some(moved);
+            lane
+        });
         // Before the first client, and before the sessions are restored.
         tokio::spawn(hub.show_stored_rows_only());
         let writer = WriterWork::new(

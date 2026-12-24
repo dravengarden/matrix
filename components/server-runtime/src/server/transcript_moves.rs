@@ -1,5 +1,5 @@
-//! Moving the transcripts of sessions into the ledger while the Controller
-//! serves them.
+//! Moving the transcripts of sessions into the ledger, and back, while the
+//! Controller serves them.
 //!
 //! Everything that takes long happens beside the session. Under its advance gate
 //! only the rows since then are copied, so its worker waits for a moment, and
@@ -14,11 +14,14 @@ use tokio::time::timeout;
 
 use super::now_ms;
 use crate::actor_ledger::Ledger;
-use crate::core::Hub;
+use crate::core::{Aside, Hub, OpenRows};
 use crate::runtime_router::RuntimeRouter;
 use crate::store::Store;
-use crate::transcript::import::{Gate, Handover, Moving, Unsealed};
+use crate::transcript::import::{Gate, Handover, Moving, Pace, Returning, Unsealed};
 use crate::transcript::position::Position;
+
+mod service;
+pub use service::{Request, TranscriptMoves};
 
 /// How long a move waits for an event that is being projected.
 const GATE: Duration = Duration::from_secs(2);
@@ -26,6 +29,8 @@ const GATE: Duration = Duration::from_secs(2);
 const ROWS: Duration = Duration::from_secs(2);
 /// What may be left to copy under the gate, in bytes.
 const AT_GATE: usize = 256 * 1024;
+/// What the Machine has and the Hub has projected: each worker's last event.
+type Positions = Vec<(String, u64)>;
 /// How often a move copies what came meanwhile before it gives up.
 const ROUNDS: usize = 3;
 
@@ -37,16 +42,20 @@ pub enum Outcome {
         /// How long the session's worker had to wait.
         gated: Duration,
     },
-    /// It was there already.
+    /// The transcript is where it should go.
     Already,
     /// It stays for now. Try again when this reason is gone.
     Waits(&'static str),
 }
 
-enum Round {
+enum Round<T> {
     Over(Outcome),
     /// Too much is new. Copy it without the gate.
-    Behind(Moving),
+    Behind(T),
+}
+
+fn waits<T>(reason: &'static str) -> Round<T> {
+    Round::Over(Outcome::Waits(reason))
 }
 
 pub struct Mover {
@@ -59,7 +68,7 @@ pub struct Mover {
 
 impl Mover {
     /// The last event of each worker that the Hub has projected.
-    fn positions(&self, id: &str) -> Result<Vec<(String, u64)>, &'static str> {
+    fn positions(&self, id: &str) -> Result<Positions, &'static str> {
         if let Some(reason) = self.hub.handover_refusal(id) {
             return Err(reason);
         }
@@ -73,12 +82,12 @@ impl Mover {
     /// # Errors
     /// The session stays in the main Store. Only after [`Unsealed::Unknown`]
     /// nobody knows, and then the Hub holds it.
-    pub async fn to_ledger(&self, id: &str) -> anyhow::Result<Outcome> {
+    pub async fn to_ledger(&self, id: &str, pace: &Pace) -> anyhow::Result<Outcome> {
         if let Err(reason) = self.positions(id) {
             return Ok(Outcome::Waits(reason));
         }
         self.store.backfill_subagent_anchors(id).await?;
-        let moving = Moving::begin(&self.gate, &self.store, &self.ledger, id).await?;
+        let moving = Moving::begin(&self.gate.clone().paced(pace.clone()), &self.store, &self.ledger, id).await?;
         let Some(mut moving) = moving else {
             return Ok(Outcome::Already);
         };
@@ -92,25 +101,63 @@ impl Mover {
         Ok(Outcome::Waits("too_much_output"))
     }
 
-    async fn under_gate(&self, id: &str, mut moving: Moving) -> anyhow::Result<Round> {
-        let waits = |reason| Ok(Round::Over(Outcome::Waits(reason)));
+    /// Give one session back to the main Store.
+    ///
+    /// # Errors
+    /// As for [`Self::to_ledger`]; the session stays in the ledger.
+    pub async fn to_main(&self, id: &str, pace: &Pace) -> anyhow::Result<Outcome> {
+        if let Err(reason) = self.positions(id) {
+            return Ok(Outcome::Waits(reason));
+        }
+        let returning = Returning::begin(pace, &self.store, &self.ledger, id).await?;
+        let Some(mut returning) = returning else {
+            return Ok(Outcome::Already);
+        };
+        for _ in 0..ROUNDS {
+            returning.catch_up(None).await?;
+            match self.back_under_gate(id, returning).await? {
+                Round::Over(outcome) => return Ok(outcome),
+                Round::Behind(left) => returning = left,
+            }
+        }
+        Ok(Outcome::Waits("too_much_output"))
+    }
+
+    /// Everything of the session is stored where it is kept now, and what comes
+    /// is set aside. Dropped before the ledger decides, that changes nothing.
+    async fn quiet(&self, id: &str) -> anyhow::Result<Result<Quiet, &'static str>> {
+        let positions = match self.positions(id) {
+            Ok(positions) => positions,
+            Err(reason) => return Ok(Err(reason)),
+        };
+        let mut aside = self.hub.set_output_aside(id).context("no store queue")?;
+        let Ok(Some(open_rows)) = timeout(ROWS, aside.stored()).await else {
+            return Ok(Err("rows_not_stored"));
+        };
+        Ok(Ok(Quiet {
+            aside,
+            positions,
+            open_rows,
+        }))
+    }
+
+    async fn under_gate(&self, id: &str, mut moving: Moving) -> anyhow::Result<Round<Moving>> {
         // No Clear, deletion or change of the agent begins from here on.
         let Ok(_lifecycle) = self.hub.reserve_execution_maintenance(id) else {
-            return waits("changing");
+            return Ok(waits("changing"));
         };
         let gate = self.hub.agent_advance_gate(id);
         let Ok(_projection) = timeout(GATE, gate.lock()).await else {
-            return waits("busy");
+            return Ok(waits("busy"));
         };
         let started = Instant::now();
-        let positions = match self.positions(id) {
-            Ok(positions) => positions,
-            Err(reason) => return waits(reason),
-        };
-        // Dropped before the ledger decides, it changes nothing.
-        let mut aside = self.hub.set_output_aside(id).context("no store queue")?;
-        let Ok(Some(open_rows)) = timeout(ROWS, aside.stored()).await else {
-            return waits("rows_not_stored");
+        let Quiet {
+            mut aside,
+            positions,
+            open_rows,
+        } = match self.quiet(id).await? {
+            Ok(quiet) => quiet,
+            Err(reason) => return Ok(waits(reason)),
         };
         if !moving.catch_up(Some(AT_GATE)).await? {
             return Ok(Round::Behind(moving));
@@ -135,6 +182,55 @@ impl Mover {
             Err(unknown) => Err(unknown.into()),
         }
     }
+
+    async fn back_under_gate(
+        &self,
+        id: &str,
+        mut returning: Returning,
+    ) -> anyhow::Result<Round<Returning>> {
+        let Ok(_lifecycle) = self.hub.reserve_execution_maintenance(id) else {
+            return Ok(waits("changing"));
+        };
+        let gate = self.hub.agent_advance_gate(id);
+        let Ok(_projection) = timeout(GATE, gate.lock()).await else {
+            return Ok(waits("busy"));
+        };
+        let started = Instant::now();
+        // The ledger has the rows then, and the main Store their effects.
+        let mut aside = match self.quiet(id).await? {
+            Ok(quiet) => quiet.aside,
+            Err(reason) => return Ok(waits(reason)),
+        };
+        if !returning.catch_up(Some(AT_GATE)).await? {
+            return Ok(Round::Behind(returning));
+        }
+        aside.deciding();
+        match returning.settle().await {
+            Ok(returned) => {
+                aside.to_main(returned.freeze_floor);
+                // The Hub acknowledges the worker's events again.
+                let machine = self.hub.session_machine_id(id);
+                if let Some(machine) = machine.and_then(|id| self.machines.runtime(&id)) {
+                    machine.output_stored();
+                }
+                Ok(Round::Over(Outcome::Moved {
+                    rows: returned.rows,
+                    gated: started.elapsed(),
+                }))
+            }
+            Err(Unsealed::Kept(error)) => {
+                aside.back();
+                Err(error)
+            }
+            Err(unknown) => Err(unknown.into()),
+        }
+    }
+}
+
+struct Quiet {
+    aside: Aside,
+    positions: Positions,
+    open_rows: OpenRows,
 }
 
 fn position((worker_epoch, durable): &(String, u64)) -> Position {

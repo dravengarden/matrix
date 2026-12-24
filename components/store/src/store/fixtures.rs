@@ -355,6 +355,27 @@ impl SqliteMainContention {
     }
 }
 
+/// Give a session of a closed Store so many more rows of about so many bytes.
+pub fn fill_transcript(file: &std::path::Path, id: &str, rows: i64, bytes: i64) {
+    let db = rusqlite::Connection::open(file).unwrap();
+    db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+    db.execute(
+        "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i+1<?2)
+         INSERT INTO events(session_id,seq,ts_ms,payload)
+         SELECT id,next_seq+i,1,json_object('kind','update','update',json_object(
+             'sessionUpdate','agent_thought_chunk',
+             'content',json_object('type','text','text',hex(randomblob(?3/2)))))
+         FROM sessions,n WHERE id=?1",
+        rusqlite::params![id, rows, bytes],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE sessions SET next_seq=next_seq+?2 WHERE id=?1",
+        rusqlite::params![id, rows],
+    )
+    .unwrap();
+}
+
 /// A Home ledger that keeps transcripts, as a later release will use it.
 pub struct TranscriptHome {
     pub ledger: crate::actor_ledger::Ledger,

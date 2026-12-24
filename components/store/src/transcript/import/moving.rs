@@ -6,7 +6,6 @@
 //! new ones are left.
 
 use std::collections::BTreeSet;
-use std::time::Duration;
 
 use super::*;
 use crate::store::transcript_watch::Watch;
@@ -172,6 +171,7 @@ impl Moving {
     async fn compare(&mut self) -> Result<()> {
         let mut from = 0;
         while from < self.copied.end {
+            let began = Instant::now();
             let mut rows = self
                 .store
                 .transcript_rows(&self.session_id, from, STEP_BYTES)
@@ -193,6 +193,7 @@ impl Moving {
             let (projection, differ) = read(&self.ledger, work).await?;
             self.projection = projection;
             self.again.extend(differ);
+            self.gate.pace.rest(began).await?;
         }
         Ok(())
     }

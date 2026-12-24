@@ -1000,6 +1000,10 @@ async fn serve_axum(
     let home = open_home_service(home_config.as_deref(), &state).await?;
     lifetime.connect_ledger(home.as_deref(), &state).await;
     let home_domains = start_home_actors(home.as_deref(), &state, home_files).await;
+    let transcript_moves = home_domains.as_ref().and_then(|domains| {
+        let (ledger, floor) = domains.ledger();
+        transcript_moves::TranscriptMoves::new(&state, ledger, floor)
+    });
     agents::policy::install(&state);
     agents::startup(&state).await;
     provider_accounts::browser::install_observer(&state.accounts);
@@ -1083,7 +1087,12 @@ async fn serve_axum(
     startup_phases::finish("routes");
 
     #[cfg(unix)]
-    let local_operator = local_operator::start(&data_dir, Arc::clone(&state), home_domains)?;
+    let local_operator = local_operator::start(
+        &data_dir,
+        Arc::clone(&state),
+        home_domains,
+        transcript_moves.clone(),
+    )?;
 
     lifetime.spawn_native_gc(&state)?;
     // Start retention only once the HTTP/WS listener exists. Its first sweep
@@ -1116,6 +1125,10 @@ async fn serve_axum(
     .context("axum serve");
     if home.is_some() {
         library::settle(state.store.as_ref(), &state.hub).await;
+    }
+    // It writes to the ledger.
+    if let Some(moves) = &transcript_moves {
+        moves.shutdown().await;
     }
     if let Some(home) = home
         && let Err(error) = home.shutdown().await

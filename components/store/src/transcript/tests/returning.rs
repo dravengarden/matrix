@@ -12,7 +12,7 @@ use crate::model::Envelope;
 use crate::store::Store;
 use crate::store::fixtures::{SqliteWriteLatch, TranscriptHome, session};
 use crate::store::transcripts::Find;
-use crate::transcript::import::{Returned, Returning, Unsealed, copies, drop_copy, is_moved};
+use crate::transcript::import::{Pace, Returned, Returning, Unsealed, copies, drop_copy, is_moved};
 use crate::transcript::sqlite;
 use crate::transcript::writer::Change;
 use crate::transcript_anchors::{SUBAGENT_UPDATE, anchor_key};
@@ -84,7 +84,7 @@ impl World {
     }
 
     async fn begin(&self) -> Returning {
-        let returning = Returning::begin(self.store(), &self.home.ledger, PARENT).await;
+        let returning = Returning::begin(&Pace::default(), self.store(), &self.home.ledger, PARENT).await;
         returning.unwrap().unwrap()
     }
 
@@ -143,7 +143,7 @@ async fn a_transcript_comes_back_with_the_rows_that_came_later() {
         anchored
     );
     assert_eq!(world.marks().await, [RETURNED]);
-    let again = Returning::begin(world.store(), &world.home.ledger, PARENT).await;
+    let again = Returning::begin(&Pace::default(), world.store(), &world.home.ledger, PARENT).await;
     assert!(again.unwrap().is_none());
 
     // What the ledger still has goes, and the collector of images works then.
@@ -151,7 +151,7 @@ async fn a_transcript_comes_back_with_the_rows_that_came_later() {
     assert_eq!(ledger.read(copies).unwrap(), [PARENT]);
     assert!(ledger.read(sqlite::images).is_err());
     for _ in 0..2 {
-        drop_copy(ledger, PARENT).await.unwrap();
+        drop_copy(&Pace::default(), ledger, PARENT).await.unwrap();
         for table in ["core_transcript_sessions", "core_transcript_rows", "core_objects"] {
             let rows = world.home.pairs(&format!("SELECT '', count(*)||'' FROM {table}"));
             assert_eq!(rows[0].1, "0", "{table}");
@@ -175,7 +175,7 @@ async fn a_transcript_comes_back_with_the_rows_that_came_later() {
     assert_eq!(world.marks().await, [MOVED]);
     assert_eq!(world.shown().await, before);
     // Dropping a copy does nothing to a session that the ledger keeps.
-    drop_copy(ledger, PARENT).await.unwrap();
+    drop_copy(&Pace::default(), ledger, PARENT).await.unwrap();
     assert_eq!(world.shown().await, before);
 }
 
@@ -270,7 +270,7 @@ async fn forks_show_the_same_rows_after_a_return() {
     let before = shown().await;
     assert_eq!(world.give_back().await.unwrap().freeze_floor, 9);
     assert_eq!(shown().await, before);
-    drop_copy(&world.home.ledger, PARENT).await.unwrap();
+    drop_copy(&Pace::default(), &world.home.ledger, PARENT).await.unwrap();
     assert_eq!(shown().await, before);
 
     // The fork comes back alone: its parent keeps the rows for it.
@@ -281,9 +281,9 @@ async fn forks_show_the_same_rows_after_a_return() {
     store.upsert_lineage_edge(&edge("fork", 9)).await.unwrap();
     world.home.take(store, "fork", &[]).await;
     let ledger = &world.home.ledger;
-    let returning = Returning::begin(store, ledger, "fork").await.unwrap();
+    let returning = Returning::begin(&Pace::default(), store, ledger, "fork").await.unwrap();
     returning.unwrap().settle().await.unwrap();
-    drop_copy(ledger, "fork").await.unwrap();
+    drop_copy(&Pace::default(), ledger, "fork").await.unwrap();
     let holds = "SELECT session_id, fork_id FROM core_transcript_forks";
     let hold = (PARENT.to_owned(), "fork".to_owned());
     assert_eq!(world.home.pairs(holds), [hold]);
@@ -296,7 +296,7 @@ async fn a_clear_comes_first_and_its_rows_stay_with_their_fork() {
     let store = world.store();
     let clear = store.clear_conversation(PARENT, 0, None, None, None);
     clear.await.unwrap();
-    let pending = Returning::begin(store, &world.home.ledger, PARENT).await;
+    let pending = Returning::begin(&Pace::default(), store, &world.home.ledger, PARENT).await;
     let pending = pending.err().unwrap();
     assert!(format!("{pending:#}").contains("being cleared"));
     assert!(world.home.change(PARENT, Change::Clear { from: NEXT }).await);
