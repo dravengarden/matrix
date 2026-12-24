@@ -1,6 +1,6 @@
 //! The steps of a move. The commit in the ledger decides; before it the Hub
 //! has the session, after it the actor.
-use std::time::Duration;
+use std::{sync::OnceLock, time::Duration};
 
 use anyhow::{Context as _, Result, ensure};
 use matrix_codeact_runtime::bluegreen_pool::PoolBackend;
@@ -9,7 +9,7 @@ use super::{Import, Move, Refusal, Stays, back, build};
 use crate::{
     actor_ledger::{Connection, LocalCas},
     actor_runtime::{ActorPackExecutor, ActorRuntimeHost},
-    core::{Hub, Leaving, Returning, SessionMeta},
+    core::{Hub, Leaving, Returning, SessionMark, SessionMeta},
     prompt_origin::PromptDispatchRecord,
     runtime_router::RuntimeRouter,
     runtime_wire::WorkerState,
@@ -197,18 +197,19 @@ impl<B: PoolBackend, E: ActorPackExecutor> Moves<'_, B, E> {
     /// [`Stays`] and most others leave the session with the Hub.
     pub async fn to_actor(&self, session: &str) -> Result<()> {
         let fenced = self.fence(session).await?;
-        let number = self
-            .host
-            .ledger()
-            .read(|db| session_import::moved_before(db, session));
-        let done = match number {
-            Ok(before) => self.commit(session, &fenced, before + 1).await,
-            Err(error) => Err(error),
-        };
-        if self.settle(session)? {
-            return Ok(());
+        self.hub.mark_session(session, SessionMark::Moving);
+        let commit = |generation| self.commit(session, &fenced, generation);
+        let ledger = self.host.ledger();
+        let done = self.store.move_session(ledger, session, commit).await;
+        let moved = self.settle(session)?;
+        match (&done, moved) {
+            (Ok(()), _) => self.hub.mark_session(session, SessionMark::Moved),
+            // The mark in the main Store may still say that it moves, so the
+            // actor has to wait.
+            (Err(_), true) => {}
+            (Err(_), false) => self.hub.unmark_session(session),
         }
-        done.and_then(|()| anyhow::bail!("the commit did not move the session"))
+        done
     }
 
     fn state(&self, session: &str) -> Result<State> {
@@ -283,16 +284,30 @@ impl<B: PoolBackend, E: ActorPackExecutor> Moves<'_, B, E> {
     }
 
     /// # Errors
-    /// The actor still has the session.
+    /// The actor still has the session, or nobody may act for it before the next
+    /// start.
     pub async fn to_hub(&self, session: &str) -> Result<()> {
-        let (state, back) = self.export(session).await?;
-        let done = self.hand_over(session, &state).await;
+        let exported = OnceLock::new();
+        let export = async {
+            let written = self.export(session).await?;
+            ensure!(exported.set(written).is_ok(), "the export ran twice");
+            Ok(())
+        };
+        let commit = async {
+            let (state, _) = exported.get().context("nothing was exported")?;
+            self.hand_over(session, state).await
+        };
         let ledger = self.host.ledger();
-        if ledger.read(|db| rows::generation(db, session))?.is_none() {
-            self.show_returned(session, &state, back);
-            return Ok(());
+        let done = (self.store.return_session(ledger, session, export, commit)).await;
+        if done.is_err() && ledger.read(|db| rows::generation(db, session))?.is_none() {
+            // The main Store still has the mark, so the Hub cannot write either.
+            self.hub.mark_session(session, SessionMark::Moving);
         }
-        done.and_then(|()| anyhow::bail!("the commit did not return the session"))
+        done?;
+        let (state, back) = exported.into_inner().context("nothing was exported")?;
+        self.show_returned(session, &state, back);
+        self.hub.unmark_session(session);
+        Ok(())
     }
 }
 

@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Result, ensure};
-use rusqlite::{OptionalExtension as _, params};
+use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -438,18 +438,6 @@ pub struct Ids {
 pub struct Echo {
     pub cmid: String,
     pub at_ms: i64,
-}
-
-/// How often the session has moved to an actor.
-///
-/// # Errors
-/// Fails if the ledger cannot be read.
-pub fn moved_before(db: &Connection, session: &str) -> Result<u64> {
-    let query = "SELECT generation FROM core_session_owners WHERE session_id=?";
-    let found = db
-        .query_row(query, [session], |row| row.get(0))
-        .optional()?;
-    Ok(found.unwrap_or(0))
 }
 
 /// The message IDs in a transcript of the ledger, oldest first.

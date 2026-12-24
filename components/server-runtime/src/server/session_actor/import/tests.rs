@@ -237,12 +237,14 @@ impl Desk {
         }
     }
 
-    /// Without the time of the last change, which every write sets.
+    /// Without the mark of the move, and without the time of the last change,
+    /// which every write sets.
     pub async fn main_of(&self, session: &str) -> StoredSession {
         self.flushed().await;
         let stored = self.store.stored_session(session).await;
         let mut stored = stored.unwrap().unwrap();
         stored.columns.remove("updated_at_ms");
+        stored.settings.remove(crate::session_import::MARK);
         stored
     }
 

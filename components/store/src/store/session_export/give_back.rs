@@ -6,6 +6,7 @@ use serde_json::Value;
 
 use super::{Dispatch, Store, StoredSession, Transfer, read, sql};
 use crate::model::QueuedMessage;
+use crate::store::session_fence;
 
 /// What the main Store gets. Everything else in it is current: the Hub went on
 /// writing it.
@@ -78,6 +79,7 @@ impl Store {
     pub async fn give_back_session(&self, session: &str, back: &Back) -> Result<StoredSession> {
         let db = self.session_source()?;
         let mut tx = sql::begin(&db.pool).await?;
+        let mark = session_fence::open(&mut tx, session).await?;
         let preferences = (back.config_preferences.as_ref()).map(Value::to_string);
         let changed = sql::query(
             "UPDATE sessions SET queue=$2, drafts=$3, title=coalesce($4,title),
@@ -142,6 +144,7 @@ impl Store {
         let stored = read(&mut tx, session).await?;
         let stored = stored.context("the session is gone")?;
         back.check(&stored)?;
+        session_fence::close(&mut tx, session, &mark).await?;
         sql::commit(tx).await?;
         Ok(stored)
     }
