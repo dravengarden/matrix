@@ -24,6 +24,7 @@ use crate::{
             BackgroundCleanupState, BackgroundCommandRecord as Record,
             completion_id_for_bg_command,
         },
+        session_fence::{HAS_MOVED, NOBODY_HAS_IT},
     },
 };
 
@@ -63,6 +64,19 @@ pub(super) async fn admit(
         follow_soon(state, &session, &id);
     }
     outcome
+}
+
+/// Nobody has the session, so only a command that is there already is an answer. The
+/// fence alone does not do: while every session is held, its mark can be missing.
+pub(super) async fn known(store: &Store, new: AdmitBackgroundCommand) -> Result<Outcome> {
+    let known = store.background_command_by_operation(&new.session_id, &new.operation_id);
+    if known.await?.is_some() {
+        return store.admit_background_command(new).await;
+    }
+    Ok(Outcome::Refused {
+        code: HAS_MOVED,
+        message: NOBODY_HAS_IT.to_owned(),
+    })
 }
 
 async fn begin(state: &AppState, store: &Store, new: AdmitBackgroundCommand) -> Result<Outcome> {

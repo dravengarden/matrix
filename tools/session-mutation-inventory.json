@@ -384,7 +384,7 @@
     "ordering:pending_commit_lock": 2
   },
   "components/server-runtime/src/server/background_commands/leased.rs": {
-    "call:admit_background_command": 1,
+    "call:admit_background_command": 2,
     "call:admit_leased_background_command": 1,
     "call:settle_background_command": 1
   },

@@ -76,12 +76,14 @@ fn note(state: &AppState, root: &str, trashed_at_ms: i64, reason: Option<String>
 async fn run(state: &Arc<AppState>, root: &str, members: &[String]) {
     let at = trashed_at_ms(state, root);
     let ready = async {
-        back(state, members).await?;
-        passing::drain(state, members).await
+        if back(state, root, at, members).await? {
+            passing::drain(state, members).await?;
+        }
+        Ok(())
     };
     let done = match ready.await {
         // It may have been restored meanwhile, and then it stays.
-        Ok(()) if state.hub.session_info(root).is_some() && trashed_at_ms(state, root) == at => {
+        Ok(()) if is_still_there(state, root, at) => {
             let done = session_trash::delete_returned(state, root, at);
             passing::purged(state, members);
             done
@@ -106,16 +108,27 @@ async fn run(state: &Arc<AppState>, root: &str, members: &[String]) {
     }
     let told = match at {
         Some(_) => "This session stays in the Trash for now, and Matrix tries again to delete it.",
-        None => "This session was not deleted. Nothing was changed.",
+        None => "This session was not deleted.",
     };
     state
         .hub
         .broadcast_error(Some(root.to_owned()), format!("{told} ({reason})"));
 }
 
-async fn back(state: &Arc<AppState>, members: &[String]) -> Result<(), String> {
+/// Nobody has restored or deleted it since `at`.
+fn is_still_there(state: &AppState, root: &str, at: Option<i64>) -> bool {
+    state.hub.session_info(root).is_some() && trashed_at_ms(state, root) == at
+}
+
+/// Whether the deletion of `root` goes on. Not when somebody has restored it.
+pub(in crate::server) async fn back(
+    state: &Arc<AppState>,
+    root: &str,
+    at: Option<i64>,
+    members: &[String],
+) -> Result<bool, String> {
     if !members.iter().any(|id| state.hub.is_actor_session(id)) {
-        return Ok(());
+        return Ok(true);
     }
     let returns = state.session_maintenance.returns.get();
     let returns = returns.ok_or("the actors of sessions do not run")?;
@@ -125,6 +138,10 @@ async fn back(state: &Arc<AppState>, members: &[String]) -> Result<(), String> {
         // Only when nothing else keeps it, so that a refused deletion stops nothing.
         let work = |reason: &String| matches!(reason.as_str(), "work" | "watch" | "notice");
         if !reasons.is_empty() && reasons.iter().all(work) {
+            // The return can take a while, and the owner may want to keep it now.
+            if !is_still_there(state, root, at) {
+                return Ok(false);
+            }
             watches::give_up(state, member).await.map_err(said)?;
             leased::give_up(state, member).await.map_err(said)?;
             reasons = returns.give_back(state, member).await.map_err(said)?;
@@ -133,7 +150,7 @@ async fn back(state: &Arc<AppState>, members: &[String]) -> Result<(), String> {
             return Err(reasons.join(", "));
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 /// A round of the Trash.
