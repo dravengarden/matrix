@@ -122,6 +122,61 @@ impl Turn<'_> {
         Ok(())
     }
 
+    pub(super) fn submit_first(
+        &mut self,
+        new: New,
+        origin: Option<Origin>,
+        by: Origin,
+        now: bool,
+    ) -> Done {
+        if self.s.identity.managed || self.s.identity.automated {
+            return Err(Refusal::Controlled);
+        }
+        self.refuse_trashed()?;
+        if let Some(cmid) = new.cmid.clone()
+            && self.accepted(&cmid)
+        {
+            self.events.push(Event::Duplicate { cmid });
+            return Ok(());
+        }
+        let owner = origin.as_ref().is_some_and(Origin::is_owner) && by.is_owner();
+        self.put(&new.id);
+        let item = Item {
+            id: new.id,
+            cmid: new.cmid,
+            kind: new.kind,
+            origin,
+            by: Some(by.clone()),
+            schedule: None,
+            request: None,
+        };
+        let admission = queue::Admission {
+            wired: self.facts.open,
+            front: true,
+            forced: true,
+        };
+        let cmid = item.cmid.as_deref();
+        let allowed = self.facts.context.allows(cmid);
+        let (gate, queued) = (self.s.gate(self.facts.unread), self.s.queue_facts());
+        let placed = queue::place(gate, queued, admission, || allowed);
+        if placed == queue::Placement::Direct {
+            self.send(item, by, true);
+        } else {
+            let id = item.id.clone();
+            self.s.queue.insert(0, item);
+            self.settle_requests();
+            let runs = matches!(self.s.status, Status::Busy | Status::Starting);
+            if now && !(runs && allowed) {
+                let requested = queue::Drain::Requested;
+                self.drain(requested, true, Some(&id), Some(&by), None);
+            }
+        }
+        if owner {
+            self.owner_turn();
+        }
+        Ok(())
+    }
+
     fn accepted(&self, cmid: &str) -> bool {
         self.facts.knows(cmid)
             || has_cmid(&self.s.queue, cmid)

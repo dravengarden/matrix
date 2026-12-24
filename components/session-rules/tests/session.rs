@@ -46,6 +46,15 @@ fn submit(id: &str) -> Command {
     }
 }
 
+fn first(id: &str, now: bool) -> Command {
+    Command::SubmitFirst {
+        new: new(id),
+        origin: Some(Origin::Owner),
+        by: Origin::Owner,
+        now,
+    }
+}
+
 fn after(commands: impl IntoIterator<Item = Command>) -> State {
     let mut state = State::new(Identity::default(), Status::Running);
     for command in commands {
@@ -518,8 +527,9 @@ fn command(state: &State, n: usize, what: u8, pick: usize) -> Command {
     let epoch = state.flight.epoch;
     let by = Origin::Owner;
     let id = format!("n{n}");
-    match what % 32 {
+    match what % 33 {
         0..=4 => submit(&id),
+        32 => first(&id, pick % 2 == 0),
         5 => Command::EditQueued {
             id: any(&queue),
             text: Text::Given,
@@ -669,6 +679,53 @@ proptest! {
             prop_assert_eq!(&ids.into_iter().collect::<HashSet<_>>(), &texts);
         }
     }
+}
+
+/// Such a prompt goes past what waits and through a pause, but never past a
+/// prompt on its way, and never twice.
+#[test]
+fn a_prompt_for_the_front_leaves_first_and_only_when_nothing_is_on_its_way() {
+    let paused = after([Command::Pause { on: true }, submit("a")]);
+    let sent = decide(&paused, first("b", true)).unwrap();
+    assert_eq!(sends(&sent), 1);
+    let waits = |state: &State| -> Vec<_> {
+        let ids = state.queue.iter().map(|item| item.id.clone());
+        ids.collect()
+    };
+    assert_eq!(waits(&sent.state), ["a"]);
+    // The first is still leaving.
+    let held = decide(&sent.state, first("c", true)).unwrap();
+    assert_eq!(
+        (sends(&held), waits(&held.state)),
+        (0, vec!["c".into(), "a".into()])
+    );
+    // The same message ID again.
+    let New { cmid, .. } = new("c");
+    let mut again = new("d");
+    again.cmid.clone_from(&cmid);
+    let command = Command::SubmitFirst {
+        new: again,
+        origin: Some(Origin::Owner),
+        by: Origin::Owner,
+        now: true,
+    };
+    let repeated = decide(&held.state, command).unwrap();
+    let cmid = cmid.unwrap();
+    assert_eq!(repeated.events, [Event::Duplicate { cmid }]);
+    assert_eq!(repeated.state, held.state);
+}
+
+/// Who opened the editor closes only its own.
+#[test]
+fn an_editor_hears_its_number() {
+    let state = after([Command::Pause { on: true }, submit("a")]);
+    let edit = Command::Edit {
+        id: Some("a".to_owned()),
+        token: None,
+    };
+    let open = decide(&state, edit).unwrap();
+    let epoch = open.state.editing_epoch;
+    assert_eq!(open.events, [Event::Editing { epoch }]);
 }
 
 /// The Hub tries a prompt again only while a wait explains why it came back.

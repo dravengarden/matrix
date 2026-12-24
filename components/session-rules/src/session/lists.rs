@@ -488,11 +488,16 @@ impl Turn<'_> {
     }
 
     pub(super) fn edit(&mut self, id: Option<String>, token: Option<String>) -> Done {
-        if id.is_some() {
+        let holds = id.is_some();
+        if holds {
             self.refuse_trashed()?;
         }
         self.s.editing = id.map(|id| Editor { id, token });
         self.editing_changed();
+        if holds {
+            let epoch = self.s.editing_epoch;
+            self.events.push(Event::Editing { epoch });
+        }
         Ok(())
     }
 

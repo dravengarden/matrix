@@ -211,6 +211,14 @@ pub enum Command {
         /// Given by the call or run that owns the conversation.
         managed: bool,
     },
+    /// Put a new prompt first, whatever waits. It may leave through a pause.
+    SubmitFirst {
+        new: New,
+        origin: Option<Origin>,
+        by: Origin,
+        /// Send it at once if no turn runs. The caller stops one that does.
+        now: bool,
+    },
     EditQueued {
         id: String,
         text: Text,
@@ -436,6 +444,8 @@ pub enum Event {
     Parked { id: String },
     /// Scheduled drafts came due in the Trash. They are ordinary drafts now.
     TimersMissed,
+    /// Whoever holds an item for editing gives it back with this number.
+    Editing { epoch: u64 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -552,6 +562,12 @@ impl Turn<'_> {
                 front,
                 managed,
             } => self.submit(new, origin, by, front, managed),
+            Command::SubmitFirst {
+                new,
+                origin,
+                by,
+                now,
+            } => self.submit_first(new, origin, by, now),
             Command::EditQueued { id, text, by } => self.edit_queued(&id, text, by),
             Command::RemoveQueued { id } => self.remove_queued(&id),
             Command::CancelQueued { cmid } => self.cancel_queued(&cmid),
