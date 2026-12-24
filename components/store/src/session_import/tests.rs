@@ -368,6 +368,26 @@ async fn each_open_row_refuses_by_its_name() {
     assert_eq!(refusals(&stored), [Refusal::Provider]);
 }
 
+/// Only Codex, whatever transcripts may move. Another Provider needs a decision of
+/// its own.
+#[tokio::test]
+async fn only_sessions_of_codex_may_move() {
+    assert_eq!(PROVIDERS, ["codex"]);
+    let main = Main::new().await;
+    let mut stored = main.read().await;
+    for (provider, refused) in [
+        ("codex", false),
+        ("antigravity", true),
+        ("claude-code", true),
+        ("claude-deepseek", true),
+        ("matrix-pi-anthropic", true),
+    ] {
+        stored.providers = vec![provider.to_owned()];
+        let expected: &[Refusal] = if refused { &[Refusal::Provider] } else { &[] };
+        assert_eq!(refusals(&stored), expected, "{provider}");
+    }
+}
+
 #[tokio::test]
 async fn a_first_message_that_waits_for_its_agent_refuses() {
     let main = Main::new().await;
