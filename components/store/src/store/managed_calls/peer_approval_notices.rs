@@ -13,6 +13,8 @@ use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
 use crate::agent_model::{APPROVAL_NOTICE_PREFIX, NoticeKind, PEER_NOTICE_PREFIX};
 use crate::model::QueuedMessage;
 use crate::prompt_origin::DeliveryOrigin;
+use crate::store::ledger_place::from_place;
+use crate::store::notices::{ledger::NoticeTables, reads as rows, watches::WatchTables};
 use crate::store::observed_sql as sql;
 use anyhow::{Context as _, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -43,7 +45,7 @@ impl PeerNoticeKind {
         }
     }
 
-    fn parse(raw: &str) -> Result<Self> {
+    pub(in crate::store) fn parse(raw: &str) -> Result<Self> {
         Ok(match raw {
             "single" => Self::Single,
             "wave" => Self::Wave,
@@ -72,7 +74,7 @@ impl ApprovalNoticeOutcome {
         }
     }
 
-    fn parse(raw: &str) -> Result<Self> {
+    pub(in crate::store) fn parse(raw: &str) -> Result<Self> {
         Ok(match raw {
             "declined" => Self::Declined,
             "failed" => Self::Failed,
@@ -376,7 +378,13 @@ macro_rules! dispatch {
 impl Store {
     /// Read a peer notice by its logical `completion_id` or rebound cmid.
     pub async fn peer_notice(&self, parent: &str, cmid: &str) -> Result<Option<PeerNoticeRecord>> {
-        dispatch!(self, peer_notice(parent, cmid))
+        let of = (parent.to_owned(), cmid.to_owned());
+        from_place!(
+            self,
+            NoticeTables,
+            dispatch!(self, peer_notice(parent, cmid)),
+            move |db| rows::of_peer(db, &of.0, &of.1)
+        )
     }
 
     /// Read an approval outcome notice by `completion_id` or rebound cmid.
@@ -385,7 +393,13 @@ impl Store {
         parent: &str,
         cmid: &str,
     ) -> Result<Option<ApprovalNoticeRecord>> {
-        dispatch!(self, approval_notice(parent, cmid))
+        let of = (parent.to_owned(), cmid.to_owned());
+        from_place!(
+            self,
+            NoticeTables,
+            dispatch!(self, approval_notice(parent, cmid)),
+            move |db| rows::of_approval(db, &of.0, &of.1)
+        )
     }
 
     /// Atomically insert a peer notice (single, wave, legacy wave or signal
@@ -398,6 +412,8 @@ impl Store {
         watches: &[PeerWatchKey],
         pending: Option<PendingSnapshot<'_>>,
     ) -> Result<PeerNoticeCommit> {
+        let _watches = self.change_in_main::<WatchTables>().await?;
+        let _notices = self.change_in_main::<NoticeTables>().await?;
         check_peer_notice(notice, watches)?;
         ensure!(
             watches.is_empty() || pending.is_some(),
@@ -433,6 +449,8 @@ impl Store {
         notice: &NewPeerNotice,
         watches: &[PeerWatchKey],
     ) -> Result<PeerNoticeCommit> {
+        let _watches = self.change_in_main::<WatchTables>().await?;
+        let _notices = self.change_in_main::<NoticeTables>().await?;
         check_peer_notice(notice, watches)?;
         dispatch!(self, commit_peer_notice(notice, watches, None, true))
     }
@@ -482,6 +500,7 @@ impl Store {
         pending: PendingSnapshot<'_>,
         now_ms: i64,
     ) -> Result<bool> {
+        let _here = self.change_in_main::<NoticeTables>().await?;
         let pending = pending_json(pending)?;
         dispatch!(
             self,
@@ -501,6 +520,7 @@ impl Store {
         delivery_cmid: &str,
         now_ms: i64,
     ) -> Result<Option<String>> {
+        let _here = self.change_in_main::<NoticeTables>().await?;
         let kind = NoticeKind::from_cmid(completion_id);
         let prefix = kind.and_then(rebind_prefix);
         ensure!(
@@ -525,6 +545,7 @@ impl Store {
         now_ms: i64,
     ) -> Result<bool> {
         let kind = NoticeKind::from_cmid(cmid).context("untracked notice cmid")?;
+        let _here = self.change_notice_in_main(kind).await?;
         dispatch!(
             self,
             retire_dispatch_unconfirmed(kind, parent, cmid, reason.code(), now_ms)
@@ -540,6 +561,7 @@ impl Store {
         limit: i64,
     ) -> Result<Vec<UnconfirmedNotice>> {
         ensure!(limit > 0 && limit <= 1000, "invalid notice page limit");
+        let _here = self.change_notice_in_main(kind).await?;
         dispatch!(self, dispatch_unconfirmed_notices(kind, after, limit))
     }
 
@@ -570,6 +592,7 @@ impl Store {
         after: Option<(i64, &str)>,
         limit: i64,
     ) -> Result<Vec<PeerNoticeRecord>> {
+        let _here = self.change_in_main::<NoticeTables>().await?;
         ensure!(limit > 0 && limit <= 1000, "invalid notice page limit");
         dispatch!(self, unsettled_peer_notices_page(after, limit))
     }
@@ -579,6 +602,7 @@ impl Store {
         after: Option<(i64, &str)>,
         limit: i64,
     ) -> Result<Vec<ApprovalNoticeRecord>> {
+        let _here = self.change_in_main::<NoticeTables>().await?;
         ensure!(limit > 0 && limit <= 1000, "invalid notice page limit");
         dispatch!(self, unsettled_approval_notices_page(after, limit))
     }

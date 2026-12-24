@@ -5,7 +5,7 @@
 use std::{
     path::{Path, PathBuf},
     pin::Pin,
-    sync::{Arc, OnceLock},
+    sync::{Arc, OnceLock, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -189,6 +189,28 @@ fn rows_of<D: Domain>(store: &Store) -> Read<'_> {
     })
 }
 
+/// The actors of one domain in the open Home. Set at each opening of one.
+pub(in crate::store) struct Commands<T: ?Sized>(std::sync::RwLock<Option<Arc<T>>>);
+
+impl<T: ?Sized> Default for Commands<T> {
+    fn default() -> Self {
+        Self(std::sync::RwLock::new(None))
+    }
+}
+
+impl<T: ?Sized> Commands<T> {
+    pub(in crate::store) fn set(&self, commands: Arc<T>) {
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = Some(commands);
+    }
+
+    /// # Errors
+    /// When the Home is not open.
+    pub(in crate::store) fn get(&self) -> Result<Arc<T>> {
+        let commands = self.0.read().unwrap_or_else(PoisonError::into_inner);
+        commands.clone().context("the Home is not open")
+    }
+}
+
 /// Whether anything asked where a domain is before that was known. It would have
 /// got the old rows of the main Store.
 #[cfg(any(test, feature = "test-support"))]
@@ -264,7 +286,11 @@ pub(in crate::store) struct Places {
     pub(super) notices: super::notices::start::Notices,
     pub(super) watches: Place<super::notices::watches::WatchTables>,
     pub(super) tasks: Place<super::tasks::TaskTables>,
+    pub(super) task_commands: Commands<dyn super::tasks::TaskCommands>,
     pub(super) workflows: Place<super::workflows::ledger::WorkflowTables>,
+    pub(super) workflow_commands: Commands<dyn super::workflows::ledger::WorkflowCommands>,
+    /// Held while the actors are told of Clears.
+    pub(super) clears: Mutex<()>,
     pub(super) calls: super::managed_calls::place::Calls,
     /// Held during the deletion of a user, and while finishing an earlier one.
     pub(super) deletions: Mutex<()>,
@@ -361,6 +387,19 @@ impl Home {
             .await
     }
 }
+
+/// Ask the ledger if it has the domain, and otherwise the main Store. The place is
+/// held meanwhile, so a move waits.
+macro_rules! from_place {
+    ($store:expr, $tables:ty, $main:expr, $read:expr $(,)?) => {{
+        let stay = $store.stay::<$tables>().await?;
+        match stay.home() {
+            Some(home) => home.read::<$tables, _>($read).await,
+            None => $main,
+        }
+    }};
+}
+pub(in crate::store) use from_place;
 
 /// Run one query on either kind of main Store.
 macro_rules! main {
@@ -501,6 +540,34 @@ impl Store {
         Ok(())
     }
 
+    /// Like `locate_domain`, for a domain that nothing could have moved yet on most
+    /// hosts. A ledger that cannot be read says nothing about it then: without a mark,
+    /// and while the host still activates releases that cannot read the format, the
+    /// rows of the main Store are the only ones.
+    ///
+    /// # Errors
+    /// When the main Store cannot be read.
+    pub(in crate::store) async fn locate_new_domain<D: Domain>(
+        &self,
+        home: Option<PathBuf>,
+        floor: Option<&Path>,
+    ) -> Result<()> {
+        self.locate_domain::<D>(home).await?;
+        let never = floor.is_none_or(|floor| {
+            // A damaged record says nothing.
+            !ledger_format::floor_recorded(floor)
+                || (1..D::FORMAT).contains(&ledger_format::reader_floor(floor))
+        });
+        let mut place = D::place(self).source.write().await;
+        if matches!(&*place, Source::Unreadable { .. })
+            && never
+            && self.moved_mark::<D>().await?.is_none()
+        {
+            *place = Source::Main;
+        }
+        Ok(())
+    }
+
     async fn find_domain<D: Domain>(&self, home: Option<PathBuf>) -> Result<Source> {
         let mark = self.moved_mark::<D>().await?;
         let ledger = &D::place(self).ledger;
@@ -569,6 +636,22 @@ impl Store {
             }
             .into()),
         }
+    }
+
+    /// The main Store, for a change of its rows. Those of the ledger are changed by
+    /// their actors only, so the change is refused, and does not look like one that
+    /// found nothing to do.
+    ///
+    /// # Errors
+    /// When the ledger has the domain, and like `stay`.
+    pub(in crate::store) async fn change_in_main<D: Domain>(&self) -> Result<Stay<'_>> {
+        let stay = self.stay::<D>().await?;
+        ensure!(
+            stay.home().is_none(),
+            "{} have moved to the Home ledger",
+            D::NAME
+        );
+        Ok(stay)
     }
 
     /// The main Store, if the domain is there. Unlike `stay` it never asks a

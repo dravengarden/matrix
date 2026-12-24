@@ -8,7 +8,8 @@ use crate::{
     model::settings_keys::{SESSION_TRASH_KEPT_PREFIX, SESSION_TRASHED_WITH_PREFIX},
     store::{
         library::marks::{Mark, Marks},
-        observed_sql as sql, session_work,
+        observed_sql as sql,
+        session_work::{MovedWork, blocks_trash},
     },
 };
 
@@ -81,9 +82,12 @@ impl Store {
         &self,
         ledger: &BTreeMap<String, Mark>,
     ) -> Result<Corrected> {
+        let work = self
+            .moved_work(None, chrono::Utc::now().timestamp_millis())
+            .await?;
         match &self.backend {
-            StorageBackend::Postgres(db) => db.correct_trash_marks(ledger).await,
-            StorageBackend::Sqlite(db) => db.correct_trash_marks(ledger).await,
+            StorageBackend::Postgres(db) => db.correct_trash_marks(ledger, &work).await,
+            StorageBackend::Sqlite(db) => db.correct_trash_marks(ledger, &work).await,
         }
     }
 }
@@ -95,7 +99,9 @@ macro_rules! queries {
             async fn correct_trash_marks(
                 &self,
                 ledger: &BTreeMap<String, Mark>,
+                moved: &MovedWork,
             ) -> Result<Corrected> {
+                let blocks_trash = blocks_trash(moved);
                 let mut tx =
                     sql::labeled_begin(&self.pool, $begin, "session_trash::correct_marks").await?;
                 let rows: Vec<(String, Option<i64>, String)> =
@@ -132,11 +138,11 @@ macro_rules! queries {
                             Mark { kept: true, ..one }
                         }
                         (None, Some(one)) => {
-                            let work: bool = sql::query_scalar(session_work::BLOCKS_TRASH)
+                            let work: bool = sql::query_scalar(&blocks_trash)
                                 .bind(id)
                                 .fetch_one(&mut *tx)
                                 .await?;
-                            if work || status == "busy" {
+                            if work || moved.blocks_trash(id) || status == "busy" {
                                 done.left_live += 1;
                                 done.ledger.push((id.clone(), None));
                                 continue;

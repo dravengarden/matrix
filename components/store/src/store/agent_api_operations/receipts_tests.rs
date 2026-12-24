@@ -228,16 +228,24 @@ fn the_statements_on_receipts_are_in_known_files() {
         found,
         [
             "agent_api_operations.rs",
+            // Reads the mark of the approvals.
+            "approvals.rs",
+            // Reads the mark of the notices.
+            "conversation.rs",
             // The catalog's own marks, which a move of the receipts leaves alone.
             "copy.rs",
             "ledger.rs",
             "ledger_place.rs",
+            // Reads the marks of moved work.
+            "moved.rs",
             // Reads the mark of the notices, like the catalog its own.
             "projection.rs",
             "receipts_tests.rs",
             "rehearsal_tests.rs",
             // A test of those marks.
             "restored.rs",
+            // A test that changes the note of the library's move.
+            "switch.rs",
         ]
     );
 }

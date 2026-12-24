@@ -7,7 +7,9 @@
 //! the decision, also after a crash.
 use anyhow::{Result, bail, ensure};
 
-use super::{PostgresStorage, SqliteStorage, StartupFailureTrashCheck, StorageBackend, Store, sql};
+use super::{
+    MovedWork, PostgresStorage, SqliteStorage, StartupFailureTrashCheck, StorageBackend, Store, sql,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
@@ -115,13 +117,14 @@ impl Store {
         let mut sessions = sessions.to_vec();
         sessions.sort_unstable();
         sessions.dedup();
+        let moved = self.moved_work(None, now_ms).await?;
         match &self.backend {
             StorageBackend::Postgres(db) => {
-                db.reserve_sessions(operation, &sessions, &change, now_ms)
+                db.reserve_sessions(operation, &sessions, &change, now_ms, &moved)
                     .await
             }
             StorageBackend::Sqlite(db) => {
-                db.reserve_sessions(operation, &sessions, &change, now_ms)
+                db.reserve_sessions(operation, &sessions, &change, now_ms, &moved)
                     .await
             }
         }
@@ -166,6 +169,7 @@ macro_rules! queries {
                 sessions: &[String],
                 change: &Move<'_>,
                 now_ms: i64,
+                moved: &MovedWork,
             ) -> Result<Reserve> {
                 let mut tx =
                     sql::labeled_begin(&self.pool, $begin, "session_trash::reserve_sessions")
@@ -195,7 +199,8 @@ macro_rules! queries {
                         startup_failure,
                     } => {
                         if let Some(id) =
-                            Self::first_busy(&mut tx, sessions, now_ms, *startup_failure).await?
+                            Self::first_busy(&mut tx, sessions, now_ms, *startup_failure, moved)
+                                .await?
                         {
                             return Ok(Reserve::Refused(id));
                         }
