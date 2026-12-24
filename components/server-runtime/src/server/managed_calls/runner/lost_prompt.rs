@@ -2,7 +2,7 @@
 //! trace in the child since. It may have stopped before it sent the prompt or
 //! after, so the prompt never goes out again. Once nobody can still have it, its
 //! call ends.
-use super::{Record, Step, advance, fail};
+use super::{Place, Record, Step, actor_child, advance, fail};
 use crate::server::AppState;
 use crate::server::startup_tasks::{
     RUNTIME_RECONCILIATION_MACHINE_ABSENCE_LIMIT, runtime_machine_settled,
@@ -37,24 +37,28 @@ pub(super) async fn settle(
     state: &AppState,
     store: &Store,
     record: &Record,
+    place: Place,
     follow: &mut Follow,
 ) -> Option<Step> {
     let child = record.child_session_id.as_str();
-    let cmid = format!(
-        "{}{}",
-        crate::core::MANAGED_CALL_CMID_PREFIX,
-        record.call_id
-    );
-    let missing = || state.hub.has_no_trace_of(child, &cmid);
+    let cmid = actor_child::cmid(&record.call_id);
+    // An actor keeps the prompt that it could not confirm, so only an echo is
+    // news of it.
+    let missing = || match place {
+        Place::Unconfirmed => actor_child::shown(state, record).is_none(),
+        _ => state.hub.has_no_trace_of(child, &cmid),
+    };
     if !missing() {
         follow.missing = None;
-        return None;
+        return (place == Place::Unconfirmed).then_some(Step::Wait(LOOK_AGAIN));
     }
-    // The memory of the Hub may lack the record of an earlier Controller.
-    match store.prompt_dispatch(child, &cmid).await {
-        Ok(Some(_)) => {}
-        Ok(None) => return None,
-        Err(error) => return Some(unreadable(child, follow, &error)),
+    if place != Place::Unconfirmed {
+        // The memory of the Hub may lack the record of an earlier Controller.
+        match store.prompt_dispatch(child, &cmid).await {
+            Ok(Some(_)) => {}
+            Ok(None) => return None,
+            Err(error) => return Some(unreadable(child, follow, &error)),
+        }
     }
     if may_have_it(state, child, follow.since) {
         follow.missing = None;
@@ -134,4 +138,4 @@ pub(in crate::server::managed_calls) fn worker_may_have_prompt(
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

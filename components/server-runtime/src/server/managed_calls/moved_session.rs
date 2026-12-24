@@ -7,7 +7,7 @@
 
 use anyhow::{Result, bail};
 use cowboy::matrix_session_rules::work::{
-    Answer, Command, LeaseState, Look, NoticeState, Refusal, Role, RoundState, Seen, Work,
+    Answer, Command, LeaseState, Look, NoticeState, Refusal, Role, RoundState, Seen, Work, WorkKind,
 };
 
 use crate::store::{NoticeDeliveryState, Store};
@@ -329,6 +329,40 @@ pub enum Round {
     Refused(Refusal),
 }
 
+/// Before the first prompt: the child holds the call too. That of an earlier call
+/// was asked when this one was admitted, but a fresh one did not exist yet.
+/// `Some`: it refuses. One that gave the lease up refuses the prompt itself.
+pub async fn hold_child(
+    desk: &impl Desk,
+    child: &str,
+    call: &str,
+    deadline_ms: i64,
+) -> Result<Option<Refusal>> {
+    let work = Work {
+        kind: WorkKind::Call,
+        id: call.to_owned(),
+    };
+    let mut state = lease(desk, child, &work).await?;
+    if state == LeaseState::Unknown {
+        let ask = Command::Lease {
+            work: work.clone(),
+            role: Role::Participant,
+            deadline_ms,
+        };
+        state = match desk.give(child, ask).await? {
+            Some(Answer::Granted { .. }) => LeaseState::Granted,
+            Some(Answer::Ended) => LeaseState::Ended,
+            Some(Answer::Refused { reason }) => return Ok(Some(reason)),
+            None => lease(desk, child, &work).await?,
+            other => return Err(unexpected("lease", other)),
+        };
+    }
+    if state == LeaseState::Granted {
+        keep(desk, &work, &[child]).await?;
+    }
+    Ok(None)
+}
+
 /// Give the child its prompt if it never took it, and say how far it is. A
 /// repeat after a crash gives the same prompt under the same ID, and only to a
 /// child that does not know it.
@@ -378,7 +412,7 @@ pub async fn drop_round(desk: &impl Desk, child: &str, call: &str) -> Result<boo
     }
 }
 
-async fn round_state(desk: &impl Desk, child: &str, call: &str) -> Result<RoundState> {
+pub async fn round_state(desk: &impl Desk, child: &str, call: &str) -> Result<RoundState> {
     let items = Look {
         rounds: vec![call.to_owned()],
         ..Look::default()

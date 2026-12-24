@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashSet};
 
-use cowboy::matrix_session_rules::work::{NoticeSource, WorkKind};
+use cowboy::matrix_session_rules::work::NoticeSource;
 use parking_lot::Mutex;
 
 use super::*;
@@ -165,6 +165,15 @@ impl Fake {
     ) {
         let mut all = self.0.lock();
         (all.fail, all.refuse, all.late) = (fail, refuse, late);
+    }
+
+    pub(in crate::server) fn has_round(&self, call: &str, state: RoundState) {
+        self.0.lock().rounds.insert(call.into(), state);
+    }
+
+    /// The prompts and notices that were queued.
+    pub(in crate::server) fn queued(&self) -> Vec<String> {
+        self.0.lock().queued.clone()
     }
 
     /// How many leases are held now.
