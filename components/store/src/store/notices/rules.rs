@@ -139,6 +139,15 @@ impl Notice {
             ])
     }
 
+    /// The recovery of a start, or a row of the transcript, still goes on with it.
+    #[must_use]
+    pub fn unsettled(&self) -> bool {
+        matches!(self.state, State::Enqueued | State::Accepted)
+            || self.unknown_because(&[UNCONFIRMED])
+            || (self.echo_seq.is_some()
+                && self.unknown_because(&["worker_stopped", "turn_unconfirmed"]))
+    }
+
     /// End it as its session said. Only one without an echo: what the
     /// transcript shows counts more.
     pub fn end(&mut self, state: State, reason: &str) -> bool {

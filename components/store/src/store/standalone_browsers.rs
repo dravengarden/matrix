@@ -10,7 +10,11 @@
 //! revision-checked where it names a row, and recorded with an operation
 //! receipt in the same transaction: a replay with the same request hash
 //! answers the stored result, a different one is `operation_reused`.
-use super::{StorageBackend, Store};
+use super::{
+    StorageBackend, Store,
+    ledger_place::from_place,
+    tasks::{TaskTables, browsers as rows, steps::Change},
+};
 use crate::provider_account::ProviderAccountId;
 use crate::store::observed_sql as sql;
 use anyhow::Result;
@@ -221,6 +225,19 @@ pub fn row_value(row: &StandaloneBrowser) -> Value {
 impl Store {
     /// The owner's standalone browsers, in creation order.
     pub async fn standalone_browsers(&self, owner: &str) -> Result<Vec<StandaloneBrowser>> {
+        let of = owner.to_owned();
+        from_place!(
+            self,
+            TaskTables,
+            self.browsers_in_main(owner).await,
+            move |db| rows::of_owner(db, &of)
+        )
+    }
+
+    pub(in crate::store) async fn browsers_in_main(
+        &self,
+        owner: &str,
+    ) -> Result<Vec<StandaloneBrowser>> {
         let query = format!(
             "SELECT {COLUMNS} FROM standalone_browsers WHERE owner_user_id=$1 ORDER BY created_ms,browser_id"
         );
@@ -240,6 +257,20 @@ impl Store {
     }
 
     pub async fn standalone_browser(
+        &self,
+        owner: &str,
+        browser_id: &str,
+    ) -> Result<Option<StandaloneBrowser>> {
+        let of = (owner.to_owned(), browser_id.to_owned());
+        from_place!(
+            self,
+            TaskTables,
+            self.browser_in_main(owner, browser_id).await,
+            move |db| rows::one(db, &of.0, &of.1)
+        )
+    }
+
+    pub(in crate::store) async fn browser_in_main(
         &self,
         owner: &str,
         browser_id: &str,
@@ -266,6 +297,19 @@ impl Store {
     /// Every standalone browser placed on `machine_id`, across owners:
     /// `(owner, browser_id)`. Reconnect inventory and reconciliation.
     pub async fn standalone_browsers_on_machine(
+        &self,
+        machine_id: &str,
+    ) -> Result<Vec<(String, String)>> {
+        let machine = machine_id.to_owned();
+        from_place!(
+            self,
+            TaskTables,
+            self.browsers_on_machine_in_main(machine_id).await,
+            move |db| rows::on_machine(db, &machine)
+        )
+    }
+
+    pub(in crate::store) async fn browsers_on_machine_in_main(
         &self,
         machine_id: &str,
     ) -> Result<Vec<(String, String)>> {
@@ -296,6 +340,15 @@ impl Store {
     /// Browsers with unfinished owner work (a deletion or a Clear data
     /// request), across owners: `(owner, browser_id)`.
     pub async fn standalone_browsers_pending(&self) -> Result<Vec<(String, String)>> {
+        from_place!(
+            self,
+            TaskTables,
+            self.browsers_pending_in_main().await,
+            rows::pending
+        )
+    }
+
+    pub(in crate::store) async fn browsers_pending_in_main(&self) -> Result<Vec<(String, String)>> {
         macro_rules! read { ($db:expr) => {
             sql::query_as::<_, (String, String)>("SELECT owner_user_id,browser_id FROM standalone_browsers WHERE deleting_ms IS NOT NULL OR pending_reset_request_id IS NOT NULL ORDER BY owner_user_id,browser_id")
                 .fetch_all(&$db.pool).await?
@@ -315,6 +368,11 @@ impl Store {
         new: &NewBrowser,
         now_ms: i64,
     ) -> Result<Mutated> {
+        let moved = self.create_moved_browser(owner, (operation_id, request_hash), new);
+        if let Some(answer) = moved.await? {
+            return Ok(answer);
+        }
+        let _here = self.change_in_main::<TaskTables>().await?;
         let row = new.row(now_ms);
         let result = row_value(&row);
         macro_rules! receipt { ($tx:expr) => {{
@@ -367,6 +425,15 @@ impl Store {
         update: &Update,
         now_ms: i64,
     ) -> Result<Mutated> {
+        let moved = self.update_moved_browser(
+            owner,
+            (operation_id, request_hash),
+            (browser_id, expected_revision),
+            update,
+        );
+        if let Some(answer) = moved.await? {
+            return Ok(answer);
+        }
         self.mutate_row(
             owner,
             (operation_id, request_hash),
@@ -386,6 +453,14 @@ impl Store {
         (browser_id, expected_revision): (&str, u64),
         now_ms: i64,
     ) -> Result<Mutated> {
+        let moved = self.delete_moved_browser(
+            owner,
+            (operation_id, request_hash),
+            (browser_id, expected_revision),
+        );
+        if let Some(answer) = moved.await? {
+            return Ok(answer);
+        }
         self.mutate_row(
             owner,
             (operation_id, request_hash),
@@ -407,6 +482,7 @@ impl Store {
         now_ms: i64,
         change: impl FnOnce(&mut StandaloneBrowser) -> std::result::Result<(), &'static str>,
     ) -> Result<Mutated> {
+        let _here = self.change_in_main::<TaskTables>().await?;
         let select = format!(
             "SELECT {COLUMNS} FROM standalone_browsers WHERE owner_user_id=$1 AND browser_id=$2"
         );
@@ -462,6 +538,13 @@ impl Store {
         browser_id: &str,
         revoke_operation_id: &str,
     ) -> Result<bool> {
+        let change = Change::Deleted {
+            revoke_operation: revoke_operation_id.into(),
+        };
+        if let Some(this) = self.told_moved_browser(owner, browser_id, change).await? {
+            return Ok(this);
+        }
+        let _here = self.change_in_main::<TaskTables>().await?;
         macro_rules! write { ($db:expr) => {
             sql::query("DELETE FROM standalone_browsers WHERE owner_user_id=$1 AND browser_id=$2 AND deleting_ms IS NOT NULL AND revoke_operation_id=$3")
                 .bind(owner).bind(browser_id).bind(revoke_operation_id).execute(&$db.pool).await?
@@ -483,6 +566,12 @@ impl Store {
         browser_id: &str,
         (request_id, expected_revision): (&str, u64),
     ) -> Result<std::result::Result<StandaloneBrowser, &'static str>> {
+        let request = (request_id, expected_revision);
+        let moved = self.reset_moved_browser(owner, browser_id, request);
+        if let Some(answer) = moved.await? {
+            return Ok(answer);
+        }
+        let _here = self.change_in_main::<TaskTables>().await?;
         macro_rules! write { ($db:expr) => {
             sql::query("UPDATE standalone_browsers SET pending_reset_request_id=$3,pending_reset_expected_revision=$4 WHERE owner_user_id=$1 AND browser_id=$2 AND deleting_ms IS NULL AND pending_reset_request_id IS NULL")
                 .bind(owner).bind(browser_id).bind(request_id).bind(signed(expected_revision))
@@ -496,7 +585,7 @@ impl Store {
                 write!(db);
             }
         }
-        let Some(row) = self.standalone_browser(owner, browser_id).await? else {
+        let Some(row) = self.browser_in_main(owner, browser_id).await? else {
             return Ok(Err("browser_not_found"));
         };
         if row.deleting() {
@@ -517,6 +606,15 @@ impl Store {
         request_id: &str,
         profile_revision: Option<u64>,
     ) -> Result<()> {
+        let change = Change::ResetSettled {
+            request: request_id.into(),
+            profile_revision,
+        };
+        let moved = self.told_moved_browser(owner, browser_id, change);
+        if moved.await?.is_some() {
+            return Ok(());
+        }
+        let _here = self.change_in_main::<TaskTables>().await?;
         macro_rules! write { ($db:expr) => {
             sql::query("UPDATE standalone_browsers SET pending_reset_request_id=NULL,pending_reset_expected_revision=NULL,profile_revision=COALESCE($4,profile_revision) WHERE owner_user_id=$1 AND browser_id=$2 AND pending_reset_request_id=$3")
                 .bind(owner).bind(browser_id).bind(request_id).bind(profile_revision.map(signed))
@@ -539,6 +637,14 @@ impl Store {
         browser_id: &str,
         profile_revision: u64,
     ) -> Result<()> {
+        let change = Change::Profile {
+            revision: profile_revision,
+        };
+        let moved = self.told_moved_browser(owner, browser_id, change);
+        if moved.await?.is_some() {
+            return Ok(());
+        }
+        let _here = self.change_in_main::<TaskTables>().await?;
         macro_rules! write { ($db:expr) => {
             sql::query("UPDATE standalone_browsers SET profile_revision=$3 WHERE owner_user_id=$1 AND browser_id=$2")
                 .bind(owner).bind(browser_id).bind(signed(profile_revision))
@@ -563,6 +669,11 @@ impl Store {
         browser_id: &str,
         now_ms: i64,
     ) -> Result<bool> {
+        let moved = self.told_moved_browser(owner, browser_id, Change::ClaimStart);
+        if let Some(first) = moved.await? {
+            return Ok(first);
+        }
+        let _here = self.change_in_main::<TaskTables>().await?;
         macro_rules! write { ($db:expr) => {
             sql::query("UPDATE standalone_browsers SET start_navigation_ms=$3 WHERE owner_user_id=$1 AND browser_id=$2 AND start_url IS NOT NULL AND start_navigation_ms IS NULL AND deleting_ms IS NULL")
                 .bind(owner).bind(browser_id).bind(now_ms).execute(&$db.pool).await?

@@ -1,25 +1,24 @@
 //! What a start does about the notices before anything may settle or send one.
-use std::{
-    pin::Pin,
-    sync::{Arc, PoisonError, RwLock},
-};
+use std::{path::Path, pin::Pin, sync::Arc};
 
 use anyhow::{Context as _, Result, ensure};
 use tokio::sync::watch;
 
 use super::{
     ledger::{self as rows, NoticeTables, Open},
-    rules::Notice,
+    rules::{Answers, Notice, Question, Step},
+    watches,
 };
 use crate::{
     actor_ledger::Ledger,
+    ledger_format,
     store::{
         Store,
-        ledger_place::{Place, Places},
+        ledger_place::{Commands, Place, Places},
     },
 };
 
-type Said<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
+pub type Said<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 
 /// What the recovery has decided about an open notice.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -31,10 +30,38 @@ pub enum Verdict {
     Tell { text: String, clear_generation: u64 },
 }
 
+/// Rows of the transcript of a session, for its notices.
+#[derive(Clone, Debug, Default)]
+pub struct Page {
+    pub from: u64,
+    pub next: u64,
+    pub steps: Vec<Step>,
+    pub known: Answers,
+    /// Their turn was over before these rows were read, and there is no row behind
+    /// them.
+    pub over: Vec<String>,
+}
+
+/// Whether the notices are settled by a page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Followed {
+    Done,
+    /// Not yet: the transcript has to answer these first.
+    Ask(Vec<Question>),
+    /// Not yet: they need the rows from here on.
+    Behind(u64),
+}
+
 /// The actors `notices:<session>` in the open Home.
 pub trait NoticeCommands: Send + Sync {
     /// False if the notice is not as `open` says any more. Nothing changes then.
     fn decide<'a>(&'a self, open: &'a Open, verdict: Verdict) -> Said<'a, bool>;
+    /// The conversation was cleared, and has this generation now.
+    fn clear<'a>(&'a self, session: &'a str, generation: u64) -> Said<'a, ()>;
+    /// Settle its notices by the next rows of its transcript. Sends nothing.
+    fn follow<'a>(&'a self, session: &'a str, page: Page) -> Said<'a, Followed>;
+    /// Say something about a watch of this session.
+    fn watch<'a>(&'a self, session: &'a str, command: watches::Command) -> Said<'a, ()>;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,8 +76,8 @@ enum Start {
 pub(in crate::store) struct Notices {
     pub(super) place: Place<NoticeTables>,
     start: watch::Sender<Start>,
-    /// Set at each opening of a Home.
-    commands: RwLock<Option<Arc<dyn NoticeCommands>>>,
+    commands: Commands<dyn NoticeCommands>,
+    pub(super) rows: super::follow::NewRows,
 }
 
 impl Default for Notices {
@@ -58,12 +85,18 @@ impl Default for Notices {
         Self {
             place: Place::default(),
             start: watch::Sender::new(Start::New),
-            commands: RwLock::default(),
+            commands: Commands::default(),
+            rows: super::follow::NewRows::default(),
         }
     }
 }
 
 impl Notices {
+    pub(super) fn connect(&self, commands: Arc<dyn NoticeCommands>) {
+        self.commands.set(commands);
+        self.rows.follow(true);
+    }
+
     /// Whether they may go on. From the first yes on, nothing holds them.
     fn go_on(&self) -> bool {
         self.start.send_if_modified(|start| {
@@ -111,6 +144,22 @@ impl Store {
         Ok(NoticeHold(Arc::clone(&self.moved)))
     }
 
+    /// The hold for a start that moves the notices, or finds them in a Home that is
+    /// not open yet. `None`, and nothing waits, as long as this release must not write
+    /// them. `floor` is the host's record of its ledger reader floor.
+    ///
+    /// # Errors
+    /// Like `hold_notices`.
+    pub async fn hold_notices_at_start(&self, floor: Option<&Path>) -> Result<Option<NoticeHold>> {
+        let main = matches!(self.notices_tell_themselves().await, Ok(false));
+        let reads = floor.map_or(0, ledger_format::reader_floor);
+        let moves = |format| ledger_format::WRITES.contains(format) && reads >= *format;
+        if main && !ledger_format::NOTICE_WRITERS.iter().all(moves) {
+            return Ok(None);
+        }
+        self.hold_notices().map(Some)
+    }
+
     /// Whether a notice may be handed out or settled now.
     #[must_use]
     pub fn notices_go_on(&self) -> bool {
@@ -143,17 +192,14 @@ impl Store {
         ledger: &Ledger,
         commands: Arc<dyn NoticeCommands>,
     ) -> Result<()> {
-        *(self.moved.notices.commands.write()).unwrap_or_else(PoisonError::into_inner) =
-            Some(commands);
+        self.moved.notices.connect(commands);
         self.connect_domain::<NoticeTables>(ledger).await
     }
 
     /// # Errors
     /// When the Home is not open.
     pub fn notice_commands(&self) -> Result<Arc<dyn NoticeCommands>> {
-        let commands = self.moved.notices.commands.read();
-        let commands = commands.unwrap_or_else(PoisonError::into_inner).clone();
-        commands.context("the Home is not open")
+        self.moved.notices.commands.get()
     }
 
     /// The open notices of the last Controller that nobody has decided about.

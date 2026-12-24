@@ -1478,6 +1478,7 @@ impl Store {
             upsert_event_batch(events, highwaters, anchors, occurrences)
         )?;
         eval_sources::mark_session_dirty(self, events);
+        self.note_rows_for_notices(events);
         Ok(())
     }
 

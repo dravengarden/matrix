@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use super::{
     StorageBackend, Store,
     rules::{Counts, Load, Run, over_limit},
+    steps::{Command, Reply},
     types::{
         WorkflowAgentRecord as Agent, WorkflowEventRecord as Event, WorkflowRecord as Record,
         WorkflowRpcReceiptRecord as Receipt, WorkflowRpcState as RpcState,
@@ -21,6 +22,7 @@ use crate::{
             MAX_ACTIVE_DURABLE_CHILDREN_PER_MACHINE, MAX_TOTAL_DURABLE_CHILDREN_PER_MACHINE,
         },
         ledger_place::{Domain, Place},
+        notices::start::Said,
     },
 };
 
@@ -87,6 +89,12 @@ impl CoreTables for WorkflowTables {
             at_ms INTEGER NOT NULL
         ) STRICT;
     "];
+}
+
+/// The actors `workflow:<id>` in the open Home.
+pub trait WorkflowCommands: Send + Sync {
+    /// An error means that nobody knows whether the step was done.
+    fn step<'a>(&'a self, workflow: &'a str, command: Command) -> Said<'a, Reply>;
 }
 
 type Tx<'a> = CoreTx<'a, WorkflowTables>;
@@ -196,11 +204,50 @@ pub fn events(db: &Connection, workflow: &str, limit: i64) -> Result<Vec<Event>>
     all(db, sql, params![workflow, limit])
 }
 
+/// # Errors
+/// When the ledger cannot be read.
+pub fn event(db: &Connection, workflow: &str, seq: i64) -> Result<Option<Event>> {
+    let sql = "SELECT entry FROM core_workflows_events WHERE workflow=? AND seq=?";
+    Ok(all(db, sql, params![workflow, seq])?.pop())
+}
+
+fn names(db: &Connection, sql: &str) -> Result<Vec<String>> {
+    let mut query = db.prepare_cached(sql)?;
+    let rows = query.query_map([], |row| row.get(0))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// Those that are over, and whose caller may still take the result.
+///
+/// # Errors
+/// When the ledger cannot be read.
+pub fn awaited(db: &Connection) -> Result<Vec<String>> {
+    let sql = "SELECT workflow FROM core_workflows_runs
+         WHERE json_extract(entry,'$.run.held_notice') IS NOT NULL ORDER BY workflow";
+    names(db, sql)
+}
+
+/// Those with a request that is not answered.
+///
+/// # Errors
+/// When the ledger cannot be read.
+pub fn asking(db: &Connection) -> Result<Vec<String>> {
+    let sql = "SELECT DISTINCT workflow FROM core_workflows_receipts WHERE pending
+         ORDER BY workflow";
+    names(db, sql)
+}
+
 fn heads(db: &Connection, rest: &str, params: impl Params) -> Result<Vec<Record>> {
     let sql = format!("SELECT entry,trajectory,definitions FROM core_workflows_runs WHERE {rest}");
     let mut query = db.prepare_cached(&sql)?;
     let rows = query.query_map(params, head)?;
     rows.map(|entry| Ok(entry?.run.record)).collect()
+}
+
+/// # Errors
+/// When the ledger cannot be read.
+pub fn head_of(db: &Connection, workflow: &str) -> Result<Option<Record>> {
+    Ok(heads(db, "workflow=?", [workflow])?.pop())
 }
 
 /// The workflow that this operation of the session started.
@@ -251,6 +298,40 @@ pub fn purgeable(db: &Connection, limit: i64) -> Result<Vec<Record>> {
 pub fn held_agents(db: &Connection) -> Result<Vec<Agent>> {
     let sql = "SELECT entry FROM core_workflows_agents WHERE held ORDER BY workflow,position";
     all(db, sql, [])
+}
+
+/// # Errors
+/// When the ledger cannot be read.
+pub fn agent(db: &Connection, agent: &str) -> Result<Option<Agent>> {
+    let sql = "SELECT entry FROM core_workflows_agents WHERE agent=?";
+    Ok(all(db, sql, [agent])?.pop())
+}
+
+/// The agent that this request of the workflow created.
+///
+/// # Errors
+/// When the ledger cannot be read.
+pub fn created_by(db: &Connection, workflow: &str, rpc: &str) -> Result<Option<Agent>> {
+    let sql = "SELECT entry FROM core_workflows_agents WHERE workflow=? AND created_by=?";
+    Ok(all(db, sql, [workflow, rpc])?.pop())
+}
+
+/// Whether a workflow or an agent of this account runs, or is not cleaned up.
+///
+/// # Errors
+/// When the ledger cannot be read.
+pub fn holds_account(db: &Connection, account: &str) -> Result<bool> {
+    let sql = "SELECT EXISTS(SELECT 1 FROM core_workflows_runs WHERE account=?1 AND held)
+                   OR EXISTS(SELECT 1 FROM core_workflows_agents WHERE account=?1 AND held)";
+    Ok(db.query_row(sql, [account], |row| row.get(0))?)
+}
+
+/// The sessions of all agents.
+///
+/// # Errors
+/// When the ledger cannot be read.
+pub fn agent_sessions(db: &Connection) -> Result<Vec<String>> {
+    names(db, "SELECT session FROM core_workflows_agents")
 }
 
 /// The agent whose session this is.

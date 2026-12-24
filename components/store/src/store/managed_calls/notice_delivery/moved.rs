@@ -211,14 +211,21 @@ pub struct NoticeSteps {
 }
 
 impl Store {
-    /// The next rows of a moved session, from `from` on, that can settle its
-    /// notices.
+    /// The first row that a transcript does not have yet.
+    pub(in crate::store) async fn end_of_notice_rows(&self, session: &str) -> Result<u64> {
+        let mut rows = self.transcript(session).await?;
+        let last = rows.bounds(0..u64::MAX).await?.last;
+        Ok(last.map_or(0, |last| last.saturating_add(1)))
+    }
+
+    /// The next rows of a session, from `from` on, that can settle its notices in
+    /// the ledger. Behind the last row, `next` is the end of the transcript.
     ///
     /// # Errors
     /// When the transcript cannot be read. That is never an empty one.
     pub async fn notice_steps(&self, session: &str, from: u64) -> Result<NoticeSteps> {
         ensure!(
-            self.transcript_moved(session).await?,
+            self.transcript_moved(session).await? || self.notices_tell_themselves().await?,
             "the rows of {session} settle its notices in their own commit"
         );
         let mut rows = self.transcript(session).await?;

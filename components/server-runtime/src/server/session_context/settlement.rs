@@ -109,7 +109,7 @@ async fn settle(state: &Arc<AppState>, id: &str) {
     };
     // A completion held for its siblings would otherwise wait for a wave of
     // watches that just left.
-    state.peer_watches.flush_for_sender(id);
+    super::super::peer_notices::in_ledger::flush_for_sender(state, id);
     let relayed = match super::super::peer_notices::handoff::relay_notices(state, id, &successor)
         .await
     {

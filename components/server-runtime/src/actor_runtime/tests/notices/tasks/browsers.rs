@@ -8,14 +8,12 @@ use crate::store::tasks::browsers as rows;
 
 const URL: Option<&str> = Some("https://example.com/");
 
-async fn ask(host: &Host, op: usize, id: &str, owner: &str, change: Change) -> Result<Answer> {
+pub(crate) async fn ask(host: &Host, op: &str, id: &str, command: Command) -> Result<Answer> {
     let actor = format!("task:{id}");
-    let op = format!("op/{op}");
-    let owner = owner.into();
     let turn = Turn {
         component: Some("tasks"),
-        input: json!(task_actor::Command::Browser(Command { owner, change })),
-        ..request(host.ledger().epoch(), &actor, &op, 0)
+        input: json!(task_actor::Command::Browser(command)),
+        ..request(host.ledger().epoch(), &actor, op, 0)
     };
     let reply = host.turn_reply(&turn, None).await?.reply;
     match serde_json::from_value(reply.context("no reply")?)? {
@@ -24,8 +22,13 @@ async fn ask(host: &Host, op: usize, id: &str, owner: &str, change: Change) -> R
     }
 }
 
+async fn ask_as(host: &Host, op: usize, id: &str, owner: &str, change: Change) -> Result<Answer> {
+    let owner = owner.into();
+    ask(host, &format!("op/{op}"), id, Command { owner, change }).await
+}
+
 /// Times of the clock, and the ID made from one, differ between both sides.
-fn without_clock(mut browser: Browser) -> Browser {
+pub(super) fn without_clock(mut browser: Browser) -> Browser {
     browser.created_ms = 0;
     browser.start_navigation_ms = browser.start_navigation_ms.map(|_| 0);
     browser.deleting_ms = browser.deleting_ms.map(|_| 0);
@@ -131,7 +134,7 @@ async fn requested(
             (main.await?, change)
         }
     };
-    let actor = ask(host, step, id, owner, change).await?;
+    let actor = ask_as(host, step, id, owner, change).await?;
     same(main, actor.clone(), &format!("{step} {id}"));
     Ok(actor)
 }
@@ -158,7 +161,7 @@ async fn confirmed(
                 request,
                 profile_revision: revision,
             };
-            let actor = ask(host, step, id, owner, change).await?;
+            let actor = ask_as(host, step, id, owner, change).await?;
             match (main, &actor) {
                 (Ok(main), Answer::Pending(actor)) => {
                     assert_eq!(
@@ -180,18 +183,18 @@ async fn confirmed(
                 request,
                 profile_revision,
             };
-            ask(host, step, id, owner, change).await
+            ask_as(host, step, id, owner, change).await
         }
         2 => {
             let main = store.record_standalone_profile_revision(owner, id, revision);
             main.await?;
-            ask(host, step, id, owner, Change::Profile { revision }).await
+            ask_as(host, step, id, owner, Change::Profile { revision }).await
         }
         3 => {
             let first = store
                 .claim_standalone_start_navigation(owner, id, 5)
                 .await?;
-            let actor = ask(host, step, id, owner, Change::ClaimStart).await?;
+            let actor = ask_as(host, step, id, owner, Change::ClaimStart).await?;
             assert!(
                 actor == Answer::Claimed(first) || (missing(&actor) && !first),
                 "{case}"
@@ -211,7 +214,7 @@ async fn confirmed(
             let change = Change::Deleted {
                 revoke_operation: pick(own),
             };
-            let actor = ask(host, step, id, owner, change).await?;
+            let actor = ask_as(host, step, id, owner, change).await?;
             assert!(
                 actor == Answer::Claimed(gone) || (missing(&actor) && !gone),
                 "{case}"

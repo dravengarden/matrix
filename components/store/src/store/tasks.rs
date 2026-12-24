@@ -5,7 +5,9 @@ use rusqlite::params;
 
 use super::{
     StorageBackend, Store,
+    background_commands::BackgroundCommandRecord as Record,
     ledger_place::{Domain, Place},
+    notices::start::Said,
     observed_sql as sql,
 };
 use crate::{
@@ -15,6 +17,8 @@ use crate::{
 
 pub mod browsers;
 pub mod commands;
+mod moved;
+pub mod steps;
 
 pub struct TaskTables;
 
@@ -70,6 +74,14 @@ impl CoreTables for TaskTables {
     "];
 }
 
+/// The actors `task:<id>` in the open Home.
+pub trait TaskCommands: Send + Sync {
+    /// The command afterwards, and whether the step changed it. `None`: there is no
+    /// such command. An error means that nobody knows whether the step was done.
+    fn step<'a>(&'a self, command: &'a str, step: steps::Step) -> Said<'a, Option<(Record, bool)>>;
+    fn browser<'a>(&'a self, browser: &'a str, command: steps::Command) -> Said<'a, steps::Answer>;
+}
+
 type Tx<'a> = CoreTx<'a, TaskTables>;
 
 /// Every row, sorted.
@@ -115,7 +127,7 @@ impl Domain for TaskTables {
                 .await?;
         let mut browsers = Vec::new();
         for owner in owners {
-            let all = store.standalone_browsers(&owner).await?;
+            let all = store.browsers_in_main(&owner).await?;
             browsers.extend(all.into_iter().map(|browser| (owner.clone(), browser)));
         }
         browsers.sort_by(|a, b| a.1.browser_id.cmp(&b.1.browser_id));

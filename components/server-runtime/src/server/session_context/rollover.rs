@@ -809,7 +809,7 @@ pub async fn before_dispatch(
     // A directly dispatched owner prompt may never appear in the queue;
     // release any held peer completions now rather than waiting for its echo.
     if dispatch_origin.is_owner() {
-        state.peer_watches.flush_for_sender(id);
+        super::super::peer_notices::in_ledger::flush_for_sender(state, id);
     }
     let Some(cmid) = cmid else {
         return;

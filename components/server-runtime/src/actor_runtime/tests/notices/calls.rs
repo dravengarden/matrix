@@ -15,18 +15,26 @@ use crate::managed_calls::{
     lifecycle::{Record, State as Phase},
     notice::{call_notice, wants_notice},
 };
-use crate::server::call_actor::{self, Admit, CallActor, Command as Call};
+use crate::server::call_actor::{
+    self, Admit, CallActor, Command as Call, approvals::ApprovalActor,
+};
 use crate::store::fixtures::{managed_call, managed_call_in};
 use crate::store::managed_calls::{
     CallCommands,
+    approvals::steps,
     ledger::{self as call_rows, CallTables, reads},
 };
 use crate::store::{Store, completion_id_for_call};
 
+mod approvals;
+
 const PARENTS: [&str; 2] = ["a", "b"];
 
 pub(crate) async fn calls_home(path: &Path) -> Result<Host> {
-    let host = home(path).await?.with_rust_actor(CallActor);
+    let host = home(path)
+        .await?
+        .with_rust_actor(CallActor)
+        .with_rust_actor(ApprovalActor);
     host.ledger().install_core::<CallTables>()?;
     Ok(host)
 }
@@ -112,6 +120,23 @@ impl CallCommands for Commands {
             let said = self.say(call, Call::Dismiss { dismissed }).await?;
             Ok(matches!(said, call_actor::Reply::Call { .. }))
         })
+    }
+
+    fn read<'a>(&'a self, call: &'a str) -> Said<'a, ()> {
+        Box::pin(async move { self.say(call, Call::Read).await.map(drop) })
+    }
+
+    fn cleared<'a>(&'a self, call: &'a str, before_ms: i64, generation: u64) -> Said<'a, ()> {
+        let command = Call::Cleared {
+            before_ms,
+            clear_generation: generation,
+        };
+        Box::pin(async move { self.say(call, command).await.map(drop) })
+    }
+
+    fn approvals<'a>(&'a self, parent: &'a str, command: steps::Command) -> Said<'a, steps::Reply> {
+        let op = format!("approvals/{}", uuid::Uuid::new_v4());
+        Box::pin(async move { approvals::say(&self.host, &op, parent, command).await })
     }
 }
 

@@ -193,7 +193,7 @@ pub enum AdmitBackgroundCommandOutcome {
     Refused { code: &'static str, message: String },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SettleBackgroundCommand {
     pub command_id: String,
     pub state: BackgroundCommandState,

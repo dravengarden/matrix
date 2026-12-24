@@ -11,7 +11,7 @@ pub mod types;
 use crate::store::observed_sql as sql;
 use anyhow::Result;
 
-use super::{StorageBackend, Store};
+use super::{StorageBackend, Store, ledger_place::main};
 pub use types::{
     AdmitSubagentStart, AdmitSubagentStartOutcome, AdmitSubagentTurn, AdmitSubagentTurnOutcome,
     DESCRIPTION_MAX_BYTES, ERROR_MAX_BYTES, MAX_ACTIVE_TIER_B_PER_MACHINE,
@@ -169,14 +169,34 @@ impl Store {
         &self,
         req: AdmitSubagentStart,
     ) -> Result<AdmitSubagentStartOutcome> {
-        dispatch!(self, admit_subagent_start(req))
+        let admission = self.admission().await?;
+        let moved = admission.moved(&req.runtime_machine_id).await?;
+        dispatch!(self, admit_subagent_start(req, moved))
     }
 
     pub async fn admit_subagent_turn(
         &self,
         req: AdmitSubagentTurn,
     ) -> Result<AdmitSubagentTurnOutcome> {
-        dispatch!(self, admit_subagent_turn(req))
+        let admission = self.admission().await?;
+        // A subagent stays on its Machine.
+        let machine: Option<String> = main!(
+            self,
+            db,
+            sql::query_scalar(
+                "SELECT runtime_machine_id FROM subagent_sessions \
+                 WHERE parent_session_id = $1 AND subagent_id = $2"
+            )
+            .bind(&req.parent_session_id)
+            .bind(&req.subagent_id)
+            .fetch_optional(&db.pool)
+            .await?
+        );
+        let moved = match machine {
+            Some(machine) => admission.moved(&machine).await?,
+            None => None,
+        };
+        dispatch!(self, admit_subagent_turn(req, moved))
     }
 
     pub async fn mark_subagent_running(

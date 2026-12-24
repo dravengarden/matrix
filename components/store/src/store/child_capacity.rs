@@ -8,9 +8,22 @@
 //! 2. `check_account_active_tx` (`provider_account_registries` row lock + control state check)
 //! 3. Parent/Swarm/Member row locks (`sessions` / `swarms` / `swarm_members` `FOR UPDATE`)
 //! 4. Unified cap counts (`check_machine_child_caps_tx`) and state mutation.
+//!
+//! Once the workflows are in the Home ledger, no transaction covers all children.
+//! Then `Admission` comes first, for the admissions in both places, and is held
+//! until the commit.
 
-use crate::store::observed_sql as sql;
-use anyhow::Result;
+use super::{
+    StorageBackend, Store,
+    ledger_place::{Stay, main},
+    observed_sql as sql,
+    workflows::{
+        ledger::{WorkflowTables, load},
+        rules::Load,
+    },
+};
+use anyhow::{Context as _, Result};
+use tokio::sync::MutexGuard;
 
 use crate::account_controls::AccountState;
 use crate::store::provider_accounts::Registry;
@@ -230,12 +243,14 @@ pub async fn check_account_active_sqlite(
 }
 
 /// Check unified active & total runtime-Machine child capacity across both
-/// `subagent_sessions` and `swarm_members` (PostgreSQL).
+/// `subagent_sessions` and `swarm_members` (PostgreSQL). `moved`: the agents of
+/// workflows, if they are in the Home ledger. Their old rows then say nothing.
 pub async fn check_machine_child_caps_pg(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     runtime_machine_id: &str,
     additional_active: i64,
     additional_total: i64,
+    moved: Option<Load>,
 ) -> Result<Option<MachineChildCapRejection>> {
     if additional_active > 0 {
         let sub_active: i64 = sql::query_scalar(
@@ -252,13 +267,18 @@ pub async fn check_machine_child_caps_pg(
         .bind(runtime_machine_id)
         .fetch_one(&mut **tx)
         .await?;
-        let wf_active: i64 = sql::query_scalar(
-            "SELECT COUNT(*) FROM workflow_agents \
+        let wf_active: i64 = match moved {
+            Some(agents) => agents.active,
+            None => {
+                sql::query_scalar(
+                    "SELECT COUNT(*) FROM workflow_agents \
              WHERE runtime_machine_id = $1 AND state IN ('starting', 'running')",
-        )
-        .bind(runtime_machine_id)
-        .fetch_one(&mut **tx)
-        .await?;
+                )
+                .bind(runtime_machine_id)
+                .fetch_one(&mut **tx)
+                .await?
+            }
+        };
         if sub_active + swarm_active + wf_active + additional_active
             > MAX_ACTIVE_DURABLE_CHILDREN_PER_MACHINE
         {
@@ -282,14 +302,19 @@ pub async fn check_machine_child_caps_pg(
         .bind(runtime_machine_id)
         .fetch_one(&mut **tx)
         .await?;
-        let wf_total: i64 = sql::query_scalar(
-            "SELECT COUNT(*) FROM workflow_agents \
+        let wf_total: i64 = match moved {
+            Some(agents) => agents.total,
+            None => {
+                sql::query_scalar(
+                    "SELECT COUNT(*) FROM workflow_agents \
              WHERE runtime_machine_id = $1 \
                AND NOT (state IN ('killed', 'failed') AND cleanup_state = 'confirmed')",
-        )
-        .bind(runtime_machine_id)
-        .fetch_one(&mut **tx)
-        .await?;
+                )
+                .bind(runtime_machine_id)
+                .fetch_one(&mut **tx)
+                .await?
+            }
+        };
         if sub_total + swarm_total + wf_total + additional_total
             > MAX_TOTAL_DURABLE_CHILDREN_PER_MACHINE
         {
@@ -306,6 +331,7 @@ pub async fn check_machine_child_caps_sqlite(
     runtime_machine_id: &str,
     additional_active: i64,
     additional_total: i64,
+    moved: Option<Load>,
 ) -> Result<Option<MachineChildCapRejection>> {
     if additional_active > 0 {
         let sub_active: i64 = sql::query_scalar(
@@ -322,13 +348,18 @@ pub async fn check_machine_child_caps_sqlite(
         .bind(runtime_machine_id)
         .fetch_one(&mut **tx)
         .await?;
-        let wf_active: i64 = sql::query_scalar(
-            "SELECT COUNT(*) FROM workflow_agents \
+        let wf_active: i64 = match moved {
+            Some(agents) => agents.active,
+            None => {
+                sql::query_scalar(
+                    "SELECT COUNT(*) FROM workflow_agents \
              WHERE runtime_machine_id = $1 AND state IN ('starting', 'running')",
-        )
-        .bind(runtime_machine_id)
-        .fetch_one(&mut **tx)
-        .await?;
+                )
+                .bind(runtime_machine_id)
+                .fetch_one(&mut **tx)
+                .await?
+            }
+        };
         if sub_active + swarm_active + wf_active + additional_active
             > MAX_ACTIVE_DURABLE_CHILDREN_PER_MACHINE
         {
@@ -352,14 +383,19 @@ pub async fn check_machine_child_caps_sqlite(
         .bind(runtime_machine_id)
         .fetch_one(&mut **tx)
         .await?;
-        let wf_total: i64 = sql::query_scalar(
-            "SELECT COUNT(*) FROM workflow_agents \
+        let wf_total: i64 = match moved {
+            Some(agents) => agents.total,
+            None => {
+                sql::query_scalar(
+                    "SELECT COUNT(*) FROM workflow_agents \
              WHERE runtime_machine_id = $1 \
                AND NOT (state IN ('killed', 'failed') AND cleanup_state = 'confirmed')",
-        )
-        .bind(runtime_machine_id)
-        .fetch_one(&mut **tx)
-        .await?;
+                )
+                .bind(runtime_machine_id)
+                .fetch_one(&mut **tx)
+                .await?
+            }
+        };
         if sub_total + swarm_total + wf_total + additional_total
             > MAX_TOTAL_DURABLE_CHILDREN_PER_MACHINE
         {
@@ -367,4 +403,73 @@ pub async fn check_machine_child_caps_sqlite(
         }
     }
     Ok(None)
+}
+
+/// Nobody else can take room for a child while this is held.
+pub(in crate::store) struct Admission<'a> {
+    _one: MutexGuard<'a, ()>,
+    /// Where the workflows are cannot change either.
+    workflows: Stay<'a>,
+}
+
+impl<'a> Admission<'a> {
+    pub(in crate::store) fn workflows(&self) -> &Stay<'a> {
+        &self.workflows
+    }
+
+    /// The agents of workflows on the Machine, if they are in the ledger.
+    pub(in crate::store) async fn moved(&self, machine: &str) -> Result<Option<Load>> {
+        let Some(home) = self.workflows.home() else {
+            return Ok(None);
+        };
+        let machine = machine.to_owned();
+        let read = move |db: &_| load(db, &machine);
+        home.read::<WorkflowTables, _>(read).await.map(Some)
+    }
+}
+
+impl Store {
+    /// Every admission of a child takes this first, before its transaction.
+    ///
+    /// # Errors
+    /// When nobody can say where the workflows are.
+    pub(in crate::store) async fn admission(&self) -> Result<Admission<'_>> {
+        Ok(Admission {
+            _one: self.moved.admissions.lock().await,
+            workflows: self.stay::<WorkflowTables>().await?,
+        })
+    }
+
+    /// The children on a Machine that are not agents of a workflow. They stay in
+    /// the main Store. Only true while the `Admission` is held.
+    pub(in crate::store) async fn other_children(
+        &self,
+        _held: &Admission<'_>,
+        machine: &str,
+    ) -> Result<Load> {
+        const COUNT: &str = "SELECT \
+            COUNT(CASE WHEN state IN ('starting', 'running', 'working') THEN 1 END), \
+            COUNT(CASE WHEN NOT (state IN ('killed', 'failed') \
+                AND cleanup_state = 'confirmed') THEN 1 END), \
+            COUNT(CASE WHEN state IN ('starting', 'running', 'working') \
+                OR (state = 'stopping' AND cleanup_state <> 'confirmed') THEN 1 END) \
+            FROM (SELECT state, cleanup_state FROM subagent_sessions WHERE runtime_machine_id = $1 \
+                UNION ALL \
+                SELECT state, cleanup_state FROM swarm_members WHERE runtime_machine_id = $1) \
+            AS children";
+        let (active, total, progressing): (i64, i64, i64) = main!(
+            self,
+            db,
+            sql::query_as(COUNT)
+                .bind(machine)
+                .fetch_one(&db.pool)
+                .await
+                .context("count the children on a Machine")?
+        );
+        Ok(Load {
+            active,
+            total,
+            progressing: progressing > 0,
+        })
+    }
 }

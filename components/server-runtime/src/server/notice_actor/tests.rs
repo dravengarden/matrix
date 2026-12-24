@@ -50,7 +50,7 @@ fn report(entry: &Entry, report: &Report) -> Result<(bool, Decided)> {
         from: "session:parent".into(),
         payload: serde_json::to_value(report)?,
     };
-    let facts = Facts::One(Some(entry.clone()));
+    let facts = Facts::One(Some(Box::new(entry.clone())));
     let decided = NoticeActor.apply(call(), None, ActorInput::Delivered(delivered), facts)?;
     Ok((decided.rows.is_some(), decided))
 }
@@ -235,7 +235,7 @@ fn another_session_cannot_report() {
             from: from.into(),
             payload: payload.clone(),
         };
-        let facts = Facts::One(Some(standing()));
+        let facts = Facts::One(Some(Box::new(standing())));
         let decided = NoticeActor.apply(call(), None, ActorInput::Delivered(delivered), facts);
         assert!(decided.is_err(), "{from}");
     }
@@ -269,7 +269,7 @@ fn undelivered_mail_ends_only_what_was_never_taken() {
             reason: "deleted".into(),
             payload: json!(message),
         };
-        let facts = Facts::One(Some(standing()));
+        let facts = Facts::One(Some(Box::new(standing())));
         let input = ActorInput::Delivered(delivered);
         let decided = NoticeActor.apply(call(), None, input, facts).unwrap();
         assert_eq!(decided.rows.is_some(), ends);

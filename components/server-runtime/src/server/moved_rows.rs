@@ -82,10 +82,7 @@ async fn run(
     match step {
         // The position it returns is its own: it does not count events without
         // a row, and rows that came after `new` do not hurt.
-        Step::Notices => store
-            .project_moved_notices(session_id, new.from)
-            .await
-            .map(|_| ()),
+        Step::Notices => store.settle_notices_by_rows(session_id, new.from).await,
         Step::CacheFacts => {
             for row in &new.rows {
                 if matches!(row.envelope.event, Event::TurnEnd { .. }) {

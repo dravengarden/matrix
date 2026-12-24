@@ -6,11 +6,15 @@
 //! the running Controller.
 use std::{path::PathBuf, sync::Arc, time::Instant};
 
+use anyhow::Context as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{sync::Mutex, task::spawn_blocking};
 
-use super::{catalog, home_admission_http::HomeAdmissionHttpService, principal};
+use super::{
+    actor_commands::Source, catalog, home_admission_http::HomeAdmissionHttpService, principal,
+    work_commands,
+};
 use crate::{
     actor_ledger::Ledger,
     ledger_format,
@@ -19,6 +23,7 @@ use crate::{
     store::{
         DomainPlace, Store,
         agents::home::{place::CatalogCommands, restored::Keep},
+        notices::start::NoticeHold,
         session_pinned_docs::home::PinCommands,
     },
 };
@@ -95,6 +100,45 @@ pub fn open_placement(args: &ServeArgs) -> anyhow::Result<(project_placement::St
     Ok((project_placement::Store::open(source, default)?, files))
 }
 
+/// Before anything else starts: hold the notices, if this start may move the work of
+/// the sessions or has to open the Home that has it. Otherwise nothing waits.
+pub async fn hold_work(store: Option<&Store>, files: &Files) -> Option<NoticeHold> {
+    let held = store?.hold_notices_at_start(files.floor.as_deref()).await;
+    held.unwrap_or_else(|error| {
+        let error = format!("{error:#}");
+        tracing::error!(error, "notices are in use, so nothing moves in this start");
+        None
+    })
+}
+
+/// Move the calls, tasks, workflows, watches and notices into the open Home, before
+/// their first use. If that is refused or fails, all of them stay where they are, and
+/// the start goes on. Nothing is sent, started or asked.
+pub async fn move_work(
+    store: Option<&Store>,
+    hold: Option<&NoticeHold>,
+    files: &Files,
+    home: &Arc<HomeAdmissionHttpService>,
+) {
+    let (Some(store), Some(hold)) = (store, hold) else {
+        return;
+    };
+    let moved = async {
+        let ledger = home.ledger().await.context("the Home has no ledger")?;
+        let directory = files.places.home.as_deref();
+        let directory = directory.context("no Home is configured")?;
+        let floor = files.floor.as_deref();
+        let floor = floor.context("rollback_release_unverified")?;
+        store.move_notices(hold, directory, &ledger, floor).await
+    };
+    if let Err(error) = moved.await {
+        tracing::error!(
+            error = format!("{error:#}"),
+            "calls, tasks, workflows, watches and notices were not moved"
+        );
+    }
+}
+
 struct Parts {
     store: Store,
     placement: project_placement::Store,
@@ -117,6 +161,7 @@ pub async fn connect(
     placement: &project_placement::Store,
     files: Files,
     home: &Arc<HomeAdmissionHttpService>,
+    sessions: Arc<Source>,
 ) -> Option<Arc<HomeDomains>> {
     let parts = Arc::new(Parts {
         store: store?.clone(),
@@ -134,6 +179,13 @@ pub async fn connect(
                 "a domain is not connected to the Home"
             );
         }
+    }
+    let work = work_commands::commands(home, work_commands::Sessions(sessions));
+    if let Err(error) = parts.store.connect_work(&parts.ledger, work).await {
+        tracing::error!(
+            error = format!("{error:#}"),
+            "calls, tasks, workflows, watches or notices are not connected to the Home"
+        );
     }
     Some(Arc::new(HomeDomains {
         parts,
@@ -290,12 +342,18 @@ impl HomeDomains {
             let name = serde_json::to_value(domain)?;
             domains.insert(name.as_str().unwrap_or_default().to_owned(), shown);
         }
+        // They move together, and only while a Controller starts.
+        let at_start: serde_json::Map<_, _> = (self.parts.store.notice_places().await)
+            .into_iter()
+            .map(|(name, place)| (name.to_owned(), json!({ "place": place })))
+            .collect();
         Ok(json!({
             "schema": 1,
             "reader": ledger_format::READER,
             "writes": ledger_format::WRITES,
             "floor": floor,
             "domains": domains,
+            "at_start": at_start,
         }))
     }
 

@@ -689,18 +689,20 @@ async fn gc_unreferenced_segments_sqlite(tx: &mut Transaction<'_, Sqlite>) -> Re
 
 /// Canonical lock order (BEGIN IMMEDIATE): expired candidate sessions in
 /// ascending id order, then the approvals they own, then the `session_work`
-/// recheck that yields the purge set.
+/// recheck that yields the purge set, and its conditions in SQL.
 async fn lock_purge_candidates_sqlite<'a>(
     store: &crate::store::Store,
     storage: &'a SqliteStorage,
     retention_ms: i64,
-    guards: &str,
     now_ms: i64,
 ) -> Result<(
     sqlx::Transaction<'a, sqlx::Sqlite>,
     Vec<String>,
     HashMap<String, Prepared>,
+    String,
 )> {
+    let moved = store.moved_work(None, now_ms).await?;
+    let guards = crate::store::session_work::work_purge_guards(&moved);
     let select_sql = format!(
         "SELECT id FROM sessions WHERE deleted_at_ms IS NOT NULL \
          AND COALESCE(purge_after_at_ms, deleted_at_ms + ?1) <= ?2 {} ORDER BY id",
@@ -717,7 +719,7 @@ async fn lock_purge_candidates_sqlite<'a>(
         .await?;
     crate::store::managed_calls::expire_approvals_for_locked_sqlite(&mut tx, &candidates, now_ms)
         .await?;
-    let purging = if candidates.is_empty() {
+    let mut purging: Vec<String> = if candidates.is_empty() {
         Vec::new()
     } else {
         sql::query_scalar(&format!(
@@ -728,7 +730,9 @@ async fn lock_purge_candidates_sqlite<'a>(
         .await
         .context("recheck SQLite purge candidates against session_work")?
     };
-    Ok((tx, purging, prepared))
+    let kept = moved.keeps();
+    purging.retain(|id| !kept.contains(id.as_str()));
+    Ok((tx, purging, prepared, guards))
 }
 
 /// See `purge_deleted_pg`. Uses `BEGIN IMMEDIATE` so WAL write upgrades never
@@ -740,9 +744,8 @@ pub(in crate::store) async fn purge_deleted_sqlite(
 ) -> Result<u64> {
     let now_ms = Utc::now().timestamp_millis();
     let retention_ms = retention_days.saturating_mul(86_400_000);
-    let guards = crate::store::session_work::work_purge_guards();
-    let (mut tx, purging, prepared) =
-        lock_purge_candidates_sqlite(store, storage, retention_ms, &guards, now_ms).await?;
+    let (mut tx, purging, prepared, guards) =
+        lock_purge_candidates_sqlite(store, storage, retention_ms, now_ms).await?;
 
     let purging_json = serde_json::to_string(&purging)?;
     let to_archive: Vec<(String, i64)> = if purging.is_empty() {
@@ -942,6 +945,17 @@ async fn prune_sqlite_artifacts(
     .context("scan live widget artifact references")?;
     match store.ledger_images(storage).await {
         Ok(images) => referenced.extend(images),
+        Err(error) => {
+            keep_all(&error);
+            return Ok(());
+        }
+    }
+    match store.moved_call_images().await {
+        Ok(images) => {
+            for image in images.into_iter().map(serde_json::Value::String) {
+                crate::artifacts::collect_references(&image, &mut referenced);
+            }
+        }
         Err(error) => {
             keep_all(&error);
             return Ok(());

@@ -2,8 +2,15 @@
 //! `notices:<session>`. The delivery itself belongs to the session: the actor
 //! hands a notice over once, and settles its row by the session's answer and
 //! the transcript. Nothing in production uses this yet.
+mod conversation;
+pub mod follow;
 pub mod ledger;
-mod moving;
+pub mod moving;
+pub mod new_work;
+mod place;
+pub mod reads;
 pub mod rules;
 pub mod start;
 pub mod watches;
+
+pub(in crate::store) use conversation::note_work_clear;

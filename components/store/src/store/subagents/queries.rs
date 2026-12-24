@@ -21,7 +21,7 @@ use crate::store::child_capacity::{
     check_machine_child_caps_pg, check_machine_child_caps_sqlite, lock_runtime_machine_cap_pg,
     lock_runtime_machine_cap_sqlite,
 };
-use crate::store::{PostgresStorage, SqliteStorage};
+use crate::store::{PostgresStorage, SqliteStorage, workflows::rules::Load};
 
 const DEF_COLS: &str = "parent_session_id, name, description, system_prompt, \
     enable_write_tools, enable_mcp_tools, created_at_ms, updated_at_ms";
@@ -331,6 +331,7 @@ macro_rules! subagent_queries_impl {
             pub(super) async fn admit_subagent_start(
                 &self,
                 req: AdmitSubagentStart,
+                moved: Option<Load>,
             ) -> Result<AdmitSubagentStartOutcome> {
                 let mut tx = sql::labeled_begin(&self.pool, $begin, "subagents::admit_subagent_start").await?;
                 // Global lock order step 1: per-runtime-machine advisory lock.
@@ -384,6 +385,7 @@ macro_rules! subagent_queries_impl {
                     &mut tx,
                     &req.parent_session_id,
                     &req.runtime_machine_id,
+                    moved,
                 )
                 .await?
                 {
@@ -399,6 +401,7 @@ macro_rules! subagent_queries_impl {
                 tx: &mut sqlx::Transaction<'_, $db>,
                 parent_session_id: &str,
                 runtime_machine_id: &str,
+                moved: Option<Load>,
             ) -> Result<Option<AdmitSubagentStartOutcome>> {
                 let parent_active: i64 = sql::query_scalar(
                     "SELECT COUNT(*) FROM subagent_sessions \
@@ -422,7 +425,7 @@ macro_rules! subagent_queries_impl {
                     return Ok(Some(AdmitSubagentStartOutcome::ParentTotalLimit));
                 }
                 if let Some(rej) =
-                    $check_machine_caps_fn(tx, runtime_machine_id, 1, 1).await?
+                    $check_machine_caps_fn(tx, runtime_machine_id, 1, 1, moved).await?
                 {
                     return Ok(Some(match rej {
                         MachineChildCapRejection::ActiveLimit => {
@@ -493,6 +496,7 @@ macro_rules! subagent_queries_impl {
                 tx: &mut sqlx::Transaction<'_, $db>,
                 parent_session_id: &str,
                 runtime_machine_id: &str,
+                moved: Option<Load>,
             ) -> Result<Option<AdmitSubagentTurnOutcome>> {
                 let parent_active: i64 = sql::query_scalar(
                     "SELECT COUNT(*) FROM subagent_sessions \
@@ -504,7 +508,7 @@ macro_rules! subagent_queries_impl {
                 if parent_active >= MAX_ACTIVE_TIER_B_PER_PARENT {
                     return Ok(Some(AdmitSubagentTurnOutcome::ParentActiveLimit));
                 }
-                if $check_machine_caps_fn(tx, runtime_machine_id, 1, 0)
+                if $check_machine_caps_fn(tx, runtime_machine_id, 1, 0, moved)
                     .await?
                     .is_some()
                 {
@@ -559,6 +563,7 @@ macro_rules! subagent_queries_impl {
             pub(super) async fn admit_subagent_turn(
                 &self,
                 req: AdmitSubagentTurn,
+                moved: Option<Load>,
             ) -> Result<AdmitSubagentTurnOutcome> {
                 // Pre-read immutable machine/account fields outside the lock tx so
                 // step 1 (machine advisory lock) and step 2 (account registry lock)
@@ -663,6 +668,7 @@ macro_rules! subagent_queries_impl {
                     &mut tx,
                     &req.parent_session_id,
                     &current.runtime_machine_id,
+                    moved,
                 )
                 .await?
                 {

@@ -7,7 +7,7 @@ use super::Tx;
 use crate::{
     actor_ledger::Connection,
     store::background_commands::{
-        BackgroundCommandRecord as Record,
+        BackgroundCommandRecord as Record, BackgroundCommandState as State,
         rules::{Counts, over_limit},
     },
 };
@@ -68,6 +68,77 @@ pub fn to_reconcile(db: &Connection, machine: &str) -> Result<Vec<Record>> {
     let all = all.collect::<Result<Vec<_>, _>>()?;
     let asked = all.into_iter().filter(|entry| !entry.starting);
     Ok(asked.map(|entry| entry.record).collect())
+}
+
+/// Whose commands are asked for.
+#[derive(Clone, Copy, Debug)]
+pub enum Of<'a> {
+    Machine(&'a str),
+    Session(&'a str),
+    Account(&'a str),
+}
+
+/// Those that run, or whose cleanup is not confirmed, the oldest first.
+///
+/// # Errors
+/// When the ledger cannot be read.
+pub fn held(db: &Connection, of: Of<'_>) -> Result<Vec<Record>> {
+    let (column, id) = match of {
+        Of::Machine(id) => ("machine", id),
+        Of::Session(id) => ("session", id),
+        Of::Account(id) => ("account", id),
+    };
+    let mut query = db.prepare_cached(&format!(
+        "SELECT entry FROM core_tasks_commands WHERE {column}=? AND held
+         ORDER BY created_at_ms,command"
+    ))?;
+    let all = query.query_map([id], |row| entry(row, 0))?;
+    all.map(|entry| Ok(entry?.record)).collect()
+}
+
+/// The sessions with such a command.
+///
+/// # Errors
+/// When the ledger cannot be read.
+pub fn held_sessions(db: &Connection) -> Result<Vec<String>> {
+    let sql = "SELECT DISTINCT session FROM core_tasks_commands WHERE held";
+    let mut query = db.prepare_cached(sql)?;
+    let all = query.query_map([], |row| row.get(0))?;
+    Ok(all.collect::<Result<_, _>>()?)
+}
+
+/// The sessions with a command that is not over.
+///
+/// # Errors
+/// When the ledger cannot be read.
+pub fn active_sessions(db: &Connection) -> Result<Vec<String>> {
+    let sql = "SELECT DISTINCT session FROM core_tasks_commands WHERE active";
+    let mut query = db.prepare_cached(sql)?;
+    let all = query.query_map([], |row| row.get(0))?;
+    Ok(all.collect::<Result<_, _>>()?)
+}
+
+/// The newest commands of a session, those in `state` if it is given.
+///
+/// # Errors
+/// When the ledger cannot be read.
+pub fn newest(
+    db: &Connection,
+    session: &str,
+    state: Option<State>,
+    limit: usize,
+) -> Result<Vec<Record>> {
+    let mut query = db.prepare_cached(
+        "SELECT entry FROM core_tasks_commands WHERE session=?
+         ORDER BY created_at_ms DESC,command DESC",
+    )?;
+    let all = query.query_map([session], |row| entry(row, 0))?;
+    let all = all.map(|entry| Ok(entry?.record));
+    let wanted = |record: &Result<Record>| {
+        let Ok(record) = record else { return true };
+        state.is_none_or(|state| record.state == state)
+    };
+    all.filter(wanted).take(limit).collect()
 }
 
 /// What a new command of this session and owner is counted against.

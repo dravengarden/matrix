@@ -643,6 +643,16 @@ async fn what_was_seen_stays_seen_when_acknowledgements_move() {
         .unwrap();
     assert_eq!(seen_in_ledger(&rig), 2);
     assert_eq!(rig.store().purge_deleted(-1).await.unwrap(), 1);
+    // Without the note of the purge, the main Store could be an older copy.
+    let hide = "UPDATE session_purges SET session_id='other'";
+    rig.store().execute_for_test(hide).await.unwrap();
+    rig.store()
+        .forget_acknowledgements_of_purged_sessions()
+        .await
+        .unwrap();
+    assert_eq!(seen_in_ledger(&rig), 2);
+    let show = "UPDATE session_purges SET session_id='s'";
+    rig.store().execute_for_test(show).await.unwrap();
     rig.store()
         .forget_acknowledgements_of_purged_sessions()
         .await
