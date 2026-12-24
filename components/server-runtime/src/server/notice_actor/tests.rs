@@ -109,6 +109,7 @@ async fn an_answer_means_the_same_as_in_the_main_store() {
             &Report::Told {
                 notice: NOTICE.into(),
                 answer,
+                revision: 1,
             },
         );
         match (main, actor) {
@@ -155,6 +156,7 @@ async fn a_state_means_the_same_as_in_the_main_store() {
             &Report::State {
                 notice: NOTICE.into(),
                 state,
+                revision: 1,
             },
         );
         match state {
@@ -195,6 +197,7 @@ async fn a_withdrawal_ends_as_in_the_main_store() {
             &Report::Untold {
                 notice: NOTICE.into(),
                 answer,
+                revision: 1,
             },
         );
         let stored = row(&store).await;
@@ -224,7 +227,8 @@ async fn a_withdrawal_ends_as_in_the_main_store() {
 fn another_session_cannot_report() {
     let payload = json!(Report::State {
         notice: NOTICE.into(),
-        state: NoticeState::Dropped
+        state: NoticeState::Dropped,
+        revision: 1
     });
     for from in ["session:other", "parent", "notices:parent"] {
         let delivered = Delivered::Message {
@@ -270,4 +274,84 @@ fn undelivered_mail_ends_only_what_was_never_taken() {
         let decided = NoticeActor.apply(call(), None, input, facts).unwrap();
         assert_eq!(decided.rows.is_some(), ends);
     }
+}
+
+/// Reports overtake each other, and a notice that did not leave waits again.
+/// Only a newer report counts, and a refusal always does.
+#[test]
+fn an_older_report_says_nothing() {
+    let state = |state, revision| Report::State {
+        notice: NOTICE.into(),
+        state,
+        revision,
+    };
+    let entry = Entry {
+        revision: 3,
+        ..standing()
+    };
+    for revision in 0..=3 {
+        for old in STATES {
+            let (changed, decided) = report(&entry, &state(old, revision)).unwrap();
+            assert!(!changed && decided.messages.is_empty(), "{old:?}");
+        }
+        let (changed, _) = report(
+            &entry,
+            &Report::Untold {
+                notice: NOTICE.into(),
+                answer: Answer::Withdrawn,
+                revision,
+            },
+        )
+        .unwrap();
+        assert!(!changed);
+    }
+    assert!(report(&entry, &state(NoticeState::Withdrawn, 4)).unwrap().0);
+    let refused = Report::Told {
+        notice: NOTICE.into(),
+        answer: refused(Refusal::NoLease),
+        revision: 0,
+    };
+    let (changed, decided) = report(&entry, &refused).unwrap();
+    assert!(!changed);
+    assert_eq!(decided.wakes.len(), 1, "it asks again");
+}
+
+/// Taken back while it was on its way. It is withdrawn if it did not leave
+/// after all, and only then.
+#[test]
+fn late_is_not_the_last_word() {
+    let asked = Entry {
+        withdraw: Some(serde_json::to_string(&Because::Read).unwrap()),
+        revision: 2,
+        tell: None,
+        ..standing()
+    };
+    let late = Report::Untold {
+        notice: NOTICE.into(),
+        answer: Answer::Late,
+        revision: 3,
+    };
+    let mut turn = Turn::new(call(), Notices::default()).unwrap();
+    turn.reported(asked.clone(), late).unwrap();
+    let Some(Change::Update(entry)) = turn.changes.pop() else {
+        panic!("the revision is kept")
+    };
+    let expected = Entry {
+        revision: 3,
+        ..asked
+    };
+    assert_eq!(entry, expected);
+    let mut turn = Turn::new(call(), Notices::default()).unwrap();
+    let withdrawn = Report::State {
+        notice: NOTICE.into(),
+        state: NoticeState::Withdrawn,
+        revision: 4,
+    };
+    turn.reported(entry, withdrawn).unwrap();
+    let Some(Change::Update(entry)) = turn.changes.pop() else {
+        panic!("it ended")
+    };
+    assert_eq!(entry.notice.state, State::Consumed);
+    assert_eq!(entry.notice.reason.as_deref(), Some("result_read"));
+    assert!(turn.out.messages.is_empty());
 }

@@ -42,6 +42,8 @@ impl CoreTables for NoticeTables {
             withdraw TEXT,
             -- The turn that could have used it is over.
             turn_over INTEGER NOT NULL DEFAULT 0,
+            -- Of the last report that the session gave. An older one is late.
+            revision INTEGER NOT NULL DEFAULT 0,
             -- The other columns of an imported row, as JSON.
             old TEXT,
             created_at_ms INTEGER NOT NULL,
@@ -71,9 +73,11 @@ pub struct Entry {
     /// JSON: the state and reason that the withdrawal asked for.
     pub withdraw: Option<String>,
     pub turn_over: bool,
+    pub revision: u64,
 }
 
-const COLUMNS: &str = "notice,subject,delivery,state,echo_seq,reason,tell,withdraw,turn_over";
+const COLUMNS: &str =
+    "notice,subject,delivery,state,echo_seq,reason,tell,withdraw,turn_over,revision";
 
 fn state(code: &str) -> rusqlite::Result<State> {
     State::parse(code).map_err(|error| {
@@ -94,6 +98,7 @@ fn entry(row: &Row<'_>) -> rusqlite::Result<Entry> {
         tell: row.get(6)?,
         withdraw: row.get(7)?,
         turn_over: row.get(8)?,
+        revision: row.get(9)?,
     })
 }
 
@@ -104,7 +109,7 @@ pub fn one(db: &Connection, session: &str, notice: &str) -> Result<Option<Entry>
         .query_row(
             &format!("SELECT {COLUMNS},session FROM core_notices_rows WHERE notice=?"),
             [notice],
-            |row| Ok((entry(row)?, row.get::<_, String>(9)?)),
+            |row| Ok((entry(row)?, row.get::<_, String>(10)?)),
         )
         .optional()?;
     found
@@ -144,7 +149,7 @@ pub fn insert(tx: &Tx<'_>, session: &str, entry: &Entry, at_ms: i64) -> Result<(
         reason,
     } = &entry.notice;
     tx.execute(
-        "INSERT INTO core_notices_rows VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,NULL,?11,?11)",
+        "INSERT INTO core_notices_rows VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?12,NULL,?11,?11)",
         params![
             entry.id,
             session,
@@ -156,7 +161,8 @@ pub fn insert(tx: &Tx<'_>, session: &str, entry: &Entry, at_ms: i64) -> Result<(
             entry.tell,
             entry.withdraw,
             entry.turn_over,
-            at_ms
+            at_ms,
+            seq(Some(entry.revision))?
         ],
     )?;
     Ok(())
@@ -167,7 +173,7 @@ pub fn insert(tx: &Tx<'_>, session: &str, entry: &Entry, at_ms: i64) -> Result<(
 pub fn update(tx: &Tx<'_>, session: &str, entry: &Entry, at_ms: i64) -> Result<()> {
     let changed = tx.execute(
         "UPDATE core_notices_rows SET state=?3, echo_seq=?4, reason=?5, tell=?6, withdraw=?7,
-             turn_over=?8, updated_at_ms=max(updated_at_ms+1,?9)
+             turn_over=?8, revision=?10, updated_at_ms=max(updated_at_ms+1,?9)
          WHERE notice=?1 AND session=?2",
         params![
             entry.id,
@@ -178,7 +184,8 @@ pub fn update(tx: &Tx<'_>, session: &str, entry: &Entry, at_ms: i64) -> Result<(
             entry.tell,
             entry.withdraw,
             entry.turn_over,
-            at_ms
+            at_ms,
+            seq(Some(entry.revision))?
         ],
     )?;
     ensure!(changed == 1, "unknown notice");
@@ -312,7 +319,7 @@ impl Domain for NoticeTables {
     fn write(tx: &Tx<'_>, rows: &Vec<Imported>, at_ms: i64) -> Result<()> {
         for row in rows {
             tx.prepare_cached(
-                "INSERT INTO core_notices_rows VALUES(?,?,?,?,?,?,?,NULL,NULL,0,?,?,?)",
+                "INSERT INTO core_notices_rows VALUES(?,?,?,?,?,?,?,NULL,NULL,0,0,?,?,?)",
             )?
             .execute(params![
                 row.notice,

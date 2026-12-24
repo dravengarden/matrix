@@ -2450,9 +2450,10 @@ Before either is switched on:
 
 ##### Messages between `notices:<session>` and `session:<id>`
 
-Proposed to the session track, to be agreed before its Slice 5. The calls side is
-built; the session side is not. The types are `Message` and `Report` in
-`notice_actor.rs`, around those of `components/session-rules/src/work.rs`.
+Agreed with the session track, except for what is marked as proposed. The calls
+side is built for everything up to the replacement; the session side is not. The
+types are `Message` and `Report` in `notice_actor.rs`, around those of
+`components/session-rules/src/work.rs`.
 
 **To the session:** `{operation, command}`. The operation ID is
 `session/<id>/<verb>/<kind>/<item>`, for example
@@ -2466,11 +2467,16 @@ the ID of the turn.
 | `Untell`: notice | `Untold` with `withdrawn`, `late` or `refused` |
 | `Lease`, `Keep`, `Cleanup`, `End` | None |
 
-**From the session:** `Told {notice, answer}`, `Untold {notice, answer}`, and
-`State {notice, state}` when a notice that it took comes further: `sending`,
-`sent` with or without `turn_over`, `unconfirmed`, `dropped`, `withdrawn`. Only
-`session:<id>` itself is believed. Reports may overtake each other.
+**From the session:** `Told {notice, answer, revision}`,
+`Untold {notice, answer, revision}`, and `State {notice, state, revision}` when a
+notice that it took changes: `waiting`, `sending`, `sent` with or without
+`turn_over`, `unconfirmed`, `dropped`, `withdrawn`. Only `session:<id>` itself is
+believed.
 
+- **Revision.** It counts per notice and rises with each change of the session's
+  row. Reports may overtake each other, so a report that is not newer than the last
+  one taken says nothing. `refused` is not stored and has no revision of its own:
+  it always counts.
 - **Once.** The first command that is not refused is answered, and a repeat of it
   gets no answer. `Untell` before `Tell` is remembered, so the `Tell` answers
   `withdrawn` and queues nothing.
@@ -2479,6 +2485,12 @@ the ID of the turn.
   under the same operation ID: after 2 s for `reserved`, after 60 s for `trashed`,
   `closing` and `no_lease`. A session in the Trash takes a notice, so `trashed` is
   not expected for `Tell`.
+- **Back to `waiting`** means that the notice certainly did not leave. The session
+  still has it and sends it itself. It never asks for the `Tell` again.
+- **`late` is not the last word.** The notice was being sent or was sent. The actor
+  keeps its mark that it wants the notice back, and the session remembers the
+  `Untell`. If the notice then certainly did not leave, the session reports
+  `withdrawn` instead of `waiting`, and that counts as the withdrawal.
 - **Silence is not a refusal.** Without an answer the actor waits. It has no timer
   that repeats a command.
 - **A deleted session.** `refused: deleted`, or a `Tell` that cannot be delivered,
@@ -2488,23 +2500,67 @@ the ID of the turn.
   `refused: no_lease` and queues nothing. That is safe with the rules above, but no
   notice arrives. So nobody registers this actor in a Home before then.
 
-**When the session is replaced** (not built on either side):
+**When the session is replaced.** Not built on either side; the types come with
+Slice 5. Agreed:
 
-1. The turn that ends the handoff sends `Replaced {by}` to `notices:<old>`.
+1. The turn of `session:<old>` that records the accepted handoff sends
+   `Replaced {by, revision}` to `notices:<old>`. `by` is the direct successor only,
+   and `revision` is that of the handoff. `by: None` means "Continue here". An older
+   revision changes nothing.
 2. From then on the old session starts no turn for a notice. It still takes a
    `Tell` and holds it (hold H13), and it answers an `Untell`.
 3. The old actor takes each open notice back with `Untell`.
-4. Only `withdrawn` passes a notice on: one commit ends the old row and sends the
-   text to `notices:<new>`. Its ID is made from old session, notice and new session,
-   as `relay_cmid` does today, so a repeat is the same notice. A reminder is not
-   passed on, because its watch moves and reminds again.
-5. `late` or `unconfirmed` passes nothing on. The notice settles in the old
+4. Only `withdrawn`, as an answer or as a later `State`, passes a notice on. It
+   **keeps its ID** in every session, so a repeat is the same notice. A reminder is
+   not passed on, because its watch moves and reminds again. The actor drops the
+   text today once the session took it, so Slice 5 has to keep it until the notice
+   settles.
+5. `sent`, `unconfirmed` and `late` pass nothing on. The notice settles in the old
    session, and the new one is not told: nobody can prove that the old agent did
    not get it.
-6. Open watches go to `notices:<new>`, which takes the lease of its own session.
+6. Each session passes on its own notices. In a chain A, B, C, the actor of A knows
+   only B, and the actor of B passes on what it got from A.
+7. A notice carries the sessions that had it. If the successor is one of them, the
+   notice is **held** in the session where it is. This is decided before the
+   `Untell`, since a withdrawn notice cannot be told to the same session again. The
+   comparison with the Hub names and counts these cycles separately. They are the
+   only difference that it allows; random chains of handoffs test it in Slice 5.
+8. Open watches go to `notices:<new>`, which takes the lease of its own session.
 
-Questions for the session track: whether `Replaced` comes from that turn, and
-whether the old session can answer `Untell` after the handoff.
+Proposed, for the session track to confirm:
+
+| Message | From, to | Meaning |
+| --- | --- | --- |
+| `Pass {notice, subject, text, source, had}` | `notices:<old>`, `notices:<new>` | The notice is yours. `had` are the sessions that had it |
+| `Taken {notice}` or `Taken {watch}` | `notices:<new>`, `notices:<old>` | It is in my rows. Only now does the old actor end its row, which said "moving to" until then |
+| `Following {revision}` | `notices:<old>`, `session:<old>` | The answer to `Replaced`. It is given once nothing that was passed to an earlier successor lacks its `Taken` |
+| `Drain {revision}` | `session:<old>`, `notices:<old>` | The session is to be purged. Say when nothing is left |
+| `Drained {revision}` | `notices:<old>`, `session:<old>` | Everything passed on is `Taken`, and no `Untell` is open. Held and uncertain notices do not count |
+
+- **Why `Taken`.** The ledger drops the messages of a deleted sender. Without it, a
+  purge right after `Pass` could lose the notice.
+- **Purge of B in a chain A, B, C.** First A gets `Replaced {by: C}` with a higher
+  revision and answers `Following`. From then on nothing new reaches B from A. Then
+  B gets `Drain` and answers `Drained`, and only then is B purged. A crash repeats
+  the step it was in. While a step cannot finish, the purge waits.
+- **What was passed is never passed again** to another successor. The actor of A
+  waits for `Taken` from B instead, because B may already have sent the notice.
+- **Purge with held or uncertain notices.** They are recorded and end as `unknown`,
+  as every open notice of a purged session does today. Otherwise a cycle would
+  block the purge for ever.
+- **Clear generation.** A `Tell` for a passed notice has `ends: None`. The generation
+  of the old conversation means nothing in the new one, and the actor may know an
+  older one. So `clear_generation` becomes optional in `work.rs`, and `None` is the
+  conversation as it is when the `Tell` arrives. Reminders can use the same, since
+  today they take the generation at the time of sending.
+
+Open questions for the session track:
+
+- "Continue here" can arrive while an `Untell` is open. The notice is then withdrawn
+  in the old session and cannot be told there again. Proposed: it still goes to the
+  successor that was named last.
+- A handoff back to an earlier session leaves two sessions that name each other.
+  Watches need the same rule as notices then: held if the successor had them.
 
 #### Crash points
 

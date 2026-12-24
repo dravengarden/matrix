@@ -105,16 +105,30 @@ pub struct Message {
     pub command: ToSession,
 }
 
-/// What `session:<id>` says about a notice.
+/// What `session:<id>` says about a notice. The revision counts the changes of
+/// the notice in the session. A report that is not newer than the last one says
+/// nothing. A refusal changes nothing there, so its revision does not count.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "about", rename_all = "snake_case")]
 pub enum Report {
     /// The answer to a `Tell`.
-    Told { notice: String, answer: Answer },
+    Told {
+        notice: String,
+        answer: Answer,
+        revision: u64,
+    },
     /// The answer to an `Untell`.
-    Untold { notice: String, answer: Answer },
-    /// It came further since.
-    State { notice: String, state: NoticeState },
+    Untold {
+        notice: String,
+        answer: Answer,
+        revision: u64,
+    },
+    /// It changed since. It may wait again, if it certainly did not leave.
+    State {
+        notice: String,
+        state: NoticeState,
+        revision: u64,
+    },
 }
 
 /// The payload of a wake.
@@ -499,11 +513,7 @@ impl<'a> Turn<'a> {
                     from.strip_prefix(SESSION) == Some(self.session),
                     "only the session itself knows"
                 );
-                match Report::deserialize(payload)? {
-                    Report::Told { answer, .. } => self.told(entry, answer),
-                    Report::Untold { answer, .. } => self.untold(entry, answer),
-                    Report::State { state, .. } => self.reached(entry, state),
-                }
+                self.reported(entry, Report::deserialize(payload)?)
             }
             Delivered::Wake { .. } => self.again(&entry),
             Delivered::Undelivered { payload, .. } => {
@@ -518,35 +528,57 @@ impl<'a> Turn<'a> {
         }
     }
 
-    fn told(&mut self, entry: Entry, answer: Answer) -> Result<()> {
-        match answer {
-            Answer::Refused { reason } if reason != Refusal::Deleted => {
-                self.ask_again(entry.id, reason)
+    fn reported(&mut self, mut entry: Entry, report: Report) -> Result<()> {
+        let revision = match report {
+            Report::Told {
+                answer: Answer::Refused { reason },
+                ..
+            } => {
+                return if reason == Refusal::Deleted {
+                    self.reached(entry, NoticeState::Withdrawn)
+                } else {
+                    self.ask_again(entry.id, reason)
+                };
             }
-            answer => match told(answer)? {
-                Some(state) => self.reached(entry, state),
+            // It sends nothing more, but may have sent this.
+            Report::Untold {
+                answer:
+                    Answer::Refused {
+                        reason: Refusal::Deleted,
+                    },
+                ..
+            } => return Ok(()),
+            Report::Untold {
+                answer: Answer::Refused { reason },
+                ..
+            } => return self.ask_again(entry.id, reason),
+            Report::Told { revision, .. }
+            | Report::Untold { revision, .. }
+            | Report::State { revision, .. } => revision,
+        };
+        if revision <= entry.revision {
+            return Ok(());
+        }
+        let before = entry.clone();
+        entry.revision = revision;
+        let state = match report {
+            Report::Told { answer, .. } => match told(answer)? {
+                Some(state) => state,
                 None => bail!("no refusal, and not taken"),
             },
-        }
-    }
-
-    fn untold(&mut self, mut entry: Entry, answer: Answer) -> Result<()> {
-        match answer {
-            Answer::Withdrawn => self.reached(entry, NoticeState::Withdrawn),
-            // The agent gets it or has it, so the row settles as usual. A
-            // deleted session sends nothing more, but may have sent this.
-            Answer::Late
-            | Answer::Refused {
-                reason: Refusal::Deleted,
-            } => {
-                let before = entry.clone();
-                entry.withdraw = None;
-                self.update(&before, entry);
-                Ok(())
-            }
-            Answer::Refused { reason } => self.ask_again(entry.id, reason),
-            other => bail!("unexpected answer to untell: {other:?}"),
-        }
+            Report::Untold { answer, .. } => match answer {
+                Answer::Withdrawn => NoticeState::Withdrawn,
+                // It is on its way or was sent. The session remembers the
+                // command: if the notice did not leave, it is withdrawn then.
+                Answer::Late => {
+                    self.update(&before, entry);
+                    return Ok(());
+                }
+                other => bail!("unexpected answer to untell: {other:?}"),
+            },
+            Report::State { state, .. } => state,
+        };
+        self.changed_to(&before, entry, state)
     }
 
     /// A refusal is not stored, so the same command is decided anew.
@@ -575,8 +607,12 @@ impl<'a> Turn<'a> {
 
     fn reached(&mut self, entry: Entry, state: NoticeState) -> Result<()> {
         let before = entry.clone();
+        self.changed_to(&before, entry, state)
+    }
+
+    fn changed_to(&mut self, before: &Entry, entry: Entry, state: NoticeState) -> Result<()> {
         let (entry, never_taken) = after(entry, state)?;
-        self.update(&before, entry);
+        self.update(before, entry);
         // The lease would have ended with the notice.
         if let Some(tell) = never_taken
             && let ToSession::Tell {
@@ -623,6 +659,7 @@ fn new(notice: String, subject: String) -> Entry {
         tell: None,
         withdraw: None,
         turn_over: false,
+        revision: 0,
     }
 }
 
