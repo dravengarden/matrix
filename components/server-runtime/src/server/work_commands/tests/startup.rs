@@ -2,8 +2,10 @@
 use super::*;
 use crate::server::workflow_actor::Step;
 use crate::{
+    actor_ledger::Connection,
     core::Hub,
     core_security::ControllerLock,
+    ledger_format::{LedgerState, READER, inspect},
     plugin_dir::PluginDir,
     serve_args::ServeArgs,
     server::{
@@ -169,6 +171,16 @@ fn process<T>(dir: &Path, run: impl Future<Output = T>) -> T {
     result
 }
 
+/// A release without a number for this work refuses a ledger that has it, before it
+/// reads anything. Go on as a release that has one.
+fn as_a_later_release(dir: &Path) {
+    let refused = matches!(inspect(&state(dir)), LedgerState::TooNew(_));
+    assert!(refused, "this release would start on work that it does not read");
+    let ledger = Connection::open(state(dir).join("home.sqlite3")).unwrap();
+    let changed = ledger.execute("UPDATE ledger_use SET reader=?", [READER]);
+    assert_eq!(changed.unwrap(), 1);
+}
+
 /// The rows of the last process of a release that kept its work in the main Store.
 async fn last_release(dir: &Path) -> Vec<String> {
     let store = main_store(dir).await;
@@ -212,6 +224,7 @@ fn a_controller_start_finds_the_work_where_it_is() {
         moved.stop().await;
         changed
     });
+    as_a_later_release(dir);
 
     for round in 1..3 {
         before = process(dir, async {
