@@ -51,15 +51,15 @@ pub const CATALOG: u32 = 11;
 /// The incidents are in the ledger. Its reader stores those of a moved session in
 /// the commit of their rows.
 pub const INCIDENTS: u32 = 12;
+/// Sessions are actors. Its reader runs them, and gives a session back to the Hub.
+pub const SESSIONS: u32 = 13;
 /// Formats from here on have no reader in any release, so their numbers mean
 /// nothing outside this source and may change. A release that reads one of
 /// these kinds completely gives it the number `READER + 1`, and raises `READER`
-/// to it.
+/// to it. No number is kept for a kind before that.
 pub const PROVISIONAL: u32 = 1001;
 /// What users have seen of their sessions' tasks is in the ledger.
 pub const ACKNOWLEDGEMENTS: u32 = 1001;
-/// Sessions are actors.
-pub const SESSIONS: u32 = 1008;
 /// The notices of calls, commands, workflows, watches and approvals are in the
 /// ledger. This format and the four after it move in one commit (`NOTICE_WRITERS`).
 pub const NOTICES: u32 = 1009;
@@ -73,6 +73,8 @@ pub const TASKS: u32 = 1011;
 pub const CALLS: u32 = 1012;
 /// Workflows are in the ledger. They move in the one commit with the notices.
 pub const WORKFLOWS: u32 = 1013;
+/// Widgets are in the ledger. All of them move at once, after the last session.
+pub const WIDGETS: u32 = 1014;
 /// Everything that writes notices. A release writes all of them or none, and they
 /// move in one commit: once the notices are gone, no other row of the main Store
 /// could commit its end.
@@ -91,17 +93,18 @@ const KINDS: &[u32] = &[
     PINS,
     CATALOG,
     INCIDENTS,
-    ACKNOWLEDGEMENTS,
     SESSIONS,
+    ACKNOWLEDGEMENTS,
     NOTICES,
     WATCHES,
     TASKS,
     CALLS,
     WORKFLOWS,
+    WIDGETS,
 ];
 
 /// The newest format this release reads.
-pub const READER: u32 = INCIDENTS;
+pub const READER: u32 = SESSIONS;
 /// The formats this release puts in use. A newer one does not imply an older.
 pub const WRITES: &[u32] = &[
     PREFERENCES,
