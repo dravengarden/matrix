@@ -66,6 +66,11 @@ impl Gate {
         self.open.send_replace(open);
     }
 
+    /// Every prompt that has left a queue, also those of timers.
+    pub(super) fn all_left(&self) -> Vec<Option<String>> {
+        self.left.lock().clone()
+    }
+
     /// How often `id` has left the queue.
     pub(super) fn left(&self, id: &str) -> usize {
         let left = self.left.lock();
