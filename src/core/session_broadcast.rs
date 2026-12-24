@@ -107,6 +107,7 @@ impl Hub {
                             && (session.meta.status == Status::Exited
                                 || session.worker_background.pins() == Some(0))
                             && !self.waiting(session).in_flight
+                            && !self.output_is_behind(id)
                     })
                 })
         })

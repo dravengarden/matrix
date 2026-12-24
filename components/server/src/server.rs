@@ -958,6 +958,8 @@ async fn start_home_actors(
     principal::connect_acknowledgements(state.store.as_ref(), service).await;
     connect_incidents(state.store.as_ref(), service).await;
     notifications::connect(state, service).await;
+    // The Home has opened the ledger, or there is none.
+    provider_accounts::controls::files_observed(&state.accounts);
     let home = home?;
     quota_actor::start(&state.accounts, &home.service).await;
     let mut effects = swarms::install(state, &home.service).await;

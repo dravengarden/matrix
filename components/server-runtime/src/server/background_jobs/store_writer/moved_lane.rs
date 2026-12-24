@@ -85,7 +85,8 @@ pub enum Report {
 
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
-    /// What one session, and all together, may keep in memory.
+    /// What one session, and all together, may keep in memory. The Hub pauses
+    /// a session well before that, so more is a fault.
     pub session_bytes: usize,
     pub session_items: usize,
     pub all_bytes: usize,
@@ -98,9 +99,9 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            session_bytes: 8 * 1024 * 1024,
-            session_items: 2_048,
-            all_bytes: 32 * 1024 * 1024,
+            session_bytes: 16 * 1024 * 1024,
+            session_items: 8_192,
+            all_bytes: 64 * 1024 * 1024,
             wait: Duration::from_secs(10),
             retry: (Duration::from_millis(100), Duration::from_secs(5)),
         }
@@ -184,6 +185,16 @@ enum Job {
     Apply(String),
 }
 
+impl Job {
+    /// The session it works for. A commit can be for several.
+    fn session(&self) -> Option<&str> {
+        match self {
+            Self::Accept(id) | Self::Apply(id) => Some(id),
+            Self::Commit => None,
+        }
+    }
+}
+
 pub(super) struct MovedLane {
     store: Store,
     record: Arc<dyn Record>,
@@ -191,7 +202,7 @@ pub(super) struct MovedLane {
     limits: Limits,
     acks: Option<StoreAckSink>,
     moved: HashSet<String>,
-    /// Held, and whether a commit in flight still has to end first.
+    /// Held, and why while a job or commit of the session still has to end.
     held: HashMap<String, Option<String>>,
     /// The sessions with anything to do.
     sessions: HashMap<String, Session>,
@@ -449,10 +460,14 @@ impl MovedLane {
         self.finish_hold(id);
     }
 
-    /// Tell about a hold once no commit of the session is under way, because
-    /// the ledger may still take that one.
+    /// Tell about a hold once nothing of the session is under way. The ledger
+    /// may still take a commit, and the answer of an old job must not meet the
+    /// session that is read again.
     fn finish_hold(&mut self, id: &str) {
-        if self.held.get(id).is_none_or(Option::is_none) || !self.writer.discard(id) {
+        if self.held.get(id).is_none_or(Option::is_none)
+            || self.running.values().any(|job| job.session() == Some(id))
+            || !self.writer.discard(id)
+        {
             return;
         }
         self.open.remove(id);
@@ -695,7 +710,9 @@ impl MovedLane {
         };
         // A job that panicked failed, and its outcome is unknown. Every job may
         // run again with the same input.
-        match (self.running.remove(&task), done) {
+        let job = self.running.remove(&task);
+        let session = job.as_ref().and_then(Job::session).map(str::to_owned);
+        match (job, done) {
             (Some(Job::Commit), Ok(Done::Committed(result))) => self.committed(result),
             (Some(Job::Commit), Err(error)) => self.committed(Err(error)),
             (Some(Job::Accept(id)), Ok(Done::Accepted(result))) => self.accepted(&id, result),
@@ -703,6 +720,9 @@ impl MovedLane {
             (Some(Job::Apply(id)), Ok(Done::Applied(result))) => self.applied(&id, result),
             (Some(Job::Apply(id)), Err(error)) => self.applied(&id, Err(error)),
             (job, _) => debug_assert!(job.is_none(), "a job answers for itself"),
+        }
+        if let Some(id) = session {
+            self.finish_hold(&id);
         }
     }
 

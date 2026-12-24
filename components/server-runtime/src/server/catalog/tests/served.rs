@@ -5,11 +5,15 @@ use std::time::Instant;
 
 use super::*;
 use crate::{
+    actor_ledger::{CoreTx, Ledger, WriteClass},
     server::{
         home_admission_http::startup::OpenedHomeAdmission,
         principal::tests::{open as open_home, rows as sql_rows},
     },
-    store::{DomainPlace, LedgerUnavailable, agents::sequence::ANSWERS},
+    store::{
+        DomainPlace, LedgerUnavailable,
+        agents::{home::rows::CatalogTables, sequence::ANSWERS},
+    },
 };
 
 /// A private database with only the tables of the catalog.
@@ -41,8 +45,9 @@ pub(in crate::server) async fn move_to_home(dir: &Path, store: &Store, home: &Op
 }
 
 async fn unmigrated(dir: &Path) -> Store {
-    let url = format!("sqlite://{}?mode=rwc", dir.join("main.sqlite").display());
-    Store::connect(&url, dir.join("artifacts")).await.unwrap()
+    Store::connect(&main_store(dir), dir.join("artifacts"))
+        .await
+        .unwrap()
 }
 
 /// The database with its log.
@@ -108,6 +113,10 @@ async fn the_recorded_answers_come_from_the_ledger_too() {
 /// All rows and answers, before and after the move, a restart and the way back.
 #[tokio::test(flavor = "multi_thread")]
 async fn both_places_give_the_same_answers_over_restarts() {
+    check_both_places_give_the_same_answers().await;
+}
+
+async fn check_both_places_give_the_same_answers() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
     let first = store(dir).await;
@@ -157,54 +166,183 @@ async fn both_places_give_the_same_answers_over_restarts() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_change_that_only_the_ledger_has_is_finished() {
     for restart in [false, true] {
-        let mut finished = [0; 2];
-        for seed in 100..104 {
-            let dir = tempfile::tempdir().unwrap();
-            let dir = dir.path();
-            let mut store = unmigrated(dir).await;
-            sequence::prepare(&store, true).await.unwrap();
-            let mut home = started(dir, &store).await;
-            move_to_home(dir, &store, &home).await;
-            let mut run = Sequence::new(seed);
-            run.run(&store, 60).await.unwrap();
-            for _ in 0..60 {
-                let journal = store.portolan_history().await.unwrap().len();
-                let rows = ledger_rows(dir);
-                let cut = failing_at("before the main commit", run.run(&store, 1)).await;
-                let line = cut.unwrap().remove(0);
-                if !line.contains("failed before the main commit") {
-                    continue;
-                }
-                assert!(ledger_rows(dir) != rows, "{line}");
-                assert!(store.main_catalog().await.unwrap() == rows, "{line}");
-                assert_eq!(store.portolan_history().await.unwrap().len(), journal);
-                if restart {
-                    drop((store, home));
-                    store = super::store(dir).await;
-                    home = started(dir, &store).await;
-                } else {
-                    // Any statement that needs the copy.
-                    let all = sequence::policies(&store, &OWNERS).await;
-                    all.unwrap();
-                }
-                in_step(dir, &store).await;
-                let after = store.portolan_history().await.unwrap().len();
-                finished[0] += 1;
-                finished[1] += usize::from(after > journal);
-                if restart && finished[0] > 6 {
-                    break;
-                }
-                if restart {
-                    store
-                        .start_capture(|_| Ok(()), |_, value| value, None, false)
-                        .await
-                        .unwrap();
-                }
-            }
-        }
+        let finished = finish(restart, 100..104).await;
         println!("{} finished, {} with a journal", finished[0], finished[1]);
         assert!(finished[0] > 6 && finished[1] > 3, "{finished:?}");
     }
+}
+
+/// How many changes were cut off and finished, and how many had a journal.
+async fn finish(restart: bool, seeds: std::ops::Range<u64>) -> [usize; 2] {
+    let mut finished = [0; 2];
+    for seed in seeds {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let mut store = unmigrated(dir).await;
+        sequence::prepare(&store, true).await.unwrap();
+        let mut home = started(dir, &store).await;
+        move_to_home(dir, &store, &home).await;
+        let mut run = Sequence::new(seed);
+        run.run(&store, 60).await.unwrap();
+        for _ in 0..60 {
+            let journal = store.portolan_history().await.unwrap().len();
+            let rows = ledger_rows(dir);
+            let cut = failing_at("before the main commit", run.run(&store, 1)).await;
+            let line = cut.unwrap().remove(0);
+            if !line.contains("failed before the main commit") {
+                continue;
+            }
+            assert!(ledger_rows(dir) != rows, "{line}");
+            assert!(store.main_catalog().await.unwrap() == rows, "{line}");
+            assert_eq!(store.portolan_history().await.unwrap().len(), journal);
+            if restart {
+                drop((store, home));
+                store = super::store(dir).await;
+                home = started(dir, &store).await;
+            } else {
+                // Any statement that needs the copy.
+                let all = sequence::policies(&store, &OWNERS).await;
+                all.unwrap();
+            }
+            in_step(dir, &store).await;
+            let after = store.portolan_history().await.unwrap().len();
+            finished[0] += 1;
+            finished[1] += usize::from(after > journal);
+            if restart && finished[0] > 6 {
+                break;
+            }
+            if restart {
+                store
+                    .start_capture(|_| Ok(()), |_, value| value, None, false)
+                    .await
+                    .unwrap();
+            }
+        }
+    }
+    finished
+}
+
+/// The ledger's writer waits until this is sent something.
+async fn hold(ledger: &Ledger) -> std::sync::mpsc::Sender<()> {
+    let (release, wait) = std::sync::mpsc::channel();
+    let (held, holds) = tokio::sync::oneshot::channel();
+    let ledger = ledger.clone();
+    tokio::spawn(async move {
+        let work = move |_: &CoreTx<'_, CatalogTables>| {
+            held.send(()).unwrap();
+            wait.recv()?;
+            Ok(())
+        };
+        ledger.core(WriteClass::Control, work).await.unwrap();
+    });
+    holds.await.unwrap();
+    release
+}
+
+/// The caller goes away while its change is on the way to the ledger. Who
+/// needs the copy next waits for that commit, and has it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_whose_caller_has_gone_reaches_the_copy() {
+    check_a_change_whose_caller_has_gone_reaches_the_copy().await;
+}
+
+async fn check_a_change_whose_caller_has_gone_reaches_the_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let owner = OWNERS[0];
+    let store = store(dir).await;
+    sequence::seed(&store).await.unwrap();
+    store.migrate().await.unwrap();
+    let home = started(dir, &store).await;
+    move_to_home(dir, &store, &home).await;
+    let ledger = home.service.ledger().await.unwrap();
+    let agent = store.agent(owner, "agt-old").await.unwrap().unwrap();
+    let create = |name: &'static str| {
+        let (store, definition) = (store.clone(), agent.definition.clone());
+        tokio::spawn(async move { store.create_agent(owner, name, &definition, None).await })
+    };
+    let pause = || tokio::time::sleep(std::time::Duration::from_millis(500));
+
+    let release = hold(&ledger).await;
+    let before = ledger_rows(dir);
+    let gone = create("gone");
+    pause().await;
+    gone.abort();
+    assert!(gone.await.unwrap_err().is_cancelled());
+    let reader = {
+        let store = store.clone();
+        tokio::spawn(async move {
+            // A statement that joins the copy.
+            sequence::policies(&store, &[owner]).await.unwrap();
+            store.main_catalog().await.unwrap()
+        })
+    };
+    let next = create("next");
+    pause().await;
+    // Nobody has answered from the copy that lacks it.
+    assert!(!reader.is_finished(), "read without the change");
+    assert!(!next.is_finished(), "changed without the change");
+    assert!(ledger_rows(dir) == before);
+    release.send(()).unwrap();
+    let copy = reader.await.unwrap();
+    assert!(copy != before);
+    next.await.unwrap().unwrap();
+    in_step(dir, &store).await;
+    let names: Vec<_> = store.agents(owner).await.unwrap();
+    for name in ["gone", "next"] {
+        assert!(names.iter().any(|(_, agent)| agent.name == name), "{name}");
+    }
+
+    // The way back takes such a change along, or is refused.
+    let release = hold(&ledger).await;
+    let gone = create("late");
+    pause().await;
+    gone.abort();
+    let back = {
+        let (store, ledger) = (store.clone(), ledger.clone());
+        tokio::spawn(async move { store.return_catalog(&ledger).await })
+    };
+    pause().await;
+    assert!(!back.is_finished());
+    release.send(()).unwrap();
+    back.await.unwrap().unwrap();
+    assert_eq!(ledger_rows(dir), Domain::default());
+    let names: Vec<_> = store.agents(owner).await.unwrap();
+    assert!(names.iter().any(|(_, agent)| agent.name == "late"));
+}
+
+/// A copy that somebody has changed is refused once, and then repaired.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_that_differs_is_repaired_by_the_next_change() {
+    check_a_copy_that_differs_is_repaired().await;
+}
+
+async fn check_a_copy_that_differs_is_repaired() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let owner = OWNERS[0];
+    let store = store(dir).await;
+    sequence::seed(&store).await.unwrap();
+    store.migrate().await.unwrap();
+    let home = started(dir, &store).await;
+    move_to_home(dir, &store, &home).await;
+    let agent = store.agent(owner, "agt-old").await.unwrap().unwrap();
+    let rows = ledger_rows(dir);
+    store
+        .execute_for_test("UPDATE agents SET name='other' WHERE id='agt-old'")
+        .await
+        .unwrap();
+    assert!(store.main_catalog().await.unwrap() != rows);
+    let create = || store.create_agent(owner, "new", &agent.definition, None);
+    let error = format!("{:#}", create().await.unwrap_err());
+    assert!(error.contains("different catalogs"), "{error}");
+    assert!(ledger_rows(dir) == rows);
+    create().await.unwrap();
+    in_step(dir, &store).await;
+    assert_eq!(
+        store.agent(owner, "agt-old").await.unwrap().unwrap().name,
+        agent.name
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -258,6 +396,43 @@ async fn a_catalog_that_cannot_be_read_is_an_error_for_everybody() {
     mend(dir);
     tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
     assert_eq!(store.agent(owner, "agt-old").await.unwrap(), Some(agent));
+}
+
+/// The same with the main Store in PostgreSQL.
+mod postgres {
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requires isolated PostgreSQL"]
+    async fn postgres_both_places_give_the_same_answers() {
+        check_both_places_give_the_same_answers().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requires isolated PostgreSQL"]
+    async fn postgres_a_change_whose_caller_has_gone_reaches_the_copy() {
+        check_a_change_whose_caller_has_gone_reaches_the_copy().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requires isolated PostgreSQL"]
+    async fn postgres_a_copy_that_differs_is_repaired() {
+        check_a_copy_that_differs_is_repaired().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requires isolated PostgreSQL"]
+    async fn postgres_a_change_that_only_the_ledger_has_is_finished_at_the_next_use() {
+        let finished = finish(false, 100..101).await;
+        assert!(finished[0] > 3 && finished[1] > 1, "{finished:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requires isolated PostgreSQL"]
+    async fn postgres_a_change_that_only_the_ledger_has_is_finished_at_the_next_start() {
+        let finished = finish(true, 100..101).await;
+        assert!(finished[0] > 3 && finished[1] > 1, "{finished:?}");
+    }
 }
 
 /// Prints counts, digests and times only. The rows are private, so no

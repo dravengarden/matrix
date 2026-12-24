@@ -4,13 +4,12 @@
 //! happen to complete their Store writes.
 use super::*;
 use crate::core::Outbound;
-use sha2::Sha256;
+use crate::server::notice_actor::wave as rules;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Weak;
 use tokio::sync::{Notify, broadcast};
 
-const MAX_WAVE_HOLD: Duration = Duration::from_mins(15);
-const MAX_BATCH_CHARS: usize = 64_000;
+const MAX_WAVE_HOLD: Duration = rules::HOLD;
 
 pub(super) fn is_wave_deferrable(
     outcome: &Outcome,
@@ -209,7 +208,7 @@ impl Waves {
                 });
             }
             let held = pending.held.as_mut().unwrap();
-            held.force |= !deferrable || open == 0;
+            held.force |= rules::leaves_now(deferrable, open);
             held.notices.push(notice);
             held.id
         };
@@ -302,50 +301,19 @@ impl Ticket {
 }
 
 fn batch_cmid(notices: &[Notice]) -> String {
-    // A JSON tuple array is unambiguous even if ids contain separators.
-    let tuples: Vec<_> = notices
+    let members: Vec<_> = notices
         .iter()
         .map(|notice| {
             let record = &notice.record;
-            (&record.sender, &record.target, &record.prompt)
+            (&*record.sender, &*record.target, &*record.prompt)
         })
         .collect();
-    let hash = Sha256::digest(serde_json::to_vec(&tuples).expect("watch keys serialize"));
-    format!(
-        "{}wave:{}",
-        crate::agent_model::PEER_NOTICE_PREFIX,
-        &format!("{hash:x}")[..24]
-    )
+    rules::notice_id(&members)
 }
 
 pub(super) fn combined_text(notices: &[&Notice]) -> String {
-    let mut text = format!("[Matrix] {} watched sessions finished:", notices.len());
-    // Keep every member represented, even for a full 256-watch wave.
-    let per_notice = MAX_BATCH_CHARS.saturating_sub(text.chars().count()) / notices.len().max(1);
-    for (index, notice) in notices.iter().enumerate() {
-        let (_, individual) = notice.key_text();
-        let individual = individual
-            .strip_prefix("[Matrix] ")
-            .or_else(|| individual.strip_prefix("[Cowboy] "))
-            .unwrap_or(individual);
-        let prefix = format!("\n\n{}. ", index + 1);
-        text.push_str(&prefix);
-        let limit = per_notice.saturating_sub(prefix.chars().count());
-        if individual.chars().count() <= limit {
-            text.push_str(individual);
-        } else {
-            let lead = limit.saturating_sub(1) / 2;
-            let tail = limit.saturating_sub(1 + lead);
-            text.extend(individual.chars().take(lead));
-            text.push('…');
-            text.extend(
-                individual
-                    .chars()
-                    .skip(individual.chars().count().saturating_sub(tail)),
-            );
-        }
-    }
-    text
+    let texts: Vec<_> = notices.iter().map(|notice| notice.key_text().1).collect();
+    rules::combined(&texts)
 }
 
 /// A durable delivery job. A batch rebuilt from S1-tagged `peer_watches`
@@ -1177,7 +1145,107 @@ mod tests {
             .collect();
         let refs: Vec<_> = notices.iter().collect();
         let text = combined_text(&refs);
-        assert!(text.chars().count() <= MAX_BATCH_CHARS);
+        assert!(text.chars().count() <= rules::MAX_CHARS);
         assert!(text.contains("256. Session member-255"));
+    }
+
+    /// The actor tells what the tasks tell, in the same order and with the same
+    /// IDs and texts: random results, ends without one, and flushes.
+    #[tokio::test]
+    async fn the_actor_makes_the_same_waves() {
+        use crate::actor_runtime::tests::notices::Planner;
+        use crate::server::notice_actor::watches::Command;
+        use rand::{Rng as _, SeedableRng as _, rngs::StdRng};
+
+        let targets = ["one", "two", "three"];
+        let scenario = Scenario::new(&targets).await;
+        let registry = &scenario.state().peer_watches;
+        let mut sizes = HashSet::new();
+        for seed in 0..25 {
+            let mut rng = StdRng::seed_from_u64(seed);
+            let mut actor = Planner::new().await;
+            let (mut open, mut tickets) = (Vec::new(), Vec::<Ticket>::new());
+            for step in 0..40 {
+                let picked = (!open.is_empty()).then(|| rng.gen_range(0..open.len()));
+                let command = match (rng.gen_range(0..8), picked) {
+                    (0..=2, _) | (_, None) => {
+                        let mut watch = watch(targets[rng.gen_range(0..3)]);
+                        watch.record.prompt = format!("{seed}-{step}");
+                        let registration = registry::Registration::new(
+                            scenario.state().clone(),
+                            reserve().unwrap().unwrap(),
+                            &watch,
+                        );
+                        let record = watch.record.clone();
+                        open.push((watch, registration));
+                        Command::Begin {
+                            target: record.target,
+                            prompt: record.prompt,
+                            owner: record.owner,
+                            kind: record.kind,
+                            sender_born_ms: None,
+                            target_born_ms: None,
+                            clear_generation: 0,
+                        }
+                    }
+                    (7, _) => {
+                        registry.flush_for_sender("planner");
+                        Command::Flush
+                    }
+                    (kind, Some(at)) => {
+                        let (watch, registration) = open.remove(at);
+                        let (target, prompt) =
+                            (watch.record.target.clone(), watch.record.prompt.clone());
+                        if kind == 6 {
+                            registration.hide();
+                            Command::Drop { target, prompt }
+                        } else {
+                            let may_wait = rng.gen_bool(0.7);
+                            let notice = notice(watch.record);
+                            let text = notice.key_text().1.to_owned();
+                            tickets.push(registration.settle(notice, may_wait));
+                            Command::Settle {
+                                target,
+                                prompt,
+                                text,
+                                may_wait,
+                            }
+                        }
+                    }
+                };
+                // Take the batch as its driver would.
+                let batch = tickets.last().and_then(|ticket| {
+                    let mut pending = ticket.wave.pending.lock();
+                    let forced = pending.held.as_ref().is_some_and(|held| held.force);
+                    forced.then(|| pending.held.take().unwrap().notices)
+                });
+                let today: Vec<_> = batch
+                    .map(Batch::new)
+                    .map(|batch| {
+                        sizes.insert(batch.notices.len().min(3));
+                        let (key, text) = batch.notices[0].key_text();
+                        match batch.cmid {
+                            Some(cmid) => (
+                                cmid,
+                                combined_text(&batch.notices.iter().collect::<Vec<_>>()),
+                            ),
+                            None => (
+                                format!("{}{key}", crate::agent_model::PEER_NOTICE_PREFIX),
+                                text.to_owned(),
+                            ),
+                        }
+                    })
+                    .into_iter()
+                    .collect();
+                assert_eq!(actor.give(command).await, today, "seed {seed} step {step}");
+            }
+            // The wave must not outlive this round.
+            drop(open);
+            for ticket in &tickets {
+                ticket.wave.pending.lock().held = None;
+            }
+        }
+        assert_eq!(sizes.len(), 3, "one, two and more at once");
+        scenario.finish().await;
     }
 }

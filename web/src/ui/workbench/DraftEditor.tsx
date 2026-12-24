@@ -1,3 +1,4 @@
+import "../primitives/sharedEditorThemes";
 import { Box, InputBase } from "@mui/material";
 import {
   CodeRounded,

@@ -17,6 +17,7 @@ pub(super) fn check_service_patch(input: &Value) -> Result<(), &'static str> {
                     key.as_str(),
                     "accounts.antigravity_admitted"
                         | "accounts.antigravity_orchestrator_grants"
+                        | "accounts.hold_after_restore"
                         | "accounts.machine_browser"
                         | "browsers.standalone"
                         | "provider_runtime_machines"

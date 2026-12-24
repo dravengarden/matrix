@@ -4057,7 +4057,7 @@ async fn btw_grok_followup_and_method_not_found_are_isolated() {
                             assert_eq!(answer, "more detail");
                         }
                         Side::Error { message } if id == "b" => {
-                            assert!(message.contains("unsupported"));
+                            assert!(message.contains("do not work"));
                         }
                         other => panic!("{other:?}"),
                     }

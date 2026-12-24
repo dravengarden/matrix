@@ -102,7 +102,10 @@ mod hub_superagent;
 mod hub_sync;
 mod mobile_review;
 mod moved_output;
+mod output_pause;
 use mobile_review::*;
+pub use output_pause::{OUTPUT_LOST, OUTPUT_NOT_REPEATED, OUTPUT_NOT_STORED};
+pub(crate) use output_pause::{Offer, Worker as OutputWorker};
 mod session_attention;
 mod session_residency;
 pub use session_attention::SessionAttention;
@@ -590,6 +593,8 @@ struct Session {
     cold_tail: Option<session_residency::ColdTail>,
     /// Held because its history cannot be read; see [`unread_history`].
     history_unavailable: bool,
+    /// Held because its output is not stored; see [`output_pause`].
+    output_pause: Option<&'static str>,
     provider_auth_recovery_attempt: Option<(u64, u64)>,
     restored_context_has_user_message: Option<bool>,
     /// Soft heap estimate for `log`, maintained alongside canonical upserts so
@@ -2463,6 +2468,7 @@ impl Hub {
                         log,
                         cold_tail: cold.map(session_residency::ColdTail::new),
                         history_unavailable: cold.is_some_and(|cold| cold.history_unavailable),
+                        output_pause: None,
                         provider_auth_recovery_attempt: None,
                         restored_context_has_user_message: cold
                             .map(|projection| projection.context_has_user_message),
@@ -3137,6 +3143,7 @@ impl Hub {
                     log: Vec::new(),
                     cold_tail: None,
                     history_unavailable: false,
+                    output_pause: None,
                     provider_auth_recovery_attempt: None,
                     restored_context_has_user_message: None,
                     log_bytes: 0,

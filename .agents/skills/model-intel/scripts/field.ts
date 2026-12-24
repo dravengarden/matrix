@@ -3,6 +3,8 @@
 // Usage (repository root, dev shell):
 //   bun .agents/skills/model-intel/scripts/field.ts \
 //     --database /var/lib/matrix/matrix.sqlite3 --days 14 --out models/field/2026-11-23.json
+// With `--controller <binary> --home <directory>` the Controller binary reads
+// the calls, wherever they are kept.
 //
 // Read-only: the database and usage snapshot files open read-only. Only
 // aggregates per (Provider, purpose, resolved model, effort) or anonymized
@@ -11,6 +13,7 @@
 // quality comparison; `score.ts` never scores them.
 
 import { Database } from "bun:sqlite";
+import { spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -215,11 +218,80 @@ export function summarizeTelemetry(
   };
 }
 
+/** One completed call as `model-audit completed-calls` prints it. */
+type CompletedCall = Omit<Call, "model" | "minutes"> & {
+  created_at_ms: number;
+  model: string | null;
+  ran_ms: number | null;
+  reused: boolean;
+};
+
+/** Completed calls admitted since `sinceMs`. */
+export type AskCalls = (sinceMs: number) => CompletedCall[];
+
+/** Ask the Controller binary for the completed calls. Without a binary and a
+ * Home there is nobody to ask and the main database is read directly. Once they
+ * are named a failure is an error: the main database alone may lack calls. */
+export function askCompletedCalls(
+  binary: string | undefined,
+  home: string | undefined,
+  database: string,
+): AskCalls | undefined {
+  if (!binary && !home) return undefined;
+  if (!binary || !home) throw new Error("--controller and --home belong together");
+  const read = (sinceMs: number): CompletedCall[] => {
+    const calls: CompletedCall[] = [];
+    for (let after: string | null = null; ; ) {
+      const args = ["model-audit", "completed-calls", "--database-url", `sqlite://${database}`];
+      args.push("--home", home, "--since-ms", String(sinceMs));
+      if (after !== null) args.push("--after", after);
+      const asked = spawnSync(binary, args, {
+        encoding: "utf8",
+        maxBuffer: 1 << 26,
+        timeout: 60_000,
+        stdio: ["ignore", "pipe", "inherit"],
+      });
+      if (asked.error || asked.status !== 0) {
+        throw new Error("the Controller did not read the completed calls");
+      }
+      const page = JSON.parse(asked.stdout);
+      const next = page?.next;
+      if (
+        page?.since_ms !== sinceMs ||
+        !Array.isArray(page.calls) ||
+        (next !== null && (typeof next !== "string" || next === after))
+      ) {
+        throw new Error("the Controller answered another question about completed calls");
+      }
+      calls.push(...page.calls);
+      if (next === null) return calls;
+      after = next;
+    }
+  };
+  // One audit asks several questions about the same window.
+  const answers = new Map<number, CompletedCall[]>();
+  return (sinceMs) => {
+    const start = Math.floor(sinceMs);
+    const known = answers.get(start) ?? read(start);
+    answers.set(start, known);
+    return known.filter((call) => call.created_at_ms >= sinceMs);
+  };
+}
+
 export function readLedgerCalls(
   database: string,
   since: number,
   purposes: string[] = ["review", "design_review"],
+  ask?: AskCalls,
 ): Call[] {
+  if (ask) {
+    return ask(since).flatMap(({ created_at_ms: _, model, ran_ms, reused, ...call }) =>
+      // A reused receipt copies another run's outcome without running.
+      model === null || reused || !purposes.includes(call.purpose)
+        ? []
+        : [{ ...call, model, minutes: ran_ms === null ? null : Math.round(ran_ms / 6000) / 10 }],
+    );
+  }
   const db = new Database(database, { readonly: true });
   try {
     const placeholders = purposes.map(() => "?").join(",");
@@ -266,7 +338,15 @@ export function readCompletedCallCounts(
   database: string,
   sinceMs: number,
   untilMs: number,
+  ask?: AskCalls,
 ): Record<string, number> {
+  if (ask) {
+    return count(
+      ask(sinceMs)
+        .filter((call) => !call.reused && call.provider && call.created_at_ms <= untilMs)
+        .map((call) => call.provider),
+    );
+  }
   const db = new Database(database, { readonly: true });
   try {
     const rows = db
@@ -533,6 +613,7 @@ if (import.meta.main) {
   if (!Number.isFinite(days) || days <= 0) throw new Error("--days must be a positive number");
   const now = Date.now();
   const since = now - days * 86_400_000;
+  const ask = askCompletedCalls(option("--controller"), option("--home"), database);
   const report = {
     schema: 1,
     measured_at: new Date(now).toISOString().slice(0, 10),
@@ -541,8 +622,8 @@ if (import.meta.main) {
       "Hawk Controller managed_agent_calls (read-only), completed reviews, design reviews and analyses",
     caveat:
       "Observational mixed workload: inputs differ between groups, so this compares cost, not quality.",
-    groups: aggregate(readLedgerCalls(database, since, ["review", "design_review"])),
-    analysis_groups: aggregate(readLedgerCalls(database, since, ["analysis"])),
+    groups: aggregate(readLedgerCalls(database, since, ["review", "design_review"], ask)),
+    analysis_groups: aggregate(readLedgerCalls(database, since, ["analysis"], ask)),
   };
   const text = `${JSON.stringify(report, null, 2)}\n`;
   if (out) {

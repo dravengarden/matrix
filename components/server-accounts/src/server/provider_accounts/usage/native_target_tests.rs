@@ -20,6 +20,8 @@ use sha2::Sha256;
 use std::sync::atomic::Ordering;
 use tokio::sync::mpsc::UnboundedReceiver;
 
+mod collected;
+
 /// The answers, and the answers with their reads.
 const ANSWERS: &str = "c6c9ce9638ff4b939f8cf146316cea221037688d58e2e9a0c21a8c687236b626";
 const WITH_READS: &str = "3d2c7b2a5561b902840a65bbaeec599e2ba6491be46398987ed9f497a8ae9b38";
@@ -183,14 +185,23 @@ impl World {
             .await;
     }
 
-    fn connect(&mut self, machine: &str, protocol: u16, serialized: bool) {
-        let (sender, commands) = tokio::sync::mpsc::unbounded_channel();
-        let required = SerializedAccount::new(PROVIDER, &self.account);
-        let capabilities = if serialized {
-            Capabilities::new(vec![required], vec![])
+    /// With `unproven` the account needs serialized admission and the Machine
+    /// does not report it.
+    fn connect(&mut self, machine: &str, protocol: u16, unproven: bool) {
+        let capabilities = if unproven {
+            Capabilities::new(vec![self.serialized()], vec![])
         } else {
             Capabilities::default()
         };
+        self.connect_with(machine, protocol, capabilities);
+    }
+
+    fn serialized(&self) -> SerializedAccount {
+        SerializedAccount::new(PROVIDER, &self.account)
+    }
+
+    fn connect_with(&mut self, machine: &str, protocol: u16, capabilities: Capabilities) {
+        let (sender, commands) = tokio::sync::mpsc::unbounded_channel();
         let _ = self.state.machine_control.install_with_account_admission(
             machine.into(),
             "epoch".into(),
