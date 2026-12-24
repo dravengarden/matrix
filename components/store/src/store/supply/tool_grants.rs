@@ -5,7 +5,12 @@
 use sha2::{Digest, Sha256};
 
 use super::extensions::{parse_offering_payload, read_backend, write_backend};
-use super::*;
+use super::{
+    BillingMode, Card, ChargeKind, Context, CostProvenance, Evidence, HoldState, NewToolGrant,
+    PassiveSpendAggregate, PassiveSpendAggregateBucket, PassiveSpendRecord, Result,
+    SpecializedToolGrant, StorageBackend, Store, ToolGrantHold, ToolGrantHoldRequest,
+    ToolGrantSettlement, ensure, short_id, sql, valid_text,
+};
 use crate::model::short_id::TIER_L;
 
 const GRANT_COLS: &str = "grant_id,agent_id,agent_revision,tool_id,tool_revision,task,offering_id,offering_revision,account_id,credential_generation,entitlement_id,expires_at_ms,cap_usd_micros,spent_usd_micros,held_usd_micros,revoked,created_at_ms,revoked_at_ms";
@@ -160,8 +165,7 @@ impl Store {
         validate_idempotent_grant_request(owner, op_id, req)?;
         let grant_id = deterministic_grant_id(owner, op_id);
         let existing_sql = format!(
-            "SELECT {} FROM specialized_tool_grants WHERE owner_user_id=$1 AND grant_id=$2",
-            GRANT_COLS
+            "SELECT {GRANT_COLS} FROM specialized_tool_grants WHERE owner_user_id=$1 AND grant_id=$2"
         );
         let mut replayed = false;
         write_backend!(self, tx, "supply::issue_tool_grant_idempotent", {
