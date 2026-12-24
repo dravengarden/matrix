@@ -118,19 +118,26 @@ async fn ask(ledger: &Ledger, session_id: &str) -> Result<(Owner, u64)> {
     Ok((owner_of((owner, generation))?, generation))
 }
 
+/// What the start does with a mark.
+#[derive(Debug, PartialEq, Eq)]
+enum Change {
+    Nothing,
+    Remove,
+    Write(Mark),
+}
+
 /// What the start makes of one session.
 #[derive(Debug, PartialEq, Eq)]
 struct Verdict {
-    /// Some if the mark changes: to this one, or away.
-    write: Option<Option<Mark>>,
+    change: Change,
     left_out: Option<LeftOut>,
 }
 
 fn held(reason: String) -> Verdict {
     Verdict {
-        write: Some(Some(Mark::Held {
+        change: Change::Write(Mark::Held {
             reason: reason.clone(),
-        })),
+        }),
         left_out: Some(LeftOut::Unavailable(reason)),
     }
 }
@@ -138,12 +145,12 @@ fn held(reason: String) -> Verdict {
 /// Compare a mark with a ledger that could be read.
 fn compare(mark: Option<&Mark>, owner: Option<Owner>) -> Verdict {
     let unavailable = |reason: String| Verdict {
-        write: None,
+        change: Change::Nothing,
         left_out: Some(LeftOut::Unavailable(reason)),
     };
     match (mark, owner) {
         (None, None | Some(Owner::Hub)) => Verdict {
-            write: None,
+            change: Change::Nothing,
             left_out: None,
         },
         // Without this mark a later start that cannot read the ledger would
@@ -154,15 +161,17 @@ fn compare(mark: Option<&Mark>, owner: Option<Owner>) -> Verdict {
         ),
         (Some(Mark::Held { reason }), _) => unavailable(reason.clone()),
         (Some(Mark::Moving { .. }), None | Some(Owner::Hub)) => Verdict {
-            write: Some(None),
+            change: Change::Remove,
             left_out: None,
         },
         (
             Some(mark @ (Mark::Moving { generation } | Mark::Moved { generation })),
             Some(Owner::Actor(has)),
         ) if *generation == has => Verdict {
-            write: matches!(mark, Mark::Moving { .. })
-                .then_some(Some(Mark::Moved { generation: has })),
+            change: match mark {
+                Mark::Moving { .. } => Change::Write(Mark::Moved { generation: has }),
+                _ => Change::Nothing,
+            },
             left_out: Some(LeftOut::Moved { generation: has }),
         },
         (
@@ -371,9 +380,12 @@ impl Store {
                 for id in ids {
                     let verdict = compare(marks.get(id), owners.get(id).copied());
                     let mut out = verdict.left_out;
-                    if let Some(mark) = verdict.write
-                        && let Err(error) = self.mark_session(id, mark.as_ref()).await
-                    {
+                    let changed = match verdict.change {
+                        Change::Nothing => Ok(()),
+                        Change::Remove => self.mark_session(id, None).await,
+                        Change::Write(mark) => self.mark_session(id, Some(&mark)).await,
+                    };
+                    if let Err(error) = changed {
                         // What the next start will read is not known.
                         out = Some(LeftOut::Unavailable(format!("{error:#}")));
                     }
@@ -425,30 +437,58 @@ mod tests {
                 Some(LeftOut::Moved { .. }) => "wrong",
                 Some(LeftOut::Unavailable(_)) => "unavailable",
             };
-            (left, verdict.write)
+            (left, verdict.change)
         };
         for owner in [None, Some(Owner::Hub)] {
-            assert_eq!(outcome(None, owner), ("hub", None));
-            assert_eq!(outcome(Some(&moving), owner), ("hub", Some(None)));
-            assert_eq!(outcome(Some(&moved), owner), ("unavailable", None));
+            assert_eq!(outcome(None, owner), ("hub", Change::Nothing));
+            assert_eq!(outcome(Some(&moving), owner), ("hub", Change::Remove));
+            assert_eq!(
+                outcome(Some(&moved), owner),
+                ("unavailable", Change::Nothing)
+            );
         }
         let same = Some(Owner::Actor(2));
         assert_eq!(
             outcome(Some(&moving), same),
-            ("actor", Some(Some(moved.clone())))
+            ("actor", Change::Write(moved.clone()))
         );
-        assert_eq!(outcome(Some(&moved), same), ("actor", None));
+        assert_eq!(outcome(Some(&moved), same), ("actor", Change::Nothing));
         for mark in [&moving, &moved] {
             let other = Some(Owner::Actor(1));
-            assert_eq!(outcome(Some(mark), other), ("unavailable", None));
+            assert_eq!(outcome(Some(mark), other), ("unavailable", Change::Nothing));
         }
-        let (left, write) = outcome(None, same);
+        let (left, change) = outcome(None, same);
         assert_eq!(left, "unavailable");
-        let Some(Some(held @ Mark::Held { .. })) = write else {
-            panic!("an actor without a mark gets one: {write:?}");
+        let Change::Write(held @ Mark::Held { .. }) = change else {
+            panic!("an actor without a mark gets one: {change:?}");
         };
         for owner in [None, Some(Owner::Hub), same] {
-            assert_eq!(outcome(Some(&held), owner), ("unavailable", None));
+            assert_eq!(
+                outcome(Some(&held), owner),
+                ("unavailable", Change::Nothing)
+            );
         }
+    }
+
+    #[tokio::test]
+    async fn a_purge_keeps_a_deleted_session_with_a_mark() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::connect("sqlite::memory:", dir.path().join("artifacts"))
+            .await
+            .unwrap();
+        store.migrate().await.unwrap();
+        for id in ["marked", "plain"] {
+            let session = crate::store::fixtures::session(id);
+            store.insert_session(&session).await.unwrap();
+            store.delete_session(id).await.unwrap();
+        }
+        let expired = sql::query("UPDATE sessions SET purge_after_at_ms=0");
+        let db = store.marks_in().unwrap();
+        expired.execute(&db.pool).await.unwrap();
+        let moved = Mark::Moved { generation: 1 };
+        store.mark_session("marked", Some(&moved)).await.unwrap();
+        assert_eq!(store.purge_deleted(0).await.unwrap(), 1);
+        store.mark_session("marked", None).await.unwrap();
+        assert_eq!(store.purge_deleted(0).await.unwrap(), 1);
     }
 }
