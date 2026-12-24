@@ -536,20 +536,36 @@ pub async fn blocked(state: &AppState, account: &ProviderAccountId) -> Result<bo
         .await
 }
 
-/// Whether usage readings and due resets of `account` stop: it is on hold for a
-/// verification or a suspension, or that is not known yet. Read from the store;
-/// a record that is gone was lost, so the last one known still counts.
-pub async fn usage_held(
+/// What is known about an account that has controls.
+enum Standing {
+    /// A refusal is being stored, or a restore is not dealt with yet.
+    Unsettled,
+    Is(AccountState),
+}
+
+impl Standing {
+    /// Not knowing counts as a hold.
+    fn is_held(&self, stops: fn(AccountState) -> bool) -> bool {
+        match self {
+            Self::Unsettled => true,
+            Self::Is(state) => stops(*state),
+        }
+    }
+}
+
+/// Read from the store; a record that is gone was lost, so the last one known
+/// still counts.
+async fn standing(
     state: &AppState,
     provider: &str,
     account: &ProviderAccountId,
-) -> Result<bool, &'static str> {
+) -> Result<Standing, &'static str> {
     if account.is_default() || !crate::provider_account::supports_account_controls(provider) {
-        return Ok(false);
+        return Ok(Standing::Is(AccountState::Ok));
     }
     let cache = &state.account_controls;
     if cache.signal_pending(account.as_str()) || claude_restore::usage_open(state, provider) {
-        return Ok(true);
+        return Ok(Standing::Unsettled);
     }
     let store = state.store.as_ref().ok_or("unavailable")?;
     let stored = store.account_control(account.as_str()).await;
@@ -559,17 +575,74 @@ pub async fn usage_held(
             "unavailable"
         })?
         .or_else(|| cache.control(account.as_str()))
-        .is_some_and(|control| control.state.stops_usage()))
+        .map_or(Standing::Is(AccountState::Ok), |control| {
+            Standing::Is(control.state)
+        }))
 }
 
 /// The same from memory, for the moment a request is handed to a Machine: a
-/// refusal that arrived since [`usage_held`] is known here at once.
-pub fn usage_held_now(state: &AppState, account: &ProviderAccountId) -> bool {
+/// refusal that arrived since [`standing`] is known here at once.
+fn standing_now(state: &AppState, account: &ProviderAccountId) -> Standing {
     let cache = &state.account_controls;
-    cache.signal_pending(account.as_str())
-        || cache
-            .control(account.as_str())
-            .is_some_and(|control| control.state.stops_usage())
+    if cache.signal_pending(account.as_str()) {
+        return Standing::Unsettled;
+    }
+    let known = cache.control(account.as_str());
+    Standing::Is(known.map_or(AccountState::Ok, |control| control.state))
+}
+
+/// Whether usage readings of `account` stop: it is on hold for a verification or a
+/// suspension, or that is not known yet.
+pub async fn usage_held(
+    state: &AppState,
+    provider: &str,
+    account: &ProviderAccountId,
+) -> Result<bool, &'static str> {
+    let standing = standing(state, provider, account).await?;
+    Ok(standing.is_held(AccountState::stops_usage))
+}
+
+/// [`usage_held`] from memory.
+pub fn usage_held_now(state: &AppState, account: &ProviderAccountId) -> bool {
+    standing_now(state, account).is_held(AccountState::stops_usage)
+}
+
+/// Whether a due automatic reset of `account` waits, for the owner in one sentence.
+pub async fn scheduled_reset_waits(
+    state: &AppState,
+    provider: &str,
+    account: &ProviderAccountId,
+) -> Result<Option<&'static str>, &'static str> {
+    let standing = standing(state, provider, account).await?;
+    if !standing.is_held(AccountState::stops_scheduled_resets) {
+        return Ok(None);
+    }
+    Ok(Some(match standing {
+        Standing::Is(AccountState::VerificationRequired) => {
+            "The scheduled reset waits: the account has to be verified."
+        }
+        Standing::Is(AccountState::LocationUnsupported) => {
+            "The scheduled reset waits: the account was refused from the Machine's location."
+        }
+        Standing::Is(AccountState::Suspended) => {
+            "The scheduled reset waits: the account is suspended."
+        }
+        Standing::Is(AccountState::Blocked) => "The scheduled reset waits: the account is blocked.",
+        Standing::Is(AccountState::UnknownRefusal) => {
+            "The scheduled reset waits: the account was refused for a reason Matrix does not know."
+        }
+        Standing::Is(AccountState::NeedsAttention) => {
+            "The scheduled reset waits: the account needs your attention."
+        }
+        Standing::Unsettled | Standing::Is(AccountState::Ok | AccountState::RateLimited) => {
+            "The scheduled reset waits: the state of the account is being checked."
+        }
+    }))
+}
+
+/// [`scheduled_reset_waits`] from memory.
+pub fn scheduled_reset_waits_now(state: &AppState, account: &ProviderAccountId) -> bool {
+    standing_now(state, account).is_held(AccountState::stops_scheduled_resets)
 }
 
 fn governed(meta: &SessionMeta) -> bool {
@@ -995,8 +1068,10 @@ impl Controls {
         let _ = self.refresh().await;
         drop(holds);
         drop(write);
-        // The usage views name a hold as the reason for old figures.
-        if control.state.stops_usage() != next.stops_usage() {
+        // The usage views name a hold as the reason for old figures, and each state
+        // that a scheduled reset waits for.
+        let shown = |state: AccountState| state.stops_scheduled_resets();
+        if control.state != next && (shown(control.state) || shown(next)) {
             self.env.account_changed(&control.owner_user_id);
         }
         tracing::info!(

@@ -7,6 +7,7 @@ use super::position::{Consumed, Position, Skipped};
 use super::projection::ProjectionState;
 use crate::agent_model::{Event, Status};
 use crate::persistence::blocks::OpenKind;
+use crate::store::runtime_incidents::RowIncident;
 use crate::transcript_anchors::SnapshotMark;
 
 /// One row of a commit.
@@ -167,6 +168,9 @@ pub struct Commit {
     /// About what it writes to the ledger, without its Objects.
     pub bytes: usize,
     pub sessions: Vec<SessionCommit>,
+    /// What its rows say about incidents, oldest first. Ignored for a row that
+    /// the ledger has already, and while the main Store has the incidents.
+    pub incidents: Vec<RowIncident>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

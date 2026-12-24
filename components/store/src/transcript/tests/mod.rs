@@ -191,7 +191,8 @@ impl TranscriptRecord for TestRecord {
         }
         let staged = sqlite::stage(self.ledger().cas(), commit)?;
         self.ledger().atomically(|home| {
-            home.core(|tx: &CoreTx<'_, TranscriptTables>| sqlite::apply(tx, commit, staged))
+            home.core(|tx: &CoreTx<'_, TranscriptTables>| sqlite::apply(tx, commit, staged))?;
+            Ok(())
         })?;
         if self.fault == Fault::LostReply {
             bail!("injected lost reply");
