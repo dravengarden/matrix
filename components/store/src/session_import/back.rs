@@ -232,15 +232,5 @@ pub fn hand_over(tx: &CoreTx<'_, SessionTables>, session: &str) -> Result<()> {
     for item in crate::session_rows::item_ids(tx, session)? {
         crate::session_rows::drop_item(tx, session, &item)?;
     }
-    give_back(tx, session)
-}
-
-// Until `session_rows::give_back` is on this branch.
-fn give_back(tx: &CoreTx<'_, SessionTables>, session: &str) -> Result<()> {
-    let changed = tx.execute(
-        "UPDATE core_session_owners SET owner='hub' WHERE session_id=? AND owner='actor'",
-        [session],
-    )?;
-    anyhow::ensure!(changed == 1, "no actor owns this session");
-    Ok(())
+    crate::session_rows::give_back(tx, session)
 }

@@ -232,6 +232,9 @@ pub fn import(sides: &Sides<'_>, generation: u64, now_ms: i64) -> Result<Import>
         timer_prefix: format!("{SCHED_PREFIX}{}-", stored.id),
         managed: sides.managed,
         automated: sides.automated,
+        born_at_ms: (stored.columns.get("created_at_ms"))
+            .and_then(Value::as_i64)
+            .context("a session without a birth")?,
     };
     let waits = waits(wait, queue.first());
     let state = State {
@@ -254,6 +257,7 @@ pub fn import(sides: &Sides<'_>, generation: u64, now_ms: i64) -> Result<Import>
         stop_asked: flag(stored, keys::SESSION_STOP_ASKED_PREFIX),
         queue,
         drafts,
+        clear_generation: u64::try_from(stored.clear_generation)?,
         ..State::new(identity, hub.rule_status)
     };
     let fits = snapshot::encode::<Session>(&state)

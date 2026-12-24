@@ -47,6 +47,7 @@ pub fn refusals(state: &State) -> Vec<Refusal> {
         (!state.held_drafts.is_empty(), "draft_transfer"),
         (state.editing.is_some(), "editing"),
         (state.has_leases(), "work"),
+        (!state.notices.is_empty(), "notice"),
         (state.supervisor.is_some(), "supervisor"),
     ];
     let open = checks.into_iter().filter(|(is, _)| *is);
