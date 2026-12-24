@@ -351,6 +351,53 @@ async fn a_claude_launch_is_byte_identical_from_the_ledger() {
     compare("launch_bound-ledger.json", true, RECORDED_BOUND, true).await;
 }
 
+/// A restart, and then the next prompt. How often anything started at each
+/// point, and what the second launch has that differs from the first.
+async fn restarted(moved: bool) -> Value {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let machine = Machine::default();
+    let controller = HubController::start(dir, &machine).await;
+    let mut home = None;
+    if moved {
+        home = Some(move_catalog(&controller, dir).await);
+    }
+    recorded(&controller, &machine, false).await;
+    machine.finish_all();
+    machine.settled().await;
+    let first = json!(machine.launched(SESSION));
+    let policy = policy::current(controller.state(), SESSION).await.unwrap();
+    controller.end(End::Crash).await;
+    drop(home);
+    machine.lose_workers();
+
+    let state = moved.then(|| crate::server::principal::tests::state(dir));
+    let controller = HubController::start_with(dir, &machine, state).await;
+    let count = async || (machine.settled().await.len(), machine.launches());
+    let idle = count().await;
+    assert_eq!(idle, (1, 1), "a start alone starts nothing");
+    let after = policy::current(controller.state(), SESSION).await.unwrap();
+    assert_eq!(json!(after), json!(policy));
+    controller.submit(SESSION, "second", "Again").await;
+    assert!(machine.wait_for(2).await, "{}", controller.explain().await);
+    let second = json!(machine.launched(SESSION));
+    let fields = second.as_object().unwrap().iter();
+    let changed: Vec<_> = fields
+        .filter(|(name, value)| first[name.as_str()] != **value)
+        .map(|(name, _)| name.clone())
+        .collect();
+    let used = count().await;
+    controller.end(End::Crash).await;
+    json!({"idle": idle, "used": used, "changed": changed})
+}
+
+/// No launch of Claude is earlier, more frequent or different because the
+/// ledger has the catalog, also not after a restart.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_launches_claude_alike_from_the_tables_and_the_ledger() {
+    assert_eq!(restarted(true).await, restarted(false).await);
+}
+
 /// A prompt whose policy cannot be checked is refused. Nothing sends it later,
 /// not when the ledger can be read again and not after another start.
 #[tokio::test(flavor = "multi_thread")]

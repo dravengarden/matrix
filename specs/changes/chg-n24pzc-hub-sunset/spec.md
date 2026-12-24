@@ -2801,6 +2801,7 @@ asked, and that a refused adoption or replacement writes nothing. With the catal
 the ledger:
 
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/launch.rs::a_claude_launch_is_byte_identical_from_the_ledger`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/launch.rs::a_restart_launches_claude_alike_from_the_tables_and_the_ledger`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/launch.rs::an_unreadable_catalog_refuses_and_sends_nothing`
 - Verified-by: `test:components/server-runtime/src/server/catalog/tests/served.rs::the_recorded_answers_come_from_the_ledger_too`
 - Verified-by: `test:components/server-runtime/src/server/catalog/tests/served.rs::both_places_give_the_same_answers_over_restarts`

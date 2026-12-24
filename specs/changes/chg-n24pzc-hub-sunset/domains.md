@@ -729,8 +729,9 @@ ledger can be read again.
 
 ## Switching the catalog
 
-Later than the three, and not possible yet: no release has `CATALOG` in `WRITES`. How
-the catalog is served is in `spec.md`, "Moving the catalog".
+Later than the three, and not possible yet: no release has `CATALOG` in `WRITES`. In
+this section 10 stands for its number, which it gets with its reader. How the catalog
+is served is in `spec.md`, "Moving the catalog".
 
 ### Before `WRITES` may have the format
 
@@ -744,9 +745,10 @@ the catalog is served is in `spec.md`, "Moving the catalog".
    split. Its move waits for Stage 8.
 3. **A restore.** The reader release must have the refusal of
    [After a restore](#after-a-restore), because a rollback selects it too.
-4. **An alarm.** A copy that cannot be repaired, and a profile that does not follow its
-   defaults, are only lines in the journal. A signal needs the approval of the owner.
-5. **PostgreSQL.** The tests with a moved catalog have to pass there too.
+4. **No alarm.** A copy that cannot be repaired, and a profile that does not follow its
+   defaults, are only lines in the journal. Decided on 2026-12-24: it stays so.
+5. **PostgreSQL.** The tests with a moved catalog pass there too (`postgres_*` in
+   `catalog/tests/served.rs`).
 6. **A new trial** of all rows on a private copy with the release that will move them
    (`real_rows_move_unchanged`). The number of rows changes with each release that
    brings Skills.
