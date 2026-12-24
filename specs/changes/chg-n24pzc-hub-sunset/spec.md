@@ -2308,6 +2308,7 @@ Claude session sends the same single stop to its idle worker as today.
 - Verified-by: `test:components/server-runtime/src/server/library/tests/marks.rs::a_killed_correction_ends_the_same_at_the_next_start`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/marks.rs::a_killed_way_out_of_the_trash_deletes_nothing`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/marks.rs::a_session_with_work_stays_out_of_the_trash`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/broken.rs::a_broken_session_that_is_kept_stays_until_it_is_restored`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/marks.rs::nothing_is_deleted_while_the_marks_cannot_be_compared`
 - Verified-by: `test:components/server-runtime/src/server/session_trash.rs::no_path_deletes_a_kept_session_or_only_a_part_of_its_folder`
 - Verified-by: `test:components/store/src/store/storage_contract_tests/trash_cascade.rs::sqlite_marks_that_only_one_side_has_are_kept`
