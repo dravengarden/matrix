@@ -675,9 +675,7 @@ pub async fn run(args: OperatorArgs) -> Result<()> {
             Some(json!({"lose_unstored_output": lose_unstored_output})),
             None,
         ),
-        OperatorCommand::HeldSession { session, keep } => {
-            shown_or_kept(vec!["sessions".into(), session, "held".into()], keep)
-        }
+        OperatorCommand::HeldSession { session, keep } => held_session(session, keep),
         OperatorCommand::SessionHold { keep } => shown_or_kept(vec!["session-hold".into()], keep),
         OperatorCommand::ProjectPolicies => (
             reqwest::Method::GET,
@@ -917,6 +915,10 @@ fn home_domains(domain: Option<String>, to: Option<String>, accept: Option<Strin
         body["accept"] = accept.into();
     }
     (reqwest::Method::POST, path, Some(body), None)
+}
+
+fn held_session(session: String, keep: Option<String>) -> Request {
+    shown_or_kept(vec!["sessions".into(), session, "held".into()], keep)
 }
 
 /// Without a side nothing is settled.
