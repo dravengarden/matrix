@@ -8,7 +8,8 @@ use std::process::Stdio;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::matrix_session_rules::session::{Command as Rule, Kind, New, Origin, Text};
+use crate::matrix_session_rules::session::{Command as Rule, LeaseAsk};
+use crate::matrix_session_rules::work::{LeaseState, Role, Work, WorkKind};
 use crate::prompt_origin::RequestCaller;
 use crate::server::actor_commands::{ActorCommand, Answer};
 use crate::server::claude_safety_tests::moved_session::owner;
@@ -76,10 +77,14 @@ fn items_of(controller: &HubController, session: &str) -> [Vec<String>; 2] {
 }
 
 /// Two sessions with a transcript in the ledger, whose queues are paused. Nobody has
-/// signed in to their account, so only a worker that is there already gets a prompt.
+/// signed in to their account, so no prompt of theirs can leave.
 async fn seeded(dir: &Path, machine: &Machine) {
+    seeded_with(dir, machine, &[MOVED, OTHER]).await;
+}
+
+async fn seeded_with(dir: &Path, machine: &Machine, sessions: &[&str]) {
     let controller = HubController::start(dir, machine).await;
-    for id in [MOVED, OTHER] {
+    for id in sessions {
         let named = |meta: &mut crate::core::SessionMeta| {
             meta.provider_account_id = ACCOUNT.to_owned().try_into().unwrap();
             // Without one a named account is not complete, and nothing leaves.
@@ -146,34 +151,21 @@ fn first_draft(controller: &HubController) -> String {
     hub.actor_item(MOVED, &drafts[0].id)
 }
 
-/// A person sends a prompt to the actor.
-async fn submit(controller: &HubController, id: &str) {
-    let new = New {
-        id: id.to_owned(),
-        cmid: Some(id.to_owned()),
-        kind: Kind::Prompt,
-        text: Text::Given,
+/// Something works for the session, or no longer.
+async fn work(controller: &HubController, ask: LeaseAsk, stored: LeaseState) {
+    let work = Work {
+        kind: WorkKind::Call,
+        id: "a call".to_owned(),
     };
-    let rule = Rule::Submit {
-        new,
-        origin: Some(Origin::Owner),
-        by: Origin::Owner,
-        front: false,
-        managed: false,
-    };
-    give_text(controller, rule, Some((id.to_owned(), Vec::new()))).await;
+    give(controller, Rule::Lease { work, ask, stored }).await;
 }
 
 async fn give(controller: &HubController, rule: Rule) {
-    give_text(controller, rule, None).await;
-}
-
-async fn give_text(controller: &HubController, rule: Rule, text: Option<(String, Vec<Value>)>) {
     let command = ActorCommand {
         session: MOVED.into(),
         op: format!("test/{}", uuid::Uuid::new_v4()),
         rule,
-        text,
+        text: None,
         request: None,
         again: false,
     };
@@ -372,22 +364,23 @@ async fn move_draft(controller: &HubController, from: &str, to: &str) -> bool {
 }
 
 /// Only the Hub moves a draft between an actor's session and one of its own. The
-/// session comes back for it, after the turn that runs, also over a kill.
+/// session comes back for it, after the work that runs, also over a kill.
 #[test]
-fn a_draft_waits_for_the_end_of_a_turn_and_then_moves_in_the_hub() {
+fn a_draft_waits_for_the_end_of_the_work_and_then_moves_in_the_hub() {
     let directory = tempfile::tempdir().unwrap();
     let (dir, machine) = (directory.path(), Machine::default());
     process(seeded(dir, &machine));
     process(prepared(dir, &machine, false));
     let here = [Vec::new(), vec!["draft".to_owned()]];
     let nothing: [Vec<String>; 2] = Default::default();
-    machine.run_idle(MOVED, Vec::new());
     process(async {
         let controller = runs(dir, &machine).await;
         shifts(&controller, dir, "home").await;
-        submit(&controller, "turn").await;
-        let sent = machine.wait_for(1).await;
-        assert!(sent, "{}", controller.explain().await);
+        let role = Role::Owner;
+        let deadline_ms = i64::MAX;
+        let grant = LeaseAsk::Grant { role, deadline_ms };
+        work(&controller, grant, LeaseState::Unknown).await;
+        work(&controller, LeaseAsk::Keep, LeaseState::Granted).await;
         assert!(!move_draft(&controller, MOVED, OTHER).await);
         // The second time is no second draft.
         assert!(!move_draft(&controller, MOVED, OTHER).await);
@@ -405,11 +398,10 @@ fn a_draft_waits_for_the_end_of_a_turn_and_then_moves_in_the_hub() {
         let controller = runs(dir, &machine).await;
         let returns = &controller.state().session_maintenance.returns;
         assert_eq!(returns.waiting().len(), 1);
-        nothing_leaves(&machine, 1).await;
+        nothing_leaves(&machine, 0).await;
         assert!(controller.hub().is_actor_session(MOVED));
         assert_eq!(items_of(&controller, OTHER), nothing);
-        machine.say(MOVED, "turn", "answer");
-        machine.finish(MOVED);
+        work(&controller, LeaseAsk::End, LeaseState::Kept).await;
         until("the draft moves", async || {
             items_of(&controller, OTHER) == here
         })
@@ -417,7 +409,7 @@ fn a_draft_waits_for_the_end_of_a_turn_and_then_moves_in_the_hub() {
         until("nothing waits", async || returns.waiting().is_empty()).await;
         assert!(!controller.hub().is_actor_session(MOVED));
         assert_eq!(items(&controller), nothing);
-        nothing_leaves(&machine, 1).await;
+        nothing_leaves(&machine, 0).await;
         controller.end(End::Crash).await;
     });
     gone(dir);
@@ -429,13 +421,13 @@ fn a_draft_waits_for_the_end_of_a_turn_and_then_moves_in_the_hub() {
         let returns = state.session_maintenance.returns.get().unwrap();
         returns.bring_back(state, MOVED).await.unwrap();
         assert!(!controller.hub().is_actor_session(MOVED));
-        // Without a turn a draft moves at once, and the other way too.
+        // Without work a draft moves at once, and the other way too.
         shifts(&controller, dir, "home").await;
         assert!(move_draft(&controller, OTHER, MOVED).await);
         assert!(!controller.hub().is_actor_session(MOVED));
         assert_eq!(items(&controller), here);
         assert_eq!(items_of(&controller, OTHER), nothing);
-        nothing_leaves(&machine, 1).await;
+        nothing_leaves(&machine, 0).await;
         controller.end(End::Release).await;
     });
     gone(dir);
@@ -601,7 +593,13 @@ fn change_actor(dir: &Path, state_of: &[u8]) -> Vec<u8> {
 fn a_session_whose_actor_cannot_be_read_is_unavailable_and_the_others_work() {
     let directory = tempfile::tempdir().unwrap();
     let (dir, machine) = (directory.path(), Machine::default());
-    process(seeded(dir, &machine));
+    process(async {
+        seeded_with(dir, &machine, &[MOVED]).await;
+        // This one needs no account, so its prompt can leave.
+        let controller = HubController::start(dir, &machine).await;
+        controller.add_session_of(PROVIDER, OTHER).await;
+        controller.end(End::Release).await;
+    });
     process(prepared(dir, &machine, false));
     process(async {
         let controller = runs(dir, &machine).await;
@@ -610,7 +608,6 @@ fn a_session_whose_actor_cannot_be_read_is_unavailable_and_the_others_work() {
     });
     gone(dir);
     let (old, readable) = (stored(dir), change_actor(dir, b"{"));
-    machine.run_idle(OTHER, Vec::new());
     process(async {
         let controller = runs(dir, &machine).await;
         let hub = controller.hub();
@@ -644,14 +641,13 @@ fn a_session_whose_actor_cannot_be_read_is_unavailable_and_the_others_work() {
 }
 
 /// The wish for a new release belongs to the Hub, so a move and a restart leave
-/// it. While the actor works it waits, and then the session takes the release.
+/// it, and the idle session takes the release.
 #[test]
 fn a_session_with_its_actor_still_gets_the_release_that_it_waits_for() {
     let directory = tempfile::tempdir().unwrap();
     let (dir, machine) = (directory.path(), Machine::default());
     process(seeded(dir, &machine));
     process(prepared(dir, &machine, false));
-    machine.run_idle(MOVED, Vec::new());
     let repin = |controller: &HubController| {
         let hub = controller.hub();
         let meta = hub.session_info(MOVED).unwrap().meta;
@@ -662,10 +658,7 @@ fn a_session_with_its_actor_still_gets_the_release_that_it_waits_for() {
         let controller = runs(dir, &machine).await;
         let hub = controller.hub();
         shifts(&controller, dir, "home").await;
-        submit(&controller, "turn").await;
-        assert!(machine.wait_for(1).await, "{}", controller.explain().await);
         hub.set_provider_update_when_idle(MOVED, true);
-        assert!(repin(&controller).is_err(), "a turn runs");
         assert!(hub.store_barrier().unwrap().await.unwrap().unwrap());
         controller.end(End::Crash).await;
     });
@@ -674,13 +667,7 @@ fn a_session_with_its_actor_still_gets_the_release_that_it_waits_for() {
         let controller = runs(dir, &machine).await;
         let hub = controller.hub();
         assert!(hub.is_actor_session(MOVED) && hub.provider_update_when_idle(MOVED));
-        machine.say(MOVED, "turn", "answer");
-        machine.finish(MOVED);
-        machine.end_agent(MOVED);
-        until("the session takes the release", async || {
-            repin(&controller).is_ok()
-        })
-        .await;
+        repin(&controller).unwrap();
         assert!(hub.store_barrier().unwrap().await.unwrap().unwrap());
         controller.end(End::Crash).await;
     });
@@ -692,7 +679,7 @@ fn a_session_with_its_actor_still_gets_the_release_that_it_waits_for() {
         assert!(hub.is_actor_session(MOVED));
         assert_eq!(meta.provider_generation_digest, "new-digest");
         assert_eq!(items(&controller)[1], waiting()[1]);
-        nothing_leaves(&machine, 1).await;
+        nothing_leaves(&machine, 0).await;
         controller.end(End::Release).await;
     });
     gone(dir);
