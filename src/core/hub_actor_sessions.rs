@@ -8,10 +8,21 @@ use super::*;
 use crate::{
     matrix_session_rules::{
         Status as RuleStatus,
-        session::{Command, Context, Origin, Stage},
+        session::{Command, Context, Origin, Settings, Stage},
     },
     prompt_origin::DeliveryOrigin,
 };
+
+#[path = "hub_actor_clears.rs"]
+mod clears;
+#[path = "hub_actor_rows.rs"]
+mod rows;
+#[path = "hub_actor_settings.rs"]
+mod settings;
+#[path = "hub_actor_timers.rs"]
+mod timers;
+pub(in crate::core) use rows::ShownRows;
+pub use rows::{ACTOR_REFUSAL, ActorRow, ActorRows};
 
 /// What the Hub knows of an actor's session.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -27,12 +38,17 @@ pub struct ActorView {
     pub leaving: bool,
     /// The message ID of that prompt.
     pub sent: Option<String>,
+    /// The message that ends the running turn and takes the next one.
+    pub delivery_hold: Option<String>,
     /// The prompt whose turn is not over for the actor.
     pub way: Option<ActorWay>,
     /// Its slot is taken, by that prompt or by one that the worker had.
     pub taken: bool,
     pub status: Option<RuleStatus>,
     pub stop_asked: bool,
+    pub settings: Settings,
+    /// The Clear that holds its queue.
+    pub clear: Option<String>,
 }
 
 /// A prompt that an actor sent.
@@ -57,6 +73,8 @@ pub(super) struct Waiting {
     pub leaving: bool,
     /// The same, or a turn runs.
     pub in_flight: bool,
+    /// A message is about to end the running turn and takes the next one.
+    pub delivery_held: bool,
 }
 
 /// Something that the actor of this session must hear.
@@ -84,7 +102,15 @@ pub struct Late {
 pub(super) struct ActorSessions {
     /// None while nobody could read the actor's state yet.
     pub(super) views: HashMap<String, Option<ActorView>>,
+    rows: HashMap<String, ActorRows>,
+    /// See [`Hub::keep_rows_beside_actor`].
+    #[cfg(test)]
+    beside: bool,
     reports: Option<mpsc::UnboundedSender<ActorReport>>,
+    /// The Clears of this process that are not over.
+    clears: HashMap<String, String>,
+    /// When a timer last fired, by provider and account.
+    timers: HashMap<(String, String), i64>,
     /// The Hub's number of what holds a session's slot, and the actor's number
     /// of the same prompt. None: the worker had it before this process.
     pub(super) slots: HashMap<String, (u64, Option<u64>)>,
@@ -118,16 +144,20 @@ impl Hub {
             Some((view.paused, view.schedules.iter().min().copied()))
         };
         let now = row(&view);
-        let before = {
-            let sessions = self.inner.sessions.lock();
+        let (before, renamed) = {
+            let mut sessions = self.inner.sessions.lock();
             // Its actor may still finish a turn when the session is gone.
-            if !sessions.contains_key(session_id) {
+            let Some(s) = sessions.get_mut(session_id) else {
                 return;
-            }
+            };
             let views = &mut self.inner.actor_sessions.lock().views;
-            views.insert(session_id.to_owned(), view)
+            let shown = view.as_ref().map(|view| view.settings.clone());
+            let before = views.insert(session_id.to_owned(), view);
+            let known = before.iter().flatten().next().map(|view| &view.settings);
+            let renamed = shown.is_some_and(|now| settings::project(s, known, &now));
+            (before, renamed)
         };
-        if before.is_none_or(|before| row(&before) != now) {
+        if renamed || before.is_none_or(|before| row(&before) != now) {
             self.broadcast_session(session_id);
         }
     }
@@ -135,15 +165,16 @@ impl Hub {
     /// The state of an actor as it was read, unless it has shown a newer one.
     pub fn show_read_actor(&self, session_id: &str, view: ActorView) {
         {
-            let sessions = self.inner.sessions.lock();
-            if !sessions.contains_key(session_id) {
+            let mut sessions = self.inner.sessions.lock();
+            let Some(s) = sessions.get_mut(session_id) else {
                 return;
-            }
+            };
             let views = &mut self.inner.actor_sessions.lock().views;
             let known = views.entry(session_id.to_owned()).or_default();
             if known.is_some() {
                 return;
             }
+            settings::project(s, None, &view.settings);
             *known = Some(view);
         }
         self.broadcast_session(session_id);
@@ -155,6 +186,7 @@ impl Hub {
         actors.views.remove(session_id);
         actors.slots.remove(session_id);
         actors.last.remove(session_id);
+        actors.clears.remove(session_id);
         actors
             .returns
             .retain(|(session, _), _| session != session_id);
@@ -176,18 +208,21 @@ impl Hub {
                 queued: s.queue.len(),
                 leaving: s.dispatch_pending.is_some(),
                 in_flight: s.in_flight,
+                delivery_held: s.delivery_hold.is_some(),
             },
             Some(None) => Waiting {
                 paused: true,
                 queued: 1,
                 leaving: true,
                 in_flight: true,
+                delivery_held: true,
             },
             Some(Some(view)) => Waiting {
                 paused: view.paused,
                 queued: view.queue.len(),
                 leaving: s.dispatch_pending.is_some() || view.leaving,
                 in_flight: s.in_flight || view.leaving,
+                delivery_held: view.delivery_hold.is_some(),
             },
         }
     }

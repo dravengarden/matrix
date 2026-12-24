@@ -3,6 +3,8 @@
 
 mod trace;
 
+pub mod actor;
+
 use super::*;
 use std::ops::ControlFlow;
 
@@ -937,13 +939,15 @@ pub async fn prehandle_command(
     principal: &ProductPrincipal,
     caller: &crate::prompt_origin::RequestCaller,
     cmd: &Inbound,
-    session_id_for_err: &Option<String>,
+    held: &mut HashMap<String, (String, u64)>,
+    command_trace: Option<&crate::runtime_trace::SpanTimer>,
 ) -> Option<bool> {
     // A client-authored prompt or draft carries its `cmid` from a durable
     // outbox that is replayed after every reconnect. A refusal that can never
     // change must name that id, otherwise the device retries it forever and the
     // user only ever sees an unaddressed toast.
     let authored_cmid: Option<String> = command_authored_cmid(cmd);
+    let session_id_for_err = &command_session_id(cmd);
     if refuse_command(state, principal, cmd, session_id_for_err, &authored_cmid) {
         return Some(false);
     }
@@ -966,6 +970,9 @@ pub async fn prehandle_command(
         && let Some(done) = settle_replayed_submit(state, session_id, cmid.as_deref()).await
     {
         return Some(done);
+    }
+    if let Some(session) = actor::concerned(state, cmd, session_id_for_err.as_deref()) {
+        return actor::handle(state, principal, caller, command_trace, held, cmd, session).await;
     }
     if let Some(done) = try_commit_recovery_draft_activation(state, caller, cmd).await {
         return Some(done);

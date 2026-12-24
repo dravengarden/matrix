@@ -1,7 +1,7 @@
 //! What the session promises to those who work for it.
 
 use matrix_session_rules::session::{
-    Ask, Command, Context, Effect, Event, Facts, Identity, Input, LeaseStage, Refusal, Release,
+    LeaseAsk, Command, Context, Effect, Event, Facts, Identity, Input, LeaseStage, Refusal, Release,
     Session, State,
 };
 use matrix_session_rules::work::{self, LeaseState, Role, Work, WorkKind};
@@ -17,9 +17,9 @@ fn call(id: &str) -> Work {
     Work { kind, id }
 }
 
-const fn grant(deadline_ms: i64) -> Ask {
+const fn grant(deadline_ms: i64) -> LeaseAsk {
     let role = Role::Owner;
-    Ask::Grant { role, deadline_ms }
+    LeaseAsk::Grant { role, deadline_ms }
 }
 
 /// A session and the rows that its effects write.
@@ -61,7 +61,7 @@ impl World {
         Ok(decided)
     }
 
-    fn ask(&mut self, id: &str, ask: Ask) -> Result<Option<LeaseState>, Refusal> {
+    fn ask(&mut self, id: &str, ask: LeaseAsk) -> Result<Option<LeaseState>, Refusal> {
         let work = call(id);
         let stored = self.row(&work);
         let decided = self.give(Command::Lease { work, ask, stored })?;
@@ -105,14 +105,14 @@ fn a_lease_is_granted_kept_cleaned_up_and_ended() {
     assert!(decided.unwrap().effects.contains(&wake));
     let steps = [
         (grant(9_000), LeaseState::Granted),
-        (Ask::Keep, LeaseState::Kept),
-        (Ask::Keep, LeaseState::Kept),
+        (LeaseAsk::Keep, LeaseState::Kept),
+        (LeaseAsk::Keep, LeaseState::Kept),
         (grant(9_000), LeaseState::Kept),
-        (Ask::Cleanup, LeaseState::Cleanup),
-        (Ask::Keep, LeaseState::Cleanup),
-        (Ask::End, LeaseState::Ended),
-        (Ask::Cleanup, LeaseState::Ended),
-        (Ask::Keep, LeaseState::Ended),
+        (LeaseAsk::Cleanup, LeaseState::Cleanup),
+        (LeaseAsk::Keep, LeaseState::Cleanup),
+        (LeaseAsk::End, LeaseState::Ended),
+        (LeaseAsk::Cleanup, LeaseState::Ended),
+        (LeaseAsk::Keep, LeaseState::Ended),
         (grant(9_000), LeaseState::Ended),
     ];
     for (ask, expected) in steps {
@@ -126,19 +126,19 @@ fn a_lease_is_granted_kept_cleaned_up_and_ended() {
 fn work_that_was_not_recorded_in_time_never_starts() {
     let mut world = World::new();
     world.ask("a", grant(DEADLINE)).unwrap();
-    assert_eq!(world.ask("a", Ask::Due), Ok(None), "too early");
+    assert_eq!(world.ask("a", LeaseAsk::Due), Ok(None), "too early");
     assert!(world.state.has_work());
     world.now = DEADLINE;
     // The wake is late, and the work asks first.
-    assert_eq!(world.ask("a", Ask::Keep), Ok(Some(LeaseState::Ended)));
+    assert_eq!(world.ask("a", LeaseAsk::Keep), Ok(Some(LeaseState::Ended)));
 
     let mut world = World::new();
     world.ask("a", grant(DEADLINE)).unwrap();
     world.ask("b", grant(DEADLINE)).unwrap();
-    world.ask("b", Ask::Keep).unwrap();
+    world.ask("b", LeaseAsk::Keep).unwrap();
     world.now = DEADLINE;
-    assert_eq!(world.ask("a", Ask::Due), Ok(Some(LeaseState::Ended)));
-    assert_eq!(world.ask("b", Ask::Due), Ok(None), "it was kept");
+    assert_eq!(world.ask("a", LeaseAsk::Due), Ok(Some(LeaseState::Ended)));
+    assert_eq!(world.ask("b", LeaseAsk::Due), Ok(None), "it was kept");
     assert_eq!(world.state.leases.len(), 1);
     assert_eq!(
         world.ask("c", grant(DEADLINE)),
@@ -150,7 +150,7 @@ fn work_that_was_not_recorded_in_time_never_starts() {
 #[test]
 fn an_end_that_comes_first_counts() {
     let mut world = World::new();
-    assert_eq!(world.ask("a", Ask::End), Ok(Some(LeaseState::Ended)));
+    assert_eq!(world.ask("a", LeaseAsk::End), Ok(Some(LeaseState::Ended)));
     assert_eq!(world.ask("a", grant(DEADLINE)), Ok(Some(LeaseState::Ended)));
     assert!(!world.state.has_leases());
 }
@@ -159,7 +159,7 @@ fn an_end_that_comes_first_counts() {
 fn only_work_that_has_a_lease_can_be_kept() {
     let mut world = World::new();
     let refused = Err(Refusal::Work(work::Refusal::NoLease));
-    for ask in [Ask::Keep, Ask::Cleanup] {
+    for ask in [LeaseAsk::Keep, LeaseAsk::Cleanup] {
         assert_eq!(world.ask("a", ask), refused, "{ask:?}");
     }
     assert!(world.rows.is_empty(), "a refusal is not stored");
@@ -171,12 +171,12 @@ fn a_session_with_work_stays_out_of_the_trash() {
     let stays = Err(Refusal::Stays(trash::Refusal::Background));
     world.ask("a", grant(DEADLINE)).unwrap();
     assert_eq!(world.reserve(), stays);
-    world.ask("a", Ask::Keep).unwrap();
+    world.ask("a", LeaseAsk::Keep).unwrap();
     assert_eq!(world.reserve(), stays);
-    world.ask("a", Ask::Cleanup).unwrap();
+    world.ask("a", LeaseAsk::Cleanup).unwrap();
     world.trash();
     assert!(world.state.has_leases(), "it is not purged yet");
-    assert_eq!(world.ask("a", Ask::End), Ok(Some(LeaseState::Ended)));
+    assert_eq!(world.ask("a", LeaseAsk::End), Ok(Some(LeaseState::Ended)));
     assert!(!world.state.has_leases());
 }
 
@@ -208,13 +208,13 @@ fn a_session_on_its_way_out_takes_no_new_work() {
     assert_eq!(refused(&mut world), work::Refusal::Closing);
 }
 
-fn any_ask() -> impl Strategy<Value = Ask> {
+fn any_ask() -> impl Strategy<Value = LeaseAsk> {
     prop_oneof![
         (0_i64..4_000).prop_map(grant),
-        Just(Ask::Keep),
-        Just(Ask::Cleanup),
-        Just(Ask::End),
-        Just(Ask::Due),
+        Just(LeaseAsk::Keep),
+        Just(LeaseAsk::Cleanup),
+        Just(LeaseAsk::End),
+        Just(LeaseAsk::Due),
     ]
 }
 
@@ -262,7 +262,7 @@ proptest! {
             let state = world.state.clone();
             let again = world.ask(id, ask);
             prop_assert_eq!(&state, &world.state);
-            if ask != Ask::Due {
+            if ask != LeaseAsk::Due {
                 prop_assert_eq!(answer, again);
             }
         }

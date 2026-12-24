@@ -1,8 +1,14 @@
 //! Native current-turn delivery. Admission survives disconnects and crashes;
 //! an unresolved admission is observation-only, never a replay instruction.
 use super::*;
+use crate::core::ACTOR_REFUSAL;
 use crate::store::agent_api_operations::Admission;
 use std::time::Duration;
+
+#[cfg(test)]
+mod actor_tests;
+mod holds;
+pub use holds::{settle_message, take_message};
 
 static IN_FLIGHT: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> =
     std::sync::LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(16)));
@@ -256,30 +262,6 @@ fn pending_result() -> serde_json::Value {
     serde_json::json!({"status":"pending","outcome":"unknown"})
 }
 
-async fn release_hold(state: &AppState, session: &str, operation: &str) -> bool {
-    let Some(store) = state.store.as_ref() else {
-        return false;
-    };
-    let key = format!(
-        "{}{session}",
-        crate::core::settings_keys::SESSION_DELIVERY_HOLD_PREFIX
-    );
-    if !matches!(
-        store
-            .compare_and_put_setting(
-                &key,
-                Some(&serde_json::json!(operation)),
-                &serde_json::Value::Null
-            )
-            .await,
-        Ok(true)
-    ) {
-        return false;
-    }
-    state.hub.publish_delivery_hold(session, None);
-    true
-}
-
 #[derive(Deserialize)]
 pub struct ReleaseHold {
     operation: String,
@@ -314,7 +296,7 @@ pub async fn release(
         )
             .into_response();
     }
-    if release_hold(&state, &session, &request.operation).await {
+    if holds::release(&state, &session, &request.operation).await {
         StatusCode::NO_CONTENT.into_response()
     } else {
         StatusCode::SERVICE_UNAVAILABLE.into_response()
@@ -352,30 +334,8 @@ async fn interrupt_once(
     if state.supervisor.delivery_target(session).as_ref() != Some(target) {
         return refuse("the captured turn has changed");
     }
-    let store = state.store.as_ref().expect("validated store");
-    let key = format!(
-        "{}{session}",
-        crate::core::settings_keys::SESSION_DELIVERY_HOLD_PREFIX
-    );
-    // Serialize hold publication with settings writes. The durable hold blocks
-    // drain after restart too; an unresolved cancellation never becomes replay.
-    {
-        let _guard = POLICY_WRITES.lock().await;
-        if state.hub.delivery_hold(session).is_some() {
-            return refuse("another interrupt is unresolved; inspect its receipt");
-        }
-        let expected = state.hub.setting(&key);
-        if !matches!(
-            store
-                .compare_and_put_setting(&key, expected.as_ref(), &serde_json::json!(operation))
-                .await,
-            Ok(true)
-        ) {
-            return refuse("could not reserve interrupt delivery");
-        }
-        state
-            .hub
-            .publish_delivery_hold(session, Some(operation.to_owned()));
+    if let Err(reason) = holds::hold(state, session, operation).await {
+        return refuse(reason);
     }
     let effect = {
         let fences = state.plugin_lifecycle_fences.read();
@@ -394,13 +354,13 @@ async fn interrupt_once(
     let effect = match effect {
         Ok(effect) => effect,
         Err(error) => {
-            release_hold(state, session, operation).await;
+            holds::release(state, session, operation).await;
             return refuse(&error);
         }
     };
     match effect.outcome().await.as_str() {
         "not_delivered" | "unsupported" => {
-            release_hold(state, session, operation).await;
+            holds::release(state, session, operation).await;
             return refuse("the captured turn could not be cancelled");
         }
         "cancel_requested" => {
@@ -439,7 +399,12 @@ async fn send_replacement(
     caller: &crate::prompt_origin::RequestCaller,
     request: &SessionPromptRequest,
 ) -> serde_json::Value {
-    let _guard = POLICY_WRITES.lock().await;
+    let of_actor = state.hub.is_actor_session(session);
+    // The hold of an actor's session is no setting.
+    let _guard = match of_actor {
+        true => None,
+        false => Some(POLICY_WRITES.lock().await),
+    };
     {
         let fences = state.plugin_lifecycle_fences.read();
         if provider_fence_key_for_session(&state.hub, session)
@@ -450,20 +415,26 @@ async fn send_replacement(
         {
             return serde_json::json!({"status":"unknown","error":"Provider maintenance began after cancellation; queue held."});
         }
-        if state.hub.dispatch_interrupt_once(
-            session,
-            operation,
-            request.text.clone(),
-            request.content.clone(),
-            caller,
-        ) {
+        if !of_actor
+            && state.hub.dispatch_interrupt_once(
+                session,
+                operation,
+                request.text.clone(),
+                request.content.clone(),
+                caller,
+            )
+        {
             return serde_json::json!({"status":"submitted"});
         }
+    }
+    // The dispatcher looks at the maintenance again before the prompt leaves.
+    if of_actor && holds::replace(state, session, operation, caller, request).await {
+        return serde_json::json!({"status":"submitted"});
     }
     // Certain, unlike the other refusals: the session went to the Trash while
     // its turn was being cancelled, and the message was not sent.
     if state.hub.trash_refuses_interrupt(session, operation) {
-        release_hold(state, session, operation).await;
+        holds::release(state, session, operation).await;
         return serde_json::json!({"status":"not_delivered","error":session_trash::TRASHED_REFUSAL});
     }
     serde_json::json!({"status":"unknown","error":"Replacement admission is unresolved; queue held."})
@@ -481,6 +452,17 @@ fn operation_key(operation: &str) -> Option<String> {
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b"._:-".contains(&byte)))
     .then(|| format!("send:{operation}"))
+}
+
+/// The message ID that a row takes when it joins a turn. The message that ends a
+/// turn becomes a prompt under the operation's own ID.
+fn row_message(request: &SessionPromptRequest) -> String {
+    let operation = request.operation.as_deref().unwrap_or_default();
+    if request.delivery == Some(crate::send_delivery::SendDelivery::Interrupt) {
+        format!("{}{operation}", holds::CONSUMED)
+    } else {
+        operation.to_owned()
+    }
 }
 
 const TARGET_CHANGED: &str = "the captured turn has changed";
@@ -753,7 +735,7 @@ pub async fn submit(
                 && (receipt["status"] == "submitted" || receipt["status"] == "injected")
                 && request.consume_source.is_some()
             {
-                state.hub.commit_steer_reservation(&session, &operation);
+                settle_message(&state, &session, &row_message(&request), true).await;
             }
             return Json(saved.unwrap_or_else(pending_result)).into_response();
         }
@@ -763,29 +745,33 @@ pub async fn submit(
         Ok(Admission::New) => {}
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
-    if let Some(source) = request.consume_source.as_ref()
-        && let Err(reason) = state.hub.reserve_steer_source(
-            &session,
-            &operation,
-            source,
-            &request.text,
-            &request.content,
-        )
-    {
-        let receipt = serde_json::json!({
-            "status": "not_delivered",
-            "delivery": request.delivery,
-            "operation": request.operation,
-            "error": reason,
-        });
-        let _ = store
-            .finish_agent_operation(&owner, &session, &operation, &receipt)
-            .await;
-        return Json(receipt).into_response();
-    }
     let pending = serde_json::json!({"status":"pending","delivery":request.delivery,"operation":request.operation});
     let task = tokio::spawn(async move {
         let _permit = permit;
+        // An interrupting message is a prompt of its own, taken when it leaves.
+        let interrupts = request.delivery == Some(crate::send_delivery::SendDelivery::Interrupt);
+        if (request.consume_source.is_some() || !interrupts)
+            && let Err(reason) = take_message(
+                &state,
+                &session,
+                &row_message(&request),
+                request.consume_source.as_ref(),
+                &request.text,
+                &request.content,
+            )
+            .await
+        {
+            let receipt = serde_json::json!({
+                "status": "not_delivered",
+                "delivery": request.delivery,
+                "operation": request.operation,
+                "error": reason,
+            });
+            let _ = store
+                .finish_agent_operation(&owner, &session, &operation, &receipt)
+                .await;
+            return receipt;
+        }
         let mut receipt =
             execute_p10_guarded_steer(&state, &meta, &request, &session, &caller, &operation).await;
         receipt["operation"] = serde_json::json!(request.operation);
@@ -795,9 +781,9 @@ pub async fn submit(
             serde_json::json!(crate::prompt_origin::DeliveryOrigin::from_caller(&caller));
         if request.consume_source.is_some() {
             if receipt["status"] == "submitted" || receipt["status"] == "injected" {
-                state.hub.commit_steer_reservation(&session, &operation);
+                settle_message(&state, &session, &row_message(&request), true).await;
             } else if receipt["status"] == "not_delivered" {
-                state.hub.release_steer_reservation(&session, &operation);
+                settle_message(&state, &session, &row_message(&request), false).await;
             }
             // Keep the reservation held on "unknown" so neither timers nor
             // drains can duplicate a steer that may have reached the worker.
@@ -810,7 +796,7 @@ pub async fn submit(
             return result("unknown");
         }
         if receipt["status"] == "submitted" {
-            release_hold(
+            holds::release(
                 &state,
                 &session,
                 request.operation.as_deref().expect("validated operation"),
@@ -920,6 +906,9 @@ pub async fn wrap_up_queued(
             "wrap_up delivery is restricted to the session owner",
         )
             .into_response();
+    }
+    if state.hub.is_actor_session(&session_id) {
+        return (StatusCode::CONFLICT, ACTOR_REFUSAL).into_response();
     }
     if crate::session_context::pending(&state.hub, &session_id) {
         return (
@@ -1065,7 +1054,7 @@ pub async fn options(State(state): State<Arc<AppState>>, Path(session): Path<Str
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::capability_exposure::test_support::Fixture;
     use super::super::peer_notices::tests::{fixture, worker};
     use super::*;
@@ -1076,7 +1065,7 @@ mod tests {
     };
     use serde_json::json;
 
-    async fn connect_workers(
+    pub(in crate::server) async fn connect_workers(
         fixture: &Fixture,
         workers: Vec<WorkerSnapshot>,
     ) -> (Arc<RemoteRuntime>, tokio::net::UnixStream) {

@@ -1,6 +1,45 @@
 //! User Clear, ordered with widget writes (docs/widgets.md).
 use super::*;
-use crate::server::managed_calls::ClearedWorkers;
+use crate::{
+    matrix_session_rules::session::Command as Rule,
+    server::{
+        actor_commands::{self, ActorCommand, Answer},
+        managed_calls::ClearedWorkers,
+    },
+};
+
+/// Let the actor of the session, if it has one, hold its queue until the Hub
+/// says that the Clear is over.
+async fn hold_queue(state: &AppState, session_id: &str) -> Result<(), String> {
+    let hub = &state.hub;
+    if !hub.is_actor_session(session_id) {
+        return Ok(());
+    }
+    let operation = format!("request/{}", uuid::Uuid::new_v4().simple());
+    let command = ActorCommand {
+        session: session_id.to_owned(),
+        op: operation.clone(),
+        rule: Rule::Clear {
+            operation: operation.clone(),
+        },
+        text: None,
+        request: None,
+        again: false,
+    };
+    let refusal = match state.session_maintenance.commands.give(command).await {
+        Answer::Done { .. } | Answer::Repeated { .. } => {
+            hub.actor_clears(session_id, operation);
+            return Ok(());
+        }
+        Answer::Refused(refusal) => actor_commands::reason(refusal),
+        Answer::NotStored => actor_commands::NOT_STORED,
+        Answer::Unknown => {
+            hub.give_up_actor_clear(session_id, operation);
+            "It is not known whether the queue of this session waits for the Clear. The conversation was kept; try again shortly."
+        }
+    };
+    Err(refusal.to_owned())
+}
 
 /// Commit a user Clear durably, then apply it to the Hub. Nothing changes when
 /// the store refuses or fails the combined write.
@@ -27,7 +66,8 @@ pub(super) async fn clear_conversation(state: &AppState, session_id: &str) -> Re
         })
     };
     let discarded = || crate::server::managed_calls::current_worker(state, session_id);
-    clear_conversation_checked(
+    hold_queue(state, session_id).await?;
+    let cleared = clear_conversation_checked(
         &state.machine_control,
         &state.hub,
         state.store.as_ref(),
@@ -35,7 +75,11 @@ pub(super) async fn clear_conversation(state: &AppState, session_id: &str) -> Re
         &will_replace_worker,
         Some((&state.managed_calls.cleared_workers, &discarded)),
     )
-    .await?;
+    .await;
+    if cleared.is_err() {
+        state.hub.end_actor_clear(session_id);
+    }
+    cleared?;
     crate::server::background_commands::on_session_cleared(state, session_id);
     Ok(())
 }

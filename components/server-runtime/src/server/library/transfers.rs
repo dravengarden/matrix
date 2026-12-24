@@ -6,11 +6,10 @@
 //! The session answers in one transaction of the main Store, under the ID of the
 //! transfer. A draft that came back stays held until the library has ended the
 //! transfer, also across a restart.
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 
-use super::{super::draft_documents::schedule_exact_eq, HomeAdmissionHttpService, commands};
 use crate::{
     core::Hub,
     matrix_session_rules::{
@@ -19,10 +18,10 @@ use crate::{
     },
     model::QueuedMessage,
     prompt_origin::DeliveryOrigin,
+    server::draft_documents::schedule_exact_eq,
     store::{
         Store,
         draft_documents::{Answered, Known},
-        library::{documents, rows},
     },
 };
 
@@ -42,7 +41,7 @@ pub struct Restored {
 /// The answer is not one of this version. Then it is not known which draft the
 /// library still has, so the session moves none, and no draft of it is sent.
 #[derive(Debug)]
-struct Unreadable;
+pub struct Unreadable;
 
 impl std::fmt::Display for Unreadable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -51,7 +50,7 @@ impl std::fmt::Display for Unreadable {
 }
 
 /// None if an answer of this session is unreadable. The transfer stays open.
-fn readable<T>(session: &str, result: Result<T>) -> Result<Option<T>> {
+pub(super) fn readable<T>(session: &str, result: Result<T>) -> Result<Option<T>> {
     match result {
         Ok(value) => Ok(Some(value)),
         Err(error) if error.is::<Unreadable>() => {
@@ -348,9 +347,15 @@ async fn open(store: &Store) -> Result<Vec<Open>> {
         .collect())
 }
 
+/// Session and ID of each transfer that has not ended.
+pub(super) async fn open_ids(store: &Store) -> Result<Vec<(String, String)>> {
+    let open = open(store).await?.into_iter();
+    Ok(open.map(|(session, id, _)| (session, id)).collect())
+}
+
 /// The drafts that a session holds, and the transfer of each. It fails if an
 /// answer of this session is unreadable.
-async fn held(store: &Store, session: &str) -> Result<Vec<(String, String)>> {
+pub(super) async fn held(store: &Store, session: &str) -> Result<Vec<(String, String)>> {
     let mut held = Vec::new();
     for (of, transfer, record) in open(store).await? {
         if of == session
@@ -390,38 +395,6 @@ pub async fn hold_open(store: &Store, hub: &Hub) -> Result<()> {
         if !found {
             tracing::error!(session, transfer, "a held draft is not in its session");
         }
-    }
-    Ok(())
-}
-
-/// End what an earlier process left open: the library follows the answer of the
-/// session, and only then the session lets the draft go. A session with an
-/// unreadable answer is left as it is.
-///
-/// # Errors
-/// When the Store or the ledger fails. What is left stays hidden and held, and
-/// this can be repeated.
-pub async fn settle(hub: &Hub, store: &Store, home: &Arc<HomeAdmissionHttpService>) -> Result<()> {
-    let ledger = home.ledger().await.context("the Home has no ledger")?;
-    let library = commands(home);
-    for left in ledger.read(documents::transfers)? {
-        let answered = async {
-            held(store, &left.session).await?;
-            ask(store, &left.session, &left.id).await
-        };
-        let Some(record) = readable(&left.session, answered.await)? else {
-            continue;
-        };
-        let end = rows::Command::EndTransfer {
-            transfer: left.id,
-            owner: left.owner,
-            operation: left.operation,
-            commit: record.answer == Answer::Moved,
-        };
-        library.command(end).await?;
-    }
-    for (session, transfer, _) in open(store).await? {
-        readable(&session, end(hub, store, &session, &transfer).await)?;
     }
     Ok(())
 }

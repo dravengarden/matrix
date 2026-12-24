@@ -1,7 +1,7 @@
 //! Leases in the ledger: what is stored, what a caller cannot claim, and the wake.
 use super::*;
 use crate::matrix_session_rules::{
-    session::Ask,
+    session::LeaseAsk,
     work::{LeaseState, Role, Work, WorkKind},
 };
 
@@ -12,15 +12,15 @@ fn work(id: &str) -> Work {
     }
 }
 
-fn lease(id: &str, ask: Ask, stored: LeaseState) -> Command {
+fn lease(id: &str, ask: LeaseAsk, stored: LeaseState) -> Command {
     let work = work(id);
     command(Rule::Lease { work, ask, stored }, None)
 }
 
-fn grant() -> Ask {
-    Ask::Grant {
+fn grant() -> LeaseAsk {
+    LeaseAsk::Grant {
         role: Role::Owner,
-        deadline_ms: i64::MAX,
+        deadline_ms: now_ms() + 3_600_000,
     }
 }
 
@@ -46,9 +46,9 @@ async fn an_ended_lease_is_a_row_and_no_caller_can_open_it_again() -> Result<()>
     let unknown = LeaseState::Unknown;
     let steps = [
         ("lease", grant(), LeaseState::Granted, "granted"),
-        ("keep", Ask::Keep, LeaseState::Kept, "kept"),
-        ("cleanup", Ask::Cleanup, LeaseState::Cleanup, "cleanup"),
-        ("end", Ask::End, LeaseState::Ended, "ended"),
+        ("keep", LeaseAsk::Keep, LeaseState::Kept, "kept"),
+        ("cleanup", LeaseAsk::Cleanup, LeaseState::Cleanup, "cleanup"),
+        ("end", LeaseAsk::End, LeaseState::Ended, "ended"),
         // The caller says that there was no such work, but the row knows better.
         ("again", grant(), LeaseState::Ended, "ended"),
     ];
@@ -60,10 +60,7 @@ async fn an_ended_lease_is_a_row_and_no_caller_can_open_it_again() -> Result<()>
     assert!(!state(&host).has_leases());
     // Nor can it say that new work has ended.
     let new = lease("b", grant(), LeaseState::Ended);
-    assert_eq!(
-        answer(give(&host, "new", &new).await?),
-        LeaseState::Granted
-    );
+    assert_eq!(answer(give(&host, "new", &new).await?), LeaseState::Granted);
     drop(host);
 
     let host = sessions(dir.path()).await?;
@@ -103,7 +100,7 @@ async fn a_refused_lease_leaves_no_row_and_can_be_asked_for_again() -> Result<()
 async fn a_grant_that_nobody_kept_ends_by_its_wake_after_a_restart() -> Result<()> {
     let dir = tempdir()?;
     let host = begun(dir.path()).await?;
-    let soon = Ask::Grant {
+    let soon = LeaseAsk::Grant {
         role: Role::Participant,
         deadline_ms: now_ms() + 1_500,
     };
@@ -114,7 +111,7 @@ async fn a_grant_that_nobody_kept_ends_by_its_wake_after_a_restart() -> Result<(
             LeaseState::Granted
         );
     }
-    let keep = lease("kept", Ask::Keep, LeaseState::Unknown);
+    let keep = lease("kept", LeaseAsk::Keep, LeaseState::Unknown);
     give(&host, "keep", &keep).await?;
     drop(host);
 

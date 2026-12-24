@@ -28,6 +28,7 @@ use crate::store::library::{
 
 pub mod agent_folders;
 pub mod removals;
+pub mod sessions;
 pub mod transfers;
 
 const LIBRARY: &str = "library";

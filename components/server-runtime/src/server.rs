@@ -46,6 +46,8 @@ pub mod memory_reclaim;
 pub mod memory_relay;
 pub mod native_conversation_gc;
 pub use matrix_server_auth::server::secure_transport;
+pub mod actor_commands;
+pub mod actor_settings;
 pub mod colocated_preparation;
 pub mod send_delivery;
 pub mod session_actor;

@@ -272,6 +272,9 @@ async fn take_back(
     let source = destination
         .continued_from
         .ok_or("This session did not continue another one")?;
+    if [&source, &id].map(|it| state.hub.is_actor_session(it)) != [false, false] {
+        return Err(crate::core::ACTOR_REFUSAL.into());
+    }
     // Same order as a send: source first, then its destination.
     let source_lock = write_lock(&source);
     let _source_guard = source_lock.lock().await;

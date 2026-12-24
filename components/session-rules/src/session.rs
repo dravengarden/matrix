@@ -5,18 +5,27 @@
 //! The state keeps no text. An item is named by its ID, and its text is a row
 //! that the caller stores in the same commit ([`Effect::Put`], [`Effect::Drop`]).
 
+mod clearing;
+mod configuring;
+mod delivery;
 mod items;
 mod leases;
 mod lists;
 mod sending;
+mod transfers;
 mod trashing;
 
 use serde::{Deserialize, Serialize};
 
 use super::work::{self, LeaseState, Work};
-use super::{Now, Outcome, Rules, Status, flight, queue, request, restart, stop, trash};
+use super::{
+    Now, Outcome, Rules, Status, clear, configuration, flight, queue, request, restart, stop,
+    transfer, trash,
+};
+pub use configuring::{Correction, Settings, corrections};
 pub use items::{CameBack, Delivery, Editor, Item, Kind, Origin, Schedule, Steered, Text};
-pub use leases::{Ask, Lease, Stage as LeaseStage};
+pub use leases::{Ask as LeaseAsk, Lease, Stage as LeaseStage};
+pub use transfers::{Ask, HeldDraft};
 
 /// What does not change while the session exists.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,7 +96,8 @@ pub struct State {
     /// The operation that reserved the session.
     #[serde(default)]
     pub reserved_by: Option<String>,
-    pub clearing: bool,
+    /// The Clear that empties the transcript now.
+    pub clear: Option<String>,
     /// The conversation moves to another session.
     pub moving: bool,
     pub fork_staging: bool,
@@ -101,6 +111,11 @@ pub struct State {
     /// it is known whether the agent has them.
     #[serde(default)]
     pub steered: Vec<Steered>,
+    /// Drafts whose move from or to another owner has not ended.
+    #[serde(default)]
+    pub held_drafts: Vec<HeldDraft>,
+    #[serde(default)]
+    pub settings: Settings,
     pub editing: Option<Editor>,
     pub editing_epoch: u64,
     pub sent: Option<Sent>,
@@ -132,7 +147,7 @@ impl State {
             paused: false,
             trash: trash::State::default(),
             reserved_by: None,
-            clearing: false,
+            clear: None,
             moving: false,
             fork_staging: false,
             delivery_hold: None,
@@ -140,6 +155,8 @@ impl State {
             drafts: Vec::new(),
             deferred: Vec::new(),
             steered: Vec::new(),
+            held_drafts: Vec::new(),
+            settings: Settings::default(),
             editing: None,
             editing_epoch: 0,
             sent: None,
@@ -227,6 +244,14 @@ pub enum Command {
         /// Given by the call or run that owns the conversation.
         managed: bool,
     },
+    /// Put a new prompt first, whatever waits. It may leave through a pause.
+    SubmitFirst {
+        new: New,
+        origin: Option<Origin>,
+        by: Origin,
+        /// Send it at once if no turn runs. The caller stops one that does.
+        now: bool,
+    },
     EditQueued {
         id: String,
         text: Text,
@@ -306,18 +331,76 @@ pub enum Command {
     Pause {
         on: bool,
     },
+    /// Nothing else leaves until the message of this operation, which ends the
+    /// running turn, did. The operation is its message ID.
     HoldDelivery {
-        operation: Option<String>,
+        operation: String,
+    },
+    /// The turn goes on, or a person decided so.
+    ReleaseDelivery {
+        operation: String,
+    },
+    /// The turn is over: the message that ended it takes the next one.
+    ReplaceTurn {
+        new: New,
+        by: Origin,
     },
     /// Hold an item for the operation that steers it into the running turn.
+    /// Without an item, a message of its own joins the turn.
     Steer {
-        id: String,
+        id: Option<String>,
         operation: String,
     },
     /// The operation ended. The agent has the text, or certainly not.
     Steered {
         operation: String,
         delivered: bool,
+    },
+    /// The other owner of a draft asks, under the ID of the transfer.
+    Transfer {
+        transfer: String,
+        ask: Ask,
+        /// What the session answered before.
+        #[serde(default)]
+        known: transfer::State,
+    },
+    /// Hide the draft while another session is asked to take it.
+    OfferDraft {
+        id: String,
+        transfer: String,
+        to: String,
+    },
+    /// It took the draft, or certainly never will.
+    OfferEnded {
+        transfer: String,
+        moved: bool,
+    },
+    Rename {
+        title: String,
+        /// Only if this is still the title.
+        #[serde(default)]
+        only: Option<String>,
+    },
+    /// Somebody chose an option of the agent.
+    Configure {
+        selection: configuration::Selection,
+        /// What the Controller remembers about the choice, beside the options.
+        #[serde(default)]
+        marks: serde_json::Map<String, serde_json::Value>,
+        /// The worker starts again for it, so no turn may run.
+        needs_idle: bool,
+    },
+    /// The agent no longer offers what was chosen.
+    Corrected {
+        corrections: Vec<Correction>,
+    },
+    /// Hold every prompt until the transcript is empty.
+    Clear {
+        operation: String,
+    },
+    /// It is empty and the worker is replaced, or the Clear failed.
+    ClearOver {
+        operation: String,
     },
     /// Something the head may have waited for has changed. Only for this row,
     /// if one is named.
@@ -444,7 +527,7 @@ pub enum Command {
     /// Work asks for a lease, or says what becomes of it.
     Lease {
         work: Work,
-        ask: Ask,
+        ask: LeaseAsk,
         /// What the row of this work says.
         stored: LeaseState,
     },
@@ -478,6 +561,13 @@ pub enum Event {
     TimersMissed,
     /// The answer about a lease, also when nothing changed.
     Lease { work: Work, state: LeaseState },
+    /// What the session says about a transfer, now and for ever.
+    TransferAnswered {
+        transfer: String,
+        record: transfer::Record,
+    },
+    /// Whoever holds an item for editing gives it back with this number.
+    Editing { epoch: u64 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -523,6 +613,11 @@ pub enum Effect {
     CommandReopened {
         command: String,
     },
+    /// Store what the session answered to this transfer.
+    Remember {
+        transfer: String,
+        record: transfer::Record,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -537,6 +632,8 @@ pub enum Refusal {
     IdInUse,
     /// It is being steered into the running turn.
     Steered,
+    /// The draft is on its way from or to another owner.
+    Held,
     /// The prompt may have reached the agent already.
     TooLate,
     /// A late report about another prompt or turn.
@@ -547,6 +644,11 @@ pub enum Refusal {
     NotSought,
     /// One of the two sessions is busy, paused or has something waiting.
     NotIdle,
+    Clear(clear::Refusal),
+    /// The option cannot get this value.
+    Setting(configuration::Refusal),
+    /// More than a session keeps of its title and options.
+    TooLong,
     /// It cannot go into the Trash, or out of it, now.
     Stays(trash::Refusal),
     Work(work::Refusal),
@@ -606,6 +708,12 @@ impl Turn<'_> {
                 front,
                 managed,
             } => self.submit(new, origin, by, front, managed),
+            Command::SubmitFirst {
+                new,
+                origin,
+                by,
+                now,
+            } => self.submit_first(new, origin, by, now),
             Command::EditQueued { id, text, by } => self.edit_queued(&id, text, by),
             Command::RemoveQueued { id } => self.remove_queued(&id),
             Command::CancelQueued { cmid } => self.cancel_queued(&cmid),
@@ -640,18 +748,18 @@ impl Turn<'_> {
                 self.pause(on);
                 Ok(())
             }
-            Command::HoldDelivery { operation } => {
-                self.s.delivery_hold = operation;
-                if self.s.delivery_hold.is_none() {
-                    self.drain_automatic();
-                }
-                Ok(())
-            }
-            Command::Steer { id, operation } => self.steer(&id, operation),
-            Command::Steered {
-                operation,
-                delivered,
-            } => self.steer_ended(&operation, delivered),
+            command @ (Command::Clear { .. } | Command::ClearOver { .. }) => self.clears(command),
+            command @ (Command::Rename { .. }
+            | Command::Configure { .. }
+            | Command::Corrected { .. }) => self.sets(command),
+            command @ (Command::HoldDelivery { .. }
+            | Command::ReleaseDelivery { .. }
+            | Command::ReplaceTurn { .. }
+            | Command::Steer { .. }
+            | Command::Steered { .. }) => self.joins_the_turn(command),
+            command @ (Command::Transfer { .. }
+            | Command::OfferDraft { .. }
+            | Command::OfferEnded { .. }) => self.draft_moves(command),
             Command::Drain { by, row, revive } => {
                 self.drain(by, revive, row.as_deref(), None, None);
                 Ok(())

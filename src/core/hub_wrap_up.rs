@@ -95,6 +95,9 @@ impl Hub {
     /// automatic queue draining).
     #[must_use]
     pub fn is_editing(&self, session_id: &str) -> bool {
+        if let Some((open, _)) = self.actor_editor(session_id) {
+            return open.is_some();
+        }
         self.inner
             .sessions
             .lock()
@@ -105,6 +108,9 @@ impl Hub {
     /// The row id currently held open for editing, if any.
     #[must_use]
     pub fn editing_id(&self, session_id: &str) -> Option<String> {
+        if let Some((open, _)) = self.actor_editor(session_id) {
+            return open;
+        }
         self.inner
             .sessions
             .lock()
@@ -115,6 +121,9 @@ impl Hub {
     /// The lease token for the active edit hold, if any.
     #[must_use]
     pub fn editing_token(&self, session_id: &str) -> Option<String> {
+        if let Some((_, token)) = self.actor_editor(session_id) {
+            return token;
+        }
         self.inner
             .sessions
             .lock()
@@ -166,6 +175,9 @@ impl Hub {
         draft_id: &str,
         editing_token: Option<&str>,
     ) -> Result<(), &'static str> {
+        if self.refuses_actor(session_id, None) {
+            return Err(ACTOR_REFUSAL);
+        }
         if self.is_managed_child(session_id)
             || self.is_orchestrated_child(session_id)
             || self.is_automation_run(session_id)
@@ -213,6 +225,9 @@ impl Hub {
         caller: &crate::prompt_origin::RequestCaller,
         editing_token: Option<&str>,
     ) -> QueuedWrapUpOutcome {
+        if self.refuses_actor(session_id, None) {
+            return QueuedWrapUpOutcome::Blocked(ACTOR_REFUSAL);
+        }
         if !caller.is_person() {
             return QueuedWrapUpOutcome::ForbiddenOrigin;
         }
@@ -302,6 +317,9 @@ impl Hub {
         caller: &crate::prompt_origin::RequestCaller,
         editing_token: Option<&str>,
     ) -> DraftWrapUpOutcome {
+        if self.refuses_actor(session_id, cmid.as_deref()) {
+            return DraftWrapUpOutcome::Refused(ACTOR_REFUSAL);
+        }
         let reject = |msg: &'static str| -> DraftWrapUpOutcome {
             if let Some(op) = cmid.as_deref().filter(|op| !op.is_empty()) {
                 self.command_result(session_id, op, CommandOutcome::Rejected, msg);
@@ -478,6 +496,9 @@ impl Hub {
         follow_up: Option<WrapUpFollowUp<'_>>,
         enqueue: impl FnOnce() -> bool,
     ) -> bool {
+        if self.refuses_actor(session_id, None) {
+            return false;
+        }
         let sessions = self.inner.sessions.lock();
         let Some(s) = sessions.get(session_id) else {
             return false;
@@ -519,6 +540,9 @@ impl Hub {
         cmid: Option<String>,
         caller: &crate::prompt_origin::RequestCaller,
     ) -> FrontSubmitOutcome {
+        if self.refuses_actor(session_id, cmid.as_deref()) {
+            return FrontSubmitOutcome::Refused;
+        }
         if self.is_managed_child(session_id)
             || self.is_orchestrated_child(session_id)
             || self.is_automation_run(session_id)

@@ -19,7 +19,10 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 
 use super::hub_managed_calls::{NoticeClaims, PendingSave};
-use super::{CommandOutcome, DispatchReq, Hub, Outbound, QueuedMessage, Session, settings_keys};
+use super::{
+    CommandOutcome, DispatchReq, Hub, Outbound, QueuedMessage, Session, hub_actor_sessions,
+    settings_keys,
+};
 
 /// First and longest delay before rows are saved again.
 const SAVE_AGAIN: (Duration, Duration) = (Duration::from_millis(250), Duration::from_secs(15));
@@ -574,6 +577,10 @@ impl Hub {
     }
 
     fn publish_stored_rows(&self, session_id: &str, receipts: &[String], news: bool) {
+        if self.actor_has_rows(session_id) {
+            self.publish_actor_rows(session_id, receipts);
+            return;
+        }
         let state = format!("queue:{session_id}");
         let mut freed = Vec::new();
         let (version, value, confirmed) = {
@@ -582,7 +589,7 @@ impl Hub {
             let Some(s) = sessions.get(session_id) else {
                 return;
             };
-            if self.is_actor_session(session_id) {
+            if self.actor_has_rows(session_id) {
                 return;
             }
             let claims = self.inner.notice_claims.lock();
@@ -667,17 +674,24 @@ impl Hub {
     /// so a (re)connecting client adopts it as ground truth. Confirmed = the cmids
     /// present in the value, so any optimistic add that landed while the client was
     /// away is dropped from its pending. `None` for an unknown session, and for one
-    /// whose rows an actor has: an empty value would remove them from the client.
+    /// whose actor's rows are not known: an empty value would remove them from the client.
     #[must_use]
     pub fn queue_resync(&self, session_id: &str) -> Option<Outbound> {
         let state = format!("queue:{session_id}");
         let reg = self.inner.sync.lock();
         let sessions = self.inner.sessions.lock();
         let s = sessions.get(session_id)?;
-        if self.is_actor_session(session_id) {
-            return None;
-        }
         let version = reg.get(&state).map_or(0, |e| e.version);
+        if self.actor_has_rows(session_id) {
+            let hub_actor_sessions::ShownRows { value, confirmed } = self.shown_rows(session_id)?;
+            return Some(Outbound::SyncPatch {
+                state,
+                version,
+                value,
+                confirmed,
+                resync: true,
+            });
+        }
         let (rows, unsaved) = self.stored_rows(session_id, s);
         Some(Outbound::SyncPatch {
             state,

@@ -195,3 +195,55 @@ async fn a_restart_keeps_the_consecutive_wakeup_count() {
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(rx.try_recv().is_err(), "the capped session stays silent");
 }
+
+/// The timers of the actors and of the Hub take turns.
+#[tokio::test]
+async fn an_overdue_timer_waits_for_one_that_an_actor_fired() {
+    let (hub, mut rx) = hub();
+    session(&hub, "hubs", "claude-code");
+    session(&hub, "actors", "claude-code");
+    start(&hub, GAP_MS);
+    let now = || chrono::Utc::now().timestamp_millis();
+    let fires = |overdue| hub.actor_timer("actors", now(), overdue, now());
+    use crate::matrix_session_rules::schedule::Due;
+    assert_eq!(fires(true), Due::Fire);
+    assert!(matches!(fires(true), Due::Wait { .. }));
+    assert_eq!(
+        fires(false),
+        Due::Fire,
+        "one that is on time waits for nobody"
+    );
+    let begun = Instant::now();
+    hub.schedule_draft(
+        "hubs",
+        None,
+        Some("d".into()),
+        "late".into(),
+        vec![],
+        now() - 1_000,
+        Delivery::Back,
+        &crate::prompt_origin::RequestCaller::Person,
+    );
+    assert_eq!(next(&mut rx).await, "hubs");
+    let waited = begun.elapsed().as_millis();
+    assert!(waited + 20 >= GAP_MS as u128, "after {waited} ms");
+    assert!(matches!(fires(true), Due::Wait { .. }), "and the other way");
+}
+
+/// Its Machine is not back yet, so its prompts would all leave together. Each
+/// question is a commit, so they become rare.
+#[test]
+fn a_late_timer_of_an_actor_waits_for_the_machine() {
+    use crate::matrix_session_rules::schedule::Due;
+    let hub = Hub::new();
+    session(&hub, "a", "codex");
+    (hub.inner.runtime_reconciliation.lock()).insert("a".to_owned());
+    let ask = |at_ms| hub.actor_timer("a", at_ms, true, 10_000_000);
+    let wait = |until_ms| Due::Wait { until_ms };
+    assert_eq!(ask(9_999_000), wait(10_001_000));
+    assert_eq!(ask(9_900_000), wait(10_010_000));
+    assert_eq!(ask(0), wait(10_060_000));
+    hub.inner.runtime_reconciliation.lock().clear();
+    assert_eq!(ask(0), Due::Fire);
+    assert_eq!(ask(0), wait(10_015_000));
+}

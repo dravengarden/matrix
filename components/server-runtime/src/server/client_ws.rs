@@ -640,7 +640,7 @@ pub async fn handle_ws(
         let hub = state.hub.clone();
         tokio::spawn(async move {
             tokio::time::sleep(QUEUE_EDIT_RECONNECT_GRACE).await;
-            hub.release_queue_editing_if_epoch(&session_id, &id, epoch);
+            hub.release_edit(&session_id, id, epoch);
         });
     }
     if wait_for_auth_close {
@@ -840,8 +840,8 @@ pub async fn handle_command(
     // commands carry one; NewSession doesn't (the session id is assigned
     // by the daemon after success).
     let session_id_for_err: Option<String> = command_session_id(&cmd);
-    if let Some(done) = prehandle_command(state, principal, caller, &cmd, &session_id_for_err).await
-    {
+    let done = prehandle_command(state, principal, caller, &cmd, held, command_trace);
+    if let Some(done) = done.await {
         return done;
     }
     let task_result = match &cmd {

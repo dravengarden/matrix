@@ -4,8 +4,6 @@
 
 #[cfg(unix)]
 pub use cowboy::local_operator;
-#[cfg(test)]
-pub use cowboy::test_fifo;
 pub use cowboy::{
     account_controls, acp, admin, admission, agent_model, artifacts, auth_plugins, automations,
     browser_device, client_auth, code_adapter, code_buffer_read, code_cache, code_review,
@@ -24,6 +22,8 @@ pub use cowboy::{
     telemetry_binding, telemetry_file, telemetry_plugin, transcript_anchors, usage, vela, web_push,
     workspace, workspace_extensions, wrap_up,
 };
+#[cfg(test)]
+pub use cowboy::{matrix_session_rules, test_fifo};
 
 pub use matrix_server_runtime::agent_api;
 pub mod server;

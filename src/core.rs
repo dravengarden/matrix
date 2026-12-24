@@ -56,7 +56,9 @@ pub use hub_actor_evidence::ActorEvidence;
 pub use hub_actor_prompt::{
     ATTEMPT_TAKEN, ActorPrompt, ActorPromptEnd, ActorPromptWait, Of, attempt_cmid, is_attempt_cmid,
 };
-pub use hub_actor_sessions::{ActorFacts, ActorReport, ActorView, ActorWay, Late};
+pub use hub_actor_sessions::{
+    ACTOR_REFUSAL, ActorFacts, ActorReport, ActorRow, ActorRows, ActorView, ActorWay, Late,
+};
 mod hub_dispatch_origin;
 pub use hub_dispatch_origin::RetainedOwnerPrompts;
 mod hub_in_flight;
@@ -95,8 +97,8 @@ mod hub_queue;
 pub use context_rollover::{KeepaliveInactiveProof, status_allows_sleep};
 pub use hub_queue::{
     HELD_SEND_CLOCK_SKEW_MS, HELD_SEND_REPLAY_HORIZON_MS, HoldOutcome, MAX_HELD_COMMAND_BYTES,
-    PROMPT_CANCEL_UNCERTAIN, PROMPT_CANCELLED, SteerSource, SteerSourceKind, TARGET_RETRY_FIELD,
-    TARGET_WAIT_REASON, next_wait, wait_awaits_target,
+    PROMPT_CANCEL_UNCERTAIN, PROMPT_CANCELLED, Retry, SteerSource, SteerSourceKind,
+    TARGET_RETRY_FIELD, TARGET_WAIT_REASON, next_wait, wait_awaits_target,
 };
 mod hub_superagent;
 mod hub_sync;
@@ -3299,6 +3301,9 @@ impl Hub {
     }
 
     pub fn rename_session(&self, session_id: &str, title: String) {
+        if self.actor_renames(session_id, &title, None) {
+            return;
+        }
         {
             let mut sessions = self.inner.sessions.lock();
             let Some(s) = sessions.get_mut(session_id) else {
@@ -3436,10 +3441,8 @@ impl Hub {
     ) -> Result<ContextEditGuard, String> {
         let sessions = self.inner.sessions.lock();
         let session = sessions.get(id).ok_or("Session unavailable")?;
-        if self.agent_advance_reserved(id)
-            || self.waiting(session).leaving
-            || session.delivery_hold.is_some()
-        {
+        let waiting = self.waiting(session);
+        if self.agent_advance_reserved(id) || waiting.leaving || waiting.delivery_held {
             return Err("Wait for the current submission, or clear the pending context to release queued messages".into());
         }
         if !self.inner.context_edits.lock().insert(id.to_owned()) {
@@ -3491,6 +3494,9 @@ impl Hub {
     /// in-flight turn to end, then advances). Persisted and broadcast so every
     /// terminal and a restarted Controller retain the user's decision.
     pub fn set_paused(&self, session_id: &str, paused: bool) {
+        if self.refuses_actor(session_id, None) {
+            return;
+        }
         let (changed, revive_hibernated) = {
             let mut sessions = self.inner.sessions.lock();
             match sessions.get_mut(session_id) {
@@ -3559,6 +3565,9 @@ impl Hub {
             if s.meta.title != default {
                 return; // manually renamed or already auto-titled
             }
+            if self.actor_renames(session_id, &title, Some(default)) {
+                return;
+            }
             s.meta.title.clone_from(&title);
         }
         if let Some(tx) = self.inner.store_tx.as_ref() {
@@ -3589,7 +3598,8 @@ impl Hub {
             }
             let default_title = format!("{} · {}", session.meta.provider, session.meta.cwd);
             let title = (session.meta.title == default_title)
-                .then(|| format!("{} · {cwd}", session.meta.provider));
+                .then(|| format!("{} · {cwd}", session.meta.provider))
+                .filter(|title| !self.actor_renames(session_id, title, Some(default_title)));
             session.meta.cwd.clone_from(&cwd);
             session.code_incarnation = code_scope::CodeIncarnation::default();
             if let Some(title) = &title {
@@ -3715,7 +3725,11 @@ impl Hub {
             sessions.get_mut(session_id).is_some_and(|s| {
                 discarded = s.meta.agent_session_id.take();
                 s.runtime_epochs.advance();
+                let ran = s.in_flight;
                 Self::settle_flight(s, flight::Command::ContextDiscarded);
+                if ran && !s.in_flight {
+                    self.tell_actor_over(session_id, s.in_flight_epoch);
+                }
                 let background_changed = s.reset_worker_background(false);
                 let changed = s.meta.context_used != 0
                     || s.meta.context_size != 0
