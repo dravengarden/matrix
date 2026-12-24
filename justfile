@@ -19,6 +19,12 @@ rust_test_args := "-p cowboy -p matrix-cli -p matrix-codeact-runtime -p matrix-s
 # 114s without (2026-11-21 on Hawk), for about 9G of incremental cache. Each
 # invocation must agree, since the setting is part of Cargo's fingerprint.
 rust_test_env := "env -u MATRIX_PROVIDER_PACKAGE_PATH -u COWBOY_PROVIDER_PACKAGE_PATH -u CARGO_INCREMENTAL"
+# The tests of that graph which sleep through real start gaps, holds, heartbeats
+# and deadlines. Measured on Falcon: two thirds of the summed test time, for 8%
+# of the CPU time. The gate runs them beside the others (`test-rust-clock`), not
+# in the places of tests that need a CPU. `test-rust-main` runs the complement,
+# so a test that is in neither or in both cannot exist.
+rust_clock_tests := "package(matrix-server-runtime) & test(/^(actor_runtime::tests::driver|server::(claude_safety_tests|persistence_lifetime::tests|background_jobs::store_writer::moved_lane::tests))::/)"
 # The standalone Machine and code-adapter test slices select features of
 # their own, so they share no workspace artifacts with the main graph. They
 # compile under a Cargo profile of their own (`gate-slices`, identical to dev):
@@ -1235,6 +1241,15 @@ test-rust:
     {{rust_slice_env}} cargo test --profile {{rust_slice_profile}} {{rust_code_adapter_args}}
     python3 -m unittest discover -s tools -p ovh_machine_idle_sessions_test.py
 
+# The gate's two halves of the shared test graph. The clock tests are not bound
+# to the CPUs, so 24 run at once; the longest ones start first
+# (.config/nextest.toml) and alone decide how long this takes.
+test-rust-clock:
+    {{rust_test_env}} cargo nextest run {{rust_test_args}} --test-threads 24 -E '{{rust_clock_tests}}'
+
+test-rust-main:
+    {{rust_test_env}} cargo nextest run {{rust_test_args}} -E 'not ({{rust_clock_tests}})'
+
 # Compiles the shared test graph, so `check` can start it before the static
 # checks rather than after them, and records the JSON artifact map so later
 # steps (`test-graph-bin`, `test-postgres`, `logs-conformance`) do not rerun
@@ -1422,9 +1437,12 @@ check-gate: toolchain-check
     # Stop sharing the compile jobserver before timing-sensitive test suites run.
     unset MAKEFLAGS
     { exec 9>&-; } 2>/dev/null || true
-    # Run the two full-core nextest suites alone first, then overlap the small
-    # post-suites (code-adapter, python, postgres, logs-conformance).
-    {{rust_test_env}} cargo nextest run {{rust_test_args}}
+    # The clock tests only wait, so they run beside everything below.
+    background test-rust-clock
+    # Run the two full-core nextest suites one after the other, then overlap the
+    # small post-suites (code-adapter, python, postgres, logs-conformance).
+    just test-rust-main
+    reap
     {{rust_slice_env}} cargo nextest run --cargo-profile {{rust_slice_profile}} {{rust_machine_args}}
     post_jobs=()
     run_post() {
@@ -1450,6 +1468,7 @@ check-gate: toolchain-check
       cat "$logs/post-${job#*:}.log"
       if ((st != 0 && post_status == 0)); then post_status=$st; fi
     done
+    collect_named test-rust-clock
     exit "$post_status"
 
 # Real diagnostic CLI, typed OTel fixture, query/metrics/tail/watch/RPC contracts.
