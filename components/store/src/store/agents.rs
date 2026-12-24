@@ -529,7 +529,7 @@ impl Store {
         // A repeat finds an Agent that is archived, as today.
         let earlier = async { Ok(None) };
         let decide = async |held: replacement::Folders| decide(Some(&held)).await;
-        self.with_held_folders(&home, change, earlier, decide).await
+        Box::pin(self.with_held_folders(&home, change, earlier, decide)).await
     }
 
     async fn write_agent_noted(

@@ -4,10 +4,7 @@ use std::os::unix::process::ExitStatusExt as _;
 use ::futures::future::BoxFuture;
 use tokio::sync::oneshot;
 
-use super::{
-    folders::{import, ledger_folders},
-    *,
-};
+use super::{folders::ledger_folders, *};
 use crate::{
     server::catalog::tests::served::{move_to_home, started},
     store::{
@@ -132,17 +129,17 @@ impl Home {
         if catalog {
             move_to_home(dir, &store, &home).await;
         }
-        import(&store, &home).await;
-        store.fence_library().await.unwrap();
-        Self::with(dir, store, source, home).await
+        Self::moved(dir, store, source, home).await
     }
 
-    async fn with(dir: &Path, store: Store, source: String, home: OpenedHomeAdmission) -> Self {
-        // Like a start, up to the sweep.
-        store.locate_library(Some(state(dir)), None).await.unwrap();
+    async fn moved(dir: &Path, store: Store, source: String, home: OpenedHomeAdmission) -> Self {
         let ledger = home.service.ledger().await.unwrap();
+        let floor = floor_of(dir, ledger_format::LIBRARY);
         let library = commands(&home.service);
-        store.connect_library(&ledger, library).await.unwrap();
+        store
+            .move_library_contents_for_test(&state(dir), &ledger, &floor, library)
+            .await
+            .unwrap();
         Self {
             dir: dir.into(),
             store,
@@ -154,7 +151,17 @@ impl Home {
     async fn open(dir: &Path, source: &str) -> Self {
         let store = store(dir).await;
         let home = started(dir, &store).await;
-        Self::with(dir, store, source.into(), home).await
+        // Like a start, up to the sweep.
+        store.locate_library(Some(state(dir)), None).await.unwrap();
+        let ledger = home.service.ledger().await.unwrap();
+        let library = commands(&home.service);
+        store.connect_library(&ledger, library).await.unwrap();
+        Self {
+            dir: dir.into(),
+            store,
+            source: source.into(),
+            home,
+        }
     }
 
     async fn close(self) -> (PathBuf, String) {
@@ -593,10 +600,8 @@ async fn the_mark_waits_for_folders_that_a_replacement_owes() {
     assert!(cut.is_err());
     assert_eq!(store.main_folders().await.unwrap(), before);
 
-    store.fence_library().await.unwrap();
-    assert_ne!(store.main_folders().await.unwrap(), before);
-    import(&store, &home).await;
-    let home = Home::with(dir.path(), store, source, home).await;
+    let home = Home::moved(dir.path(), store, source, home).await;
+    assert_ne!(home.store.main_folders().await.unwrap(), before);
     assert_eq!(home.agent_of("one").await, "agt-new");
     assert_eq!(home.agent_of("two").await, home.source);
 

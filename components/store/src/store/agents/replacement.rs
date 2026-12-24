@@ -167,7 +167,7 @@ impl Store {
         let earlier = self.replacement_receipt(owner, operation, digest);
         let decide =
             async |held: Folders| Box::pin(noting(self.replace_agent_noted(r, Some(&held)))).await;
-        self.with_held_folders(&home, change, earlier, decide).await
+        Box::pin(self.with_held_folders(&home, change, earlier, decide)).await
     }
 
     /// With `held` the library has the folders. It holds them, and writes them
