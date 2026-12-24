@@ -1689,12 +1689,14 @@ compact-run RECIPE:
     # same gate uncached instead of failing it.
     if socket_dir="$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/cowboy-sccache.XXXXXX" 2>/dev/null)" &&
       start_sccache >/dev/null 2>&1 8>&-; then
-      export SCCACHE_SERVER_UDS="$socket_dir/server.sock" RUSTC_WRAPPER=sccache
+      export SCCACHE_SERVER_UDS="$socket_dir/server.sock" MATRIX_RUSTC_CACHE=sccache
       trap stop EXIT
     else
       echo "{{RECIPE}}: sccache unavailable; running uncached" >&2
       if [[ -n "${socket_dir:-}" ]]; then rm -rf "$socket_dir"; fi
     fi
+    # The gate and its warm lanes hold at most one of the largest compiles.
+    export RUSTC_WRAPPER="$root/tools/rustc-large.sh"
     just {{RECIPE}} 8>&-
 
 # Exercise the actual private Operator CLI/Controller and enrolled Machine.
