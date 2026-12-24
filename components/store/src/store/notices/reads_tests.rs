@@ -329,6 +329,12 @@ async fn answers(store: &Store) -> Vec<(String, Value)> {
         let trash = store.trash_idle_sessions(&one, &[], &[], 9);
         assert!(!trash.await.unwrap(), "{session}");
     }
+    // What keeps a session from its actor.
+    for session in SESSIONS {
+        let stored = store.stored_session(session).await.unwrap();
+        let open = stored.map(|stored| format!("{:?}", stored.open));
+        all.push(("stored_session".into(), json!(open)));
+    }
     ask!(
         all,
         store.last_call_admission(),
@@ -427,6 +433,25 @@ async fn every_question_has_the_same_answer_after_the_move() {
     assert!(format!("{:#}", refused.unwrap_err()).contains("have moved"));
     let refused = store.settle_standalone_browser_reset("owner", "brw-1", "r", None);
     assert!(format!("{:#}", refused.await.unwrap_err()).contains("have moved"));
+}
+
+/// The work of the ledger is read first. A move of work after that is noticed.
+#[tokio::test]
+async fn a_session_does_not_leave_while_its_work_moves() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, db) = open(dir.path()).await;
+    store.insert_session(&session("a")).await.unwrap();
+    let marks = store.stored_session("a").await.unwrap().unwrap();
+    assert_eq!(marks.open, []);
+    // As another process that has not located the ledger sees it.
+    db.execute(
+        "INSERT INTO agent_api_operations(owner_user_id,parent_session_id,operation_id,
+             request_hash,created_at_ms) VALUES('matrix.moved','','tasks','moved',1)",
+        [],
+    )
+    .unwrap();
+    let refused = store.stored_session("a").await.unwrap_err();
+    assert!(format!("{refused:#}").contains("meanwhile"), "{refused:#}");
 }
 
 /// Notices of every kind in every state, also those that stay in the main Store.

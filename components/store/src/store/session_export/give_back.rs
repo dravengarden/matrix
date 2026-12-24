@@ -80,6 +80,7 @@ impl Store {
     /// When something differs afterwards. Then nothing is written.
     pub async fn give_back_session(&self, session: &str, back: &Back) -> Result<StoredSession> {
         let db = self.session_source()?;
+        let moved = self.work_in_ledger(session).await?;
         let mut tx = sql::begin(&db.pool).await?;
         let mark = session_fence::open(&mut tx, session).await?;
         let preferences = (back.config_preferences.as_ref()).map(Value::to_string);
@@ -160,7 +161,7 @@ impl Store {
             .await
             .context("write the wakeup of a returned session")?;
         }
-        let stored = read(&mut tx, session).await?;
+        let stored = read(&mut tx, session, &moved).await?;
         let stored = stored.context("the session is gone")?;
         back.check(&stored)?;
         session_fence::close(&mut tx, session, &mark).await?;
