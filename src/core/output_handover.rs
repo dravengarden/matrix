@@ -150,10 +150,8 @@ impl Hub {
             return Some("rows_lost");
         }
         let active = matches!(session.meta.status, Status::Starting | Status::Busy);
-        (active
-            || session.in_flight
-            || session.dispatch_pending.is_some()
-            || !session.queue.is_empty())
-        .then_some("busy")
+        // Its queue may belong to an actor.
+        let waits = self.waiting(session);
+        (active || waits.in_flight || waits.leaving || waits.queued > 0).then_some("busy")
     }
 }
