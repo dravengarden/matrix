@@ -2,7 +2,7 @@
 //! starts no worker, waits in no queue and does not come back.
 use super::*;
 use crate::{
-    server::capability_exposure::test_support::OWNER_ID,
+    server::{capability_exposure::test_support::OWNER_ID, codex_models},
     superagent::{DispatchContext, PROMPT_PREFIX, SCOPE},
 };
 
@@ -56,21 +56,20 @@ async fn a_supervised_prompt_that_is_refused_on_its_way_is_gone() {
     actors.end(End::Release).await;
 }
 
-/// Codex, with a preset that its coordinator needs. Its worker says that it has
-/// this configuration.
+/// Codex as it is released. Its worker says that it has the preset that a
+/// coordinator needs, so the test fails when the manifest no longer offers it.
 fn install(hub: &HubController) -> ((String, String), Vec<Value>) {
     let raw = include_str!("../../../../../../plugins/codex/provider.json");
-    let mut manifest: Value = serde_json::from_str(raw).unwrap();
-    let presets = manifest["configuration_presets"].as_array_mut().unwrap();
-    let mut preset = presets[0].clone();
-    preset["id"] = "astra-max".into();
-    preset["is_default"] = false.into();
-    let values = preset["values"].as_object().unwrap().iter();
+    let manifest: Value = serde_json::from_str(raw).unwrap();
+    let presets = &manifest["configuration_presets"];
+    let values = codex_models::values_of(presets, codex_models::DEFAULT_PRESET);
+    let values = values.expect("Codex offers the preset of the superagent");
+    assert!(!codex_models::restricted_values(&values));
+    let values = values.as_object().unwrap().iter();
     let options = values.map(|(id, value)| json!({"id": id, "currentValue": value}));
     let options = options.collect();
-    presets.push(preset);
     let catalog = &hub.state().provider_catalog;
-    let installed = crate::server::agents::tests::install_source(catalog, &manifest.to_string());
+    let installed = crate::server::agents::tests::install_source(catalog, raw);
     (installed.unwrap(), options)
 }
 
@@ -109,7 +108,7 @@ async fn enroll(hub: &HubController) -> i64 {
             }}],
             "projects": {"p": {
                 "profile": "global", "coordinator": "boss",
-                "mode": "coordinate", "preset": "astra-max",
+                "mode": "coordinate", "preset": codex_models::DEFAULT_PRESET,
             }},
             "sessions": {"s": {"project": "p", "mandate": "task"}},
         }}),

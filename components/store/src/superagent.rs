@@ -77,7 +77,9 @@ pub struct Project {
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum Preset {
-    AstraMax,
+    /// Settings from before the model was retired name its predecessor.
+    #[serde(rename = "astra-6-3-medium", alias = "astra-max")]
+    AstraMedium,
     FableMax,
 }
 
