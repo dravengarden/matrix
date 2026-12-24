@@ -2443,6 +2443,64 @@ Before either is switched on:
 - Verified-by: `test:components/store/src/store/notices/ledger_tests.rs::settled_notices_move_with_every_column`
 - Verified-by: `test:components/store/src/store/notices/watch_tests.rs::old_watches_end_in_the_main_store_and_new_ones_do_not_begin_there`
 
+##### Messages between `notices:<session>` and `session:<id>`
+
+Proposed to the session track, to be agreed before its Slice 5. The calls side is
+built; the session side is not. The types are `Message` and `Report` in
+`notice_actor.rs`, around those of `components/session-rules/src/work.rs`.
+
+**To the session:** `{operation, command}`. The operation ID is
+`session/<id>/<verb>/<kind>/<item>`, for example
+`session/s1/tell/notice/call-notice:c1`. The ledger gives each delivery an ID of
+its own, so the session tells a repeat by its row in `core_session_work`, never by
+the ID of the turn.
+
+| Command | Answer |
+| --- | --- |
+| `Tell`: notice, text, source, clear generation, lease that ends with it | `Told` with `queued`, `cleared`, `withdrawn` or `refused` |
+| `Untell`: notice | `Untold` with `withdrawn`, `late` or `refused` |
+| `Lease`, `Keep`, `Cleanup`, `End` | None |
+
+**From the session:** `Told {notice, answer}`, `Untold {notice, answer}`, and
+`State {notice, state}` when a notice that it took comes further: `sending`,
+`sent` with or without `turn_over`, `unconfirmed`, `dropped`, `withdrawn`. Only
+`session:<id>` itself is believed. Reports may overtake each other.
+
+- **Once.** The first command that is not refused is answered, and a repeat of it
+  gets no answer. `Untell` before `Tell` is remembered, so the `Tell` answers
+  `withdrawn` and queues nothing.
+- **"Did not take it"** is an explicit answer `refused`, and nothing else. A refusal
+  is not stored, and nothing was queued. The actor gives the same command again
+  under the same operation ID: after 2 s for `reserved`, after 60 s for `trashed`,
+  `closing` and `no_lease`. A session in the Trash takes a notice, so `trashed` is
+  not expected for `Tell`.
+- **Silence is not a refusal.** Without an answer the actor waits. It has no timer
+  that repeats a command.
+- **A deleted session.** `refused: deleted`, or a `Tell` that cannot be delivered,
+  ends the notice as `unknown`, reason `withdrawn`. After an `Untell` it changes
+  nothing, because the session may have sent the notice before.
+- **Until the leases exist**, the session answers every `Tell` and `Untell` with
+  `refused: no_lease` and queues nothing. That is safe with the rules above, but no
+  notice arrives. So nobody registers this actor in a Home before then.
+
+**When the session is replaced** (not built on either side):
+
+1. The turn that ends the handoff sends `Replaced {by}` to `notices:<old>`.
+2. From then on the old session starts no turn for a notice. It still takes a
+   `Tell` and holds it (hold H13), and it answers an `Untell`.
+3. The old actor takes each open notice back with `Untell`.
+4. Only `withdrawn` passes a notice on: one commit ends the old row and sends the
+   text to `notices:<new>`. Its ID is made from old session, notice and new session,
+   as `relay_cmid` does today, so a repeat is the same notice. A reminder is not
+   passed on, because its watch moves and reminds again.
+5. `late` or `unconfirmed` passes nothing on. The notice settles in the old
+   session, and the new one is not told: nobody can prove that the old agent did
+   not get it.
+6. Open watches go to `notices:<new>`, which takes the lease of its own session.
+
+Questions for the session track: whether `Replaced` comes from that turn, and
+whether the old session can answer `Untell` after the handoff.
+
 #### Crash points
 
 | The Controller stops after | State | What a start does |
