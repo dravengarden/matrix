@@ -20,6 +20,7 @@ use super::{directory, text};
 use crate::model::Envelope;
 use crate::store::Store;
 use crate::store::fixtures::TranscriptHome;
+use crate::store::transcript_source::MOVABLE;
 use crate::store::transcripts::Find;
 use crate::transcript::import::{
     Gate, Handover, Moving, Pace, Returning, copies, drop_copy, is_moved,
@@ -155,9 +156,17 @@ struct Session {
     gone: bool,
 }
 
-/// Copy the sessions that used nothing but Codex. The columns with names, paths,
+/// The Provider whose sessions take part. None with an Anthropic account may.
+fn provider() -> String {
+    let provider = std::env::var("MATRIX_REHEARSAL_PROVIDER");
+    let provider = provider.unwrap_or_else(|_| "codex".to_owned());
+    assert!(["codex", "antigravity"].contains(&provider.as_str()));
+    provider
+}
+
+/// Copy the sessions that used nothing but this Provider. The columns with names, paths,
 /// titles, accounts, drafts and native IDs stay empty.
-fn copy_sessions(from: &str, to: &Path, limit: usize) -> Result<Vec<Session>> {
+fn copy_sessions(from: &str, provider: &str, to: &Path, limit: usize) -> Result<Vec<Session>> {
     let db = Connection::open(to)?;
     db.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER, false)?;
     db.pragma_update(None, "foreign_keys", false)?;
@@ -167,11 +176,11 @@ fn copy_sessions(from: &str, to: &Path, limit: usize) -> Result<Vec<Session>> {
     let mut query = db.prepare(
         "SELECT s.id, count(*), sum(octet_length(e.payload))
          FROM live.sessions s JOIN live.events e ON e.session_id=s.id
-         WHERE s.provider='codex' AND NOT EXISTS (SELECT 1 FROM live.session_agents a
-             WHERE a.session_id=s.id AND a.provider<>'codex')
+         WHERE s.provider=?2 AND NOT EXISTS (SELECT 1 FROM live.session_agents a
+             WHERE a.session_id=s.id AND a.provider<>?2)
          GROUP BY s.id ORDER BY 3 LIMIT ?1",
     )?;
-    let found = query.query_map([i64::try_from(limit)?], |row| {
+    let found = query.query_map((i64::try_from(limit)?, provider), |row| {
         Ok((row.get(0)?, row.get(1)?, row.get(2)?))
     })?;
     let found: Vec<(String, i64, i64)> = found.collect::<Result<_, _>>()?;
@@ -528,12 +537,13 @@ async fn rehearse(from: String, dir: &Path, limit: usize) -> Seen {
     let store = World::connect(&file).await.unwrap();
     store.migrate().await.unwrap();
     let began = Instant::now();
-    let to = file.clone();
-    let copied = tokio::task::spawn_blocking(move || copy_sessions(&from, &to, limit));
+    let (to, provider) = (file.clone(), provider());
+    let only = provider.clone();
+    let copied = tokio::task::spawn_blocking(move || copy_sessions(&from, &only, &to, limit));
     let mut sessions = copied.await.unwrap().unwrap();
     let sum = |of: fn(&Session) -> u64| sessions.iter().map(of).sum::<u64>();
     say(&format!(
-        "{} Codex sessions, {} rows, {} MB, the largest {} MB, copied in {:.1} s",
+        "{} {provider} sessions, {} rows, {} MB, the largest {} MB, copied in {:.1} s",
         sessions.len(),
         sum(|one| one.rows),
         sum(|one| one.bytes) / 1_000_000,
@@ -543,7 +553,7 @@ async fn rehearse(from: String, dir: &Path, limit: usize) -> Seen {
     let mut forks = 0;
     for session in &mut sessions {
         let head = store.transcript_head(&session.id).await.unwrap().unwrap();
-        assert_eq!(head.providers, ["codex"]);
+        assert_eq!(head.providers, [provider.as_str()]);
         session.forks = head.forks.into_iter().map(|(fork, _)| fork).collect();
         forks += session.forks.len();
     }
@@ -553,6 +563,11 @@ async fn rehearse(from: String, dir: &Path, limit: usize) -> Seen {
     // It writes the floor that this release asks for.
     let _ = home.gate();
     let gate = Gate::new(home.path().join("floor.json"));
+    // Only this test may move one that the release does not.
+    let gate = gate.moving(match provider.as_str() {
+        "codex" => MOVABLE,
+        _ => &["antigravity"],
+    });
     let mut world = World {
         seen: Seen::default(),
         file,
