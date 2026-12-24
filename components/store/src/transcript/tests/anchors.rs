@@ -225,7 +225,7 @@ async fn only_the_listed_providers_move() {
         let ready = one.session_id == "codex";
         assert_eq!(one.reasons.is_empty(), ready, "{one:?}");
         assert_eq!(one.reasons.contains(&"provider"), !ready);
-        assert_eq!(one.rows, 3);
+        assert_eq!(one.rows, 4);
     }
 }
 
