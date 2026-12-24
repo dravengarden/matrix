@@ -38,10 +38,14 @@ impl Scene {
         let store = scene.controller.store();
         let kept = store.purge_deleted(3).await.unwrap();
         assert_eq!(kept, 0, "the retention still holds");
-        // Not on a connection of the test: it would block the only thread, on
-        // which the Controller may have to commit first.
+        let path = store.texts("SELECT file FROM pragma_database_list").await;
+        let main = Connection::open(&path[0]).unwrap();
         let long_ago = "UPDATE sessions SET deleted_at_ms=1 WHERE id='moved'";
-        store.execute_for_test(long_ago).await.unwrap();
+        // The Controller runs on this thread. If it holds the write lock, it can
+        // only commit while nothing here blocks.
+        let update = move || main.execute(long_ago, []);
+        let updated = tokio::task::spawn_blocking(update).await.unwrap();
+        assert_eq!(updated.unwrap(), 1);
         assert_eq!(store.purge_deleted(3).await.unwrap(), 1);
         store.forget_purged_transcripts().await.unwrap();
         let left = "SELECT session_id, '' FROM core_transcript_sessions";

@@ -614,21 +614,40 @@ impl Controller for HubController {
         .await;
     }
 
-    async fn interrupt(&self, session: &str, text: &str) {
+    async fn interrupt(&self, session: &str, text: &str) -> Option<String> {
         let state = &self.fixture.state;
         let target = state.supervisor.delivery_target(session);
         let request = serde_json::json!({
             "text": text, "delivery": "interrupt", "operation": format!("interrupt-{}", text.len()),
             "target": target.expect("a turn runs"),
         });
-        // A turn that never confirms its cancellation is not waited for.
+        let before = self.machine.cancelled();
         let sent = send_delivery::submit(
             Arc::clone(state),
             session.into(),
             RequestCaller::Person,
             serde_json::from_value(request).unwrap(),
         );
-        let _ = tokio::time::timeout(Duration::from_secs(1), sent).await;
+        // The turn never confirms its cancellation, so that is not waited for.
+        // The request itself has to get this far, however slow the host is.
+        let cancelled = async {
+            while self.machine.cancelled() == before {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        let answer = async {
+            tokio::select! {
+                answer = sent => Some(answer),
+                () = cancelled => None,
+            }
+        };
+        let answer = tokio::time::timeout(Duration::from_secs(60), answer)
+            .await
+            .expect("neither an answer nor a cancellation")?;
+        let answer = axum::body::to_bytes(answer.into_body(), 16 * 1024).await;
+        let answer: serde_json::Value = serde_json::from_slice(&answer.unwrap()).unwrap();
+        assert_eq!(answer["status"], "not_delivered", "{answer}");
+        Some(answer["error"].as_str().unwrap().to_owned())
     }
 
     async fn ask_aside(&self, session: &str, question: &str) {

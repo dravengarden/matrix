@@ -902,6 +902,10 @@ impl Hub {
                 return Err("Recovery draft no longer exists");
             };
             let original = &s.drafts[pos];
+            // It may have been delivered, so no program starts with it.
+            if self.refuses_draft(s, original, &trigger, || false) {
+                return Err(automatic_restart::DRAFT_HELD);
+            }
             let had_scheduled = original.schedule.is_some();
             let new_row = QueuedMessage {
                 id: self.next_qid(),
@@ -1136,6 +1140,11 @@ impl Hub {
             {
                 error_msg = Some("Activation operation id is already in use; draft retained");
                 false
+            } else if self.refuses_draft(s, &s.drafts[pos], &trigger, || {
+                self.draft_leaves(session_id, s, effective_cmid.as_deref(), front, wired)
+            }) {
+                error_msg = Some(automatic_restart::DRAFT_HELD);
+                false
             } else {
                 s.deferred_scheduled_drafts.retain(|d| d != id);
                 if s.editing.as_deref() == Some(id) {
@@ -1238,6 +1247,19 @@ impl Hub {
         }
     }
 
+    /// Whether a program's draft with this message ID would go to a worker now.
+    fn draft_leaves(
+        &self,
+        session_id: &str,
+        s: &Session,
+        cmid: Option<&str>,
+        front: bool,
+        wired: bool,
+    ) -> bool {
+        let context = || self.context_allows_dispatch(session_id, cmid);
+        Self::placement(s, wired, front, false, false, context) == queue::Placement::Direct
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(in crate::core) fn stage_regular_draft_activation(
         &self,
@@ -1269,6 +1291,9 @@ impl Hub {
             self.context_allows_dispatch(session_id, row.cmid.as_deref())
         });
         let dispatch = if placed == queue::Placement::Direct {
+            if !trigger.is_owner() {
+                self.start_unasked(s, m.cmid.as_deref(), true);
+            }
             Some(self.begin_direct_dispatch(session_id, s, row, true, trigger))
         } else {
             if front {
@@ -1318,6 +1343,9 @@ impl Hub {
                     || s.steer_reservations.values().any(|r| r.row_id == draft.id)
                     || cmid.as_deref().is_some_and(|id| {
                         Self::prompt_already_accepted_excluding_draft(s, id, Some(pos))
+                    })
+                    || self.refuses_draft(s, draft, &trigger, || {
+                        self.draft_leaves(session_id, s, cmid.as_deref(), false, wired)
                     })
                 {
                     pos += 1;

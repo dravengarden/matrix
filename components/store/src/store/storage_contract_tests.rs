@@ -1,3 +1,4 @@
+use super::reset_actions::ensure_reset_provider;
 use super::*;
 use crate::store::observed_sql as sql;
 

@@ -14,7 +14,10 @@ use provider_accounts::usage::{read_one, refresh_one, reset::schedule, run};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+mod reset_timer;
+
 const MINUTE: i64 = 60_000;
+const MACHINE: &str = "ovh";
 const FILES: [&str; 2] = ["usage-rate-limits.json", "usage-named.json"];
 
 fn usage_service(state: &AccountsState, directory: &Path) -> UsageService {
@@ -74,10 +77,15 @@ fn age(value: &mut Value, by_ms: i64) {
 #[derive(Default)]
 struct Requests {
     collections: usize,
+    collected_at_ms: i64,
     resets: usize,
     /// The request ID of each reset, as the Provider sees it.
     reset_ids: Vec<String>,
     silent: bool,
+    /// The account has no reset to spend.
+    no_grants: bool,
+    /// The Machine refuses a reset, before or after its collector has started.
+    refuses: Option<bool>,
 }
 
 struct Scene {
@@ -103,7 +111,7 @@ impl Scene {
         let requests = Arc::new(parking_lot::Mutex::new(Requests::default()));
         let (tx, mut commands) = tokio::sync::mpsc::unbounded_channel();
         let connection = state.machine_control.install(
-            "ovh".into(),
+            MACHINE.into(),
             "epoch".into(),
             false,
             MACHINE_PROTOCOL_VERSION,
@@ -113,10 +121,13 @@ impl Scene {
         tokio::spawn(async move {
             while let Some(command) = commands.recv().await {
                 let mut seen = seen.lock();
+                let mut refused = None;
                 let (request_id, payload) = match command {
                     MachineCommand::CollectNativeUsage { request_id, .. } => {
                         seen.collections += 1;
-                        let credits = json!({"credits":[{"id":"grant:1","status":"available"}]});
+                        seen.collected_at_ms = now_ms();
+                        let status = if seen.no_grants { "used" } else { "available" };
+                        let credits = json!({"credits":[{"id":"grant:1","status":status}]});
                         let limits = json!({"rateLimitResetCredits": credits});
                         (
                             request_id,
@@ -130,6 +141,7 @@ impl Scene {
                     } => {
                         seen.resets += 1;
                         seen.reset_ids.push(request.idempotency_key);
+                        refused = seen.refuses;
                         (request_id, json!({"outcome":"reset","credit_id":"grant:1"}))
                     }
                     _ => continue,
@@ -141,9 +153,9 @@ impl Scene {
                     &connection,
                     MachineEvent::PluginHostResponse {
                         request_id,
-                        accepted: true,
-                        started: true,
-                        payload: Some(payload),
+                        accepted: refused.is_none(),
+                        started: refused.unwrap_or(true),
+                        payload: refused.is_none().then_some(payload),
                         busy: None,
                         detail: None,
                     },
