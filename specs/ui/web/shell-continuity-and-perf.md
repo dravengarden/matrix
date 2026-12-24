@@ -178,6 +178,10 @@ work. Quiet-minute ticks stay outside row trees; single-session mutations
 do not trigger speculative bootstraps, full table IndexedDB writes or
 fleet-wide delivery-options refresh. No speculative cold prefetch evicts
 the opened transcript; coalesce delivery reads and replica writes.
+PERF-CI-16: creating an editor with an appearance already in use adds no
+CodeMirror style module. CodeMirror never removes a mounted module and
+rewrites its document `<style>` for a new one, which makes WebKit
+recalculate the style of the whole document.
 
 - Verified-by: `test:web/src/transcriptScrollPerf.test.ts::[PERF-CI-11] detached viewport does not observe backfill rows`
 - Verified-by: `test:web/src/ui/workbench/forcedLayoutReads.test.ts::[PERF-CI-13] holding the dock's left edge never forces a layout`
@@ -187,6 +191,9 @@ the opened transcript; coalesce delivery reads and replica writes.
 - Verified-by: `test:web/src/transcriptSessionCache.test.ts::[PERF-CI-13] prefetch rounds never evict the opened transcript`
 - Verified-by: `test:web/src/replica.test.ts::[PERF-CI-13] replica coalesces bursts into one write and lands immediate checkpoints`
 - Verified-by: `test:web/src/deliveryPolicy.test.ts::[PERF-CI-13] concurrent unsignaled delivery reads share one request, then refresh`
+- Verified-by: `test:web/src/sharedEditorThemes.test.ts::[PERF-CI-16] a second editor adds no module to the document stylesheet`
+- Verified-by: `test:web/src/sharedEditorThemes.test.ts::[PERF-CI-16] a different appearance still gets its own theme`
+- Verified-by: `test:web/src/sharedEditorThemes.test.ts::[PERF-CI-16] every module that mounts an editor shares its themes`
 
 ### req-30a54c: Telemetry callbacks are explicitly bounded
 

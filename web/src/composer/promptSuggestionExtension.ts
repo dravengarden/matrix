@@ -57,6 +57,24 @@ export function inlineHintCoordsAt(dom: HTMLElement): Rect | null {
   return { left: x, right: x, top: first.top, bottom };
 }
 
+// One module for every editor: a theme built per editor stays in the document
+// stylesheet forever (see sharedEditorThemes.ts).
+const suggestionTheme = EditorView.baseTheme({
+  ".cm-prompt-suggestion": {
+    opacity: "0.5",
+    pointerEvents: "none",
+    whiteSpace: "pre-wrap",
+  },
+  ".cm-prompt-suggestion-key": {
+    marginLeft: "0.6em",
+    padding: "0 0.35em",
+    border: "1px solid currentColor",
+    borderRadius: "3px",
+    fontSize: "0.75em",
+    verticalAlign: "1px",
+  },
+});
+
 class SuggestionWidget extends WidgetType {
   constructor(readonly text: string) {
     super();
@@ -129,20 +147,6 @@ export function promptSuggestionExtension(onDismiss: () => void): Extension {
       const after = update.state.field(suggestionField, false) ?? null;
       if (before !== null && after === null && update.docChanged) onDismiss();
     }),
-    EditorView.baseTheme({
-      ".cm-prompt-suggestion": {
-        opacity: "0.5",
-        pointerEvents: "none",
-        whiteSpace: "pre-wrap",
-      },
-      ".cm-prompt-suggestion-key": {
-        marginLeft: "0.6em",
-        padding: "0 0.35em",
-        border: "1px solid currentColor",
-        borderRadius: "3px",
-        fontSize: "0.75em",
-        verticalAlign: "1px",
-      },
-    }),
+    suggestionTheme,
   ];
 }
