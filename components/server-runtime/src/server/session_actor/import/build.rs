@@ -197,6 +197,10 @@ pub fn import(sides: &Sides<'_>, generation: u64, now_ms: i64) -> Result<Import>
     let mut reasons = session_import::refusals(stored);
     reasons.extend(hub.reasons.iter().map(|name| Refusal::Hub(name)));
     reasons.extend(differences(sides));
+    let echoed = |cmid: &String| sides.echoes.iter().any(|echo| echo.cmid == *cmid);
+    // Nobody knows what became of it. Its session stays until that is settled.
+    let lost = !hub.awaited.iter().all(echoed);
+    reasons.extend(lost.then_some(Refusal::Hub("prompt_unconfirmed")));
     Stays::check(reasons)?;
 
     let mut texts = Vec::new();
