@@ -20,7 +20,7 @@ fn lease(id: &str, ask: Ask, stored: LeaseState) -> Command {
 fn grant() -> Ask {
     Ask::Grant {
         role: Role::Owner,
-        deadline_ms: i64::MAX,
+        deadline_ms: now_ms() + 3_600_000,
     }
 }
 
