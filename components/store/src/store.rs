@@ -116,6 +116,7 @@ pub mod reader_floor;
 pub mod session_active_spec;
 pub mod session_agents;
 pub mod session_dimensions;
+pub mod session_export;
 pub mod session_fence;
 pub mod session_lineage;
 pub mod session_marks;

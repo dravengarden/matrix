@@ -102,6 +102,7 @@ const OWN: &[(&str, Why, &str)] = &[
     ("src/core/session_continuation.rs", Asks, "copy_drafts_for_fork"),
     ("src/core/session_continuation/handoff_work.rs", Continuation, "undelivered_notice_rows"),
     ("src/core/session_continuation/transfer_helpers.rs", Continuation, "plan_movable_drafts plan_movable_queue take_live_drafts_by_ids take_live_queue_by_ids"),
+    ("src/core/session_leaving.rs", Stored, "session_leaving held known"),
     ("src/core/session_trash.rs", Within, "drop"),
     ("src/core/session_trash.rs", Asks, "reserve_trash_items_inner"),
     ("src/core/startup_failure.rs", Asks, "can_auto_trash_startup_failure"),

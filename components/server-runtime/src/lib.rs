@@ -24,9 +24,9 @@ pub use cowboy::{
     project_placement, prompt_origin, provider, provider_account, provider_behavior,
     provider_catalog, provider_service, remote_runtime, review_directory, runtime, runtime_router,
     runtime_trace, runtime_wire, scheduler, send_delivery, serve_args, service_identity,
-    session_context, session_folders, session_rows, store, subagent_transcripts, superagent,
-    supervisor, supply, task_notifications, telemetry_binding, telemetry_file, telemetry_plugin,
-    transcript, transcript_anchors, ui_logs, usage, vela, web_push, workspace,
+    session_context, session_folders, session_import, session_rows, store, subagent_transcripts,
+    superagent, supervisor, supply, task_notifications, telemetry_binding, telemetry_file,
+    telemetry_plugin, transcript, transcript_anchors, ui_logs, usage, vela, web_push, workspace,
     workspace_extensions, wrap_up,
 };
 

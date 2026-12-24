@@ -92,6 +92,8 @@ pub mod session_agent_key;
 #[cfg(feature = "full")]
 pub mod session_folders;
 #[cfg(feature = "full")]
+pub mod session_import;
+#[cfg(feature = "full")]
 pub mod session_rows;
 #[cfg(feature = "machine-host")]
 pub mod session_workspace;

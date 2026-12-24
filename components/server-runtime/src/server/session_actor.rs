@@ -35,6 +35,7 @@ pub mod commands;
 mod desk;
 pub mod dispatch;
 pub mod evidence;
+pub mod import;
 mod inbox;
 pub mod moving;
 pub mod queue;
@@ -84,6 +85,8 @@ pub enum Command {
         /// owner asks for the same prompt again.
         again: bool,
     },
+    /// The session comes from the Hub, or goes back to it.
+    Move(Box<import::Move>),
     /// What work done for the session wants of it.
     Work {
         command: ToSession,
@@ -462,6 +465,9 @@ impl RustActor for SessionActor {
                 status,
                 settings,
             }) => self.begin(id, identity, status, settings),
+            ActorInput::Command(Command::Move(step)) => {
+                self.moves(id, call.now_ms, state, *step, &known)
+            }
             ActorInput::Command(command @ Command::Supervise { .. }) => {
                 self.supervise(id, call.now_ms, state, command, known)
             }

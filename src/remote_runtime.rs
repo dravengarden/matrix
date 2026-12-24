@@ -797,6 +797,13 @@ impl RemoteRuntime {
         self.shared.workers.lock().get(session_id).cloned()
     }
 
+    /// Whether a command for the session is still on its way to the Machine.
+    #[must_use]
+    pub fn has_command_for(&self, session_id: &str) -> bool {
+        let pending = self.shared.pending.lock();
+        (pending.values()).any(|command| command.session_id() == Some(session_id))
+    }
+
     #[must_use]
     pub fn has_worker(&self, session_id: &str) -> bool {
         self.shared
