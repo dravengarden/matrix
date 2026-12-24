@@ -1148,6 +1148,44 @@ Slice 4 exists and Slice 5 does not:
 - The way back is proven before the first move: a crash at every step, and every
   eligible session in and out again on a private copy of the live database.
 
+**How a start goes** (`session_actor/service.rs`). Only a release with the switch
+`PersistenceLifetime.runs_session_actors` does this. One without it leaves every
+moved session out, as unavailable.
+
+1. The restore loads a moved session with all that is not the actor's: status, folder,
+   Trash, transcript, worker. Queue, drafts and options stay empty, and no list shows
+   the session yet.
+2. When the Home is open, the Controller reads what the actors have and shows it. One
+   that cannot be read stays unavailable, with the reason.
+3. Drafts that were on their way between two actors are settled, then the holds of
+   Clears that the main Store had committed.
+4. Only then the sessions appear, and only then the effects of the actors run. An
+   error in one of these steps leaves the sessions unavailable, and the start goes on.
+
+An actor takes no command that changes something before the mark says "moved"
+(`Hub::actor_may_act`). Reports of its worker and answers of the transport still reach
+it, because they are evidence.
+
+**The command** is `matrix operator session-moves`, for named sessions or a counted
+number. One moves at a time, with a rest of two seconds, and `--stop` ends the run after
+the session that moves now. A session that has reasons to stay is counted with them; any
+other error ends the run. The counted form takes only sessions of the allowed Providers
+that were never with an actor. The run is not stored, so a restart ends it.
+
+**Back for a command** (`session_actor/returning.rs`). A draft that goes between a
+session with an actor and one of the Hub's is written to `session_waiting_moves:<session>`
+before the client hears anything. If a turn runs, the client is told that the draft
+moves later, and it stays where it is. The Controller looks again every two seconds, and
+after a restart once the Machine is back. Then the session returns, the Hub moves the
+draft, and the setting is emptied last. After a kill in between, the repetition finds no
+draft any more. The operator's status lists what waits. A message to a new agent is not
+stored: the Hub refuses it during a turn, and so does an actor's session. Without a turn
+the session returns within the request, before anything of the new session is made.
+
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions.rs::a_session_stays_with_its_actor_over_restarts_and_comes_back`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions.rs::a_kill_at_any_step_of_a_move_leaves_a_whole_session`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions.rs::a_draft_waits_for_the_end_of_a_turn_and_then_moves_in_the_hub`
+
 **Rollback of a release:** ledger format `SESSIONS` means "sessions are actors". A
 release reads it before another one writes it, and the floor excludes older ones.
 
