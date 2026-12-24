@@ -63,6 +63,11 @@ async fn deleted_after_the_move(url: &str, dir: &Path) -> (Store, OpenedHomeAdmi
         change(&main, owner, id, 1, DraftChange::WriteText { body }).await;
         change(&main, owner, id, 2, DraftChange::Trash).await;
     }
+    // Versions are kept only some time apart.
+    let second = r#"INSERT INTO draft_document_history(owner_user_id,document_id,revision,value)
+        SELECT owner_user_id,document_id,2,replace(value,'"revision":1,','"revision":2,')
+        FROM draft_document_history WHERE document_id='doomed' AND revision=1"#;
+    main.execute_for_test(second).await.unwrap();
     let refused = main.old_copies_of_deleted_drafts().await.unwrap_err();
     assert!(refused.to_string().contains("no old copies"), "{refused}");
     let refused = main.erase_old_copies_of_deleted_drafts(0).await;
@@ -86,7 +91,7 @@ async fn deleted_after_the_move(url: &str, dir: &Path) -> (Store, OpenedHomeAdmi
     };
     let purged = main.purge_trashed_drafts(OWNER, &[target]).await.unwrap();
     assert_eq!(purged.unwrap().len(), 1);
-    // `trashed` was deleted once and is there again.
+    // `trashed` has the note of a deletion and is still there: it must stay.
     let changes = format!(
         "DELETE FROM core_library_document_history WHERE document='back';
          DELETE FROM core_library_documents WHERE id='back';
@@ -162,6 +167,13 @@ async fn closed_and_returns(main: &Store, home: &OpenedHomeAdmission) {
         is_refused(main.execute_for_test(&delete).await, &delete);
     }
     let ledger = home.service.ledger().await.unwrap();
+    // The ledger never has a draft and its deletion at once. The main Store
+    // would repair that on its first read, and differ.
+    let impossible = "DELETE FROM core_library_document_tombstones WHERE document='trashed'";
+    let write = ledger.core::<LibraryTables, _>(WriteClass::Control, move |tx| {
+        Ok(tx.execute(impossible, [])?)
+    });
+    assert_eq!(write.await.unwrap(), 1);
     let there = ledger.read(library).unwrap();
     main.return_library(&ledger).await.unwrap();
     assert_eq!(main.library_fence().await.unwrap(), None);
