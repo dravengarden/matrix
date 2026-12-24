@@ -266,6 +266,28 @@ macro_rules! bg_impl {
                     .decode()
             }
 
+            /// Why the account may not start a command now.
+            pub(super) async fn account_refusal(
+                &self,
+                owner_user_id: &str,
+                provider_account_id: &str,
+            ) -> Result<Option<(&'static str, String)>> {
+                let mut tx = sql::labeled_begin(&self.pool, $begin_sql, "background_commands::account_refusal").await?;
+                let checked = Self::check_account_admission_tx(
+                    &mut tx,
+                    owner_user_id,
+                    provider_account_id,
+                )
+                .await?;
+                sql::rollback(tx).await?;
+                Ok(checked.and_then(|outcome| match outcome {
+                    AdmitBackgroundCommandOutcome::Refused { code, message } => {
+                        Some((code, message))
+                    }
+                    _ => None,
+                }))
+            }
+
             async fn check_account_admission_tx(
                 tx: &mut sqlx::Transaction<'_, $db>,
                 owner_user_id: &str,

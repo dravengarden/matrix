@@ -407,6 +407,18 @@ async fn claim(state: &Arc<AppState>, store: &Store, record: &Record) -> Step {
             return Step::Again;
         }
     }
+    match store.managed_call_may_start(record).await {
+        Ok(true) => {}
+        Ok(false) => {
+            advance(state, store, record, fail("parent_unavailable", None)).await;
+            return Step::Again;
+        }
+        Err(error) => {
+            let error = format!("{error:#}");
+            tracing::warn!(call = record.call_id, error, "a call waits for its session");
+            return Step::Wait(POLL);
+        }
+    }
     match ledger
         .claim(&record.call_id, &runtime, &version, &digest)
         .await

@@ -1,7 +1,7 @@
 //! The restart record for a peer completion watch.
 use super::{StorageBackend, Store};
 use crate::prompt_origin::DeliveryOrigin;
-use crate::store::notices::watches::WatchTables;
+use crate::store::notices::watches::{self, WatchTables};
 use crate::store::observed_sql as sql;
 use crate::store::transcript_steps::{PROMPT, TURN_END};
 use crate::store::transcripts::{Find, Read, Row};
@@ -121,6 +121,11 @@ impl Store {
         watch: &PeerWatch,
         mode: PeerWatchAdmissionMode,
     ) -> Result<PeerWatchAdmission> {
+        if self.watches_have_moved().await? {
+            // What is open there is never lost, so nobody has to admit it again.
+            anyhow::ensure!(mode == PeerWatchAdmissionMode::Live, "the ledger has it");
+            return self.moved.new_work.get()?.watch(watch).await;
+        }
         let _here = self.change_in_main::<WatchTables>().await?;
         let mut ids = vec![watch.sender.as_str(), watch.target.as_str()];
         ids.sort_unstable();
@@ -382,8 +387,8 @@ impl Store {
         Ok(())
     }
 
-    /// Whether the main Store still has it. Never after the move: the actors have
-    /// the watches then, and nobody else settles one.
+    /// Whether it is still there. In the ledger there is one for each prompt, of
+    /// whichever Controller.
     pub async fn peer_watch_exists(
         &self,
         sender: &str,
@@ -392,8 +397,10 @@ impl Store {
         generation: &str,
     ) -> Result<bool> {
         let stay = self.stay::<WatchTables>().await?;
-        if stay.home().is_some() {
-            return Ok(false);
+        if let Some(home) = stay.home() {
+            let of = [sender, target, prompt].map(ToOwned::to_owned);
+            let read = move |db: &_| watches::exists(db, of.each_ref().map(String::as_str));
+            return home.read::<WatchTables, _>(read).await;
         }
         let sql = "SELECT 1 FROM peer_watches WHERE sender=$1 AND target=$2 AND prompt=$3 AND generation=$4";
         macro_rules! exists {
@@ -561,12 +568,12 @@ impl Store {
         Ok(found.map(|(at_ms, returned)| (at_ms, returned != 0)))
     }
 
-    /// What this Controller takes over from the last one: nothing after the move,
-    /// when the actors go on with the watches themselves.
+    /// The watches that this Controller takes over from the last one. Of those in the
+    /// ledger only the open ones: their actors go on with the results.
     pub async fn peer_watches_before_generation(&self, generation: &str) -> Result<Vec<PeerWatch>> {
         let stay = self.stay::<WatchTables>().await?;
-        if stay.home().is_some() {
-            return Ok(Vec::new());
+        if let Some(home) = stay.home() {
+            return home.read::<WatchTables, _>(watches::open).await;
         }
         let mut all = self.peer_watches().await?;
         all.retain(|watch| watch.generation != generation);

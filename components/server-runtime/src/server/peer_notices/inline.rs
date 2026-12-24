@@ -240,11 +240,13 @@ impl Window {
         // receipt. A restart can then deliver the same completion by notice.
         if let Some(store) = delivery.store {
             let encoded = serde_json::to_string(&fallback).expect("terminal notice serializes");
-            if store
-                .save_peer_watch_terminal(record, &encoded)
-                .await
-                .is_err()
-            {
+            let saved = match store.watches_have_moved().await {
+                // A start asks the target again how the turn ended.
+                Ok(true) => in_ledger::offer(store, record).await,
+                Ok(false) => store.save_peer_watch_terminal(record, &encoded).await,
+                Err(error) => Err(error),
+            };
+            if saved.is_err() {
                 return fallback;
             }
         }

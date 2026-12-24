@@ -213,6 +213,19 @@ pub(super) async fn withdraw_reminder(hub: &Hub, store: Option<&Store>, sender: 
         hub.remove_queued_by_cmid(sender, cmid);
         return;
     };
+    let moved = match store.watches_have_moved().await {
+        Ok(true) => in_ledger::active(store, sender, cmid).await.map(|()| true),
+        other => other,
+    };
+    match moved {
+        Ok(false) => {}
+        Ok(true) => return,
+        Err(error) => {
+            let error = format!("{error:#}");
+            tracing::warn!(sender, cmid, error, "peer reminder was not taken back");
+            return;
+        }
+    }
     let _commit = hub.pending_commit_lock(sender).await;
     let Some((mut queue, drafts)) = hub.durable_pending_snapshot(sender) else {
         return;

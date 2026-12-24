@@ -79,6 +79,62 @@ impl Family {
     }
 }
 
+impl Family {
+    fn next_hop(&self, id: &str, gone: &[&str]) -> Option<String> {
+        let view = &self;
+        let row = view.row(id).unwrap();
+        let gone: Vec<_> = gone.iter().map(|id| (*id).to_owned()).collect();
+        let next = continuations(view).next_hop(row, &gone);
+        next.map(str::to_owned)
+    }
+}
+
+fn chain(raw: &[(usize, u8)]) -> Family {
+    let mut family = Family::default();
+    for (n, (source, kind)) in raw.iter().enumerate() {
+        let id = format!("s{n}");
+        family.add(&id, |s| {
+            s.replaced = (n > 0 && *kind != 0).then(|| format!("s{}", source % n));
+            s.hidden = *kind == 1;
+            s.resumed = *kind == 2;
+            s.created_at_ms = i64::try_from(n).ok();
+        });
+        if *kind == 3 {
+            let open = delivery(&id, "preparing");
+            family.deliveries.insert(id, open);
+        }
+    }
+    family
+}
+
+proptest! {
+    /// Notices go from hop to hop. They end where the Hub sees the work, and pass by
+    /// a session that is to be purged as by one in the Trash.
+    #[test]
+    fn each_hop_leads_to_the_session_that_has_the_work(
+        raw in proptest::collection::vec((0..8_usize, 0..8_u8), 1..8),
+        gone in 0..8_usize,
+    ) {
+        let mut family = chain(&raw);
+        let ids: Vec<_> = family.sessions.keys().cloned().collect();
+        for id in ids.iter().filter(|id| !family.sessions[*id].hidden) {
+            let mut at = id.clone();
+            while let Some(next) = family.next_hop(&at, &[]) {
+                at = next;
+            }
+            let last = family.taken_over_by(id).unwrap_or_else(|| id.clone());
+            prop_assert_eq!(at, last);
+        }
+        let gone = format!("s{}", gone % raw.len());
+        let next = |family: &Family, gone: &[&str]| -> Vec<_> {
+            ids.iter().map(|id| family.next_hop(id, gone)).collect()
+        };
+        let without = next(&family, &[&gone]);
+        family.change(&gone, |s| s.hidden = true);
+        prop_assert_eq!(without, next(&family, &[]));
+    }
+}
+
 fn continuations<'a>(view: &'a &'a Family) -> Continuations<'a, &'a Family> {
     let live = view
         .sessions

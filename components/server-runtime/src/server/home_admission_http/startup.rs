@@ -38,7 +38,7 @@ use super::{
     epoch_record,
 };
 use crate::server::{
-    call_actor::CallActor,
+    call_actor::{CallActor, approvals::ApprovalActor},
     catalog::CatalogActor,
     library::LibraryActor,
     notice_actor::NoticeActor,
@@ -725,6 +725,7 @@ fn with_own_actors<B: PoolBackend, E: ActorPackExecutor + 'static>(
         .with_rust_actor(library)
         .with_rust_actor(NoticeActor)
         .with_rust_actor(CallActor)
+        .with_rust_actor(ApprovalActor)
         .with_rust_actor(TaskActor)
         .with_rust_actor(WorkflowActor);
     let runs_sessions = sessions.is_some();

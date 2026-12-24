@@ -23,6 +23,7 @@ use crate::{
     },
 };
 
+mod new_work;
 mod startup;
 
 const SESSIONS: [&str; 2] = ["a", "b"];
@@ -177,8 +178,12 @@ impl Moved {
     }
 
     async fn connect(&self) {
+        self.connect_to(Sessions(Arc::default())).await;
+    }
+
+    async fn connect_to(&self, desk: impl Desk + Send + Sync + 'static) {
         let ledger = self.home.service.ledger().await.unwrap();
-        let commands = commands(&self.home.service);
+        let commands = commands(&self.home.service, desk);
         self.store.connect_work(&ledger, commands).await.unwrap();
         let effects = crate::actor_runtime::EffectHandlers::default();
         self.home

@@ -27,6 +27,7 @@ mod cutover_tests;
 pub(in crate::server) mod durable;
 pub(super) mod goal_creation;
 pub(in crate::server) mod handoff;
+pub(in crate::server) mod in_ledger;
 mod inline;
 pub(in crate::server) mod pending;
 mod recovery;
@@ -432,6 +433,20 @@ async fn flush_prompt_evidence(hub: &Hub, target: &str) -> anyhow::Result<()> {
     }
 }
 
+/// Settle the notices in the ledger by the rows of the transcripts, until `stop`.
+pub async fn follow_moved_notices(
+    hub: Hub,
+    store: Store,
+    stop: tokio::sync::watch::Receiver<bool>,
+) {
+    let stored = |session: String| {
+        let hub = hub.clone();
+        let wait = async move { flush_prompt_evidence(&hub, &session).await };
+        Box::pin(wait) as futures::future::BoxFuture<'static, anyhow::Result<()>>
+    };
+    store.follow_moved_notices(stop, &stored).await;
+}
+
 /// Shared by live watches, recovered watches and the prompt-progress route.
 /// A failed durable read is not evidence of a withdrawn or ended turn.
 async fn resolve_prompt_progress(
@@ -739,7 +754,7 @@ async fn watch_prompt(
             .await;
         let last_reminder = match reminders.next(&observed, now) {
             Some((kind @ (Reminder::Approval | Reminder::Question), ids)) => {
-                state.peer_watches.flush_for_sender(&watch.record.sender);
+                in_ledger::flush_for_sender(state, &watch.record.sender);
                 let mut notified = false;
                 if watch.record.owner.is_some() {
                     for id in ids {
@@ -1013,6 +1028,37 @@ async fn send_advisory(
     Ok(admitted.then_some(kind))
 }
 
+/// [`send_advisory`] for a watch in the ledger, whose actor keeps the count.
+async fn remind_moved(
+    state: &AppState,
+    watch: &Watch,
+    reminders: &mut Reminders,
+    ids: Vec<String>,
+) -> Result<Option<Reminder>, ()> {
+    let record = &watch.record;
+    let (Some(store), Some(title)) = (&state.store, deliverable_title(&state.hub, record)) else {
+        return Ok(None);
+    };
+    match recovery::same_recovered_sessions(store, &state.hub, record).await {
+        Ok(true) => {}
+        Ok(false) => return Err(()),
+        Err(error) => {
+            tracing::warn!(sender = %record.sender, %error, "peer reminder identity check unavailable");
+            return Ok(None);
+        }
+    }
+    let key = format!("{}:{}:r{}", record.target, record.prompt, reminders.sent);
+    let cmid = SavedReminder::new(&key, Reminder::Idle, Vec::new()).cmid;
+    cache_metrics_api::heartbeat::reminder(state, record, &cmid);
+    let text = reminder_text(&record.target, &title, &record.prompt, Reminder::Idle);
+    let told = in_ledger::remind(store, record, Some(text)).await;
+    if let Err(error) = &told {
+        tracing::warn!(sender = %record.sender, error = format!("{error:#}"), "peer reminder was not taken");
+    }
+    reminders.track(Reminder::Idle, ids, Some(cmid));
+    Ok(told.is_ok().then_some(Reminder::Idle))
+}
+
 async fn send_idle_advisory(
     state: &AppState,
     watch: &Watch,
@@ -1029,6 +1075,9 @@ async fn send_idle_advisory(
                 .session_idle_for(sender)
                 .is_some_and(|idle| idle >= IDLE_PARENT_ALERT_AFTER));
     if !cold_parent {
+        if in_ledger::moved(state).await == Some(true) {
+            return remind_moved(state, watch, reminders, ids).await;
+        }
         return send_advisory(state, watch, reminders, saved, Reminder::Idle, ids).await;
     }
     if !advisories::idle(state, &watch.record).await {

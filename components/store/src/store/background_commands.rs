@@ -8,13 +8,13 @@ mod tests;
 pub mod types;
 
 use crate::store::observed_sql as sql;
-use anyhow::{Result, ensure};
+use anyhow::{Context as _, Result, ensure};
 
 use super::{
     StorageBackend, Store,
     ledger_place::from_place,
     notices::{ledger::NoticeTables, reads as notices},
-    tasks::{TaskTables, commands as rows},
+    tasks::{TaskTables, commands as rows, steps::Step},
 };
 pub use types::{
     AdmitBackgroundCommand, AdmitBackgroundCommandOutcome, BackgroundCleanupState,
@@ -126,8 +126,50 @@ impl Store {
         &self,
         req: AdmitBackgroundCommand,
     ) -> Result<AdmitBackgroundCommandOutcome> {
+        if self.stay::<TaskTables>().await?.home().is_some() {
+            let refused = self
+                .background_command_account_refusal(&req.owner_user_id, &req.provider_account_id)
+                .await?;
+            return self.moved.new_work.get()?.command(req, refused).await;
+        }
         let _here = self.change_in_main::<TaskTables>().await?;
         dispatch!(self, admit_background_command(req, None))
+    }
+
+    /// Why this account may not start a command now, as a code and a text.
+    pub async fn background_command_account_refusal(
+        &self,
+        owner: &str,
+        account: &str,
+    ) -> Result<Option<(&'static str, String)>> {
+        dispatch!(self, account_refusal(owner, account))
+    }
+
+    /// Whether the actors have the commands.
+    ///
+    /// # Errors
+    /// While nobody may ask for them.
+    pub async fn background_commands_have_moved(&self) -> Result<bool> {
+        Ok(self.stay::<TaskTables>().await?.home().is_some())
+    }
+
+    /// Let the actor of a command that has moved start it, once. False: it was stopped
+    /// before, and never starts.
+    ///
+    /// # Errors
+    /// When nobody knows whether the actor heard it.
+    pub async fn start_moved_background_command(&self, command_id: &str) -> Result<bool> {
+        let there = self.moved_command(command_id, Step::Start).await?;
+        let (record, _) = there.flatten().context("the actors have no such command")?;
+        Ok(record.state == BackgroundCommandState::Starting)
+    }
+
+    /// The caller knows that the start was refused, so nobody has to be told. False:
+    /// the actor has not heard of the refusal yet, so this has to be said again.
+    pub async fn moved_background_command_heard(&self, command_id: &str) -> Result<bool> {
+        let there = self.moved_command(command_id, Step::Heard).await?;
+        let state = there.flatten().map(|(record, _)| record.state);
+        Ok(state != Some(BackgroundCommandState::Starting))
     }
 
     /// The same for a session that has moved. It has granted a lease in this
@@ -148,6 +190,19 @@ impl Store {
         deadline_ms: i64,
         now_ms: i64,
     ) -> Result<bool> {
+        if self.stay::<TaskTables>().await?.home().is_some() {
+            // The caller has checked who says so.
+            let Some(record) = self.background_command_by_id(command_id).await? else {
+                return Ok(false);
+            };
+            let step = Step::Running {
+                machine: record.target_machine_id,
+                started_at_ms,
+                deadline_ms,
+            };
+            let there = self.moved_command(command_id, step).await?;
+            return Ok(there.flatten().is_some_and(|(_, changed)| changed));
+        }
         let _here = self.change_in_main::<TaskTables>().await?;
         dispatch!(
             self,
@@ -160,6 +215,9 @@ impl Store {
         command_id: &str,
         now_ms: i64,
     ) -> Result<Option<BackgroundCommandRecord>> {
+        if let Some(there) = self.moved_command(command_id, Step::Stop).await? {
+            return Ok(there.and_then(|(record, changed)| changed.then_some(record)));
+        }
         let _here = self.change_in_main::<TaskTables>().await?;
         dispatch!(self, mark_background_command_stopping(command_id, now_ms))
     }
@@ -168,6 +226,13 @@ impl Store {
         &self,
         settle: SettleBackgroundCommand,
     ) -> Result<Option<BackgroundCommandRecord>> {
+        if self.stay::<TaskTables>().await?.home().is_some() {
+            ensure!(settle.state.is_terminal(), "this is not an end");
+            let id = settle.command_id.clone();
+            let step = Step::Settle(Box::new(settle));
+            let there = self.moved_command(&id, step).await?;
+            return Ok(there.flatten().map(|(record, _)| record));
+        }
         let _here = self.change_in_main::<TaskTables>().await?;
         ensure!(
             settle.state.is_terminal(),
@@ -181,6 +246,9 @@ impl Store {
         command_id: &str,
         now_ms: i64,
     ) -> Result<bool> {
+        if let Some(there) = self.moved_command(command_id, Step::Clean).await? {
+            return Ok(there.is_some_and(|(_, changed)| changed));
+        }
         let _here = self.change_in_main::<TaskTables>().await?;
         dispatch!(self, confirm_background_command_cleanup(command_id, now_ms))
     }

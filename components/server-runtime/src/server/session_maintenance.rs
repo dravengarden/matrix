@@ -34,9 +34,11 @@ pub struct Coordinator {
     /// The queues that session actors keep. Nothing sets it outside tests yet.
     pub actors: actor_queues::Source,
     /// The way to those actors for what clients ask.
-    pub commands: super::actor_commands::Source,
+    pub commands: std::sync::Arc<super::actor_commands::Source>,
     /// The way back to the Hub for what those actors cannot do.
     pub returns: super::session_actor::returning::Source,
+    /// Who the notices of replaced sessions go to.
+    pub handoffs: super::session_context::passing::Handoffs,
 }
 
 impl Coordinator {

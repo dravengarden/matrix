@@ -18,8 +18,12 @@ pub(in crate::server) mod tests;
 /// How the Controller reaches the actors of sessions.
 pub trait Desk {
     /// `None` for a command that the session has already taken.
-    async fn give(&self, session: &str, command: Command) -> Result<Option<Answer>>;
-    async fn look(&self, session: &str, items: Look) -> Result<Seen>;
+    fn give(
+        &self,
+        session: &str,
+        command: Command,
+    ) -> impl Future<Output = Result<Option<Answer>>> + Send;
+    fn look(&self, session: &str, items: Look) -> impl Future<Output = Result<Seen>> + Send;
 }
 
 /// What a session said about itself when it granted a lease.
@@ -41,7 +45,11 @@ pub enum Admitted<T> {
     Ready(T),
     /// Nothing is recorded under this work.
     NotRecorded(T),
-    Refused(Refusal),
+    Refused {
+        /// Which of the holders.
+        holder: usize,
+        reason: Refusal,
+    },
     /// Recorded too late: a session has given the lease up. The row must end
     /// without starting anything.
     TooLate(T),
@@ -78,7 +86,7 @@ pub async fn admit<T>(
                 });
                 continue;
             }
-            Ok(Some(Answer::Refused { reason })) => Ok(Admitted::Refused(reason)),
+            Ok(Some(Answer::Refused { reason })) => Ok(Admitted::Refused { holder: at, reason }),
             Ok(other) => Err(unexpected("lease", other)),
             Err(error) => Err(error),
         };

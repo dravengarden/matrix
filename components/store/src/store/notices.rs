@@ -3,8 +3,11 @@
 //! hands a notice over once, and settles its row by the session's answer and
 //! the transcript. Nothing in production uses this yet.
 mod conversation;
+pub mod follow;
+pub mod handoffs;
 pub mod ledger;
 pub mod moving;
+pub mod new_work;
 mod place;
 pub mod reads;
 pub mod rules;
