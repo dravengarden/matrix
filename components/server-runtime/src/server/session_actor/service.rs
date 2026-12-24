@@ -15,7 +15,7 @@ use super::{
     evidence::{Evidence, Sources},
     give,
     import::{Stays, moves::Moves},
-    queue::Queues,
+    queue::{Queues, now_ms},
     reports::Reports,
 };
 use crate::{
@@ -111,8 +111,10 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Service<B, E> {
                 again: false,
             };
             let op = format!("after_hold/{request}");
-            let at = request.parse().unwrap_or_default();
-            let paused = give(&self.host, &self.scope, &session, (&op, at), &command).await;
+            // Not when the person asked: the ledger refuses a command that is a month
+            // old, and a session may be held for longer.
+            let op = (op.as_str(), now_ms());
+            let paused = give(&self.host, &self.scope, &session, op, &command).await;
             if let Err(error) = paused {
                 let error = format!("{error:#}");
                 tracing::error!(session, error, "an actor could not pause");
