@@ -31,12 +31,14 @@ use crate::{
     prompt_origin::{DeliveryOrigin, PromptDispatchRecord, RequestCaller},
     remote_runtime::RemoteRuntime,
     runtime_router::RuntimeRouter,
+    serve_args::ServeArgs,
     server::{
         background_jobs,
         peer_notices::tests::worker,
         principal::tests::store,
         restore_hub_from_store,
         session_actor::{Command, SessionActor, reports::Reports, sought},
+        startup_restore::{locate_moved, locate_records},
     },
     session_import::StoredSession,
     store::Store,
@@ -65,6 +67,20 @@ pub(super) struct Desk {
 fn ledger_in(copy: &Path) -> Option<PathBuf> {
     let home = copy.join("ledger");
     home.join("home.sqlite3").exists().then_some(home)
+}
+
+/// Where everything is that moved to the ledger, as a start finds it out before the
+/// Hub reads anything. Without a ledger it is lost.
+async fn locate(store: &Store, copy: &Path) {
+    let mut args = ServeArgs::test_plugin_check(&copy.join("data"));
+    if let Some(home) = ledger_in(copy) {
+        store.locate_transcripts(home.clone()).await.unwrap();
+        let config = copy.join("home.json");
+        std::fs::write(&config, json!({"state_dir": home}).to_string()).unwrap();
+        args.home_admission_config = Some(config);
+    }
+    locate_moved(&args, store).await.unwrap();
+    locate_records(&args, store).await.unwrap();
 }
 
 /// A Hub whose changes are stored.
@@ -129,9 +145,7 @@ impl Desk {
         let dir = tempfile::tempdir_in(copy).unwrap();
         let ledger = ledger_in(copy);
         let store = store(copy).await;
-        if let Some(home) = &ledger {
-            store.locate_transcripts(home.clone()).await.unwrap();
-        }
+        locate(&store, copy).await;
         let mut desk = Self::open(store, dir).await;
         desk.ledger_copy = ledger;
         restore_hub_from_store(&desk.store, &desk.hub)
@@ -148,11 +162,9 @@ impl Desk {
         let clock = Instant::now();
         let store = store(copy).await;
         store.runs_session_actors();
-        if let Some(home) = &self.ledger_copy {
-            store.locate_transcripts(home.clone()).await.unwrap();
-        }
         let home = self.dir.path().join("home");
         store.settle_session_marks(Some(home)).await.unwrap();
+        locate(&store, copy).await;
         let (stop, stopped) = watch::channel(false);
         let (hub, writer) = hub_of(&store, stopped);
         restore_hub_from_store(&store, &hub).await.unwrap();

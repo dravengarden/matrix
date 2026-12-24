@@ -4,7 +4,10 @@
 //!
 //! A transcript that is in the ledger already is read from the copy of it. The
 //! others are written as if they had moved.
-use std::{collections::BTreeMap, path::Path, time::Instant};
+use std::{collections::BTreeMap, panic::AssertUnwindSafe, path::Path, sync::Arc, time::Instant};
+
+use futures::FutureExt as _;
+use parking_lot::Mutex;
 
 use super::{tests::*, *};
 use crate::{
@@ -448,10 +451,31 @@ pub(in crate::server) async fn rehearse_copy(copy: &Path) -> Report {
     report
 }
 
+/// Where this process broke off first: the file, spelled as the report allows it, and
+/// the line. The message could have something of a session.
+fn first_panic() -> Arc<Mutex<BTreeMap<String, BTreeMap<String, u32>>>> {
+    let broken = Arc::new(Mutex::new(BTreeMap::new()));
+    let first = Arc::clone(&broken);
+    std::panic::set_hook(Box::new(move |panic| {
+        let mut first = first.lock();
+        if let (true, Some(at)) = (first.is_empty(), panic.location()) {
+            let line = BTreeMap::from([(plain(at.file()), at.line())]);
+            first.insert("broke_off_at_line".to_owned(), line);
+        }
+    }));
+    broken
+}
+
 #[tokio::test]
 async fn every_session_of_a_store_goes_out_and_in_again() {
     let report = if let Some(dir) = std::env::var_os(COPY) {
-        rehearse_copy(Path::new(&dir)).await
+        let broken = first_panic();
+        let run = AssertUnwindSafe(rehearse_copy(Path::new(&dir)));
+        let Ok(report) = run.catch_unwind().await else {
+            println!("{}", serde_json::to_string_pretty(&*broken.lock()).unwrap());
+            panic!("the report says where it broke off");
+        };
+        report
     } else {
         let mut desk = Desk::new(full()).await;
         for (id, provider) in [("sess-2", "claude-code"), ("sess-3", "codex")] {
