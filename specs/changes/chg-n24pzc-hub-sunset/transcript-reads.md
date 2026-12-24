@@ -42,6 +42,28 @@ decision got no answer in three seconds, or several sessions failed in a row. A
 session that is not idle, or whose worker has said nothing since the Controller
 started, stays and is counted. Nothing is sent to a worker for this.
 
+**Sessions that stay.** A session that cannot move now is skipped. That is no failure,
+does not end the run and does not count towards `--count`, which goes on to the next
+one. The status has the number for each reason in `waits`, and every such session with
+its reason in `left`. The list is that of the latest run and is gone after a restart of
+the Controller. Nothing is retried by itself: the same command again takes up what
+is left, and a session that has moved already is only counted in `already` when it is
+named.
+
+| Reason | What it is waiting for |
+| --- | --- |
+| `busy`, `background_work` | The end of the turn, the prompts in its queue, a permission, or work in the background |
+| `worker_position_unknown` | The next output of its worker. That comes with the next prompt that a person sends; none is sent for this. Or its worker ends |
+| `machine_not_connected` | Its Machine. A session without a worker needs it too |
+| `output_not_stored`, `output_unresolved`, `rows_not_stored` | The Store, or the Machine, to catch up |
+| `changing` | A Clear, a deletion, a fork or a change of the agent |
+| `too_slow`, `too_much_output` | A quieter moment |
+| `history_unavailable`, `rows_lost` | A restart of the Controller |
+| `no_session` | Nothing. It is in the Trash, and stays where it is until the purge |
+
+On the way back a worker whose position the Controller does not know is no obstacle,
+because the ledger has it.
+
 With 68 MB in a debug build and a fake Machine the gate was held for 36 to 106 ms on
 the way in and 149 to 401 ms on the way back, which reads all rows again.
 
@@ -197,8 +219,15 @@ Move nothing more, and find out why, when one of these is seen:
 
 ### The way back
 
-`transcript-moves --to main --session ID` for one session, or `--count N`. It needs
-neither the format in `WRITES` nor the floor, takes the new rows along, and has the same
+| What | Command |
+| --- | --- |
+| One session | `matrix operator transcript-moves --to main --session ID` |
+| Some | The same with `--session` more than once |
+| All | `matrix operator transcript-moves --to main --count 100000`, again until `in_home` no longer falls |
+
+`in_home` in the status says how many are still in the ledger, and `left` which of them
+stayed and why. The run is as slow and stops for the same reasons as the way in: about
+half an hour for all of Codex. It needs neither the format in `WRITES` nor the floor, takes the new rows along, and has the same
 limits on its pauses. It is refused for a session that is held or busy. The floor stays
 at 6, so the release that a rollback selects reads what is still in the ledger.
 

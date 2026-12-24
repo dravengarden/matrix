@@ -372,6 +372,7 @@ impl Server {
             request_hash: "hash".into(),
             mutation,
             origin: Some(Origin::default()),
+            folders: Vec::new(),
         };
         let (named, _kept) = self.home.service.drafts.put(draft).unwrap();
         let begin = Command::ArchiveDraft {

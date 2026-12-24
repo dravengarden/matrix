@@ -237,6 +237,9 @@ export interface SessionMeta extends AgentBinding {
   sidebar_parent_id?: string;
   /** Explicit Trash root of this still-trashed batch member. */
   trashed_with?: string;
+  /** After a restore from backups only one copy had it in Trash. Nothing
+   *  deletes it until it is restored. */
+  trash_kept?: boolean;
   parent_relation?: "delegation" | "spawned";
   delegation_task_id?: string;
   /** A delegated/spawned child crashed before its first turn. */

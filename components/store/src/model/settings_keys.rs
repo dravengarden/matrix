@@ -96,6 +96,9 @@ pub const SESSION_SIDEBAR_DETACHED_PREFIX: &str = "session_sidebar_detached:";
 /// Explicit cascade Trash membership for a trashed ordinary descendant; the
 /// child id follows. The value names its root and Trash epoch.
 pub const SESSION_TRASHED_WITH_PREFIX: &str = "session_trashed_with:";
+/// Only one side had this session in the Trash after a restore from backups, so
+/// nothing deletes it; its id follows. The value names the Trash epoch.
+pub const SESSION_TRASH_KEPT_PREFIX: &str = "session_trash_kept:";
 /// Exclusive event sequence through which a failed launch observed no turn.
 pub const SESSION_STARTUP_HISTORY_PREFIX: &str = "session_startup_history:";
 /// Initial peer failure notice to check before retiring an unused child.
@@ -223,6 +226,7 @@ pub const SESSION_STATE_PREFIXES: &[&str] = &[
     DELEGATION_TASK_PREFIX,
     SESSION_SIDEBAR_DETACHED_PREFIX,
     SESSION_TRASHED_WITH_PREFIX,
+    SESSION_TRASH_KEPT_PREFIX,
     SESSION_STARTUP_HISTORY_PREFIX,
     SESSION_STARTUP_CLEANUP_PREFIX,
     SESSION_TURN_GRANTS_PREFIX,
@@ -285,6 +289,7 @@ pub fn is_persisted_setting_key(key: &str) -> bool {
             DELEGATION_TASK_PREFIX,
             SESSION_SIDEBAR_DETACHED_PREFIX,
             SESSION_TRASHED_WITH_PREFIX,
+            SESSION_TRASH_KEPT_PREFIX,
             SESSION_STARTUP_HISTORY_PREFIX,
             SESSION_STARTUP_CLEANUP_PREFIX,
             SESSION_TURN_GRANTS_PREFIX,
@@ -361,6 +366,7 @@ pub fn examples() -> Vec<String> {
         format!("{DELEGATION_TASK_PREFIX}sess-1"),
         format!("{SESSION_SIDEBAR_DETACHED_PREFIX}sess-1"),
         format!("{SESSION_TRASHED_WITH_PREFIX}sess-1"),
+        format!("{SESSION_TRASH_KEPT_PREFIX}sess-1"),
         format!("{SESSION_STARTUP_HISTORY_PREFIX}sess-1"),
         format!("{SESSION_STARTUP_CLEANUP_PREFIX}sess-1"),
         format!("{SESSION_TURN_GRANTS_PREFIX}sess-1"),
@@ -414,6 +420,7 @@ mod tests {
             DELEGATION_TASK_PREFIX,
             SESSION_SIDEBAR_DETACHED_PREFIX,
             SESSION_TRASHED_WITH_PREFIX,
+            SESSION_TRASH_KEPT_PREFIX,
             SESSION_STARTUP_HISTORY_PREFIX,
             SESSION_STARTUP_CLEANUP_PREFIX,
             SESSION_TURN_GRANTS_PREFIX,

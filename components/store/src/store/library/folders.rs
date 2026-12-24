@@ -1,5 +1,5 @@
-//! Folders and the places of sessions in the Home ledger. Nothing uses them
-//! yet. The rules are those of [`SessionFolders`], which the Hub uses too.
+//! Folders and the places of sessions in the Home ledger. The rules are those
+//! of [`SessionFolders`], which the Hub uses too.
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Result, ensure};
@@ -102,26 +102,41 @@ pub fn read(db: &Connection) -> Result<Contents> {
     Ok(Contents { folders, places })
 }
 
+impl Folder {
+    fn parsed(self) -> Result<SessionFolder> {
+        SessionFolderRow {
+            id: self.id,
+            owner_user_id: self.owner_user_id,
+            name: self.name,
+            parent_id: self.parent_id,
+            project: self.project,
+            position: self.position,
+            defaults_json: self.defaults_json,
+            trashed_at_ms: self.trashed_at_ms,
+        }
+        .into_folder()
+    }
+}
+
 impl Contents {
+    /// The folders in the order in which the main Store lists them.
+    ///
+    /// # Errors
+    /// When the defaults of a folder are not readable.
+    pub fn in_order(mut self) -> Result<Vec<SessionFolder>> {
+        self.folders.sort_by(|a, b| {
+            (a.position, a.created_at_ms, &a.id).cmp(&(b.position, b.created_at_ms, &b.id))
+        });
+        self.folders.into_iter().map(Folder::parsed).collect()
+    }
+
     /// What the rules work on.
     ///
     /// # Errors
     /// When the defaults of a folder are not readable.
     pub fn tree(self) -> Result<SessionFolders> {
         let mut tree = SessionFolders::default();
-        let folders = self.folders.into_iter().map(|row| {
-            SessionFolderRow {
-                id: row.id,
-                owner_user_id: row.owner_user_id,
-                name: row.name,
-                parent_id: row.parent_id,
-                project: row.project,
-                position: row.position,
-                defaults_json: row.defaults_json,
-                trashed_at_ms: row.trashed_at_ms,
-            }
-            .into_folder()
-        });
+        let folders = self.folders.into_iter().map(Folder::parsed);
         tree.set_folders(folders.collect::<Result<_>>()?);
         for (session, folder) in self.places {
             tree.restore_placement(session, folder);
@@ -235,6 +250,19 @@ pub fn decide(mut tree: SessionFolders, change: &Change) -> Result<Written> {
 }
 
 impl Written {
+    /// What the Hub has decided already.
+    #[must_use]
+    pub const fn decided(
+        owners: Vec<(Option<String>, Vec<SessionFolder>)>,
+        places: Vec<(String, Option<String>)>,
+    ) -> Self {
+        Self {
+            owners,
+            folders: Vec::new(),
+            places,
+        }
+    }
+
     /// All folders of each owner who has another one than `before`, and of
     /// `replaced` in any case.
     pub(super) fn changed(

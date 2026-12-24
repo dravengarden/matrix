@@ -50,6 +50,13 @@ struct Failure {
     error: String,
 }
 
+/// A session that stays for now.
+#[derive(Debug, Clone, Serialize)]
+struct Left {
+    session_id: String,
+    reason: &'static str,
+}
+
 /// What a run did so far.
 #[derive(Debug, Clone, Serialize)]
 struct Run {
@@ -64,6 +71,8 @@ struct Run {
     already: usize,
     /// How many sessions stay for now, for each reason.
     waits: BTreeMap<&'static str, usize>,
+    /// Each of them. A new run tries them again.
+    left: Vec<Left>,
     failed: usize,
     failures: Vec<Failure>,
     /// The longest pause of a session, moved or not.
@@ -85,6 +94,7 @@ impl Run {
             rows: 0,
             already: 0,
             waits: BTreeMap::new(),
+            left: Vec::new(),
             failed: 0,
             failures: Vec::new(),
             longest_gate_ms: 0,
@@ -324,7 +334,11 @@ impl Shared {
                 run.gated.push(gated.as_millis());
             }
             Outcome::Already => run.already += 1,
-            Outcome::Waits(reason) => *run.waits.entry(reason).or_default() += 1,
+            Outcome::Waits(reason) => {
+                *run.waits.entry(reason).or_default() += 1;
+                let session_id = id.to_owned();
+                run.left.push(Left { session_id, reason });
+            }
         });
     }
 

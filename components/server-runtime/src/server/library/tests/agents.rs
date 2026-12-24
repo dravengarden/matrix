@@ -4,11 +4,7 @@ use std::os::unix::process::ExitStatusExt as _;
 use ::futures::future::BoxFuture;
 use tokio::sync::oneshot;
 
-use super::{
-    super::agent_folders::{AgentFolders, Change},
-    folders::{import, ledger_folders},
-    *,
-};
+use super::{folders::ledger_folders, *};
 use crate::{
     server::catalog::tests::served::{move_to_home, started},
     store::{
@@ -17,6 +13,7 @@ use crate::{
             sequence::{self, OWNERS},
         },
         library::{
+            agent_folders::Change,
             agents::{self, Answer, Request, Step},
             folders::{self as rows, Folder, Refused},
             removal,
@@ -79,7 +76,6 @@ struct Home {
     store: Store,
     source: String,
     home: OpenedHomeAdmission,
-    folders: AgentFolders,
 }
 
 /// The Agent that a request asks for.
@@ -100,15 +96,11 @@ fn new(id: &str, operation: &str, digest: &str, chosen: &[&str]) -> New {
     }
 }
 
-async fn replace(
-    store: &Store,
-    source: &str,
-    new: &New,
-    inputs: &Inputs,
-    held: Option<&Folders>,
-) -> Result<Value> {
+async fn replace(store: &Store, source: &str, new: &New, inputs: &Inputs) -> Result<Value> {
     let definition = definition("new");
-    let slug = store.proposed_slug(OWNER, None, &definition).await?;
+    // A repeat finds its receipt; there is no free name for the same Agent.
+    let slug = store.proposed_slug(OWNER, None, &definition).await;
+    let slug = slug.unwrap_or_else(|_| "taken".into());
     let selected = Selection {
         folders: new.chosen.clone(),
         ..Default::default()
@@ -127,7 +119,6 @@ async fn replace(
         definition: &definition,
         private: &[],
         staged: &[],
-        held,
     };
     store.replace_agent(replacement).await
 }
@@ -140,46 +131,52 @@ impl Home {
         if catalog {
             move_to_home(dir, &store, &home).await;
         }
-        import(&store, &home).await;
-        store.fence_library().await.unwrap();
-        Self::with(dir, store, source, home).await
+        Self::moved(dir, store, source, home).await
     }
 
-    async fn with(dir: &Path, store: Store, source: String, home: OpenedHomeAdmission) -> Self {
+    async fn moved(dir: &Path, store: Store, source: String, home: OpenedHomeAdmission) -> Self {
         let ledger = home.service.ledger().await.unwrap();
-        let folders = AgentFolders::new(commands(&home.service), store.clone(), ledger);
+        let floor = floor_of(dir, ledger_format::LIBRARY);
+        let library = commands(&home.service);
+        store
+            .move_library_contents_for_test(&state(dir), &ledger, &floor, library)
+            .await
+            .unwrap();
         Self {
             dir: dir.into(),
             store,
             source,
             home,
-            folders,
         }
     }
 
     async fn open(dir: &Path, source: &str) -> Self {
         let store = store(dir).await;
         let home = started(dir, &store).await;
-        Self::with(dir, store, source.into(), home).await
+        // Like a start, up to the sweep.
+        store.locate_library(Some(state(dir)), None).await.unwrap();
+        let ledger = home.service.ledger().await.unwrap();
+        let library = commands(&home.service);
+        store.connect_library(&ledger, library).await.unwrap();
+        Self {
+            dir: dir.into(),
+            store,
+            source: source.into(),
+            home,
+        }
     }
 
     async fn close(self) -> (PathBuf, String) {
         let runtime = Arc::downgrade(&self.home.runtime().unwrap());
         self.home.shutdown().await.unwrap();
-        drop((self.folders, self.store, self.home));
+        drop((self.store, self.home));
         gone(&runtime).await;
         (self.dir, self.source)
     }
 
     /// What the user has seen before.
     async fn inputs(&self) -> Inputs {
-        let ledger = self.home.service.ledger().await.unwrap();
-        let source = self.source.clone();
-        let using = ledger.read(|db| agents::using(db, OWNER, &source, false));
-        let using = using.unwrap();
-        let inputs = self
-            .store
-            .replacement_inputs_with(OWNER, &self.source, ACCOUNT, Some(&using));
+        let inputs = self.store.replacement_inputs(OWNER, &self.source, ACCOUNT);
         inputs.await.unwrap()
     }
 
@@ -196,25 +193,35 @@ impl Home {
         }
     }
 
-    fn earlier(&self, new: &New) -> impl Future<Output = Result<Option<Value>>> + use<> {
-        let (store, new) = (self.store.clone(), new.clone());
-        async move {
-            let receipt = store.replacement_receipt(OWNER, &new.operation, &new.digest);
-            receipt.await
-        }
-    }
-
-    /// Like the later route.
     async fn replace(&self, new: &New) -> Result<Value> {
         let inputs = self.inputs().await;
-        let change = self.change(new, &inputs);
-        let asked = new.clone();
-        let (store, source, new) = (self.store.clone(), self.source.clone(), new.clone());
-        let decide = move |held: Folders| async move {
-            replace(&store, &source, &new, &inputs, Some(&held)).await
+        replace(&self.store, &self.source, new, &inputs).await
+    }
+
+    /// One whose decision the test makes.
+    async fn run<F>(
+        &self,
+        change: Change,
+        decide: impl FnOnce(Folders) -> F + Send,
+    ) -> Result<Value>
+    where
+        F: Future<Output = Result<Value>> + Send,
+    {
+        let library = self.store.library_writer().await.unwrap().unwrap();
+        let earlier = async { Ok(None) };
+        self.store
+            .with_held_folders(&library, change, earlier, decide)
+            .await
+    }
+
+    async fn released(&self) {
+        let released = async {
+            while self.held().await {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
         };
-        let earlier = self.earlier(&asked);
-        self.folders.run(change, earlier, decide).await
+        let limit = Duration::from_secs(10);
+        tokio::time::timeout(limit, released).await.unwrap();
     }
 
     async fn rows(&self) -> Vec<Folder> {
@@ -258,7 +265,7 @@ async fn a_replacement_changes_the_same_folders_as_today() {
     let new = new("agt-new", "op", "digest", &["one"]);
     let inputs = store.replacement_inputs(OWNER, &source, ACCOUNT).await;
     let inputs = inputs.unwrap();
-    let receipt = replace(&store, &source, &new, &inputs, None).await.unwrap();
+    let receipt = replace(&store, &source, &new, &inputs).await.unwrap();
     let theirs = store.main_folders().await.unwrap().folders;
 
     for catalog in [false, true] {
@@ -282,7 +289,7 @@ async fn a_replacement_changes_the_same_folders_as_today() {
         // The copy of the catalog is complete, and nothing is owed.
         let (dir, source) = home.close().await;
         let home = Home::open(&dir, &source).await;
-        home.folders.resume().await.unwrap();
+        home.store.resume_agent_changes().await.unwrap();
         assert_eq!(home.agent_of("one").await, "agt-new");
         assert!(home.store.agent(OWNER, "agt-new").await.unwrap().is_some());
         home.close().await;
@@ -320,7 +327,7 @@ async fn an_operation_id_stands_for_one_request() {
     assert_eq!(ask(hold(&other)).await, Answer::Conflict);
     assert!(home.held().await);
     // It was not decided, so its ID is not used up.
-    home.folders.resume().await.unwrap();
+    home.store.resume_agent_changes().await.unwrap();
     assert!(!home.held().await);
     assert_eq!(home.rows().await, before);
 
@@ -358,20 +365,17 @@ async fn a_refused_replacement_changes_no_folder_and_can_be_tried_again() {
         home.change(&other, &home.inputs().await),
     ] {
         let decide = |_: Folders| -> BoxFuture<'static, Result<Value>> { panic!("it was decided") };
-        let refused = home.folders.run(change, home.earlier(&new), decide).await;
-        assert_eq!(reason(refused), "agent_conflict");
+        assert_eq!(reason(home.run(change, decide).await), "agent_conflict");
         assert!(!home.held().await);
+    }
+    for (new, inputs) in [(&new, &stale), (&other, &home.inputs().await)] {
+        let refused = replace(&home.store, &home.source, new, inputs).await;
+        assert_eq!(reason(refused), "agent_conflict");
     }
     // The main Store refuses what else the user has not seen.
     stale.folders = home.inputs().await.folders;
     stale.registry += 1;
-    let change = home.change(&new, &stale);
-    let (store, source, asked) = (home.store.clone(), home.source.clone(), new.clone());
-    let decide = move |held: Folders| async move {
-        replace(&store, &source, &asked, &stale, Some(&held)).await
-    };
-    let earlier = home.earlier(&new);
-    let refused = home.folders.run(change, earlier, decide).await;
+    let refused = replace(&home.store, &home.source, &new, &stale).await;
     assert_eq!(reason(refused), "agent_conflict");
     assert_eq!(home.rows().await, before);
     assert!(!home.held().await);
@@ -381,48 +385,98 @@ async fn a_refused_replacement_changes_no_folder_and_can_be_tried_again() {
     home.close().await;
 }
 
-/// The request goes away, or the start's sweep comes, while the Agent is not
-/// decided yet.
+/// The sweep comes while the Agent is not decided yet, or the request goes away.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_live_replacement_is_never_ended_by_another() {
-    for commits in [true, false] {
+    for leaves in [false, true] {
         let dir = tempfile::tempdir().unwrap();
-        let home = Home::new(dir.path(), false).await;
+        let home = Arc::new(Home::new(dir.path(), false).await);
         let new = new("agt-new", "op", "digest", &["one", "two"]);
-        let inputs = home.inputs().await;
-        let change = home.change(&new, &inputs);
-        let (store, source) = (home.store.clone(), home.source.clone());
         let (begin, begun) = oneshot::channel();
         let (go, wait) = oneshot::channel();
-        let decide = move |held: Folders| async move {
-            begin.send(()).unwrap();
-            wait.await.unwrap();
-            ensure!(commits, "the main Store refuses it");
-            replace(&store, &source, &new, &inputs, Some(&held)).await
-        };
-        let folders = home.folders.clone();
-        let earlier = async { Ok(None) };
-        let request = tokio::spawn(async move { folders.run(change, earlier, decide).await });
+        let request = tokio::spawn({
+            let home = Arc::clone(&home);
+            async move {
+                let change = home.change(&new, &home.inputs().await);
+                let decide = async |_: Folders| {
+                    begin.send(()).unwrap();
+                    wait.await.unwrap();
+                    bail!("the main Store refuses it")
+                };
+                home.run(change, decide).await
+            }
+        });
         begun.await.unwrap();
-        request.abort();
-        assert!(request.await.unwrap_err().is_cancelled());
-
-        let folders = home.folders.clone();
-        let sweep = tokio::spawn(async move { folders.resume().await });
+        let store = home.store.clone();
+        let sweep = tokio::spawn(async move { store.resume_agent_changes().await });
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(!sweep.is_finished());
         assert!(home.held().await);
         let refused = home.rename().await.unwrap_err();
         assert!(refused.is::<Refused>(), "{refused:#}");
-        go.send(()).unwrap();
+        if leaves {
+            request.abort();
+            assert!(request.await.unwrap_err().is_cancelled());
+        } else {
+            go.send(()).unwrap();
+            assert_eq!(reason(request.await.unwrap()), "the main Store refuses it");
+        }
         sweep.await.unwrap().unwrap();
         assert!(!home.held().await);
-        let agent = if commits { "agt-new" } else { &home.source };
-        assert_eq!(home.agent_of("one").await, agent);
-        assert_eq!(home.agent_of("two").await, agent);
+        assert_eq!(home.agent_of("one").await, home.source);
+        home.rename().await.unwrap();
+        Arc::into_inner(home).unwrap().close().await;
+    }
+}
+
+/// Wherever the request goes away, the folders are soon free, and they agree
+/// with the Agent. Nobody asks for that.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_that_goes_away_leaves_nothing_held() {
+    for catalog in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::new(dir.path(), catalog).await;
+        let mut agent = home.source.clone();
+        let mut decided = 0;
+        for wait in 0..40 {
+            let id = format!("agt-{wait}");
+            let new = new(&id, &format!("op-{wait}"), "digest", &["one"]);
+            let inputs = home.store.replacement_inputs(OWNER, &agent, ACCOUNT);
+            let inputs = inputs.await.unwrap();
+            let replaced = replace(&home.store, &agent, &new, &inputs);
+            let _ = tokio::time::timeout(Duration::from_millis(wait), replaced).await;
+            // One that has not held anything yet ends at once.
+            home.store.resume_agent_changes().await.unwrap();
+            home.released().await;
+            let made = home.store.agent(OWNER, &id).await.unwrap().is_some();
+            if made {
+                decided += 1;
+                agent = id;
+            }
+            assert_eq!(home.agent_of("one").await, agent, "{catalog} {wait}");
+            if made {
+                break;
+            }
+        }
+        println!("decided: {decided}");
         home.rename().await.unwrap();
         home.close().await;
     }
+}
+
+/// The approval of the user is such a value: only its own task has it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replacement_keeps_the_approval_of_its_request() {
+    tokio::task_local! { static APPROVAL: u8; }
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::new(dir.path(), false).await;
+    let new = new("agt-new", "op", "digest", &["one"]);
+    let change = home.change(&new, &home.inputs().await);
+    let decide = async |_: Folders| Ok(json!(APPROVAL.try_with(|approval| *approval)?));
+    let asked = APPROVAL.scope(7, home.run(change, decide));
+    assert_eq!(asked.await.unwrap(), json!(7));
+    assert!(!home.held().await);
+    home.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -490,34 +544,12 @@ async fn only_an_agent_without_folders_is_archived() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::new(dir.path(), catalog).await;
         let archive = async |agent: &str| {
-            let (store, agent) = (home.store.clone(), agent.to_owned());
-            let change = Change {
-                owner: OWNER.into(),
-                operation: format!("agent-{agent}-2"),
-                digest: String::new(),
-                request: Request::Archive {
-                    agent: agent.clone(),
-                },
-            };
-            let decide = move |held: Folders| async move {
-                let head = store.agent(OWNER, &agent).await?.unwrap();
-                let archived = store.archive_held_agent(OWNER, &agent, 1, &head, &held);
-                archived.await
-            };
-            home.folders.run(change, async { Ok(None) }, decide).await
+            let head = home.store.agent(OWNER, agent).await?.unwrap();
+            let (name, old) = (&head.name, &head.definition);
+            home.store
+                .revise_agent(OWNER, agent, 1, name, old, true)
+                .await
         };
-        // Without the list the old rows would decide.
-        let head = home
-            .store
-            .agent(OWNER, &home.source)
-            .await
-            .unwrap()
-            .unwrap();
-        let (name, old) = (&head.name, &head.definition);
-        let stale = home
-            .store
-            .revise_agent(OWNER, &home.source, 1, name, old, true);
-        assert_eq!(reason(stale.await), "library_moved");
         assert_eq!(reason(archive(&home.source).await), "agent_in_use");
         home.replace(&new("agt-new", "op", "digest", &["one", "two"]))
             .await
@@ -536,17 +568,17 @@ async fn only_an_agent_without_folders_is_archived() {
     }
 }
 
-/// The library may only name the folders once it has them all.
+/// Also when this process has not looked where the folders are.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_list_of_the_library_counts_only_after_the_mark() {
+async fn the_old_rows_decide_nothing_after_the_mark() {
     let dir = tempfile::tempdir().unwrap();
     let (store, source) = seeded(dir.path()).await;
+    store.fence_library().await.unwrap();
     let head = store.agent(OWNER, &source).await.unwrap().unwrap();
-    let none = Folders::new();
-    let archived = store.archive_held_agent(OWNER, &source, 1, &head, &none);
-    assert_eq!(reason(archived.await), "library_not_moved");
-    let inputs = store.replacement_inputs_with(OWNER, &source, ACCOUNT, Some(&none));
-    assert_eq!(reason(inputs.await), "library_not_moved");
+    let archived = store.revise_agent(OWNER, &source, 1, &head.name, &head.definition, true);
+    assert_eq!(reason(archived.await), "library_moved");
+    let inputs = store.replacement_inputs(OWNER, &source, ACCOUNT);
+    assert_eq!(reason(inputs.await), "library_moved");
     let head = store.agent(OWNER, &source).await.unwrap().unwrap();
     assert!(!head.archived);
 }
@@ -562,15 +594,13 @@ async fn the_mark_waits_for_folders_that_a_replacement_owes() {
     let inputs = store.replacement_inputs(OWNER, &source, ACCOUNT).await;
     let inputs = inputs.unwrap();
     let before = store.main_folders().await.unwrap();
-    let cut = replace(&store, &source, &first, &inputs, None);
+    let cut = replace(&store, &source, &first, &inputs);
     let cut = failing_at("before the main commit", cut).await;
     assert!(cut.is_err());
     assert_eq!(store.main_folders().await.unwrap(), before);
 
-    store.fence_library().await.unwrap();
-    assert_ne!(store.main_folders().await.unwrap(), before);
-    import(&store, &home).await;
-    let home = Home::with(dir.path(), store, source, home).await;
+    let home = Home::moved(dir.path(), store, source, home).await;
+    assert_ne!(home.store.main_folders().await.unwrap(), before);
     assert_eq!(home.agent_of("one").await, "agt-new");
     assert_eq!(home.agent_of("two").await, home.source);
 
@@ -593,7 +623,7 @@ async fn an_early_folder_gets_its_agent_once() {
     let dir = tempfile::tempdir().unwrap();
     let home = Home::new(dir.path(), false).await;
     let folder = format!("one-{}", OWNERS[1]);
-    let translate = |owner| home.folders.translate(owner, &folder, "agt-old");
+    let translate = |owner| home.store.translate_agent_folder(owner, &folder, "agt-old");
     assert!(translate(OWNER).await.is_err());
     assert!(translate(OWNERS[1]).await.unwrap());
     assert!(!translate(OWNERS[1]).await.unwrap());
@@ -643,7 +673,7 @@ async fn a_kill_leaves_agent_and_folders_in_agreement() {
         let home = Home::open(&dir, &source).await;
         assert!(home.held().await, "{point}");
         assert!(home.rename().await.is_err(), "{point}");
-        home.folders.resume().await.unwrap();
+        home.store.resume_agent_changes().await.unwrap();
         assert!(!home.held().await, "{point}");
         let decided = home.store.agent(OWNER, "agt-new").await.unwrap().is_some();
         assert_eq!(decided, point != "after the hold", "{catalog} {point}");

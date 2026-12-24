@@ -7,6 +7,7 @@ import { effectiveSessionFolder } from "./sessionFolders";
 import {
   buildTrashTree,
   DAY_MS,
+  emptiableTrash,
   folderDeletePlan,
   formatTrashRemaining,
   isPinnedTrashRefusal,
@@ -99,6 +100,22 @@ test("Trash keeps the deleted structure, newest entry first", () => {
     "trash:folder:bound@0",
   ]);
   assertEquals(TRASH_ROOT_KEY.startsWith("trash:"), true);
+});
+
+test("a kept session has no deadline, and Empty Trash leaves it with its folder", () => {
+  const trashed = [
+    session("b", { trashed_at_ms: 2_000, trash_kept: true }),
+    session("loose", { trashed_at_ms: 3_000 }),
+    session("early", { trashed_at_ms: 500, trash_kept: true }),
+  ];
+  const tree = buildTrashTree(trashed, value, [draft("d", "gone"), draft("e", "bound")], new Set(), 30);
+  assertEquals(tree.soonest, 1_000 + 30 * DAY_MS);
+  const goes = emptiableTrash(tree, value);
+  assertEquals(goes.sessions.map((item) => item.id), ["loose"]);
+  assertEquals(goes.folders.map((item) => item.id), ["bound"]);
+  assertEquals(goes.drafts.map((item) => item.id), ["e"]);
+  const none = buildTrashTree([session("loose", { trashed_at_ms: 3_000 })], value, [], new Set(), 30);
+  assertEquals(emptiableTrash(none, value), none);
 });
 
 test("deleting a folder plans every session and Draft below it", () => {

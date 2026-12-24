@@ -434,6 +434,8 @@ async fn a_run_moves_as_many_as_asked_and_takes_them_back() {
     moves.start(back).await.unwrap();
     let status = ended(&moves).await;
     assert_eq!(status["run"]["waits"]["busy"], 1, "{status}");
+    let left = serde_json::json!([{"session_id": OTHER, "reason": "busy"}]);
+    assert_eq!(status["run"]["left"], left, "{status}");
     assert_eq!(
         (&status["run"]["moved"], &status["in_home"]),
         (&1.into(), &1.into()),
