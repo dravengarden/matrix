@@ -2984,6 +2984,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_worker_of_a_cleared_conversation_is_not_replaced_without_a_workspace() {
+        let root = TestDir::new();
+        let source = root.path().join("columbus");
+        std::fs::create_dir_all(&source).expect("source");
+        let hub = Hub::new();
+        preparing_web_session(&hub, source.to_string_lossy().as_ref());
+        let status = hub.status("s");
+        let runtime = RemoteRuntime::for_test(hub.clone(), Vec::new());
+        runtime.cleared_worker_for_test("s");
+        let supervisor = remote_supervisor(hub.clone(), runtime.clone(), root.0.clone());
+
+        let prompt = AgentCommand::Prompt(vec![], Some("c".into()), None);
+        let sent = supervisor.send("s", prompt);
+        let woken = supervisor.wake_for_queued_prompt("s");
+        for refused in [sent, woken] {
+            let reason = refused.expect_err("a worker on the source checkout");
+            assert!(reason.contains("preparing the workspace"), "{reason}");
+        }
+        assert!(runtime.pending_for_test().is_empty());
+        assert_eq!(hub.status("s"), status);
+    }
+
+    #[tokio::test]
     async fn failed_workspace_preparation_never_launches_from_source_checkout() {
         // A Controller restart or Git timeout can end Machine preparation and
         // leave the session Crashed on the stable source root. Resume must not
