@@ -57,14 +57,17 @@ impl State {
     }
 
     /// Whether the head is an automatic prompt that waits because the session
-    /// failed again after an automatic restart ([`stop::Unasked::Held`]).
+    /// failed again after an automatic restart ([`stop::Unasked::Held`]). What
+    /// the owner asked for does not wait.
     #[must_use]
     pub fn holds_unasked_head(&self) -> bool {
         self.identity.counts_restarts
             && self.queue.first().is_some_and(|head| {
                 let cmid = head.cmid.as_deref().filter(|_| head.kind.unasked());
                 let unasked = |cmid| (self.stop).unasked(self.status, self.restart.as_ref(), cmid);
-                head.request.is_none() && cmid.map(unasked) == Some(stop::Unasked::Held)
+                let asked =
+                    head.request.is_some() && head.by.as_ref().is_some_and(Origin::is_owner);
+                !asked && cmid.map(unasked) == Some(stop::Unasked::Held)
             })
     }
 
@@ -151,6 +154,10 @@ impl Turn<'_> {
             self.events.push(Event::Duplicate { cmid });
             return Ok(());
         }
+        // A program's retry of a prompt that nobody asked for is a start as well.
+        if !by.is_owner() && !self.starts_unasked(new.kind, new.cmid.as_deref(), false) {
+            return Err(Refusal::StartsFail);
+        }
         let owner = origin.as_ref().is_some_and(Origin::is_owner) && by.is_owner();
         self.put(&new.id);
         let item = Item {
@@ -172,6 +179,9 @@ impl Turn<'_> {
         let (gate, queued) = (self.s.gate(self.facts.unread), self.s.queue_facts());
         let placed = queue::place(gate, queued, admission, || allowed);
         if placed == queue::Placement::Direct {
+            if !by.is_owner() {
+                self.starts_unasked(item.kind, item.cmid.as_deref(), true);
+            }
             self.send(item, by, true);
         } else {
             let id = item.id.clone();
@@ -308,6 +318,35 @@ impl Turn<'_> {
         }
     }
 
+    /// Whether `by`, who is not the owner, may not send the head now, a prompt
+    /// that nobody asked for: after a failure it is the one start, or it stays.
+    fn refuses_send_now(&self, by: &Origin) -> bool {
+        let Some(head) = self.s.queue.first() else {
+            return false;
+        };
+        let counts = !by.is_owner() && self.s.identity.counts_restarts && head.kind.unasked();
+        let Some(cmid) = head.cmid.as_deref().filter(|_| counts) else {
+            return false;
+        };
+        let restart = self.s.restart.as_ref();
+        match self.s.stop.unasked(self.s.status, restart, cmid) {
+            stop::Unasked::Free => false,
+            stop::Unasked::Counted => !self.facts.open || !self.head_may_leave(),
+            stop::Unasked::Held => true,
+        }
+    }
+
+    fn head_may_leave(&self) -> bool {
+        let Some(head) = self.s.queue.first() else {
+            return false;
+        };
+        let (gate, facts) = (self.s.gate(self.facts.unread), self.s.queue_facts());
+        let context = || self.facts.context.lets_go(head);
+        let steered = || self.s.is_steered(&head.id);
+        let asked = queue::Drain::Requested;
+        queue::drain(gate, facts, asked, true, context, steered) == queue::Decision::Dispatch
+    }
+
     /// Send a new item now, or queue it.
     pub(super) fn place(
         &mut self,
@@ -406,7 +445,12 @@ impl Turn<'_> {
         if !by.requested() && !person && self.s.waits_for_a_person() {
             return;
         }
-        if !by.requested() && !person && !self.starts_unasked(kind, cmid.as_deref(), true) {
+        // A repeated request is still the one of whoever asked.
+        let by_owner = match asked {
+            Some(asked) => asked.is_owner(),
+            None => by.requested() && head.by.as_ref().is_some_and(Origin::is_owner),
+        };
+        if !by_owner && !self.starts_unasked(kind, cmid.as_deref(), true) {
             return;
         }
         let mut item = self.s.queue.remove(0);
@@ -439,6 +483,9 @@ impl Turn<'_> {
         item.by = Some(by.clone());
         self.s.queue.insert(0, item);
         self.settle_requests();
+        if self.refuses_send_now(&by) {
+            return Err(Refusal::StartsFail);
+        }
         let requested = queue::Drain::Requested;
         self.drain(requested, true, Some(id), Some(&by), command);
         Ok(())

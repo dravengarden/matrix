@@ -200,11 +200,19 @@ impl Hub {
                 initiator: Some(initiator.clone()),
                 explicit: None,
             };
+            if duplicate.is_none() && self.refuses_start(s, row.cmid.as_deref(), &initiator) {
+                drop(sessions);
+                self.tell_prompt_kept(session_id, None);
+                return PromptAdmission::Rejected;
+            }
             if duplicate.is_some() {
                 // fall through to the addressed confirmation below
             } else if Self::placement(s, wired, true, true, false, || context_allows)
                 == queue::Placement::Direct
             {
+                if !initiator.is_owner() {
+                    self.start_unasked(s, row.cmid.as_deref(), true);
+                }
                 dispatch = Some(self.begin_direct_dispatch(session_id, s, row, true, initiator));
                 self.save_pending_locked(session_id, s, PendingSave::default());
             } else {
