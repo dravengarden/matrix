@@ -37,7 +37,6 @@ pub enum Refusal {
     AgentAdvance,
     Duplicate,
     ProviderTransition,
-    AccountStop,
     AutomationRun,
     WorktreeDeletion,
     /// Work that is open, by its kind.
@@ -85,7 +84,6 @@ impl Refusal {
             Self::AgentAdvance => "agent_advance",
             Self::Duplicate => "duplicate",
             Self::ProviderTransition => "provider_transition",
-            Self::AccountStop => "account_stop",
             Self::AutomationRun => "automation_run",
             Self::WorktreeDeletion => "worktree_deletion",
             Self::Work(_) => "work",
@@ -196,16 +194,10 @@ pub const TABLES: &[(&str, &str, Rows)] = {
         ("peer_watches", "sender", Work),
         ("peer_watches", "target", Work),
         ("prompt_dispatches", "session_id", Moves),
-        (
-            "provider_account_agent_stops",
-            "session_id",
-            Open(Refusal::AccountStop, "TRUE"),
-        ),
-        (
-            "provider_account_stops",
-            "session_id",
-            Open(Refusal::AccountStop, "TRUE"),
-        ),
+        // Kept for good as the proof that a worker of the account ended. Whether the
+        // account lets a prompt leave is asked again for each one.
+        ("provider_account_agent_stops", "session_id", Stays),
+        ("provider_account_stops", "session_id", Stays),
         (
             "provider_session_transitions",
             "session_id",
