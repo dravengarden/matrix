@@ -1,0 +1,49 @@
+//! What a start does with the calls that the last Controller left open.
+use std::{sync::Arc, time::Duration};
+
+use super::{AppState, Record, Store, ensure_runner};
+
+/// Remove restored queue rows whose call already ended or is unknown.
+/// Withdrawal before a terminal write is persisted best-effort, so a crash
+/// can restore such a row; no runner owns it, and it must never run.
+async fn withdraw_ended(state: &AppState, store: &Store) {
+    for (child, parent, call) in state.hub.queued_managed_calls() {
+        match store.managed_call(&parent, &call).await {
+            Ok(Some(record)) if !record.state.terminal() => {}
+            Ok(_) => {
+                let _ = state.hub.discard_managed_prompt(&child, &call);
+            }
+            // Unknown: keep it; the next start checks again.
+            Err(_) => {}
+        }
+    }
+}
+
+/// Resume every accepted, non-terminal call after a Controller start.
+pub fn recover(state: &Arc<AppState>) {
+    let state = Arc::clone(state);
+    tokio::spawn(async move {
+        let Some(store) = state.store.clone() else {
+            return;
+        };
+        // Before Machines reconnect, when no restored row can drain yet; and
+        // again once the Hub has surely restored every session.
+        withdraw_ended(&state, &store).await;
+        // Wait for Machines and restored Hub sessions before reading live children.
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        for record in open_calls(&state, &store).await {
+            ensure_runner(&state, &record);
+        }
+        super::super::notice_delivery::recover(&state, &store).await;
+    });
+}
+
+/// The calls that need a runner, once what earlier ones left is settled.
+async fn open_calls(state: &AppState, store: &Store) -> Vec<Record> {
+    withdraw_ended(state, store).await;
+    super::super::p10_gate::reconcile_recovered_calls(state, store).await;
+    store.active_managed_calls().await.unwrap_or_else(|error| {
+        tracing::warn!(%error, "managed call recovery unavailable");
+        Vec::new()
+    })
+}

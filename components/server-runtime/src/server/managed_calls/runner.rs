@@ -24,6 +24,7 @@ use crate::store::Store;
 mod configuration;
 mod lost_prompt;
 pub mod outcome;
+mod recovery;
 mod refused_child;
 mod registration;
 use refused_child::release_refused_child;
@@ -63,48 +64,6 @@ pub fn ensure_runner(state: &Arc<AppState>, record: &Record) {
         drive(&state, &parent, &call).await;
         state.managed_calls.runners.lock().remove(&call);
         state.managed_calls.notify();
-    });
-}
-
-/// Remove restored queue rows whose call already ended or is unknown.
-/// Withdrawal before a terminal write is persisted best-effort, so a crash
-/// can restore such a row; no runner owns it, and it must never run.
-async fn withdraw_ended(state: &AppState, store: &Store) {
-    for (child, parent, call) in state.hub.queued_managed_calls() {
-        match store.managed_call(&parent, &call).await {
-            Ok(Some(record)) if !record.state.terminal() => {}
-            Ok(_) => {
-                let _ = state.hub.discard_managed_prompt(&child, &call);
-            }
-            // Unknown: keep it; the next start checks again.
-            Err(_) => {}
-        }
-    }
-}
-
-/// Resume every accepted, non-terminal call after a Controller start.
-pub fn recover(state: &Arc<AppState>) {
-    let state = Arc::clone(state);
-    tokio::spawn(async move {
-        let Some(store) = state.store.clone() else {
-            return;
-        };
-        // Before Machines reconnect, when no restored row can drain yet; and
-        // again once the Hub has surely restored every session.
-        withdraw_ended(&state, &store).await;
-        // Wait for Machines and restored Hub sessions before reading live children.
-        tokio::time::sleep(Duration::from_secs(10)).await;
-        withdraw_ended(&state, &store).await;
-        super::p10_gate::reconcile_recovered_calls(&state, &store).await;
-        match store.active_managed_calls().await {
-            Ok(records) => {
-                for record in records {
-                    ensure_runner(&state, &record);
-                }
-            }
-            Err(error) => tracing::warn!(%error, "managed call recovery unavailable"),
-        }
-        super::notice_delivery::recover(&state, &store).await;
     });
 }
 
@@ -243,6 +202,67 @@ async fn ensure_call_tails(state: &AppState, parent: &str, child: &str) -> bool 
     true
 }
 
+/// What a runner does with the call as it is now.
+async fn next_step(
+    state: &Arc<AppState>,
+    store: &Store,
+    record: &Record,
+    follow: &mut lost_prompt::Follow,
+) -> Step {
+    if record.state.terminal() {
+        settle(state, record);
+        outcome::notify_parent(state, record).await;
+        return Step::Done;
+    }
+    let parent = record.placement.parent_session_id.as_str();
+    if !ensure_call_tails(state, parent, &record.child_session_id).await {
+        return Step::Wait(POLL);
+    }
+    // A deleted or closing parent stops its owned active calls.
+    if record.cancel_requested_at_ms.is_none()
+        && state
+            .hub
+            .session_info(parent)
+            .is_none_or(|info| info.meta.closing)
+    {
+        let requested = now_ms();
+        let cancelled = advance(state, store, record, |next| {
+            next.cancel_requested_at_ms = Some(requested);
+            if next.state == State::Queued {
+                next.state = State::Cancelled;
+            }
+        })
+        .await;
+        return if cancelled {
+            Step::Again
+        } else {
+            Step::Wait(POLL)
+        };
+    }
+    let step = async {
+        match record.state {
+            State::Queued => claim(state, store, record).await,
+            State::Starting => launch(state, store, record).await,
+            State::Running | State::WaitingInput | State::Stopping => {
+                observe(state, store, record, follow).await
+            }
+            State::Completed | State::Failed | State::Cancelled => Step::Done,
+        }
+    };
+    if matches!(record.state, State::Queued | State::Starting) {
+        match crate::server::agents::calls::restore(state, record).await {
+            Ok(Some(b)) => crate::server::agents::calls::TARGET.scope(b, step).await,
+            Ok(None) => step.await,
+            Err(_) => {
+                advance(state, store, record, fail("authentication_required", None)).await;
+                Step::Again
+            }
+        }
+    } else {
+        step.await
+    }
+}
+
 async fn drive(state: &Arc<AppState>, parent: &str, call: &str) {
     let Some(store) = state.store.clone() else {
         return;
@@ -265,64 +285,7 @@ async fn drive(state: &Arc<AppState>, parent: &str, call: &str) {
                 continue;
             }
         };
-        if record.state.terminal() {
-            settle(state, &record);
-            outcome::notify_parent(state, &record).await;
-            return;
-        }
-        if !ensure_call_tails(state, parent, &record.child_session_id).await {
-            tokio::time::sleep(POLL).await;
-            continue;
-        }
-        // A deleted or closing parent stops its owned active calls.
-        if record.cancel_requested_at_ms.is_none()
-            && state
-                .hub
-                .session_info(parent)
-                .is_none_or(|info| info.meta.closing)
-        {
-            let requested = now_ms();
-            let cancelled = advance(state, &store, &record, |next| {
-                next.cancel_requested_at_ms = Some(requested);
-                if next.state == State::Queued {
-                    next.state = State::Cancelled;
-                }
-            })
-            .await;
-            if !cancelled {
-                tokio::time::sleep(POLL).await;
-            }
-            continue;
-        }
-        let step = async {
-            match record.state {
-                State::Queued => claim(state, &store, &record).await,
-                State::Starting => launch(state, &store, &record).await,
-                State::Running | State::WaitingInput | State::Stopping => {
-                    observe(state, &store, &record, &mut follow).await
-                }
-                State::Completed | State::Failed | State::Cancelled => Step::Done,
-            }
-        };
-        let step = if matches!(record.state, State::Queued | State::Starting) {
-            match crate::server::agents::calls::restore(state, &record).await {
-                Ok(Some(b)) => crate::server::agents::calls::TARGET.scope(b, step).await,
-                Ok(None) => step.await,
-                Err(_) => {
-                    advance(
-                        state,
-                        &store,
-                        &record,
-                        fail("authentication_required", None),
-                    )
-                    .await;
-                    Step::Again
-                }
-            }
-        } else {
-            step.await
-        };
-        match step {
+        match next_step(state, &store, &record, &mut follow).await {
             Step::Again => {}
             Step::Wait(duration) => tokio::time::sleep(duration).await,
             Step::Done => return,
