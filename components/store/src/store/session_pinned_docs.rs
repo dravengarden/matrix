@@ -9,11 +9,18 @@ use std::ops::ControlFlow;
 use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 
+use self::{
+    home::{PinTables, count_of, doc_of},
+    rules::{Command, Snapshot},
+};
 use super::session_presence::Presence;
 use super::transcripts::{Find, Kind};
 use super::{NullableFieldUpdate, StorageBackend, Store};
+use crate::model::short_id;
 
+pub mod home;
 mod queries;
+pub mod rules;
 #[cfg(any(test, feature = "test-support"))]
 #[allow(clippy::unwrap_used)]
 pub mod sequence;
@@ -112,7 +119,7 @@ pub struct SessionDocSnapshot {
 
 /// Authoritative provenance of a live read. Refresh and Approve replace these
 /// fields together with the snapshot. The first known closing commit is sticky.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PinnedDocRevision {
     pub machine_id: Option<String>,
     pub branch: Option<String>,
@@ -125,7 +132,7 @@ pub struct PinnedDocRevision {
 /// Source and display metadata for a new presentation or an explicit update
 /// of an existing doc. Identity, origin session, placement and card linkage
 /// are managed separately from a presentation.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PinnedDocInput {
     pub presented_by: PinnedDocPresentedBy,
     pub source_kind: PinnedDocSourceKind,
@@ -146,7 +153,7 @@ pub struct PinnedDocInput {
 
 /// None (or Unchanged for nullable fields) leaves the existing value intact.
 /// A closing commit can be recorded, but a later patch cannot erase it.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PinnedDocPlacementUpdate {
     pub status: Option<PinnedDocStatus>,
     pub promoted_to_sidebar: Option<bool>,
@@ -159,7 +166,8 @@ pub struct PinnedDocPlacementUpdate {
 
 /// Admission/lookup failures are distinguishable from storage failures via
 /// `anyhow::Error::downcast_ref::<PinnedDocError>()`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PinnedDocError {
     /// Missing, deleted, or owned by another user.
     SessionNotFound,
@@ -239,6 +247,32 @@ impl Store {
         truncated: bool,
         now_ms: i64,
     ) -> Result<SessionPinnedDoc> {
+        let place = self.stay::<PinTables>().await?;
+        if let Some(home) = place.home() {
+            if self.session_presence(owner_user_id, session_id).await? != Presence::Live {
+                return Err(PinnedDocError::SessionNotFound.into());
+            }
+            let text = Snapshot::prepare(content, truncated);
+            let snapshot = text.meta(now_ms)?;
+            let present = |pins: &rules::Pins| {
+                let id = if let Some(id) = update_doc_id {
+                    id.to_owned()
+                } else {
+                    pins.check_active_slot(session_id)?;
+                    short_id::mint_m("doc")
+                };
+                Ok(Command::PinPresent {
+                    id,
+                    is_new: update_doc_id.is_none(),
+                    session: session_id.to_owned(),
+                    input: Box::new(input.clone()),
+                    snapshot,
+                    now_ms,
+                })
+            };
+            let reply = self.change_pins(home, owner_user_id, Some(&text), present);
+            return doc_of(reply.await?);
+        }
         dispatch!(
             self,
             create_or_update_pinned_doc(
@@ -283,6 +317,18 @@ impl Store {
         truncated: bool,
         now_ms: i64,
     ) -> Result<SessionPinnedDoc> {
+        let place = self.stay::<PinTables>().await?;
+        if let Some(home) = place.home() {
+            let text = Snapshot::prepare(content, truncated);
+            let command = Command::PinRefresh {
+                id: doc_id.to_owned(),
+                revision: revision.clone(),
+                snapshot: text.meta(now_ms)?,
+                now_ms,
+            };
+            let reply = self.change_pins(home, owner_user_id, Some(&text), |_| Ok(command));
+            return doc_of(reply.await?);
+        }
         dispatch!(
             self,
             refresh_pinned_doc_snapshot(
@@ -340,6 +386,10 @@ impl Store {
         owner_user_id: &str,
         doc_id: &str,
     ) -> Result<Option<SessionPinnedDoc>> {
+        let place = self.stay::<PinTables>().await?;
+        if let Some(home) = place.home() {
+            return home::document(home, owner_user_id, doc_id).await;
+        }
         dispatch!(self, get_pinned_doc(owner_user_id, doc_id))
     }
 
@@ -348,6 +398,10 @@ impl Store {
         owner_user_id: &str,
         sha256: &str,
     ) -> Result<Option<SessionDocSnapshot>> {
+        let place = self.stay::<PinTables>().await?;
+        if let Some(home) = place.home() {
+            return home::snapshot(home, owner_user_id, sha256).await;
+        }
         dispatch!(self, get_pinned_doc_snapshot(owner_user_id, sha256))
     }
 
@@ -358,6 +412,11 @@ impl Store {
         owner_user_id: &str,
         session_id: &str,
     ) -> Result<Vec<SessionPinnedDoc>> {
+        let place = self.stay::<PinTables>().await?;
+        if let Some(home) = place.home() {
+            let active = |doc: &SessionPinnedDoc| doc.status == PinnedDocStatus::Active;
+            return home::list(home, owner_user_id, Some(session_id), active).await;
+        }
         dispatch!(self, list_session_pinned_docs(owner_user_id, session_id))
     }
 
@@ -368,6 +427,15 @@ impl Store {
         owner_user_id: &str,
         session_id: &str,
     ) -> Result<Vec<SessionPinnedDoc>> {
+        let place = self.stay::<PinTables>().await?;
+        if let Some(home) = place.home() {
+            let pending = |doc: &SessionPinnedDoc| {
+                doc.status == PinnedDocStatus::Active
+                    && doc.presented_by == PinnedDocPresentedBy::Agent
+                    && doc.request_feedback
+            };
+            return home::list(home, owner_user_id, Some(session_id), pending).await;
+        }
         dispatch!(
             self,
             list_session_pending_feedback_docs(owner_user_id, session_id)
@@ -380,6 +448,13 @@ impl Store {
         &self,
         owner_user_id: &str,
     ) -> Result<Vec<SessionPinnedDoc>> {
+        let place = self.stay::<PinTables>().await?;
+        if let Some(home) = place.home() {
+            let promoted = |doc: &SessionPinnedDoc| doc.promoted_to_sidebar;
+            let mut docs = home::list(home, owner_user_id, None, promoted).await?;
+            docs.sort_by(|a, b| a.sidebar_folder_id.cmp(&b.sidebar_folder_id));
+            return Ok(docs);
+        }
         dispatch!(self, list_sidebar_pinned_docs(owner_user_id))
     }
 
@@ -392,6 +467,16 @@ impl Store {
         update: &PinnedDocPlacementUpdate,
         now_ms: i64,
     ) -> Result<SessionPinnedDoc> {
+        let place = self.stay::<PinTables>().await?;
+        if let Some(home) = place.home() {
+            let command = Command::PinPlace {
+                id: doc_id.to_owned(),
+                update: update.clone(),
+                now_ms,
+            };
+            let reply = self.change_pins(home, owner_user_id, None, |_| Ok(command));
+            return doc_of(reply.await?);
+        }
         dispatch!(
             self,
             update_pinned_doc_placement(owner_user_id, doc_id, update, now_ms)
@@ -401,12 +486,23 @@ impl Store {
     /// Permanently delete a doc and collect its now-unreferenced snapshots.
     /// Returns false if the owner has no such doc.
     pub async fn delete_pinned_doc(&self, owner_user_id: &str, doc_id: &str) -> Result<bool> {
+        let place = self.stay::<PinTables>().await?;
+        if let Some(home) = place.home() {
+            let id = doc_id.to_owned();
+            let delete = |_: &rules::Pins| Ok(Command::PinDelete { id });
+            let reply = self.change_pins(home, owner_user_id, None, delete);
+            return Ok(count_of(&reply.await?)? != 0);
+        }
         dispatch!(self, delete_pinned_doc(owner_user_id, doc_id))
     }
 
     /// Hard-delete unpinned non-sidebar rows (`promoted_to_sidebar = FALSE`) at
     /// or before the supplied retention cutoff, leaving sidebar docs intact.
     pub async fn purge_expired_unpinned_docs(&self, retention_cutoff_ms: i64) -> Result<u64> {
+        let place = self.stay::<PinTables>().await?;
+        if let Some(home) = place.home() {
+            return self.expire_pins(home, retention_cutoff_ms).await;
+        }
         dispatch!(self, purge_expired_unpinned_docs(retention_cutoff_ms))
     }
 
@@ -420,6 +516,15 @@ impl Store {
     ) -> Result<u64> {
         if folder_id.is_empty() {
             return Ok(0);
+        }
+        let place = self.stay::<PinTables>().await?;
+        if let Some(home) = place.home() {
+            let command = Command::PinClearFolder {
+                folder: folder_id.to_owned(),
+                now_ms,
+            };
+            let reply = self.change_pins(home, owner_user_id, None, |_| Ok(command));
+            return count_of(&reply.await?);
         }
         dispatch!(
             self,

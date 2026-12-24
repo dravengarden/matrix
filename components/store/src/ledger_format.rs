@@ -48,7 +48,9 @@ pub const CATALOG: u32 = 10;
 /// forks such a session. Until then nothing may put it in use.
 pub const TRANSCRIPTS: u32 = 11;
 // 12 is for the folders, places, drafts and Trash of the library, 13 for
-// sessions that are actors.
+// sessions that are actors, 14 to 18 for Stage 9.
+/// The pinned documents and their snapshots are in the ledger.
+pub const PINS: u32 = 19;
 
 /// The newest format this release reads.
 pub const READER: u32 = EXPERIMENTS;

@@ -105,6 +105,15 @@ impl<D: CoreTables> CoreTx<'_, D> {
         Ok(())
     }
 
+    /// `hold` for an Object that the caller has staged and still pins, when only
+    /// its digest could be sent here.
+    ///
+    /// # Errors
+    /// When there is no such Object.
+    pub fn hold_staged(&self, holder: &str, digest: &str) -> Result<()> {
+        self.hold(holder, self.cas.pin(digest)?)
+    }
+
     /// Drop every Object `holder` keeps. The bytes stay for the grace period.
     pub fn release(&self, holder: &str) -> Result<()> {
         let digests: Vec<String> = self

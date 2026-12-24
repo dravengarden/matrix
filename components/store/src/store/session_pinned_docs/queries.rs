@@ -2,139 +2,21 @@ use crate::store::observed_sql as sql;
 use std::collections::BTreeSet;
 
 use anyhow::{Context as _, Result};
-use sha2::{Digest as _, Sha256};
 use sqlx::{Postgres, Sqlite, Transaction};
 
 use super::{
-    MAX_ACTIVE_PINS_PER_SESSION, MAX_REFERENCED_SNAPSHOT_BYTES_PER_OWNER, MAX_SNAPSHOT_BYTES,
-    PinnedDocError, PinnedDocInput, PinnedDocPlacementUpdate, PinnedDocRevision, PinnedDocStatus,
-    SessionDocSnapshot, SessionPinnedDoc,
+    MAX_ACTIVE_PINS_PER_SESSION, MAX_REFERENCED_SNAPSHOT_BYTES_PER_OWNER, PinnedDocError,
+    PinnedDocInput, PinnedDocPlacementUpdate, PinnedDocRevision, PinnedDocStatus,
+    SessionDocSnapshot, SessionPinnedDoc, home::PinRows, rules::Snapshot,
 };
 use crate::model::short_id;
 use crate::store::{
-    NullableFieldUpdate, PostgresStorage, SqliteStorage,
+    PostgresStorage, SqliteStorage, Store,
     session_presence::{hold_live_pg, hold_live_sqlite},
 };
 
-struct Snapshot<'a> {
-    sha256: String,
-    bytes: &'a [u8],
-    truncated: bool,
-}
-
-impl<'a> Snapshot<'a> {
-    fn prepare(content: &'a str, truncated: bool) -> Self {
-        let end = content.floor_char_boundary(content.len().min(MAX_SNAPSHOT_BYTES));
-        let bytes = &content.as_bytes()[..end];
-        Self {
-            sha256: format!("{:x}", Sha256::digest(bytes)),
-            bytes,
-            truncated: truncated || end < content.len(),
-        }
-    }
-}
-
-impl SessionPinnedDoc {
-    fn new(owner: &str, session: &str, input: &PinnedDocInput, sha256: &str, now_ms: i64) -> Self {
-        Self {
-            id: short_id::mint_m("doc"),
-            owner_user_id: owner.to_owned(),
-            session_id: Some(session.to_owned()),
-            presented_by: input.presented_by,
-            status: PinnedDocStatus::Active,
-            source_kind: input.source_kind,
-            title: input.title.clone(),
-            title_source: input.title_source,
-            summary: input.summary.clone(),
-            change_id: input.change_id.clone(),
-            workspace_path: input.workspace_path.clone(),
-            message_id: input.message_id.clone(),
-            draft_id: input.draft_id.clone(),
-            resource_plugin_id: input.resource_plugin_id.clone(),
-            resource_kind: input.resource_kind.clone(),
-            resource_uri: input.resource_uri.clone(),
-            resource_key: input.resource_key.clone(),
-            machine_id: input.revision.machine_id.clone(),
-            branch: input.revision.branch.clone(),
-            worktree_head_sha: input.revision.worktree_head_sha.clone(),
-            closed_commit_sha: input.revision.closed_commit_sha.clone(),
-            revision_label: input.revision.revision_label.clone(),
-            spec_digest: input.revision.spec_digest.clone(),
-            snapshot_sha: sha256.to_owned(),
-            previous_snapshot_sha: None,
-            promoted_to_sidebar: false,
-            sidebar_folder_id: String::new(),
-            trashed_at_ms: None,
-            card_id: None,
-            card_event_seq: None,
-            request_feedback: input.request_feedback,
-            created_at_ms: now_ms,
-            updated_at_ms: now_ms,
-        }
-    }
-
-    fn update_presentation(&mut self, input: &PinnedDocInput, sha256: &str, now_ms: i64) {
-        self.presented_by = input.presented_by;
-        self.source_kind = input.source_kind;
-        self.title.clone_from(&input.title);
-        self.title_source = input.title_source;
-        self.summary.clone_from(&input.summary);
-        self.change_id.clone_from(&input.change_id);
-        self.workspace_path.clone_from(&input.workspace_path);
-        self.message_id.clone_from(&input.message_id);
-        self.draft_id.clone_from(&input.draft_id);
-        self.resource_plugin_id
-            .clone_from(&input.resource_plugin_id);
-        self.resource_kind.clone_from(&input.resource_kind);
-        self.resource_uri.clone_from(&input.resource_uri);
-        self.resource_key.clone_from(&input.resource_key);
-        self.request_feedback = input.request_feedback;
-        self.refresh(&input.revision, sha256, now_ms);
-    }
-
-    fn refresh(&mut self, revision: &PinnedDocRevision, sha256: &str, now_ms: i64) {
-        // Re-reading identical bytes must not erase the useful previous diff.
-        if self.snapshot_sha != sha256 {
-            self.previous_snapshot_sha =
-                Some(std::mem::replace(&mut self.snapshot_sha, sha256.to_owned()));
-        }
-        self.machine_id.clone_from(&revision.machine_id);
-        self.branch.clone_from(&revision.branch);
-        self.worktree_head_sha
-            .clone_from(&revision.worktree_head_sha);
-        if self.closed_commit_sha.is_none() {
-            self.closed_commit_sha
-                .clone_from(&revision.closed_commit_sha);
-        }
-        self.revision_label.clone_from(&revision.revision_label);
-        self.spec_digest.clone_from(&revision.spec_digest);
-        self.updated_at_ms = now_ms;
-    }
-
-    fn update_placement(&mut self, update: &PinnedDocPlacementUpdate) {
-        if let Some(status) = update.status {
-            self.status = status;
-        }
-        if let Some(promoted) = update.promoted_to_sidebar {
-            self.promoted_to_sidebar = promoted;
-        }
-        if let Some(folder) = &update.sidebar_folder_id {
-            self.sidebar_folder_id.clone_from(folder);
-        }
-        if let NullableFieldUpdate::Set(trashed) = update.trashed_at_ms {
-            self.trashed_at_ms = trashed;
-        }
-        if self.closed_commit_sha.is_none() {
-            self.closed_commit_sha.clone_from(&update.closed_commit_sha);
-        }
-        if let NullableFieldUpdate::Set(card_id) = &update.card_id {
-            self.card_id.clone_from(card_id);
-        }
-        if let NullableFieldUpdate::Set(seq) = update.card_event_seq {
-            self.card_event_seq = seq;
-        }
-    }
-}
+/// Owner, digest, length, whether it was cut, and its time.
+pub(super) type SnapshotRow = (String, String, i32, bool, i64);
 
 // PG writers serialize per owner for budget admission, deduplication, and
 // snapshot reachability. Readers need not take this lock. New presentations
@@ -217,7 +99,8 @@ macro_rules! implementation {
                     doc
                 } else {
                     Self::check_active_slot_tx(&mut tx, owner, session).await?;
-                    SessionPinnedDoc::new(owner, session, input, &snapshot.sha256, now_ms)
+                    let id = short_id::mint_m("doc");
+                    SessionPinnedDoc::new(id, owner, session, input, &snapshot.sha256, now_ms)
                 };
                 Self::put_snapshot_tx(&mut tx, owner, &snapshot, now_ms).await?;
                 Self::save_doc_tx(&mut tx, &doc, is_new).await?;
@@ -430,6 +313,57 @@ macro_rules! implementation {
                 .rows_affected();
                 sql::commit(tx).await?;
                 Ok(count)
+            }
+
+            /// Every document and snapshot, for a move.
+            pub(super) async fn all_pins(
+                &self,
+            ) -> Result<(Vec<SessionPinnedDoc>, Vec<SnapshotRow>)> {
+                let mut tx = sql::begin(&self.pool).await?;
+                let rows = Self::all_pins_tx(&mut tx).await?;
+                sql::commit(tx).await?;
+                Ok(rows)
+            }
+
+            async fn all_pins_tx(
+                tx: &mut Transaction<'_, $db>,
+            ) -> Result<(Vec<SessionPinnedDoc>, Vec<SnapshotRow>)> {
+                let docs = sql::query_as("SELECT * FROM session_pinned_docs")
+                    .fetch_all(&mut **tx)
+                    .await
+                    .context("read all pinned docs")?;
+                let snapshots = sql::query_as(
+                    "SELECT owner_user_id, sha256, byte_len, truncated, created_at_ms \
+                      FROM session_doc_snapshots",
+                )
+                .fetch_all(&mut **tx)
+                .await
+                .context("read all pinned doc snapshots")?;
+                Ok((docs, snapshots))
+            }
+
+            /// Have exactly these rows, with the texts from the ledger.
+            pub(super) async fn put_all_pins(&self, store: &Store, rows: &PinRows) -> Result<()> {
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "session_pinned_docs::put_all_pins").await?;
+                sql::query("DELETE FROM session_pinned_docs").execute(&mut *tx).await?;
+                sql::query("DELETE FROM session_doc_snapshots").execute(&mut *tx).await?;
+                for (owner, meta) in &rows.snapshots {
+                    let bytes = PinRows::text(store, &meta.sha256).await?;
+                    let snapshot = Snapshot {
+                        sha256: meta.sha256.clone(),
+                        bytes: &bytes,
+                        truncated: meta.truncated,
+                    };
+                    Self::put_snapshot_tx(&mut tx, owner, &snapshot, meta.created_at_ms).await?;
+                }
+                for doc in &rows.docs {
+                    Self::save_doc_tx(&mut tx, doc, true).await?;
+                    Self::save_placement_tx(&mut tx, doc).await?;
+                }
+                let stored = PinRows::of_main(Self::all_pins_tx(&mut tx).await?);
+                rows.check_returned(store, &stored).await?;
+                sql::commit(tx).await?;
+                Ok(())
             }
 
             async fn read_doc_tx(

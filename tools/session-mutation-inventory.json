@@ -666,6 +666,7 @@
   "components/server-runtime/src/server/home_domains.rs": {
     "call:move_catalog": 1,
     "call:move_experiments": 1,
+    "call:move_pins": 1,
     "call:move_receipts": 1
   },
   "components/server-runtime/src/server/library.rs": {
@@ -1975,15 +1976,24 @@
   "components/store/src/store/session_pinned_docs.rs": {
     "call:create_or_update_pinned_doc_preview": 1
   },
+  "components/store/src/store/session_pinned_docs/home.rs": {
+    "call:move_domain": 2,
+    "call:put_all_pins": 1
+  },
   "components/store/src/store/session_pinned_docs/queries.rs": {
-    "call:put_snapshot_tx": 2,
+    "call:put_snapshot_tx": 3,
     "call:update_placement": 1,
     "call:update_presentation": 1,
-    "sql:delete_from:session_doc_snapshots": 1,
-    "sql:delete_from:session_pinned_docs": 3,
+    "sql:delete_from:session_doc_snapshots": 2,
+    "sql:delete_from:session_pinned_docs": 4,
     "sql:insert_into:session_doc_snapshots": 1,
     "sql:insert_into:session_pinned_docs": 1,
     "sql:update:session_pinned_docs": 4
+  },
+  "components/store/src/store/session_pinned_docs/rules.rs": {
+    "call:put_snapshot": 2,
+    "call:update_placement": 1,
+    "call:update_presentation": 1
   },
   "components/store/src/store/session_pinned_docs/sequence.rs": {
     "call:clear_sidebar_folder_for_pinned_docs": 1,

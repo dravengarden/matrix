@@ -407,6 +407,8 @@ another release writes it.
 | 11 | Transcripts | 6 |
 | 12 | Library: folders, places, draft documents, Trash | 7 |
 | 13 | Sessions are actors | 7 |
+| 14 to 18 | Taken by Stage 9 | 9 |
+| 19 | Pinned documents and their snapshots | 7 |
 
 | Situation | Way back |
 | --- | --- |
@@ -1787,8 +1789,8 @@ the row. The triage is in the digest's own file.
 
 ### Moving widgets and pinned documents
 
-Design only. They look alike and are not: a widget belongs to a transcript, a
-pinned document to a user.
+They look alike and are not: a widget belongs to a transcript, a pinned document
+to a user. Slices 1 to 3 are built and not in use; the rest is design.
 
 **Widgets go with their session.** Rows of 2026-12-23: 12 widgets with 18 kB, 4
 clears, no interactions and no HTML versions.
@@ -1811,15 +1813,16 @@ the interactions are rows of that commit, HTML versions are Objects. The
 snapshots, at most 24 active pins per session, and a snapshot goes when no pin
 names it. Every write already takes a lock on the owner.
 
-- Rows `core_pins_documents`; each snapshot, up to 4 MB, is an Object that its
-  document holds. The Object goes with its last holder, which replaces
-  `gc_snapshots_tx`.
+- Rows `core_pins_documents` and `core_pins_snapshots`. Each text, up to 4 MB, is
+  an Object that its snapshot row holds. The row goes with the last document that
+  names it, as `gc_snapshots_tx` does today.
 - Three questions reach outside: the message a pin points to (`events`, by
   `Store::transcript`), whether the origin session was deleted (`sessions`), and
   the sidebar folder (`library`).
 - Two foreign transactions change pins today: the purge of sessions
   (`purge_session_pins_*`) and the removal of a folder. The purge becomes a command
-  after the deletion, repeated at each start, as for acknowledgements. The folder
+  after the deletion, repeated at each start and sweep, as for acknowledgements
+  (`Store::forget_pins_of_purged_sessions`). The folder
   removal belongs to the operation of `library`, which already treats it as a step
   of its own.
 
@@ -1838,7 +1841,29 @@ names it. Every write already takes a lock on the owner.
 6. Widgets: into the rules of `session`, and into its import. This is part of
    Stage 7 and 8, not a move of its own. **No Claude session before Stage 8.**
 
-Slice 3 waits for the transcript reader (slice 1). Slice 6 waits for the
+**How slice 3 works.** The caller decides first on the committed rows, so that a
+refusal and a change of nothing never reach the ledger. It stages the text as an
+Object and sends the actor only its digest and length. The actor decides again,
+over all documents of the user, and its commit stores the rows and holds the
+Object. Ledger format 19 (`ledger_format::PINS`) means "pinned documents are in the
+ledger". No release reads or writes it yet, so the move answers
+`rollback_release_unverified`. `home_domains` moves the documents and brings them
+back like the catalog; the way back refuses a document whose session was purged
+meanwhile and can be repeated.
+
+Requests before the Home is open can read moved documents, and a change is refused
+as unavailable. Without the ledger every method is refused: the rows that a move
+leaves behind never answer.
+
+- Verified-by: `test:components/store/src/store/session_pinned_docs/sequence.rs::the_answers_of_the_pinned_documents_are_unchanged`
+- Verified-by: `test:components/store/src/store/session_pinned_docs/sequence.rs::only_these_files_name_the_tables_of_the_pinned_documents`
+- Verified-by: `test:components/server-runtime/src/server/principal/tests/pins.rs::the_recorded_answers_of_the_pinned_documents_come_from_the_ledger_too`
+- Verified-by: `test:components/server-runtime/src/server/principal/tests/pins.rs::a_move_and_the_way_back_change_no_answer_about_pinned_documents`
+- Verified-by: `test:components/server-runtime/src/server/principal/tests/pins.rs::pins_at_the_same_time_do_not_pass_the_limit`
+- Verified-by: `test:components/server-runtime/src/server/principal/tests/pins.rs::a_late_command_does_not_write_to_a_ledger_without_the_documents`
+- Verified-by: `test:components/server-runtime/src/server/principal/tests/pins.rs::without_the_ledger_no_old_pinned_document_answers`
+
+Slice 6 waits for the
 session actor. Agents present documents and widgets by tools, and a click sends
 a prompt, so slice 6 also needs the comparison of what Claude observes.
 

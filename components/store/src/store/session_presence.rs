@@ -2,7 +2,7 @@
 use anyhow::{Context as _, Result};
 use sqlx::{Postgres, Sqlite, Transaction};
 
-use super::{StorageBackend, Store, observed_sql as sql};
+use super::{StorageBackend, Store, ledger_place::main, observed_sql as sql};
 
 /// A session as its owner sees it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +44,29 @@ impl Store {
             Some(true) => Presence::Deleted,
             None => Presence::Unknown,
         })
+    }
+
+    /// Those of `sessions` that were purged.
+    pub(in crate::store) async fn purged_sessions(
+        &self,
+        sessions: Vec<String>,
+    ) -> Result<Vec<String>> {
+        const EXISTS: &str = "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=$1)";
+        let mut purged = Vec::new();
+        for session in sessions {
+            let exists: bool = main!(
+                self,
+                db,
+                sql::query_scalar(EXISTS)
+                    .bind(&session)
+                    .fetch_one(&db.pool)
+                    .await?
+            );
+            if !exists {
+                purged.push(session);
+            }
+        }
+        Ok(purged)
     }
 }
 

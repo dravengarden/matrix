@@ -1,5 +1,5 @@
 //! The project placement, the receipts of the Agent API, the definitions of the
-//! experiments and the catalog, in their first place or in the Home ledger.
+//! experiments, the catalog and the pinned documents, in their first place or in the Home ledger.
 //!
 //! A start only finds out where each of them is and serves it from there. A
 //! person moves one, or takes it back, through the local operator endpoint of
@@ -10,13 +10,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{sync::Mutex, task::spawn_blocking};
 
-use super::{catalog, home_admission_http::HomeAdmissionHttpService};
+use super::{catalog, home_admission_http::HomeAdmissionHttpService, principal};
 use crate::{
     actor_ledger::Ledger,
     ledger_format,
     project_placement::{self, Places},
     serve_args::ServeArgs,
-    store::{DomainPlace, Store, agents::home::place::CatalogCommands},
+    store::{
+        DomainPlace, Store, agents::home::place::CatalogCommands,
+        session_pinned_docs::home::PinCommands,
+    },
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,14 +30,16 @@ pub enum Domain {
     Experiments,
     /// Agents, what they may use, and routes.
     Catalog,
+    PinnedDocuments,
 }
 
 impl Domain {
-    const ALL: [Self; 4] = [
+    const ALL: [Self; 5] = [
         Self::Placement,
         Self::Receipts,
         Self::Experiments,
         Self::Catalog,
+        Self::PinnedDocuments,
     ];
 
     const fn format(self) -> u32 {
@@ -43,6 +48,7 @@ impl Domain {
             Self::Receipts => ledger_format::RECEIPTS,
             Self::Experiments => ledger_format::EXPERIMENTS,
             Self::Catalog => ledger_format::CATALOG,
+            Self::PinnedDocuments => ledger_format::PINS,
         }
     }
 }
@@ -94,6 +100,7 @@ struct Parts {
     files: Files,
     ledger: Ledger,
     catalogs: Arc<dyn CatalogCommands>,
+    pins: Arc<dyn PinCommands>,
 }
 
 pub struct HomeDomains {
@@ -116,6 +123,7 @@ pub async fn connect(
         files,
         ledger: home.ledger().await?,
         catalogs: catalog::commands(home),
+        pins: principal::pin_commands(home),
     });
     for domain in Domain::ALL {
         if let Err(error) = parts.connect(domain).await {
@@ -154,6 +162,10 @@ impl Parts {
                 let commands = Arc::clone(&self.catalogs);
                 self.store.connect_catalog(&self.ledger, commands).await
             }
+            Domain::PinnedDocuments => {
+                let commands = Arc::clone(&self.pins);
+                self.store.connect_pins(&self.ledger, commands).await
+            }
         }
     }
 
@@ -163,6 +175,7 @@ impl Parts {
             Domain::Receipts => self.store.receipts_place().await,
             Domain::Experiments => self.store.definitions_place().await,
             Domain::Catalog => self.store.catalog_domain_place().await,
+            Domain::PinnedDocuments => self.store.pins_place().await,
         })
     }
 
@@ -186,6 +199,7 @@ impl Parts {
                 Domain::Receipts => self.store.return_receipts(ledger).await,
                 Domain::Experiments => self.store.return_experiments(ledger).await,
                 Domain::Catalog => self.store.return_catalog(ledger).await,
+                Domain::PinnedDocuments => self.store.return_pins(ledger).await,
             };
         }
         let (Some(home), Some(floor)) = (&self.files.places.home, &self.files.floor) else {
@@ -207,6 +221,7 @@ impl Parts {
             }
             Domain::Experiments => self.store.move_experiments(home, ledger, floor).await,
             Domain::Catalog => self.store.move_catalog(home, ledger, floor).await,
+            Domain::PinnedDocuments => self.store.move_pins(home, ledger, floor).await,
         }
     }
 }

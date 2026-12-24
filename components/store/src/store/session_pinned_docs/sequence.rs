@@ -7,9 +7,7 @@ use super::{
 };
 use crate::{
     model::Envelope,
-    store::{
-        NullableFieldUpdate, ProductUser, StorageBackend, Store, fixtures, observed_sql as sql,
-    },
+    store::{NullableFieldUpdate, ProductUser, Store, fixtures},
 };
 use anyhow::Result;
 use rand::{Rng as _, SeedableRng as _, rngs::StdRng, seq::SliceRandom as _};
@@ -59,9 +57,7 @@ pub const ANSWERS: [(u64, bool, &str); 4] = [
 /// When the database fails. A refusal is an answer.
 pub async fn run(store: &Store, seed: u64, large: bool) -> Result<Vec<String>> {
     let mut run = Sequence::start(store, seed, large).await?;
-    for _ in 0..if large { 150 } else { 900 } {
-        run.step().await?;
-    }
+    run.steps(if large { 150 } else { 900 }).await?;
     let mut lines = run.lines;
     lines.extend(rows(store).await?);
     Ok(lines)
@@ -105,7 +101,27 @@ fn text(number: usize, large: bool) -> String {
     }
 }
 
-struct Sequence<'a> {
+/// # Errors
+/// When the database fails.
+pub async fn add_owners(store: &Store) -> Result<()> {
+    for owner in OWNERS {
+        store
+            .insert_user(&ProductUser {
+                id: owner.into(),
+                username: owner.into(),
+                password_algo: "none".into(),
+                password_hash: "unavailable".into(),
+                created_at_ms: 1,
+                updated_at_ms: 1,
+                disabled_at_ms: None,
+            })
+            .await?;
+    }
+    Ok(())
+}
+
+/// A run that can go on with another Store of the same data.
+pub struct Sequence<'a> {
     store: &'a Store,
     rng: StdRng,
     large: bool,
@@ -117,24 +133,14 @@ struct Sequence<'a> {
     docs: Vec<String>,
     /// In the sidebar without a session.
     detached: Vec<String>,
-    lines: Vec<String>,
+    pub lines: Vec<String>,
 }
 
 impl<'a> Sequence<'a> {
-    async fn start(store: &'a Store, seed: u64, large: bool) -> Result<Sequence<'a>> {
-        for owner in OWNERS {
-            store
-                .insert_user(&ProductUser {
-                    id: owner.into(),
-                    username: owner.into(),
-                    password_algo: "none".into(),
-                    password_hash: "unavailable".into(),
-                    created_at_ms: 1,
-                    updated_at_ms: 1,
-                    disabled_at_ms: None,
-                })
-                .await?;
-        }
+    /// # Errors
+    /// When the database fails.
+    pub async fn start(store: &'a Store, seed: u64, large: bool) -> Result<Sequence<'a>> {
+        add_owners(store).await?;
         let mut run = Self {
             store,
             rng: StdRng::seed_from_u64(seed),
@@ -152,6 +158,30 @@ impl<'a> Sequence<'a> {
             }
         }
         Ok(run)
+    }
+
+    /// Go on after a restart.
+    pub fn on(self, store: &Store) -> Sequence<'_> {
+        Sequence {
+            store,
+            rng: self.rng,
+            large: self.large,
+            now: self.now,
+            created: self.created,
+            sessions: self.sessions,
+            docs: self.docs,
+            detached: self.detached,
+            lines: self.lines,
+        }
+    }
+
+    /// # Errors
+    /// When the database fails. A refusal is an answer.
+    pub async fn steps(&mut self, count: usize) -> Result<()> {
+        for _ in 0..count {
+            self.step().await?;
+        }
+        Ok(())
     }
 
     /// A new session with messages that can be pinned.
@@ -415,6 +445,7 @@ impl<'a> Sequence<'a> {
         // Two purges at the same millisecond would leave the order open.
         tokio::time::sleep(std::time::Duration::from_millis(3)).await;
         let count = self.store.purge_deleted(-1).await?;
+        self.store.forget_pins_of_purged_sessions().await?;
         self.detached.clear();
         for owner in OWNERS {
             let docs = self.store.list_sidebar_pinned_docs(owner).await?;
@@ -488,26 +519,41 @@ impl<'a> Sequence<'a> {
     }
 }
 
-/// Every document and snapshot of all owners, through the ways to read them
-/// and with their number of rows.
-async fn rows(store: &Store) -> Result<Vec<String>> {
-    let mut lines = Vec::new();
-    for query in [
-        "SELECT owner_user_id||' '||id||' '||COALESCE(session_id,'-')||' '||status||' '\
-         ||sidebar_folder_id||' '||snapshot_sha||' '||COALESCE(previous_snapshot_sha,'-')||' '\
-         ||CAST(created_at_ms AS TEXT)||' '||CAST(updated_at_ms AS TEXT) \
-         FROM session_pinned_docs",
-        "SELECT owner_user_id||' '||sha256||' '||CAST(byte_len AS TEXT)||' '\
-         ||CASE WHEN truncated THEN 'cut' ELSE 'whole' END||' '||CAST(created_at_ms AS TEXT) \
-         FROM session_doc_snapshots",
-    ] {
-        let mut found: Vec<String> = match &store.backend {
-            StorageBackend::Postgres(db) => sql::query_scalar(query).fetch_all(&db.pool).await?,
-            StorageBackend::Sqlite(db) => sql::query_scalar(query).fetch_all(&db.pool).await?,
+/// Every document and snapshot of all owners.
+///
+/// # Errors
+/// When the database fails.
+pub async fn rows(store: &Store) -> Result<Vec<String>> {
+    let rows = store.all_pin_rows().await?;
+    let docs = rows.docs.iter().map(|doc| {
+        let status = match doc.status {
+            PinnedDocStatus::Active => "active",
+            PinnedDocStatus::Unpinned => "unpinned",
         };
-        for line in &mut found {
-            *line = plain(line);
-        }
+        format!(
+            "{} {} {} {status} {} {} {} {} {}",
+            doc.owner_user_id,
+            doc.id,
+            doc.session_id.as_deref().unwrap_or("-"),
+            doc.sidebar_folder_id,
+            doc.snapshot_sha,
+            doc.previous_snapshot_sha.as_deref().unwrap_or("-"),
+            doc.created_at_ms,
+            doc.updated_at_ms
+        )
+    });
+    let snapshots = rows.snapshots.iter().map(|(owner, snapshot)| {
+        format!(
+            "{owner} {} {} {} {}",
+            snapshot.sha256,
+            snapshot.byte_len,
+            if snapshot.truncated { "cut" } else { "whole" },
+            snapshot.created_at_ms
+        )
+    });
+    let mut lines = Vec::new();
+    for found in [docs.collect::<Vec<_>>(), snapshots.collect()] {
+        let mut found: Vec<_> = found.iter().map(|line| plain(line)).collect();
         found.sort_unstable();
         lines.append(&mut found);
     }
@@ -616,9 +662,12 @@ mod tests {
         assert_eq!(
             found,
             [
+                // That a move leaves nothing new there.
+                "server-runtime/src/server/principal/tests/pins.rs",
                 // PostgreSQL to SQLite.
                 "store/src/store/copy.rs",
                 "store/src/store/session_pinned_docs/queries.rs",
+                // This list.
                 "store/src/store/session_pinned_docs/sequence.rs",
                 "store/src/store/session_pinned_docs/tests.rs",
             ]
