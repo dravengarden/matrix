@@ -253,7 +253,11 @@ async fn the_session_and_its_notices_agree_in_any_order() -> Result<()> {
             let reason = entry.notice.reason.as_deref();
             let unconfirmed = [Some("dispatch_unconfirmed"), Some("result_read")];
             let later = unconfirmed.contains(&reason) && sent > 0;
-            if !later {
+            // A person took it out of the queue, and nobody had asked for that.
+            let removed = state == NoticeState::Withdrawn && reason == Some("withdrawn");
+            if removed {
+                assert_eq!(entry.notice.state, State::Unknown, "{case}");
+            } else if !later {
                 agree(&entry, state, &case);
             }
         }
