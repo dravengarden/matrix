@@ -2906,7 +2906,7 @@ They look alike and are not: a widget belongs to a transcript, a pinned document
 to a user. Slices 1 to 5 and the first part of 6 are built and not in use; the rest
 is design.
 
-**Widgets go with their session.** Rows of 2026-12-23: 12 widgets with 18 kB, 4
+**Widgets belong to their session.** Rows of 2026-12-23: 12 widgets with 18 kB, 4
 clears, no interactions and no HTML versions.
 
 | What ties them to the session | Where |
@@ -2930,12 +2930,21 @@ is an actor, its widgets stay in the main Store under its ID.
   the ID. This has to be tested before the first session moves. Sessions of the Hub,
   so all Claude sessions, keep their path.
 
-Later the widgets move into `session:<id>`. The documents and the interactions are
-rows of its commit, and a large document is an Object. The `doc:<id>` actor is not
-needed for them, and nothing writes the tables for HTML versions any more. The
-Clear itself stays in the main Store, so the number of its commits is what counts: `ClearOver` brings the generation of the main Store, the actor keeps the
-highest one it has seen, and widgets of a lower one are cleared. That can be repeated,
-and a start can send it again without knowing how the Clear ended.
+**The widgets of all sessions move at once** (decided 2026-12-24, the same rule as
+for the work of Stage 9). Their rows stay in the main Store until the last session has
+moved, the Claude sessions included. Then one explicit command moves the whole domain.
+So a session takes no widget along when it moves or comes back, and no start moves
+them by itself. Nothing of that move is built before the first release that moves
+sessions is live. Its format is `WIDGETS`: 19 is kept for it, but it stays provisional
+until its reader ships.
+
+Before the first session moves, tests cover a moved session that has a widget: a
+click, a Clear, the return and the purge.
+
+After the move the documents and the interactions are rows of the commit of
+`session:<id>`, and a large document is an Object. The `doc:<id>` actor is not needed
+for them, and nothing writes the tables for HTML versions any more. How a Clear, which
+is a commit of the main Store today, then reaches the widgets is part of that design.
 
 **Pinned documents go to `principal:<user>`.** 46 documents, 60 snapshots with
 1.8 MB, the largest 181 kB. Their rules are per user: at most 32 MB of referenced
@@ -2967,8 +2976,8 @@ names it. Every write already takes a lock on the owner.
    two commits.
 5. Widgets: the same record of answers, including Clear against a late write and
    a late click.
-6. Widgets: into the rules of `session`, and into its import. This is part of
-   the session actor, after its switch. **No Claude session before Stage 8.**
+6. Widgets: into the rules of `session`, and one command that moves all of them after
+   the last session. They are not part of the import of a session.
 
 **How slice 3 works.** The caller decides first on the committed rows, so that a
 refusal and a change of nothing never reach the ledger. It stages the text as an
