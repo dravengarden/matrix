@@ -1295,7 +1295,9 @@ the first proposal:
     at once: it may have arrived, so nobody sends it.
   - A session without room for more refuses with `full`. The actor asks again after
     60 s. Nothing is lost and nothing is parked.
-  - While the Hub has the session, `Tell` and `Untell` are refused as `reserved`.
+  - While the Hub has the session, `Tell` is refused as `reserved`. `Untell` is
+    answered from the row alone: the session came back only once nothing could happen
+    to a notice any more. Without a row it was never told, and is `withdrawn` for good.
   - A notice joins a running turn as `sending`. If the agent got it, it is over
     with that turn.
   - What a person removes from the queue, or rewrites, is `withdrawn`.
@@ -3749,9 +3751,9 @@ Before either is switched on:
 4. A notice that the session already has in its queue is taken back by a Clear only
    when the session answers `Untell`.
 5. Whoever records a handoff of a session of the Hub has to say `Replaced` to
-   `notices:<old>`, and repeat it until the answer is `Done`. Today
-   `peer_notices/handoff.rs::relay_notices` moves the notices, and it knows only those
-   of the Hub.
+   `notices:<old>`, and repeat it until the answer is `Done`. This is built, see "When
+   the session is replaced". `peer_notices/handoff.rs::relay_notices` still moves the
+   notices of the main Store.
 6. For `NOTICES`, a private read-only proof on the live Store that no ID occurs
    twice in one session, with counts only. In the ledger one key spans the five old
    tables: the notice ID and the delivery ID, each within a session. A duplicate would
@@ -3860,8 +3862,29 @@ believed.
   nothing, because the session may have sent the notice before.
 
 **When the session is replaced.** The side of the notices is built, in
-`notice_actor/replaced.rs`. Nobody sends `Replaced` or `Drain` yet: a session that
-belongs to an actor cannot hand over before new sessions belong to actors too. Agreed:
+`notice_actor/replaced.rs`. A session that belongs to an actor cannot hand over: it
+comes back to the Hub first. So the Controller says both, in
+`session_context/passing.rs`, and does nothing while the main Store has the notices:
+
+- It compares who has the work in the Hub with what `notices:<old>` was told last, at
+  every pass of the settlement, before a replaced session goes to the Trash, and in
+  "Continue here". What is new gets the last number of that actor plus one. So the Hub
+  needs no number of its own, a crash before the message changes nothing, and one after
+  it repeats the same number.
+- `by` is the first live session on the way to the one that has the work.
+- A purge waits: every session that was told to pass its notices to a purged one gets
+  its new successor, then the purged ones get `Drain`. If that does not end in 10 s,
+  nothing is deleted. A session in the Trash stays listed with the reason, and the next
+  round tries again.
+- **Condition for moving the notices:** a session of the Hub takes no `Tell`. A notice
+  that goes to a successor in the Hub waits there, unsent, until that session has an
+  actor. So the notices move only once new sessions belong to actors too.
+
+- Verified-by: `test:components/server-runtime/src/server/session_context/passing/tests.rs::a_session_back_in_the_hub_passes_on_what_it_never_got`
+- Verified-by: `test:components/server-runtime/src/server/session_context/passing/tests.rs::a_purge_waits_for_what_is_on_its_way`
+- Verified-by: `test:components/session-rules/tests/parent.rs::each_hop_leads_to_the_session_that_has_the_work`
+
+Agreed:
 
 1. The turn of `session:<old>` that records the accepted handoff sends
    `Replaced {by, revision}` to `notices:<old>`. `by` is the direct successor only,
