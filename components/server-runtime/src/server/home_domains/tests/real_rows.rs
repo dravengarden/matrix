@@ -74,8 +74,9 @@ async fn real_rows_move_there_and_back_unchanged() {
     db.execute_batch("PRAGMA foreign_keys=OFF; BEGIN").unwrap();
     let tables = TABLES.iter().flat_map(|(_, tables)| *tables);
     for table in ["sessions"].iter().chain(tables) {
-        let query = db.prepare(&format!("SELECT * FROM real.{table}")).unwrap();
-        let names = query.column_names().collect::<Vec<_>>().join(",");
+        // Without the generated columns, which the copy has as ordinary ones.
+        let named = "SELECT group_concat(name) FROM pragma_table_info(?, 'main')";
+        let names: String = db.query_row(named, [table], |row| row.get(0)).unwrap();
         db.execute(&format!("DELETE FROM main.{table}"), [])
             .unwrap();
         let insert = format!("INSERT INTO main.{table}({names}) SELECT {names} FROM real.{table}");
