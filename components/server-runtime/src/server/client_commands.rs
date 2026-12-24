@@ -1275,7 +1275,10 @@ pub async fn try_commit_owner_notice_withdrawal(
         _ => return None,
     };
     let _guard = state.hub.pending_commit_lock(session_id).await;
-    if let crate::core::OwnerNoticeWithdrawalOp::EditQueued { id, text, content } = &op {
+    if let crate::core::OwnerNoticeWithdrawalOp::EditQueued {
+        id, text, content, ..
+    } = &op
+    {
         let cmid = authored_cmid.as_deref();
         state.hub.expect_edit(session_id, id, text, content, cmid);
     }
