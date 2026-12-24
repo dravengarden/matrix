@@ -19,12 +19,19 @@ use crate::{
     actor_ledger::{Ledger, WriteClass},
     model::settings_keys::SESSION_QUEUE_PAUSED_PREFIX,
     session_rows::{self, SessionTables},
-    store::transcripts::{Find, Order},
+    store::{
+        StorageBackend,
+        transcripts::{Find, Order},
+    },
 };
 
 /// The key in `settings` of what a person decided; the session ID and the time
 /// follow.
 const DECISION: &str = "session_ledger:decision:";
+
+/// The key in `settings` of a session that a person left to its actor. The
+/// session ID follows. The actor pauses before it does anything else.
+const PAUSE: &str = "session_ledger:pause_actor:";
 
 /// Whose rows are the right ones.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -139,6 +146,33 @@ impl Store {
         }))
     }
 
+    /// The sessions whose actors must pause before they do anything else, because
+    /// a person has just left them to their actors.
+    ///
+    /// # Errors
+    /// When the main Store cannot be read. Then no actor may act.
+    pub async fn actors_to_pause(&self) -> Result<Vec<String>> {
+        let StorageBackend::Sqlite(db) = &self.backend else {
+            return Ok(Vec::new());
+        };
+        let query = "SELECT substr(key, length($1) + 1) FROM settings \
+                     WHERE substr(key, 1, length($1)) = $1 ORDER BY key";
+        let ids = sql::query_scalar(query).bind(PAUSE).fetch_all(&db.pool);
+        Ok(ids.await?)
+    }
+
+    /// The ledger has the pause now. From here on a person may resume.
+    ///
+    /// # Errors
+    /// When the main Store cannot be written. The next start pauses it again.
+    pub async fn actor_has_paused(&self, session: &str) -> Result<()> {
+        sql::query("DELETE FROM settings WHERE key = $1")
+            .bind(format!("{PAUSE}{session}"))
+            .execute(&self.marks_in()?.pool)
+            .await?;
+        Ok(())
+    }
+
     async fn last_event(&self, session: &str) -> Result<Option<i64>> {
         let newest = Find {
             order: Order::Newest,
@@ -228,6 +262,8 @@ impl Store {
             // The actor may have sent what waits here, so a person looks first.
             let paused = format!("{SESSION_QUEUE_PAUSED_PREFIX}{session}");
             settings.push((paused, "true".to_owned()));
+        } else {
+            settings.push((format!("{PAUSE}{session}"), "true".to_owned()));
         }
         for (key, value) in settings {
             debug_assert!(!key.starts_with(MARK));

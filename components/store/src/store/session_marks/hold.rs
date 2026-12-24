@@ -1,9 +1,9 @@
-//! A main Store that was restored alone can lack the marks of the sessions that
-//! moved since. The ledger shows it, see [`super::compare`]. When the ledger is
-//! gone too, only the host still knows: its reader floor says that a release ran
-//! that moves sessions. Any session here may then have an actor somewhere, so
-//! none of them sends anything until a start finds the ledger again, or a person
-//! says that the rows here are the right ones.
+//! A main Store that was restored alone can lack marks of sessions that moved
+//! since, all of them or the newest ones. The ledger shows it, see
+//! [`super::compare`]. When the ledger is gone too, only the host still knows: its
+//! reader floor says that a release ran that moves sessions. Any session here may
+//! then have an actor somewhere, so none of them sends anything until a start finds
+//! the ledger again, or a person says that the rows here are the right ones.
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -24,7 +24,8 @@ enum Hold {
         /// one does not say who has the sessions.
         ledger_was_gone: bool,
     },
-    /// By a person, until the next session moves.
+    /// By a person, until the next session moves or a start finds a ledger with
+    /// sessions.
     Released {
         reason: String,
         since_ms: i64,
@@ -47,9 +48,11 @@ pub(super) enum Look {
 }
 
 /// The hold from now on. `suspected`: the host knows a release that moves
-/// sessions, and no session here has a mark.
+/// sessions. The marks that are here do not show whether others are missing.
 fn decide(stored: Option<Hold>, ledger: &Look, suspected: bool, now_ms: i64) -> Option<Hold> {
     match (stored, ledger) {
+        // The ledger tells everything again, so the next accident is a new one.
+        (Some(Hold::Released { .. }), Look::Readable { has_sessions: true }) => None,
         (Some(released @ Hold::Released { .. }), _) => Some(released),
         (
             Some(Hold::Held {
@@ -117,7 +120,7 @@ impl Store {
         }
         let reason = match hold {
             Some(Hold::Held { reason, .. }) => Some(format!(
-                "sessions have moved to a ledger, the main Store does not say which, and {reason}"
+                "sessions have moved to a ledger, the main Store may not know of all of them, and {reason}"
             )),
             _ => None,
         };
@@ -163,12 +166,15 @@ impl Store {
         )
         .fetch_optional(&db.pool)
         .await?;
+        let marked = self.session_marks().await?.len();
         Ok(json!({
             "held": self.every_session_held(),
             "stored": self.stored_hold().await?,
             "hub": {
                 "sessions": sessions,
                 "sessions_with_a_queue": queued,
+                // They stay with their actors, also after a release.
+                "marked_as_moved": marked,
                 "last_sent": last.map(|(session, id, at_ms)| json!({
                     "session_id": session, "id": id, "at_ms": at_ms,
                 })),
@@ -247,5 +253,7 @@ mod tests {
             by: json!("a person"),
         });
         assert_eq!(decide(released.clone(), &gone, true, 9), released);
+        assert_eq!(decide(released.clone(), &made, true, 9), released);
+        assert_eq!(decide(released, &readable(true), true, 9), None);
     }
 }

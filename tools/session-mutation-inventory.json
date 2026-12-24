@@ -2146,6 +2146,7 @@
   },
   "components/store/src/store/session_marks/settle.rs": {
     "setting:SESSION_QUEUE_PAUSED_PREFIX": 1,
+    "sql:delete_from:settings": 1,
     "sql:insert_into:settings": 1
   },
   "components/store/src/store/session_metadata.rs": {

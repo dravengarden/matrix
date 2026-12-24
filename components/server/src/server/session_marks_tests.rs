@@ -396,8 +396,8 @@ async fn without_the_ledger_only_the_moved_session_is_unavailable() {
     let old = rows_of(dir);
     let moved = mark(dir);
     hide(dir);
-    // With a mark this is no accident that touches the other sessions.
-    set_floor(dir, matrix_server_runtime::ledger_format::SESSIONS);
+    // No release that moves sessions has run on this host.
+    set_floor(dir, matrix_server_runtime::ledger_format::READER);
     for (broken, actors, other) in [
         (false, false, OTHERS[0]),
         (false, true, OTHERS[1]),
@@ -421,6 +421,60 @@ async fn without_the_ledger_only_the_moved_session_is_unavailable() {
     assert_eq!(running.hub.actor_may_act(S), Ok(()));
     running.stop().await;
     assert_eq!(rows_of(dir), old);
+}
+
+/// A backup can have the marks of some sessions and not of those that moved after
+/// it. So a mark is no sign that the others are the Hub's.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_the_ledger_a_mark_does_not_free_the_other_sessions() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    imported(dir).await;
+    let (old, moved) = (rows_of(dir), mark(dir));
+    hide(dir);
+    set_floor(dir, matrix_server_runtime::ledger_format::SESSIONS);
+    for (broken, actors) in [(false, false), (false, true), (true, false), (true, true)] {
+        if broken {
+            std::fs::write(state(dir).join("home.sqlite3"), "no database").unwrap();
+        }
+        let mut running = start_with(dir, actors).await.unwrap();
+        running.held_beside(S).await;
+        let shown = running.store.show_hold().await.unwrap();
+        assert_eq!(shown["hub"]["marked_as_moved"], 1, "{shown}");
+        running.stop().await;
+        assert_eq!(rows_of(dir), old, "{broken} {actors}");
+        assert_eq!(mark(dir), moved);
+    }
+
+    // The ledger is back, and with it every session.
+    bring_back(dir);
+    let mut running = start(dir).await;
+    assert_eq!(setting(dir, "session_ledger:hold"), None);
+    running.left_out(OTHERS[2]).await;
+    assert_eq!(running.hub.actor_may_act(S), Ok(()));
+    running.stop().await;
+
+    // A person may free the others, but never the one with a mark.
+    hide(dir);
+    let running = start(dir).await;
+    running
+        .store
+        .release_every_session(&person())
+        .await
+        .unwrap();
+    running.stop().await;
+    let mut running = start(dir).await;
+    running.left_out(OTHERS[0]).await;
+    assert!(running.hub.actor_may_act(S).is_err());
+    running.stop().await;
+
+    // That was about this accident only.
+    bring_back(dir);
+    start(dir).await.stop().await;
+    hide(dir);
+    let mut running = start(dir).await;
+    running.held_beside(S).await;
+    running.stop().await;
 }
 
 /// A start tells who has the session, or holds it where a person sees it.
@@ -640,7 +694,14 @@ impl Running {
     /// Whatever anybody asks for, nothing leaves, and every session is there.
     async fn all_held(&mut self) {
         let hub = &self.hub;
-        for id in [S].into_iter().chain(OTHERS) {
+        assert!(hub.session_info(S).is_some(), "{S} can be read");
+        self.held_beside("").await;
+    }
+
+    /// The same, but `marked` has its mark, so only its row is shown.
+    async fn held_beside(&mut self, marked: &str) {
+        let hub = &self.hub;
+        for id in [S].into_iter().chain(OTHERS).filter(|id| *id != marked) {
             assert!(hub.session_info(id).is_some(), "{id} can be read");
             assert!(hub.ensure_resident(id, "test").await.unwrap());
             assert!(hub.is_left_out(id) && hub.actor_may_act(id).is_err());
@@ -649,6 +710,9 @@ impl Running {
             hub.submit(id, "text".to_owned(), Vec::new(), cmid, &person);
             hub.drain_now(id, &person);
             hub.set_paused(id, false);
+        }
+        for id in [S].into_iter().chain(OTHERS) {
+            assert!(hub.is_left_out(id) && hub.actor_may_act(id).is_err());
         }
         assert!(self.reason().unwrap().contains("ledger"));
         let next = tokio::time::timeout(Duration::from_millis(500), self.dispatched.recv());
@@ -887,10 +951,16 @@ async fn a_person_leaves_a_held_session_to_its_actor() {
     running.stop().await;
     assert_eq!(mark(dir), Some(json!({"state": "moved", "generation": 1})));
     assert_eq!(in_ledger(&ledger, OWNER), ["actor 1"]);
+    let paused = setting(dir, "session_ledger:pause_actor:sess-moves");
+    assert_eq!(paused.as_deref(), Some("true"));
     assert_eq!(in_ledger(&ledger, PROMPTS), ["may-have-left leaving"]);
     let mut running = start(dir).await;
     running.left_out(OTHERS[1]).await;
     assert_eq!(running.hub.actor_may_act(S), Ok(()));
+    // Its queue waits for a person, until the ledger says so itself.
+    assert_eq!(running.store.actors_to_pause().await.unwrap(), [S]);
+    running.store.actor_has_paused(S).await.unwrap();
+    assert!(running.store.actors_to_pause().await.unwrap().is_empty());
     // Nothing contradicts any more.
     let again = running
         .store

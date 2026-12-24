@@ -424,7 +424,7 @@ impl Store {
             ),
         };
         if sqlite {
-            let suspected = marks.is_empty() && floor.is_some_and(ledger_format::moved_sessions);
+            let suspected = floor.is_some_and(ledger_format::moved_sessions);
             self.settle_hold(&look, suspected)
                 .await
                 .context("whether any session may act")?;
