@@ -168,6 +168,9 @@ impl Coordinator {
 
     /// Reconcile installed grants with live parent workers until shutdown.
     pub fn start(state: &Arc<AppState>) {
+        if let Some(store) = &state.store {
+            store.calls_may_run();
+        }
         observation::spawn(state);
         let wake = state.managed_calls.reconcile_grants.clone();
         let weak = Arc::downgrade(state);

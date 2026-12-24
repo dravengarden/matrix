@@ -44,7 +44,7 @@ fn build_turn_ok_response_json(
     Ok(serialized)
 }
 
-fn build_turn_error_response_json(code: &str, message: &str) -> String {
+pub(super) fn build_turn_error_response_json(code: &str, message: &str) -> String {
     serde_json::json!({
         "code": code,
         "message": sanitize_store_text(message, WORKFLOW_ERROR_MAX_BYTES),
@@ -52,7 +52,7 @@ fn build_turn_error_response_json(code: &str, message: &str) -> String {
     .to_string()
 }
 
-fn classify_turn_end_outcome(
+pub(super) fn classify_turn_end_outcome(
     agent: &WorkflowAgentRecord,
     turn_cancelled: bool,
     req: &SettleWorkflowAgentTurnEnd,

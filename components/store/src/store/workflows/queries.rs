@@ -1437,3 +1437,51 @@ workflow_queries_impl!(
     lock_target_workflow_cap_sqlite,
     check_account_active_sqlite
 );
+
+/// What moves to the ledger.
+impl SqliteStorage {
+    pub(super) async fn all_workflows(&self) -> Result<Vec<WorkflowRecord>> {
+        let sql = format!("SELECT {WORKFLOW_COLS} FROM workflows ORDER BY workflow_id");
+        let rows: Vec<WorkflowRow> = sql::query_as(&sql).fetch_all(&self.pool).await?;
+        rows.into_iter().map(WorkflowRow::decode).collect()
+    }
+
+    pub(super) async fn workflow_rpc_receipts(
+        &self,
+        workflow_id: &str,
+    ) -> Result<Vec<WorkflowRpcReceiptRecord>> {
+        let sql =
+            format!("SELECT {RECEIPT_COLS} FROM workflow_rpc_receipts WHERE workflow_id = $1");
+        let rows: Vec<WorkflowRpcReceiptRow> = sql::query_as(&sql)
+            .bind(workflow_id)
+            .fetch_all(&self.pool)
+            .await?;
+        rows.into_iter()
+            .map(WorkflowRpcReceiptRow::decode)
+            .collect()
+    }
+
+    /// How often the conversation of a session was cleared.
+    pub(super) async fn clears_of(&self, session: &str) -> Result<u64> {
+        let query = "SELECT generation FROM session_widget_clears WHERE session_id = $1";
+        let clears: Option<i64> = sql::query_scalar(query)
+            .bind(session)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(u64::try_from(clears.unwrap_or(0))?)
+    }
+
+    /// The state and the text of its one notice.
+    pub(super) async fn notice_of_workflow(
+        &self,
+        workflow_id: &str,
+    ) -> Result<Option<(NoticeDeliveryState, String)>> {
+        let sql = format!("SELECT {NOTICE_COLS} FROM workflow_notices WHERE workflow_id = $1");
+        let row: Option<WorkflowNoticeRow> = sql::query_as(&sql)
+            .bind(workflow_id)
+            .fetch_optional(&self.pool)
+            .await?;
+        let notice = row.map(WorkflowNoticeRow::decode).transpose()?;
+        Ok(notice.map(|notice| (notice.state, notice.notice_text)))
+    }
+}
