@@ -1,4 +1,5 @@
-//! Deleting drafts and folders of the Trash for ever, each in one commit.
+//! What may be deleted from the Trash for ever. Drafts go in one commit;
+//! folders go with a recorded [`super::removal`].
 //! Sessions are deleted by their own lifecycle; the library never does that,
 //! and it never asks for the deletion of a native conversation.
 use std::collections::{BTreeMap, HashSet};
@@ -177,10 +178,25 @@ pub struct Folders {
 
 pub struct Removed {
     pub folders: Vec<String>,
-    written: Written,
+    pub(super) written: Written,
+}
+
+impl Folders {
+    /// Whether `stored` is this request, with the times filled in.
+    pub(super) fn asks_for(&self, stored: &Self) -> bool {
+        let same = |(new, old): (&(String, Option<i64>), &(String, Option<i64>))| {
+            new.0 == old.0 && (new.1.is_none() || new.1 == old.1)
+        };
+        self.user == stored.user
+            && self.sees_all == stored.sees_all
+            && self.occupied == stored.occupied
+            && self.folders.len() == stored.folders.len()
+            && self.folders.iter().zip(&stored.folders).all(same)
+    }
 }
 
 /// Folders that changed, are not in the Trash or still have a session stay.
+/// Drafts in a removed folder go to the Trash themselves, as today.
 #[must_use]
 pub fn folders(mut tree: SessionFolders, request: &Folders) -> Removed {
     let trashed = tree.trashed();
@@ -203,21 +219,4 @@ pub fn folders(mut tree: SessionFolders, request: &Folders) -> Removed {
         folders: removed,
         written: Written::changed(&before, &tree, &owners, Vec::new()),
     }
-}
-
-/// Drafts in a removed folder go to the Trash themselves, as today.
-///
-/// # Errors
-/// When a row cannot be written.
-pub fn delete_folders(
-    tx: &CoreTx<'_, LibraryTables>,
-    removed: &Removed,
-    now_ms: i64,
-) -> Result<()> {
-    folders::write(tx, &removed.written, now_ms)?;
-    for id in &removed.folders {
-        // Places of sessions that no longer exist.
-        tx.execute("DELETE FROM core_library_places WHERE folder=?", [id])?;
-    }
-    Ok(())
 }

@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use super::{
     folder_only::{Pair, Seen, TEXT, actor, new_draft},
-    folders::ledger_folders,
+    folders::{ledger_folders, remove},
     trash::trash_today,
     *,
 };
@@ -14,6 +14,7 @@ use crate::store::{
         documents::{Restore, list, transfers},
         folders::Refused,
         purge::Folders,
+        removal::Request as Removing,
         trash::{Request, Sessions},
     },
 };
@@ -124,17 +125,22 @@ impl Pair {
         // Every session of this test exists.
         let places = ledger_folders(&self.home).await.places;
         let occupied: BTreeSet<_> = places.into_iter().map(|(_, folder)| folder).collect();
-        let step = Command::PurgeFolders(Folders {
+        let request = Removing::Purge(Folders {
             user: actor.user_id.clone(),
             sees_all: actor.sees_all,
             folders,
             occupied: occupied.into_iter().collect(),
         });
-        let Ok(Reply::PurgedFolders(ours)) = self.try_command(step).await else {
-            panic!("folders have no other answer");
-        };
+        let ours = self.remove(request).await;
         assert_eq!(ours, theirs);
         ours
+    }
+
+    async fn remove(&mut self, request: Removing) -> Vec<String> {
+        self.turn += 1;
+        let id = format!("turn-{}", self.turn);
+        let removed = remove(&self.home, &id, request).await.unwrap();
+        removed.expect("each ID is new")
     }
 
     /// Move whole folders with what they hold, in both.
@@ -335,7 +341,7 @@ async fn nothing_that_still_moves_is_deleted() {
     let inside = pair.times("alice", "inside").await[1].unwrap();
     let alone = pair.times("alice", "alone").await[1].unwrap();
     let folders = || {
-        Command::PurgeFolders(Folders {
+        Removing::Purge(Folders {
             user: Some("alice".into()),
             sees_all: true,
             folders: vec![("f".into(), Some(1_000))],
@@ -359,8 +365,7 @@ async fn nothing_that_still_moves_is_deleted() {
     let before = pair.contents().await;
     let busy = pair.try_command(target("inside", inside)).await;
     assert!(busy.unwrap_err().is::<Refused>());
-    let kept = pair.try_command(folders()).await.unwrap();
-    assert!(matches!(kept, Reply::PurgedFolders(removed) if removed.is_empty()));
+    assert!(pair.remove(folders()).await.is_empty());
     assert_eq!(pair.contents().await, before);
     let give_up = Command::Decide {
         operation: "back".into(),
@@ -409,8 +414,7 @@ async fn nothing_that_still_moves_is_deleted() {
         let purged = pair.try_command(target(id, times)).await.unwrap();
         assert!(matches!(purged, Reply::PurgedDrafts(purged) if purged.len() == 1));
     }
-    let removed = pair.try_command(folders()).await.unwrap();
-    assert!(matches!(removed, Reply::PurgedFolders(removed) if removed == ["f"]));
+    assert_eq!(pair.remove(folders()).await, ["f"]);
     let tables = "SELECT CAST(count(*) AS TEXT) FROM core_library_documents
         WHERE instr(document,'";
     let left = rows(

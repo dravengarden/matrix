@@ -4,7 +4,14 @@ use super::{
     super::transfers::{Restored, ask, end, give, hold_open, settle, take},
     *,
 };
-use crate::{model::QueuedMessage, server::draft_documents, store::library::purge::Folders};
+use crate::{
+    model::QueuedMessage,
+    server::draft_documents,
+    store::library::{
+        purge::Folders,
+        removal::{Request, Step},
+    },
+};
 
 const LIMIT: usize = 100 * 1024;
 
@@ -28,11 +35,14 @@ async fn no_future_of_the_library_needs_much_of_a_stack() {
     let ledger = home.ledger().await.unwrap();
     let floor = dir.path();
     let commands = commands(home);
-    let purge = Command::PurgeFolders(Folders {
-        user: None,
-        sees_all: true,
-        folders: Vec::new(),
-        occupied: Vec::new(),
+    let purge = Command::Removal(Step::Record {
+        operation: "o".into(),
+        request: Request::Purge(Folders {
+            user: None,
+            sees_all: true,
+            folders: Vec::new(),
+            occupied: Vec::new(),
+        }),
     });
     let message = || -> QueuedMessage { unreachable!("only its size is asked for") };
     let size_of_take = |draft: fn() -> Restored| {

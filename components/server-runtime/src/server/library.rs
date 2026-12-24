@@ -21,11 +21,12 @@ use crate::store::library::{
     LibraryCommands,
     documents::{self, Began, Beside, Draft, Transfer},
     folder_only::{self, Moved, Receipt},
-    folders, purge,
+    folders, purge, removal,
     rows::{self, Command, LibraryTables, Reply},
     trash::{self, Operation, Phase},
 };
 
+pub mod removals;
 pub mod transfers;
 
 const LIBRARY: &str = "library";
@@ -61,6 +62,7 @@ pub enum Facts {
         stored: Option<Box<Receipt>>,
         open: Option<Box<Operation>>,
     },
+    Removal(Box<removal::Facts>),
     Draft {
         draft: Arc<Draft>,
         facts: Box<documents::Facts>,
@@ -89,7 +91,7 @@ fn write(rows: impl FnOnce(&CoreTx<'_, LibraryTables>) -> Result<()> + Send + 's
     Box::new(move |home, _| home.core::<LibraryTables, _>(rows))
 }
 
-/// What one commit does with the Trash, without a recorded operation. No rows
+/// What one commit does with the Trash, or one step of a removal. No rows
 /// if there is nothing to do.
 fn single_commit(command: Command, facts: Facts, now: i64) -> Result<(Reply, Option<CoreRows>)> {
     let only_folder = |done: folder_only::Done, undone| {
@@ -149,16 +151,11 @@ fn single_commit(command: Command, facts: Facts, now: i64) -> Result<(Reply, Opt
             },
             Facts::PurgeDrafts { found, .. },
         ) => delete(owner, purge::expired(&found, &document, trashed_at_ms)),
-        // As today: they stay, and the sweep tries again.
-        (Command::PurgeFolders(_), Facts::Folders { open: Some(_), .. }) => {
-            (Reply::PurgedFolders(Vec::new()), None)
-        }
-        (Command::PurgeFolders(request), Facts::Folders { tree, .. }) => {
-            let removed = purge::folders(tree, &request);
-            let reply = Reply::PurgedFolders(removed.folders.clone());
-            let rows = (!removed.folders.is_empty())
-                .then(|| write(move |tx| purge::delete_folders(tx, &removed, now)));
-            (reply, rows)
+        (Command::Removal(step), Facts::Removal(facts)) => {
+            let (answer, change) = removal::decide(*facts, &step, now)?;
+            let rows = change
+                .map(|change| write(move |tx| removal::write(tx, step.operation(), &change, now)));
+            (Reply::Removal(answer), rows)
         }
         _ => bail!("the library read something else"),
     })
@@ -251,6 +248,9 @@ impl RustActor for LibraryActor {
                 found: purge::find(db, owner, [document.as_str()])?,
                 open: None,
             },
+            ActorInput::Command(Command::Removal(step)) => {
+                Facts::Removal(Box::new(removal::Facts::read(db, step.operation())?))
+            }
             ActorInput::Command(command) => Facts::Folders {
                 tree: folders::read(db)?.tree()?,
                 named: match command {
@@ -291,6 +291,10 @@ impl RustActor for LibraryActor {
                 write(move |tx| rows::set_order(tx, &key, &value))
             }
             (Command::Folders(change), Facts::Folders { tree, open, .. }) => {
+                ensure!(
+                    change.mutation != "remove",
+                    "a removal of a folder is recorded first"
+                );
                 trash::refuse_while_open(open.as_deref())?;
                 let written = folders::decide(tree, &change)?;
                 write(move |tx| folders::write(tx, &written, now))
@@ -333,7 +337,7 @@ impl RustActor for LibraryActor {
                 | Command::UndoFolderOnly(_)
                 | Command::PurgeDrafts { .. }
                 | Command::PurgeExpiredDraft { .. }
-                | Command::PurgeFolders(_)),
+                | Command::Removal(_)),
                 facts,
             ) => {
                 let (reply, rows) = single_commit(command, facts, now)?;

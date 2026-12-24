@@ -30,6 +30,7 @@ mod folders;
 mod futures;
 mod import;
 mod purge;
+mod removals;
 mod transfers;
 mod trash;
 

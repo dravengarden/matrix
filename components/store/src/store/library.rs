@@ -10,6 +10,7 @@ pub mod folders;
 pub mod import;
 mod place;
 pub mod purge;
+pub mod removal;
 pub mod rows;
 pub mod trash;
 

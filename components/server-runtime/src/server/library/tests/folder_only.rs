@@ -62,7 +62,7 @@ pub(super) struct Pair {
     new: PathBuf,
     pub(super) store: Store,
     pub(super) home: OpenedHomeAdmission,
-    turn: usize,
+    pub(super) turn: usize,
 }
 
 type Moved = Vec<(String, DraftDocument)>;

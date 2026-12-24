@@ -55,7 +55,10 @@ impl Request {
         }
     }
 
-    fn apply(&self, tree: &mut SessionFolders) -> Result<Vec<(String, Option<String>)>, String> {
+    pub(super) fn apply(
+        &self,
+        tree: &mut SessionFolders,
+    ) -> Result<Vec<(String, Option<String>)>, String> {
         let actor = FolderActor {
             user_id: self.user.clone(),
             sees_all: self.sees_all,

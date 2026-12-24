@@ -152,6 +152,22 @@ impl CoreTables for LibraryTables {
             payload TEXT NOT NULL,
             undone_at_ms INTEGER
         ) STRICT;
+        -- Folders on their way out, while their pinned documents are cleared.
+        CREATE TABLE core_library_removals(
+            id TEXT PRIMARY KEY,
+            phase TEXT NOT NULL CHECK(phase IN ('open','final','aborted')),
+            -- JSON of what was asked for.
+            request TEXT NOT NULL,
+            -- JSON: the owner of the pins and the ID of each folder.
+            folders TEXT NOT NULL,
+            attempts INTEGER NOT NULL,
+            -- For the user, if nothing was removed.
+            reason TEXT,
+            recorded_at_ms INTEGER NOT NULL,
+            ended_at_ms INTEGER
+        ) STRICT;
+        CREATE INDEX core_library_removals_open
+            ON core_library_removals(recorded_at_ms) WHERE phase='open';
         -- Present once this ledger, and not the main Store, has the drafts and
         -- these receipts. It is written together with the folders.
         CREATE TABLE core_library_drafts_moved(
@@ -248,8 +264,8 @@ pub enum Command {
         document: String,
         trashed_at_ms: i64,
     },
-    /// Delete the folders of the Trash that have no session any more.
-    PurgeFolders(super::purge::Folders),
+    /// Remove folders for ever, live ones or those of the Trash.
+    Removal(super::removal::Step),
     /// Change a draft. Its text comes beside the command.
     Draft(Named),
     /// Hide a new draft until its row has left the session. The caller makes a
@@ -290,8 +306,7 @@ pub enum Reply {
     },
     Transfer(Began),
     PurgedDrafts(super::purge::Purged),
-    /// Only those that were removed.
-    PurgedFolders(Vec<String>),
+    Removal(super::removal::Answer),
     FolderOnly {
         receipt: Box<FolderTrashOnlyReceiptPayload>,
         /// The drafts that moved, without their texts.
