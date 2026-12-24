@@ -220,9 +220,12 @@ impl<B: PoolBackend, E: ActorPackExecutor> Moves<'_, B, E> {
     }
 
     /// The Hub would send a notice that has no end yet, also one that the session
-    /// has sent or taken back.
+    /// has sent or taken back. A watch that the session has may have no lease.
     async fn waits_in_the_store(&self, session: &str) -> Result<Option<Refusal>> {
         let waiting = self.store.waiting_notices(session).await?;
+        if self.store.waits_in_a_watch(session).await? {
+            return Ok(Some(Refusal::Hub("watch")));
+        }
         Ok((!waiting.is_empty()).then_some(Refusal::Hub("notice")))
     }
 

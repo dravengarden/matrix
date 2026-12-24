@@ -3856,11 +3856,13 @@ be with the Hub or with an actor, so there are four pairs. The row stays in
   the watch stays with the old one, and its end is passed on from there. A notice that
   waits at an actor is copied to the successor first and then taken back, as the Hub
   does it.
-- **The way back** is refused as long as a row names the session in either part, or a
-  notice waits, with `work`, `watch` or `notice`. It goes on when the turn of the
-  target has ended and the notice is settled, or after a day, when every watch ends.
-- **A deletion for good** drops the watches that the session has. Whoever watches it
-  is told that it was deleted.
+- **The way back** is refused as long as the session has a lease (`work`), is the sender
+  of a watch (`watch`), or has a notice that waits (`notice`). It goes on when the turn of
+  the target has ended and the notice is settled, or after a day, when every watch ends.
+- **A deletion for good** drops the watches that the session has. Those of others that
+  watch it stay as they are, and only its lease for them ends, so that it can come back
+  first. When the Hub has deleted it, they hear so as today. If the deletion is refused
+  after all, they go on and nothing false was said.
 
 **The format `WORK` after that.** Decided by the coordinator on 2026-12-24: notices,
 watches, tasks, calls and workflows are one format, because the end of a work and its
