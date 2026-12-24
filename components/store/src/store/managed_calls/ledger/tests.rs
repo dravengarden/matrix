@@ -479,3 +479,36 @@ fn the_commit_looks_again() {
         "nothing refers to a call that is gone"
     );
 }
+
+/// The gap between the two moves: such a call goes on, but it cannot end.
+#[tokio::test]
+async fn a_call_cannot_end_while_only_the_notices_moved() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store(dir.path()).await;
+    let ledger = home(dir.path());
+    let (path, floor) = (dir.path().join("home"), dir.path().join("floor"));
+    reads_format(&floor, ledger_format::CALLS);
+    let (queued, request) = managed_call(["a", "c", "c", "c"], "look", true, 1);
+    store.admit_managed_call(&queued, &request).await.unwrap();
+    notices_first(&store, &path, &ledger, &floor).await;
+    let moved = store.move_calls_for_test(&path, &ledger, &floor);
+    let moved = failing_at("before the ledger commit", moved).await;
+    assert!(moved.is_err());
+
+    let starting = managed_call_in(&queued, State::Starting, 2);
+    assert!(
+        store
+            .advance_managed_call(&queued, &starting)
+            .await
+            .unwrap()
+    );
+    let failed = managed_call_in(&starting, State::Failed, 3);
+    let refused = store.advance_managed_call(&starting, &failed).await;
+    let refused = format!("{:#}", refused.unwrap_err());
+    assert!(
+        refused.contains("have moved to the Home ledger"),
+        "{refused}"
+    );
+    let now = store.managed_call("a", "c").await.unwrap().unwrap();
+    assert!(now == starting);
+}
