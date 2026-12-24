@@ -173,6 +173,10 @@ async fn turn(controller: &HubController, machine: &Machine, id: &str) {
 
 /// Move the session as the operator does.
 async fn shift(controller: &HubController, dir: &Path, to: &str) {
+    shift_of(controller, dir, to, MOVED).await;
+}
+
+async fn shift_of(controller: &HubController, dir: &Path, to: &str, session: &str) {
     let home = &controller.served.as_ref().unwrap().home;
     let mover = Mover {
         store: controller.store(),
@@ -185,7 +189,7 @@ async fn shift(controller: &HubController, dir: &Path, to: &str) {
     };
     let moves = TranscriptMoves::with(mover, None);
     ended(&moves).await;
-    let request = serde_json::json!({"to": to, "sessions": [MOVED]});
+    let request = serde_json::json!({"to": to, "sessions": [session]});
     let request = serde_json::from_value(request).unwrap();
     moves.start(request).await.unwrap();
     let status = ended(&moves).await;

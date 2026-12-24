@@ -331,6 +331,11 @@ fn a_draft_waits_for_the_end_of_a_turn_and_then_moves_in_the_hub() {
         // The second time is no second draft.
         assert!(!move_draft(&controller, MOVED, OTHER).await);
         assert_eq!(items(&controller)[1], here[1]);
+        // A new agent has to wait too, and nothing is stored for it.
+        let state = controller.state();
+        let returns = state.session_maintenance.returns.get().unwrap();
+        let refused = returns.bring_back(state, MOVED).await.unwrap_err();
+        assert!(refused.contains("Nothing was changed"), "{refused}");
         assert!(controller.hub().is_actor_session(MOVED));
         controller.end(End::Crash).await;
     });
@@ -358,13 +363,74 @@ fn a_draft_waits_for_the_end_of_a_turn_and_then_moves_in_the_hub() {
     process(async {
         let controller = runs(dir, &machine).await;
         assert_eq!(items_of(&controller, OTHER), here);
-        // Without a turn it moves at once, and the other way too.
+        shifts(&controller, dir, "home").await;
+        let state = controller.state();
+        let returns = state.session_maintenance.returns.get().unwrap();
+        returns.bring_back(state, MOVED).await.unwrap();
+        assert!(!controller.hub().is_actor_session(MOVED));
+        // Without a turn a draft moves at once, and the other way too.
         shifts(&controller, dir, "home").await;
         assert!(move_draft(&controller, OTHER, MOVED).await);
         assert!(!controller.hub().is_actor_session(MOVED));
         assert_eq!(items(&controller), here);
         assert_eq!(items_of(&controller, OTHER), nothing);
         nothing_leaves(&machine, 1).await;
+        controller.end(End::Release).await;
+    });
+    gone(dir);
+}
+
+/// A stop ends a counted run after the session that moves, and so does the count.
+#[test]
+fn a_counted_run_takes_so_many_and_stops() {
+    let directory = tempfile::tempdir().unwrap();
+    let (dir, machine) = (directory.path(), Machine::default());
+    process(seeded(dir, &machine));
+    process(async {
+        let controller = runs(dir, &machine).await;
+        let hub = controller.hub();
+        let with_actors = || {
+            let all = [MOVED, OTHER].into_iter();
+            all.filter(|id| hub.is_actor_session(id)).count()
+        };
+        // Their transcripts have not moved, so both stay, for that reason.
+        let moves = moves(&controller, dir);
+        let done = run(&moves, json!({"to": "home", "count": 1})).await;
+        assert_eq!(done["moved"], json!([]), "{done}");
+        assert_eq!(done["stays"]["transcript"], 2, "{done}");
+        shift(&controller, dir, "home").await;
+        shift_of(&controller, dir, "home", OTHER).await;
+        let done = run(&moves, json!({"to": "home", "count": 1})).await;
+        assert_eq!((with_actors(), &done["ended"]), (1, &json!("done")));
+        // Back and forth: the one that came back is not taken by a count.
+        let first = done["moved"][0].as_str().unwrap().to_owned();
+        let back = run(&moves, json!({"to": "main", "count": 1})).await;
+        assert_eq!(back["moved"], json!([first]), "{back}");
+        let done = run(&moves, json!({"to": "home", "count": 5})).await;
+        assert_ne!(done["moved"], json!([first]));
+        assert_eq!(
+            (with_actors(), done["moved"].as_array().unwrap().len()),
+            (1, 1)
+        );
+        // Both by name, but somebody stops it after the first one.
+        run(&moves, json!({"to": "main", "count": 1})).await;
+        let request = json!({"to": "home", "sessions": [MOVED, OTHER]});
+        moves
+            .start(serde_json::from_value(request).unwrap())
+            .await
+            .unwrap();
+        until("the first one moves", async || with_actors() == 1).await;
+        moves.stop();
+        until("the run ends", async || {
+            !moves.status()["run"]["ended"].is_null()
+        })
+        .await;
+        assert_eq!(
+            (with_actors(), &moves.status()["run"]["ended"]),
+            (1, &json!("stopped"))
+        );
+        nothing_leaves(&machine, 0).await;
+        moves.shutdown().await;
         controller.end(End::Release).await;
     });
     gone(dir);
