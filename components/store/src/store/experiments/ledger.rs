@@ -13,7 +13,7 @@ use std::{
     sync::Arc,
 };
 
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use rusqlite::{OptionalExtension as _, params};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -642,8 +642,15 @@ impl Store {
     ///
     /// # Errors
     /// `rollback_release_unverified` until this release and this host allow
-    /// it. A failure leaves them in the main Store.
+    /// it. A failure leaves them in the main Store. While an experiment runs, they stay.
     pub async fn move_experiments(&self, home: &Path, ledger: &Ledger, floor: &Path) -> Result<()> {
+        let running = self.list_running_experiments_all_owners().await?;
+        if let Some(experiment) = running.first() {
+            bail!(
+                "the experiment {} is running; pause it first",
+                experiment.id
+            );
+        }
         self.move_domain::<ExperimentTables>(home, ledger, floor, ledger_format::WRITES)
             .await
     }

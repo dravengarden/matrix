@@ -12,6 +12,7 @@ use crate::{
         RuntimeHealth,
         home_domains::{self, HomeDomains},
         notice_actor::watches,
+        notifications::Deliveries,
         open_persistence,
         persistence_lifetime::PersistenceLifetime,
         provider_accounts,
@@ -88,9 +89,10 @@ impl Controller {
         assert_eq!(store.notices_go_on(), !held);
         let home = open(dir).await;
         home_domains::move_work(Some(&store), hold.as_ref(), &files, &home.service).await;
-        let sessions = Arc::default();
+        let (told, sessions) = (Arc::<Deliveries>::default(), Arc::default());
+        let main = Some(&store);
         let connected =
-            home_domains::connect(Some(&store), &placement, files, &home.service, sessions);
+            home_domains::connect(main, &placement, files, &told, &home.service, sessions);
         let domains = connected.await;
         drop(hold);
         assert!(store.notices_go_on());

@@ -31,10 +31,9 @@ const RECORDED_BOUND: &str = include_str!("launch_bound.json");
 /// The folder whose default selects one server.
 const FOLDER: &str = "work";
 
-/// The signed plugin, the account's metadata and the agent made from them, as
-/// a start of the Controller leaves them. Returns the agent of the account and
-/// the installed version and digest of the plugin.
-pub(super) async fn generate(state: &AppState, account: &str) -> (String, i64, (String, String)) {
+/// What a process has in its own files: the Service configuration and the signed
+/// plugin.
+fn set_up_files(state: &AppState) -> (String, String) {
     let report = crate::config::check_text(
         crate::config::Scope::Service,
         "schema = 1\n[accounts]\nnative_claude_sessions = true\n",
@@ -42,7 +41,14 @@ pub(super) async fn generate(state: &AppState, account: &str) -> (String, i64, (
     );
     state.service_config.reload(&report).unwrap();
     let raw = include_str!("../../../../../plugins/claude-code/provider.json");
-    let installed = agents::tests::install_source(&state.provider_catalog, raw).unwrap();
+    agents::tests::install_source(&state.provider_catalog, raw).unwrap()
+}
+
+/// The signed plugin, the account's metadata and the agent made from them, as
+/// a start of the Controller leaves them. Returns the agent of the account and
+/// the installed version and digest of the plugin.
+pub(super) async fn generate(state: &AppState, account: &str) -> (String, i64, (String, String)) {
+    let installed = set_up_files(state);
     let store = state.store.as_ref().unwrap();
     agents::startup(state).await;
     store
@@ -108,6 +114,15 @@ async fn bind(state: &AppState, account: &str, agent: &str, revision: i64) -> i6
     adopted
 }
 
+/// The fixture connects only the runtime of the Machine. A policy also asks for
+/// this connection, which ends with the receiver.
+fn connect_machine(state: &AppState) -> (ConnectionToken, UnboundedReceiver<MachineCommand>) {
+    let (sender, commands) = tokio::sync::mpsc::unbounded_channel();
+    let control = &state.machine_control;
+    let connection = control.install(MACHINE.into(), MACHINE.into(), true, 70, sender);
+    (connection, commands)
+}
+
 /// The Machine's side of preparing the servers of a launch. Keeps what it was
 /// asked to offer.
 async fn prepare_servers(
@@ -165,11 +180,7 @@ pub(super) async fn register(controller: &HubController, bound: bool) -> Registe
     let profile = login::profile(store).await;
     let account = profile.account_id.as_str();
     let (agent, mut revision, installed) = generate(state, account).await;
-    let (sender, commands) = tokio::sync::mpsc::unbounded_channel();
-    let connection =
-        state
-            .machine_control
-            .install(MACHINE.into(), MACHINE.into(), true, 70, sender);
+    let (connection, commands) = connect_machine(state);
     let asked = Arc::new(Mutex::new(Vec::new()));
     // Otherwise the Machine stays connected and answers nothing.
     let mut silent = None;
@@ -349,6 +360,56 @@ async fn a_claude_launch_with_a_skill_and_a_server_is_unchanged() {
 async fn a_claude_launch_is_byte_identical_from_the_ledger() {
     compare("launch-ledger.json", false, RECORDED, true).await;
     compare("launch_bound-ledger.json", true, RECORDED_BOUND, true).await;
+}
+
+/// A restart, and then the next prompt. How often anything started at each
+/// point, and what the second launch has that differs from the first.
+async fn restarted(moved: bool) -> Value {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let machine = Machine::default();
+    let controller = HubController::start(dir, &machine).await;
+    let mut home = None;
+    if moved {
+        home = Some(move_catalog(&controller, dir).await);
+    }
+    recorded(&controller, &machine, false).await;
+    machine.finish_all();
+    machine.settled().await;
+    let first = json!(machine.launched(SESSION));
+    let policy = policy::current(controller.state(), SESSION).await.unwrap();
+    controller.end(End::Crash).await;
+    drop(home);
+    machine.lose_workers();
+
+    let state = moved.then(|| crate::server::principal::tests::state(dir));
+    let controller = HubController::start_with(dir, &machine, state).await;
+    let count = async || (machine.settled().await.len(), machine.launches());
+    let idle = count().await;
+    assert_eq!(idle, (1, 1), "a start alone starts nothing");
+    // The fixture gives this second process new files.
+    set_up_files(controller.state());
+    let _connected = connect_machine(controller.state());
+    let after = policy::current(controller.state(), SESSION).await.unwrap();
+    assert_eq!(json!(after), json!(policy));
+    controller.submit(SESSION, "second", "Again").await;
+    assert!(machine.wait_for(2).await, "{}", controller.explain().await);
+    let second = json!(machine.launched(SESSION));
+    let fields = second.as_object().unwrap().iter();
+    let changed: Vec<_> = fields
+        .filter(|(name, value)| first[name.as_str()] != **value)
+        .map(|(name, _)| name.clone())
+        .collect();
+    let used = count().await;
+    controller.end(End::Crash).await;
+    json!({"idle": idle, "used": used, "changed": changed})
+}
+
+/// No launch of Claude is earlier, more frequent or different because the
+/// ledger has the catalog, also not after a restart.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_launches_claude_alike_from_the_tables_and_the_ledger() {
+    assert_eq!(restarted(true).await, restarted(false).await);
 }
 
 /// A prompt whose policy cannot be checked is refused. Nothing sends it later,

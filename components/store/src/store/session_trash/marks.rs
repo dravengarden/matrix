@@ -82,11 +82,12 @@ impl Store {
         &self,
         ledger: &BTreeMap<String, Mark>,
     ) -> Result<Corrected> {
-        let now = chrono::Utc::now().timestamp_millis();
-        let moved = self.moved_work(None, now).await?;
+        let work = self
+            .moved_work(None, chrono::Utc::now().timestamp_millis())
+            .await?;
         match &self.backend {
-            StorageBackend::Postgres(db) => db.correct_trash_marks(ledger, &moved).await,
-            StorageBackend::Sqlite(db) => db.correct_trash_marks(ledger, &moved).await,
+            StorageBackend::Postgres(db) => db.correct_trash_marks(ledger, &work).await,
+            StorageBackend::Sqlite(db) => db.correct_trash_marks(ledger, &work).await,
         }
     }
 }

@@ -614,11 +614,13 @@ async fn a_stop_reaches_a_session_that_did_not_see_it() {
     assert_eq!(admission().await.unwrap(), fenced);
 }
 
+/// A host that could go back to a release from before the format refuses, and
+/// so does a running experiment.
 #[tokio::test]
-async fn nothing_moves_before_the_release_and_the_host_allow_it() {
+async fn nothing_moves_before_the_host_allows_it_or_while_an_experiment_runs() {
     let host = Host::new(None).await;
     let ledger = host.ledger();
-    let path = host.dir.path().join("floor");
+    let path = floor(host.dir.path(), ledger_format::EXPERIMENTS - 1);
     let refused = host
         .store
         .move_experiments(&host.home(), &ledger, &path)
@@ -627,10 +629,20 @@ async fn nothing_moves_before_the_release_and_the_host_allow_it() {
         refused.unwrap_err().to_string(),
         "rollback_release_unverified"
     );
-    floor(host.dir.path(), ledger_format::EXPERIMENTS - 1);
     let refused = host.move_there(&ledger).await.unwrap_err().to_string();
     assert_eq!(refused, "rollback_release_unverified");
     assert_eq!(host.mark().await, None);
+
+    floor(host.dir.path(), ledger_format::EXPERIMENTS);
+    let id = started(&host).await;
+    let (home, store) = (host.home(), &host.store);
+    let refused = store.move_experiments(&home, &ledger, &path).await;
+    assert!(refused.unwrap_err().to_string().contains(&id));
+    assert_eq!(host.mark().await, None);
+    let paused = store.pause_experiment(OWNER, &id, None, HUMAN, None, PRINCIPAL, None, "x");
+    paused.await.unwrap();
+    store.move_experiments(&home, &ledger, &path).await.unwrap();
+    assert_eq!(host.mark().await.as_deref(), Some("moved"));
 }
 
 #[tokio::test]

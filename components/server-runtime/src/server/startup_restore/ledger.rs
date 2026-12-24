@@ -147,7 +147,10 @@ pub(super) async fn keep_moved_output(store: &Store, hub: &Hub) -> anyhow::Resul
 
 /// Tell the Store where the incidents and the acknowledgements are. Before the
 /// rows of moved sessions are applied, which writes incidents.
-pub(super) async fn locate_records(args: &ServeArgs, store: &Store) -> anyhow::Result<()> {
+pub(in crate::server) async fn locate_records(
+    args: &ServeArgs,
+    store: &Store,
+) -> anyhow::Result<()> {
     let home = args.home_admission_config.as_deref().map(state_dir);
     let home = home.transpose()?;
     store

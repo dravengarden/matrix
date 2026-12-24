@@ -1123,7 +1123,11 @@ impl Store {
         self.migrate_eval_ledger().await?;
         self.reconcile_session_agents().await?;
         if !self.catalog_is_marked().await? {
+            // Right in the main Store: if a ledger has the catalog after all,
+            // it replaces these rows, or a person has to choose.
             self.index_catalog_rows().await?;
+            #[cfg(any(test, feature = "test-support"))]
+            self.moved.catalog.forget_early();
         }
         memory_settings_migration::run(self).await
     }

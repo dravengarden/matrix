@@ -235,7 +235,7 @@ async fn answers(store: &Store) -> String {
 }
 
 #[tokio::test]
-async fn the_move_keeps_every_incident_and_happens_once() {
+async fn the_move_and_the_way_back_keep_every_incident() {
     let dir = tempfile::tempdir().unwrap();
     let (store, ledger) = (main_store(dir.path()).await, ledger(dir.path()));
     for (id, detail) in [("a", json!({"text": "\"é"})), ("b", json!([1, 2.5]))] {
@@ -288,6 +288,22 @@ async fn the_move_keeps_every_incident_and_happens_once() {
     start(&next, Some((&home, &ledger))).await;
     assert_eq!(answers(&next).await, answers(&store).await);
     assert_eq!(one(&next, "c").await.state, "recovered");
+
+    // Whoever asks for the way back gets the newest state, and new rows.
+    let late = incident("d", T + 11, Some("gone"), json!({"text": "after the move"}));
+    next.upsert_runtime_incident(&late).await.unwrap();
+    let before = answers(&next).await;
+    assert_eq!(main_rows(&next).await, 3);
+    next.return_incidents(&ledger).await.unwrap();
+    assert_eq!(answers(&next).await, before);
+    assert_eq!(main_rows(&next).await, 4);
+    let last = main_store(dir.path()).await;
+    start(&last, Some((&home, &ledger))).await;
+    assert_eq!(answers(&last).await, before);
+    move_out(&last, &ledger, dir.path(), INCIDENTS)
+        .await
+        .unwrap();
+    assert_eq!(answers(&last).await, before);
 }
 
 /// A store whose incidents are in the ledger, and a way to break that.
