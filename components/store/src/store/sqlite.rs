@@ -28,6 +28,7 @@ pub(super) struct SqliteStorage {
     pub(super) artifacts: crate::artifacts::ArtifactStore,
     pub(super) database_path: Option<std::path::PathBuf>,
     pub(super) _observe_lifeline: Option<std::sync::Arc<()>>,
+    pub(super) auth: std::sync::Arc<super::auth::place::AuthPlace>,
 }
 
 pub(super) fn now_ms() -> i64 {
@@ -603,6 +604,7 @@ impl SqliteStorage {
             artifacts: crate::artifacts::ArtifactStore::new(artifact_dir)?
                 .with_timings(observer.artifact_timings()),
             database_path,
+            auth: std::sync::Arc::default(),
         })
     }
 

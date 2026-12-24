@@ -12,9 +12,11 @@ use super::{
     StorageBackend, Store,
 };
 
+mod admin;
 pub mod file;
 pub mod place;
 pub(super) mod postgres;
+pub(super) mod push;
 pub(super) mod sqlite;
 
 impl Store {
@@ -61,6 +63,7 @@ impl Store {
         password_algo: &str,
         password_hash: &str,
     ) -> Result<()> {
+        let _ended = self.ending_sign_ins().await;
         dispatch_auth!(self, update_user_password(id, password_algo, password_hash))
     }
 
@@ -69,6 +72,7 @@ impl Store {
     /// # Errors
     /// Returns when the user is missing or the update fails.
     pub async fn set_user_disabled_at(&self, id: &str, disabled_at_ms: Option<i64>) -> Result<()> {
+        let _ended = self.ending_sign_ins().await;
         dispatch_auth!(self, set_user_disabled_at(id, disabled_at_ms))
     }
 
@@ -91,6 +95,7 @@ impl Store {
         enforce: bool,
         newest_wins: bool,
     ) -> Result<ProductSessionAdmission> {
+        let _ended = self.ending_sign_ins().await;
         dispatch_auth!(
             self,
             admit_user_session(session, limit, enforce, newest_wins)
@@ -102,6 +107,7 @@ impl Store {
     /// # Errors
     /// Returns when the delete fails.
     pub async fn delete_user_session(&self, token_hash: &str) -> Result<()> {
+        let _ended = self.ending_sign_ins().await;
         dispatch_auth!(self, delete_user_session(token_hash))
     }
 
@@ -110,6 +116,7 @@ impl Store {
     /// # Errors
     /// Returns when the delete fails.
     pub async fn delete_user_sessions_for_user(&self, user_id: &str) -> Result<u64> {
+        let _ended = self.ending_sign_ins().await;
         dispatch_auth!(self, delete_user_sessions_for_user(user_id))
     }
 
@@ -130,6 +137,7 @@ impl Store {
         reason: &str,
         now_ms: i64,
     ) -> Result<u64> {
+        let _ended = self.ending_sign_ins().await;
         dispatch_auth!(
             self,
             revoke_user_session_for_user(user_id, session_id, reason, now_ms)
@@ -146,6 +154,7 @@ impl Store {
         reason: &str,
         now_ms: i64,
     ) -> Result<u64> {
+        let _ended = self.ending_sign_ins().await;
         dispatch_auth!(
             self,
             revoke_user_sessions_for_provider(user_id, provider_id, reason, now_ms)
@@ -165,6 +174,7 @@ impl Store {
         token_expires_at_ms: i64,
         now_ms: i64,
     ) -> Result<OidcBackchannelLogout> {
+        let _ended = self.ending_sign_ins().await;
         dispatch_auth!(
             self,
             apply_oidc_backchannel_logout(
@@ -185,6 +195,7 @@ impl Store {
         previous_token_hash: &str,
         session: &ProductUserSession,
     ) -> Result<()> {
+        let _ended = self.ending_sign_ins().await;
         dispatch_auth!(self, replace_user_session(previous_token_hash, session))
     }
 
@@ -194,6 +205,7 @@ impl Store {
         previous_token_hash: &str,
         session: &ProductUserSession,
     ) -> Result<()> {
+        let _ended = self.ending_sign_ins().await;
         dispatch_auth!(self, rotate_user_session(previous_token_hash, session))
     }
 
@@ -204,6 +216,7 @@ impl Store {
 
     /// Shorten any extended sessions when Passkey refresh is disabled or removed.
     pub async fn cap_user_session_expiry(&self, user_id: &str, expires_at_ms: i64) -> Result<u64> {
+        let _ended = self.ending_sign_ins().await;
         dispatch_auth!(self, cap_user_session_expiry(user_id, expires_at_ms))
     }
 

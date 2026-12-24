@@ -4,6 +4,7 @@
 //! code keeps addressing them as crate::<module> while the surface it depends
 //! on stays explicit. The base crate is built with its default `full` feature.
 //! A server module that starts using another base module adds it here.
+#![recursion_limit = "256"]
 
 #[cfg(unix)]
 pub use cowboy::local_operator;

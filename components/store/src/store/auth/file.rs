@@ -1,6 +1,6 @@
 //! `auth.sqlite3`: the sign-ins, devices, tokens, passkeys and push
 //! subscriptions in a file of their own (`specs/changes/chg-n24pzc-hub-sunset`,
-//! "Moving auth"). Nothing calls this yet.
+//! "Moving auth"). A start asks for it; nothing moves them there yet.
 //!
 //! A mark in the main Store and the ID in the file name the same move. Only then
 //! the file is used. Anything else is [`Place::Lost`], and every check refuses;
@@ -16,6 +16,7 @@ use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _, Transaction, TransactionBehavior};
 use sha2::{Digest as _, Sha256};
 
+use super::admin;
 use crate::file_origin::{DataFile, Origins, has_table};
 use crate::store::ledger_place::MARKS;
 
@@ -24,6 +25,9 @@ const FORMAT: i64 = 1;
 const SCHEMA: &str = include_str!("file.sql");
 /// Which of the marks in [`MARKS`] is this one.
 const NAME: &str = "auth";
+/// In `auth_owed`: the journal has to learn that a restore ended the push
+/// subscriptions.
+pub(super) const RESTORED: &str = "restored";
 
 /// What moves, each after the tables it refers to.
 pub(in crate::store) const TABLES: [&str; 22] = [
@@ -205,20 +209,30 @@ impl<'a> AuthFile<'a> {
 
     /// Find out where the sign-ins are, once at each start and before a request
     /// is served. Ends a move that a crash interrupted, and signs everybody out
-    /// if the file was restored.
+    /// if the file was restored, the administrators also if the main Store was.
     ///
     /// # Errors
-    /// When the main Store cannot be read or written. Then nothing is known.
+    /// When the main Store cannot be opened, or still has sign-ins of an
+    /// administrator that a restore ends. The start must not go on then.
     pub fn locate(&self) -> Result<Place> {
         let mut main = self.open_main()?;
-        let place = match self.settle(&mut main)? {
-            Ok(false) => Place::Main,
-            Ok(true) => match self.open() {
+        let place = match self.settle(&mut main) {
+            Ok(Ok(false)) => Place::Main,
+            Ok(Ok(true)) => match self.open() {
                 Ok(voided) => Place::File { voided },
                 Err(lost) => Place::Lost(lost),
             },
-            Err(lost) => Place::Lost(lost),
+            Ok(Err(lost)) => Place::Lost(lost),
+            Err(error) => {
+                tracing::error!(error = %format!("{error:#}"), "cannot tell whether the sign-ins have moved");
+                Place::Lost(Lost::UnknownMark)
+            }
         };
+        if place != Place::Main {
+            #[cfg(any(test, feature = "test-support"))]
+            crate::store::preferences::faults::hit("before administrators sign in again")?;
+            admin::end_after_a_restore(&mut main, self.origins)?;
+        }
         match &place {
             Place::Main => {}
             Place::File { voided: None } => tracing::info!("the sign-ins are in their own file"),
@@ -263,7 +277,7 @@ impl<'a> AuthFile<'a> {
     }
 
     fn copy(&self, main: &mut Connection, id: &str) -> Result<Vec<(&'static str, u64)>> {
-        write_auth_mark(main, Some(&Mark::Moving(id.to_owned())))?;
+        self.write_auth_mark(main, Some(&Mark::Moving(id.to_owned())))?;
         (self.reached)(Step::Marked);
         self.create()?;
         (self.reached)(Step::Created);
@@ -274,7 +288,11 @@ impl<'a> AuthFile<'a> {
         tx.execute_batch(
             "CREATE TABLE auth_file(
                  id INTEGER PRIMARY KEY CHECK(id=1), format INTEGER NOT NULL,
-                 move_id TEXT NOT NULL, moved_at_ms INTEGER NOT NULL);",
+                 move_id TEXT NOT NULL, moved_at_ms INTEGER NOT NULL);
+             -- What a commit here still owes the journal in the main Store.
+             CREATE TABLE auth_owed(
+                 owner_user_id TEXT NOT NULL, operation_id TEXT NOT NULL,
+                 audit TEXT NOT NULL, PRIMARY KEY(owner_user_id, operation_id));",
         )?;
         tx.execute(
             "INSERT INTO auth_file VALUES(1,?1,?2,?3)",
@@ -290,7 +308,7 @@ impl<'a> AuthFile<'a> {
         tx.commit()?;
         (self.reached)(Step::Committed);
         self.origins.committed(DataFile::Auth, observed);
-        write_auth_mark(main, Some(&Mark::Moved(id.to_owned())))?;
+        self.write_auth_mark(main, Some(&Mark::Moved(id.to_owned())))?;
         (self.reached)(Step::Completed);
         tracing::info!(rows = ?counts, "The sign-ins moved to their own file; all tables are equal");
         Ok(counts)
@@ -306,7 +324,7 @@ impl<'a> AuthFile<'a> {
         Ok(match (mark, found) {
             (Some(Mark::Moved(marked)), Found::Move(id)) if marked == id => Ok(true),
             (Some(Mark::Moving(marked)), Found::Move(id)) if marked == id => {
-                write_auth_mark(main, Some(&Mark::Moved(id)))?;
+                self.write_auth_mark(main, Some(&Mark::Moved(id)))?;
                 (self.reached)(Step::Completed);
                 Ok(true)
             }
@@ -318,7 +336,7 @@ impl<'a> AuthFile<'a> {
                 // that none is left without a mark.
                 drop_unfinished_file(&self.path)?;
                 (self.reached)(Step::Removed);
-                write_auth_mark(main, None)?;
+                self.write_auth_mark(main, None)?;
                 Ok(false)
             }
             (None, _) => Ok(false),
@@ -387,6 +405,42 @@ impl<'a> AuthFile<'a> {
             Ok(Ok(Found::Move(id)))
         };
         read().unwrap_or_else(|error| Err(unreadable(&error)))
+    }
+
+    fn write_auth_mark(&self, main: &mut Connection, mark: Option<&Mark>) -> Result<()> {
+        let tx = main.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "DELETE FROM agent_api_operations
+         WHERE owner_user_id=?1 AND parent_session_id='' AND operation_id=?2",
+            [MARKS, NAME],
+        )?;
+        if let Some(mark) = mark {
+            tx.execute(
+                "INSERT INTO agent_api_operations
+             (owner_user_id,parent_session_id,operation_id,request_hash,created_at_ms)
+             VALUES(?1,'',?2,?3,0)",
+                [MARKS, NAME, &mark.text()],
+            )?;
+        }
+        match mark {
+            Some(Mark::Moving(_)) => admin::remember_at_move(&tx, self.origins)?,
+            Some(Mark::Moved(_)) => {}
+            None => admin::forget_with_the_mark(&tx)?,
+        }
+        for table in TABLES {
+            for change in fenced(table) {
+                let trigger = format!("{table}_moved_{}", change.to_lowercase());
+                tx.execute_batch(&if mark.is_some() {
+                    format!(
+                        "CREATE TRIGGER IF NOT EXISTS {trigger} BEFORE {change} ON {table}
+                     BEGIN SELECT RAISE(ABORT,'the sign-ins have moved to auth.sqlite3'); END"
+                    )
+                } else {
+                    format!("DROP TRIGGER IF EXISTS {trigger}")
+                })?;
+            }
+        }
+        Ok(tx.commit()?)
     }
 
     fn open_main(&self) -> Result<Connection> {
@@ -498,37 +552,6 @@ fn fenced(table: &str) -> &'static [&'static str] {
     }
 }
 
-fn write_auth_mark(main: &mut Connection, mark: Option<&Mark>) -> Result<()> {
-    let tx = main.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    tx.execute(
-        "DELETE FROM agent_api_operations
-         WHERE owner_user_id=?1 AND parent_session_id='' AND operation_id=?2",
-        [MARKS, NAME],
-    )?;
-    if let Some(mark) = mark {
-        tx.execute(
-            "INSERT INTO agent_api_operations
-             (owner_user_id,parent_session_id,operation_id,request_hash,created_at_ms)
-             VALUES(?1,'',?2,?3,0)",
-            [MARKS, NAME, &mark.text()],
-        )?;
-    }
-    for table in TABLES {
-        for change in fenced(table) {
-            let trigger = format!("{table}_moved_{}", change.to_lowercase());
-            tx.execute_batch(&if mark.is_some() {
-                format!(
-                    "CREATE TRIGGER IF NOT EXISTS {trigger} BEFORE {change} ON {table}
-                     BEGIN SELECT RAISE(ABORT,'the sign-ins have moved to auth.sqlite3'); END"
-                )
-            } else {
-                format!("DROP TRIGGER IF EXISTS {trigger}")
-            })?;
-        }
-    }
-    Ok(tx.commit()?)
-}
-
 fn columns(db: &Connection, schema: &str, table: &str) -> Result<Vec<String>> {
     let mut statement =
         db.prepare("SELECT name FROM pragma_table_info(?1, ?2) ORDER BY pk=0, pk, name")?;
@@ -594,9 +617,13 @@ fn void(tx: &Transaction<'_>, backup_at_ms: Option<i64>) -> Result<Voided> {
         .iter()
         .map(|(what, statement)| Ok((*what, tx.execute(statement, [])?)))
         .collect::<Result<_>>()?;
+    tx.execute(
+        "INSERT OR IGNORE INTO auth_owed VALUES('',?1,'')",
+        [RESTORED],
+    )?;
     Ok(Voided { backup_at_ms, rows })
 }
 
 #[cfg(test)]
 #[path = "file_tests.rs"]
-mod tests;
+pub(super) mod tests;

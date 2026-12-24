@@ -941,8 +941,7 @@ parts!(
 /// answer from them would show.
 #[tokio::test]
 async fn sign_ins_are_answered_from_their_own_file_as_recorded() {
-    // Push subscriptions still use the main Store, see "Moving auth".
-    for part in PARTS.iter().filter(|part| **part != "push") {
+    for part in PARTS {
         let root = tempfile::tempdir().unwrap();
         let main = root.path().join("matrix.sqlite3");
         let url = format!("sqlite://{}", main.display());

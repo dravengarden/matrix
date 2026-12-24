@@ -1,15 +1,17 @@
 //! Which database the statements on the auth rows use: the main Store, or
 //! `auth.sqlite3` once a start has found them there. If they are lost, every
-//! statement is an error, never "no row". Only [`Store::locate_auth`] decides, and
-//! nothing calls it yet.
+//! statement is an error, never "no row". Only [`Store::locate_auth`] decides, at a
+//! start.
 
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, ensure};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 
 use super::file::{AuthFile, Lost, Place};
+use crate::store::portolan::authorization::{Gate, keep_sign_ins};
 use crate::store::sqlite::SqliteStorage;
 use crate::store::{ProductUser, StorageBackend, Store, observed_sql as sql};
 
@@ -20,7 +22,43 @@ enum At {
 
 /// Empty while the main Store has them. Set once, because they move only at a start.
 #[derive(Default)]
-pub(in crate::store) struct AuthPlace(OnceLock<At>);
+pub(in crate::store) struct AuthPlace {
+    at: OnceLock<At>,
+    /// The main Store was asked for them.
+    asked: AtomicBool,
+    /// Between a confirmation, which relies on a sign-in until its commit in the
+    /// main Store, and whatever ends a sign-in in the file. One for all users.
+    /// A request takes the write lock of the main Store, then this, then the
+    /// file.
+    gate: Gate,
+}
+
+impl AuthPlace {
+    /// Where to ask for a sign-in that a request relies on, if not in the main
+    /// Store. It stays as it is until that request ends.
+    ///
+    /// # Errors
+    /// When the sign-ins are lost, or when one is ending and that takes too long.
+    pub(in crate::store) async fn confirming(&self) -> Result<Option<&SqliteStorage>> {
+        match self.at.get() {
+            Some(At::File(StorageBackend::Sqlite(file))) => {
+                keep_sign_ins(&self.gate).await?;
+                Ok(Some(file))
+            }
+            Some(At::Lost(lost)) => Err(AuthUnavailable(*lost).into()),
+            _ => {
+                self.asked.store(true, Ordering::Release);
+                Ok(None)
+            }
+        }
+    }
+
+    /// Whether no confirmation relies on a sign-in now.
+    #[cfg(test)]
+    pub(super) fn is_free(&self) -> bool {
+        self.gate.try_write().is_ok()
+    }
+}
 
 /// Who is signed in cannot be told now. Never an answer about a credential.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,6 +95,7 @@ impl SqliteStorage {
             artifacts: self.artifacts.clone(),
             database_path: None,
             _observe_lifeline: None,
+            auth: std::sync::Arc::default(),
         })
     }
 }
@@ -67,7 +106,9 @@ impl Store {
     /// the next start.
     ///
     /// # Errors
-    /// When it was asked before.
+    /// When a restore could not end the sign-ins of the administrators, or when
+    /// something asked before this and so got the rows left behind. The start must
+    /// not go on then.
     pub async fn locate_auth(&self) -> Result<Place> {
         let StorageBackend::Sqlite(db) = &self.backend else {
             return Ok(Place::Main);
@@ -80,11 +121,12 @@ impl Store {
             let file = AuthFile::beside(&main, &origins);
             (file.locate(), file.path().to_owned())
         });
-        let (mut place, path) = match look.await {
-            Ok((Ok(place), path)) => (place, path),
-            Ok((Err(error), path)) => (unknown(&error), path),
-            Err(error) => (unknown(&error.into()), std::path::PathBuf::new()),
-        };
+        let (place, path) = look.await?;
+        let mut place = place?;
+        ensure!(
+            place == Place::Main || !db.auth.asked.load(Ordering::Acquire),
+            "the sign-ins were read before the start knew where they are"
+        );
         let at = match &place {
             Place::Main => return Ok(place),
             Place::File { .. } => match db.open_auth(&path).await {
@@ -98,7 +140,7 @@ impl Store {
             Place::Lost(lost) => At::Lost(*lost),
         };
         ensure!(
-            self.auth.0.set(at).is_ok(),
+            db.auth.at.set(at).is_ok(),
             "the sign-ins were located before"
         );
         Ok(place)
@@ -106,18 +148,47 @@ impl Store {
 
     /// The database with the auth rows.
     pub(in crate::store) fn auth_rows(&self) -> Result<&StorageBackend> {
-        match self.auth.0.get() {
-            None => Ok(&self.backend),
+        match self.moved_sign_ins() {
+            None => {
+                if let StorageBackend::Sqlite(db) = &self.backend {
+                    db.auth.asked.store(true, Ordering::Release);
+                }
+                Ok(&self.backend)
+            }
             Some(At::File(file)) => Ok(file),
             Some(At::Lost(lost)) => Err(AuthUnavailable(*lost).into()),
         }
     }
 
+    fn moved_sign_ins(&self) -> Option<&At> {
+        match &self.backend {
+            StorageBackend::Sqlite(db) => db.auth.at.get(),
+            StorageBackend::Postgres(_) => None,
+        }
+    }
+
+    /// Whether every request with a sign-in is refused until the next start.
+    #[must_use]
+    pub fn sign_ins_lost(&self) -> bool {
+        matches!(self.moved_sign_ins(), Some(At::Lost(_)))
+    }
+
+    /// Before a sign-in ends in the file: wait for the confirmations that rely on
+    /// one, however long it takes. In the main Store its write lock does this.
+    pub(super) async fn ending_sign_ins(&self) -> Option<tokio::sync::RwLockWriteGuard<'_, ()>> {
+        match &self.backend {
+            StorageBackend::Sqlite(db) if db.auth.at.get().is_some() => {
+                Some(db.auth.gate.write().await)
+            }
+            _ => None,
+        }
+    }
+
     /// The main Store and the file, if the rows are there.
-    fn both(&self) -> Result<Option<(&SqliteStorage, &SqliteStorage)>> {
+    pub(in crate::store) fn both(&self) -> Result<Option<(&SqliteStorage, &SqliteStorage)>> {
         match (self.auth_rows()?, &self.backend) {
             (StorageBackend::Sqlite(file), StorageBackend::Sqlite(main))
-                if self.auth.0.get().is_some() =>
+                if self.moved_sign_ins().is_some() =>
             {
                 Ok(Some((main, file)))
             }
@@ -154,7 +225,10 @@ impl Store {
         let Some((main, file)) = self.both()? else {
             return dispatch_auth!(self, delete_user(id));
         };
-        file.delete_user(id).await?;
+        {
+            let _ended = self.ending_sign_ins().await;
+            file.delete_user(id).await?;
+        }
         #[cfg(test)]
         crate::store::preferences::faults::hit("before the name of the user goes")?;
         main.delete_user(id).await
@@ -180,18 +254,17 @@ impl SqliteStorage {
     }
 }
 
-fn unknown(error: &anyhow::Error) -> Place {
-    tracing::error!(error = %format!("{error:#}"), "cannot tell whether the sign-ins have moved");
-    Place::Lost(Lost::UnknownMark)
-}
-
 #[cfg(test)]
 #[path = "place_tests.rs"]
-mod tests;
+pub(super) mod tests;
 
 #[cfg(test)]
 pub(in crate::store) async fn move_for_test(store: &Store, main: &std::path::Path) {
     tests::relocate(store, main).await;
+    if let StorageBackend::Sqlite(db) = &store.backend {
+        // The next start in the same process.
+        db.auth.asked.store(false, Ordering::Release);
+    }
     let place = store.locate_auth().await.unwrap();
     assert_eq!(place, Place::File { voided: None });
 }

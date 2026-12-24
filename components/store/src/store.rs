@@ -37,6 +37,23 @@ use chrono::{DateTime, Utc};
 use sqlx::Row as _;
 use sqlx::postgres::{PgPool, PgPoolOptions};
 
+macro_rules! dispatch_storage {
+    ($store:expr, $method:ident($($argument:expr),* $(,)?)) => {
+        match &$store.backend {
+            StorageBackend::Postgres(backend) => backend.$method($($argument),*).await,
+            StorageBackend::Sqlite(backend) => backend.$method($($argument),*).await,
+        }
+    };
+}
+/// The same for the auth rows, which can be in a file of their own.
+macro_rules! dispatch_auth {
+    ($store:expr, $method:ident($($argument:expr),* $(,)?)) => {
+        match $store.auth_rows()? {
+            StorageBackend::Postgres(backend) => backend.$method($($argument),*).await,
+            StorageBackend::Sqlite(backend) => backend.$method($($argument),*).await,
+        }
+    };
+}
 mod observed_sql;
 use observed_sql as sql;
 #[cfg(any(test, feature = "test-support"))]
@@ -480,7 +497,6 @@ pub struct Store {
     acknowledgements: std::sync::Arc<task_notifications::acknowledgements::Acknowledgements>,
     incidents: std::sync::Arc<runtime_incidents::Incidents>,
     moved: std::sync::Arc<ledger_place::Places>,
-    auth: std::sync::Arc<auth::place::AuthPlace>,
 }
 
 /// How long a storage gauge observation is reused. Counting every event row
@@ -1035,23 +1051,6 @@ pub struct ProductDeviceRefreshToken {
     pub revoked_at_ms: Option<i64>,
 }
 
-macro_rules! dispatch_storage {
-    ($store:expr, $method:ident($($argument:expr),* $(,)?)) => {
-        match &$store.backend {
-            StorageBackend::Postgres(backend) => backend.$method($($argument),*).await,
-            StorageBackend::Sqlite(backend) => backend.$method($($argument),*).await,
-        }
-    };
-}
-/// The same for the auth rows, which can be in a file of their own.
-macro_rules! dispatch_auth {
-    ($store:expr, $method:ident($($argument:expr),* $(,)?)) => {
-        match $store.auth_rows()? {
-            StorageBackend::Postgres(backend) => backend.$method($($argument),*).await,
-            StorageBackend::Sqlite(backend) => backend.$method($($argument),*).await,
-        }
-    };
-}
 mod auth;
 pub use auth::file as auth_file;
 pub use auth::place::AuthUnavailable;
@@ -1093,6 +1092,9 @@ impl Store {
         &mut self,
         namespace: &crate::plugin_storage::PluginNamespace,
     ) -> Result<()> {
+        if self.sign_ins_lost() {
+            return Ok(());
+        }
         self.passkey_storage.attach(namespace, self).await
     }
 

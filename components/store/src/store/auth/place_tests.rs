@@ -2,12 +2,12 @@ use super::*;
 use crate::store::ProductUserSession;
 use crate::store::preferences::faults;
 
-struct Host {
-    root: tempfile::TempDir,
-    store: Store,
+pub(in crate::store::auth) struct Host {
+    pub(in crate::store::auth) root: tempfile::TempDir,
+    pub(in crate::store::auth) store: Store,
 }
 
-const ANN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+pub(in crate::store::auth) const ANN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const BOB: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const EVE: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
 
@@ -28,14 +28,14 @@ pub(in crate::store) async fn relocate(store: &Store, main: &std::path::Path) {
     let home = main.with_file_name("home");
     std::fs::create_dir_all(&home).unwrap();
     std::fs::write(home.join("home-epoch.json"), "{}").unwrap();
-    store.origins.locate(home);
+    store.observe_origin(home).await.unwrap();
     let (main, origins) = (main.to_owned(), std::sync::Arc::clone(&store.origins));
     let moved = move || AuthFile::beside(&main, &origins).relocate();
     tokio::task::spawn_blocking(moved).await.unwrap().unwrap();
 }
 
 impl Host {
-    async fn new() -> Self {
+    pub(in crate::store::auth) async fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
         let store = Self::open(root.path()).await;
         store.migrate().await.unwrap();
@@ -46,31 +46,32 @@ impl Host {
         Self { root, store }
     }
 
-    async fn open(root: &std::path::Path) -> Store {
+    pub(in crate::store::auth) async fn open(root: &std::path::Path) -> Store {
         let url = format!("sqlite://{}", root.join("matrix.sqlite3").display());
         Store::connect(&url, root.join("artifacts")).await.unwrap()
     }
 
     /// The next start.
-    async fn start(&mut self) -> Place {
+    pub(in crate::store::auth) async fn start(&mut self) -> Place {
         self.store = Self::open(self.root.path()).await;
-        self.store.origins.locate(self.root.path().join("home"));
+        let home = self.root.path().join("home");
+        self.store.observe_origin(home).await.unwrap();
         self.store.locate_auth().await.unwrap()
     }
 
-    async fn moved() -> Self {
+    pub(in crate::store::auth) async fn moved() -> Self {
         let mut host = Self::new().await;
         relocate(&host.store, &host.root.path().join("matrix.sqlite3")).await;
         assert_eq!(host.start().await, Place::File { voided: None });
         host
     }
 
-    fn file(&self) -> std::path::PathBuf {
+    pub(in crate::store::auth) fn file(&self) -> std::path::PathBuf {
         self.root.path().join("auth.sqlite3")
     }
 
     /// Without a log beside the file, so that it can be moved on its own.
-    async fn close(&self) {
+    pub(in crate::store::auth) async fn close(&self) {
         let StorageBackend::Sqlite(file) = self.store.auth_rows().unwrap() else {
             unreachable!()
         };
@@ -87,7 +88,7 @@ impl Host {
     }
 }
 
-fn session(name: &str) -> ProductUserSession {
+pub(in crate::store::auth) fn session(name: &str) -> ProductUserSession {
     let now = chrono::Utc::now().timestamp_millis();
     ProductUserSession {
         token_hash: format!("hash of {name}"),
@@ -148,6 +149,10 @@ async fn lost_sign_ins_are_an_error_for_every_question() {
     );
     refused(store.insert_user(&user(EVE, "eve")).await, lost);
     refused(store.delete_user(ANN).await, lost);
+    // The start goes on without them.
+    let dir = crate::plugin_dir::PluginDir::open(host.root.path()).unwrap();
+    let passkeys = store.initialize_core_security(None, &dir).await;
+    passkeys.unwrap();
     assert_eq!(host.names().await, ["ann", "bob"]);
     assert!(!host.file().exists(), "not created again");
     assert!(

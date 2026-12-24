@@ -14,6 +14,7 @@ pub mod types;
 
 use anyhow::{Context as _, Result};
 
+use super::push_subscriptions::{PushChange, PushSettings};
 use super::{StorageBackend, Store};
 use crate::store::observed_sql as sql;
 pub use types::{
@@ -26,15 +27,6 @@ pub use types::{
     RecordRunReportInput, RunState, SettleRunInput, SettleRunResult, StageRevisionInput,
     StageRevisionResult, StateDisposition, TriageRunItem, TriggerSource,
 };
-
-macro_rules! dispatch {
-    ($store:expr, $method:ident($($arg:expr),* $(,)?)) => {
-        match &$store.backend {
-            StorageBackend::Postgres(db) => db.$method($($arg),*).await,
-            StorageBackend::Sqlite(db) => db.$method($($arg),*).await,
-        }
-    };
-}
 
 impl Store {
     /// The IDs of the automations that an earlier release kept here. Each has
@@ -54,7 +46,7 @@ impl Store {
         owner: &str,
         category: &str,
     ) -> Result<Vec<(String, i64)>> {
-        dispatch!(self, automation_push_targets(owner, category))
+        dispatch_auth!(self, automation_push_targets(owner, category))
     }
 
     pub async fn fetch_eligible_automation_delivery_target(
@@ -64,7 +56,7 @@ impl Store {
         expected_generation: i64,
         category: &str,
     ) -> Result<Option<EligiblePushDeliveryTarget>> {
-        dispatch!(
+        dispatch_auth!(
             self,
             fetch_eligible_automation_delivery_target(
                 owner,
@@ -87,20 +79,17 @@ impl Store {
         now_ms: i64,
     ) -> Result<i64> {
         let guard = self.portolan.admit().await?;
-        let result = dispatch!(
-            self,
-            upsert_automation_push_settings(
-                endpoint_sha256,
-                owner_user_id,
-                advertised_max_payload_version,
-                completed,
-                needs_attention,
-                failed,
-                now_ms,
-                guard.enabled,
-                None
-            )
-        );
+        let change = PushChange::Settings(PushSettings {
+            endpoint: endpoint_sha256,
+            owner: owner_user_id,
+            max_payload_version: advertised_max_payload_version,
+            completed,
+            needs_attention,
+            failed,
+            now_ms,
+            expected: None,
+        });
+        let result = self.change_push(&change, guard.enabled).await;
         if guard.enabled {
             self.portolan.notify.notify_one();
         }

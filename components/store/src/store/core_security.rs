@@ -83,6 +83,11 @@ impl Store {
         config: Option<&Config>,
         dir: &PluginDir,
     ) -> Result<()> {
+        if self.sign_ins_lost() {
+            // The start goes on, so that health and logs can be read. A passkey
+            // is refused like every other sign-in.
+            return Ok(());
+        }
         if let Some(config) = config {
             self.passkey_storage.attach_core(self, config, dir).await
         } else {

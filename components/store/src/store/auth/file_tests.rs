@@ -2,6 +2,7 @@
 //! must never be shown.
 use super::*;
 use crate::file_origin::SNAPSHOT_ID;
+use crate::model::settings_keys::ADMIN_IDENTITIES_SETTING;
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt as _;
@@ -57,6 +58,10 @@ INSERT INTO automation_notification_prefs(endpoint_sha256,owner_user_id,updated_
     VALUES('e1','aa',1);
 ";
 
+/// What the settings have about administrators.
+const ADMIN: &str = r#"{"accounts":[{"account":"ann","password_hash":"made-up-secret-27"}],
+    "sessions":[{"token_hash":"made-up-secret-28"}],"setup_token_hash":"made-up-secret-29"}"#;
+
 const BEFORE_COMMIT: [Step; 3] = [Step::Marked, Step::Created, Step::Copied];
 const AFTER_COMMIT: [Step; 2] = [Step::Committed, Step::Completed];
 
@@ -87,13 +92,46 @@ fn prints(path: &Path) -> Prints {
 }
 
 fn put_back(copy: &Path, to: &Path) {
-    for suffix in ["-wal", "-shm"] {
+    // A new file, so that no connection of the test still has it open.
+    for suffix in ["-wal", "-shm", ""] {
         let mut name = to.to_owned().into_os_string();
         name.push(suffix);
         let _ = std::fs::remove_file(name);
     }
     std::fs::copy(copy, to).unwrap();
     std::fs::set_permissions(to, PermissionsExt::from_mode(0o600)).unwrap();
+}
+
+/// All that is logged, of any level and from any library.
+#[derive(Clone, Default)]
+pub(in crate::store::auth) struct Lines(
+    pub(in crate::store::auth) std::sync::Arc<parking_lot::Mutex<String>>,
+);
+
+impl tracing::field::Visit for Lines {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        let line = format!("{}={value:?}\n", field.name());
+        self.0.lock().push_str(&line);
+    }
+}
+
+impl tracing::Subscriber for Lines {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        span.record(&mut self.clone());
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, values: &tracing::span::Record<'_>) {
+        values.record(&mut self.clone());
+    }
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        event.record(&mut self.clone());
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
 }
 
 impl Host {
@@ -108,6 +146,12 @@ impl Host {
         let store = store.await.unwrap();
         store.migrate().await.unwrap();
         sql(&host.main(), ROWS);
+        sql(
+            &host.main(),
+            &format!(
+                "INSERT INTO settings(key,value) VALUES('{ADMIN_IDENTITIES_SETTING}','{ADMIN}')"
+            ),
+        );
         host
     }
 
@@ -126,17 +170,29 @@ impl Host {
     fn origins(&self) -> Origins {
         let origins = Origins::default();
         origins.locate(self.home());
+        origins.observe_main(&self.main());
         origins
     }
 
+    #[allow(clippy::redundant_closure_for_method_calls)] // the method is for one lifetime only
     fn locate(&self) -> Place {
-        AuthFile::beside(&self.main(), &self.origins())
-            .locate()
-            .unwrap()
+        self.logged(|file| file.locate()).0.unwrap()
     }
 
+    #[allow(clippy::redundant_closure_for_method_calls)] // the method is for one lifetime only
     fn relocate(&self) -> Result<Vec<(&'static str, u64)>> {
-        AuthFile::beside(&self.main(), &self.origins()).relocate()
+        self.logged(|file| file.relocate()).0
+    }
+
+    /// Do `work` with the file and return what it wrote to the log. In every test
+    /// here that must have no secret.
+    fn logged<T>(&self, work: impl FnOnce(&AuthFile<'_>) -> T) -> (T, String) {
+        let (origins, lines) = (self.origins(), Lines::default());
+        let file = AuthFile::beside(&self.main(), &origins);
+        let done = tracing::subscriber::with_default(lines.clone(), || work(&file));
+        let log = lines.0.lock().clone();
+        assert!(!log.contains(SECRET), "{log}");
+        (done, log)
     }
 
     /// Nothing is left of a move: no file, no mark, no refused change.
@@ -205,6 +261,7 @@ fn a_process_that_dies() {
     let main = PathBuf::from(main);
     let origins = Origins::default();
     origins.locate(main.with_file_name("home"));
+    origins.observe_main(&main);
     let die = |step: Step| {
         if format!("{step:?}") == at {
             rustix::process::kill_process(rustix::process::getpid(), rustix::process::Signal::KILL)
@@ -510,4 +567,96 @@ async fn a_move_that_fails_changes_nothing_and_shows_no_secret() {
         host.untouched(&before);
         assert_eq!(host.locate(), Place::Main);
     }
+}
+
+/// Every other test here looks for secrets in the log of each start and move, see
+/// [`Host::logged`]. This one shows that there is a log to look at.
+#[tokio::test]
+async fn a_start_and_a_move_say_what_they_found() {
+    let host = Host::new().await;
+    let says = |work: fn(&AuthFile<'_>), text: &str| {
+        let ((), log) = host.logged(work);
+        assert!(log.contains(text), "{text}: {log}");
+    };
+    let locate = |file: &AuthFile<'_>| drop(file.locate());
+    let relocate = |file: &AuthFile<'_>| drop(file.relocate());
+    assert_eq!(host.logged(locate).1, "", "nothing moved, nothing to say");
+    says(relocate, "(\"user_sessions\", 2)");
+    says(locate, "the sign-ins are in their own file");
+    let copy = host.backup(&host.file(), false);
+    put_back(&copy, &host.file());
+    says(locate, "(\"sign_ins\", 2)");
+    std::fs::set_permissions(host.file(), PermissionsExt::from_mode(0o644)).unwrap();
+    says(locate, "reason=\"not_private\"");
+    std::fs::set_permissions(host.file(), PermissionsExt::from_mode(0o600)).unwrap();
+    let mut bytes = std::fs::read(host.file()).unwrap();
+    bytes[..100].fill(7);
+    std::fs::write(host.file(), bytes).unwrap();
+    says(locate, "cannot be read");
+}
+
+/// How many sign-ins administrators have, and whether the setup is still open.
+fn administrators(host: &Host) -> (i64, bool) {
+    let of = |what: &str| {
+        let query = format!("SELECT {what} FROM settings WHERE key='{ADMIN_IDENTITIES_SETTING}'");
+        count(&host.main(), &query)
+    };
+    assert_eq!(of("json_array_length(value,'$.accounts')"), 1);
+    (
+        of("json_array_length(value,'$.sessions')"),
+        of("json_type(value,'$.setup_token_hash') IS NOT NULL") == 1,
+    )
+}
+
+const SIGN_IN: &str = "UPDATE settings SET value=json_set(value,'$.sessions[0]','x')
+    WHERE json_type(value,'$.accounts') IS NOT NULL";
+
+/// They are in the main Store, so a restore of either file ends them.
+#[tokio::test]
+async fn a_restore_of_either_file_ends_the_sign_ins_of_administrators_once() {
+    for (main, auth) in [(false, true), (true, false), (true, true)] {
+        let host = Host::new().await;
+        assert_eq!(host.locate(), Place::Main);
+        host.relocate().unwrap();
+        assert_eq!(host.locate(), Place::File { voided: None });
+        assert_eq!(administrators(&host), (1, true), "the move ends none");
+        for (restored, path) in [(main, host.main()), (auth, host.file())] {
+            let copy = host.backup(&path, false);
+            if restored {
+                put_back(&copy, &path);
+            }
+        }
+        assert!(matches!(host.locate(), Place::File { .. }));
+        assert_eq!(administrators(&host), (0, false), "{main} {auth}");
+        // Who signs in now stays signed in.
+        sql(&host.main(), SIGN_IN);
+        host.locate();
+        assert_eq!(administrators(&host).0, 1);
+    }
+}
+
+/// Before the move this Store decides alone, as ever.
+#[tokio::test]
+async fn a_restore_before_the_move_ends_nothing() {
+    let host = Host::new().await;
+    host.locate();
+    let copy = host.backup(&host.main(), false);
+    put_back(&copy, &host.main());
+    assert_eq!(host.locate(), Place::Main);
+    assert_eq!(administrators(&host), (1, true));
+}
+
+/// The sign-ins of others are unknown then, those of administrators are not.
+#[tokio::test]
+async fn a_lost_file_keeps_administrators_unless_the_main_store_was_restored() {
+    let host = Host::new().await;
+    host.relocate().unwrap();
+    host.locate();
+    let copy = host.backup(&host.main(), false);
+    std::fs::remove_file(host.file()).unwrap();
+    assert_eq!(host.locate(), Place::Lost(Lost::Missing));
+    assert_eq!(administrators(&host).0, 1);
+    put_back(&copy, &host.main());
+    assert_eq!(host.locate(), Place::Lost(Lost::Missing));
+    assert_eq!(administrators(&host), (0, false));
 }

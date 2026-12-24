@@ -3495,10 +3495,17 @@ nobody asks this row whether a person may sign in or is disabled.
 
 | Today | After the move |
 | --- | --- |
-| A confirmation reads the sign-in and writes the approval (`portolan.rs`) | It holds the gate of the user shared, from the read to the commit in the main Store. Whatever revokes or disables takes the gate alone, before its commit. So nothing is approved with a sign-in whose revocation was answered. A confirmation that gets no gate in 5 s is refused; a revocation is never given up for it |
+| A confirmation reads the sign-in and writes the approval (`portolan.rs`) | It holds the gate shared, from the read until its request ends, which is after the commit in the main Store. Whatever ends a sign-in or disables a user takes the gate alone, before its commit. So nothing is approved with a sign-in whose revocation was answered. A confirmation that gets no gate in 5 s is refused; a revocation is never given up for it. One gate for all users: both are rare and short |
 | Deleting a user removes sign-ins and sets `owner_user_id` to empty | First auth, then the main row, with the note that experiments already use. A crash between them leaves a name without a sign-in, and the start finishes it |
-| Removing a push subscription writes the Portolan outbox | The outbox row is written as "owed" in `auth.sqlite3` and handed over later |
+| Changing a push subscription or its preferences writes the journal (`portolan_audit` and outbox) | The journal rows are prepared in the main Store, the file commits first and keeps them as "owed" (`auth_owed`), then the main Store commits. After a crash between them, the next change or start hands them over, once |
 | Adding a user | First the row with the name, then auth. A crash leaves a name that cannot sign in; the next user of that name replaces the row and does not get what the old one owned |
+
+Locks are taken in one order: main Store, gate, file. If a request is dropped while
+its commit in the main Store is running, the gate opens a moment early. That sign-in
+was valid when it was asked.
+
+If the file is lost, the start goes on without the passkeys of the core, and the
+journal keeps the preferences of browsers as it has them.
 
 A second process cannot take the gate. No command of the CLI writes these tables
 today, and none may be added.
@@ -3508,11 +3515,10 @@ today, and none may be added.
 1. This slice: one source, no change.
 2. `auth.sqlite3` with its schema, import and comparison, on made-up data only. File
    mode 0600, WAL, `synchronous=FULL` and foreign keys on. It takes part in
-   "Recognising a restore". Built in `store/auth/file.rs`; nothing calls it yet.
+   "Recognising a restore". Built in `store/auth/file.rs`.
    The statements choose their database in `store/auth/place.rs`. The recorded
-   answers are the same from the file, with poisoned rows left behind. Still on the
-   main Store, so before the switch: the push subscriptions with their
-   preferences, and the confirmation in `portolan.rs` with its gate.
+   answers are the same from the file, with poisoned rows left behind. Each start
+   asks for the mark (`Store::locate_auth`); nothing sets it yet.
 3. A backup of its own and a restore drill. Before that, no switch.
 4. A release that reads the file. It serves the main tables. Then the host's floor.
 5. The move, at a start and at the request of the owner. No request is served
@@ -3542,8 +3548,19 @@ signed in.
 **What a restore of the file ends**, in the commit that takes its mark away:
 sign-ins, devices with their refresh tokens, API tokens, connected and waiting
 clients, passkey ceremonies that had begun, and push subscriptions with their
-preferences. What stays, and so is as old as the backup: users with password and
+preferences. The journal learns at the same start that these preferences are gone,
+also those that are younger than the backup. What stays, and so is as old as the backup: users with password and
 "disabled", passkeys, the audit, the list of used sign-in receipts.
+
+The sign-ins of administrators and the token of the first setup are in the settings
+of the main Store, so a restore of either file ends them. The accounts stay. The main
+Store keeps the restore epochs of both files that they have survived (`auth.admin`
+beside the mark), in the commit that ends them. A crash after the commit in the file
+is made good at the next start, and if this fails, the start does not go on. Before
+the move, a restored main Store keeps them, as today.
+
+The place is found out right after the migrations. A start is refused if something
+asked for a sign-in before that and so got the rows left behind.
 
 While the mark is there, the main Store refuses new and changed rows in the tables
 left behind. Only the row of a user can still be added and deleted.
