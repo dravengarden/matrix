@@ -204,7 +204,7 @@ async fn moved(main: &Store, home: &OpenedHomeAdmission, dir: &Path) -> Library 
         INSERT INTO core_library_document_receipts VALUES('other','o','h','d',4);
         INSERT INTO core_library_folder_imports VALUES('other','d','f9');
         UPDATE core_library_receipts SET undone_at_ms=11;
-        DELETE FROM ledger_use;";
+        DROP TABLE ledger_use;";
     let write = ledger.core::<LibraryTables, _>(WriteClass::Control, move |tx| {
         Ok(tx.execute_batch(changes)?)
     });
@@ -297,16 +297,18 @@ async fn a_killed_way_back_loses_nothing_and_can_be_repeated() {
         let main = filled(&sqlite(dir), dir).await;
         let home = open(dir).await;
         let there = moved(&main, &home, dir).await;
+        let runtime = Arc::downgrade(&home.runtime().unwrap());
         home.shutdown().await.unwrap();
-        drop(main);
-        let status = Process::new(std::env::current_exe().unwrap())
+        drop((main, home));
+        gone(&runtime).await;
+        let ended = Process::new(std::env::current_exe().unwrap())
             .args([&format!("{module}::child"), "--exact", "--ignored"])
             .env(DIR, dir)
             .env(KILL_AT, point)
-            .stdout(Stdio::null())
-            .status()
+            .output()
             .unwrap();
-        assert_eq!(status.signal(), Some(9), "{point}: {status}");
+        let said = String::from_utf8_lossy(&ended.stdout);
+        assert_eq!(ended.status.signal(), Some(9), "{point}: {said}");
 
         let (main, home) = (store(dir).await, open(dir).await);
         let ledger = home.service.ledger().await.unwrap();
