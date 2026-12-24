@@ -37,6 +37,7 @@ mod moves;
 mod purge;
 mod removals;
 mod side;
+mod startup;
 mod transfers;
 mod trash;
 
