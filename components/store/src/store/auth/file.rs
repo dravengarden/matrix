@@ -213,7 +213,8 @@ impl<'a> AuthFile<'a> {
     ///
     /// # Errors
     /// When the main Store cannot be opened, still has sign-ins of an administrator
-    /// that a restore ends, or was locked when the start looked where it comes from. The start must not go on then.
+    /// that a restore ends, or was locked when the start looked where it comes from.
+    /// The start must not go on then.
     pub fn locate(&self) -> Result<Place> {
         let mut main = self.open_main()?;
         let place = match self.settle(&mut main) {
@@ -548,8 +549,6 @@ fn mark(main: &Connection) -> Result<Option<Mark>> {
     .transpose()
 }
 
-/// Which changes of the rows left behind are refused while the mark is there. A
-/// user keeps a row with ID and name in the main Store, so one can still be added.
 /// Not knowing where the main Store comes from counts as a restore, but a lock is
 /// no sign of one. Then nothing is ended and nothing moves; the next start looks again.
 fn ensure_not_locked(origins: &Origins) -> Result<()> {
@@ -561,6 +560,8 @@ fn ensure_not_locked(origins: &Origins) -> Result<()> {
     Ok(())
 }
 
+/// Which changes of the rows left behind are refused while the mark is there. A
+/// user keeps a row with ID and name in the main Store, so one can still be added.
 /// A deletion is never refused, and the audit loses its user by one.
 fn fenced(table: &str) -> &'static [&'static str] {
     match table {
