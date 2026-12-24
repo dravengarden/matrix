@@ -326,6 +326,17 @@ pub fn reader_floor(path: &Path) -> u32 {
         .map_or(0, |floor| floor.reader_schema)
 }
 
+/// Whether the host says that a release ran which moves sessions to actors. A
+/// damaged record says so too, once this release reads such a ledger.
+#[must_use]
+pub fn moved_sessions(floor: &Path) -> bool {
+    moved_to(reader_floor(floor), floor_recorded(floor), READER)
+}
+
+const fn moved_to(floor: u32, recorded: bool, reader: u32) -> bool {
+    floor >= SESSIONS || (floor == 0 && recorded && reader >= SESSIONS)
+}
+
 /// Whether the host has recorded a floor at all, also a damaged one. Without
 /// one no release has ever put the ledger in use.
 #[must_use]

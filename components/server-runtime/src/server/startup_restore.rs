@@ -66,8 +66,11 @@ pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<
     );
     // Before anything reads or changes a session.
     let mut left_out = residency::left_out_sessions(store).await?;
+    if let Some(reason) = store.every_session_held() {
+        hub.hold_every_session(reason);
+    }
     let mut advances = store.pending_agent_advances().await?;
-    advances.retain(|(session, _)| !left_out.contains_key(session));
+    advances.retain(|(id, _)| !left_out.contains_key(id) && !hub.is_left_out(id));
     hub.restore_agent_advance_reservations(advances)?;
     residency::await_actors(store, hub, &mut left_out);
     lap!("settings");

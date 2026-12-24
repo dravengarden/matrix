@@ -317,6 +317,9 @@ impl Supervisor {
         provider_generation: ProviderGeneration<'_>,
         owner: Option<SessionOwner<'_>>,
     ) -> Result<SessionRegistration, String> {
+        if let Some(reason) = self.hub.every_session_held() {
+            return Err(reason);
+        }
         let SessionPlacement {
             machine_id,
             workspace,

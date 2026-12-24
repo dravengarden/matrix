@@ -296,6 +296,24 @@ enum OperatorCommand {
         #[arg(long, required = true)]
         lose_unstored_output: bool,
     },
+    /// Show what the main Store and the ledger have of a session that a start
+    /// left out because they contradict each other. With --keep, settle it:
+    /// nothing is deleted or sent, and it comes back at the next start.
+    HeldSession {
+        #[arg(long)]
+        session: String,
+        /// `hub` for the rows of the main Store, whose queue then waits for you,
+        /// or `actor` for the ledger.
+        #[arg(long, value_parser = ["hub", "actor"])]
+        keep: Option<String>,
+    },
+    /// Show why no session sends anything: the ledger with their actors is gone.
+    /// With --keep hub, from the next start on the main Store is right about
+    /// every session. What an actor has sent since can then be sent again.
+    SessionHold {
+        #[arg(long, value_parser = ["hub"])]
+        keep: Option<String>,
+    },
     /// Read Machine runtime policies and the preferred AI Machine.
     ProjectPolicies,
     /// Adopt current bootstrap projects into Cowboy without changing their roots.
@@ -646,6 +664,10 @@ pub async fn run(args: OperatorArgs) -> Result<()> {
             Some(json!({"lose_unstored_output": lose_unstored_output})),
             None,
         ),
+        OperatorCommand::HeldSession { session, keep } => {
+            shown_or_kept(vec!["sessions".into(), session, "held".into()], keep)
+        }
+        OperatorCommand::SessionHold { keep } => shown_or_kept(vec!["session-hold".into()], keep),
         OperatorCommand::ProjectPolicies => (
             reqwest::Method::GET,
             vec!["project-policies".into()],
@@ -884,6 +906,19 @@ fn home_domains(domain: Option<String>, to: Option<String>, accept: Option<Strin
         body["accept"] = accept.into();
     }
     (reqwest::Method::POST, path, Some(body), None)
+}
+
+/// Without a side nothing is settled.
+fn shown_or_kept(path: Vec<String>, keep: Option<String>) -> Request {
+    match keep {
+        Some(keep) => (
+            reqwest::Method::POST,
+            path,
+            Some(json!({"keep": keep})),
+            None,
+        ),
+        None => (reqwest::Method::GET, path, None, None),
+    }
 }
 
 /// Without a place nothing begins to move.

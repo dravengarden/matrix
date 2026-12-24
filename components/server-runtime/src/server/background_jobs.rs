@@ -1321,7 +1321,7 @@ pub async fn recover_failed_provider_sessions(
     replicas: &BTreeMap<String, ProviderDistributionOutcome>,
 ) -> Vec<String> {
     let mut recovered = Vec::new();
-    for session in state.hub.session_list() {
+    for session in state.hub.sessions_to_look_after() {
         if !matches!(session.status, Status::Crashed | Status::Running)
             || session.trashed_at_ms.is_some()
             || (!state.hub.cold_awaits_provider_recovery(&session.id)

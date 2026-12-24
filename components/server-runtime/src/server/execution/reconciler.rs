@@ -29,7 +29,7 @@ pub async fn run(state: Arc<AppState>) {
 
 async fn pass(state: &Arc<AppState>, shutdown: &tokio::sync::watch::Receiver<bool>) {
     let mut recovered = 0;
-    for meta in state.hub.session_list() {
+    for meta in state.hub.sessions_to_look_after() {
         if *shutdown.borrow() || recovered >= MAX_RECOVERIES_PER_PASS {
             return;
         }

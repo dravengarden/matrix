@@ -1143,11 +1143,61 @@ Slice 4 exists and Slice 5 does not:
 - The tests for this go through the real `open_persistence` after an import. A restart
   makes no copy of the session in the Hub, changes none of its rows and sends nothing,
   and neither does a second one. After the return the Hub has it. One test has a ledger
-  that cannot be read, and one has each kind of disagreement; other sessions work in
-  both. Tests that call the restore themselves do not count.
+  that cannot be read on a host whose floor knows no moved sessions, and one has each
+  kind of disagreement; other sessions work in both. Tests that call the restore themselves do not count.
 - `matrix/session-upgrades` is live before a release writes the ledger format of the
   sessions (`SESSIONS` in `ledger_format.rs`), so before the first session can move.
   With it comes its test for a turn that runs while its Provider is upgraded.
+- A person settles a held session with `matrix operator held-session --session ID`. It
+  shows the counts of both sides and the time and ID of the last message, and no text.
+  `--keep hub` or `--keep actor` settles it. The decision is written down with what was
+  shown. No row of the other side is deleted, and nothing is sent: with `hub`, what the
+  actor may have sent stays unknown, and the queue of the main Store waits until a
+  person resumes it. The session comes back at the next start.
+- A main Store that was restored alone can lack marks: all of them, or those of the
+  sessions that moved after the backup. With a readable ledger the rule above holds
+  these sessions. Without one, only the floor file of the host tells that sessions have
+  moved: it is `SESSIONS` or higher. Then every session is held, whatever marks there
+  are, because a mark says nothing about the other sessions. The start goes on, and the
+  sessions can be read. No queue, wakeup, schedule, resume or automation sends anything,
+  no session is made, and commands are refused with the reason. If there was no ledger
+  at all, an empty one that the Home makes later does not end this. A ledger with
+  sessions does, or a person with `matrix operator session-hold --keep hub`. That counts
+  until a session moves or a start reads a ledger with sessions. A session with a mark
+  stays out also then.
+- With `--keep actor`, the actor starts paused. The setting
+  `session_ledger:pause_actor:<session>` is written with the mark. The start gives the
+  pause to the actor before the actor does anything else, and removes the setting when
+  the ledger has it. The value is the time of the decision, so an answer to an earlier
+  decision removes nothing. The setting also goes with the mark, so a session
+  that went back or was purged does not start paused after a later move. A return that
+  fails keeps it.
+- **Runbook: restore the main Store and the ledger together.** Before a Controller
+  starts with a restored main Store, the ledger of the same Home must be there and
+  readable. Never move the floor file away to get past a hold. If the ledger is lost for
+  good, look at the last messages with `matrix operator session-hold` first: from the
+  release on, an actor's prompt from after the backup is no longer known here.
+- **Runbook: the ledger is damaged or missing.** What the owner sees depends on what
+  is left of the Home. While the Controller does not start, nothing is sent.
+
+  | What the owner sees | Why | What helps |
+  |---|---|---|
+  | Every session is there and unavailable, with the reason. Commands get 503 | The Home opened, but the start could not read the ledger, or the ledger is a new, empty one | `matrix operator session-hold` shows the reason. If the error was a passing one, restart. Otherwise put the ledger back as below |
+  | The Controller does not start. The log says `opening Home admission` and `missing ledger in initialized Home` | `home-epoch.json` is there, `home.sqlite3` is not | Put the ledger back |
+  | The same, with an SQLite error | `home.sqlite3` is damaged | Move it away with its `-wal` and `-shm` files, keep them, and put the ledger back |
+  | The same, with `restored Home has no epoch record` | A backup was put back without its record | Put the `home-epoch.json` of this Home back. Do not write one by hand |
+
+  To put the ledger back: stop the Controller, copy `home.sqlite3`, `objects` and
+  `packs` of one backup set into the state directory of the Home, and leave
+  `home-epoch.json`, `file-witness.json` and the floor files as they are. The start then
+  logs `Recovering a restored Home ledger`. `matrix operator held-session --session ID`
+  settles what the two databases disagree about. The `matrix operator` commands need a
+  running Controller, so none of them helps before the start succeeds.
+
+  With no usable backup there is no command yet that gets the Controller up with its
+  Home. To delete `home-epoch.json` is not a way: the Home would forget what it has
+  revoked. **Open:** the start should go on without the Home and hold every session, so
+  that the owner can read them and decide. That code can wait.
 - The way back is proven before the first move: a crash at every step, and every
   eligible session in and out again on a private copy of the live database.
 
@@ -1452,6 +1502,7 @@ Where the actor checks it:
 | H43 | The account closes, or its turn is not there, when the frame is written | `account_gate::admits` | Handler | The same function. The command waits in the transport as today | `a_command_that_waits_while_the_account_closes_is_never_written` |
 | H44 | The prompt cannot be stored before it is sent | `admit_and_track_prompt` | Handler | The effect is stored in the turn, before the handler runs | `a_prompt_its_text_and_its_effect_are_one_commit` |
 | H45 | The session was interrupted by more than a restart, and an automatic prompt came back | `retry_waiting_sessions`, `returned_dispatch_head`, `cut_off_by_restart` | Rules | `State::waits_for_a_person`; maintenance shows the reason. See "After an interruption" | `a_session_that_was_stopped_waits_for_a_person`, `a_stop_is_over_when_its_turn_ends_or_the_session_starts_anew`, `an_interrupted_actor_goes_on_only_after_a_restart`, `an_interrupted_session_retries_as_in_the_hub`, `random_commands_decide_the_same_as_in_the_hub` |
+| H46 | The start left the session out: its actor is not there, or no ledger says who has any session | `context_allows_dispatch`, `refuse_trashed`, `check_launch_gate` | Handler | The same functions. The actor takes no command either | `nothing_leaves_while_nobody_knows_which_sessions_moved`, `a_refused_launch_is_not_a_failed_worker` |
 
 **After an interruption** (H45). An automatic prompt that certainly did not
 leave starts an interrupted session again only when nothing but a restart ended
