@@ -12,10 +12,12 @@ import "../../store";
 import { rt, setInteractiveState } from "../../store/state";
 import { SurfaceProvider } from "../../surface/SurfaceProfile";
 import { DesktopWorkspaceProvider } from "../DesktopWorkspaceController";
-import { recordDesktopVisit } from "../sessionVisits";
+import { desktopRecentItems, recordDesktopVisit } from "../sessionVisits";
 import { DesktopCommandProvider, useDesktopCommand } from "./DesktopCommandProvider";
 import { DesktopCommandPalette } from "./DesktopCommandPalette";
 import type { DesktopCommand } from "./desktopCommandHelpers";
+import { DesktopRecentDialog } from "./DesktopRecentDialog";
+import { desktopSwitcherItems, type DesktopSwitcherList } from "./desktopSwitcher";
 import { desktopLeaderSequence } from "./workspaceShortcuts";
 
 const TITLES = [
@@ -59,6 +61,7 @@ function seedSessions(now: number, providers: ReturnType<typeof sidebarProviderF
       workspace_name: `columbus/${project}`,
       workspace_source_path: `/fixture/projects/${project}`,
       machine_id: index % 3 === 0 ? "hawk" : "ovh",
+      origin: "web",
       status: (["busy", "running", "exited", "busy", "interrupted"] as const)[index % 5]!,
       ...(index % 5 === 3 ? { attention: { approvals: 1, questions: 0 } } : {}),
       created_at_ms: now - (index + 1) * 3600000,
@@ -316,6 +319,7 @@ export async function mountDesktopPaletteFixture() {
   document.body.append(host);
   const root = createRoot(host);
   let reopen: (scope: "all" | "sessions", includeWorkspace?: boolean) => void = () => {};
+  let showSwitcher: (list: DesktopSwitcherList) => void = () => {};
   function Registration({ command }: { command: DesktopCommand }) {
     useDesktopCommand(command);
     return null;
@@ -323,6 +327,11 @@ export async function mountDesktopPaletteFixture() {
   function Surface() {
     const [scope, setScope] = useState<"all" | "sessions" | null>("all");
     const [includeWorkspace, setIncludeWorkspace] = useState(true);
+    const [switcher, setSwitcher] = useState<DesktopSwitcherList | null>(null);
+    showSwitcher = (list) => {
+      setScope(null);
+      setSwitcher(list);
+    };
     reopen = (next, include = true) => {
       setIncludeWorkspace(include);
       setScope(next);
@@ -355,6 +364,14 @@ export async function mountDesktopPaletteFixture() {
             onClose={() => setScope(null)}
           />
         )}
+        <DesktopRecentDialog
+          switcher
+          open={switcher !== null}
+          items={switcher?.items ?? []}
+          initial={switcher?.initial ?? 0}
+          onClose={() => setSwitcher(null)}
+          onOpen={(key) => opened.push(key)}
+        />
       </Box>
     );
   }
@@ -375,6 +392,43 @@ export async function mountDesktopPaletteFixture() {
     commandsRun,
     previewRequests,
     reopen: (scope: "all" | "sessions", includeWorkspace = true) => reopen(scope, includeWorkspace),
+    /** Shift Shift over the same sessions: two wait, one visit is a Draft. */
+    openSwitcher: () => {
+      // No live Hub here: cached tails keep "not cached" to the one real case.
+      rt.cachedTailSessions = new Set(
+        sessions.filter((row) => row.id !== "palette-8").map((row) => row.id),
+      );
+      const visits = [0, 1, 2, 4, 5, 6, 7, 8].map((index) => ({
+        key: `palette-${index}`,
+        at: now - index * 1500000,
+      }));
+      visits.splice(3, 0, { key: `draft:${docs[0]!.id}`, at: now - 5400000 });
+      const waiting = ([3, 13] as const).map((index) => ({
+        kind: index === 3 ? ("permission" as const) : ("question" as const),
+        sinceMs: now - index * 60000,
+        owner: {
+          sessionId: sessions[index]!.id,
+          sessionLabel: sessions[index]!.title,
+          provider: sessions[index]!.provider,
+          where: sessions[index]!.workspace_name!,
+          who: "",
+        },
+      }));
+      showSwitcher(
+        desktopSwitcherItems(
+          waiting,
+          desktopRecentItems(visits, null, sessions, docs.map(draftMetadata)),
+        ),
+      );
+    },
+    setStatus: (id: string, status: SessionMeta["status"]) => {
+      const rows = rt.state.sessions.map((row) => (row.id === id ? { ...row, status } : row));
+      setInteractiveState({
+        ...rt.state,
+        sessions: rows,
+        sessionsById: new Map(rows.map((row) => [row.id, row])),
+      });
+    },
     addMoreSessions: () => {
       const more = Array.from(
         { length: 82 },
