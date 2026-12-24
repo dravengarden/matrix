@@ -48,7 +48,7 @@ const HOLDS: &[(&str, &str, &str, &str)] = &[
     ("H26", "components/server-runtime/src/server/workspace_preparation.rs", "resume", "d0e4e0a5432d"),
     ("H30", "components/server-runtime/src/server/mcp_bindings/defaults.rs", "verify_required", "095c64e51dd7"),
     ("H33", "components/server-runtime/src/server/session_context.rs", "claim_carrier_in", "68da95dee260"),
-    ("H34", "components/server-runtime/src/server/managed_calls/notice_delivery.rs", "before_notice_dispatch_in", "010dc3ddcc9e"),
+    ("H34", "components/server-runtime/src/server/managed_calls/notice_delivery.rs", "before_notice_dispatch_in", "1c9be4e329aa"),
     ("H23, H24", "components/server-runtime/src/server/session_maintenance.rs", "resource_block", "904f407ee2a4"),
     ("H24", "components/server-runtime/src/server/session_maintenance.rs", "memory_wait", "f18b5132d24f"),
     ("H24, H25, H31", "components/server-runtime/src/server/session_maintenance.rs", "admit", "0e7abb593bab"),

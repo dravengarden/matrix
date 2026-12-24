@@ -70,6 +70,12 @@ async fn history(store: &Store, rng: &mut StdRng) -> Vec<Record> {
             State::Failed,
             State::Cancelled,
         ][rng.gen_range(0..7)];
+        // Most calls get to run.
+        let next = match all[at].state {
+            State::Queued if rng.gen_bool(0.5) => State::Starting,
+            State::Starting if rng.gen_bool(0.5) => State::Running,
+            _ => next,
+        };
         let mut next = managed_call_in(&all[at], next, step);
         if rng.gen_bool(0.1) {
             next = managed_call_in(&all[at], all[at].state, step);

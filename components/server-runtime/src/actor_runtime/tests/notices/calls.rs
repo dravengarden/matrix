@@ -119,6 +119,9 @@ async fn main_store(dir: &Path) -> Result<Store> {
     let url = format!("sqlite://{}?mode=rwc", dir.join("main.sqlite").display());
     let store = Store::connect(&url, dir.join("artifacts")).await?;
     store.migrate().await?;
+    let owner = "INSERT INTO users(id, username, password_algo, password_hash) \
+        VALUES ('owner', 'owner', 'fixture', 'fixture')";
+    store.execute_for_test(owner).await?;
     for id in PARENTS {
         let mut session = crate::store::fixtures::session(id);
         // Nobody gets a push about the calls of the other one.

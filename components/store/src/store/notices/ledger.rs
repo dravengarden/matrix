@@ -287,14 +287,14 @@ pub fn left(db: &Connection) -> Result<Vec<Open>> {
     .collect()
 }
 
-/// Whether the ledger has the notice with this message ID, and nobody has to
-/// decide about it any more.
+/// Whether the ledger has the notice with this message ID, and nobody may send it
+/// from the Hub any more: it arrived, or it was decided about.
 ///
 /// # Errors
 /// When the ledger cannot be read.
-pub fn decided(db: &Connection, session: &str, delivery: &str) -> Result<bool> {
+pub fn past_the_hub(db: &Connection, session: &str, delivery: &str) -> Result<bool> {
     let sql = "SELECT EXISTS(SELECT 1 FROM core_notices_rows
-               WHERE session=? AND delivery=? AND left_as IS NULL)";
+               WHERE session=? AND delivery=? AND (left_as IS NULL OR left_as='arrived'))";
     Ok(db.query_row(sql, [session, delivery], |row| row.get(0))?)
 }
 

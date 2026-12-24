@@ -166,15 +166,15 @@ impl Store {
         home.read::<NoticeTables, _>(rows::left).await
     }
 
-    /// Whether the ledger has this one, with nothing left to decide.
+    /// Whether the ledger has this one, and its copy in the Hub is of no use.
     ///
     /// # Errors
     /// When the ledger does not have the notices or cannot be read.
-    pub async fn notice_decided(&self, session: &str, delivery: &str) -> Result<bool> {
+    pub async fn notice_past_the_hub(&self, session: &str, delivery: &str) -> Result<bool> {
         let stay = self.stay::<NoticeTables>().await?;
         let home = stay.home().context("the notices are not in the ledger")?;
         let of = (session.to_owned(), delivery.to_owned());
-        home.read::<NoticeTables, _>(move |db| rows::decided(db, &of.0, &of.1))
+        home.read::<NoticeTables, _>(move |db| rows::past_the_hub(db, &of.0, &of.1))
             .await
     }
 }

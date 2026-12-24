@@ -369,6 +369,9 @@ const GRACE: Duration = Duration::from_millis(50);
 /// A session that was working when the last Controller ended, on this host, with a
 /// notice that arrived, one that was handed out and one that was not sent.
 async fn working(store: &Store) {
+    let machine = "INSERT INTO machines(id, display_name, connection_mode, platform, architecture) \
+        VALUES ('local', 'Local', 'local', 'linux', 'x86_64') ON CONFLICT DO NOTHING";
+    store.execute_for_test(machine).await.unwrap();
     let meta = json!({
         "id": "p", "provider": "codex", "machine_id": "local", "workspace_id": "project",
         "cwd": "/workspace", "title": "Parent", "origin": "api", "status": "busy",

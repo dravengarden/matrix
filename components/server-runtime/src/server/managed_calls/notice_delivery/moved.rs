@@ -38,7 +38,7 @@ pub(super) async fn recover(hub: &Hub, store: &Store) -> bool {
         if !NoticeKind::from_cmid(&delivery).is_some_and(moves) {
             continue;
         }
-        match store.notice_decided(&session, &delivery).await {
+        match store.notice_past_the_hub(&session, &delivery).await {
             Ok(true) => drop_copy(hub, &session, &delivery),
             Ok(false) => {}
             Err(_) => again = true,

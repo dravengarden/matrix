@@ -77,6 +77,10 @@ fn left(rng: &mut StdRng, n: usize, now: i64) -> Left {
         if to == State::Running && next.child_cursor.is_none() && n % 7 != 0 {
             next.child_cursor = Some(0);
         }
+        if to == State::Running {
+            // A launch records what the child works on.
+            next.input_revision = Some(format!("sha256:{}", "a".repeat(64)));
+        }
         versions.push(next);
     };
     let paths: [&[State]; 8] = [

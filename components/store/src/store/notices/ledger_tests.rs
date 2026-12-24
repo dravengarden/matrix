@@ -195,16 +195,17 @@ async fn open_notices_move_as_they_are() {
     for one in &open {
         // Nothing is waiting to be said, and nothing says that it was.
         assert_eq!((&one.entry.tell, one.entry.revision), (&None, 0));
-        let decided = decided_there(&host, &one.entry.notice.delivery);
-        assert!(!decided, "{}", one.entry.id);
+        let past = past_the_hub(&host, &one.entry.notice.delivery);
+        let arrived = one.entry.left == Some(Left::Arrived);
+        assert_eq!(past, arrived, "{}", one.entry.id);
     }
     assert_eq!(open[3].old("notice_text"), "done \"c\"");
     assert_eq!(open[3].old("clear_generation"), 4);
     assert_eq!(open[1].old("dispatch_started_at_ms"), 7);
 }
 
-fn decided_there(host: &Host, delivery: &str) -> bool {
-    host.ledger.read(|db| decided(db, "s", delivery)).unwrap()
+fn past_the_hub(host: &Host, delivery: &str) -> bool {
+    host.ledger.read(|db| super::past_the_hub(db, "s", delivery)).unwrap()
 }
 
 /// One that the actor cannot continue exactly keeps all of them where they are.
@@ -225,7 +226,7 @@ async fn a_notice_that_does_not_fit_keeps_all_in_the_main_store() {
         ),
         (
             "waiting for a reason",
-            "UPDATE background_command_notices SET state='enqueued'",
+            "UPDATE background_command_notices SET state='enqueued', reason='x'",
         ),
         (
             "half a claim",
@@ -238,7 +239,7 @@ async fn a_notice_that_does_not_fit_keeps_all_in_the_main_store() {
         ),
         (
             "its prompt has another ID",
-            "UPDATE peer_notices SET state='enqueued', reason=NULL, echo_seq=NULL",
+            "UPDATE peer_notices SET delivery_cmid='session-notice:p2'",
         ),
         (
             "no such call",
