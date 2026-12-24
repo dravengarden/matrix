@@ -30,6 +30,7 @@ use crate::superagent::DispatchContext;
 pub mod commands;
 pub mod dispatch;
 pub mod evidence;
+pub mod moving;
 pub mod queue;
 pub mod reports;
 mod shown;
