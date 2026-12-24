@@ -2460,8 +2460,17 @@ Before either is switched on:
    `notice_actor.rs`. It also takes `Lease`, `Keep`, `Cleanup` and `End` as
    messages, and nobody waits for those answers. This needs Slice 3 of the session
    actor.
-3. Calls, commands, workflows and watches that are still rows of the main Store
-   give their notices to this actor. Otherwise their last commit is refused.
+3. Everything that writes notices moves in **one ledger commit**: notices, watches,
+   tasks, calls and workflows (formats 14 to 18). Either all of them move, or none
+   does. Each keeps its own format number, and one release writes them all. If one is
+   not ready, the switch waits. A row of the main Store never gives a notice to an
+   actor: with the notices gone, its last commit would be refused, and it could not
+   end. The moves are still separate today, so this has to be built. Three things
+   would stay behind:
+   - Watches: format 15 moves none, and the old ones end in the main Store.
+   - Tasks: one open command or browser refuses the move.
+   - Approvals (`managed_call_approvals`): no format has them, and their decision
+     writes a notice.
 4. The readers of the old tables, and the check of `notice_closed`, read the
    ledger.
 5. Notices that a replaced session never got go to the new one. Today
@@ -2592,9 +2601,7 @@ Agreed for Slice 5:
 
 - **Why `Taken`.** The ledger drops the messages of a deleted sender. Without it, a
   purge right after `Pass` could lose the notice.
-- **Purge of B in a chain A, B, C.** The order is to be confirmed. The other one is
-  that B passes on first, C has taken it, and then A is told; but then A can still
-  pass something to B after B is empty. Here, first A gets `Replaced {by: C}` with a higher
+- **Purge of B in a chain A, B, C.** First A gets `Replaced {by: C}` with a higher
   revision and answers `Following`. From then on nothing new reaches B from A. Then
   B gets `Drain` and answers `Drained`, and only then is B purged. A crash repeats
   the step it was in. While a step cannot finish, the purge waits.
@@ -2612,14 +2619,14 @@ Agreed for Slice 5:
 
 - **Watches** follow the rule of notices: held if the successor had them.
 
-Open, to be decided in Slice 5 with the comparison against the Hub:
+- **"Continue here" while an `Untell` is open.** The notice does not go to the
+  successor that was named last: a notice never starts a turn in a session that the
+  user just left. It is held unsent, and the user sees it.
 
-- "Continue here" can arrive while an `Untell` is open. The notice is then withdrawn
-  in the old session. Sending it to the successor that was named last would start a
-  turn in the session that the user just left. The alternative: the old session takes
-  the same notice again, but only from `withdrawn`, which proves that it did not
-  leave, and only with a `Tell` that names a newer handoff than the withdrawal.
-  Every other `Tell` stays a repeat. Cycles stay held.
+Open, to be decided in Slice 5 with the comparison against the Hub: whether the old
+session may take such a notice again. It could do so only from `withdrawn`, which
+proves that the notice did not leave, and only with a `Tell` that names a newer
+handoff than the withdrawal. Every other `Tell` stays a repeat.
 
 ##### The actor `task:<id>`
 
