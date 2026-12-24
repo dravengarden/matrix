@@ -90,3 +90,24 @@ fn the_hub_shows_what_the_actor_stored_and_stores_nothing_itself() {
     let writes: Vec<_> = std::iter::from_fn(|| writes.try_recv().ok()).collect();
     assert!(!writes.is_empty() && !writes.iter().any(own));
 }
+
+/// Nothing may leave for the worker that an installed release replaces.
+#[tokio::test]
+async fn the_reload_to_an_installed_release_tells_the_actor() {
+    let hub = Hub::new();
+    let (id, provider, cwd) = (S.to_owned(), "codex".to_owned(), "/tmp".to_owned());
+    let title = DEFAULT.to_owned();
+    hub.create_local_session(id, provider, cwd, title, SessionOrigin::Web, false);
+    hub.set_agent_session_id(S, "native-thread".to_owned());
+    hub.set_status(S, Status::Running, None);
+    hub.set_background_tasks(S, 0);
+    let mut heard = hub.listen_for_actors();
+    hub.show_actor(S, None);
+    told(&mut heard);
+    let before = hub.session_info(S).unwrap().meta;
+    let behavior = crate::provider::legacy_behavior("codex");
+    hub.begin_provider_reload(&before, "new", "new-digest", &behavior, false, None)
+        .unwrap();
+    assert_eq!(hub.status(S), Some(Status::Starting));
+    assert_eq!(told(&mut heard), [Command::Reloading]);
+}

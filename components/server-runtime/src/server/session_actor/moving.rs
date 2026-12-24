@@ -12,7 +12,6 @@ pub const RUNS_IN_THE_HUB: &[&str] = &[
     "drafts.unschedule",
     "move_draft",
     "drafts.move",
-    "sessions.reload",
     "sessions.fork",
     "sessions.duplicate",
     "sessions.context_set",

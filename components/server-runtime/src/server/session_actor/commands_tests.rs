@@ -54,6 +54,7 @@ fn agent_operations() -> impl Iterator<Item = String> {
 const ON_THE_ACTOR: &[&str] = &[
     "reset_session",
     "sessions.reset",
+    "sessions.reload",
     "rename_session",
     "sessions.rename",
     "set_config_option",

@@ -356,6 +356,12 @@ Clears that the main Store committed: those end the hold when the ledger is empt
 and any other hold of an earlier process ends at once. One difference is intended:
 a second Clear during the first is refused, where the Hub clears twice.
 
+**Reload.** It needs no command of its own: the Supervisor replaces the worker as
+before, and the actor hears of the end of the turn and of the start as from any
+worker. An installed release (`begin_provider_reload`) tells the actor `Reloading`
+in the same step in which the Hub shows the start, so nothing leaves for the old
+worker.
+
 **Managed calls** use fixed operation IDs from the call ID for creating the
 child, sending the prompt and telling the parent.
 

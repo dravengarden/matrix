@@ -2367,6 +2367,9 @@
   "src/core/experiments.rs": {
     "call:set_session_experiment_overrides": 1
   },
+  "src/core/hub_actor_clears.rs": {
+    "call:clear_pending": 1
+  },
   "src/core/hub_actor_evidence.rs": {
     "call:remove_pending_echo": 1,
     "call:settle_flight": 1,

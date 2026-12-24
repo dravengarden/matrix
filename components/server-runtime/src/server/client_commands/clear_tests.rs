@@ -202,3 +202,40 @@ async fn a_start_ends_the_clear_of_the_process_before() {
         test.end().await;
     }
 }
+
+/// The same worker program again, or an installed release of it.
+#[tokio::test]
+async fn a_reload_ends_the_turn_and_the_queue_goes_on_with_the_new_worker() {
+    let mut test = Cleared::new().await;
+    let hub = test.desk.hub().clone();
+    let supervisor = Arc::clone(&test.desk.fixture.state.supervisor);
+    let checkout = tempfile::tempdir().unwrap();
+    for session in [HUB, ACTOR] {
+        let cwd = checkout.path().display().to_string();
+        hub.update_session_cwd(session, cwd).unwrap();
+        let refused = supervisor.reload_session(session, false).unwrap_err();
+        assert!(refused.contains("active turn"), "{refused}");
+        assert!(hub.session_has_in_flight_prompt(session));
+        supervisor.reload_session(session, true).unwrap();
+        assert_eq!(hub.status(session), Some(Status::Starting), "{session}");
+        // The new worker is not there yet.
+        assert!(test.desk.ask(session, &submit("c")).await);
+        assert_eq!(test.desk.ids(session, "queue").len(), 3, "{session}");
+    }
+    until("the actor hears that the turn is over", || {
+        let state = test.desk.state();
+        !state.flight.taken && state.status == RuleStatus::Starting
+    })
+    .await;
+    assert!(test.desk.left.try_recv().is_err());
+    assert_eq!(test.desk.scalar("SELECT count(*) FROM effects"), 0);
+    for session in [HUB, ACTOR] {
+        hub.set_status(session, Status::Running, None);
+    }
+    let first = soon("the first prompt", test.desk.left.recv()).await;
+    assert_eq!(first.unwrap().text, "text of a");
+    let sent = || test.desk.state().sent.and_then(|sent| sent.item.cmid);
+    until("the actor sends it", || sent().as_deref() == Some("a")).await;
+    assert_eq!(test.desk.seen(HUB), test.desk.seen(ACTOR));
+    test.end().await;
+}
