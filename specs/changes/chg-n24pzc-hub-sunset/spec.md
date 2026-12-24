@@ -1172,6 +1172,12 @@ the session that moves now. A session that has reasons to stay is counted with t
 other error ends the run. The counted form takes only sessions of the allowed Providers
 that were never with an actor. The run is not stored, so a restart ends it.
 
+**Upgrades.** A session with an actor takes a new Provider release as before, by a
+reload of its idle worker or by a new binding while it has none. The wish "when idle"
+is a setting of the Hub, which a move does not touch, and the offer shows it. An
+advance to another agent is refused for such a session. No release starts one yet; it
+needs a way (back to the Hub first, or in the actor) before one does.
+
 **Back for a command** (`session_actor/returning.rs`). A draft that goes between a
 session with an actor and one of the Hub's is written to `session_waiting_moves:<session>`
 before the client hears anything. If a turn runs, the client is told that the draft
@@ -1193,6 +1199,7 @@ back at once.
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions.rs::a_session_stays_with_its_actor_over_restarts_and_comes_back`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions.rs::a_kill_at_any_step_of_a_move_leaves_a_whole_session`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions.rs::a_draft_waits_for_the_end_of_a_turn_and_then_moves_in_the_hub`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions.rs::a_session_with_its_actor_still_gets_the_release_that_it_waits_for`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions.rs::a_counted_run_takes_so_many_and_stops`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions.rs::a_session_whose_actor_cannot_be_read_is_unavailable_and_the_others_work`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions.rs::one_free_connection_is_enough_for_a_move_a_command_and_the_way_back`

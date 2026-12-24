@@ -76,10 +76,17 @@ fn items_of(controller: &HubController, session: &str) -> [Vec<String>; 2] {
 
 /// Two sessions with a transcript in the ledger, whose queues are paused.
 async fn seeded(dir: &Path, machine: &Machine) {
+    seeded_on(dir, machine, Some(ACCOUNT)).await;
+}
+
+/// None: the account of the Machine.
+async fn seeded_on(dir: &Path, machine: &Machine, account: Option<&str>) {
     let controller = HubController::start(dir, machine).await;
     for id in [MOVED, OTHER] {
         let named = |meta: &mut crate::core::SessionMeta| {
-            meta.provider_account_id = ACCOUNT.to_owned().try_into().unwrap();
+            if let Some(account) = account {
+                meta.provider_account_id = account.to_owned().try_into().unwrap();
+            }
         };
         controller.add_changed_session(CODEX, id, named).await;
     }
@@ -584,6 +591,60 @@ fn a_session_whose_actor_cannot_be_read_is_unavailable_and_the_others_work() {
     process(async {
         let controller = runs(dir, &machine).await;
         assert!(controller.hub().is_actor_session(MOVED));
+        assert_eq!(items(&controller)[1], waiting()[1]);
+        nothing_leaves(&machine, 1).await;
+        controller.end(End::Release).await;
+    });
+    gone(dir);
+}
+
+/// The wish for a new release belongs to the Hub, so a move and a restart leave
+/// it. While the actor works it waits, and then the session takes the release.
+#[test]
+fn a_session_with_its_actor_still_gets_the_release_that_it_waits_for() {
+    let directory = tempfile::tempdir().unwrap();
+    let (dir, machine) = (directory.path(), Machine::default());
+    process(seeded_on(dir, &machine, None));
+    process(prepared(dir, &machine, false));
+    let repin = |controller: &HubController| {
+        let hub = controller.hub();
+        let meta = hub.session_info(MOVED).unwrap().meta;
+        let behavior = crate::provider_behavior::legacy_behavior(CODEX);
+        hub.repin_dormant_provider(&meta, "new", "new-digest", &behavior, None)
+    };
+    process(async {
+        let controller = runs(dir, &machine).await;
+        let hub = controller.hub();
+        shifts(&controller, dir, "home").await;
+        controller.submit(MOVED, "turn", "turn").await;
+        assert!(machine.wait_for(1).await);
+        hub.set_provider_update_when_idle(MOVED, true);
+        assert!(repin(&controller).is_err(), "a turn runs");
+        assert!(hub.store_barrier().unwrap().await.unwrap().unwrap());
+        controller.end(End::Crash).await;
+    });
+    gone(dir);
+    process(async {
+        let controller = runs(dir, &machine).await;
+        let hub = controller.hub();
+        assert!(hub.is_actor_session(MOVED) && hub.provider_update_when_idle(MOVED));
+        machine.say(MOVED, "turn", "answer");
+        machine.finish(MOVED);
+        machine.end_agent(MOVED);
+        until("the session takes the release", async || {
+            repin(&controller).is_ok()
+        })
+        .await;
+        assert!(hub.store_barrier().unwrap().await.unwrap().unwrap());
+        controller.end(End::Crash).await;
+    });
+    gone(dir);
+    process(async {
+        let controller = runs(dir, &machine).await;
+        let hub = controller.hub();
+        let meta = hub.session_info(MOVED).unwrap().meta;
+        assert!(hub.is_actor_session(MOVED));
+        assert_eq!(meta.provider_generation_digest, "new-digest");
         assert_eq!(items(&controller)[1], waiting()[1]);
         nothing_leaves(&machine, 1).await;
         controller.end(End::Release).await;
