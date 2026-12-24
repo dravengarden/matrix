@@ -3887,6 +3887,7 @@ Before either is switched on:
 - Verified-by: `test:components/store/src/store/notices/moving_tests.rs::all_that_writes_notices_moves_in_one_commit`
 - Verified-by: `test:components/store/src/store/notices/moving_tests.rs::one_row_that_does_not_fit_keeps_everything_where_it_is`
 - Verified-by: `test:components/store/src/store/notices/moving_tests.rs::one_format_alone_moves_nothing`
+- Verified-by: `test:components/store/src/store/notices/moving_tests.rs::a_start_of_this_release_moves_no_work`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/moved.rs::open_watches_go_on`
 
 ##### Messages between `notices:<session>` and `session:<id>`

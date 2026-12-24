@@ -210,6 +210,36 @@ async fn one_format_alone_moves_nothing() {
     assert_eq!(start.places().await, [DomainPlace::Main; 5]);
 }
 
+/// What a start of this release does with a host that would allow all of them: the
+/// formats are not among those that it writes.
+#[tokio::test]
+async fn a_start_of_this_release_moves_no_work() {
+    let start = Start::new().await;
+    let floor = start.dir.path().join("floor");
+    let dump = |db: &Connection| {
+        let mut all = db.prepare("SELECT name||coalesce(sql,'') FROM sqlite_schema ORDER BY 1")?;
+        let all = all.query_map([], |row| row.get(0))?;
+        Ok(all.collect::<Result<Vec<String>, _>>()?)
+    };
+    let (main, home) = (dump(&start.db).unwrap(), start.ledger.read(dump).unwrap());
+    for format in ledger_format::NOTICE_WRITERS {
+        assert!(!ledger_format::WRITES.contains(format), "{format}");
+    }
+    let held = start.store.hold_notices_at_start(Some(&floor)).await;
+    assert!(held.unwrap().is_none(), "nothing waits");
+    let hold = start.store.hold_notices().unwrap();
+    let directory = start.dir.path().join("home");
+    let moved = start
+        .store
+        .move_notices(&hold, &directory, &start.ledger, &floor);
+    let refused = format!("{:#}", moved.await.unwrap_err());
+    assert!(refused.contains("rollback_release_unverified"), "{refused}");
+    assert_eq!(start.places().await, [DomainPlace::Main; 5]);
+    assert_eq!(start.takes(), [true; 5]);
+    assert_eq!(dump(&start.db).unwrap(), main);
+    assert_eq!(start.ledger.read(dump).unwrap(), home);
+}
+
 /// What a later start finds out before anything else, with the Home still closed.
 #[tokio::test]
 async fn a_start_finds_them_where_they_are() {
