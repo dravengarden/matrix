@@ -19,6 +19,16 @@ mod wake;
 
 pub use actions::execute;
 pub use wake::run;
+
+/// The marker of what the coordinator saw last of a session.
+#[cfg(test)]
+pub(in crate::server) async fn marker(
+    state: &AppState,
+    session: &str,
+) -> Result<String, &'static str> {
+    Ok(scope::current_evidence(state, session).await?.marker)
+}
+
 /// Serializes configuration admission with the last policy check and dispatch.
 /// No model/tool turn or remote command holds this lock.
 pub static WRITES: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync::Mutex::new(()));
