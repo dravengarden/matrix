@@ -1454,6 +1454,9 @@
     "call:finish_ready": 1,
     "call:record_cache_events": 2
   },
+  "components/store/src/store/cache_events/place.rs": {
+    "sql:insert_into:session_cache_events": 1
+  },
   "components/store/src/store/cache_events/model.rs": {
     "call:write_retention_ms": 1
   },
@@ -2136,7 +2139,7 @@
     "sql:update:sessions": 1
   },
   "components/store/src/store/turn_cache_facts/queries.rs": {
-    "call:begin_turn_cache_reconcile": 2,
+    "call:repair_unmetered_cache_writes": 2,
     "sql:insert_into:events": 4
   },
   "components/store/src/store/turn_cache_facts/transactions.rs": {

@@ -321,7 +321,7 @@ only), preferences (moved), notifications (built, not in use).
 | Task acknowledgements | `task_acknowledgements` | 9 | Built in `principal`, not in use. Needs a reader of format 6 first |
 | Notification outbox | `notification_intents` | 900 a week | Its writers are the event batch and calls. It ends with them and is nobody's step yet |
 | Push subscriptions | `web_push_subscriptions`, capabilities | 0 | A Core table. The sign-in session owns a subscription, so with auth |
-| Cache facts | `session_cache_events`, `turn_cache_facts`, `turn_cache_backfill_state` | 73k, 17k, 1 | Projection from the transcript exists for `turn_cache_facts` (transcript reader). The other two have no step |
+| Cache facts | `session_cache_events`, `turn_cache_facts`, `turn_cache_backfill_state` | 73k, 17k, 1 | Projection from the transcript exists for `turn_cache_facts` (transcript reader). `session_cache_events` is written to `evals.sqlite`, and the backfill state ended |
 | Experiment facts | `experiment_mcp_call_facts` | 201 | With Evals |
 | Route receipts | `route_receipts` | 1365 | With calls; not in that design |
 | Evals | `evals.sqlite` and its sources | — | See the next table |

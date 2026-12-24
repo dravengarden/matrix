@@ -1681,7 +1681,8 @@ impl Store {
     }
 
     pub async fn next_session_number(&self) -> Result<u64> {
-        dispatch_storage!(self, next_session_number())
+        let next: u64 = dispatch_storage!(self, next_session_number())?;
+        Ok(next.max(self.next_number_of_cache_events().await?))
     }
 
     pub async fn history_page(

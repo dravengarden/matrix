@@ -1889,20 +1889,33 @@ a prompt, so slice 6 also needs the comparison of what Claude observes.
 
 ### Artifacts and cache facts
 
-Who should own what is left. A proposal; nothing is built.
+Who should own what is left. The last two rows are built, the others are a proposal.
 
 | Data | Owner | Why, and what it takes |
 | --- | --- | --- |
 | `artifacts/`, 2,400 files with 467 MB | The CAS. Each reference is held by the row that names it: transcript, managed call, widget, archived lineage | Today a sweep reads every payload to find what is still named. With holders the sweep ends. Three steps: new images go to the CAS while `/api/artifacts/<name>` reads both places; the import of each domain takes its images along; the directory goes with the last domain. The name is a hash of the content, so URLs in old transcripts stay valid. Owner of the first step: the transcript track, which writes nearly all of them |
 | `turn_cache_facts` | Evals, projected from the transcript | As in `transcript-reads.md` |
-| `turn_cache_backfill_state`, 1 row | Nobody. It ends | The cursor of the projection replaces it. Not imported: a new projection starts from the beginning |
+| `turn_cache_backfill_state`, 1 row | Nobody. It has ended | Every start began the reconciliation again, so the cursor is in memory. The table stays for older releases, and nothing reads or writes it |
 | `session_cache_events`, 74,000 rows with 49 MB, 30 days | Evals | Observations of requests, in no transaction with anything else. They already pass through a queue that may drop them, and no decision reads them. So they belong in `evals.sqlite`, not in the Home ledger, where they would be its largest table after the transcripts. The report for the cache heartbeat reads them there. Rows of the last 30 days are copied once |
 
-`next_session_number` looks for used session numbers in both `turn_cache_facts`
-and `session_cache_events`. It has to stop, or ask Evals, before they leave.
+**`session_cache_events` in `evals.sqlite`.** The table has the same columns and
+keys there. On PostgreSQL the facts of Evals are in the main database, so
+nothing changes. The first use in each process copies the rows of the last
+30 days from the main database, and rows that are already there stay as they
+are. Until that has succeeded there is no answer: a report with missing events
+would be wrong, so it is an error, and the next use tries again. New events are
+written only to `evals.sqlite`. The old rows expire in the main database, and
+its table stays.
 
-Moving `session_cache_events` needs no ledger format. An older release would
-see a gap in the heartbeat report until the rows it writes itself fill it.
+It needs no ledger format. An older release sees a gap in the heartbeat report
+until the rows it writes itself fill it. The next start of a newer release
+copies those rows.
+
+The search for used session ids, `retained_session_ids` and
+`next_session_number`, asks both places.
+
+- Verified-by: `test:components/store/src/store/cache_events/tests.rs::the_cache_events_of_an_older_release_are_in_the_report`
+- Verified-by: `test:components/store/src/store/cache_events/tests.rs::a_copy_that_fails_is_no_report_with_missing_events`
 
 ### Moving the translation cache
 

@@ -1454,6 +1454,10 @@ const PUBLISHED_EVALS_SQLITE_MIGRATIONS: &[(&str, &str)] = &[
         "0003_evals_read_vela.sql",
         "e9d7eb9a284ada132f04f3aaf854eccf134090eca6dcf0166392311a7fcae056",
     ),
+    (
+        "0004_session_cache_events.sql",
+        "d4de81c498f8451fc7ec180a9a467f76e52ca4172d3c270ee56ed1bfb318f144",
+    ),
 ];
 
 #[test]
