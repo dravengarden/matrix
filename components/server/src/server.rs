@@ -1046,16 +1046,7 @@ async fn serve_axum(
         let (ledger, floor) = domains.ledger();
         transcript_moves::TranscriptMoves::new(&state, ledger, floor)
     });
-    let session_moves = home.as_ref().and_then(|home| {
-        let actors = Arc::clone(home.service.sessions.as_ref()?);
-        let (_, floor) = home_domains.as_ref()?.ledger();
-        let gate = matrix_server_runtime::session_rows::Gate::new(floor.unwrap_or_default());
-        Some(session_actor::service::runs::SessionMoves::new(
-            Arc::clone(&state),
-            actors,
-            gate,
-        ))
-    });
+    let session_moves = session_moves(&state, home.as_deref(), home_domains.as_ref());
     agents::policy::install(&state);
     agents::startup(&state).await;
     provider_accounts::browser::install_observer(&state.accounts);
@@ -1181,6 +1172,21 @@ async fn serve_axum(
     code_buffers.shutdown().await;
     result?;
     Ok(())
+}
+
+/// None without the actors of the sessions.
+fn session_moves(
+    state: &Arc<AppState>,
+    home: Option<&home_admission_http::startup::OpenedHomeAdmission>,
+    domains: Option<&Arc<home_domains::HomeDomains>>,
+) -> Option<Arc<session_actor::service::runs::SessionMoves>> {
+    let actors = Arc::clone(home?.service.sessions.as_ref()?);
+    let (_, floor) = domains?.ledger();
+    let gate = matrix_server_runtime::session_rows::Gate::new(floor.unwrap_or_default());
+    let state = Arc::clone(state);
+    Some(session_actor::service::runs::SessionMoves::new(
+        state, actors, gate,
+    ))
 }
 
 fn spawn_background_tasks(
