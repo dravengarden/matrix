@@ -231,7 +231,6 @@ impl Move<'_> {
             definition: &self.definition,
             private: &[],
             staged: &[],
-            held: None,
         };
         store.replace_agent(replacement).await
     }

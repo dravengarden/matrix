@@ -26,7 +26,6 @@ use crate::store::library::{
     trash::{self, Operation, Phase},
 };
 
-pub mod agent_folders;
 pub mod removals;
 pub mod transfers;
 
@@ -459,6 +458,12 @@ pub async fn start(store: Option<&Store>, home: &Arc<HomeAdmissionHttpService>) 
         tracing::error!(
             error = format!("{error:#}"),
             "the sidebar orders are not connected to the Home"
+        );
+    }
+    if let Err(error) = store.resume_agent_changes().await {
+        tracing::error!(
+            error = format!("{error:#}"),
+            "a change of an Agent still holds the folders"
         );
     }
 }
