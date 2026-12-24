@@ -158,6 +158,28 @@ fn title(id: &str, title: &str) -> StoreWrite {
 }
 
 impl World {
+    fn sql(&self, batch: &str) {
+        let file = self.dir.path().join("m.sqlite3");
+        let db = crate::actor_ledger::Connection::open(file).unwrap();
+        db.execute_batch(batch).unwrap();
+    }
+
+    /// For a lane that the test drives itself.
+    fn config(&self) -> (LaneConfig, mpsc::UnboundedReceiver<Report>) {
+        let (reports, told) = mpsc::unbounded_channel();
+        let record = Arc::new(Ledgers {
+            ledger: self.home.ledger.clone(),
+            mode: self.mode.clone(),
+        });
+        let limits = Limits::default();
+        let config = LaneConfig {
+            record,
+            reports,
+            limits,
+        };
+        (config, told)
+    }
+
     fn send(&self, write: StoreWrite) {
         assert!(self.sink.as_ref().unwrap().send(write));
     }
@@ -542,15 +564,8 @@ async fn a_notice_is_given_back_only_after_the_rows_before_it() {
 #[tokio::test]
 async fn a_row_waits_for_the_release_before_it() {
     let world = world(Limits::default()).await;
-    let config = LaneConfig {
-        record: Arc::new(Ledgers {
-            ledger: world.home.ledger.clone(),
-            mode: world.mode.clone(),
-        }),
-        reports: mpsc::unbounded_channel().0,
-        limits: Limits::default(),
-    };
     let moved = ["moved".to_owned()];
+    let config = world.config().0;
     let mut lane = MovedLane::new(world.store.clone(), moved, config, None);
     assert!(lane.take(give_back(1)).is_some(), "to the queue at once");
     assert!(lane.take(echo(1)).is_none());
@@ -561,15 +576,105 @@ async fn a_row_waits_for_the_release_before_it() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     assert_eq!(world.stored("moved").await.0, 1);
-    let written = async {
+    finish(&mut lane).await;
+    assert_eq!(world.stored("moved").await.0, 2);
+}
+
+/// Until nothing waits, runs or is not durable.
+async fn finish(lane: &mut MovedLane) {
+    let finished = async {
         while lane.is_active() {
             lane.pump(&HashSet::new());
             lane.changed().await;
         }
     };
     let limit = Duration::from_secs(20);
-    tokio::time::timeout(limit, written).await.unwrap();
-    assert_eq!(world.stored("moved").await.0, 2);
+    tokio::time::timeout(limit, finished).await.unwrap();
+}
+
+/// Hold `moved` while the job in question runs, and read it again as soon as
+/// the lane says so. Whether it said so before the job had ended.
+///
+/// The test runtime has one thread, so a job that was just started stands still
+/// until the test waits for something.
+async fn hold_during(
+    lane: &mut MovedLane,
+    reports: &mut mpsc::UnboundedReceiver<Report>,
+    job: fn(&Job) -> bool,
+) -> bool {
+    let mark = |mark| StoreWrite::Moved {
+        session_id: "moved".to_owned(),
+        mark,
+    };
+    let limit = Duration::from_secs(20);
+    let started = async {
+        loop {
+            lane.pump(&HashSet::new());
+            if lane.running.values().any(job) {
+                return;
+            }
+            lane.changed().await;
+        }
+    };
+    tokio::time::timeout(limit, started).await.unwrap();
+    assert!(lane.take(mark(MovedMark::Abort)).is_none());
+    // Nobody may resume it yet. A try changes nothing.
+    let early = reports.try_recv().is_ok();
+    if !early {
+        assert!(lane.take(mark(MovedMark::Resume)).is_none());
+        assert!(!lane.sessions.contains_key("moved"));
+        let told = async {
+            while reports.try_recv().is_err() {
+                lane.changed().await;
+            }
+        };
+        tokio::time::timeout(limit, told).await.unwrap();
+        assert!(!lane.running.values().any(job));
+    }
+    assert!(lane.take(mark(MovedMark::Resume)).is_none());
+    assert!(lane.sessions.contains_key("moved"));
+    early
+}
+
+#[tokio::test]
+async fn an_old_preparation_does_not_meet_a_session_that_is_read_again() {
+    let world = world(Limits::default()).await;
+    let (config, mut reports) = world.config();
+    let moved = ["moved".to_owned()];
+    let mut lane = MovedLane::new(world.store.clone(), moved, config, None);
+    let append = |seq| StoreWrite::AppendEvent(row("moved", seq, "text"));
+    assert!(lane.take(append(1)).is_none());
+    let accepts = |job: &Job| matches!(job, Job::Accept(_));
+    let early = hold_during(&mut lane, &mut reports, accepts).await;
+    assert_eq!(world.stored("moved").await.0, 1, "nothing was durable");
+    assert!(lane.take(append(1)).is_none());
+    assert!(lane.take(append(2)).is_none());
+    finish(&mut lane).await;
+    assert_eq!(world.stored("moved").await.0, 3, "no row is lost");
+    assert!(reports.try_recv().is_err(), "it is not held again");
+    assert!(!early, "told before the old job ended");
+}
+
+#[tokio::test]
+async fn an_old_projection_does_not_run_beside_a_new_one() {
+    let world = world(Limits::default()).await;
+    let (config, mut reports) = world.config();
+    let moved = ["moved".to_owned()];
+    let mut lane = MovedLane::new(world.store.clone(), moved, config, None);
+    let append = |seq| StoreWrite::AppendEvent(row("moved", seq, "text"));
+    assert!(lane.take(append(1)).is_none());
+    let applies = |job: &Job| matches!(job, Job::Apply(_));
+    let early = hold_during(&mut lane, &mut reports, applies).await;
+    assert!(lane.take(append(2)).is_none());
+    lane.pump(&HashSet::new());
+    let running = lane.running.values().filter(|job| applies(job)).count();
+    assert_eq!(running, 1, "one projection at a time");
+    finish(&mut lane).await;
+    assert_eq!(world.stored("moved").await.0, 3);
+    let position = "SELECT CAST(next_seq AS TEXT) FROM sessions WHERE id = 'moved'";
+    assert_eq!(world.store.texts(position).await, ["3"]);
+    assert!(reports.try_recv().is_err(), "it is not held again");
+    assert!(!early, "told before the old job ended");
 }
 
 /// A deletion orders all sessions of the queue, so it needs its own place here:
@@ -706,8 +811,7 @@ async fn a_start_finishes_a_clear_that_the_main_store_noted() {
     // This time the ledger was done and the note had not gone.
     let note = "INSERT INTO settings(key, value, updated_at_ms) \
                 VALUES ('transcript_ledger:clear:moved', '2', 1)";
-    let db = crate::actor_ledger::Connection::open(world.dir.path().join("m.sqlite3")).unwrap();
-    db.execute_batch(note).unwrap();
+    world.sql(note);
     world.crash().await;
     // Rows that come at once wait for it. Here nobody cleared a Hub.
     world.row("moved", 2);
@@ -758,4 +862,61 @@ async fn a_clear_that_the_hub_did_not_follow_holds_the_session() {
     assert_eq!(world.stored("other").await, (1, 0));
     world.row("old", 1);
     assert_eq!(world.barrier(Some("old")).await, Ok(true));
+}
+
+const NOTE_CLEAR: &str = "INSERT INTO settings(key, value, updated_at_ms) \
+                          VALUES ('transcript_ledger:clear:moved', '1', 1)";
+
+/// A Clear from before the start, held while its note is read or removed.
+#[tokio::test]
+async fn an_old_note_of_a_clear_does_not_meet_a_session_that_is_read_again() {
+    let reads: fn(&Job) -> bool = |job| matches!(job, Job::Note(_));
+    for forgets in [false, true] {
+        let world = world(Limits::default()).await;
+        world.sql(NOTE_CLEAR);
+        let (config, mut reports) = world.config();
+        let mut lane = MovedLane::start(&world.store, config, None).await.unwrap();
+        if forgets {
+            // The first job of this kind reads the note.
+            let forget = async {
+                let is = |one: &Waiting| matches!(one.item, Item::Forget(..));
+                while !lane.sessions["moved"].waiting.front().is_some_and(is) {
+                    lane.pump(&HashSet::new());
+                    lane.changed().await;
+                }
+            };
+            let limit = Duration::from_secs(20);
+            tokio::time::timeout(limit, forget).await.unwrap();
+        }
+        let early = hold_during(&mut lane, &mut reports, reads).await;
+        let next = StoreWrite::AppendEvent(row("moved", 1, "new"));
+        assert!(lane.take(next).is_none());
+        finish(&mut lane).await;
+        assert_eq!(world.ledger_seqs(), ["1"], "cleared, then the new row");
+        assert_eq!(world.noted().await, None);
+        while let Ok(report) = reports.try_recv() {
+            assert!(!matches!(report, Report::Held { .. }), "{report:?}");
+        }
+        assert!(!early, "told before the old job ended");
+    }
+}
+
+/// Should an answer still come out of turn, nothing is dropped for it.
+#[tokio::test]
+async fn an_answer_about_a_clear_out_of_turn_holds_the_session() {
+    let answers: [fn(&mut MovedLane); 2] = [
+        |lane| lane.noted("moved", Ok(Some(1))),
+        |lane| lane.forgotten("moved", Ok(())),
+    ];
+    for answer in answers {
+        let world = world(Limits::default()).await;
+        let (config, mut reports) = world.config();
+        let moved = ["moved".to_owned()];
+        let mut lane = MovedLane::new(world.store.clone(), moved, config, None);
+        let next = StoreWrite::AppendEvent(row("moved", 1, "text"));
+        assert!(lane.take(next).is_none());
+        answer(&mut lane);
+        assert!(matches!(reports.try_recv(), Ok(Report::Held { .. })));
+        assert!(lane.held.contains_key("moved"));
+    }
 }
