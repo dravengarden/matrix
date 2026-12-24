@@ -568,7 +568,11 @@ struct Home {
 }
 
 #[derive(Default)]
-pub(super) struct Place(OnceLock<Home>);
+pub(super) struct Place(
+    OnceLock<Home>,
+    /// What changes while a transcript is copied.
+    pub(super) super::transcript_watch::Watched,
+);
 
 /// Who reads.
 #[derive(Clone, Copy)]

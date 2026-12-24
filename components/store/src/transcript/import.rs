@@ -1,9 +1,9 @@
 //! Taking over the transcript of a session that the Hub kept in its Store.
 //!
-//! [`copy`] brings the ledger's rows up to date with the old ones, as often as
-//! the host likes and while the Hub goes on writing. [`finish`] does it once
-//! more under the session's advance gate, compares both sides and records the
-//! move. That one commit decides: before it the Hub keeps the transcript, and
+//! [`Moving::begin`] copies the old rows and compares both sides while the Hub
+//! goes on writing. Under the session's advance gate only the rows since then
+//! are left ([`Moving::catch_up`]), and [`Moving::seal`] records the move. That
+//! one commit decides: before it the Hub keeps the transcript, and
 //! what was copied counts for nothing ([`super::sqlite::delete`] drops it).
 //! After it only the writer stores and acknowledges the session's output.
 //!
@@ -29,6 +29,9 @@ use crate::persistence::take_persisted_cmid;
 use crate::store::Store;
 use crate::store::transcript_source::{OldRow, TranscriptHead, staying};
 use crate::transcript_anchors::anchor_key;
+
+mod moving;
+pub use moving::{Moving, Unsealed};
 
 /// How much of the old rows one step reads, compares and writes.
 const STEP_BYTES: usize = 1024 * 1024;
@@ -95,6 +98,8 @@ pub struct Copied {
     pub deleted: u64,
     /// Over the sequence, time and content of all rows.
     pub digest: String,
+    /// The sequence after the last row.
+    pub end: u64,
 }
 
 /// The digest of rows in order.
@@ -186,6 +191,7 @@ async fn copy_rows(
         };
         from = next;
     }
+    copied.end = from;
     (copied.rows, copied.digest) = digest.finish();
     Ok(copied)
 }
@@ -227,10 +233,9 @@ fn event(seq: u64, mut content: serde_json::Value) -> Result<Event> {
     serde_json::from_value(content).with_context(|| format!("event of row {seq}"))
 }
 
-/// Move the session. Call it under the session's advance gate, with the Hub's
-/// write queue empty and nothing running. Returns `None` when it had moved
-/// before: a caller that lost the reply asks again. On any error the Hub keeps
-/// the session, and nothing of it changed.
+/// Move a session at once, with nothing running and the Hub's write queue empty.
+/// Returns `None` when it had moved before: a caller that lost the reply asks
+/// again.
 pub async fn finish(
     gate: &Gate,
     store: &Store,
@@ -239,85 +244,26 @@ pub async fn finish(
     handover: Handover,
     at_ms: i64,
 ) -> Result<Option<Copied>> {
-    gate.check()?;
-    store.expect_ledger_images().await?;
-    let moved = finish_noted(gate, store, ledger, session_id, handover, at_ms, true).await?;
-    // The ledger has decided. Without this the mark only says less.
-    if let Err(error) = store.mark_transcript(session_id, true).await {
-        tracing::warn!(
-            session_id,
-            error = format!("{error:#}"),
-            "moved transcript keeps its first mark"
-        );
-    }
-    Ok(moved)
+    let Some(mut moving) = Moving::begin(gate, store, ledger, session_id).await? else {
+        return Ok(None);
+    };
+    moving.catch_up(None).await?;
+    Ok(Some(moving.seal(handover, at_ms).await?))
 }
 
-/// [`finish`]. Without `mark` it writes nothing to the Store.
-pub(super) async fn finish_noted(
+/// [`finish`], and write nothing to the Store.
+#[cfg(test)]
+pub(super) async fn finish_unmarked(
     gate: &Gate,
     store: &Store,
     ledger: &Ledger,
     session_id: &str,
     handover: Handover,
     at_ms: i64,
-    mark: bool,
-) -> Result<Option<Copied>> {
-    let (id, reader) = (session_id.to_owned(), ledger.clone());
-    let moved = tokio::task::spawn_blocking(move || reader.read(|db| is_moved(db, &id)));
-    if moved.await?? {
-        return Ok(None);
-    }
-    gate.check()?;
-    let head = store
-        .transcript_head(session_id)
-        .await?
-        .context("no such session")?;
-    ensure!(!head.forking, "a fork of the session is being made");
-    ensure!(!head.advancing, "the session is changing its agent");
-    let copied = copy_rows(store, ledger, session_id, &head).await?;
-    let (id, reader) = (session_id.to_owned(), ledger.clone());
-    let read = move || reader.read(|db| read_back(db, reader.cas(), &id));
-    let stored = tokio::task::spawn_blocking(read).await??;
-    ensure!(
-        (stored.rows, &stored.digest) == (copied.rows, &copied.digest),
-        "the copy differs from the old transcript"
-    );
-    ensure!(
-        stored.next_seq <= head.next_seq,
-        "a row has a sequence that was never given out"
-    );
-    ensure!(
-        store.transcript_head(session_id).await?.as_ref() == Some(&head),
-        "the old transcript changed during the move"
-    );
-    let commit = moving_commit(session_id, head, stored.projection, handover);
-    let gate = gate.clone();
-    let seal = move |tx: &Tx<'_>| {
-        // From this commit on no release may run that cannot read it.
-        ledger_format::mark_as(tx, &gate.floor, TRANSCRIPTS, gate.writes)?;
-        let moved = tx.execute(
-            "UPDATE core_transcript_sessions SET importing=0
-             WHERE session_id=? AND importing AND deleted_at_ms IS NULL",
-            [&commit.session_id],
-        )?;
-        ensure!(moved == 1, "no import of this session is in progress");
-        sqlite::apply_session(tx, &commit, &mut sqlite::Staged::default(), at_ms)
-    };
-    if mark {
-        // No reader may take the old rows for the transcript from the commit on.
-        store.mark_transcript(session_id, false).await?;
-    }
-    if let Err(error) = ledger.core(WriteClass::Command, seal).await {
-        let (id, reader) = (session_id.to_owned(), ledger.clone());
-        let moved = tokio::task::spawn_blocking(move || reader.read(|db| is_moved(db, &id)));
-        // While the ledger does not answer the mark stays, and asks it later.
-        if mark && matches!(moved.await?, Ok(false)) {
-            store.unmark_transcript(session_id).await?;
-        }
-        return Err(error);
-    }
-    Ok(Some(copied))
+) -> Result<Copied> {
+    let mut moving = Moving::of(gate, store, ledger, session_id).await?;
+    moving.catch_up(None).await?;
+    Ok(moving.seal_marked(handover, at_ms, false).await?)
 }
 
 /// Everything but the rows, as a commit of the writer would store it.
@@ -528,42 +474,4 @@ impl Changes {
         }
         Ok(())
     }
-}
-
-/// What the ledger holds after a copy.
-struct ReadBack {
-    rows: u64,
-    digest: String,
-    /// The sequence after the last row.
-    next_seq: u64,
-    projection: ProjectionState,
-}
-
-/// Read every row again, for the comparison and for the state from which the
-/// projection goes on.
-fn read_back(db: &Connection, cas: &LocalCas, session_id: &str) -> Result<ReadBack> {
-    let mut query = db.prepare_cached(
-        "SELECT seq,created_at_ms,payload,object FROM core_transcript_rows
-         WHERE session_id=? ORDER BY seq",
-    )?;
-    let mut stored = query.query([session_id])?;
-    let (mut digest, mut next_seq) = (RowDigest::default(), 0);
-    let mut projection = ProjectionState::default();
-    while let Some(row) = stored.next()? {
-        let at = seq(row.get(0)?)?;
-        let content = match row.get_ref(2)?.as_str_or_null()? {
-            Some(payload) => payload.as_bytes().to_vec(),
-            None => cas.read(row.get_ref(3)?.as_str()?)?,
-        };
-        digest.add(at, row.get(1)?, &content)?;
-        next_seq = at + 1;
-        projection.applied(&event(at, serde_json::from_slice(&content)?)?, true);
-    }
-    let (rows, digest) = digest.finish();
-    Ok(ReadBack {
-        rows,
-        digest,
-        next_seq,
-        projection,
-    })
 }

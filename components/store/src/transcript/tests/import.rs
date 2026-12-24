@@ -17,7 +17,7 @@ use crate::store::Store;
 use crate::store::fixtures::session;
 use crate::store::transcript_source::staying;
 use crate::store::transcripts::Find;
-use crate::transcript::import::{Gate, Handover, copy, finish, finish_noted, is_moved};
+use crate::transcript::import::{Gate, Handover, copy, finish, finish_unmarked, is_moved};
 use crate::transcript::position::{Arrival, Position};
 use crate::transcript::record::{Body, Owner, Reader, StoredSession, TranscriptRecord as _};
 use crate::transcript::sqlite::{self, TranscriptTables};
@@ -439,11 +439,11 @@ async fn every_session_of_a_given_store_can_be_imported() {
         let home = directory();
         let mut ledger = Ledger::start(open_home(home.path()));
         let start = std::time::Instant::now();
-        let last = finish_noted(&gate, &store, &ledger, id, Handover::default(), 5, false).await;
+        let last = finish_unmarked(&gate, &store, &ledger, id, Handover::default(), 5).await;
         match last {
             Ok(copied) => {
                 moved += 1;
-                rows += copied.unwrap().rows;
+                rows += copied.rows;
                 slowest = slowest.max(start.elapsed());
                 let stored = ledger.load(id).unwrap().unwrap();
                 let named = |key: &str| head.anchors.get(key).copied();

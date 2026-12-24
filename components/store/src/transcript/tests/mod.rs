@@ -24,6 +24,7 @@ mod ledger;
 mod legacy_projection;
 mod lifetime;
 mod lineage;
+mod moving;
 mod notices;
 mod position;
 mod projection;

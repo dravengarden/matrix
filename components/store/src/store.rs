@@ -163,6 +163,7 @@ mod telemetry_bindings;
 pub mod transcript_anchors;
 pub mod transcript_source;
 mod transcript_steps;
+pub mod transcript_watch;
 pub mod transcripts;
 pub mod turn_cache_facts;
 pub mod usage;
@@ -1485,6 +1486,7 @@ impl Store {
         anchors: &[crate::transcript_anchors::AnchorWrite],
         occurrences: &[crate::task_notifications::Occurrence],
     ) -> Result<()> {
+        let _changing = self.changing(events);
         dispatch_storage!(
             self,
             upsert_event_batch(events, highwaters, anchors, occurrences)
@@ -1525,6 +1527,7 @@ impl Store {
     }
 
     pub async fn delete_session(&self, session_id: &str) -> Result<()> {
+        let _changing = self.rebuilding(session_id);
         dispatch_storage!(self, delete_session(session_id))?;
         self.forget_deleted_session(session_id).await;
         Ok(())
