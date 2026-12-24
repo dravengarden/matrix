@@ -26,7 +26,7 @@ fn pool(store: &Store) -> &sqlx::SqlitePool {
 /// Whether the fence refuses this statement. Another error does not count.
 async fn refused(store: &Store, statement: &str) -> bool {
     match store.execute_for_test(statement).await {
-        Ok(_) => false,
+        Ok(()) => false,
         Err(error) => is_fenced_session_error(&error),
     }
 }
