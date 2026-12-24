@@ -1,7 +1,7 @@
 //! The actors of sessions as a part of the running Controller. A Home gets them
 //! when it is opened with a Hub ([`super::super::home_admission_http`]), which
 //! no release does yet.
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 use anyhow::{Context as _, Result};
 use futures::future::BoxFuture;
@@ -12,17 +12,22 @@ use super::{
     commands::Commands,
     dispatch::{KIND, Prompts},
     evidence::{Evidence, Sources},
+    import::{Stays, moves::Moves},
     queue::Queues,
     reports::Reports,
 };
 use crate::{
+    actor_ledger::WriteClass,
     actor_runtime::{ActorPackExecutor, ActorRuntimeHost, EffectHandlers},
     core::SessionMark,
     server::{
-        AppState, actor_commands::ActorCommands as _, startup_tasks::controller_machine_settled,
+        AppState, actor_commands::ActorCommands as _, home_domains::Target,
+        startup_tasks::controller_machine_settled,
     },
-    session_rows::SessionTables,
+    session_rows::{self as rows, Gate, SessionTables},
 };
+
+pub mod runs;
 
 /// What the Controller asks of them, whatever the Home runs its Packs with.
 pub trait SessionActors: Send + Sync {
@@ -38,6 +43,35 @@ pub trait SessionActors: Send + Sync {
         state: &'a Arc<AppState>,
         effects: EffectHandlers,
     ) -> BoxFuture<'a, EffectHandlers>;
+
+    /// Move one session to its actor, or back to the Hub.
+    ///
+    /// # Errors
+    /// When something fails that is no reason of the session. It is where the
+    /// ledger says, and may be held until the next start.
+    fn shift<'a>(
+        &'a self,
+        state: &'a AppState,
+        gate: &'a Gate,
+        session: &'a str,
+        to: Target,
+    ) -> BoxFuture<'a, Result<Shifted>>;
+
+    /// Every session that was with its actor at some time.
+    ///
+    /// # Errors
+    /// When the ledger cannot be read.
+    fn ever_moved(&self) -> Result<BTreeSet<String>>;
+}
+
+/// What a move of one session came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Shifted {
+    Moved,
+    /// The session is where it should go.
+    Already,
+    /// For these reasons it stays for now.
+    Stays(Vec<String>),
 }
 
 pub struct Service<B, E> {
@@ -91,6 +125,19 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Service<B, E> {
     }
 }
 
+/// A reason of the session is no failure.
+fn shifted(moved: Result<()>) -> Result<Shifted> {
+    match moved {
+        Ok(()) => Ok(Shifted::Moved),
+        Err(error) => {
+            let Stays(reasons) = error.downcast::<Stays>()?;
+            Ok(Shifted::Stays(
+                reasons.iter().map(ToString::to_string).collect(),
+            ))
+        }
+    }
+}
+
 /// What became of the prompts that an earlier process sent.
 async fn look_for_evidence(state: Arc<AppState>) {
     let started = Instant::now();
@@ -120,5 +167,47 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> SessionActors for
                 }
             }
         })
+    }
+
+    fn shift<'a>(
+        &'a self,
+        state: &'a AppState,
+        gate: &'a Gate,
+        session: &'a str,
+        to: Target,
+    ) -> BoxFuture<'a, Result<Shifted>> {
+        Box::pin(async move {
+            let (hub, ledger) = (&state.hub, self.host.ledger());
+            if let Some(reason) = hub.left_out_reason(session) {
+                return Ok(Shifted::Stays(vec![reason]));
+            }
+            let owned = ledger.read(|db| rows::generation(db, session))?.is_some();
+            if owned == (to == Target::Home) {
+                return Ok(Shifted::Already);
+            }
+            let moves = Moves {
+                host: &*self.host,
+                scope: &self.scope,
+                hub,
+                store: state.store.as_ref().context("there is no Store")?,
+                router: &state.runtime_router,
+            };
+            if to == Target::Main {
+                return shifted(moves.to_hub(session).await);
+            }
+            gate.check()?;
+            let gate = gate.clone();
+            let mark = move |tx: &rows::Tx<'_>| gate.open(tx);
+            ledger
+                .core::<SessionTables, _>(WriteClass::Control, mark)
+                .await?;
+            // Its transcript has to be there for the look at both sides.
+            hub.ensure_resident(session, "session_move").await?;
+            shifted(moves.to_actor(session).await)
+        })
+    }
+
+    fn ever_moved(&self) -> Result<BTreeSet<String>> {
+        self.host.ledger().read(rows::ever_owned)
     }
 }

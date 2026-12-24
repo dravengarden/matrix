@@ -131,7 +131,7 @@ async fn a_domain_is_shown_and_moved_only_with_a_grant() {
     let app = router(
         fixture.state.clone(),
         None,
-        None,
+        (None, None),
         Boundary {
             directory: directory.clone(),
             live: Arc::new(AtomicBool::new(true)),

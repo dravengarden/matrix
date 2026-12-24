@@ -273,6 +273,11 @@ impl Hub {
         let mut sync = self.inner.sync.lock();
         sync.remove(&format!("queue:{session_id}"));
         sync.remove(&format!("mobile-review:{session_id}"));
+        drop(sync);
+        self.forget_stored_rows(session_id);
+    }
+
+    pub(super) fn forget_stored_rows(&self, session_id: &str) {
         let forgotten = self.inner.stored_queues.lock().sessions.remove(session_id);
         // Its prompts take the session lock when they are dropped.
         drop(forgotten);

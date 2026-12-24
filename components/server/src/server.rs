@@ -1046,6 +1046,16 @@ async fn serve_axum(
         let (ledger, floor) = domains.ledger();
         transcript_moves::TranscriptMoves::new(&state, ledger, floor)
     });
+    let session_moves = home.as_ref().and_then(|home| {
+        let actors = Arc::clone(home.service.sessions.as_ref()?);
+        let (_, floor) = home_domains.as_ref()?.ledger();
+        let gate = matrix_server_runtime::session_rows::Gate::new(floor.unwrap_or_default());
+        Some(session_actor::service::runs::SessionMoves::new(
+            Arc::clone(&state),
+            actors,
+            gate,
+        ))
+    });
     agents::policy::install(&state);
     agents::startup(&state).await;
     provider_accounts::browser::install_observer(&state.accounts);
@@ -1110,7 +1120,7 @@ async fn serve_axum(
         &data_dir,
         Arc::clone(&state),
         home_domains,
-        transcript_moves.clone(),
+        (transcript_moves.clone(), session_moves.clone()),
     )?;
 
     lifetime.spawn_native_gc(&state)?;
@@ -1147,6 +1157,9 @@ async fn serve_axum(
     }
     // It writes to the ledger.
     if let Some(moves) = &transcript_moves {
+        moves.shutdown().await;
+    }
+    if let Some(moves) = &session_moves {
         moves.shutdown().await;
     }
     if let Some(home) = home
