@@ -1731,8 +1731,8 @@ the files that may contain such SQL.
 
 Status: switch A is built and does not run yet. Of B, the reservation of
 sessions, the folders with their places, moving both into the Trash and back,
-draft documents, moving only a folder, and permanent deletion are built, and
-nothing uses them.
+draft documents, moving only a folder, permanent deletion, the reader and the
+switch are built. No release has either format in `WRITES`, so nothing moves.
 
 `library` is one Rust actor for the Home. It moves in two switches, and both
 come before the first session becomes an actor.

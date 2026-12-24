@@ -804,7 +804,21 @@ no folders, folder and draft requests get the reason, and nothing is written.
 private copy that is deleted afterwards. It compares every row there and back, kills the
 process at each step, takes marks out of the main Store and prints counts and times only.
 
-@@MEASURED@@
+Last run on 2026-12-24, in a debug build. The copy had 10 folders, 911 places, 27
+documents, 34 versions, 173 operations and 297 sessions in the Trash.
+
+| | Time |
+| --- | --- |
+| The question, with its checks and counts | 34 ms |
+| The start took longer by, there (5 rounds) | 372 to 397 ms |
+| The start took longer by, back (5 rounds) | 269 to 311 ms |
+| The next start after a kill, in place of about 140 ms | 134 to 274 ms |
+
+All rows were equal there and back, and after each of the nine kills. Of the 297 Trash
+marks, 99 were taken out of the main Store. The start repaired and kept all 99, and they
+stayed kept on the way back. The copy had only these tables and an empty ledger, so the
+live start can take a little longer. There is no limit on the whole move, only the busy
+timeout of SQLite on each step.
 
 | Killed | The next start has it | `asked` |
 | --- | --- | --- |
