@@ -8,7 +8,7 @@ use anyhow::{Context as _, Result, ensure};
 use axum::http::{HeaderValue, Method, header};
 use serde::Deserialize;
 use std::io::Read as _;
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -73,8 +73,8 @@ pub(super) fn read(path: &Path) -> Result<Option<Connection>> {
     let document: Document =
         cowboy::credentials::decode_private_json(&bytes, "document translator connection")?;
     ensure!(
-        is_private(document.address.ip()) && document.address.port() != 0,
-        "the address must be loopback or in the private overlay"
+        document.address.ip().is_loopback() && document.address.port() != 0,
+        "the address must be loopback: the token travels over plain HTTP"
     );
     ensure!(
         (43..=128).contains(&document.token.len())
@@ -92,17 +92,6 @@ pub(super) fn read(path: &Path) -> Result<Option<Connection>> {
         address: document.address,
         authorization,
     }))
-}
-
-/// Loopback, or the overlay's 100.64.0.0/10. Both carry plain HTTP safely.
-pub(super) fn is_private(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => {
-            let [first, second, ..] = ip.octets();
-            ip.is_loopback() || (first == 100 && (64..128).contains(&second))
-        }
-        IpAddr::V6(ip) => ip.is_loopback(),
-    }
 }
 
 impl Connection {

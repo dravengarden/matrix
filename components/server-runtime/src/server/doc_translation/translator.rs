@@ -20,6 +20,7 @@ use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::time::{Instant, timeout_at};
 
 mod connection;
 use connection::Connection;
@@ -27,6 +28,7 @@ use connection::Connection;
 /// The service accepts 4 MiB of source; JSON escapes can double it.
 const MAX_DOCUMENT_BYTES: usize = 8 * 1024 * 1024 + 64 * 1024;
 const MAX_CONTROL_BYTES: usize = 64 * 1024;
+/// For a whole answer. A stream has to begin within it.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(20);
 /// A stream ends after this, and the reader's next one is authorized again.
 const STREAM_LIFETIME: Duration = Duration::from_secs(15 * 60);
@@ -230,6 +232,7 @@ impl Translator {
         method: Method,
         path: &str,
         body: Option<Bytes>,
+        deadline: Instant,
     ) -> Result<reqwest::Response, Refusal> {
         let mut request = self.connection.request(method, path, &self.owner);
         if let Some(body) = body {
@@ -237,7 +240,7 @@ impl Translator {
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(body);
         }
-        let response = match tokio::time::timeout(ANSWER_TIMEOUT, request.send()).await {
+        let response = match timeout_at(deadline, request.send()).await {
             Ok(Ok(response)) => response,
             // The error can hold the service's address; its kind is enough.
             Ok(Err(error)) => {
@@ -272,8 +275,9 @@ impl Translator {
         path: &str,
         body: Option<Bytes>,
     ) -> Response {
-        match self.send(method, path, body).await {
-            Ok(response) => answer(response.status(), "application/json", response),
+        let deadline = Instant::now() + ANSWER_TIMEOUT;
+        match self.send(method, path, body, deadline).await {
+            Ok(response) => answer(response, deadline).await,
             Err(refusal) => refusal.into_response(),
         }
     }
@@ -283,12 +287,13 @@ impl Translator {
         path: &str,
         mut shutdown: tokio::sync::watch::Receiver<bool>,
     ) -> Response {
-        let response = match self.send(Method::GET, path, None).await {
+        let deadline = Instant::now() + ANSWER_TIMEOUT;
+        let response = match self.send(Method::GET, path, None, deadline).await {
             Ok(response) => response,
             Err(refusal) => return refusal.into_response(),
         };
         if !response.status().is_success() {
-            return answer(response.status(), "application/json", response);
+            return answer(response, deadline).await;
         }
         let end = async move {
             tokio::select! {
@@ -305,12 +310,15 @@ impl Translator {
     }
 }
 
-fn answer(status: StatusCode, content_type: &'static str, response: reqwest::Response) -> Response {
-    with_headers(
-        status,
-        content_type,
-        Body::from_stream(response.bytes_stream()),
-    )
+/// Pass on a complete answer: the browser never gets a part of one as success.
+async fn answer(response: reqwest::Response, deadline: Instant) -> Response {
+    let status = response.status();
+    if let Ok(Ok(body)) = timeout_at(deadline, response.bytes()).await {
+        with_headers(status, "application/json", Body::from(body))
+    } else {
+        tracing::warn!("document translator did not finish its answer");
+        UNAVAILABLE.into_response()
+    }
 }
 
 /// None of the service's own headers reach the browser.

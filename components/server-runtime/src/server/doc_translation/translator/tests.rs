@@ -48,7 +48,7 @@ fn http(status: &str, headers: &str, body: &str) -> String {
 }
 
 #[test]
-fn a_connection_needs_a_private_file_with_a_private_address() {
+fn a_connection_needs_a_private_file_with_a_loopback_address() {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let directory = tempfile::tempdir().unwrap();
     let path = connection::path(directory.path(), "torres");
@@ -58,7 +58,7 @@ fn a_connection_needs_a_private_file_with_a_private_address() {
 
     let document =
         |address: &str, token: &str| json!({"address": address, "token": token}).to_string();
-    for address in ["127.0.0.1:8799", "[::1]:8799", "100.64.0.4:8799"] {
+    for address in ["127.0.0.1:8799", "[::1]:8799"] {
         write(&path, &document(address, TOKEN), 0o600);
         assert!(matches!(connection::read(&path), Ok(Some(_))), "{address}");
     }
@@ -68,7 +68,7 @@ fn a_connection_needs_a_private_file_with_a_private_address() {
     let refused = [
         document("0.0.0.0:8799", TOKEN),
         document("192.168.1.2:8799", TOKEN),
-        document("100.128.0.1:8799", TOKEN),
+        document("100.64.0.4:8799", TOKEN),
         document("127.0.0.1:0", TOKEN),
         document("translator.example:8799", TOKEN),
         document("127.0.0.1:8799", "short-secret"),
@@ -135,6 +135,37 @@ async fn a_refused_controller_does_not_sign_the_reader_out() {
     let (translator, _) = service(http("404 Not Found", "", "{}")).await;
     let response = translator.forward(Method::PUT, "v1/x", None).await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn an_answer_that_never_finishes_is_unavailable() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let translator = translator(listener.local_addr().unwrap());
+    let service = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = [0_u8; 4096];
+        let _ = stream.read(&mut request).await.unwrap();
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{\"id\":")
+            .await
+            .unwrap();
+        // Returns once the Controller has hung up.
+        stream.read(&mut request).await.unwrap_or(0)
+    });
+    let begun = translator
+        .send(
+            Method::POST,
+            "v1/translations",
+            None,
+            Instant::now() + ANSWER_TIMEOUT,
+        )
+        .await;
+    let Ok(begun) = begun else {
+        panic!("the service sent its headers");
+    };
+    let response = answer(begun, Instant::now() + Duration::from_millis(50)).await;
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(service.await.unwrap(), 0);
 }
 
 #[tokio::test]

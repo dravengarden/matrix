@@ -249,8 +249,8 @@ Its releases use release schema 10, which older readers skip.
 - The connection is one file, `plugins/connections/<plugin id>.json` in the
   Controller's data directory, with the service's `address` and a `token`. It
   must be a regular file of the Service account with mode 0600, and the address
-  loopback or in the private overlay. The Controller follows no redirect and
-  uses no proxy. It reads the file for every request, so replacing the token or
+  loopback, because the token travels over plain HTTP. The Controller follows
+  no redirect and uses no proxy. It reads the file for every request, so replacing the token or
   removing the file needs no restart; a reader that is refused asks for the
   state again and falls back to the block route. Neither reaches a log, an API or a
   Plugin package.
@@ -258,7 +258,8 @@ Its releases use release schema 10, which older readers skip.
   the five document operations, for a user who enabled translation. Leaving a
   document is forwarded for everyone.
 - The service's address, headers and refusals of the Controller never reach
-  the browser. Events pass as they arrive; a stream ends after 15 minutes or
+  the browser. Any answer but a stream must be complete within 20 seconds, or
+  the browser gets a 502. Events pass as they arrive; a stream ends after 15 minutes or
   with the Controller, and the reader's next one is authorized again.
 - Text that is still arriving is shown as a draft only beside its source.
   Chinese-only mode keeps the English until the translation is verified.
@@ -271,9 +272,10 @@ Its releases use release schema 10, which older readers skip.
 - Verified-by: `test:components/plugin-sdk/src/document_translator.rs::an_endpoint_or_credential_cannot_be_packaged`
 - Verified-by: `test:src/plugin_catalog.rs::a_document_translator_needs_an_exact_and_single_selection`
 - Verified-by: `test:components/server-runtime/src/server/doc_translation/translator/tests.rs::only_a_translation_id_and_a_plain_reader_reach_the_service`
-- Verified-by: `test:components/server-runtime/src/server/doc_translation/translator/tests.rs::a_connection_needs_a_private_file_with_a_private_address`
+- Verified-by: `test:components/server-runtime/src/server/doc_translation/translator/tests.rs::a_connection_needs_a_private_file_with_a_loopback_address`
 - Verified-by: `test:components/server-runtime/src/server/doc_translation/translator/tests.rs::a_request_names_its_owner_and_the_service_headers_stay_behind`
 - Verified-by: `test:components/server-runtime/src/server/doc_translation/translator/tests.rs::a_refused_controller_does_not_sign_the_reader_out`
+- Verified-by: `test:components/server-runtime/src/server/doc_translation/translator/tests.rs::an_answer_that_never_finishes_is_unavailable`
 - Verified-by: `test:components/server-runtime/src/server/doc_translation/translator/tests.rs::an_unreachable_service_is_unavailable_without_its_address`
 - Verified-by: `test:components/server-runtime/src/server/doc_translation/translator/tests.rs::events_pass_as_they_come_and_end_with_the_controller`
 - Verified-by: `test:web/src/desktop/docReview/targumModel.test.ts::a block or cell is put together from the translator's finer units`
