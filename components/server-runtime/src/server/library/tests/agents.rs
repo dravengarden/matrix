@@ -98,7 +98,9 @@ fn new(id: &str, operation: &str, digest: &str, chosen: &[&str]) -> New {
 
 async fn replace(store: &Store, source: &str, new: &New, inputs: &Inputs) -> Result<Value> {
     let definition = definition("new");
-    let slug = store.proposed_slug(OWNER, None, &definition).await?;
+    // A repeat finds its receipt; there is no free name for the same Agent.
+    let slug = store.proposed_slug(OWNER, None, &definition).await;
+    let slug = slug.unwrap_or_else(|_| "taken".into());
     let selected = Selection {
         folders: new.chosen.clone(),
         ..Default::default()
@@ -462,20 +464,17 @@ async fn a_request_that_goes_away_leaves_nothing_held() {
     }
 }
 
-/// The approval belongs to the task of the request.
+/// The approval of the user is such a value: only its own task has it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_replacement_keeps_the_approval_of_its_request() {
+    tokio::task_local! { static APPROVAL: u8; }
     let dir = tempfile::tempdir().unwrap();
     let home = Home::new(dir.path(), false).await;
     let new = new("agt-new", "op", "digest", &["one"]);
     let change = home.change(&new, &home.inputs().await);
-    let task = tokio::task::id();
-    let decide = async |_: Folders| {
-        assert_eq!(tokio::task::id(), task);
-        Ok(json!({}))
-    };
-    let asked = tokio::task::unconstrained(home.run(change, decide));
-    asked.await.unwrap();
+    let decide = async |_: Folders| Ok(json!(APPROVAL.try_with(|approval| *approval)?));
+    let asked = APPROVAL.scope(7, home.run(change, decide));
+    assert_eq!(asked.await.unwrap(), json!(7));
     assert!(!home.held().await);
     home.close().await;
 }
