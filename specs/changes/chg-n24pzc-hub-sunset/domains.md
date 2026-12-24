@@ -920,6 +920,37 @@ that a large future came back: `Box::pin` it.
 - Verified-by: `test:components/server-runtime/src/server/catalog/tests/restored.rs::both_files_from_one_backup_belong_together`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/launch.rs::a_session_whose_agent_the_restored_ledger_lacks_sends_nothing`
 
+## Switching the pinned documents
+
+Not possible yet: no release reads `PINS` or has it in `WRITES`. The steps are those of
+[the placement](#switching-the-placement), with N for the number that the format gets.
+How they are served is in `spec.md`, "Moving widgets and pinned documents".
+
+**Reader.** The release that gives `PINS` the number after `READER` and raises `READER`
+to it. It must have the refusal after a restore, because a rollback selects it.
+
+**Writer.** A later release with N in `WRITES`. The reader release is accepted, and the
+bootstrap release reads N. The activation raises the floor to N.
+
+| Read | Before | After |
+| --- | --- | --- |
+| `$M home-domains` | `floor` N, pinned_documents `main` with `may_move` true | pinned_documents `home`, the others unchanged, no `difference` |
+| Mark in the main Store: `agent_api_operations` with owner `matrix.moved` and operation `pins` | No row | `request_hash` is `moved` |
+| `SELECT count(*) FROM core_pins_documents` in the ledger, read-only | No such table | As in `session_pinned_docs` |
+| The pinned documents in the app | | As before, with their texts |
+
+**Command**, and the way back at any time:
+
+    $M home-domains --domain pinned_documents --to home
+    $M home-domains --domain pinned_documents --to main
+
+The way back first removes the documents of purged sessions and takes along every change
+made since. If a session is purged at that moment it is refused, and can be repeated.
+
+**If it says `pins_differ_after_restore`**, the main Store and the ledger are from
+different times. Nothing is removed. Restore the two files of one backup set, or accept
+the list that the status shows.
+
 ## Slices
 
 Smallest first. None changes behavior, and none touches a Provider, a worker or a
