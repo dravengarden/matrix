@@ -9,7 +9,14 @@ use std::collections::{HashMap, HashSet};
 impl Store {
     /// Import legacy Draft directories once, before the Hub's startup restore.
     /// Stable owner-scoped IDs preserve duplicate names and isolate principals.
+    ///
+    /// Only while the main Store has the library. The `library` actor does it
+    /// once the Home is open, and a start that ends a way back leaves it to the
+    /// next one.
     pub async fn integrate_draft_folders(&self) -> Result<()> {
+        if !matches!(self.library_writer().await, Ok(None)) {
+            return Ok(());
+        }
         macro_rules! integrate { ($db:expr, $insert:expr) => {{
             let mut tx = sql::begin(&$db.pool).await?;
             let rows: Vec<(String, String)> = sql::query_as("SELECT owner_user_id, metadata FROM draft_documents ORDER BY owner_user_id, id").fetch_all(&mut *tx).await?;

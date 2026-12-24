@@ -77,6 +77,32 @@ impl Hub {
             .insert(session_id.to_owned(), LeftOut { meta, reason });
     }
 
+    /// The start restores this session, but not its queue. Until its actor is
+    /// there and [`Self::admit_left_out`] is called, it is shown as unavailable,
+    /// and takes neither a command nor an event.
+    pub fn await_actor(&self, session_id: &str) {
+        self.leave_out(session_id, None, SessionMark::Moved);
+        let views = &mut self.inner.actor_sessions.lock().views;
+        views.entry(session_id.to_owned()).or_default();
+    }
+
+    /// The sessions that wait for their actors, and whether each can be shown.
+    #[must_use]
+    pub fn awaited_actors(&self) -> Vec<(String, bool)> {
+        let actors = self.inner.actor_sessions.lock();
+        let waiting = |(id, view): (&String, &Option<super::ActorView>)| {
+            let there = view.is_some() && actors.rows.contains_key(id);
+            actors.left_out(id).map(|_| (id.clone(), there))
+        };
+        actors.views.iter().filter_map(waiting).collect()
+    }
+
+    /// The Hub has nothing of this session, because the start left it out.
+    #[must_use]
+    pub fn is_absent(&self, session_id: &str) -> bool {
+        self.is_left_out(session_id) && !self.is_actor_session(session_id)
+    }
+
     /// Someone who has read the ledger restores the session after all.
     pub fn admit_left_out(&self, session_id: &str) {
         let removed = {

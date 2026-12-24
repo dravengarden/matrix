@@ -1,5 +1,5 @@
 //! Moving a session between the Hub and its actor (Slice 4 of Stage 7 in
-//! `chg-n24pzc-hub-sunset`). Only the list is here yet.
+//! `chg-n24pzc-hub-sunset`). [`super::returning`] brings one back.
 
 /// Commands that the actor of a session cannot do yet. A moved session first
 /// goes back to the Hub for one, and the command runs there. The names are those

@@ -16,8 +16,7 @@ struct HomeConfig {
     state_dir: std::path::PathBuf,
 }
 
-/// Tell the Store where its preferences and the sidebar orders are. Before
-/// anything reads them.
+/// Tell the Store where its preferences are. Before anything reads them.
 pub async fn locate_domains(args: &ServeArgs, store: Option<&Store>) -> anyhow::Result<()> {
     let Some(store) = store else {
         return Ok(());
@@ -27,13 +26,9 @@ pub async fn locate_domains(args: &ServeArgs, store: Option<&Store>) -> anyhow::
     }
     let (home, floor) = (home_directory(args)?, args.ledger_reader_floor.clone());
     store
-        .locate_preferences(home.clone(), floor.clone())
+        .locate_preferences(home, floor)
         .await
-        .context("locating the preferences")?;
-    store
-        .locate_library(home, floor)
-        .await
-        .context("locating the sidebar orders")
+        .context("locating the preferences")
 }
 
 /// The state directory of the configured Home.
@@ -46,7 +41,9 @@ pub fn home_directory(args: &ServeArgs) -> anyhow::Result<Option<std::path::Path
 }
 
 /// Tell the Store where the receipts of the Agent API, the experiments, the
-/// catalog and the pinned documents are. Before the Hub restores the sessions with their assignments. A ledger that
+/// catalog, the pinned documents and the library are. Before the Hub restores
+/// the sessions with their assignments, folders and Trash marks: later it would
+/// have the old rows of the main Store, and store them again. A ledger that
 /// cannot be read now makes them unavailable, not the start.
 pub(in crate::server) async fn locate_moved(args: &ServeArgs, store: &Store) -> anyhow::Result<()> {
     let home = home_directory(args)?;
@@ -63,9 +60,13 @@ pub(in crate::server) async fn locate_moved(args: &ServeArgs, store: &Store) -> 
         .await
         .context("locating the catalog")?;
     store
-        .locate_pins(home)
+        .locate_pins(home.clone())
         .await
-        .context("locating the pinned documents")
+        .context("locating the pinned documents")?;
+    store
+        .locate_library(home, args.ledger_reader_floor.clone())
+        .await
+        .context("locating the library")
 }
 
 /// Record whether the main Store was restored, before anything writes to it.
@@ -114,7 +115,7 @@ pub(super) async fn keep_moved_output(store: &Store, hub: &Hub) -> anyhow::Resul
     });
     let moved = store.moved_sessions().await;
     for id in moved.context("listing the moved sessions")? {
-        if hub.is_left_out(&id) {
+        if hub.is_absent(&id) {
             continue;
         }
         hub.keep_output_in_ledger(&id);

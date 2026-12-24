@@ -32,6 +32,7 @@ use crate::session_rows::{self as rows, Body, ClientId, PromptKey, SessionTables
 use crate::superagent::DispatchContext;
 
 pub mod commands;
+pub mod deleting;
 mod desk;
 pub mod dispatch;
 pub mod evidence;
@@ -40,6 +41,8 @@ mod inbox;
 pub mod moving;
 pub mod queue;
 pub mod reports;
+pub mod returning;
+pub mod service;
 mod shown;
 mod timers;
 pub mod transfers;
@@ -174,6 +177,16 @@ impl SessionActor {
     pub fn shown_in(self, hub: Hub) -> Self {
         let hub = Some(hub);
         Self { hub, ..self }
+    }
+
+    /// The main Store must say that the session has moved. Until then a restart
+    /// that cannot read the ledger may give it back to the Hub. What another
+    /// actor sends is committed there already, and is not refused.
+    fn may_act(&self, id: &str) -> Result<()> {
+        let Some(hub) = &self.hub else {
+            return Ok(());
+        };
+        hub.actor_may_act(id).map_err(anyhow::Error::msg)
     }
 
     fn supervise(
@@ -325,6 +338,12 @@ impl RustActor for SessionActor {
         input: &ActorInput<Command>,
     ) -> Result<Known> {
         let id = session(call.actor)?;
+        if let ActorInput::Command(
+            Command::Decide { .. } | Command::Work { .. } | Command::Supervise { .. },
+        ) = input
+        {
+            self.may_act(id)?;
+        }
         let mut known = Known {
             generation: rows::generation(db, id)?,
             messages: Vec::new(),

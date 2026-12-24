@@ -102,12 +102,13 @@ The in-memory request ledger of `external_intake` becomes `seen_ops` (Stage 10).
 
 | Keys | Target | Stage |
 | --- | --- | --- |
-| `session_in_flight_prompts`, `session_steer_reservations`, `session_delivery_hold`, `session_delivery_policy`, `session_held_sends`, `session_queue_paused`, `session_failure_hold`, `session_stop_asked`, `session_timer_restart`, `session_cancelled_prompts`, `session_removed_prompts`, `session_resource_wait`, `session_uncertain_effect_ack`, `session_owner_turn_lost`, `session_turn_budget`, `session_turn_grants`, `session_pending_undelivered_notices`, `session_output_pause` | `session` turn state | 7 |
+| `session_in_flight_prompts`, `session_steer_reservations`, `session_delivery_hold`, `session_delivery_policy`, `session_held_sends`, `session_queue_paused`, `session_failure_hold`, `session_stop_asked`, `session_timer_restart`, `session_cancelled_prompts`, `session_removed_prompts`, `session_resource_wait`, `session_uncertain_effect_ack`, `session_owner_turn_lost`, `session_turn_budget`, `session_turn_grants`, `session_pending_undelivered_notices`, `session_output_pause`, `session_waiting_moves`, `session_waiting_deletion` | `session` turn state | 7 |
 | `session_tools`, `session_capabilities`, `session_review_effort`, `session_mcp_default`, `session_mcp_bindings`, `session_config_revert`, `session_subagent_policy`, `session_swarm_policy`, `session_workflow_agent_policy`, `session_context_rollover` | `session` configuration | 7 |
 | `session_context`, `session_context_carrier`, `session_context_paid_consent`, `session_cleared_native`, `session_cleared_worker`, `session_fork`, `session_continued_from`, `session_spawned_from`, `session_created_by`, `session_handoff_resumed`, `session_subagent_parent`, `session_swarm_identity`, `session_workflow_agent_identity`, `session_trigger` | `session` lineage | 7 |
 | `session_hibernated`, `session_dormant_since`, `session_startup_history`, `session_startup_cleanup` | `session` state while the worker is stopped or its start failed | 7 |
 | `session_provider_auto_update`, `session_provider_update_when_idle`, `session_provider_reload_rollback`, `provider_update_failure`, `session_provider_auth_recovery` | `session` effects | 7 |
 | `session_trashed_with` | `library` | 7 |
+| `session_trash_kept` | `library` | 7 |
 | `session_sidebar_detached` | `session` lineage | 7 |
 | `delegation_task`, `session_sol_delegation`, `session_sol_delegation_delivery`, `session_sol_delegation_refusals` | `call` | 9 |
 | `transcript_anchors.calls_since_admission` | Ends when the anchors move | 6 |
@@ -154,7 +155,7 @@ All retire with Stages 7 and 8. The code is deleted in Stage 11.
 | `residency_store`, `residency_metrics`, `memory_ceilings` | Committed state in memory; the residency loader ends | 7 |
 | `moved` | Not needed: the ledger position and hold of a moved session, which the `session` actor reads itself | 7 |
 | `agent_advance_reservations`, `agent_advance_gates` | Effect of `session` | 7 |
-| `order`, `folders`, `workspace_orders`, `folder_tx_in_flight`, `folder_tx_lock`, `purging_draft_folders`, `purged_sidebar_continuations` | `library` | 7 |
+| `order`, `folders`, `until_restart`, `workspace_orders`, `folder_tx_in_flight`, `folder_tx_lock`, `purging_draft_folders`, `purged_sidebar_continuations` | `library` | 7 |
 | `draft_transfer_locks`, `draft_announcements` | Draft move operation; change message | 7 |
 | `subagent_start_leases` | Work leases of `session` | 10 |
 | `provider_update_offers`, `provider_reload_rollbacks`, `automatic_update_failed_sessions` | `plugin` and `session` | 7 |

@@ -184,7 +184,8 @@ pub async fn catch_up(store: &Store) -> anyhow::Result<Vec<String>> {
     let left_out = store.left_out_sessions().await?;
     let mut behind = Vec::new();
     for id in store.moved_sessions().await? {
-        if left_out.contains_key(&id) {
+        let left_out = left_out.get(&id);
+        if left_out.is_some_and(|left_out| !store.is_run_by_actor(left_out)) {
             continue;
         }
         if let Err(error) = apply(store, &id, Seen::AtStart).await {

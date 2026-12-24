@@ -1,7 +1,6 @@
 //! Drafts that the library moves between the Trash and a session that is still
 //! in the Hub. The Session actor follows the same rule
-//! ([`transfer`](crate::matrix_session_rules::transfer)). Nothing starts a
-//! transfer yet.
+//! ([`transfer`](crate::matrix_session_rules::transfer)).
 //!
 //! The session answers in one transaction of the main Store, under the ID of the
 //! transfer. A draft that came back stays held until the library has ended the
@@ -11,7 +10,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, bail};
 
 use crate::{
-    core::Hub,
+    core::{Hub, PendingDraftTransferCommit},
     matrix_session_rules::{
         Now, Rules as _,
         transfer::{Answer, Command, Direction, Effect, Move, Record, Row, Transfer},
@@ -26,7 +25,7 @@ use crate::{
 };
 
 /// The queue and the drafts of a session.
-type Lists = (Vec<QueuedMessage>, Vec<QueuedMessage>);
+pub(super) type Lists = (Vec<QueuedMessage>, Vec<QueuedMessage>);
 
 /// A draft on its way back into its session.
 pub struct Restored {
@@ -183,6 +182,28 @@ async fn to_the_end<T: Send + 'static>(
         .context("a draft transfer broke off")?
 }
 
+/// Let the session answer a move that the Hub has staged, and do the same in the
+/// Hub. A draft that comes back is held.
+pub(super) async fn decided(
+    (hub, store, session): (&Hub, &Store, &str),
+    transfer: &str,
+    command: Command,
+    lists: Lists,
+    commit: &mut PendingDraftTransferCommit,
+) -> Record {
+    let answered = answer(store, session, transfer, command, Some(lists)).await;
+    let record = certain(store, session, transfer, answered).await;
+    if record.answer == Answer::Moved {
+        if record.holds().is_some() {
+            commit.hold();
+        }
+        hub.commit_durable_draft_transfer(commit);
+    } else {
+        hub.abort_durable_draft_transfer(commit);
+    }
+    record
+}
+
 /// Put a draft of the Trash back into its session, and hold it there. A repeat
 /// gives the first answer.
 ///
@@ -223,16 +244,8 @@ pub async fn take(
         let there = |row: &QueuedMessage| row.id != id && key(row) == it.draft;
         let there = lists.0.iter().chain(&lists.1).any(there);
         let row = if there { Row::Present } else { Row::Absent };
-        let command = moving(it, row);
-        let answered = answer(&store, &session, &transfer, command, Some(lists)).await;
-        let record = certain(&store, &session, &transfer, answered).await;
-        if record.answer == Answer::Moved {
-            commit.hold();
-            hub.commit_durable_draft_transfer(&mut commit);
-        } else {
-            hub.abort_durable_draft_transfer(&mut commit);
-        }
-        Ok(record)
+        let place = (&hub, &store, session.as_str());
+        Ok(decided(place, &transfer, moving(it, row), lists, &mut commit).await)
     })
     .await
 }
@@ -301,15 +314,8 @@ pub async fn give(
         flushed(&hub).await?;
         let lists = hub.snapshot_for_staged_transfer(&commit);
         let lists = lists.map_err(anyhow::Error::msg)?;
-        let command = moving(it, row);
-        let answered = answer(&store, &session, &transfer, command, Some(lists)).await;
-        let record = certain(&store, &session, &transfer, answered).await;
-        if record.answer == Answer::Moved {
-            hub.commit_durable_draft_transfer(&mut commit);
-        } else {
-            hub.abort_durable_draft_transfer(&mut commit);
-        }
-        Ok(record)
+        let place = (&hub, &store, session.as_str());
+        Ok(decided(place, &transfer, moving(it, row), lists, &mut commit).await)
     })
     .await
 }

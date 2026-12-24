@@ -111,6 +111,14 @@ pub const SETTINGS: &[(&str, Setting)] = {
             keys::SESSION_TRASHED_WITH_PREFIX,
             Settled(|value| open(value, Refusal::InTrash)),
         ),
+        (
+            keys::SESSION_WAITING_MOVES_PREFIX,
+            Settled(|value| open(value, Refusal::DraftTransfer)),
+        ),
+        (
+            keys::SESSION_WAITING_DELETION_PREFIX,
+            Settled(|value| open(value, Refusal::InTrash)),
+        ),
         (keys::SESSION_FORK_PREFIX, Settled(fork)),
         (keys::SESSION_CONTEXT_PREFIX, Settled(context)),
         (keys::SESSION_SOL_DELEGATION_REFUSALS_PREFIX, Stays),

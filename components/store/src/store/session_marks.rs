@@ -14,6 +14,7 @@
 use std::{
     collections::{BTreeMap, HashSet},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
 
@@ -24,11 +25,12 @@ use tokio::task::spawn_blocking;
 
 #[cfg(any(test, feature = "test-support"))]
 use super::preferences::faults;
-use super::{StorageBackend, Store, observed_sql as sql, sqlite::SqliteStorage};
+use super::{
+    StorageBackend, Store, observed_sql as sql,
+    session_fence::{self, MARK},
+    sqlite::SqliteStorage,
+};
 use crate::actor_ledger::Ledger;
-
-/// A private key beside the Hub's settings, which neither loads nor stores it.
-const KEY: &str = "session_ledger:session:";
 
 /// A purge keeps a session with a mark: its actor has to go first.
 pub(super) const NO_MARK: &str = " AND NOT EXISTS (SELECT 1 FROM settings AS mark \
@@ -52,7 +54,12 @@ pub enum LeftOut {
 }
 
 /// What the start found out, for the restore that follows.
-pub(super) type AtStart = parking_lot::RwLock<Option<BTreeMap<String, LeftOut>>>;
+#[derive(Default)]
+pub(super) struct AtStart {
+    left_out: parking_lot::RwLock<Option<BTreeMap<String, LeftOut>>>,
+    /// This Controller runs the actors of sessions.
+    runs_actors: AtomicBool,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Owner {
@@ -201,12 +208,12 @@ impl Store {
         };
         let rows: Vec<(String, String)> =
             sql::query_as("SELECT key, value FROM settings WHERE substr(key, 1, length($1)) = $1")
-                .bind(KEY)
+                .bind(MARK)
                 .fetch_all(&db.pool)
                 .await
                 .context("read the marks of moved sessions")?;
         let marks = rows.into_iter().map(|(key, value)| {
-            let id = key[KEY.len()..].to_owned();
+            let id = key[MARK.len()..].to_owned();
             let mark = serde_json::from_str(&value)
                 .with_context(|| format!("the mark of the moved session {id} is unreadable"))?;
             Ok((id, mark))
@@ -216,20 +223,28 @@ impl Store {
 
     async fn mark_session(&self, session_id: &str, mark: Option<&Mark>) -> Result<()> {
         let db = self.marks_in()?;
-        let key = format!("{KEY}{session_id}");
+        let key = format!("{MARK}{session_id}");
+        // It reads first. A deferred transaction would fail at once when
+        // another connection writes in between.
+        let mut tx = sql::begin_with(&db.pool, "BEGIN IMMEDIATE").await?;
         let query = match mark {
-            Some(mark) => sql::query(
-                "INSERT INTO settings (key, value) VALUES ($1, $2) \
-                 ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            )
-            .bind(key)
-            .bind(serde_json::to_string(mark)?),
+            Some(mark) => {
+                // The start may write the first mark that this Store ever had.
+                session_fence::install(&mut tx).await?;
+                sql::query(
+                    "INSERT INTO settings (key, value) VALUES ($1, $2) \
+                     ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                )
+                .bind(key)
+                .bind(serde_json::to_string(mark)?)
+            }
             None => sql::query("DELETE FROM settings WHERE key=$1").bind(key),
         };
         query
-            .execute(&db.pool)
+            .execute(&mut *tx)
             .await
             .context("write the mark of a moved session")?;
+        sql::commit(tx).await?;
         Ok(())
     }
 
@@ -251,18 +266,23 @@ impl Store {
         let (owner, before) = ask(ledger, session_id).await?;
         ensure!(owner == Owner::Hub, "an actor has this session already");
         let generation = before + 1;
+        // It reads first. A deferred transaction would fail at once when
+        // another connection writes in between.
+        let mut tx = sql::begin_with(&db.pool, "BEGIN IMMEDIATE").await?;
+        session_fence::install(&mut tx).await?;
         let marked = sql::query(
             "INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT(key) DO NOTHING",
         )
-        .bind(format!("{KEY}{session_id}"))
+        .bind(format!("{MARK}{session_id}"))
         .bind(serde_json::to_string(&Mark::Moving { generation })?)
-        .execute(&db.pool)
+        .execute(&mut *tx)
         .await
         .context("write the mark of a session that moves")?;
         ensure!(
             marked.rows_affected() == 1,
             "the session has a mark of another move"
         );
+        sql::commit(tx).await?;
         let done = async {
             #[cfg(any(test, feature = "test-support"))]
             faults::hit("after the session mark")?;
@@ -400,17 +420,33 @@ impl Store {
                 tracing::error!(session = %id, %reason, "a moved session is unavailable");
             }
         }
-        *self.moved.sessions.write() = Some(left_out);
+        *self.moved.sessions.left_out.write() = Some(left_out);
         Ok(())
     }
 
-    /// The sessions that the restore must not touch. If nobody has compared the
+    /// Say so before the restore, which then brings back what the main Store
+    /// still has of the sessions that moved: all but their queues.
+    pub fn runs_session_actors(&self) {
+        self.moved
+            .sessions
+            .runs_actors
+            .store(true, Ordering::Relaxed);
+    }
+
+    /// Whether this session is one of an actor that this Controller runs.
+    #[must_use]
+    pub fn is_run_by_actor(&self, left_out: &LeftOut) -> bool {
+        let runs = self.moved.sessions.runs_actors.load(Ordering::Relaxed);
+        runs && matches!(left_out, LeftOut::Moved { .. })
+    }
+
+    /// The sessions that no longer belong to the Hub. If nobody has compared the
     /// marks with the ledger, these are all sessions with one.
     ///
     /// # Errors
     /// When the marks cannot be read.
     pub async fn left_out_sessions(&self) -> Result<BTreeMap<String, LeftOut>> {
-        if let Some(settled) = &*self.moved.sessions.read() {
+        if let Some(settled) = &*self.moved.sessions.left_out.read() {
             return Ok(settled.clone());
         }
         let marks = self.session_marks().await?.into_keys();

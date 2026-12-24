@@ -108,6 +108,7 @@ pub fn session(id: &str) -> SessionMeta {
         parent_session_id: None,
         sidebar_parent_id: None,
         trashed_with: None,
+        trash_kept: false,
         parent_relation: None,
         delegation_task_id: None,
         startup_failed: false,
@@ -285,6 +286,22 @@ pub async fn try_advance_agent(
             },
         )
         .await
+}
+
+/// Take all main connections but one, until the answer is dropped. Work that
+/// needs a second one while it holds the first then fails.
+///
+/// # Panics
+/// Without a SQLite file.
+pub async fn leave_one_connection(store: &Store) -> impl Send + use<> {
+    let TestPool::Sqlite(pool) = store.test_pool() else {
+        panic!("needs SQLite");
+    };
+    let mut taken = Vec::new();
+    for _ in 1..pool.options().get_max_connections() {
+        taken.push(super::observed_sql::acquire(pool).await.unwrap());
+    }
+    taken
 }
 
 /// Real file-backed WAL admission fixture: one write transaction owns the

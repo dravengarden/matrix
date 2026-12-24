@@ -344,6 +344,17 @@ pub(super) fn runtime_machine_settled(
             })
 }
 
+/// The same in the running Controller, which started this long ago.
+pub(super) fn controller_machine_settled(
+    state: &AppState,
+    machine_id: &str,
+    since: std::time::Duration,
+) -> bool {
+    let absence_expired = since >= RUNTIME_RECONCILIATION_MACHINE_ABSENCE_LIMIT;
+    let (control, router) = (&state.machine_control, &state.runtime_router);
+    runtime_machine_settled(control, router, machine_id, absence_expired)
+}
+
 /// Starts notification delivery with the Controller's shutdown signal.
 pub fn spawn_notifications(state: &Arc<AppState>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(notifications::run(

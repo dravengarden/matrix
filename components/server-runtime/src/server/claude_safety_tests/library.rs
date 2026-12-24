@@ -61,7 +61,7 @@ async fn run(moved: bool) -> Vec<Vec<String>> {
         assert_eq!(machine.settled().await.len(), 1);
         seen.push(commands(&machine));
         if moved {
-            library::start(Some(&controller.store()), &home.service).await;
+            library::start(Some(&controller.store()), &home.service, &controller.hub()).await;
         }
     }
     seen

@@ -12,7 +12,7 @@ use crate::{
         Turn,
         tests::{Backend, Executor, Host, open, request},
     },
-    core::{DispatchReq, FanoutFrame, Hub, Outbound},
+    core::{DispatchReq, FanoutFrame, Hub, Outbound, SessionMark},
     matrix_session_rules::{
         Status as RuleStatus,
         session::{Identity, Session, Settings, State},
@@ -85,6 +85,7 @@ async fn add_meta(fixture: &Fixture, meta: SessionMeta) -> SessionMeta {
 fn begin(hub: &Hub, session: &str, provider: &str) -> Command {
     let title = hub.session_info(session).map(|info| info.meta.title);
     let preferences = hub.config_preferences(session);
+    hub.mark_session(session, SessionMark::Moved);
     Command::Begin {
         identity: Identity {
             counts_restarts: provider == "claude-code",
@@ -651,6 +652,7 @@ async fn a_new_process_shows_the_same_rows() {
     let next = document_fixture_with_hub(Hub::new()).await;
     next.add(ACTOR, "codex", false).await;
     let hub = &next.state.hub;
+    hub.mark_session(ACTOR, SessionMark::Moved);
     let (tx, _left) = mpsc::channel(8);
     hub.set_dispatch_tx(tx);
     // The old process may still have its files open.

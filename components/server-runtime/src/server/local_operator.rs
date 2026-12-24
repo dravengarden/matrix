@@ -1,6 +1,7 @@
 //! Private host transport. This router is never merged into the TCP router.
 
 use super::home_domains::{Domain, HomeDomains, Target};
+use super::session_actor::service::runs::{Request as SessionRequest, SessionMoves};
 use super::transcript_moves::{Request as TranscriptRequest, TranscriptMoves};
 use super::*;
 use crate::local_operator::{Grant, SOCKET_NAME, directory, private_file, uid};
@@ -389,6 +390,53 @@ async fn stop_transcript_moves(
     transcript_moves(Extension(moves)).await
 }
 
+/// `None` in a release that does not run the actors of sessions.
+type Sessions = Option<Arc<SessionMoves>>;
+
+const NO_ACTORS: (StatusCode, &str) = (
+    StatusCode::CONFLICT,
+    "this Controller does not run the actors of sessions",
+);
+
+async fn session_moves(Extension(moves): Extension<Sessions>) -> Response {
+    match moves {
+        Some(moves) => no_store_json(StatusCode::OK, moves.status()),
+        None => NO_ACTORS.into_response(),
+    }
+}
+
+/// Begin to move sessions to their actors or back. Nothing else does.
+async fn start_session_moves(
+    Extension(moves): Extension<Sessions>,
+    Extension(grant): Extension<Arc<Grant>>,
+    Json(request): Json<SessionRequest>,
+) -> Response {
+    if !grant.current() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(moves) = moves else {
+        return NO_ACTORS.into_response();
+    };
+    tracing::info!(actor = ?grant.actor(), ?request, "local Operator moves sessions");
+    match moves.start(request).await {
+        Ok(()) => no_store_json(StatusCode::OK, moves.status()),
+        Err(error) => (StatusCode::CONFLICT, format!("{error:#}")).into_response(),
+    }
+}
+
+async fn stop_session_moves(
+    Extension(moves): Extension<Sessions>,
+    Extension(grant): Extension<Arc<Grant>>,
+) -> Response {
+    if !grant.current() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if let Some(moves) = &moves {
+        moves.stop();
+    }
+    session_moves(Extension(moves)).await
+}
+
 async fn reconcile_install(
     State(state): State<Arc<AppState>>,
     Path((machine, plugin, operation)): Path<(String, String, String)>,
@@ -520,7 +568,7 @@ pub fn start(
     data_dir: &std::path::Path,
     state: Arc<AppState>,
     domains: Domains,
-    transcripts: Transcripts,
+    (transcripts, actors): (Transcripts, Sessions),
 ) -> anyhow::Result<Server> {
     let directory = directory(data_dir)?;
     let live = Arc::new(AtomicBool::new(true));
@@ -530,7 +578,7 @@ pub fn start(
         live: Arc::clone(&live),
     };
     let mut shutdown = state.shutdown.clone();
-    let app = router(state, domains, transcripts, boundary);
+    let app = router(state, domains, (transcripts, actors), boundary);
     let stopping = Arc::clone(&live);
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let task = tokio::spawn(async move {
@@ -554,7 +602,7 @@ pub fn start(
 fn router(
     state: Arc<AppState>,
     domains: Domains,
-    transcripts: Transcripts,
+    (transcripts, actors): (Transcripts, Sessions),
     boundary: Boundary,
 ) -> Router {
     Router::new()
@@ -595,6 +643,9 @@ fn router(
         .route("/v1/transcript-moves", get(transcript_moves))
         .route("/v1/transcript-moves/start", post(start_transcript_moves))
         .route("/v1/transcript-moves/stop", post(stop_transcript_moves))
+        .route("/v1/session-moves", get(session_moves))
+        .route("/v1/session-moves/start", post(start_session_moves))
+        .route("/v1/session-moves/stop", post(stop_session_moves))
         .route("/v1/project-policies", get(projects::policies))
         .route("/v1/project-placements", get(projects::placements))
         .route(
@@ -644,6 +695,7 @@ fn router(
         .with_state(state)
         .layer(Extension(domains))
         .layer(Extension(transcripts))
+        .layer(Extension(actors))
         .layer(DefaultBodyLimit::max(4096))
         .layer(middleware::from_fn_with_state(boundary, authenticate))
 }
@@ -745,7 +797,7 @@ mod component_endpoint_tests {
         let app = router(
             state.clone(),
             None,
-            None,
+            (None, None),
             Boundary {
                 directory: directory.clone(),
                 live: Arc::new(AtomicBool::new(true)),

@@ -855,6 +855,40 @@ fn a_lasting_refusal_is_not_retried_but_a_person_can_send() {
 }
 
 /// An automatic prompt that came back to an interrupted session.
+/// As in the Hub: nobody sends it again without being asked.
+#[test]
+fn a_returned_prompt_that_is_another_one_now_is_not_retried() {
+    let returned = |keeps_request: bool| {
+        let returned = Command::Returned {
+            epoch: 1,
+            keeps_request,
+            passes: true,
+            reason: Some("waiting for memory".into()),
+        };
+        after([submit("a"), submit("b"), returned])
+    };
+    let state = returned(false);
+    assert!(state.returned_head().is_some());
+    // Somebody else wrote its text again.
+    let edit = Command::EditQueued {
+        id: "a".into(),
+        text: Text::Given,
+        by: Origin::Automation,
+    };
+    let edited = decide(&state, edit).unwrap().state;
+    assert!(edited.returned_head().is_none());
+    // Its request ended when another row went before it.
+    let state = returned(true);
+    assert!(state.queue[0].request.is_some() && state.returned_head().is_some());
+    let order = |order: [&str; 2]| Command::ReorderQueue {
+        order: order.map(str::to_owned).to_vec(),
+    };
+    let behind = decide(&state, order(["b", "a"])).unwrap().state;
+    let again = decide(&behind, order(["a", "b"])).unwrap().state;
+    assert_eq!(again.queue[0].id, "a");
+    assert!(again.returned_head().is_none());
+}
+
 fn came_back(by_restart: bool, more: impl IntoIterator<Item = Command>) -> State {
     let wakeup = Command::Submit {
         new: new("w"),

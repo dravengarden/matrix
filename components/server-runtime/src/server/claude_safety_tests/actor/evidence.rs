@@ -414,6 +414,7 @@ async fn a_prompt_of_an_earlier_process_stays_with_the_actor() {
         let (mut actors, told) = shown(directory.path(), &machine).await;
         listen(&mut actors, told);
         actors.add_session("s").await;
+        (actors.hub.hub()).mark_session("s", crate::core::SessionMark::Moved);
         cut(actors, &machine, at, how).await;
         let left = machine.delivered().len();
         // Of an accepted one the agent shows nothing before its worker is gone.

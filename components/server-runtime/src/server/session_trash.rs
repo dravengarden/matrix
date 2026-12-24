@@ -4,6 +4,7 @@
 //! idle worker and keeps everything else. Permanent deletion reuses the one
 //! session-deletion lifecycle, whether requested or due to retention. Explicit
 //! session Trash moves a sidebar subtree; Replace retirement does not.
+use super::session_actor::deleting;
 use super::*;
 use crate::prompt_origin::RequestCaller;
 use crate::session_folders::FolderActor;
@@ -465,6 +466,10 @@ pub fn purge(
             access.admit(&member, true)?;
         }
     }
+    // All or nothing: a folder must not lose only some of its sessions.
+    for id in &doomed {
+        state.hub.check_trash_deletion(id)?;
+    }
     let mut first_error = None;
     for session_id in &doomed {
         if handoff_cancel_pinned(state, session_id) {
@@ -529,6 +534,22 @@ fn delete_claimed(
     {
         return Err(HANDOFF_PINNED.into());
     }
+    let root = state.hub.session_info(session_id).map(|info| info.meta);
+    let batch: Vec<_> = root.iter().chain(&members).collect();
+    let is_meant = |at| root.as_ref().and_then(|root| root.trashed_at_ms) == Some(at);
+    if batch
+        .iter()
+        .any(|meta| state.hub.is_actor_session(&meta.id))
+        && expected_trashed_at_ms.is_none_or(is_meant)
+    {
+        for meta in &batch {
+            access.admit(meta, true)?;
+        }
+        let ids: Vec<_> = batch.iter().map(|meta| meta.id.clone()).collect();
+        if deleting::comes_back_first(state, session_id, &ids) {
+            return Ok(());
+        }
+    }
     let claimed =
         state
             .hub
@@ -547,6 +568,19 @@ fn delete_claimed(
         }
     }
     Ok(())
+}
+
+/// The same for sessions that have come back from their actors. `trashed_at_ms`
+/// is the time in the Trash that somebody decided about.
+pub(super) fn delete_returned(
+    state: &Arc<AppState>,
+    session_id: &str,
+    trashed_at_ms: Option<i64>,
+) -> Result<(), String> {
+    match trashed_at_ms {
+        Some(_) => delete_claimed(state, session_id, trashed_at_ms, &CascadeAccess::default()),
+        None => delete_one(state, session_id),
+    }
 }
 
 fn release_deletion_claims(state: &AppState, claimed: &[String]) {
@@ -594,6 +628,9 @@ fn delete_one(state: &Arc<AppState>, session_id: &str) -> Result<(), String> {
         );
     }
     super::moved_rows::may_delete(&state.hub, session_id)?;
+    if deleting::comes_back_first(state, session_id, &[session_id.to_owned()]) {
+        return Ok(());
+    }
     let meta = state.hub.session_info(session_id).map(|info| info.meta);
     let colocated = meta.as_ref().is_some_and(|meta| {
         meta.execution_binding
@@ -693,6 +730,7 @@ pub(super) async fn retention_days(
 pub async fn retention_pass(state: &Arc<AppState>, now_ms: i64) {
     const DAY_MS: i64 = 86_400_000;
     reap_startup_failures(state, None).await;
+    deleting::retry(state);
     for session_id in state.hub.expired_trigger_sessions(now_ms) {
         if let Ok(trashed) = move_to_trash(
             state,
@@ -743,7 +781,10 @@ pub async fn retention_pass(state: &Arc<AppState>, now_ms: i64) {
     };
     let (sessions, folders) = state.hub.trash_contents();
     for (session_id, owner, trashed_at_ms) in sessions {
-        if !expired(&owner, trashed_at_ms) || handoff_cancel_pinned(state, &session_id) {
+        if !expired(&owner, trashed_at_ms)
+            || handoff_cancel_pinned(state, &session_id)
+            || state.hub.check_trash_deletion(&session_id).is_err()
+        {
             continue;
         }
         match delete_claimed(
@@ -753,7 +794,7 @@ pub async fn retention_pass(state: &Arc<AppState>, now_ms: i64) {
             &CascadeAccess::default(),
         ) {
             Ok(()) => {
-                tracing::info!(session = %session_id, "deleted session after Trash retention")
+                tracing::info!(session = %session_id, "deletes session after Trash retention")
             }
             Err(error) => {
                 tracing::warn!(session = %session_id, %error, "Trash retention could not delete session");
@@ -830,6 +871,7 @@ pub(crate) fn validate_purge_sessions(
     let ids: Vec<String> = sessions.iter().map(|(id, _)| id.clone()).collect();
     mutable_sessions(state, principal, &ids)?;
     for (session_id, _) in sessions {
+        state.hub.check_trash_deletion(session_id)?;
         if handoff_cancel_pinned(state, session_id)
             || state
                 .hub
@@ -975,6 +1017,44 @@ mod tests {
             assert!(state.hub.session_info("keep").is_some(), "{path}");
             assert!(!state.hub.session_is_trashed("keep"), "{path}");
         }
+    }
+
+    #[tokio::test]
+    async fn no_path_deletes_a_kept_session_or_only_a_part_of_its_folder() {
+        let fixture = super::super::peer_notices::tests::fixture().await;
+        let state = &fixture.state;
+        let other = fixture.add("other", "codex", false).await;
+        let mut kept = other.clone();
+        (kept.id, kept.trashed_at_ms, kept.trash_kept) = ("kept".into(), Some(1), true);
+        let store = state.store.as_ref().unwrap();
+        store.insert_session(&kept).await.unwrap();
+        assert!(state.hub.project_persisted_session(kept));
+        trash(state, &owner(), &[], &["other".into()])
+            .await
+            .unwrap();
+
+        let refused = delete_now(state, "kept").unwrap_err();
+        assert!(refused.ends_with("Restore it first, then delete it."));
+        let both = ["other".into(), "kept".into()];
+        purge(state, &owner(), &RequestCaller::Person, &[], &both).unwrap_err();
+        let (sessions, _) = state.hub.trash_contents();
+        let seen: Vec<_> = sessions.into_iter().map(|(id, _, at)| (id, at)).collect();
+        validate_purge_sessions(state, &owner(), &seen).unwrap_err();
+        assert!(state.hub.session_info("other").is_some());
+        execute_guarded_purge(state, &FolderActor::local(), &[], &[("kept".into(), 1)])
+            .unwrap_err();
+        retention_pass(state, i64::MAX).await;
+        assert!(state.hub.session_info("other").is_none());
+        assert!(state.hub.session_is_trashed("kept"));
+
+        // After its user has restored it, it is a session like any other.
+        state
+            .hub
+            .restore_items(&FolderActor::local(), &[], &["kept".into()])
+            .unwrap();
+        trash(state, &owner(), &[], &["kept".into()]).await.unwrap();
+        delete_now(state, "kept").unwrap();
+        assert!(state.hub.session_info("kept").is_none());
     }
 
     #[tokio::test]

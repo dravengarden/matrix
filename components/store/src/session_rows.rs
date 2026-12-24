@@ -1,9 +1,14 @@
 //! Rows of the `session` actors in the Home ledger. Only such an actor writes
 //! them, in the commit of its own turn. No session has any yet.
+use std::collections::BTreeSet;
+
 use anyhow::{Context as _, Result, ensure};
 use rusqlite::{OptionalExtension as _, params};
 
 use crate::actor_ledger::{Connection, CoreTables, CoreTx, LocalCas, ObjectRef};
+
+mod gate;
+pub use gate::Gate;
 
 /// A larger text is an Object, so the ledger file stays small.
 const LARGE: usize = 4 * 1024;
@@ -113,7 +118,7 @@ impl CoreTables for SessionTables {
     ];
 }
 
-type Tx<'a> = CoreTx<'a, SessionTables>;
+pub type Tx<'a> = CoreTx<'a, SessionTables>;
 
 /// How far a prompt came.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -167,6 +172,16 @@ pub fn owned(db: &Connection) -> Result<Vec<(String, bool)>> {
          FROM core_session_owners AS owner WHERE owner='actor'",
     )?;
     let ids = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(ids.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Every session that was with an actor at some time.
+///
+/// # Errors
+/// When the rows cannot be read.
+pub fn ever_owned(db: &Connection) -> Result<BTreeSet<String>> {
+    let mut query = db.prepare("SELECT session_id FROM core_session_owners")?;
+    let ids = query.query_map([], |row| row.get(0))?;
     Ok(ids.collect::<rusqlite::Result<_>>()?)
 }
 
