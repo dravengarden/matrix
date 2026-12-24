@@ -136,13 +136,14 @@ impl Place {
         });
         match began {
             Ok(began) => Ok(began),
-            Err(error) => {
+            Err(lost) => {
                 self.hub.abort_durable_draft_transfer(commit);
-                if let Err(again) = self.settle().await {
-                    let again = format!("{again:#}");
-                    tracing::warn!(session = self.session, again, "a draft may be on its way");
+                if let Err(error) = self.settle().await {
+                    let error = format!("{error:#}");
+                    let session = &self.session;
+                    tracing::warn!(session, %lost, error, "a draft may be on its way");
                 }
-                Err(error)
+                Err(lost)
             }
         }
     }
