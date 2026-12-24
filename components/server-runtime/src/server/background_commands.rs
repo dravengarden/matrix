@@ -297,8 +297,8 @@ async fn admit_and_start(
     };
     let admitted = match state.hub.work_owner(&params.session_id) {
         WorkOwner::Actor => leased::admit(state, store, new).await,
-        // The fence of a session that nobody has refuses it.
-        WorkOwner::Hub | WorkOwner::Nobody => store.admit_background_command(new).await,
+        WorkOwner::Hub => store.admit_background_command(new).await,
+        WorkOwner::Nobody => leased::known(store, new).await,
     };
     let admitted = match admitted {
         Ok(AdmitBackgroundCommandOutcome::Admitted(rec)) => rec,
