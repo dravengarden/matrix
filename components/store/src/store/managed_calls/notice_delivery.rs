@@ -20,8 +20,10 @@ use std::collections::HashMap;
 mod echo;
 mod moved;
 mod projection;
+pub(in crate::store) use projection::joined_a_turn;
 mod tables;
 mod told;
+pub use moved::NoticeSteps;
 pub(in crate::store) use projection::{
     clear_calls_on_transcript_clear_pg, clear_calls_on_transcript_clear_sqlite, project_events_pg,
     project_events_sqlite,
@@ -569,12 +571,14 @@ impl Store {
             None,
         )
         .await
+        .map(|_| ())
     }
 
     /// [`Self::update_pending_with_notice_ops`], also deleting the session's
     /// wakeup due at `consumed_wakeup` in the same transaction: `queue` holds
     /// the prompt it fired. A newer wakeup has another due time and stays.
     #[allow(clippy::too_many_arguments)]
+    /// Whether the session is there to hold the rows.
     pub async fn update_pending_consuming_wakeup(
         &self,
         session_id: &str,
@@ -584,7 +588,7 @@ impl Store {
         released_claims: &[NoticeClaimRelease],
         retired_dispatches: &[String],
         consumed_wakeup: Option<i64>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         if consumed_wakeup.is_none()
             && settled_notices.is_empty()
             && released_claims.is_empty()
@@ -617,7 +621,6 @@ impl Store {
                 now,
             )
         )
-        .map(|_| ())
     }
 
     /// Atomically release/reopen a notice claim AND update the session's
@@ -1286,7 +1289,7 @@ macro_rules! notice_impl {
                 } else {
                     query.bind(session_id)
                 };
-                query
+                let updated = query
                     .execute(&mut *tx)
                     .await
                     .with_context(|| format!("UPDATE session pending {session_id}"))?;
@@ -1334,7 +1337,7 @@ macro_rules! notice_impl {
                     })?;
                 }
                 sql::commit(tx).await?;
-                Ok(true)
+                Ok(require_claim_release || updated.rows_affected() > 0)
             }
         }
     };

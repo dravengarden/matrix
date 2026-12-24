@@ -40,11 +40,23 @@ async fn read_again(hub: &Hub, store: Option<&Store>, id: &str) -> anyhow::Resul
 }
 
 async fn recover(hub: &Hub, store: Option<&Store>, retry: Duration, gap: Duration) {
+    // The rows settle notices, which may be on their way to the Home.
+    if let Some(store) = store {
+        store.notices_ready().await;
+    }
     loop {
         tokio::time::sleep(retry).await;
+        for id in hub.paused_cold_sessions() {
+            if let Err(error) = read_again(hub, store, &id).await {
+                tracing::debug!(session = %id, error = %format!("{error:#}"), "the history of a paused session is still unavailable");
+            }
+        }
         for id in hub.sessions_held_for_history() {
             if let Err(error) = read_again(hub, store, &id).await {
                 tracing::debug!(session = %id, error = %format!("{error:#}"), "session history still unavailable");
+                continue;
+            }
+            if !hub.forget_pause(&id).await {
                 continue;
             }
             if hub.release_history(&id) == Some(true) {

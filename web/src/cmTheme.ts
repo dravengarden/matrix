@@ -1,3 +1,4 @@
+import "./ui/primitives/sharedEditorThemes";
 import type { Theme } from "@mui/material";
 import { prefersCoarsePointer } from "./platform";
 import { CSS_TOKENS as colors } from "./ui/themes/variables";

@@ -170,9 +170,15 @@ pub const SESSION_AUTOMATIC_RESTART_PREFIX: &str = "session_timer_restart:";
 /// Message ids of prompts a client cancelled while they were on their way to
 /// the worker; the session id follows. An older Controller ignores it.
 pub const SESSION_CANCELLED_PROMPTS_PREFIX: &str = "session_cancelled_prompts:";
+/// Message ids of queued prompts that the person removed (a bounded array), so
+/// that a repeated send does not queue one again. The session id follows.
+pub const SESSION_REMOVED_PROMPTS_PREFIX: &str = "session_removed_prompts:";
 /// Controller-owned in-flight prompts awaiting worker confirmation or salvage;
 /// the session id follows.
 pub const SESSION_IN_FLIGHT_PROMPTS_PREFIX: &str = "session_in_flight_prompts:";
+/// Workers whose output waits at the Machine, each with an event that was left
+/// there; the session id follows. An older Controller ignores it.
+pub const SESSION_OUTPUT_PAUSE_PREFIX: &str = "session_output_pause:";
 
 /// If `key` is a per-session Hub setting (`session_<kind>:<session_id>`),
 /// return the owning session id.
@@ -240,7 +246,9 @@ pub const SESSION_STATE_PREFIXES: &[&str] = &[
     SESSION_STOP_ASKED_PREFIX,
     SESSION_AUTOMATIC_RESTART_PREFIX,
     SESSION_CANCELLED_PROMPTS_PREFIX,
+    SESSION_REMOVED_PROMPTS_PREFIX,
     SESSION_IN_FLIGHT_PROMPTS_PREFIX,
+    SESSION_OUTPUT_PAUSE_PREFIX,
 ];
 
 #[must_use]
@@ -307,7 +315,9 @@ pub fn is_persisted_setting_key(key: &str) -> bool {
             SESSION_STOP_ASKED_PREFIX,
             SESSION_AUTOMATIC_RESTART_PREFIX,
             SESSION_CANCELLED_PROMPTS_PREFIX,
+            SESSION_REMOVED_PROMPTS_PREFIX,
             SESSION_IN_FLIGHT_PROMPTS_PREFIX,
+            SESSION_OUTPUT_PAUSE_PREFIX,
         ]
         .into_iter()
         .any(|prefix| {
@@ -381,7 +391,9 @@ pub fn examples() -> Vec<String> {
         format!("{SESSION_STOP_ASKED_PREFIX}sess-1"),
         format!("{SESSION_AUTOMATIC_RESTART_PREFIX}sess-1"),
         format!("{SESSION_CANCELLED_PROMPTS_PREFIX}sess-1"),
+        format!("{SESSION_REMOVED_PROMPTS_PREFIX}sess-1"),
         format!("{SESSION_IN_FLIGHT_PROMPTS_PREFIX}sess-1"),
+        format!("{SESSION_OUTPUT_PAUSE_PREFIX}sess-1"),
     ]
 }
 
@@ -429,7 +441,9 @@ mod tests {
             SESSION_STOP_ASKED_PREFIX,
             SESSION_AUTOMATIC_RESTART_PREFIX,
             SESSION_CANCELLED_PROMPTS_PREFIX,
+            SESSION_REMOVED_PROMPTS_PREFIX,
             SESSION_IN_FLIGHT_PROMPTS_PREFIX,
+            SESSION_OUTPUT_PAUSE_PREFIX,
         ] {
             assert!(!is_persisted_setting_key(key), "{key}");
         }

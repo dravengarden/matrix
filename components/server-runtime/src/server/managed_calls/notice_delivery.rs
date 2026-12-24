@@ -15,8 +15,14 @@ use crate::store::{
 
 mod decision;
 mod handoff;
+mod moved;
 mod s3;
+mod unanswered;
 pub use handoff::{HandedOff, handed_off_notice, settle_handed_off_notice};
+pub(in crate::server) use unanswered::settle_unanswered_notice;
+pub(in crate::server::managed_calls) use unanswered::watch_unanswered;
+#[cfg(test)]
+mod moved_tests;
 #[cfg(test)]
 mod recovery_tests;
 #[cfg(test)]
@@ -80,6 +86,13 @@ pub async fn before_notice_dispatch(
     before_notice_dispatch_in(&state.hub, state.store.as_ref(), session_id, cmid).await
 }
 
+fn wait_for(what: &str) -> DispatchGate {
+    DispatchGate::Requeue(format!(
+        "{}{what}",
+        super::super::session_maintenance::WAIT_PREFIX
+    ))
+}
+
 async fn before_notice_dispatch_in(
     hub: &Hub,
     store: Option<&Store>,
@@ -90,13 +103,13 @@ async fn before_notice_dispatch_in(
         return DispatchGate::Proceed(None);
     };
     let _commit_guard = hub.pending_commit_lock(session_id).await;
+    if store.is_some_and(|store| !store.notices_go_on()) {
+        return wait_for("completion notices are being moved");
+    }
     if hub.is_notice_withdrawing(session_id, completion_id)
         || hub.is_result_relay_reserved(session_id, completion_id)
     {
-        return DispatchGate::Requeue(format!(
-            "{}completion notice settlement in progress",
-            super::super::session_maintenance::WAIT_PREFIX
-        ));
+        return wait_for("completion notice settlement in progress");
     }
     let Some(store) = store else {
         if hub
@@ -147,10 +160,7 @@ async fn before_notice_dispatch_in(
         stamp = stamp.max(previous_stamp.saturating_add(1));
     }
     let Some(_claim_guard) = hub.try_begin_notice_claim_guard(session_id, completion_id) else {
-        return DispatchGate::Requeue(format!(
-            "{}completion notice settlement in progress",
-            super::super::session_maintenance::WAIT_PREFIX
-        ));
+        return wait_for("completion notice settlement in progress");
     };
     // Round 2 #10: reuse any prior ambiguous `dispatch_command_id` directly in
     // `begin_call_notice_dispatch`, which is idempotent on `command_id` under
@@ -615,6 +625,16 @@ pub async fn recover_in(hub: &Hub, store: &Store) -> bool {
             )
         {
             let _ = hub.remove_queued_by_id_if_cmid(&parent, &row_id, &completion_id);
+        }
+    }
+
+    // The actors have them: the same decisions, and nothing goes to the Hub.
+    match store.notices_tell_themselves().await {
+        Ok(false) => {}
+        Ok(true) => return moved::recover(hub, store).await,
+        Err(error) => {
+            tracing::warn!(%error, "notice recovery unavailable");
+            return true;
         }
     }
 

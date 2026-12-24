@@ -2,8 +2,11 @@
 
 mod approvals;
 mod history;
+pub mod ledger;
 mod notice_delivery;
+pub(in crate::store) use notice_delivery::joined_a_turn;
 mod peer_approval_notices;
+pub mod rules;
 mod wait_observation;
 use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
 use crate::managed_calls::Request;
@@ -20,11 +23,12 @@ pub(in crate::store) use approvals::{
 };
 pub use notice_delivery::{
     CallNoticeDelivery, DispatchClaim, ECHO_UNREADABLE, LegacyAdoptionOutcome, NoticeClaimRelease,
-    NoticeDeliveryState, NoticeEchoEvidence, completion_id_for_call, is_completed_turn_stop_reason,
+    NoticeDeliveryState, NoticeEchoEvidence, NoticeSteps, completion_id_for_call,
+    is_completed_turn_stop_reason,
 };
 pub(in crate::store) use notice_delivery::{
-    clear_calls_on_transcript_clear_pg, clear_calls_on_transcript_clear_sqlite, project_events_pg,
-    project_events_sqlite,
+    clear_calls_on_transcript_clear_pg, clear_calls_on_transcript_clear_sqlite,
+    echo_origin_compatible, kind_key, kind_table, project_events_pg, project_events_sqlite,
 };
 pub use peer_approval_notices::{
     ApprovalNoticeOutcome, ApprovalNoticeRecord, IrrecoverableReason, NewPeerNotice,
@@ -100,184 +104,9 @@ macro_rules! dispatch {
     };
 }
 
-impl Store {
-    /// Atomically choose one owner for equivalent captured review input. A new
-    /// explicit attempt after an unsuccessful completion can claim the input;
-    /// callers already waiting on that attempt must observe its actual failure.
-    pub async fn reserve_review_input(&self, record: &Record, identity: &str) -> Result<Record> {
-        dispatch!(self, reserve_review_input(record, identity))
-    }
-
-    /// Recover an immutable attempt selection without re-reading its inputs.
-    pub async fn review_input_source(&self, parent: &str, call: &str) -> Result<Option<Record>> {
-        dispatch!(self, review_input_source(parent, call))
-    }
-
-    /// Hide/restore settled rows without deleting idempotency receipts, child
-    /// ownership or budget accounting. The terminal predicate wins cancel races.
-    pub async fn dismiss_managed_call(
-        &self,
-        parent: &str,
-        id: &str,
-        dismissed: bool,
-    ) -> Result<bool> {
-        dispatch!(self, dismiss_managed_call(parent, id, dismissed))
-    }
-    pub async fn managed_child(&self, parent: &str, child: &str) -> Result<Option<Record>> {
-        dispatch!(self, managed_child(parent, child))
-    }
-    /// The original (first admitted) call on one of this parent's children.
-    pub async fn managed_child_first(&self, parent: &str, child: &str) -> Result<Option<Record>> {
-        dispatch!(self, managed_child_first(parent, child))
-    }
-    /// How many review rounds one of this parent's children has completed.
-    pub async fn managed_child_rounds(&self, parent: &str, child: &str) -> Result<u64> {
-        dispatch!(self, managed_child_rounds(parent, child))
-    }
-    /// Active or completed non-reused `review` and `design_review` calls in one owner turn.
-    pub async fn managed_turn_reviews(&self, parent: &str, owner_turn: i64) -> Result<Vec<Record>> {
-        dispatch!(self, managed_turn_reviews(parent, owner_turn))
-    }
-    pub async fn managed_call(&self, parent: &str, id: &str) -> Result<Option<Record>> {
-        dispatch!(self, managed_call(parent, id))
-    }
-
-    pub async fn managed_call_request(
-        &self,
-        parent: &str,
-        request: &str,
-    ) -> Result<Option<Record>> {
-        dispatch!(self, managed_call_request(parent, request))
-    }
-
-    pub async fn managed_calls(&self, parent: &str, before: Option<&str>) -> Result<Vec<Record>> {
-        dispatch!(self, managed_calls(parent, before))
-    }
-
-    /// Every non-terminal call, oldest first, for Controller recovery.
-    pub async fn active_managed_calls(&self) -> Result<Vec<Record>> {
-        dispatch!(self, active_managed_calls())
-    }
-
-    /// A parent's active and total call counts.
-    pub async fn managed_call_counts(&self, parent: &str) -> Result<(u64, u64)> {
-        dispatch!(self, managed_call_counts(parent))
-    }
-
-    /// How many calls the parent admitted in one owner turn, for its per-turn
-    /// budget. Calls from before the turn column (`NULL`) belong to no turn.
-    pub async fn managed_call_turn_count(&self, parent: &str, owner_turn: i64) -> Result<u64> {
-        dispatch!(self, managed_call_turn_count(parent, owner_turn))
-    }
-
-    /// Durable `owner_turn` recorded for one managed call (survives Controller restart).
-    pub async fn managed_call_owner_turn(
-        &self,
-        parent: &str,
-        call_id: &str,
-    ) -> Result<Option<i64>> {
-        dispatch!(self, managed_call_owner_turn(parent, call_id))
-    }
-
-    /// Resolve a prior managed call referenced by `escalated_from` (`call_id`,
-    /// `child_session_id`, or `request_id`) together with its durable `owner_turn`.
-    pub async fn find_managed_call_for_escalation(
-        &self,
-        parent: &str,
-        ref_id: &str,
-    ) -> Result<Option<(Record, Option<i64>)>> {
-        dispatch!(self, find_managed_call_for_escalation(parent, ref_id))
-    }
-
-    /// Recent terminal managed calls with their durable `owner_turn`, used at
-    /// Controller startup (`runner::recover`) to reconcile any still-open P10
-    /// reservations.
-    pub async fn terminal_managed_calls_for_reconciliation(
-        &self,
-        limit: i64,
-    ) -> Result<Vec<(Record, Option<i64>)>> {
-        dispatch!(self, terminal_managed_calls_for_reconciliation(limit))
-    }
-
-    /// Durable `owner_user_id` for a managed call's parent session.
-    pub async fn managed_call_parent_owner(&self, parent: &str) -> Result<Option<String>> {
-        dispatch!(self, managed_call_parent_owner(parent))
-    }
-
-    /// Returns the original record after duplicate admission. A caller must
-    /// claim Queued -> Starting using CAS; inserting/observing grants no launch.
-    pub async fn admit_managed_call(&self, record: &Record, request: &Request) -> Result<Record> {
-        self.admit_managed_call_in_turn(record, request, None).await
-    }
-
-    /// Like [`Self::admit_managed_call`], also recording the owner turn the
-    /// call counts against. A duplicate admission keeps the original row and
-    /// its turn.
-    pub async fn admit_managed_call_in_turn(
-        &self,
-        record: &Record,
-        request: &Request,
-        owner_turn: Option<i64>,
-    ) -> Result<Record> {
-        Self::check_call_admission(record, request)?;
-        dispatch!(self, admit_managed_call(record, request, owner_turn, false))
-    }
-
-    /// Whether a person dismissed this call from the session's list.
-    pub async fn managed_call_dismissed(&self, parent: &str, id: &str) -> Result<bool> {
-        dispatch!(self, managed_call_dismissed(parent, id))
-    }
-
-    /// Private dispatch input. Product projections deliberately return only Record.
-    pub async fn managed_call_input(&self, parent: &str, id: &str) -> Result<Option<Request>> {
-        dispatch!(self, managed_call_input(parent, id))
-    }
-
-    pub async fn advance_managed_call(&self, previous: &Record, next: &Record) -> Result<bool> {
-        self.advance_managed_call_through(previous, std::slice::from_ref(next))
-            .await
-    }
-
-    /// Commit consecutive transitions of one call in a single transaction:
-    /// either every step lands or none does. A crash can therefore never
-    /// leave an intermediate state that recovery would read differently,
-    /// such as a withdrawn call left `Stopping` whose stop grace would then
-    /// stop its child.
-    pub async fn advance_managed_call_through(
-        &self,
-        previous: &Record,
-        steps: &[Record],
-    ) -> Result<bool> {
-        ensure!(!steps.is_empty(), "empty managed call transition");
-        let mut current = previous;
-        for next in steps {
-            ensure!(
-                current.accepts(next) || current.accepts_cancel_request(next),
-                "invalid managed call transition"
-            );
-            current = next;
-        }
-        dispatch!(self, advance_managed_call_through(previous, steps))
-    }
-}
-
-/// A Call's ending is its notification occurrence, committed with the ledger
-/// transition (docs/task-notifications.md). Findings are not a failure, and a
-/// cancelled Call was asked to stop.
-fn call_occurrence(next: &Record) -> Option<crate::task_notifications::Occurrence> {
-    use crate::task_notifications::{Category, Occurrence};
-    let category = match next.state {
-        State::Failed => Category::Failure,
-        State::Completed => Category::Completion,
-        _ => return None,
-    };
-    Some(Occurrence::call(
-        &next.placement.parent_session_id,
-        &next.call_id,
-        category,
-        next.finished_at_ms.unwrap_or(next.updated_at_ms),
-    ))
-}
+/// Where the calls are. Declared here, because it uses `dispatch`.
+pub(in crate::store) mod place;
+pub use place::CallCommands;
 
 macro_rules! implementation {
     ($backend:ty, $begin:literal, $for_share:literal) => {
@@ -300,26 +129,20 @@ macro_rules! implementation {
                 let mut identity = identity.to_owned();
                 // Retain failed owners too. Replacing their reservation would
                 // silently redirect existing waiters to a later retry.
-                for _ in 0..128 {
+                for _ in 0..rules::MAX_ATTEMPTS {
                     sql::query("INSERT INTO managed_review_inputs (parent_session_id, input_identity, call_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING")
                         .bind(parent).bind(&identity).bind(&record.call_id).execute(&self.pool).await?;
                     let (owner,): (String,) = sql::query_as("SELECT call_id FROM managed_review_inputs WHERE parent_session_id = $1 AND input_identity = $2")
                         .bind(parent).bind(&identity).fetch_one(&self.pool).await?;
                     let original = self.managed_call(parent, &owner).await?
                         .ok_or_else(|| anyhow::anyhow!("review input owner missing"))?;
-                    if owner == record.call_id
-                        || !original.state.terminal()
-                        || crate::managed_calls::review::complete(&original)
-                        || original.finished_at_ms.is_none_or(|finished| record.created_at_ms <= finished)
-                    {
+                    if rules::takes_from(&original, record) {
                         sql::query("INSERT INTO managed_review_sources (parent_session_id, call_id, source_call_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING")
                             .bind(parent).bind(&record.call_id).bind(&owner).execute(&self.pool).await?;
                         return self.review_input_source(parent, &record.call_id).await?
                             .ok_or_else(|| anyhow::anyhow!("review source missing"));
                     }
-                    identity = crate::managed_calls::canonical_digest(&serde_json::json!({
-                        "input": identity, "after": owner
-                    }));
+                    identity = rules::next_input(&identity, &owner);
                 }
                 anyhow::bail!("review retry history limit")
             }
@@ -493,8 +316,7 @@ macro_rules! implementation {
                 sql::commit(tx).await?;
                 let existing = self.managed_call_request(&record.placement.parent_session_id, &record.request_id)
                     .await?.ok_or_else(|| anyhow::anyhow!("managed call admission missing"))?;
-                ensure!(existing.request_digest == record.request_digest && existing.provider == record.provider
-                    && existing.placement == record.placement, "managed call request conflict");
+                ensure!(rules::same_request(&existing, record), "managed call request conflict");
                 Ok(existing)
             }
 
@@ -504,7 +326,7 @@ macro_rules! implementation {
                 for next in steps {
                     let old_document = serde_json::to_string(current)?;
                     let document = serde_json::to_string(next)?;
-                    let notice_finished = wait_observation::notice_finished_at(next);
+                    let notice_finished = rules::notice_finished_at(next);
                     let result = sql::query("UPDATE managed_agent_calls SET revision = $1, document = $2, document_sha256 = $3, state = $8, notice_finished_at_ms = $9, notice_parent = $10, dismissed = CASE WHEN $10 THEN FALSE ELSE dismissed END WHERE call_id = $4 AND parent_session_id = $5 AND revision = $6 AND document_sha256 = $7")
                         .bind(i64::try_from(next.revision)?).bind(&document).bind(checksum(&document))
                         .bind(&current.call_id).bind(&current.placement.parent_session_id)
@@ -525,7 +347,7 @@ macro_rules! implementation {
                             .execute(&mut *tx)
                             .await?;
                     }
-                    if let Some(occurrence) = call_occurrence(next) {
+                    if let Some(occurrence) = rules::occurrence(next) {
                         let now = chrono::Utc::now().timestamp_millis();
                         let category = occurrence.category;
                         sql::query(crate::store::task_notifications::INSERT_INTENT)

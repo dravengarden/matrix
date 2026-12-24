@@ -11,13 +11,13 @@ use super::{Controller as _, End};
 use crate::actor_ledger::Ledger;
 use crate::core::{
     Event, OUTPUT_LOST, OUTPUT_NOT_REPEATED as NOT_REPEATED, OUTPUT_NOT_STORED as NOT_STORED,
-    Status,
+    Outbound, Status,
 };
 use crate::product_auth::ProductPrincipal;
 use crate::prompt_origin::RequestCaller;
 use crate::server::background_jobs::moved_lane::{Answer, Record};
 use crate::server::capability_exposure::test_support::OWNER_ID;
-use crate::server::{session_reclaim, session_trash};
+use crate::server::{client_commands, session_reclaim, session_trash};
 use crate::store::fixtures::TranscriptHome;
 use crate::transcript::record::{Commit, StoredSession};
 
@@ -25,6 +25,8 @@ const WORKS: u8 = 0;
 const FAILS: u8 = 1;
 /// Rows are stored, but no position of a worker.
 const FAILS_POSITIONS: u8 = 2;
+/// Rows are stored, but no Clear.
+const FAILS_CLEARS: u8 = 3;
 
 /// Its default account is not retired, as those of the large providers are.
 const PROVIDER: &str = "matrix-pi-openai";
@@ -40,9 +42,14 @@ impl Record for Failing {
 
     fn commit(&self, commit: Arc<Commit>) -> Answer<()> {
         let positions = commit.sessions.iter().any(|one| !one.positions.is_empty());
+        let clears = commit
+            .sessions
+            .iter()
+            .any(|one| one.cleared_before.is_some());
         match self.1.load(Ordering::SeqCst) {
             FAILS => Box::pin(async { anyhow::bail!("the disk is full") }),
             FAILS_POSITIONS if positions => Box::pin(async { anyhow::bail!("not this one") }),
+            FAILS_CLEARS if clears => Box::pin(async { anyhow::bail!("not the Clear") }),
             _ => self.0.commit(commit),
         }
     }
@@ -107,6 +114,7 @@ impl Scene {
         let mut gate = Gate::default();
         gate.transcripts = Some(Transcripts {
             home: home.path(),
+            ledger: home.ledger.clone(),
             record: Arc::new(Failing(home.ledger.clone(), mode.clone())),
         });
         let controller = HubController::start_held(directory.path(), &machine, None, &gate).await;
@@ -197,10 +205,28 @@ impl Scene {
         tail.events.iter().filter(|row| told(&row.event)).count()
     }
 
+    /// Whether the main Store has the mark of a pause.
+    async fn is_marked(&self) -> bool {
+        // The setting is on its way there.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let settings = self.controller.store().load_settings().await.unwrap();
+        let key = format!("session_output_pause:{MOVED}");
+        settings
+            .iter()
+            .any(|(name, mark)| *name == key && !mark.is_null())
+    }
+
     /// Why the moved session does nothing.
     fn reason(&self) -> Option<String> {
         let info = self.controller.hub().session_info(MOVED);
         info.unwrap().meta.history_unavailable
+    }
+
+    /// Whether the app is told that rows of the queue still have to be stored.
+    fn saving(&self, session: &str) -> bool {
+        let patch = self.controller.hub().queue_resync(session);
+        matches!(patch, Some(Outbound::SyncPatch { value, .. })
+            if value.get("saving").is_some())
     }
 
     fn queued(&self, session: &str) -> usize {
@@ -524,6 +550,136 @@ async fn output_lost_with_its_worker_is_told_without_a_new_connection() {
     assert_eq!(scene.queued(MOVED), 1);
 }
 
+/// The Controller restarts during the pause, and the worker is gone too. Only the
+/// mark knows that output is missing.
+#[tokio::test]
+async fn output_lost_during_a_restart_is_told_once() {
+    let mut scene = Scene::new().await;
+    let machine = scene.machine.clone();
+    an_outage(&scene).await;
+    machine.lose_worker(MOVED);
+    scene = scene.crash().await;
+    assert_eq!(scene.reason().as_deref(), Some(NOT_REPEATED));
+    // The ledger fails still, and the Controller stops before it can say more.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    scene = scene.crash().await;
+    scene.mode(WORKS);
+    until("the pause is over", async || scene.reason().is_none()).await;
+    assert_eq!(scene.lost_lines().await, 1);
+    assert!(
+        !scene.is_marked().await,
+        "the line is stored, so the mark goes"
+    );
+    assert_eq!(machine.settled().await.len(), 3, "nothing by itself");
+    assert_eq!(machine.launches(), 2, "no worker starts");
+    assert_eq!(scene.queued(MOVED), 1);
+    let (_, drafts, _) = scene.controller.seen(MOVED, "second");
+    let said = scene.said("second").await;
+    assert!(drafts + said > 0, "the owner sees what was sent");
+
+    scene = scene.crash().await;
+    tokio::time::sleep(Duration::from_secs(25)).await;
+    assert_eq!((scene.reason(), scene.lost_lines().await), (None, 1));
+    assert_eq!(machine.settled().await.len(), 3);
+}
+
+/// The worker outlives the restart, so nothing is lost and nothing is told.
+#[tokio::test]
+async fn a_pause_goes_on_after_a_restart_and_ends_with_the_output() {
+    let mut scene = Scene::new().await;
+    let machine = scene.machine.clone();
+    an_outage(&scene).await;
+    assert!(scene.is_marked().await);
+    scene = scene.crash().await;
+    scene.mode(WORKS);
+    scene.taken(MOVED).await;
+    until("the pause is over", async || scene.reason().is_none()).await;
+    assert_eq!(scene.messages().await, many(0..1_500));
+    assert_eq!(scene.lost_lines().await, 0);
+    assert!(!scene.is_marked().await);
+    let why = scene.controller.explain();
+    assert!(machine.wait_for(4).await, "{}", why.await);
+    let delivered = machine.settled().await;
+    let ids: Vec<_> = delivered.iter().map(|one| one.id.as_str()).collect();
+    assert_eq!(ids, [MOVED, OTHER, "second", "third"], "each one once");
+    assert_eq!(machine.launches(), 2, "no worker starts anew");
+}
+
+/// The ledger cannot be read when the Controller starts again during the pause.
+/// Its session has no history, and nothing is known of what the ledger has.
+async fn a_pause_without_history(worker_lives: bool) {
+    let mut scene = Scene::new().await;
+    let machine = scene.machine.clone();
+    an_outage(&scene).await;
+    if !worker_lives {
+        machine.lose_worker(MOVED);
+    }
+    let reader = tempfile::tempdir().unwrap();
+    let link = |name: &str| {
+        std::os::unix::fs::symlink(scene.home.path().join(name), reader.path().join(name)).unwrap();
+    };
+    link("objects");
+    let ledger = reader.path().join("home.sqlite3");
+    std::fs::write(&ledger, b"damaged".repeat(1_000)).unwrap();
+    scene.gate.transcripts.as_mut().unwrap().home = reader.path().to_owned();
+    scene.mode(WORKS);
+    let commands = machine.commands().len();
+    scene = scene.crash().await;
+    let hub = scene.controller.hub();
+    assert!(hub.session_is_cold(MOVED));
+    assert!(hub.output_is_paused(MOVED));
+    // Longer than an attempt to read the history and a request take.
+    tokio::time::sleep(Duration::from_secs(25)).await;
+    assert!(hub.session_is_cold(MOVED), "still without its history");
+    assert!(hub.output_is_paused(MOVED));
+    assert!(!hub.output_is_held(MOVED));
+    assert!(scene.reason().is_some());
+    assert!(scene.is_marked().await);
+    assert_eq!(machine.settled().await.len(), 3, "nothing leaves");
+    let sent = machine.commands();
+    assert!(
+        !sent[commands..].iter().any(|one| one.contains(MOVED)),
+        "{sent:?}"
+    );
+    if worker_lives {
+        assert_eq!(machine.unread(MOVED), 1_502, "nothing is acknowledged");
+    }
+
+    let connections = machine.connections();
+    std::fs::remove_file(&ledger).unwrap();
+    std::os::unix::fs::symlink(scene.home.path().join("home.sqlite3"), &ledger).unwrap();
+    until("the pause is over", async || scene.reason().is_none()).await;
+    assert!(!hub.session_is_cold(MOVED));
+    assert!(!scene.is_marked().await);
+    assert_eq!(machine.launches(), 2, "no worker starts");
+    assert_eq!(machine.connections(), connections, "no session reconnects");
+    if worker_lives {
+        scene.taken(MOVED).await;
+        assert_eq!(scene.messages().await, many(0..1_500));
+        assert_eq!(scene.lost_lines().await, 0);
+        let why = scene.controller.explain();
+        assert!(machine.wait_for(4).await, "{}", why.await);
+        let delivered = machine.settled().await;
+        let ids: Vec<_> = delivered.iter().map(|one| one.id.as_str()).collect();
+        assert_eq!(ids, [MOVED, OTHER, "second", "third"], "each one once");
+    } else {
+        tokio::time::sleep(Duration::from_secs(12)).await;
+        assert_eq!(scene.lost_lines().await, 1);
+        assert_eq!(machine.settled().await.len(), 3, "nothing by itself");
+        assert_eq!(scene.queued(MOVED), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_pause_waits_for_the_history_and_ends_with_the_output() {
+    a_pause_without_history(true).await;
+}
+
+#[tokio::test]
+async fn a_pause_waits_for_the_history_and_then_tells_the_loss() {
+    a_pause_without_history(false).await;
+}
+
 /// A pause may last. Whatever stops idle workers by itself passes the session by
 /// without trying, and a person who asks is told why. The other session is
 /// treated as before.
@@ -771,4 +927,236 @@ async fn a_held_session_can_be_neither_trashed_nor_deleted() {
     assert!(trashed.is_err());
     assert!(session_trash::delete_now(state, MOVED).is_err());
     assert!(hub.session_info(MOVED).is_some());
+}
+
+impl Scene {
+    /// Nothing of the cleared conversation, for a reader or in the Hub.
+    async fn shows_no(&self, texts: &[&str]) {
+        for text in texts {
+            assert_eq!(self.stored(MOVED, text).await, 0, "{text}");
+            if let Some((log, _)) = self.controller.hub().snapshot(MOVED) {
+                let shown = format!("{log:?}");
+                assert!(!shown.contains(text), "{text}: {shown}");
+            }
+        }
+    }
+
+    /// While a Clear is not finished, nothing copies or ends the session.
+    async fn refuses_copies(&self) {
+        let (state, hub) = (self.controller.state(), self.controller.hub());
+        assert!(hub.clear_pending(MOVED));
+        assert!(hub.pin_and_freeze_source(MOVED, None).is_err(), "no fork");
+        let moved = [MOVED.to_owned()];
+        let trashed = session_trash::trash(state, &owner(), &[], &moved).await;
+        assert!(trashed.is_err());
+        assert!(!hub.session_is_trashed(MOVED));
+        assert!(hub.begin_clear_conversation(MOVED).is_err());
+    }
+}
+
+/// The main Store has committed the Clear, and the ledger refuses it. The old
+/// worker still says something, and the owner already writes on. The Controller
+/// stops `crashes` times before the ledger works again.
+async fn a_clear_that_the_ledger_delays(crashes: usize) {
+    let mut scene = Scene::new().await;
+    scene.controller.submit(MOVED, "second", "second").await;
+    assert!(scene.machine.wait_for(3).await);
+    scene.machine.say(MOVED, "a", "an old answer");
+    scene.machine.finish(MOVED);
+    scene.taken(MOVED).await;
+    assert_eq!(scene.stored(MOVED, "an old answer").await, 1);
+
+    scene.mode(FAILS_CLEARS);
+    let command =
+        client_commands::reset_session_command(scene.controller.state(), MOVED.to_owned());
+    assert!(command.is_break());
+    until("the main Store has cleared it", async || {
+        let store = scene.controller.store();
+        store.pending_clear(MOVED).await.unwrap().is_some()
+    })
+    .await;
+    scene.machine.say(MOVED, "b", "a late answer");
+    scene.controller.submit(MOVED, "next", "next").await;
+    let old = ["an old answer", "a late answer"];
+    for crash in 0..=crashes {
+        if crash > 0 {
+            // The prompt waits for the ledger like the rows before it, so the
+            // crash loses it. The prompt API has not confirmed it, and its
+            // caller sends it once more.
+            let hub = scene.controller.hub();
+            let saved = hub.pending_saved(MOVED, Duration::from_millis(200));
+            assert!(!saved.await);
+            scene = scene.crash().await;
+            scene.controller.submit(MOVED, "next", "next").await;
+        }
+        scene.refuses_copies().await;
+        // Time for whatever would go out by itself.
+        assert_eq!(scene.machine.settled().await.len(), 3);
+        assert_eq!(scene.queued(MOVED), 0, "not stored, so not shown as queued");
+        assert!(scene.saving(MOVED));
+        assert_eq!(scene.stored(MOVED, old[0]).await, 0);
+        assert_eq!(scene.stored(MOVED, old[1]).await, 0);
+        if crash > 0 {
+            scene.shows_no(&old).await;
+        }
+    }
+    // The other session goes on.
+    scene.controller.submit(OTHER, "beside", "beside").await;
+    assert!(scene.machine.wait_for(4).await);
+
+    scene.mode(WORKS);
+    let hub = scene.controller.hub();
+    until("the Clear ends", async || !hub.clear_pending(MOVED)).await;
+    // What the owner wrote for the new conversation goes out, and only once.
+    assert!(
+        scene.machine.wait_for(5).await,
+        "{}",
+        scene.controller.explain().await
+    );
+    let sent = scene.machine.settled().await;
+    assert_eq!(sent.len(), 5, "{sent:?}");
+    assert_eq!(sent[4].id, "next");
+    scene.machine.say(MOVED, "c", "a new answer");
+    scene.machine.finish(MOVED);
+    scene.taken(MOVED).await;
+    assert_eq!(scene.stored(MOVED, "a new answer").await, 1);
+    scene.shows_no(&old).await;
+
+    // A later start finds nothing to finish and nothing old.
+    let ledger = |scene: &Scene| {
+        let rows = "SELECT CAST(seq AS TEXT), coalesce(payload, object) \
+                    FROM core_transcript_rows WHERE session_id = 'moved' ORDER BY seq";
+        scene.home.pairs(rows)
+    };
+    let kept = ledger(&scene);
+    assert!(!format!("{kept:?}").contains("old answer"));
+    scene = scene.crash().await;
+    let store = scene.controller.store();
+    assert_eq!(store.pending_clear(MOVED).await.unwrap(), None);
+    assert!(!scene.controller.hub().clear_pending(MOVED));
+    assert!(!scene.controller.hub().output_is_held(MOVED));
+    assert_eq!(scene.machine.settled().await.len(), 5);
+    scene.shows_no(&old).await;
+    assert_eq!(scene.stored(MOVED, "a new answer").await, 1);
+    let after = ledger(&scene);
+    assert_eq!(after[..kept.len()], kept[..]);
+}
+
+#[tokio::test]
+async fn a_clear_waits_for_the_ledger_and_shows_nothing_old() {
+    a_clear_that_the_ledger_delays(0).await;
+}
+
+#[tokio::test]
+async fn a_clear_goes_on_after_restarts() {
+    a_clear_that_the_ledger_delays(2).await;
+}
+
+/// A message written during a pending Clear is not stored yet, and a crash then
+/// loses it. The app was never told that it had arrived, so it still has the
+/// text and sends it once more, and the worker gets it once.
+#[tokio::test]
+async fn a_crash_during_a_pending_clear_neither_hides_nor_repeats_a_message() {
+    let mut scene = Scene::new().await;
+    scene.mode(FAILS_CLEARS);
+    let command =
+        client_commands::reset_session_command(scene.controller.state(), MOVED.to_owned());
+    assert!(command.is_break());
+    until("the main Store has cleared it", async || {
+        let store = scene.controller.store();
+        store.pending_clear(MOVED).await.unwrap().is_some()
+    })
+    .await;
+    let mut live = scene.controller.hub().subscribe();
+    scene.controller.submit(MOVED, "next", "next").await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let mut confirmed = Vec::new();
+    while let Ok(frame) = live.try_recv() {
+        if let Outbound::SyncPatch { confirmed: ids, .. } = frame.outbound() {
+            confirmed.extend(ids.clone());
+        }
+    }
+    assert!(!confirmed.contains(&"next".to_owned()), "no receipt");
+    assert!(
+        scene.saving(MOVED),
+        "so the app goes on to show \"sending\""
+    );
+
+    scene = scene.crash().await;
+    assert_eq!(scene.queued(MOVED), 0);
+    scene.mode(WORKS);
+    let hub = scene.controller.hub();
+    until("the Clear ends", async || !hub.clear_pending(MOVED)).await;
+    let sent = scene.machine.settled().await;
+    assert_eq!(sent.len(), 2, "nothing goes out by itself: {sent:?}");
+    let Some(Outbound::SyncPatch { confirmed, .. }) = hub.queue_resync(MOVED) else {
+        panic!("the session is there");
+    };
+    assert!(confirmed.is_empty(), "still no receipt: {confirmed:?}");
+
+    // The app connects again, more than once.
+    for _ in 0..3 {
+        scene.controller.submit(MOVED, "next", "next").await;
+    }
+    assert!(
+        scene.machine.wait_for(3).await,
+        "{}",
+        scene.controller.explain().await
+    );
+    scene.machine.finish(MOVED);
+    scene.taken(MOVED).await;
+    scene = scene.crash().await;
+    scene.controller.submit(MOVED, "next", "next").await;
+    let sent = scene.machine.settled().await;
+    assert_eq!(sent.len(), 3, "{sent:?}");
+    assert_eq!(sent[2].id, "next");
+}
+
+/// The Controller stops right after the Clear ended, before it has replaced the
+/// worker. What that worker says then belongs to the cleared conversation.
+#[tokio::test]
+async fn a_worker_of_a_cleared_conversation_adds_nothing_after_a_restart() {
+    let mut scene = Scene::new().await;
+    scene.controller.submit(MOVED, "second", "second").await;
+    assert!(scene.machine.wait_for(3).await);
+    scene.machine.finish(MOVED);
+    scene.taken(MOVED).await;
+    // The Machine does not get to replace the worker.
+    scene.mode(FAILS_CLEARS);
+    let command =
+        client_commands::reset_session_command(scene.controller.state(), MOVED.to_owned());
+    assert!(command.is_break());
+    until("the main Store has cleared it", async || {
+        let store = scene.controller.store();
+        store.pending_clear(MOVED).await.unwrap().is_some()
+    })
+    .await;
+    scene.machine.say(MOVED, "a", "a late answer");
+    scene = scene.crash().await;
+    scene.mode(WORKS);
+    let hub = scene.controller.hub();
+    until("the Clear ends", async || !hub.clear_pending(MOVED)).await;
+    let launches = scene.machine.launches();
+    scene.machine.say(MOVED, "b", "a later answer");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    scene.controller.reconnect(&scene.machine).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    scene.shows_no(&["a late answer", "a later answer"]).await;
+    assert_eq!(scene.machine.settled().await.len(), 3);
+    assert_eq!(
+        scene.machine.launches(),
+        launches,
+        "nothing starts by itself"
+    );
+    // The next prompt starts a conversation of its own.
+    scene.controller.submit(MOVED, "next", "next").await;
+    assert!(
+        scene.machine.wait_for(4).await,
+        "{}",
+        scene.controller.explain().await
+    );
+    scene.machine.say(MOVED, "c", "a new answer");
+    scene.taken(MOVED).await;
+    assert_eq!(scene.stored(MOVED, "a new answer").await, 1);
+    scene.shows_no(&["a late answer", "a later answer"]).await;
 }

@@ -306,9 +306,9 @@ async fn an_admission_that_is_refused_leaves_no_lease() {
     );
 }
 
-const NOTICE: &str = "session-notice:child:p";
+pub(in crate::server) const NOTICE: &str = "session-notice:child:p";
 
-async fn waiting() -> (Store, tempfile::TempDir) {
+pub(in crate::server) async fn waiting() -> (Store, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::connect("sqlite::memory:", dir.path().join("artifacts"))
         .await
@@ -330,12 +330,12 @@ async fn waiting() -> (Store, tempfile::TempDir) {
     (store, dir)
 }
 
-async fn row(store: &Store) -> (NoticeDeliveryState, Option<String>) {
+pub(in crate::server) async fn row(store: &Store) -> (NoticeDeliveryState, Option<String>) {
     let row = store.peer_notice("parent", NOTICE).await.unwrap().unwrap();
     (row.ledger.state, row.ledger.reason)
 }
 
-fn told() -> Command {
+pub(in crate::server) fn told_notice() -> Command {
     Command::Tell {
         notice: NOTICE.into(),
         text: "done".into(),
@@ -351,12 +351,12 @@ async fn a_notice_is_queued_once_wherever_the_answer_got_lost() {
         for lost in [Lost::Command, Lost::Answer] {
             let (store, _dir) = waiting().await;
             let desk = Fake::failing(at, lost);
-            let first = tell(&desk, &store, "parent", told(), 2).await;
+            let first = tell(&desk, &store, "parent", told_notice(), 2).await;
             assert_eq!(first.is_err(), at < 2);
             assert_eq!(store.waiting_notices("parent").await.unwrap(), [NOTICE]);
             desk.0.lock().fail = None;
             for _ in 0..2 {
-                let again = tell(&desk, &store, "parent", told(), 2).await;
+                let again = tell(&desk, &store, "parent", told_notice(), 2).await;
                 assert_eq!(again.unwrap(), Told::Queued);
             }
             assert_eq!(desk.0.lock().queued, [NOTICE]);
@@ -395,7 +395,7 @@ async fn a_row_ends_as_its_session_says() {
         let desk = Fake::default();
         desk.0.lock().notices.insert(NOTICE.into(), state);
         for _ in 0..2 {
-            let told = tell(&desk, &store, "parent", told(), 2).await;
+            let told = tell(&desk, &store, "parent", told_notice(), 2).await;
             assert_eq!(told.unwrap(), result);
         }
         assert_eq!(row(&store).await, (end.0, end.1.map(str::to_owned)));
@@ -407,18 +407,18 @@ async fn a_row_ends_as_its_session_says() {
     let desk = Fake::default();
     let over = NoticeState::Sent { turn_over: true };
     desk.0.lock().notices.insert(NOTICE.into(), over);
-    let unread = tell(&desk, &store, "parent", told(), 2).await;
+    let unread = tell(&desk, &store, "parent", told_notice(), 2).await;
     assert!(unread.is_err(), "the transcript is not in the ledger");
     assert_eq!(row(&store).await, (Enqueued, None));
 
     let (store, _dir) = waiting().await;
     let desk = Fake::default();
     desk.0.lock().refuse = Some(Refusal::Reserved);
-    let told_now = tell(&desk, &store, "parent", told(), 2).await;
+    let told_now = tell(&desk, &store, "parent", told_notice(), 2).await;
     assert_eq!(told_now.unwrap(), Told::Later);
     assert_eq!(row(&store).await.0, Enqueued);
     desk.0.lock().refuse = Some(Refusal::Deleted);
-    let told_now = tell(&desk, &store, "parent", told(), 2).await;
+    let told_now = tell(&desk, &store, "parent", told_notice(), 2).await;
     assert_eq!(told_now.unwrap(), Told::Over);
     assert_eq!(row(&store).await.0, Unknown);
 }
@@ -451,7 +451,9 @@ async fn a_result_that_was_read_takes_only_a_waiting_notice_back() {
             .await
             .unwrap()
     );
-    tell(&desk, &store, "parent", told(), 3).await.unwrap();
+    tell(&desk, &store, "parent", told_notice(), 3)
+        .await
+        .unwrap();
     assert!(desk.0.lock().queued.is_empty());
 }
 
@@ -538,7 +540,7 @@ async fn an_answer_that_ends_it_counts_like_the_state() {
     all.lock()
         .rounds
         .insert("c".into(), RoundState::NeverStarted);
-    let state = tell(&desk, &store, "parent", told(), 2).await;
+    let state = tell(&desk, &store, "parent", told_notice(), 2).await;
     assert_eq!(state.unwrap(), Told::Over);
     let state = round(&desk, "child", "c", "do it").await;
     assert_eq!(state.unwrap(), Round::NeverStarted);

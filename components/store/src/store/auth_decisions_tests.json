@@ -1,0 +1,6094 @@
+{
+  "sessions": [
+    {
+      "step": "sign in good",
+      "answer": "()",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-good"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "sign in late",
+      "answer": "()",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-good"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "sign in other",
+      "answer": "()",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-good"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-other"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "sign in an unknown user",
+      "answer": "refused",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-good"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-other"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "sign in with a used name",
+      "answer": "refused",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-good"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-other"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "read good",
+      "answer": "Some((\"a\", false, false, false))",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-good"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-other"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "read late",
+      "answer": "Some((\"a\", true, false, false))",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-good"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-other"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "read other",
+      "answer": "Some((\"b\", false, false, false))",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-good"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-other"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "read none",
+      "answer": "None",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-good"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-other"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "passkey proof on good",
+      "answer": "1",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-good"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-other"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "activity on good",
+      "answer": "1",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-good"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-other"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "read good after proof",
+      "answer": "Some((\"a\", false, false, true))",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-good"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-other"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "passkey proof on none",
+      "answer": "0",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-good"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-other"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "activity on none",
+      "answer": "0",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-good"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-other"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "read none after proof",
+      "answer": "None",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-good"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-other"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "revoke good as the other user",
+      "answer": "0",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-good"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-other"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "rotate good without a passkey rule",
+      "answer": "refused",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-good"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-other"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "rotate good",
+      "answer": "()",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            true,
+            3600000,
+            1,
+            false
+          ],
+          "keys": [
+            "key a"
+          ],
+          "sessions": [
+            "made-up-sign-in-good"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            true,
+            3600000,
+            1,
+            false
+          ],
+          "keys": [
+            "key b"
+          ],
+          "sessions": [
+            "made-up-sign-in-other"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "read good after rotation",
+      "answer": "None",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            true,
+            3600000,
+            1,
+            false
+          ],
+          "keys": [
+            "key a"
+          ],
+          "sessions": [
+            "made-up-sign-in-good"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            true,
+            3600000,
+            1,
+            false
+          ],
+          "keys": [
+            "key b"
+          ],
+          "sessions": [
+            "made-up-sign-in-other"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "read next after rotation",
+      "answer": "Some((\"a\", false, false, false))",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            true,
+            3600000,
+            1,
+            false
+          ],
+          "keys": [
+            "key a"
+          ],
+          "sessions": [
+            "made-up-sign-in-good"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            true,
+            3600000,
+            1,
+            false
+          ],
+          "keys": [
+            "key b"
+          ],
+          "sessions": [
+            "made-up-sign-in-other"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "rotate with the old cookie",
+      "answer": "refused",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            true,
+            3600000,
+            1,
+            false
+          ],
+          "keys": [
+            "key a"
+          ],
+          "sessions": [
+            "made-up-sign-in-good"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            true,
+            3600000,
+            1,
+            false
+          ],
+          "keys": [
+            "key b"
+          ],
+          "sessions": [
+            "made-up-sign-in-other"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "rotate to the other user",
+      "answer": "refused",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            true,
+            3600000,
+            1,
+            false
+          ],
+          "keys": [
+            "key a"
+          ],
+          "sessions": [
+            "made-up-sign-in-good"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            true,
+            3600000,
+            1,
+            false
+          ],
+          "keys": [
+            "key b"
+          ],
+          "sessions": [
+            "made-up-sign-in-other"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "replace for the other user",
+      "answer": "refused",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            true,
+            3600000,
+            1,
+            false
+          ],
+          "keys": [
+            "key a"
+          ],
+          "sessions": [
+            "made-up-sign-in-good"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            true,
+            3600000,
+            1,
+            false
+          ],
+          "keys": [
+            "key b"
+          ],
+          "sessions": [
+            "made-up-sign-in-other"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "replace next",
+      "answer": "()",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            true,
+            3600000,
+            1,
+            false
+          ],
+          "keys": [
+            "key a"
+          ],
+          "sessions": [
+            "made-up-sign-in-good"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            true,
+            3600000,
+            1,
+            false
+          ],
+          "keys": [
+            "key b"
+          ],
+          "sessions": [
+            "made-up-sign-in-other"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "revoke as the owner",
+      "answer": "1",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            true,
+            3600000,
+            1,
+            false
+          ],
+          "keys": [
+            "key a"
+          ],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            true,
+            3600000,
+            1,
+            false
+          ],
+          "keys": [
+            "key b"
+          ],
+          "sessions": [
+            "made-up-sign-in-other"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "revoke as the owner again",
+      "answer": "0",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            true,
+            3600000,
+            1,
+            false
+          ],
+          "keys": [
+            "key a"
+          ],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            true,
+            3600000,
+            1,
+            false
+          ],
+          "keys": [
+            "key b"
+          ],
+          "sessions": [
+            "made-up-sign-in-other"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "passkey proof on a revoked one",
+      "answer": "0",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            true,
+            3600000,
+            1,
+            false
+          ],
+          "keys": [
+            "key a"
+          ],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            true,
+            3600000,
+            1,
+            false
+          ],
+          "keys": [
+            "key b"
+          ],
+          "sessions": [
+            "made-up-sign-in-other"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "rotate a revoked one",
+      "answer": "refused",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            true,
+            3600000,
+            1,
+            false
+          ],
+          "keys": [
+            "key a"
+          ],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            true,
+            3600000,
+            1,
+            false
+          ],
+          "keys": [
+            "key b"
+          ],
+          "sessions": [
+            "made-up-sign-in-other"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "replace a revoked one",
+      "answer": "refused",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            true,
+            3600000,
+            1,
+            false
+          ],
+          "keys": [
+            "key a"
+          ],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            true,
+            3600000,
+            1,
+            false
+          ],
+          "keys": [
+            "key b"
+          ],
+          "sessions": [
+            "made-up-sign-in-other"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "sign out other",
+      "answer": "()",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            true,
+            3600000,
+            1,
+            false
+          ],
+          "keys": [
+            "key a"
+          ],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            true,
+            3600000,
+            1,
+            false
+          ],
+          "keys": [
+            "key b"
+          ],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "read other after sign-out",
+      "answer": "None",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            true,
+            3600000,
+            1,
+            false
+          ],
+          "keys": [
+            "key a"
+          ],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            true,
+            3600000,
+            1,
+            false
+          ],
+          "keys": [
+            "key b"
+          ],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    }
+  ],
+  "admission": [
+    {
+      "step": "admit one",
+      "answer": "Admitted { active_sessions: 1, limit: 2, observed_overflow: false, revoked_session_ids: [] }",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-one"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "admit two",
+      "answer": "Admitted { active_sessions: 2, limit: 2, observed_overflow: false, revoked_session_ids: [] }",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-one",
+            "made-up-sign-in-two"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "admit three",
+      "answer": "Admitted { active_sessions: 2, limit: 2, observed_overflow: true, revoked_session_ids: [\"made-up-sign-in-one\"] }",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-three",
+            "made-up-sign-in-two"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "admit observed",
+      "answer": "Admitted { active_sessions: 3, limit: 2, observed_overflow: true, revoked_session_ids: [] }",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-observed",
+            "made-up-sign-in-three",
+            "made-up-sign-in-two"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "admit over",
+      "answer": "CapacityFull { active_sessions: 3, limit: 2 }",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-observed",
+            "made-up-sign-in-three",
+            "made-up-sign-in-two"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "admit newest",
+      "answer": "Admitted { active_sessions: 1, limit: 2, observed_overflow: false, revoked_session_ids: [\"made-up-sign-in-two\", \"made-up-sign-in-three\", \"made-up-sign-in-observed\"] }",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-newest"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "admit no limit",
+      "answer": "refused",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-newest"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "admit an unknown user",
+      "answer": "refused",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-newest"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "cap the lifetime",
+      "answer": "1",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-newest"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "read newest after the cap",
+      "answer": "Some(1000)",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-newest"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "sign out everywhere",
+      "answer": "1",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    }
+  ],
+  "oidc": [
+    {
+      "step": "sign in made-up-sign-in-first",
+      "answer": "()",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-first"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "sign in made-up-sign-in-second",
+      "answer": "()",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-first",
+            "made-up-sign-in-second"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "sign in made-up-sign-in-foreign",
+      "answer": "()",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-first",
+            "made-up-sign-in-second"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-foreign"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "sign in made-up-sign-in-password",
+      "answer": "()",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-first",
+            "made-up-sign-in-password",
+            "made-up-sign-in-second"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-foreign"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "provider signs out another provider",
+      "answer": "Applied { revoked_sessions: 0 }",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-first",
+            "made-up-sign-in-password",
+            "made-up-sign-in-second"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-foreign"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "provider signs out another issuer",
+      "answer": "Applied { revoked_sessions: 0 }",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-first",
+            "made-up-sign-in-password",
+            "made-up-sign-in-second"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-foreign"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "provider signs out one session",
+      "answer": "Applied { revoked_sessions: 1 }",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-password",
+            "made-up-sign-in-second"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-foreign"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "provider signs out the same message",
+      "answer": "Replay",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-password",
+            "made-up-sign-in-second"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-foreign"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "provider signs out a session of another subject",
+      "answer": "Applied { revoked_sessions: 0 }",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-password",
+            "made-up-sign-in-second"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-foreign"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "provider signs out the subject",
+      "answer": "Applied { revoked_sessions: 1 }",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-password"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-foreign"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "provider signs out nobody named",
+      "answer": "refused",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-password"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-foreign"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "revoke by provider",
+      "answer": "1",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-password"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    }
+  ],
+  "tokens": [
+    {
+      "step": "issue good",
+      "answer": "()",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [
+            "good revoked false"
+          ],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "issue late",
+      "answer": "()",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [
+            "good revoked false",
+            "late revoked false"
+          ],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "issue endless",
+      "answer": "()",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [
+            "endless revoked false",
+            "good revoked false",
+            "late revoked false"
+          ],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "issue other",
+      "answer": "()",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [
+            "endless revoked false",
+            "good revoked false",
+            "late revoked false"
+          ],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [
+            "other revoked false"
+          ],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "issue nobody",
+      "answer": "refused",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [
+            "endless revoked false",
+            "good revoked false",
+            "late revoked false"
+          ],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [
+            "other revoked false"
+          ],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "revoke good as the other user",
+      "answer": "0",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [
+            "endless revoked false",
+            "good revoked false",
+            "late revoked false"
+          ],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [
+            "other revoked false"
+          ],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "revoke good",
+      "answer": "1",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [
+            "endless revoked false",
+            "late revoked false"
+          ],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [
+            "other revoked false"
+          ],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "revoke good again",
+      "answer": "0",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [
+            "endless revoked false",
+            "late revoked false"
+          ],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [
+            "other revoked false"
+          ],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "use a revoked one",
+      "answer": "0",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [
+            "endless revoked false",
+            "late revoked false"
+          ],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [
+            "other revoked false"
+          ],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "read good",
+      "answer": "Some((\"a\", true, Some(false)))",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [
+            "endless revoked false",
+            "late revoked false"
+          ],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [
+            "other revoked false"
+          ],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "read late",
+      "answer": "Some((\"a\", false, Some(true)))",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [
+            "endless revoked false",
+            "late revoked false"
+          ],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [
+            "other revoked false"
+          ],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "read endless",
+      "answer": "Some((\"a\", false, None))",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [
+            "endless revoked false",
+            "late revoked false"
+          ],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [
+            "other revoked false"
+          ],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "read other",
+      "answer": "Some((\"b\", false, Some(false)))",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [
+            "endless revoked false",
+            "late revoked false"
+          ],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [
+            "other revoked false"
+          ],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "read nobody",
+      "answer": "None",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [
+            "endless revoked false",
+            "late revoked false"
+          ],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [
+            "other revoked false"
+          ],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "read none",
+      "answer": "None",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [
+            "endless revoked false",
+            "late revoked false"
+          ],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [
+            "other revoked false"
+          ],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "revoke all of the user",
+      "answer": "2",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [
+            "other revoked false"
+          ],
+          "devices": [],
+          "clients": []
+        }
+      }
+    }
+  ],
+  "devices": [
+    {
+      "step": "admit phone",
+      "answer": "Admitted { active_clients: 1, limit: 2, observed_overflow: false }",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [
+            "phone revoked false"
+          ],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "admit laptop",
+      "answer": "Admitted { active_clients: 2, limit: 2, observed_overflow: false }",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [
+            "laptop revoked false",
+            "phone revoked false"
+          ],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "admit tablet",
+      "answer": "CapacityFull { active_clients: 2, limit: 2 }",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [
+            "laptop revoked false",
+            "phone revoked false"
+          ],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "admit spare",
+      "answer": "Admitted { active_clients: 3, limit: 2, observed_overflow: true }",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [
+            "laptop revoked false",
+            "phone revoked false",
+            "spare revoked false"
+          ],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "admit theirs",
+      "answer": "Admitted { active_clients: 1, limit: 2, observed_overflow: false }",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [
+            "laptop revoked false",
+            "phone revoked false",
+            "spare revoked false"
+          ],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [
+            "theirs revoked false"
+          ],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "admit nobodys",
+      "answer": "refused",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [
+            "laptop revoked false",
+            "phone revoked false",
+            "spare revoked false"
+          ],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [
+            "theirs revoked false"
+          ],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "refresh the phone",
+      "answer": "true",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [
+            "laptop revoked false",
+            "phone revoked false",
+            "spare revoked false"
+          ],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [
+            "theirs revoked false"
+          ],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "replay the old one",
+      "answer": "false",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [
+            "laptop revoked false",
+            "phone revoked false",
+            "spare revoked false"
+          ],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [
+            "theirs revoked false"
+          ],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "refresh with an unknown one",
+      "answer": "false",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [
+            "laptop revoked false",
+            "phone revoked false",
+            "spare revoked false"
+          ],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [
+            "theirs revoked false"
+          ],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "read phone",
+      "answer": "Some((\"phone\", false, true, false, false))",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [
+            "laptop revoked false",
+            "phone revoked false",
+            "spare revoked false"
+          ],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [
+            "theirs revoked false"
+          ],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "read phone 2",
+      "answer": "Some((\"phone\", false, false, false, false))",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [
+            "laptop revoked false",
+            "phone revoked false",
+            "spare revoked false"
+          ],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [
+            "theirs revoked false"
+          ],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "read phone 3",
+      "answer": "None",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [
+            "laptop revoked false",
+            "phone revoked false",
+            "spare revoked false"
+          ],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [
+            "theirs revoked false"
+          ],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "read none",
+      "answer": "None",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [
+            "laptop revoked false",
+            "phone revoked false",
+            "spare revoked false"
+          ],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [
+            "theirs revoked false"
+          ],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "revoke the phone as the other user",
+      "answer": "0",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [
+            "laptop revoked false",
+            "phone revoked false",
+            "spare revoked false"
+          ],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [
+            "theirs revoked false"
+          ],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "revoke the phone",
+      "answer": "1",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [
+            "laptop revoked false",
+            "spare revoked false"
+          ],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [
+            "theirs revoked false"
+          ],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "revoke the phone again",
+      "answer": "0",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [
+            "laptop revoked false",
+            "spare revoked false"
+          ],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [
+            "theirs revoked false"
+          ],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "read phone 2 after that",
+      "answer": "Some((\"phone\", true, false, true, false))",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [
+            "laptop revoked false",
+            "spare revoked false"
+          ],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [
+            "theirs revoked false"
+          ],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "refresh a revoked device",
+      "answer": "false",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [
+            "laptop revoked false",
+            "spare revoked false"
+          ],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [
+            "theirs revoked false"
+          ],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "use a revoked device",
+      "answer": "0",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [
+            "laptop revoked false",
+            "spare revoked false"
+          ],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [
+            "theirs revoked false"
+          ],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "refresh the laptop to a late one",
+      "answer": "true",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [
+            "laptop revoked false",
+            "spare revoked false"
+          ],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [
+            "theirs revoked false"
+          ],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "refresh with a late one",
+      "answer": "false",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [
+            "laptop revoked false",
+            "spare revoked false"
+          ],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [
+            "theirs revoked false"
+          ],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "revoke by the device",
+      "answer": "1",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [
+            "laptop revoked false",
+            "spare revoked false"
+          ],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "revoke all of the user",
+      "answer": "2",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "bind to the first key",
+      "answer": "()",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "bind to the second key",
+      "answer": "refused",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "bound device of cookie bound after 0 h",
+      "answer": "Some(\"first key\")",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "bound device of another bound after 0 h",
+      "answer": "None",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "bound device of cookie bound after 1 h",
+      "answer": "None",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "bound device of cookie unbound after 0 h",
+      "answer": "None",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    }
+  ],
+  "passkeys": [
+    {
+      "step": "ask for a passkey without one",
+      "answer": "refused",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "register key",
+      "answer": "()",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            1,
+            false
+          ],
+          "keys": [
+            "key"
+          ],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "register spare",
+      "answer": "()",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            2,
+            false
+          ],
+          "keys": [
+            "key",
+            "spare"
+          ],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "register theirs",
+      "answer": "()",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            2,
+            false
+          ],
+          "keys": [
+            "key",
+            "spare"
+          ],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            1,
+            false
+          ],
+          "keys": [
+            "theirs"
+          ],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "register nobodys",
+      "answer": "refused",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            2,
+            false
+          ],
+          "keys": [
+            "key",
+            "spare"
+          ],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            1,
+            false
+          ],
+          "keys": [
+            "theirs"
+          ],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "ask for a passkey",
+      "answer": "()",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            true,
+            3600000,
+            2,
+            false
+          ],
+          "keys": [
+            "key",
+            "spare"
+          ],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            1,
+            false
+          ],
+          "keys": [
+            "theirs"
+          ],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "ask at an odd interval",
+      "answer": "refused",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            true,
+            3600000,
+            2,
+            false
+          ],
+          "keys": [
+            "key",
+            "spare"
+          ],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            1,
+            false
+          ],
+          "keys": [
+            "theirs"
+          ],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "note a step-up",
+      "answer": "()",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            true,
+            3600000,
+            2,
+            true
+          ],
+          "keys": [
+            "key",
+            "spare"
+          ],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            1,
+            false
+          ],
+          "keys": [
+            "theirs"
+          ],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "use a key as another user",
+      "answer": "refused",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            true,
+            3600000,
+            2,
+            true
+          ],
+          "keys": [
+            "key",
+            "spare"
+          ],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            1,
+            false
+          ],
+          "keys": [
+            "theirs"
+          ],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "use a key",
+      "answer": "()",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            true,
+            3600000,
+            2,
+            true
+          ],
+          "keys": [
+            "key",
+            "spare"
+          ],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            1,
+            false
+          ],
+          "keys": [
+            "theirs"
+          ],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "remove a key as another user",
+      "answer": "0",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            true,
+            3600000,
+            2,
+            true
+          ],
+          "keys": [
+            "key",
+            "spare"
+          ],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            1,
+            false
+          ],
+          "keys": [
+            "theirs"
+          ],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "remove a key",
+      "answer": "1",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            true,
+            3600000,
+            1,
+            true
+          ],
+          "keys": [
+            "spare"
+          ],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            1,
+            false
+          ],
+          "keys": [
+            "theirs"
+          ],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "remove the last key",
+      "answer": "1",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            3600000,
+            0,
+            true
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            1,
+            false
+          ],
+          "keys": [
+            "theirs"
+          ],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "register for the console",
+      "answer": "()",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            3600000,
+            0,
+            true
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            1,
+            false
+          ],
+          "keys": [
+            "theirs"
+          ],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "count for owner",
+      "answer": "1",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            3600000,
+            0,
+            true
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            1,
+            false
+          ],
+          "keys": [
+            "theirs"
+          ],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "list for owner",
+      "answer": "[\"console\"]",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            3600000,
+            0,
+            true
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            1,
+            false
+          ],
+          "keys": [
+            "theirs"
+          ],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "count for guest",
+      "answer": "0",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            3600000,
+            0,
+            true
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            1,
+            false
+          ],
+          "keys": [
+            "theirs"
+          ],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "list for guest",
+      "answer": "[]",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            3600000,
+            0,
+            true
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            1,
+            false
+          ],
+          "keys": [
+            "theirs"
+          ],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "remove from the console as another",
+      "answer": "0",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            3600000,
+            0,
+            true
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            1,
+            false
+          ],
+          "keys": [
+            "theirs"
+          ],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "remove from the console",
+      "answer": "1",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            3600000,
+            0,
+            true
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            1,
+            false
+          ],
+          "keys": [
+            "theirs"
+          ],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "start a ceremony",
+      "answer": "()",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            3600000,
+            0,
+            true
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            1,
+            false
+          ],
+          "keys": [
+            "theirs"
+          ],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "read the ceremony",
+      "answer": "true",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            3600000,
+            0,
+            true
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            1,
+            false
+          ],
+          "keys": [
+            "theirs"
+          ],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "read the ceremony too late",
+      "answer": "false",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            3600000,
+            0,
+            true
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            1,
+            false
+          ],
+          "keys": [
+            "theirs"
+          ],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "read another ceremony",
+      "answer": "false",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            3600000,
+            0,
+            true
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            1,
+            false
+          ],
+          "keys": [
+            "theirs"
+          ],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    }
+  ],
+  "users": [
+    {
+      "step": "add a used name",
+      "answer": "refused",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-a"
+          ],
+          "tokens": [
+            "a revoked false"
+          ],
+          "devices": [
+            "a revoked false"
+          ],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-b"
+          ],
+          "tokens": [
+            "b revoked false"
+          ],
+          "devices": [
+            "b revoked false"
+          ],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "find ann",
+      "answer": "Some(\"ann\")",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-a"
+          ],
+          "tokens": [
+            "a revoked false"
+          ],
+          "devices": [
+            "a revoked false"
+          ],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-b"
+          ],
+          "tokens": [
+            "b revoked false"
+          ],
+          "devices": [
+            "b revoked false"
+          ],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "find ANN",
+      "answer": "Some(\"ann\")",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-a"
+          ],
+          "tokens": [
+            "a revoked false"
+          ],
+          "devices": [
+            "a revoked false"
+          ],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-b"
+          ],
+          "tokens": [
+            "b revoked false"
+          ],
+          "devices": [
+            "b revoked false"
+          ],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "find carl",
+      "answer": "None",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-a"
+          ],
+          "tokens": [
+            "a revoked false"
+          ],
+          "devices": [
+            "a revoked false"
+          ],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-b"
+          ],
+          "tokens": [
+            "b revoked false"
+          ],
+          "devices": [
+            "b revoked false"
+          ],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "change a password",
+      "answer": "()",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-b"
+          ],
+          "tokens": [
+            "b revoked false"
+          ],
+          "devices": [
+            "b revoked false"
+          ],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "change the password of nobody",
+      "answer": "refused",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-b"
+          ],
+          "tokens": [
+            "b revoked false"
+          ],
+          "devices": [
+            "b revoked false"
+          ],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "disable",
+      "answer": "()",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": true,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-b"
+          ],
+          "tokens": [
+            "b revoked false"
+          ],
+          "devices": [
+            "b revoked false"
+          ],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "admit a disabled user",
+      "answer": "Admitted { active_sessions: 2, limit: 5, observed_overflow: false, revoked_session_ids: [] }",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": true,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-b",
+            "made-up-sign-in-disabled"
+          ],
+          "tokens": [
+            "b revoked false"
+          ],
+          "devices": [
+            "b revoked false"
+          ],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "enable",
+      "answer": "()",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-b",
+            "made-up-sign-in-disabled"
+          ],
+          "tokens": [
+            "b revoked false"
+          ],
+          "devices": [
+            "b revoked false"
+          ],
+          "clients": []
+        }
+      }
+    }
+  ],
+  "clients": [
+    {
+      "step": "open tab",
+      "answer": "\"granted ActiveClientCapacity { active_for_user: 1, active_for_service: 1, active_automation: 0, per_user_limit: 1, service_limit: 2, automation_limit: 1 } false\"",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-a"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": [
+            "made-up-client-tab"
+          ]
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-b"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "open tab-2",
+      "answer": "\"waits as 1 ActiveClientCapacity { active_for_user: 1, active_for_service: 1, active_automation: 0, per_user_limit: 1, service_limit: 2, automation_limit: 1 }\"",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-a"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": [
+            "made-up-client-tab"
+          ]
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-b"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "open theirs",
+      "answer": "\"granted ActiveClientCapacity { active_for_user: 1, active_for_service: 2, active_automation: 0, per_user_limit: 1, service_limit: 2, automation_limit: 1 } false\"",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-a"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": [
+            "made-up-client-tab"
+          ]
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-b"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": [
+            "made-up-client-theirs"
+          ]
+        }
+      }
+    },
+    {
+      "step": "beat with a wrong number",
+      "answer": "false",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-a"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": [
+            "made-up-client-tab"
+          ]
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-b"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": [
+            "made-up-client-theirs"
+          ]
+        }
+      }
+    },
+    {
+      "step": "beat",
+      "answer": "true",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-a"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": [
+            "made-up-client-tab"
+          ]
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-b"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": [
+            "made-up-client-theirs"
+          ]
+        }
+      }
+    },
+    {
+      "step": "close as the other user",
+      "answer": "false",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-a"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": [
+            "made-up-client-tab"
+          ]
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-b"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": [
+            "made-up-client-theirs"
+          ]
+        }
+      }
+    },
+    {
+      "step": "close with a wrong number",
+      "answer": "false",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-a"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": [
+            "made-up-client-tab"
+          ]
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-b"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": [
+            "made-up-client-theirs"
+          ]
+        }
+      }
+    },
+    {
+      "step": "close",
+      "answer": "true",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-a"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-b"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": [
+            "made-up-client-theirs"
+          ]
+        }
+      }
+    },
+    {
+      "step": "sign out the other user",
+      "answer": "1",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [
+            "made-up-sign-in-a"
+          ],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    }
+  ],
+  "push": [
+    {
+      "step": "subscribe the phone for a",
+      "answer": "()",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "of a",
+      "answer": "[\"https://push.invalid/phone\"]",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "of b",
+      "answer": "[]",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "subscribe the laptop for a",
+      "answer": "()",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "of a",
+      "answer": "[\"https://push.invalid/laptop\", \"https://push.invalid/phone\"]",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "of b",
+      "answer": "[]",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "subscribe the phone for b",
+      "answer": "()",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "of a",
+      "answer": "[\"https://push.invalid/laptop\"]",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "of b",
+      "answer": "[\"https://push.invalid/phone\"]",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "subscribe the tablet for a",
+      "answer": "()",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "of a",
+      "answer": "[\"https://push.invalid/laptop\", \"https://push.invalid/tablet\"]",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "of b",
+      "answer": "[\"https://push.invalid/phone\"]",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "a late answer for generation 1",
+      "answer": "false",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "a late answer for generation 2",
+      "answer": "true",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "sign out",
+      "answer": "()",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "of a after sign-out",
+      "answer": "[\"https://push.invalid/laptop\"]",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "unsubscribe",
+      "answer": "()",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "read it",
+      "answer": "false",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    },
+    {
+      "step": "of a at the end",
+      "answer": "[]",
+      "then": {
+        "a": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        },
+        "b": {
+          "disabled": false,
+          "passkeys": [
+            false,
+            86400000,
+            0,
+            false
+          ],
+          "keys": [],
+          "sessions": [],
+          "tokens": [],
+          "devices": [],
+          "clients": []
+        }
+      }
+    }
+  ]
+}

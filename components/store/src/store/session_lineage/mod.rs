@@ -17,7 +17,7 @@ pub mod worktree_deletions;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, ensure};
 use serde::{Deserialize, Serialize};
 
 use super::{StorageBackend, Store};
@@ -30,6 +30,7 @@ static SEGMENT_COUNTER: AtomicU64 = AtomicU64::new(1);
 pub const MAX_MATERIALIZED_HOPS: u32 = 16;
 
 pub use explore::LineageQuestionPageDetail;
+pub(super) use explore::{MAX_QUESTION_PAGE_ROWS, decode_question_page_asc};
 pub(super) use pg::{purge_deleted_pg, seal_lineage_on_clear_pg, seal_lineage_on_delete_pg};
 pub(super) use sqlite::{
     purge_deleted_sqlite, seal_lineage_on_clear_sqlite, seal_lineage_on_delete_sqlite,
@@ -162,12 +163,19 @@ impl Store {
     /// `edge.child_session_id` and snapshot the parent's active display hops
     /// onto the child inside one transaction.
     pub async fn upsert_lineage_edge(&self, edge: &LineageEdge) -> Result<()> {
-        dispatch!(self, upsert_lineage_edge(edge))
+        let held = self.hold_for_fork(edge).await?;
+        dispatch!(self, upsert_lineage_edge(edge))?;
+        drop(held);
+        // It can have shown another parent before.
+        self.release_fork_rows(Some(&edge.child_session_id)).await;
+        Ok(())
     }
 
     /// Delete every lineage edge row owned by `child_session_id` (Cancel Switch).
     pub async fn delete_lineage_edge(&self, child_session_id: &str) -> Result<bool> {
-        dispatch!(self, delete_lineage_edge(child_session_id))
+        let deleted = dispatch!(self, delete_lineage_edge(child_session_id))?;
+        self.release_fork_rows(Some(child_session_id)).await;
+        Ok(deleted)
     }
 
     /// Fetch the immediate (`hop_order = 1`) lineage edge for `child_session_id`.
@@ -220,6 +228,9 @@ impl Store {
         before_seq: u64,
         page_size: usize,
     ) -> Result<LineageHistoryPage> {
+        if let Some(mut rows) = self.ledger_lineage(edge).await? {
+            return rows.lineage_page(edge, before_seq, page_size).await;
+        }
         dispatch!(self, lineage_history_page(edge, before_seq, page_size))
     }
 
@@ -235,6 +246,35 @@ impl Store {
         before_seq: u64,
         page_size: usize,
     ) -> Result<LineageHistoryOutcome> {
+        // The edge and the rows can be in two databases. A page counts only if the
+        // edge is still the same after it was read.
+        let mut tries = 0..3;
+        while let StorageBackend::Sqlite(db) = &self.backend {
+            ensure!(tries.next().is_some(), "the lineage keeps changing");
+            let edge = async || {
+                db.display_edge(
+                    child_session_id,
+                    hop_parent_id,
+                    owner_user_id,
+                    expected_edge_version,
+                )
+                .await
+            };
+            let shown = match edge().await? {
+                Ok(edge) => edge,
+                Err(outcome) => return Ok(outcome),
+            };
+            let page = match self.ledger_lineage(&shown).await {
+                Ok(None) => break,
+                Ok(Some(mut rows)) => rows.lineage_page(&shown, before_seq, page_size).await,
+                Err(error) => Err(error),
+            };
+            match edge().await? {
+                Ok(edge) if edge != shown => {}
+                Ok(_) => return page.map(LineageHistoryOutcome::Page),
+                Err(outcome) => return Ok(outcome),
+            }
+        }
         dispatch!(
             self,
             lineage_history_page_checked(

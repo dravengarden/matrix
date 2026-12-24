@@ -113,7 +113,9 @@ folded child selection can change it. In the 524-row test only the previous
 and next active row dependencies change (0 ordinary tree rebuilds, <=2
 changed rows of 524). Order mode, Move pick, drag, unrelated session
 updates and callback identity produce 0 unrelated row changes; isolate
-folder chrome and unchanged session rows.
+folder chrome and unchanged session rows. PERF-CI-19: a reconnect renders
+only the rows whose glyph or badges show the connection, once when the Hub
+stops being live and once when it returns, whatever phases lie between.
 
 Source: `web/src/sessionTree.ts`, `web/src/sessions/sessionListRowFacts.ts`,
 `web/src/sessions/sessionListRowStyles.ts`.
@@ -121,6 +123,7 @@ Source: `web/src/sessionTree.ts`, `web/src/sessions/sessionListRowFacts.ts`,
 - Verified-by: `test:web/src/sessionTree.test.ts::[PERF-CI-01] ordinary session switches have the same tree memo key, folded children do not`
 - Verified-by: `test:web/src/sessions/SessionListRows.test.ts::[PERF-CI-01] [PERF-CI-02] ordinary switches and Order mode only invalidate the two selected rows in a 524-row list`
 - Verified-by: `test:web/src/sessions/SessionListRows.test.ts::[PERF-CI-02] [PERF-CI-03] unrelated sessions, callbacks and Order mode do not invalidate folder chrome`
+- Verified-by: `test:web/src/sessionRowReconnect.test.ts::[PERF-CI-19] a reconnect renders only the sidebar rows that show it`
 
 ### req-wb8a12: Large destination pickers bound mounted rows
 
@@ -178,6 +181,16 @@ work. Quiet-minute ticks stay outside row trees; single-session mutations
 do not trigger speculative bootstraps, full table IndexedDB writes or
 fleet-wide delivery-options refresh. No speculative cold prefetch evicts
 the opened transcript; coalesce delivery reads and replica writes.
+PERF-CI-16: creating an editor with an appearance already in use adds no
+CodeMirror style module. CodeMirror never removes a mounted module and
+rewrites its document `<style>` for a new one, which makes WebKit
+recalculate the style of the whole document. PERF-CI-17: for the same
+reason, on WebKit each new Emotion rule arrives in its own `<style>`
+element, and opening or closing an ordinary Desktop layer does not write
+an inherited property on the document root. PERF-CI-18: every built script
+is pure ASCII. WebKit drops the decoded text of any other script after 15
+idle seconds and decodes the whole file again for the next lazily parsed
+function.
 
 - Verified-by: `test:web/src/transcriptScrollPerf.test.ts::[PERF-CI-11] detached viewport does not observe backfill rows`
 - Verified-by: `test:web/src/ui/workbench/forcedLayoutReads.test.ts::[PERF-CI-13] holding the dock's left edge never forces a layout`
@@ -187,6 +200,16 @@ the opened transcript; coalesce delivery reads and replica writes.
 - Verified-by: `test:web/src/transcriptSessionCache.test.ts::[PERF-CI-13] prefetch rounds never evict the opened transcript`
 - Verified-by: `test:web/src/replica.test.ts::[PERF-CI-13] replica coalesces bursts into one write and lands immediate checkpoints`
 - Verified-by: `test:web/src/deliveryPolicy.test.ts::[PERF-CI-13] concurrent unsignaled delivery reads share one request, then refresh`
+- Verified-by: `test:web/src/sharedEditorThemes.test.ts::[PERF-CI-16] a second editor adds no module to the document stylesheet`
+- Verified-by: `test:web/src/sharedEditorThemes.test.ts::[PERF-CI-16] a different appearance still gets its own theme`
+- Verified-by: `test:web/src/sharedEditorThemes.test.ts::[PERF-CI-16] every module that mounts an editor shares its themes`
+- Verified-by: `test:web/src/appendOnlyStyles.test.tsx::[PERF-CI-17] only WebKit gets one style element per Emotion rule`
+- Verified-by: `test:web/src/appendOnlyStyles.test.tsx::[PERF-CI-17] the installed Emotion then appends one element per rule, in order`
+- Verified-by: `test:web/src/appendOnlyStyles.test.tsx::[PERF-CI-17] the product root applies it before any styled element`
+- Verified-by: `test:web/src/desktop/desktopLayerFocusStore.test.ts::[PERF-CI-17] opening ordinary layers leaves the root z-index property alone`
+- Verified-by: `test:web/src/asciiScripts.test.ts::[PERF-CI-18] a built script is pure ASCII and evaluates to the same values`
+- Verified-by: `test:web/src/asciiScripts.test.ts::[PERF-CI-18] the build escapes every chunk and refuses text a tag reads raw`
+- Verified-by: `test:web/src/asciiScripts.test.ts::[PERF-CI-18] the product build runs the step`
 
 ### req-30a54c: Telemetry callbacks are explicitly bounded
 

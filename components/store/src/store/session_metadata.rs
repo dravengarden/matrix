@@ -263,18 +263,23 @@ impl Store {
             .chain(&cleared_worker)
             .map(|(key, value)| (*key, value))
             .collect();
-        match &self.backend {
+        let merged = match &self.backend {
             StorageBackend::Postgres(backend) => {
                 backend
                     .clear_conversation_inner(self, session_id, Some(calls_before_ms), fence, &also)
-                    .await
+                    .await?
             }
             StorageBackend::Sqlite(backend) => {
                 backend
                     .clear_conversation_inner(self, session_id, Some(calls_before_ms), fence, &also)
-                    .await
+                    .await?
             }
-        }
+        };
+        // A cleared session no longer shows what it was forked from. The store
+        // queue must not wait for the ledger here.
+        let (store, fork) = (self.clone(), session_id.to_owned());
+        tokio::spawn(async move { store.release_fork_rows(Some(&fork)).await });
+        Ok(merged)
     }
 }
 

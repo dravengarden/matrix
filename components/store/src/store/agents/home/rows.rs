@@ -8,7 +8,7 @@ use rusqlite::{
     Row, ToSql, params, params_from_iter,
     types::{ToSqlOutput, ValueRef},
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub struct CatalogTables;
 
@@ -96,6 +96,17 @@ impl CoreTables for CatalogTables {
             write TEXT NOT NULL,
             rows TEXT NOT NULL,
             PRIMARY KEY(owner, write)
+        ) STRICT;
+    ",
+        "
+        -- The last writes of each owner, and the digest of all its rows after
+        -- each. A copy that names one of them is older than this ledger.
+        CREATE TABLE core_catalog_past(
+            seq INTEGER PRIMARY KEY,
+            owner TEXT NOT NULL,
+            write TEXT NOT NULL,
+            digest TEXT NOT NULL,
+            UNIQUE(owner, write)
         ) STRICT;
     ",
     ];
@@ -317,6 +328,10 @@ impl Domain {
             }
         }
         ensure!(Self::read(tx)? == *self, "the imported catalog differs");
+        let start = format!("move-{:032x}", rand::random::<u128>());
+        for owner in self.owners()? {
+            remember(tx, owner, &start, &self.of(owner))?;
+        }
         tx.execute(
             "INSERT INTO core_catalog_moved VALUES(1,?,?,?)",
             params![self.0.len(), self.digest()?, at_ms],
@@ -332,12 +347,29 @@ impl Domain {
         for table in &TABLES {
             tx.execute(&format!("DELETE FROM {}", table.ledger), [])?;
         }
+        tx.execute("DELETE FROM core_catalog_past", [])?;
         tx.execute("DELETE FROM core_catalog_moved", [])?;
         Ok(())
     }
 
     pub(in crate::store) fn rows(&self) -> &[StoredRow] {
         &self.0
+    }
+
+    pub(super) fn owners(&self) -> Result<BTreeSet<&str>> {
+        self.0
+            .iter()
+            .map(|row| match &row.2[0] {
+                Cell::Text(owner) => Ok(owner.as_str()),
+                _ => anyhow::bail!("a row without an owner"),
+            })
+            .collect()
+    }
+
+    /// The rows of one owner.
+    pub(super) fn of(&self, owner: &str) -> Self {
+        let is = |row: &&StoredRow| matches!(&row.2[0], Cell::Text(of) if of == owner);
+        Self(self.0.iter().filter(is).cloned().collect())
     }
 
     #[must_use]
@@ -371,11 +403,56 @@ pub(super) fn owed(db: &Connection) -> Result<Vec<(String, String, super::Owed)>
     .collect()
 }
 
+/// How many writes of one owner the ledger can recognise in an older copy.
+pub const PAST: i64 = 256;
+
+/// The rows of this owner after this write.
+fn remember(
+    tx: &CoreTx<'_, CatalogTables>,
+    owner: &str,
+    write: &str,
+    after: &Domain,
+) -> Result<()> {
+    tx.execute(
+        "INSERT INTO core_catalog_past(owner,write,digest) VALUES(?,?,?)",
+        params![owner, write, after.digest()?],
+    )?;
+    tx.execute(
+        "DELETE FROM core_catalog_past WHERE owner=?1 AND seq NOT IN (
+             SELECT seq FROM core_catalog_past WHERE owner=?1 ORDER BY seq DESC LIMIT ?2)",
+        params![owner, PAST],
+    )?;
+    Ok(())
+}
+
+/// Owner, write and digest, the oldest first.
+pub(super) fn past(db: &Connection) -> Result<Vec<(String, String, String)>> {
+    let mut query = db.prepare("SELECT owner,write,digest FROM core_catalog_past ORDER BY seq")?;
+    let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// For each owner its last write.
+pub(super) fn newest(db: &Connection) -> Result<Vec<(String, String)>> {
+    let mut query = db.prepare(
+        "SELECT owner,write FROM core_catalog_past
+         WHERE seq IN (SELECT max(seq) FROM core_catalog_past GROUP BY owner) ORDER BY owner",
+    )?;
+    let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 /// Note what a write owes the main Store.
 ///
 /// # Errors
 /// When the ledger cannot be written.
-pub fn owe(tx: &CoreTx<'_, CatalogTables>, owner: &str, write: &super::Write) -> Result<()> {
+pub fn owe(
+    tx: &CoreTx<'_, CatalogTables>,
+    owner: &str,
+    write: &super::Write,
+    after: &Rows,
+) -> Result<()> {
+    remember(tx, owner, &write.id, &after.domain(owner))?;
     tx.execute(
         "INSERT INTO core_catalog_owed(owner,write,rows) VALUES(?,?,?)",
         params![owner, write.id, serde_json::to_string(&write.owed)?],
@@ -390,6 +467,12 @@ pub fn settle(tx: &CoreTx<'_, CatalogTables>, owner: &str, write: &str) -> Resul
         "DELETE FROM core_catalog_owed WHERE owner=? AND write=?",
         params![owner, write],
     )?;
+    Ok(())
+}
+
+/// A person has chosen the main Store, which lacks these changes.
+pub(super) fn forget_owed(tx: &CoreTx<'_, CatalogTables>) -> Result<()> {
+    tx.execute("DELETE FROM core_catalog_owed", [])?;
     Ok(())
 }
 

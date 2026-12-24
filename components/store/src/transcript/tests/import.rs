@@ -15,6 +15,7 @@ use crate::actor_ledger::{CoreTx, Ledger, WriteClass};
 use crate::ledger_format::{self, LedgerState, PREFERENCES, TRANSCRIPTS};
 use crate::store::Store;
 use crate::store::fixtures::session;
+use crate::store::transcript_source::{MOVABLE, staying};
 use crate::store::transcripts::Find;
 use crate::transcript::import::{Gate, Handover, copy, finish, finish_noted, is_moved};
 use crate::transcript::position::{Arrival, Position};
@@ -428,7 +429,13 @@ async fn every_session_of_a_given_store_can_be_imported() {
     let (mut moved, mut rows, mut slowest) = (0, 0, std::time::Duration::ZERO);
     let mut failures = BTreeMap::<String, u32>::new();
     let mut other_anchors = 0;
+    let mut stay = 0;
     for id in &sessions {
+        let head = store.transcript_head(id).await.unwrap().unwrap();
+        if staying(&head.providers, MOVABLE).is_some() {
+            stay += 1;
+            continue;
+        }
         let home = directory();
         let mut ledger = Ledger::start(open_home(home.path()));
         let start = std::time::Instant::now();
@@ -438,7 +445,6 @@ async fn every_session_of_a_given_store_can_be_imported() {
                 moved += 1;
                 rows += copied.unwrap().rows;
                 slowest = slowest.max(start.elapsed());
-                let head = store.transcript_head(id).await.unwrap().unwrap();
                 let stored = ledger.load(id).unwrap().unwrap();
                 let named = |key: &str| head.anchors.get(key).copied();
                 let other = stored.anchors.iter();
@@ -459,9 +465,9 @@ async fn every_session_of_a_given_store_can_be_imported() {
         }
     }
     println!(
-        "{} sessions, {moved} moved, {rows} rows, {other_anchors} other anchors, \
+        "{} sessions, {stay} stay, {moved} moved, {rows} rows, {other_anchors} other anchors, \
          longest import {slowest:?}, failures {failures:?}",
         sessions.len()
     );
-    assert_eq!(moved, sessions.len());
+    assert_eq!(moved + stay, sessions.len());
 }

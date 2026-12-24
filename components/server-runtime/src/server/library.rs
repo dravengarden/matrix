@@ -1,6 +1,7 @@
 //! The `library` actor, one per Home. For now it keeps the two orders of the
 //! sidebar once they are in the Home ledger; the Hub still decides them.
 use std::{
+    collections::BTreeMap,
     future::Future,
     pin::Pin,
     sync::{Arc, Weak},
@@ -17,13 +18,16 @@ use crate::core::Hub;
 use crate::session_folders::SessionFolders;
 use crate::store::Store;
 use crate::store::library::{
-    LibraryCommands,
+    LibraryCommands, agents,
     documents::{self, Began, Beside, Draft, Transfer},
-    folders,
+    folder_only::{self, Moved, Receipt},
+    folders, purge, removal,
     rows::{self, Command, LibraryTables, Reply},
     trash::{self, Operation, Phase},
 };
 
+pub mod agent_folders;
+pub mod removals;
 pub mod transfers;
 
 const LIBRARY: &str = "library";
@@ -47,6 +51,20 @@ pub enum Facts {
         /// The one that holds the folders.
         open: Option<Box<Operation>>,
     },
+    PurgeDrafts {
+        tree: SessionFolders,
+        found: BTreeMap<String, purge::Found>,
+        open: Option<Box<Operation>>,
+    },
+    FolderOnly {
+        tree: SessionFolders,
+        /// The drafts outside the Trash.
+        live: Moved,
+        stored: Option<Box<Receipt>>,
+        open: Option<Box<Operation>>,
+    },
+    Removal(Box<removal::Facts>),
+    Agent(Box<agents::Facts>),
     Draft {
         draft: Arc<Draft>,
         facts: Box<documents::Facts>,
@@ -75,6 +93,81 @@ fn write(rows: impl FnOnce(&CoreTx<'_, LibraryTables>) -> Result<()> + Send + 's
     Box::new(move |home, _| home.core::<LibraryTables, _>(rows))
 }
 
+/// What one commit does with the Trash, or one step of a removal. No rows
+/// if there is nothing to do.
+fn single_commit(command: Command, facts: Facts, now: i64) -> Result<(Reply, Option<CoreRows>)> {
+    let only_folder = |done: folder_only::Done, undone| {
+        let reply = Reply::FolderOnly {
+            receipt: Box::new(done.receipt.clone()),
+            drafts: done.moved.clone(),
+        };
+        let rows = write(move |tx| folder_only::write(tx, &done, undone, now));
+        (reply, Some(rows))
+    };
+    let delete = |owner: String, drafts: purge::Drafts| {
+        let reply = Reply::PurgedDrafts(drafts.purged.clone());
+        let rows = (!drafts.is_empty())
+            .then(|| write(move |tx| purge::delete_drafts(tx, &owner, &drafts, now)));
+        (reply, rows)
+    };
+    Ok(match (command, facts) {
+        (
+            Command::TrashFolderOnly(request),
+            Facts::FolderOnly {
+                tree,
+                live,
+                stored,
+                open,
+            },
+        ) => {
+            trash::refuse_while_open(open.as_deref())?;
+            let done = folder_only::trash(tree, live, stored.as_deref(), &request)?;
+            only_folder(done, false)
+        }
+        (
+            Command::UndoFolderOnly(undo),
+            Facts::FolderOnly {
+                tree,
+                live,
+                stored,
+                open,
+            },
+        ) => {
+            trash::refuse_while_open(open.as_deref())?;
+            let stored = stored.map(|stored| *stored);
+            only_folder(folder_only::undo(tree, live, stored, &undo, now)?, true)
+        }
+        (Command::PurgeDrafts { owner, targets }, Facts::PurgeDrafts { tree, found, open }) => {
+            let drafts = purge::drafts(&tree, &owner, &found, &targets)?;
+            if drafts.by_folder {
+                // The operation may bring that folder back.
+                trash::refuse_while_open(open.as_deref())?;
+            }
+            delete(owner, drafts)
+        }
+        (
+            Command::PurgeExpiredDraft {
+                owner,
+                document,
+                trashed_at_ms,
+            },
+            Facts::PurgeDrafts { found, .. },
+        ) => delete(owner, purge::expired(&found, &document, trashed_at_ms)),
+        (Command::Removal(step), Facts::Removal(facts)) => {
+            let (answer, change) = removal::decide(*facts, &step, now)?;
+            let rows = change
+                .map(|change| write(move |tx| removal::write(tx, step.operation(), &change, now)));
+            (Reply::Removal(answer), rows)
+        }
+        (Command::Agent(step), Facts::Agent(facts)) => {
+            let (answer, rows) = agents::decide(*facts, &step)?;
+            let rows = rows.map(|rows| write(move |tx| agents::write(tx, &step, &rows, now)));
+            (Reply::Agent(answer), rows)
+        }
+        _ => bail!("the library read something else"),
+    })
+}
+
 /// With the texts of the drafts that commands change.
 #[derive(Default)]
 pub struct LibraryActor(pub Beside);
@@ -93,6 +186,16 @@ impl RustActor for LibraryActor {
         call: ActorCall<'_>,
         input: &ActorInput<Command>,
     ) -> Result<Facts> {
+        // A move of folders waits for the end of a change of an Agent.
+        if let ActorInput::Command(
+            Command::Folders(_)
+            | Command::Record { .. }
+            | Command::TrashFolderOnly(_)
+            | Command::UndoFolderOnly(_),
+        ) = input
+        {
+            agents::refuse_while_held(db)?;
+        }
         Ok(match input {
             ActorInput::Command(Command::SetOrder { key, .. }) => {
                 Facts::Order(rows::order(db, key)?)
@@ -141,6 +244,33 @@ impl RustActor for LibraryActor {
                     open: open.filter(|open| open.id == *transfer).map(Box::new),
                 }
             }
+            ActorInput::Command(
+                Command::TrashFolderOnly(folder_only::Request { receipt, .. })
+                | Command::UndoFolderOnly(folder_only::Undo { receipt, .. }),
+            ) => Facts::FolderOnly {
+                tree: folders::read(db)?.tree()?,
+                live: documents::live_heads(db)?,
+                stored: folder_only::receipt(db, receipt)?.map(Box::new),
+                open: trash::open_operation(db)?.map(Box::new),
+            },
+            ActorInput::Command(Command::PurgeDrafts { owner, targets }) => Facts::PurgeDrafts {
+                tree: folders::read(db)?.tree()?,
+                found: purge::find(db, owner, targets.iter().map(|target| target.id.as_str()))?,
+                open: trash::open_operation(db)?.map(Box::new),
+            },
+            ActorInput::Command(Command::PurgeExpiredDraft {
+                owner, document, ..
+            }) => Facts::PurgeDrafts {
+                tree: SessionFolders::default(),
+                found: purge::find(db, owner, [document.as_str()])?,
+                open: None,
+            },
+            ActorInput::Command(Command::Removal(step)) => {
+                Facts::Removal(Box::new(removal::Facts::read(db, step.operation())?))
+            }
+            ActorInput::Command(Command::Agent(step)) => {
+                Facts::Agent(Box::new(agents::Facts::read(db, step)?))
+            }
             ActorInput::Command(command) => Facts::Folders {
                 tree: folders::read(db)?.tree()?,
                 named: match command {
@@ -181,6 +311,10 @@ impl RustActor for LibraryActor {
                 write(move |tx| rows::set_order(tx, &key, &value))
             }
             (Command::Folders(change), Facts::Folders { tree, open, .. }) => {
+                ensure!(
+                    change.mutation != "remove",
+                    "a removal of a folder is recorded first"
+                );
                 trash::refuse_while_open(open.as_deref())?;
                 let written = folders::decide(tree, &change)?;
                 write(move |tx| folders::write(tx, &written, now))
@@ -217,6 +351,22 @@ impl RustActor for LibraryActor {
                     }
                     trash::end(tx, &operation, phase, now)
                 })
+            }
+            (
+                command @ (Command::TrashFolderOnly(_)
+                | Command::UndoFolderOnly(_)
+                | Command::PurgeDrafts { .. }
+                | Command::PurgeExpiredDraft { .. }
+                | Command::Removal(_)
+                | Command::Agent(_)),
+                facts,
+            ) => {
+                let (reply, rows) = single_commit(command, facts, now)?;
+                let Some(rows) = rows else {
+                    return Ok(Decision::keep(reply));
+                };
+                decision.reply = reply;
+                rows
             }
             (Command::Draft(_), Facts::Draft { draft, facts, open }) => {
                 let (result, changed) = documents::decide(*facts, &draft, now)?;

@@ -158,7 +158,7 @@ pub(in crate::store) fn legacy_stored(doc: &DraftDocument) -> DraftDocument {
     stored
 }
 
-fn valid_id(id: &str) -> bool {
+pub(in crate::store) fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128
         && id

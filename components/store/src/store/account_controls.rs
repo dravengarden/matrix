@@ -121,6 +121,12 @@ impl Store {
         dispatch!(self, set_account_state(change))
     }
 
+    /// Store `control` as it is if the account has no record. The records are
+    /// never deleted, so one that was read before and is gone was lost.
+    pub async fn put_back_account_control(&self, control: &Control) -> Result<()> {
+        dispatch!(self, put_back_account_control(control))
+    }
+
     /// The account's current record, read from the store (admission paths
     /// never trust a cached view).
     pub async fn account_control(&self, account_id: &str) -> Result<Option<Control>> {
@@ -325,6 +331,26 @@ macro_rules! implementation {
                 .await
                 .context("SELECT account controls")?;
                 rows.into_iter().map(control).collect()
+            }
+
+            pub(super) async fn put_back_account_control(&self, control: &Control) -> Result<()> {
+                sql::query(
+                    "INSERT INTO provider_account_controls(account_id, owner_user_id, provider_id, \
+                     state, reason, until_ms, updated_at_ms, revision) \
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT(account_id) DO NOTHING",
+                )
+                .bind(&control.account_id)
+                .bind(&control.owner_user_id)
+                .bind(&control.provider_id)
+                .bind(control.state.as_str())
+                .bind(&control.reason)
+                .bind(control.until_ms)
+                .bind(control.updated_at_ms)
+                .bind(control.revision)
+                .execute(&self.pool)
+                .await
+                .context("INSERT lost account control")?;
+                Ok(())
             }
 
             pub(super) async fn set_account_state(&self, change: &StateChange<'_>) -> Result<Option<Control>> {

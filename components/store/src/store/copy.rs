@@ -55,6 +55,7 @@ const TABLES: &[&str] = &[
     "draft_document_tombstones",
     "draft_document_purged_ops",
     "folder_trash_only_receipts",
+    "library_moved",
     "core_security_authority",
     "cardea_operation_capacity",
     "cardea_operations",
@@ -674,6 +675,7 @@ async fn check_source(snapshot: &mut PgConnection) -> Result<SourceEras> {
         (&["session_work_leases"][..], 156_i64),
         (&["provider_account_restores"][..], 157_i64),
         (&["provider_account_unobserved_files"][..], 158_i64),
+        (&["library_moved"][..], 159_i64),
     ] {
         let missing = tables.iter().all(|name| !available.contains(*name));
         if missing
@@ -712,6 +714,21 @@ async fn check_source(snapshot: &mut PgConnection) -> Result<SourceEras> {
         "PostgreSQL",
     )?;
     Ok(eras)
+}
+
+/// Once the library has moved, the rows here are old.
+async fn check_library(snapshot: &mut PgConnection, eras: &SourceEras) -> Result<()> {
+    if eras.skips("library_moved") {
+        return Ok(());
+    }
+    let marks: i64 = sql::query_scalar("SELECT COUNT(*) FROM library_moved")
+        .fetch_one(snapshot)
+        .await?;
+    anyhow::ensure!(
+        marks == 0,
+        "store-copy cannot copy folders and drafts that have moved to the home ledger"
+    );
+    Ok(())
 }
 
 async fn copy_snapshot(
@@ -755,6 +772,7 @@ async fn copy_snapshot(
         moved == 0,
         "store-copy cannot copy transcripts that have moved to the home ledger: {moved} sessions"
     );
+    check_library(&mut snapshot, &eras).await?;
 
     let mut main_tx = sql::begin_conn(main)
         .await

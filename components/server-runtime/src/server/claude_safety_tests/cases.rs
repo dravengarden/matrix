@@ -322,6 +322,27 @@ pub(super) async fn a_rejected_sign_in_holds_the_account_until_the_next_one<C: C
     released(&controller, &machine, 2).await;
 }
 
+/// The record of a hold is gone from the store while the Controller runs. The
+/// new sign-in ends the hold of a rejected one, a person every other.
+pub(super) async fn a_lost_hold_sends_nothing_until_it_is_really_released<C: Controller>() {
+    let [login, person, _] = refusals();
+    for (error, by_sign_in) in [(login, true), (person, false)] {
+        let directory = tempfile::tempdir().unwrap();
+        let machine = Machine::default();
+        let controller: C = held(directory.path(), &machine, &error).await;
+        machine.finish(HELD[3]);
+        controller.lose_holds().await;
+        tokio::time::sleep(RELEASES_OVER).await;
+        assert_eq!(machine.settled().await.len(), SENT, "sent while held");
+        if by_sign_in {
+            controller.sign_in_again().await;
+        } else {
+            controller.release_account().await;
+        }
+        released(&controller, &machine, 3).await;
+    }
+}
+
 pub(super) async fn a_requested_verification_holds_until_a_person_releases_it<C: Controller>() {
     let [_, error, _] = &refusals();
     let directory = tempfile::tempdir().unwrap();
@@ -504,45 +525,46 @@ pub(super) async fn released_sessions_start_in_turn_whatever_they_wait_for<C: Co
 }
 
 /// All turns end while the Controller or the Machine is away, and a wakeup
-/// comes due. Queued messages and the wakeup leave one by one.
-pub(super) async fn after_an_outage_the_sessions_of_an_account_start_in_turn<C: Controller>() {
-    for how in [Some(End::Crash), Some(End::Release), None] {
-        let directory = tempfile::tempdir().unwrap();
-        let machine = Machine::default();
-        let mut controller: C = account_in_use(directory.path(), &machine).await;
-        let finish = || HELD.iter().for_each(|session| machine.finish(session));
-        let (controller, waiting) = match how {
-            Some(how) => {
-                controller.add_session("claude-woken").await;
-                controller
-                    .store_overdue_wakeup("claude-woken", "check the build")
-                    .await;
-                controller.end(how).await;
-                finish();
-                (C::start(directory.path(), &machine).await, HELD.len() + 1)
-            }
-            None => {
-                machine.drop_connection();
-                finish();
-                controller.reconnect(&machine).await;
-                (controller, HELD.len())
-            }
-        };
-        for sent in 1..=waiting {
-            reached(&controller, &machine, SENT + sent).await;
-            assert_eq!(
-                machine.settled().await.len(),
-                SENT + sent,
-                "{how:?}: one burst"
-            );
+/// comes due. Queued messages and the wakeup leave one by one. `how` the
+/// Controller ended, or `None` when only the Machine's connection was lost.
+pub(super) async fn after_an_outage_the_sessions_of_an_account_start_in_turn<C: Controller>(
+    how: Option<End>,
+) {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let mut controller: C = account_in_use(directory.path(), &machine).await;
+    let finish = || HELD.iter().for_each(|session| machine.finish(session));
+    let (controller, waiting) = match how {
+        Some(how) => {
+            controller.add_session("claude-woken").await;
+            controller
+                .store_overdue_wakeup("claude-woken", "check the build")
+                .await;
+            controller.end(how).await;
+            finish();
+            (C::start(directory.path(), &machine).await, HELD.len() + 1)
         }
-        let delivered = machine.settled().await;
-        assert!(
-            per_message(&delivered).values().all(|count| *count == 1),
-            "{how:?}: {delivered:?}"
+        None => {
+            machine.drop_connection();
+            finish();
+            controller.reconnect(&machine).await;
+            (controller, HELD.len())
+        }
+    };
+    for sent in 1..=waiting {
+        reached(&controller, &machine, SENT + sent).await;
+        assert_eq!(
+            machine.settled().await.len(),
+            SENT + sent,
+            "{how:?}: one burst"
         );
-        assert_eq!(machine.overlapping(), 0);
     }
+    let delivered = machine.settled().await;
+    assert!(
+        per_message(&delivered).values().all(|count| *count == 1),
+        "{how:?}: {delivered:?}"
+    );
+    assert_eq!(machine.overlapping(), 0);
 }
 
 /// A quota refusal, a server error or text that quotes a code stops one

@@ -26,8 +26,20 @@ export function codeSyntaxPalette(_mode: "light" | "dark"): CodeSyntaxPalette {
   };
 }
 
-/** Review's syntax colours for CodeMirror, shared by Mobile and Desktop. */
+const highlightStyles = new Map<"light" | "dark", HighlightStyle>();
+
+/** Review's syntax colours for CodeMirror, shared by Mobile and Desktop. One
+ * style per mode: CodeMirror never removes a mounted one (see sharedEditorThemes.ts). */
 export function reviewHighlightStyle(mode: "light" | "dark"): HighlightStyle {
+  let style = highlightStyles.get(mode);
+  if (!style) {
+    style = defineReviewHighlightStyle(mode);
+    highlightStyles.set(mode, style);
+  }
+  return style;
+}
+
+function defineReviewHighlightStyle(mode: "light" | "dark"): HighlightStyle {
   const syntax = codeSyntaxPalette(mode);
   return HighlightStyle.define([
     { tag: tags.keyword, color: syntax.keyword, fontWeight: "600" },

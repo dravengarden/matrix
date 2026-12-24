@@ -19,6 +19,17 @@ rust_test_args := "-p cowboy -p matrix-cli -p matrix-codeact-runtime -p matrix-s
 # 114s without (2026-11-21 on Hawk), for about 9G of incremental cache. Each
 # invocation must agree, since the setting is part of Cargo's fingerprint.
 rust_test_env := "env -u MATRIX_PROVIDER_PACKAGE_PATH -u COWBOY_PROVIDER_PACKAGE_PATH -u CARGO_INCREMENTAL"
+# The tests of that graph which sleep through real start gaps, holds, heartbeats
+# and deadlines. Measured on one host: two thirds of the summed test time, for 8%
+# of the CPU time. The gate runs them beside the others (`test-rust-clock`), not
+# in the places of tests that need a CPU. `test-rust-main` runs the complement;
+# `test-rust-halves-check` proves that.
+rust_clock_tests := "package(matrix-server-runtime) & test(/^(actor_runtime::tests::driver|server::(claude_safety_tests|persistence_lifetime::tests|background_jobs::store_writer::moved_lane::tests))::/)"
+# Tests that only read the source tree: lists of known files and the bytes of
+# published migrations. They take under a second each and fail after an ordinary
+# edit, so the gate runs them once more before everything slow. A test missing
+# here is only found later: `test-rust-main` runs all of them.
+rust_source_tests := "test(/::(orchestrated_child_gate_ratchet_forbids_raw_subagent_only_guards|migrations_are_inventoried|no_new_place_gives_a_prompt_to_the_dispatcher|every_hold_names_its_place_and_its_test|sqlite_observe_no_store_pragma_can_replace_the_handler|no_marker_literal_outside_the_clear_and_boundary_owners|the_statements_on_(receipts|the_journals)_are_in_known_files|only_these_files_name_[a-z_]+|sqlite_observe_store_queries_use_boundary|projection_agent_column_writers_are_in_the_mirror_inventory|no_new_query_reads_the_old_transcript_tables)$/) | test(/^migration_policy::/)"
 # The standalone Machine and code-adapter test slices select features of
 # their own, so they share no workspace artifacts with the main graph. They
 # compile under a Cargo profile of their own (`gate-slices`, identical to dev):
@@ -116,6 +127,7 @@ cdp-browser-conformance ENDPOINT SUITE THEME="light":
 # the shortcut audit: every visible control must show a keyboard slot.
 desktop-keyboard-acceptance ENDPOINT OUT:
     bun tools/cdp-palette-acceptance.ts "{{ENDPOINT}}" "{{OUT}}" after
+    bun tools/cdp-switcher-acceptance.ts "{{ENDPOINT}}" "{{OUT}}"
     bun tools/cdp-keyboard-acceptance.ts "{{ENDPOINT}}" "{{OUT}}"
     bun tools/cdp-keyboard-acceptance.ts "{{ENDPOINT}}" "{{OUT}}" draft
     bun tools/cdp-keyboard-acceptance.ts "{{ENDPOINT}}" "{{OUT}}" approval
@@ -1235,6 +1247,30 @@ test-rust:
     {{rust_slice_env}} cargo test --profile {{rust_slice_profile}} {{rust_code_adapter_args}}
     python3 -m unittest discover -s tools -p ovh_machine_idle_sessions_test.py
 
+# The gate's two halves of the shared test graph. The clock tests are not bound
+# to the CPUs, so 48 run at once and one that starts late still ends before the
+# longest one (191 s), which alone decides how long this takes. NEXTEST is a
+# parameter so that `test-rust-halves-check` lists exactly what these run.
+test-rust-clock NEXTEST="run --no-fail-fast --test-threads 48":
+    {{rust_test_env}} cargo nextest {{NEXTEST}} {{rust_test_args}} -E '{{rust_clock_tests}}'
+
+test-rust-main NEXTEST="run --no-fail-fast":
+    {{rust_test_env}} cargo nextest {{NEXTEST}} {{rust_test_args}} -E 'not ({{rust_clock_tests}})'
+
+# Every test of the graph is in exactly one half.
+test-rust-halves-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    lists="$(mktemp -d -p "$(bash tools/gate-tmpdir.sh)" test-halves.XXXXXX)"
+    trap 'rm -rf -- "$lists"' EXIT
+    {{rust_test_env}} cargo nextest list --message-format json {{rust_test_args}} >"$lists/all"
+    just test-rust-clock "list --message-format json" >"$lists/clock"
+    just test-rust-main "list --message-format json" >"$lists/main"
+    bash tools/check-test-halves.sh "$lists/all" "$lists/clock" "$lists/main"
+
+test-rust-sources:
+    {{rust_test_env}} cargo nextest run {{rust_test_args}} --no-fail-fast -E '{{rust_source_tests}}'
+
 # Compiles the shared test graph, so `check` can start it before the static
 # checks rather than after them, and records the JSON artifact map so later
 # steps (`test-graph-bin`, `test-postgres`, `logs-conformance`) do not rerun
@@ -1411,6 +1447,7 @@ check-gate: toolchain-check
     background provider-build-check "$cargo_js"
     collect_named test-graph-build
     export MATRIX_TEST_GRAPH_ARTIFACTS="$PWD/target/test-graph/artifacts.json"
+    just test-rust-halves-check test-rust-sources
     just composition-check
     just evals-registry-check
     reap
@@ -1422,9 +1459,18 @@ check-gate: toolchain-check
     # Stop sharing the compile jobserver before timing-sensitive test suites run.
     unset MAKEFLAGS
     { exec 9>&-; } 2>/dev/null || true
-    # Run the two full-core nextest suites alone first, then overlap the small
-    # post-suites (code-adapter, python, postgres, logs-conformance).
-    {{rust_test_env}} cargo nextest run {{rust_test_args}}
+    # The clock tests only wait, so they run beside everything below.
+    background test-rust-clock
+    # Run the two full-core nextest suites one after the other, then overlap the
+    # small post-suites (code-adapter, python, postgres, logs-conformance).
+    # One gate names every failing test of both halves.
+    main_status=0
+    just test-rust-main || main_status=$?
+    if ((main_status != 0)); then
+      collect_named test-rust-clock
+      exit "$main_status"
+    fi
+    reap
     {{rust_slice_env}} cargo nextest run --cargo-profile {{rust_slice_profile}} {{rust_machine_args}}
     post_jobs=()
     run_post() {
@@ -1450,6 +1496,7 @@ check-gate: toolchain-check
       cat "$logs/post-${job#*:}.log"
       if ((st != 0 && post_status == 0)); then post_status=$st; fi
     done
+    collect_named test-rust-clock
     exit "$post_status"
 
 # Real diagnostic CLI, typed OTel fixture, query/metrics/tail/watch/RPC contracts.

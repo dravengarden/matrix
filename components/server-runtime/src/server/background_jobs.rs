@@ -602,6 +602,7 @@ async fn apply_non_event_write(
     }
     let outcome = retry_store_write_classified(store, write).await;
     let succeeded = outcome == NonEventWriteOutcome::Committed;
+    in_flight_writes::answer_queue_save(write, &outcome);
     if let StoreWrite::UpdatePending {
         ack_id: Some(id), ..
     } = write
@@ -840,28 +841,7 @@ pub async fn apply_store_write(store: &Store, write: &StoreWrite) -> anyhow::Res
                 .await
         }
         StoreWrite::DeleteSession(id) => store.delete_session(id).await,
-        StoreWrite::UpdatePending {
-            session_id,
-            queue,
-            drafts,
-            settled_notices,
-            released_claims,
-            retired_dispatches,
-            consumed_wakeup,
-            ..
-        } => {
-            store
-                .update_pending_consuming_wakeup(
-                    session_id,
-                    queue,
-                    drafts,
-                    settled_notices,
-                    released_claims,
-                    retired_dispatches,
-                    *consumed_wakeup,
-                )
-                .await
-        }
+        StoreWrite::UpdatePending { .. } => in_flight_writes::save_queue(store, write).await,
         StoreWrite::UpdatePendingInFlight { .. } | StoreWrite::MutateInFlightPrompts { .. } => {
             apply_in_flight_store_write(store, write).await
         }
