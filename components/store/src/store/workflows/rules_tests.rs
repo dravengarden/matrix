@@ -255,9 +255,10 @@ impl Both {
         let id = self.all[at].record.workflow_id.clone();
         match step {
             0 => {
-                let incarnation = match self.rng.gen_bool(0.9) {
-                    true => self.all[at].record.run_incarnation.clone(),
-                    false => "another".into(),
+                let incarnation = if self.rng.gen_bool(0.9) {
+                    self.all[at].record.run_incarnation.clone()
+                } else {
+                    "another".into()
                 };
                 let main = self.store.mark_workflow_running(&id, &incarnation, now_ms);
                 let main = main.await.unwrap().is_some();
@@ -413,7 +414,7 @@ impl Both {
             3 => {
                 let mut tx = match &self.store.backend {
                     crate::store::StorageBackend::Sqlite(db) => db.pool.begin().await.unwrap(),
-                    _ => unreachable!(),
+                    crate::store::StorageBackend::Postgres(_) => unreachable!(),
                 };
                 crate::store::workflows::clear_on_transcript_clear_sqlite(&mut tx, parent, now_ms)
                     .await
