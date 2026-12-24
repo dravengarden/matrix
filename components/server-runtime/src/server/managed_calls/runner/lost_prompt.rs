@@ -91,16 +91,26 @@ fn unreadable(child: &str, follow: &mut Follow, error: &anyhow::Error) -> Step {
 
 /// Whether a worker can still show that it has the prompt.
 fn may_have_it(state: &AppState, child: &str, since: Instant) -> bool {
+    let absent = since.elapsed() >= RUNTIME_RECONCILIATION_MACHINE_ABSENCE_LIMIT;
+    worker_may_have_prompt(state, child, absent)
+}
+
+/// Whether a worker of `session` can still show that it has a prompt.
+/// `absent`: its Machine was given up, if it is not connected.
+pub(in crate::server::managed_calls) fn worker_may_have_prompt(
+    state: &AppState,
+    session: &str,
+    absent: bool,
+) -> bool {
     use crate::runtime_wire::WorkerState;
     let Some(machine) = state
         .hub
-        .session_info(child)
+        .session_info(session)
         .map(|info| info.meta.machine_id)
     else {
         return true;
     };
-    let absent = since.elapsed() >= RUNTIME_RECONCILIATION_MACHINE_ABSENCE_LIMIT;
-    if state.hub.session_runtime_reconciliation_pending(child)
+    if state.hub.session_runtime_reconciliation_pending(session)
         || !runtime_machine_settled(
             &state.machine_control,
             &state.runtime_router,
@@ -113,7 +123,7 @@ fn may_have_it(state: &AppState, child: &str, since: Instant) -> bool {
     let runtime = state.runtime_router.runtime(&machine);
     runtime
         .filter(|runtime| runtime.connected())
-        .and_then(|runtime| runtime.worker_snapshot(child))
+        .and_then(|runtime| runtime.worker_snapshot(session))
         .is_some_and(|worker| {
             worker.crashed_drain_active
                 || (!matches!(worker.state, WorkerState::Exited | WorkerState::Crashed)

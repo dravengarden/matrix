@@ -156,6 +156,10 @@ async fn imported_call_notices_are_recovered_as_recorded() -> Result<()> {
             assert!(!recover_in(&ctrl.hub, &store).await);
             settle(&home.host).await?;
             hub_is_quiet(&mut ctrl);
+            // The old rows still say that some were handed over.
+            let later = now_ms() + 3_600_000;
+            let decided = unanswered::settle_unanswered(&ctrl.hub, &store, later, |_| false);
+            assert_eq!(decided.await, 0, "their actors decide");
             for (index, case) in cases.iter().enumerate() {
                 let (events, state, parent, copy) = case;
                 let (session, id) = call_ids(index);

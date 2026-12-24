@@ -37,6 +37,7 @@ pub fn recover(state: &Arc<AppState>) {
             ensure_runner(&state, &record);
         }
         super::super::notice_delivery::recover(&state, &store).await;
+        super::super::notice_delivery::watch_unanswered(&state, &store).await;
     });
 }
 

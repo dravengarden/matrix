@@ -153,7 +153,7 @@ pub(super) async fn call_cases(store: &Store) -> Vec<CallCase> {
         admit_and_complete_call(store, &parent, &format!("call-{index}"), 1_000).await;
         bring_to(store, &parent, &cmid, state).await;
         if *copy == "queued" {
-            let row = queue_row(&cmid, &DeliveryOrigin::cowboy("managed_call"));
+            let row = queue_row(&cmid, &own("managed_call"));
             store.update_pending(&parent, &[row], &[]).await.unwrap();
         }
     }
@@ -212,7 +212,12 @@ async fn recovery_of_a_call_notice_decides_as_recorded() {
     assert_recorded(&actual, CALL_NOTICES);
 }
 
-async fn dispatched(store: &Store, parent: &str, cmid: &str, origin: DeliveryOrigin) {
+/// This service sent it.
+pub(super) fn own(source: &str) -> DeliveryOrigin {
+    DeliveryOrigin::cowboy(source)
+}
+
+pub(super) async fn dispatched(store: &Store, parent: &str, cmid: &str, origin: DeliveryOrigin) {
     store
         .record_prompt_dispatch(&PromptDispatchRecord {
             session_id: parent.into(),
@@ -228,7 +233,7 @@ async fn dispatched(store: &Store, parent: &str, cmid: &str, origin: DeliveryOri
 }
 
 async fn in_flight(store: &Store, parent: &str, cmid: &str) {
-    let ours = DeliveryOrigin::cowboy("session_notice");
+    let ours = own("session_notice");
     store
         .put_setting(
             &crate::store::in_flight_prompts::persisted_in_flight_key(parent),
@@ -278,7 +283,7 @@ pub(super) fn peer_ids(index: usize, kind: &str) -> (String, String) {
 }
 
 pub(super) async fn peer_cases(store: &Store, dispatches: &[&'static str]) -> Vec<PeerCase> {
-    let ours = DeliveryOrigin::cowboy("session_notice");
+    let ours = own("session_notice");
     let client = DeliveryOrigin::peer("someone");
     let mut cases = Vec::new();
     for kind in ["single", "reminder"] {

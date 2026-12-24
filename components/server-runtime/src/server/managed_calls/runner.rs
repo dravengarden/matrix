@@ -22,7 +22,7 @@ use crate::server::agents::policy::{RESUME_RETRY as RETRY, resume_child};
 use crate::store::Store;
 
 mod configuration;
-mod lost_prompt;
+pub(super) mod lost_prompt;
 pub mod outcome;
 mod recovery;
 mod refused_child;
