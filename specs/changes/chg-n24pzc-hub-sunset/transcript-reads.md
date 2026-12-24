@@ -6,7 +6,7 @@ State of 2026-12-24, on top of `19ffec329`. The rules are in "Moving a transcrip
 and "Worker output of a moved session" of [spec.md](spec.md). This section says what
 exists, what is missing and in which order it is built.
 
-**Nothing here is in effect.** `READER` is 5 and `WRITES` does not name format 11,
+**Nothing here is in effect.** `READER` is 5 and `WRITES` does not name `TRANSCRIPTS`,
 so every way into the ledger refuses. No release raises either in this slice.
 
 ### What exists
@@ -35,7 +35,7 @@ so every way into the ledger refuses. No release raises either in this slice.
 | 9 | Done: an advance to another agent is refused for a moved session, when it is planned and when it is committed | |
 | 10 | Rows of a purged session stay in the ledger | Data that the owner deleted |
 | 11 | The owner cannot delete a held session whose history stays broken | See the open list in spec.md |
-| 12 | The echo test that the guard in `moved_rows.rs` waits for | `READER` cannot reach 11 before |
+| 12 | The echo test that the guard in `moved_rows.rs` waits for | `READER` cannot reach `TRANSCRIPTS` before |
 | 13 | Every Machine with moved sessions needs `Frame::Replay` and the snapshot answer | A pause could last until the next connection |
 
 ### The move of one session
