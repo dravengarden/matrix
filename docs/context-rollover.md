@@ -126,6 +126,28 @@ Everything that treats Clear as the start of the native context (fork answer
 lookup, Provider-version portability) also treats the renewal marker as one.
 Unlike Clear, the Web keeps every earlier row; the divider is an info notice.
 
+## Subagents
+
+A Claude Code subagent follows the same policy (the switch, idle minutes and
+minimum context above, read when needed). When the main conversation sends a
+`SendMessage` to a finished subagent that is due, the Plugin declines the
+resume and the caller reads why: start a new Agent with a self-contained
+prompt. The caller writes that handoff; there is no generated digest. Sending
+the message again resumes the old agent, for work that needs context it never
+reported. Idle time and context size come from the last model answer in the
+subagent's native transcript. If they or the policy cannot be read, the agent
+resumes.
+
+An agent that its own background work wakes always resumes, however long it
+waited: native tells nobody when that resume is declined, so the work would be
+lost silently (`resume_background_declined` in
+`tools/claude_mods_native_probe.py`). On OVH that was 32 of the 49 resumes past
+one idle hour with at least 80k tokens in the two days before 2026-12-24.
+Sessions that run native Claude without the execution Mod are not covered.
+
+A declined resume is recorded in the main native transcript as
+`a plugin declined the resume:`.
+
 ## Control
 
 - Session: Session Settings → "Fresh context after cache expiry";
