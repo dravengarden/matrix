@@ -34,6 +34,9 @@ pub(in crate::store) const MARKS: &str = "matrix.moved";
 const MOVING: &str = "moving";
 const MOVED: &str = "moved";
 
+/// Checked in the ledger. An error refuses the move.
+pub(in crate::store) type Condition = Box<dyn FnOnce(&Connection) -> Result<()> + Send>;
+
 /// A part of the main Store that moves as a whole. `core_<NAME>_moved` has a
 /// row exactly while the ledger has it.
 pub(in crate::store) trait Domain: CoreTables + Sized {
@@ -45,6 +48,11 @@ pub(in crate::store) trait Domain: CoreTables + Sized {
     /// Every row of the main Store, sorted. The move holds the places of all the
     /// domains that go with it, so this asks for none of them.
     fn read_main(store: &Store) -> impl Future<Output = Result<Self::Rows>> + Send;
+    /// What else has to hold in the commit of the move, with what the main Store
+    /// says about it. Also called while the move holds the places.
+    fn condition(_store: &Store) -> impl Future<Output = Result<Condition>> + Send {
+        async { Ok(Box::new(|_: &Connection| Ok(())) as Condition) }
+    }
     /// Every row of the ledger, sorted.
     fn read(db: &Connection) -> Result<Self::Rows>;
     /// Store the rows and the row in `core_<NAME>_moved`.
@@ -168,9 +176,11 @@ pub(in crate::store) struct Leaving<'a> {
 fn rows_of<D: Domain>(store: &Store) -> Read<'_> {
     Box::pin(async move {
         let rows = D::read_main(store).await?;
+        let condition = D::condition(store).await?;
         let write = move |tx: &CoreTx<'_, Together>, now, floor: &Path, writes| {
             let tx = tx.of::<D>();
             ensure!(!has::<D>(&tx)?, "the ledger already has {}", D::NAME);
+            condition(&tx)?;
             D::write(&tx, &rows, now)?;
             ensure!(D::read(&tx)? == rows, "the imported {} differ", D::NAME);
             ledger_format::mark_as(&tx, floor, D::FORMAT, writes)

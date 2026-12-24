@@ -488,8 +488,8 @@ another release writes it. The numbers are in `components/store/src/ledger_forma
 | 9 | `NOTIFICATIONS` | Notification deliveries | 10 |
 | 10 | `PINS` | Pinned documents and their snapshots | 7 |
 | 11 | `CATALOG` | Catalog | 10 |
+| 12 | `INCIDENTS` | Incidents | 10 |
 | Provisional | `ACKNOWLEDGEMENTS` | Task acknowledgements | 9 |
-| Provisional | `INCIDENTS` | Incidents | 10 |
 | Provisional | `SESSIONS` | Sessions are actors | 7 |
 | Provisional | `NOTICES` | Notices of calls, commands, workflows, watches and approvals | 9 |
 | Provisional | `WATCHES` | Watches | 9 |
@@ -1415,11 +1415,11 @@ Where the actor checks it:
 | H9 | Paused | `queue::drain` | Rules | The same rule | `random_commands_decide_the_same_as_in_the_hub` |
 | H10 | Somebody edits the head or a row | `queue::drain` | Rules | The same rule | `random_commands_decide_the_same_as_in_the_hub` |
 | H11 | The head was requested and waits for its retry, or for its Machine | `queue::drain` | Rules | The same rule. The reason that sent the prompt back sets `awaits_target`; an arrival, a lasting refusal or an empty queue ends it | `random_commands_decide_the_same_as_in_the_hub`, `a_prompt_that_waits_for_its_machine_leaves_by_a_retry_only`, `the_wait_for_the_machine_lasts_until_an_arrival`, `an_actor_shows_what_it_waits_for` |
-| H12 | The row is being withdrawn or steered | `drain_decision` | Rules | `State::steered` holds the row for its operation. A withdrawal is one turn, so no row is held for it. A cancel of a steered prompt, or of one on its way, is remembered: it is dropped if it was certainly not delivered | `random_commands_decide_the_same_as_in_the_hub`, `a_row_that_is_steered_or_withdrawn_does_not_leave`, `a_cancelled_prompt_that_was_not_delivered_does_not_leave_again` |
-| H13 | A completion notice that belongs to the session that took over | `holds_notice` in `drain_decision` | Rules | `Context::TakenOver`: a notice that waits stays, everything else leaves. Moving it to the other session is Slice 5 (condition 5) | `notices_of_a_session_that_was_taken_over_stay`, `a_session_that_was_taken_over_keeps_its_notices_as_in_the_hub`, `a_notice_of_a_session_that_was_taken_over_waits` |
+| H12 | The row is being withdrawn or steered | `head_decision` | Rules | `State::steered` holds the row for its operation. A withdrawal is one turn, so no row is held for it. A cancel of a steered prompt, or of one on its way, is remembered: it is dropped if it was certainly not delivered | `random_commands_decide_the_same_as_in_the_hub`, `a_row_that_is_steered_or_withdrawn_does_not_leave`, `a_cancelled_prompt_that_was_not_delivered_does_not_leave_again` |
+| H13 | A completion notice that belongs to the session that took over | `holds_notice` in `head_decision` | Rules | `Context::TakenOver`: a notice that waits stays, everything else leaves. Moving it to the other session is Slice 5 (condition 5) | `notices_of_a_session_that_was_taken_over_stay`, `a_session_that_was_taken_over_keeps_its_notices_as_in_the_hub`, `a_notice_of_a_session_that_was_taken_over_waits` |
 | H14 | A context change is not applied, or its delivery is preparing or unknown | `session_context::allows_dispatch` | Rules | `Facts::context` | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, `an_open_context_change_lets_only_its_own_message_leave` |
 | H15 | Somebody edits the context, or the agent is being advanced | `context_allows_dispatch` | Rules | `Facts::context`; both become operations of the actor | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, `an_open_context_change_lets_only_its_own_message_leave` |
-| H16 | A second automatic restart after a failure (`claude-code`) | `automatic_restart::start_unasked` | Rules | The same rule | `random_commands_hold_automatic_restarts_as_in_the_hub` |
+| H16 | A second automatic restart after a failure (`claude-code`), also when a program sends or retries such a prompt | `automatic_restart::start_unasked`, `refuses_start`, `refuses_send_now` | Rules | The same rule. The owner is never held | `random_commands_hold_automatic_restarts_as_in_the_hub` |
 | H17 | The session closes | `wake_queued_call_notice`, `dispatch_superagent_once` | Rules | `Gate::trashed` is true from `Reserve` on, in the Trash, and while the session is deleted (`Close`) | `a_session_reserved_for_the_trash_sends_nothing`, `a_session_that_works_cannot_be_reserved` |
 | H18 | A scheduled draft is edited, steered or came due in the Trash | `fire_scheduled_draft_at` | Rules | The same rules. A timer that comes due in the Trash is refused; a restore makes it an ordinary draft, and a move that was given up wakes it | `random_commands_decide_the_same_as_in_the_hub`, `a_timer_missed_in_the_trash_sends_nothing` |
 | H19 | A draft of a transfer that has not ended | `activating_recovery_drafts` | Rules | `State::held_drafts`, as `transfer::touch_held` says | `a_restored_draft_waits_for_the_end_of_its_transfer`, `a_timer_waits_for_the_move_and_then_goes_off_in_one_session` |
@@ -1984,9 +1984,9 @@ the files that may contain such SQL.
 
 ### Moving the library
 
-Status: both switches are built and in `WRITES`. Nothing moves until a person asks
-for it. Then a start moves B, and A follows in the same start
-(`domains.md`, "Switching the library").
+Status: both switches have moved live on 2026-12-24, in one start. How that is asked
+for, the result, and who still names the old rows: `domains.md`, "Switching the
+library".
 
 `library` is one Rust actor for the Home. It moves in two switches, and both
 come before the first session becomes an actor.
@@ -2648,6 +2648,10 @@ ledger holds, therefore the host has to refuse it.
 
 #### Switching notification deliveries
 
+Moved on the live host on 2026-12-24 at 20:19 UTC, with b7891cec7, in 3 ms and without an
+error. No delivery was pending, so none was carried over: the move of a waiting push is
+proven by tests only.
+
 Only a command moves them. No start and no release does. The format is 9.
 
 1. **Reader.** A release with `readerSchema` 9 or more. It must be accepted, and the
@@ -2749,10 +2753,10 @@ overview, the digest, the performance query, the diagnostic log and Evals, and
 none of them acts. The push about a crash comes from the event itself, not from
 the row. The triage is in the digest's own file.
 
-- **Format** `INCIDENTS`. An older release would show old incidents as if they
-  were all. Built, and neither read nor written by a release yet. It gets its number
-  only with the common commit below: a rollback may select every release that reads
-  the format, and without that commit a start would lose incidents.
+- **Format** `INCIDENTS`, 12. An older release would show old incidents as if they
+  were all. A release that reads 12 has the common commit below: a rollback may select
+  each of them, and without that commit a start would lose incidents. No release writes
+  it yet, so the move answers `rollback_release_unverified`.
 - **The move** is a command, `matrix operator home-domains --domain incidents --to home`,
   with the steps of [the placement](domains.md#switching-the-placement). `--to main` is
   the way back at any time, with every incident since. It takes 7,700 rows with 2.5 MB
@@ -2767,22 +2771,27 @@ the row. The triage is in the digest's own file.
   `matrix_incident_writes_lost_total`. The event writer goes on. A lost recovery
   leaves the incident active until the session recovers again. While the main
   Store has the incidents, a failed write is repeated with the batch, as before.
-- **Moved sessions: a condition for this move.** Each start applies the last rows
-  of moved sessions (`moved_rows::catch_up`) before the Home is open, and would
-  pass over their incidents for good. So with `INCIDENTS` and `TRANSCRIPTS` both in use, the
-  ledger commit of a row also stores its incident. Not built. Until then the move is
-  refused once a transcript has moved, and a release with both formats in `WRITES` does
-  not compile. Whichever of the two is switched on second needs a release that does this:
-  - Recoveries go into the same commit, in the order of the rows.
-  - The write is known by session and event sequence and has the time of the event,
-    so the same row can come again.
+- **Moved sessions.** Each start applies the last rows of moved sessions
+  (`moved_rows::catch_up`) before the Home is open, and could not write their
+  incidents. So with incidents and transcripts both in the ledger, the commit of a
+  row also stores its incident (`runtime_incidents/with_rows.rs`). The two can move
+  in either order.
+  - The commit itself looks whether the ledger has the incidents, so a move of them
+    cannot come in between. The session's Machine is read from the main Store before
+    the commit, within 1 second or not at all.
+  - Recoveries go into the same commit, in the order of the rows. Only rows from the
+    stored position on count, so a repeated commit changes nothing.
   - An incident that fails for a reason of its own is rolled back alone, counted
     and logged, and the row is stored. If the whole commit fails, both come again.
-  - `Step::Incidents` then does nothing for a moved session. Until then an error in
-    the main Store keeps the position, and the rows are applied again.
+  - `Step::Incidents` then only notifies the owner. While the ledger cannot be read
+    it is an error, which keeps the position, and the rows are applied again.
   - The incidents move only when every moved session is caught up, that is, its
     `next_seq` is the position of the ledger. Before that the incident of a row can
-    be in neither place, and the import would miss it.
+    be in neither place. The commit of the move checks it and names the sessions that
+    are behind; the command can be repeated. A session that stays held therefore stops
+    this move until it is repaired or deleted.
+- **A recovery ends only incidents from before its own event**, in every place. It
+  can come again after a later crash of the same session, which is still open.
 - **One writer needs the row.** A broken usage event of a Machine is stored whole as
   an incident, and only then acknowledged, after which the Machine deletes it. The
   incident is the only copy. So this write still fails with the ledger, and the
@@ -2810,6 +2819,15 @@ the row. The triage is in the digest's own file.
 - Verified-by: `test:components/store/src/store/runtime_incidents/tests.rs::the_move_and_the_way_back_keep_every_incident`
 - Verified-by: `test:components/store/src/store/runtime_incidents/tests.rs::a_failing_ledger_costs_only_the_incident`
 - Verified-by: `test:components/store/src/store/runtime_incidents/tests.rs::a_ledger_that_hangs_holds_up_nobody_for_long`
+- Verified-by: `test:components/store/src/store/runtime_incidents/with_rows_tests.rs::a_commit_stores_the_incidents_of_its_rows_in_their_order`
+- Verified-by: `test:components/store/src/store/runtime_incidents/with_rows_tests.rs::an_incident_that_cannot_be_stored_costs_neither_its_row_nor_the_others`
+- Verified-by: `test:components/store/src/store/runtime_incidents/with_rows_tests.rs::a_refused_commit_leaves_no_incident`
+- Verified-by: `test:components/store/src/store/runtime_incidents/with_rows_tests.rs::the_incidents_wait_until_every_row_is_applied`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/with_incidents.rs::a_crash_before_the_notification_loses_no_incident`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/with_incidents.rs::a_crash_before_the_position_loses_no_incident`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/with_incidents.rs::the_transcript_can_move_after_the_incidents`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/with_incidents.rs::incidents_do_not_move_before_the_last_rows_are_applied`
+- Verified-by: `test:components/server-runtime/src/server/moved_rows_tests.rs::a_repeated_recovery_leaves_a_later_crash_open`
 - Verified-by: `test:components/server-runtime/src/server/persistence_tests.rs::transcripts_are_stored_while_the_home_of_incidents_is_missing`
 - Verified-by: `test:components/server-runtime/src/server/machine_events/usage_batch/tests.rs::broken_usage_waits_on_the_machine_until_its_incident_is_stored`
 
@@ -4671,6 +4689,11 @@ usage reading, neither by the poller nor by a person's Refresh, and no due reset
 - Every other state is read as before, also a blocked account with a native login.
   A reset that a person confirms by hand is not stopped either. Neither was part
   of the decision.
+- A due automatic reset also waits while the account is blocked, refused from its
+  location, refused for an unknown reason or in need of attention, by the same
+  rules. The usage view says so (`reset_notice`). It does not wait for a rate limit,
+  which is what a reset is for. An account has at most one schedule, so its release
+  sends at most one, under the usual spacing of the Provider.
 
 #### Moving auth
 

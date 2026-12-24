@@ -26,6 +26,7 @@ mod restored;
 mod returned_draft;
 mod trashed_move;
 mod turn;
+mod with_incidents;
 
 use std::path::Path;
 

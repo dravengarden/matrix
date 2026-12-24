@@ -210,13 +210,13 @@
     "log": []
   },
   "the account is location_unsupported": {
-    "resets": 1,
+    "resets": 0,
     "collections": 0,
-    "schedule": "gone",
-    "log": [
-      "scheduled started preflight: Scheduled reset attempt started",
-      "scheduled succeeded provider_response: reset"
-    ]
+    "schedule": {
+      "tried_again_after_s": 60,
+      "refusals": 0
+    },
+    "log": []
   },
   "the account is rate_limited": {
     "resets": 1,
@@ -237,30 +237,30 @@
     "log": []
   },
   "the account is blocked": {
-    "resets": 1,
+    "resets": 0,
     "collections": 0,
-    "schedule": "gone",
-    "log": [
-      "scheduled started preflight: Scheduled reset attempt started",
-      "scheduled succeeded provider_response: reset"
-    ]
+    "schedule": {
+      "tried_again_after_s": 60,
+      "refusals": 0
+    },
+    "log": []
   },
   "the account is unknown_refusal": {
-    "resets": 1,
+    "resets": 0,
     "collections": 0,
-    "schedule": "gone",
-    "log": [
-      "scheduled started preflight: Scheduled reset attempt started",
-      "scheduled succeeded provider_response: reset"
-    ]
+    "schedule": {
+      "tried_again_after_s": 60,
+      "refusals": 0
+    },
+    "log": []
   },
   "the account is needs_attention": {
-    "resets": 1,
+    "resets": 0,
     "collections": 0,
-    "schedule": "gone",
-    "log": [
-      "scheduled started preflight: Scheduled reset attempt started",
-      "scheduled succeeded provider_response: reset"
-    ]
+    "schedule": {
+      "tried_again_after_s": 60,
+      "refusals": 0
+    },
+    "log": []
   }
 }

@@ -156,6 +156,7 @@ mod read_reservations;
 pub use read_reservations::{ContentReads, ControlReads};
 mod restore;
 mod restored_resets;
+pub use restored_resets::ResetNotice;
 mod retired_ci;
 pub use restore::{
     AutomationTurnEvidence, RestoreHistory, RestoreIndexRow, RestoreTail, StartupSession,
@@ -506,7 +507,7 @@ struct PostgresStorage {
     artifacts: crate::artifacts::ArtifactStore,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RuntimeIncidentWrite {
     pub id: String,
     pub occurred_at_ms: i64,

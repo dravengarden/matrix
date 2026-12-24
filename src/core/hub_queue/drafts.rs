@@ -904,7 +904,7 @@ impl Hub {
             let original = &s.drafts[pos];
             // It may have been delivered, so no program starts with it.
             if self.refuses_draft(s, original, &trigger, || false) {
-                return Err(automatic_restart::DRAFT_HELD);
+                return Err(automatic_restart::PROMPT_KEPT);
             }
             let had_scheduled = original.schedule.is_some();
             let new_row = QueuedMessage {
@@ -1143,7 +1143,7 @@ impl Hub {
             } else if self.refuses_draft(s, &s.drafts[pos], &trigger, || {
                 self.draft_leaves(session_id, s, effective_cmid.as_deref(), front, wired)
             }) {
-                error_msg = Some(automatic_restart::DRAFT_HELD);
+                error_msg = Some(automatic_restart::PROMPT_KEPT);
                 false
             } else {
                 s.deferred_scheduled_drafts.retain(|d| d != id);

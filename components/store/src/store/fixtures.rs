@@ -494,6 +494,20 @@ impl TranscriptHome {
         assert!(self.step(id, step).await);
     }
 
+    /// The commit of `append`, for a caller that stores it.
+    pub async fn commit_of(
+        &self,
+        id: &str,
+        events: Vec<crate::model::Envelope>,
+    ) -> crate::transcript::record::Commit {
+        let step = crate::transcript::writer::Decided {
+            events,
+            ..Default::default()
+        };
+        let (mut writer, _) = self.decided(id, step).await;
+        writer.prepare(now_ms()).unwrap()
+    }
+
     /// The same for a freeze or a Clear. False if it was done before.
     pub async fn change(&self, id: &str, change: crate::transcript::writer::Change) -> bool {
         let step = crate::transcript::writer::Decided {
@@ -504,6 +518,21 @@ impl TranscriptHome {
     }
 
     async fn step(&self, id: &str, step: crate::transcript::writer::Decided) -> bool {
+        let (mut writer, new) = self.decided(id, step).await;
+        while let Some(commit) = writer.prepare(now_ms()) {
+            crate::transcript::sqlite::store(&self.ledger, std::sync::Arc::new(commit))
+                .await
+                .unwrap();
+            writer.settled();
+        }
+        new
+    }
+
+    async fn decided(
+        &self,
+        id: &str,
+        step: crate::transcript::writer::Decided,
+    ) -> (crate::transcript::writer::TranscriptWriter, bool) {
         use crate::transcript::sqlite;
         use crate::transcript::writer::{TranscriptWriter, WriterPolicy};
         let (ledger, session) = (self.ledger.clone(), id.to_owned());
@@ -513,13 +542,18 @@ impl TranscriptHome {
         writer.open(id, stored.unwrap()).unwrap();
         let new = writer.decided(id, step, now_ms(), |_| None).unwrap();
         writer.flush();
-        while let Some(commit) = writer.prepare(now_ms()) {
-            sqlite::store(&self.ledger, std::sync::Arc::new(commit))
-                .await
-                .unwrap();
-            writer.settled();
-        }
-        new
+        (writer, new)
+    }
+
+    /// Move the incidents of `store` into this ledger.
+    pub async fn take_incidents(&self, store: &Store) -> anyhow::Result<()> {
+        let floor = self.dir.path().join("incidents.json");
+        let reader = crate::ledger_format::INCIDENTS;
+        let text = format!(r#"{{"schema":1,"readerSchema":{reader}}}"#);
+        std::fs::write(&floor, text).unwrap();
+        store
+            .move_incidents_for_test(&self.path(), &self.ledger, &floor)
+            .await
     }
 
     /// The first two columns of a query of the ledger, as text.

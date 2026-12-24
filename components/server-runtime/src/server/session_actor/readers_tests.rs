@@ -76,7 +76,7 @@ const OWN: &[(&str, Why, &str)] = &[
     ("src/core/hub_queue.rs", Slot, "gate"),
     ("src/core/hub_queue.rs", Refuses, "drain_head_inner remove_queued remove_queued_by_cmid edit_queued clear_queue promote_queued queued_to_draft reserve_steer_source commit_steer_reservation set_queue_editing_with_token reorder_queue reorder_drafts"),
     ("src/core/hub_queue.rs", Within, "queue_facts drain_decision requeue_dispatch_inner take_due_deferred_drafts"),
-    ("src/core/hub_queue/automatic_restart.rs", Within, "only_unasked_rows queue_row lift_hold"),
+    ("src/core/hub_queue/automatic_restart.rs", Within, "only_unasked_rows queue_row lift_hold refuses_send_now"),
     ("src/core/hub_queue/draft_transfers.rs", Refuses, "with_restored_draft reserve_draft_for_transfer stage_atomic_draft_removal stage_atomic_draft_restore snapshot_for_staged_transfer"),
     ("src/core/hub_queue/draft_transfers.rs", Within, "drop commit_durable_draft_transfer"),
     ("src/core/hub_queue/drafts.rs", Refuses, "add_draft_with_origin schedule_draft unschedule_draft fire_scheduled_draft_at edit_draft remove_draft_if_unchanged remove_draft move_draft clear_drafts reserve_recovery_draft_activation activate_draft_with_front activate_all_drafts"),
