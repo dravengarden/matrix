@@ -114,7 +114,8 @@ async fn browser(store: &Store, rng: &mut StdRng, step: usize) -> Result<String>
     let hash = ["h", "other"][usize::from(rng.gen_bool(0.2))];
     let request = format!("r{}", rng.gen_range(0..2));
     let by = (operation.as_str(), hash);
-    let now = 1_000 + step as i64;
+    // The actor takes the time of the clock, and old receipts go by it.
+    let now = chrono::Utc::now().timestamp_millis();
     let revision = known.as_ref().map_or(1, |browser| browser.revision) + u64::from(wrong);
     let answer = match kind {
         0..=2 => {
