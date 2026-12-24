@@ -15,6 +15,12 @@ static IN_FLIGHT: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> =
 
 static POLICY_WRITES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// No queue can be held for an interrupting message while the result lives.
+#[cfg(test)]
+pub(super) async fn stall_holds() -> tokio::sync::MutexGuard<'static, ()> {
+    POLICY_WRITES.lock().await
+}
+
 fn policy_key(session: &str) -> String {
     format!(
         "{}{session}",
@@ -303,7 +309,7 @@ pub async fn release(
     }
 }
 
-async fn interrupt_once(
+pub(super) async fn interrupt_once(
     state: &AppState,
     session: &str,
     caller: &crate::prompt_origin::RequestCaller,
@@ -336,6 +342,13 @@ async fn interrupt_once(
     }
     if let Err(reason) = holds::hold(state, session, operation).await {
         return refuse(reason);
+    }
+    // The account can be refused during that write. From here to the
+    // cancellation nothing is awaited.
+    if let Some(reason) = super::provider_accounts::controls::claude_hold(&state.accounts, session)
+    {
+        holds::release(state, session, operation).await;
+        return refuse(&reason);
     }
     let effect = {
         let fences = state.plugin_lifecycle_fences.read();
