@@ -483,7 +483,11 @@ enum Stop {
     AfterSession,
 }
 
-fn random_mutation(random: &mut StdRng, drafts: &[DraftDocument], n: usize) -> DraftMutation {
+pub(super) fn random_mutation(
+    random: &mut StdRng,
+    drafts: &[DraftDocument],
+    n: usize,
+) -> DraftMutation {
     let folders = ["a0", "a1", "trashed", "b0", "shared", "unknown"];
     let known = drafts.choose(random).cloned();
     let mut parent = || match random.gen_range(0..4) {

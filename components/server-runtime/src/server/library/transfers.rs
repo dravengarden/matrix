@@ -446,6 +446,8 @@ async fn settle_these<F: Future<Output = Result<rows::Reply>>>(
             commit: record.answer == Answer::Moved,
         };
         library(end).await?;
+        #[cfg(test)]
+        crate::store::preferences::faults::hit("after the library ended")?;
     }
     for (session, transfer, _) in open(store).await? {
         if only.is_some_and(|only| only != session) {
