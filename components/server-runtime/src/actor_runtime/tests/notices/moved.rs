@@ -171,7 +171,7 @@ async fn open_watches_go_on() -> Result<()> {
     for n in 0..2 {
         for sender in ["s", "a"] {
             let actor = format!("notices:{sender}");
-            give_to(&host, &actor, &format!("resume/{n}"), &resume).await?;
+            give_to(&host, &actor, &format!("resume/{sender}/{n}"), &resume).await?;
         }
         settle(&host).await?;
         assert_eq!(count(&host), 2, "the open ones");

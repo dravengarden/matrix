@@ -75,7 +75,7 @@ fn left(rng: &mut StdRng, n: usize, now: i64) -> Left {
     let mut versions = vec![record];
     let mut go = |to: State| {
         let mut next = managed_call_in(versions.last().unwrap(), to, at);
-        if to == State::Running && next.child_cursor.is_none() && n % 7 != 0 {
+        if to == State::Running && next.child_cursor.is_none() && n % 5 != 0 {
             next.child_cursor = Some(0);
         }
         if to == State::Running {
