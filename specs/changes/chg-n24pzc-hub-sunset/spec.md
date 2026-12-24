@@ -3498,7 +3498,7 @@ nobody asks this row whether a person may sign in or is disabled.
 | A confirmation reads the sign-in and writes the approval (`portolan.rs`) | It holds the gate of the user shared, from the read to the commit in the main Store. Whatever revokes or disables takes the gate alone, before its commit. So nothing is approved with a sign-in whose revocation was answered. A confirmation that gets no gate in 5 s is refused; a revocation is never given up for it |
 | Deleting a user removes sign-ins and sets `owner_user_id` to empty | First auth, then the main row, with the note that experiments already use. A crash between them leaves a name without a sign-in, and the start finishes it |
 | Removing a push subscription writes the Portolan outbox | The outbox row is written as "owed" in `auth.sqlite3` and handed over later |
-| Adding a user | First the row with the name, then auth. A crash leaves a name that cannot sign in; the next try takes it over |
+| Adding a user | First the row with the name, then auth. A crash leaves a name that cannot sign in; the next user of that name replaces the row and does not get what the old one owned |
 
 A second process cannot take the gate. No command of the CLI writes these tables
 today, and none may be added.
@@ -3509,6 +3509,10 @@ today, and none may be added.
 2. `auth.sqlite3` with its schema, import and comparison, on made-up data only. File
    mode 0600, WAL, `synchronous=FULL` and foreign keys on. It takes part in
    "Recognising a restore". Built in `store/auth/file.rs`; nothing calls it yet.
+   The statements choose their database in `store/auth/place.rs`. The recorded
+   answers are the same from the file, with poisoned rows left behind. Still on the
+   main Store, so before the switch: the push subscriptions with their
+   preferences, and the confirmation in `portolan.rs` with its gate.
 3. A backup of its own and a restore drill. Before that, no switch.
 4. A release that reads the file. It serves the main tables. Then the host's floor.
 5. The move, at a start and at the request of the owner. No request is served

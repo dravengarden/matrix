@@ -480,6 +480,7 @@ pub struct Store {
     acknowledgements: std::sync::Arc<task_notifications::acknowledgements::Acknowledgements>,
     incidents: std::sync::Arc<runtime_incidents::Incidents>,
     moved: std::sync::Arc<ledger_place::Places>,
+    auth: std::sync::Arc<auth::place::AuthPlace>,
 }
 
 /// How long a storage gauge observation is reused. Counting every event row
@@ -1042,8 +1043,18 @@ macro_rules! dispatch_storage {
         }
     };
 }
+/// The same for the auth rows, which can be in a file of their own.
+macro_rules! dispatch_auth {
+    ($store:expr, $method:ident($($argument:expr),* $(,)?)) => {
+        match $store.auth_rows()? {
+            StorageBackend::Postgres(backend) => backend.$method($($argument),*).await,
+            StorageBackend::Sqlite(backend) => backend.$method($($argument),*).await,
+        }
+    };
+}
 mod auth;
 pub use auth::file as auth_file;
+pub use auth::place::AuthUnavailable;
 pub mod cardea_v4;
 pub mod library;
 pub mod machines;
@@ -1610,12 +1621,6 @@ impl Store {
 
     pub async fn purge_provider_usage(&self, retention_days: i32) -> Result<u64> {
         dispatch_storage!(self, purge_provider_usage(retention_days))
-    }
-}
-
-impl Store {
-    async fn delete_main_user(&self, id: &str) -> Result<()> {
-        dispatch_storage!(self, delete_user(id))
     }
 }
 

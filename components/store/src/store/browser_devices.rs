@@ -25,7 +25,7 @@ impl Store {
                 .await?
             };
         }
-        Ok(match &self.backend {
+        Ok(match self.auth_rows()? {
             StorageBackend::Postgres(db) => read!(db),
             StorageBackend::Sqlite(db) => read!(db),
         })
@@ -61,7 +61,7 @@ impl Store {
                 sql::commit(tx).await?;
             }};
         }
-        match &self.backend {
+        match self.auth_rows()? {
             StorageBackend::Postgres(db) => bind!(db),
             StorageBackend::Sqlite(db) => bind!(db),
         }

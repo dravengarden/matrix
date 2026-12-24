@@ -937,6 +937,30 @@ parts!(
     sessions, admission, oidc, tokens, devices, passkeys, users, clients, push
 );
 
+/// The same answers from `auth.sqlite3`. The rows left behind are poisoned, so an
+/// answer from them would show.
+#[tokio::test]
+async fn sign_ins_are_answered_from_their_own_file_as_recorded() {
+    // Push subscriptions still use the main Store, see "Moving auth".
+    for part in PARTS.iter().filter(|part| **part != "push") {
+        let root = tempfile::tempdir().unwrap();
+        let main = root.path().join("matrix.sqlite3");
+        let url = format!("sqlite://{}", main.display());
+        let mut book = Book::open(&url, root.path()).await;
+        super::auth::place::move_for_test(&book.store, &main).await;
+        for poison in [
+            "DROP TRIGGER users_moved_update",
+            "UPDATE users SET password_hash='poison', disabled_at_ms=1, last_step_up_at_ms=1",
+            "INSERT INTO cardea_operation_capacity VALUES(1,4096)
+             ON CONFLICT DO UPDATE SET retained=4096",
+        ] {
+            let _ = book.store.execute_for_test(poison).await;
+        }
+        play(part, &mut book).await;
+        compare(part, &Value::Array(book.steps));
+    }
+}
+
 async fn decisions() -> Value {
     let mut all = serde_json::Map::new();
     for part in PARTS {

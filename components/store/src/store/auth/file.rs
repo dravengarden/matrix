@@ -87,6 +87,8 @@ pub enum Lost {
     Unmarked,
     /// Whether it was restored cannot be told.
     UnknownOrigin,
+    /// The main Store does not say whether they moved.
+    UnknownMark,
 }
 
 impl Lost {
@@ -101,6 +103,7 @@ impl Lost {
             Self::OtherMove => "other_move",
             Self::Unmarked => "unmarked",
             Self::UnknownOrigin => "unknown_origin",
+            Self::UnknownMark => "unknown_mark",
         }
     }
 }
@@ -183,6 +186,10 @@ impl<'a> AuthFile<'a> {
             origins,
             reached: &|_| {},
         }
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        &self.path
     }
 
     #[cfg(test)]

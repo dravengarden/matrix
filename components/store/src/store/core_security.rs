@@ -26,13 +26,13 @@ pub enum HandoffPoint {
 
 macro_rules! query_core {
     ($store:expr, $query:expr, execute) => {
-        match &$store.backend {
+        match $store.auth_rows()? {
             StorageBackend::Postgres(db) => $query.execute(&db.pool).await?.rows_affected(),
             StorageBackend::Sqlite(db) => $query.execute(&db.pool).await?.rows_affected(),
         }
     };
     ($store:expr, $query:expr, $method:ident) => {
-        match &$store.backend {
+        match $store.auth_rows()? {
             StorageBackend::Postgres(db) => $query.$method(&db.pool).await?,
             StorageBackend::Sqlite(db) => $query.$method(&db.pool).await?,
         }
