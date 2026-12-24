@@ -788,6 +788,7 @@
 ["W2-test","components/server/src/preference_http_tests.rs",{"cowboy":1,"cowboy.example":1}]
 ["W2-core","components/server/src/server.rs",{"Cowboy":1,"cowboy":2,"cowboy-controller":1,"cowboy-server-runtime":1}]
 ["W2-core","components/server/src/server/blueprints.rs",{"cowboy":8}]
+["W2-test","components/server/src/server/session_marks_tests.rs",{"cowboy":1}]
 ["W2-test","components/server/src/session_task_stop_tests.rs",{"COWBOY_TEST_POSTGRES_URL":1}]
 ["W2-test","components/server/tests/connection_probe.rs",{"CARGO_BIN_EXE_cowboy-controller":1,"COWBOY_PUBLIC_ORIGIN":1,"cowboy-browser-proof-v1":1,"cowboy-sync-v1":1,"cowboy.example":5,"cowboy_admin_setup":1,"cowboy_user":1,"x-cowboy-browser-proof":3}]
 ["W2-test","components/server/tests/controller_lifecycle.rs",{"CARGO_BIN_EXE_cowboy-controller":2,"COWBOY_PUBLIC_ORIGIN":1,"cowboy-browser-proof-v1":1,"cowboy.example":1,"cowboy_admin_setup":1,"cowboy_user":2,"x-cowboy-browser-proof":1}]

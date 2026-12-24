@@ -1121,6 +1121,7 @@
     "call:retire_legacy_card_rows": 1,
     "call:set_artifacts": 1,
     "call:set_residency_store": 1,
+    "call:settle_session_marks": 1,
     "call:update_pending": 1,
     "call:withdraw_unclaimed_peer_reminder": 1
   },
@@ -1131,6 +1132,7 @@
     "call:observe_origin": 1,
     "call:restore_clear": 1,
     "call:restore_pause": 1,
+    "call:settle_session_marks": 1,
     "call:settle_transcript_marks": 1
   },
   "components/server-runtime/src/server/startup_restore/residency.rs": {
@@ -1145,7 +1147,10 @@
     "setting:SESSION_SOL_DELEGATION_DELIVERY_PREFIX": 1,
     "setting:SESSION_STARTUP_CLEANUP_PREFIX": 1,
     "setting:SESSION_STARTUP_HISTORY_PREFIX": 1,
-    "setting:SESSION_STEER_RESERVATIONS_PREFIX": 1
+    "setting:SESSION_STEER_RESERVATIONS_PREFIX": 1,
+    "setting:SESSION_SUBAGENT_PARENT_PREFIX": 1,
+    "setting:SESSION_SWARM_IDENTITY_PREFIX": 1,
+    "setting:SESSION_WORKFLOW_AGENT_IDENTITY_PREFIX": 1
   },
   "components/server-runtime/src/server/startup_tasks.rs": {
     "call:cancel_retired_resets": 1,
@@ -2042,6 +2047,12 @@
     "sql:insert_into:settings": 4,
     "sql:update:session_duplicate_receipts": 4,
     "sql:update:sessions": 10
+  },
+  "components/store/src/store/session_marks.rs": {
+    "call:mark_session": 3,
+    "call:settle_move": 2,
+    "sql:delete_from:settings": 1,
+    "sql:insert_into:settings": 2
   },
   "components/store/src/store/session_metadata.rs": {
     "call:apply_session_metadata_batch": 2,
