@@ -124,7 +124,7 @@ async fn change(store: &Store, home: &Arc<HomeAdmissionHttpService>, round: usiz
     actors.give::<TaskActor>("a-bg0", task).await.unwrap();
     let step = match round {
         0 => Step::Runs {
-            incarnation: "first".into(),
+            incarnation: "run-a-w".into(),
         },
         _ => Step::Cancel { plan: false },
     };
