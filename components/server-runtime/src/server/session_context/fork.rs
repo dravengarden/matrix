@@ -5,7 +5,8 @@ mod admission;
 mod btw;
 pub use btw::promote_btw;
 
-use self::admission::{admit_point, source_worktree_has_writers};
+pub(in crate::server) use self::admission::admit_point;
+use self::admission::source_worktree_has_writers;
 use super::*;
 
 mod copy_creation;
@@ -771,7 +772,7 @@ async fn finish_native_fork(
     apply_overrides(state, destination, overrides, caller.is_person())?;
     super::super::sol_delegation::delivery::copy_for_native_fork(state, id, destination).await?;
     state.hub.place_fork(id, destination, actor)?;
-    state.hub.copy_drafts_for_fork(id, destination, caller);
+    state.hub.copy_drafts_for_fork(id, destination, caller)?;
     lineage::flush_store_barrier(state, &[id, destination]).await.map_err(|error| {
         format!(
             "The new session {destination} was created but durable persistence did not finish ({error}); retry with the same operation"
@@ -1389,7 +1390,7 @@ async fn preflight_duplicate_source(
     Ok(())
 }
 
-fn finish_duplicate_session(
+pub(in crate::server) fn finish_duplicate_session(
     state: &AppState,
     auth: &AuthenticatedProductRequest,
     id: &str,
@@ -1413,7 +1414,7 @@ fn finish_duplicate_session(
     if selection.inherit_settings {
         state
             .hub
-            .copy_drafts_for_fork(id, destination, &auth.caller);
+            .copy_drafts_for_fork(id, destination, &auth.caller)?;
     }
     state.hub.place_copy(id, destination, actor)
 }

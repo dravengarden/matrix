@@ -214,7 +214,7 @@ pub fn told(answer: Answer) -> Result<Option<NoticeState>> {
             reason: Refusal::Deleted,
         } => NoticeState::Withdrawn,
         Answer::Refused {
-            reason: Refusal::Reserved,
+            reason: Refusal::Reserved | Refusal::Full,
         } => return Ok(None),
         other => return Err(unexpected("tell", Some(other))),
     }))

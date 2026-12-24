@@ -6,6 +6,23 @@ use std::borrow::Cow;
 use super::*;
 use crate::prompt_origin::{DeliveryOrigin, RequestCaller, compute_dispatch_origin};
 
+const PREFIX: &str = "cowboy-retry:";
+/// Ends the ID of a retry of a prompt that nobody asked for.
+pub(super) const BY_PROGRAM: &str = ":automatic";
+pub(super) const BY_PERSON: &str = ":of-automatic";
+
+fn marked(cmid: &str, mark: &str) -> bool {
+    cmid.starts_with(PREFIX) && cmid.split(':').any(|part| part == &mark[1..])
+}
+
+pub(super) fn by_program(cmid: &str) -> bool {
+    marked(cmid, BY_PROGRAM)
+}
+
+pub(super) fn of_unasked(cmid: &str) -> bool {
+    by_program(cmid) || marked(cmid, BY_PERSON)
+}
+
 /// What a retry of the last turn has to do.
 pub enum Retry {
     Nothing,
@@ -52,7 +69,7 @@ impl Hub {
                 origin,
             } => {
                 let trigger = DeliveryOrigin::from_caller(caller);
-                let _ = self.force_submit_with_provenance(
+                let admission = self.force_submit_with_provenance(
                     session_id,
                     text,
                     content,
@@ -61,6 +78,9 @@ impl Hub {
                     origin,
                     trigger,
                 );
+                if admission == PromptAdmission::Rejected {
+                    return;
+                }
                 self.drain_head(session_id, true, true, Some(caller));
             }
         }
@@ -120,7 +140,10 @@ impl Hub {
                     })
             });
             let dispatch_origin = compute_dispatch_origin(original_origin.as_ref(), Some(&trigger));
-            let base_cmid = format!("cowboy-retry:{session_id}:{last_user_seq}");
+            let base_cmid = {
+                let mark = self.retry_mark(s, echoed_cmid.as_deref(), caller);
+                format!("{PREFIX}{session_id}:{last_user_seq}{mark}")
+            };
             let retry_cmid = if s
                 .dispatched_origins
                 .get(&base_cmid)

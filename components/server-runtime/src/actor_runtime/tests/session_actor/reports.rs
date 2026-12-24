@@ -3,7 +3,10 @@ use tokio::sync::{mpsc, watch};
 
 use super::*;
 use crate::{
-    core::{DispatchReq, Hub, RESTART_DETAIL, SessionOrigin, SessionRegistration, Status as Seen},
+    core::{
+        DispatchReq, Hub, RESTART_DETAIL, SessionMark, SessionOrigin, SessionRegistration,
+        Status as Seen,
+    },
     provider_account::ProviderAccountId,
     runtime_router::RuntimeRouter,
     server::session_actor::{
@@ -42,6 +45,7 @@ fn hub(sessions: &[&str]) -> (Hub, mpsc::Receiver<DispatchReq>) {
             owner_username: None,
         });
         hub.set_status(id, Seen::Running, None);
+        hub.mark_session(id, SessionMark::Moved);
     }
     (hub, rx)
 }
@@ -58,6 +62,7 @@ fn begin() -> Command {
     Command::Begin {
         identity: Identity::default(),
         status: Status::Running,
+        settings: Settings::default(),
     }
 }
 
@@ -148,7 +153,18 @@ async fn the_next_prompt_leaves_when_the_hub_sees_the_turn_end() -> Result<()> {
         give(&host, "request/begin", &begin()).await?;
         let epoch = sent(give(&host, "client/a", &submit("a", "a", "a")).await?).unwrap();
         give(&host, "client/b", &submit("b", "b", "b")).await?;
-        give(&host, "worker/1", &command(Rule::Delivered { epoch }, None)).await?;
+        give(
+            &host,
+            "worker/1",
+            &command(
+                Rule::Delivered {
+                    epoch,
+                    from_seq: None,
+                },
+                None,
+            ),
+        )
+        .await?;
         let heard = reports(&host, &hub);
         hub.set_status(S, Seen::Busy, None);
         hub.note_turn_started(S, "t");
@@ -336,7 +352,10 @@ async fn reports_lost_with_the_process_are_made_up_for_after_the_start() -> Resu
         let epoch = sent(give(&host, "client/a", &submit("a", "a", "a")).await?).unwrap();
         give(&host, "client/b", &submit("b", "b", "b")).await?;
         let word = match heard {
-            Some(true) => Some(Rule::Delivered { epoch }),
+            Some(true) => Some(Rule::Delivered {
+                epoch,
+                from_seq: None,
+            }),
             Some(false) => Some(Rule::Unconfirmed { epoch }),
             // The lane still decides, and nothing else may.
             None => None,
@@ -456,7 +475,9 @@ async fn a_deleted_session_leaves_nothing_behind() -> Result<()> {
     let heard = reports(&host, &hub);
     hub.set_status(S, Seen::Running, None);
     assert!(hub.is_actor_session(S));
-    assert!(hub.delete_session(S));
+    // Only the way of a deletion that brings it back first deletes its rows.
+    assert!(!hub.delete_session(S) && hub.is_actor_session(S));
+    assert!(hub.detach_session(S));
     assert_eq!(hub.actor_sessions(), ["s2"]);
     let (_stop, stopped) = watch::channel(false);
     let task = tokio::spawn(heard.run(stopped));
@@ -466,6 +487,31 @@ async fn a_deleted_session_leaves_nothing_behind() -> Result<()> {
     assert_eq!(hub.actor_sessions(), ["s2"]);
     task.abort();
     let _ = task.await;
+    host.shutdown().await?;
+    Ok(())
+}
+
+/// Until the main Store says that the session has moved, a restart may give it
+/// back to the Hub, and a prompt that has left would leave again.
+#[tokio::test]
+async fn an_actor_takes_no_command_before_its_move_is_over() -> Result<()> {
+    let dir = tempdir()?;
+    let (hub, _rx) = hub(&[S]);
+    let host = shown(dir.path(), &hub).await?;
+    give(&host, "request/begin", &begin()).await?;
+    let before = state(&host);
+    for mark in [
+        SessionMark::Moving,
+        SessionMark::Unavailable("held".to_owned()),
+    ] {
+        hub.mark_session(S, mark);
+        assert!(give(&host, "wake", &wakeup()).await.is_err());
+        assert_eq!(state(&host), before);
+    }
+    hub.unmark_session(S);
+    assert!(give(&host, "wake", &wakeup()).await.is_err());
+    hub.mark_session(S, SessionMark::Moved);
+    assert!(sent(give(&host, "wake", &wakeup()).await?).is_some());
     host.shutdown().await?;
     Ok(())
 }

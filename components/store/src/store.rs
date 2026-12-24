@@ -116,7 +116,10 @@ pub mod reader_floor;
 pub mod session_active_spec;
 pub mod session_agents;
 pub mod session_dimensions;
+pub mod session_export;
+pub mod session_fence;
 pub mod session_lineage;
+pub mod session_marks;
 mod session_metadata;
 pub mod session_mutation;
 pub mod session_pinned_docs;
@@ -153,6 +156,7 @@ mod read_reservations;
 pub use read_reservations::{ContentReads, ControlReads};
 mod restore;
 mod restored_resets;
+pub use restored_resets::ResetNotice;
 mod retired_ci;
 pub use restore::{
     AutomationTurnEvidence, RestoreHistory, RestoreIndexRow, RestoreTail, StartupSession,

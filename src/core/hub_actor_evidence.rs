@@ -50,15 +50,15 @@ fn origin(from: &DeliveryOrigin) -> Origin {
     }
 }
 
-fn kind(cmid: Option<&str>) -> Kind {
+/// What a prompt with this message ID is.
+#[must_use]
+pub fn prompt_kind(cmid: Option<&str>) -> Kind {
     let Some(cmid) = cmid else {
         return Kind::Prompt;
     };
     if cmid.starts_with(crate::superagent::PROMPT_PREFIX) {
         Kind::Supervised
-    } else if cmid.starts_with(crate::agent_model::WAKEUP_PREFIX)
-        || cmid.starts_with(crate::agent_model::SCHED_PREFIX)
-    {
+    } else if super::hub_queue::is_timer(cmid) {
         Kind::Timer
     } else if crate::agent_model::is_runtime_reserved_notice_cmid(cmid) {
         Kind::Notice
@@ -182,7 +182,10 @@ impl Hub {
             self.own_slot(session_id, way.epoch);
             self.report_to_actor(ActorReport {
                 session: session_id.to_owned(),
-                rule: Command::Delivered { epoch: way.epoch },
+                rule: Command::Delivered {
+                    epoch: way.epoch,
+                    from_seq: None,
+                },
                 generation: Some(way.generation),
                 quiet: true,
                 late: None,
@@ -338,12 +341,13 @@ impl Hub {
                 new: New {
                     id: prompt.attempt.clone(),
                     cmid: own.map(str::to_owned),
-                    kind: kind(own),
+                    kind: prompt_kind(own),
                     text: if empty { Text::Empty } else { Text::Given },
                 },
                 origin: prompt.origin.as_ref().map(origin),
                 by: prompt.initiator.as_ref().map(origin),
                 parked,
+                stored: None,
             },
             text,
             content,
@@ -474,7 +478,13 @@ impl Hub {
         let epoch = way.epoch;
         if found {
             // It arrived, and its turn is over.
-            report(Command::Delivered { epoch }, None);
+            report(
+                Command::Delivered {
+                    epoch,
+                    from_seq: None,
+                },
+                None,
+            );
             let over = Command::Over { epoch: Some(epoch) };
             report(over, Some(stored));
         } else {

@@ -36,6 +36,9 @@ pub(crate) const KIND: &str = "session.prompt";
 pub(crate) const DROPPED: &str = "dropped";
 /// In the result as well; absent means yes, if the reason passes.
 pub(crate) const KEEPS_REQUEST: &str = "keeps_request";
+/// In the result of a prompt that was sent: the first row of the transcript that
+/// can belong to it.
+pub(crate) const FROM_SEQ: &str = "from_seq";
 
 /// The payload of the effect [`KIND`].
 #[derive(Debug, Serialize, Deserialize)]
@@ -153,7 +156,7 @@ impl Prompts {
         runtime.is_some_and(|runtime| runtime.withdraw_unsent_prompt(session, command))
     }
 
-    fn reply(&self, session: &str, end: ActorPromptEnd) -> Result<EffectReply> {
+    fn reply(&self, (session, from_seq): (&str, u64), end: ActorPromptEnd) -> Result<EffectReply> {
         match end {
             // It may be on its way since then.
             ActorPromptEnd::Returned { reason, .. } if reason.contains(ATTEMPT_TAKEN) => {
@@ -162,7 +165,7 @@ impl Prompts {
             ActorPromptEnd::Delivered => Ok(EffectReply {
                 outcome: EffectOutcome::Applied,
                 actual_minor: 0,
-                result: Value::Null,
+                result: json!({FROM_SEQ: from_seq}),
             }),
             ActorPromptEnd::Returned {
                 reason,
@@ -182,17 +185,17 @@ impl Prompts {
     /// Wait for the end of a prompt that the Machine's connection has.
     async fn carried(
         &self,
-        session: &str,
+        prompt: (&str, u64),
         command: &str,
         wait: &mut ActorPromptWait,
         until: Instant,
     ) -> Result<EffectReply> {
         let mut shutdown = self.state.shutdown.clone();
-        let mut stopping = false;
+        let (session, mut stopping) = (prompt.0, false);
         loop {
             let late = tokio::select! {
                 biased;
-                end = &mut wait.end => return self.reply(session, end?),
+                end = &mut wait.end => return self.reply(prompt, end?),
                 _ = shutdown.wait_for(|stop| *stop), if !stopping => false,
                 () = sleep_until(until) => true,
             };
@@ -205,7 +208,7 @@ impl Prompts {
                 };
                 // The Hub forgets it as well, with the echo it would expect.
                 (self.state.hub).end_actor_prompt(session, Of::Command(command), end.clone());
-                return self.reply(session, end);
+                return self.reply(prompt, end);
             }
             ensure!(!late, "the Machine did not answer");
             stopping = true;
@@ -260,15 +263,18 @@ impl Prompts {
             Ok(begun) => begun,
             Err(reason) => return Ok(not_offered(reason)),
         };
+        // The session takes no other prompt now, and the turn before it is over.
+        let from_seq = self.state.hub.last_event_seq(&session);
+        let prompt = (session.as_str(), from_seq.map_or(0, |last| last + 1));
         let admitted = background_jobs::dispatch_one(Arc::clone(&self.state), request);
         let admitted = timeout_at(until, admitted).await;
         // As in the dispatcher, what waits in the connection has no place.
         drop(place);
         if let Ok(end) = wait.end.try_recv() {
-            return self.reply(&session, end);
+            return self.reply(prompt, end);
         }
         match wait.command() {
-            Some(command) => self.carried(&session, &command, &mut wait, until).await,
+            Some(command) => self.carried(prompt, &command, &mut wait, until).await,
             // The dispatcher says how every prompt ended that it let go of.
             None if admitted.is_ok() => bail!("the dispatcher lost the prompt"),
             None => {
@@ -278,7 +284,7 @@ impl Prompts {
                     passes: true,
                 };
                 (self.state.hub).end_actor_prompt(&session, Of::Uncarried, end.clone());
-                self.reply(&session, end)
+                self.reply(prompt, end)
             }
         }
     }

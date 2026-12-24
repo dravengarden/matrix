@@ -102,7 +102,7 @@ The in-memory request ledger of `external_intake` becomes `seen_ops` (Stage 10).
 
 | Keys | Target | Stage |
 | --- | --- | --- |
-| `session_in_flight_prompts`, `session_steer_reservations`, `session_delivery_hold`, `session_delivery_policy`, `session_held_sends`, `session_queue_paused`, `session_failure_hold`, `session_stop_asked`, `session_timer_restart`, `session_cancelled_prompts`, `session_removed_prompts`, `session_resource_wait`, `session_uncertain_effect_ack`, `session_owner_turn_lost`, `session_turn_budget`, `session_turn_grants`, `session_pending_undelivered_notices`, `session_output_pause` | `session` turn state | 7 |
+| `session_in_flight_prompts`, `session_steer_reservations`, `session_delivery_hold`, `session_delivery_policy`, `session_held_sends`, `session_queue_paused`, `session_failure_hold`, `session_stop_asked`, `session_timer_restart`, `session_cancelled_prompts`, `session_removed_prompts`, `session_resource_wait`, `session_uncertain_effect_ack`, `session_owner_turn_lost`, `session_turn_budget`, `session_turn_grants`, `session_pending_undelivered_notices`, `session_output_pause`, `session_waiting_moves`, `session_waiting_deletion` | `session` turn state | 7 |
 | `session_tools`, `session_capabilities`, `session_review_effort`, `session_mcp_default`, `session_mcp_bindings`, `session_config_revert`, `session_subagent_policy`, `session_swarm_policy`, `session_workflow_agent_policy`, `session_context_rollover` | `session` configuration | 7 |
 | `session_context`, `session_context_carrier`, `session_context_paid_consent`, `session_cleared_native`, `session_cleared_worker`, `session_fork`, `session_continued_from`, `session_spawned_from`, `session_created_by`, `session_handoff_resumed`, `session_subagent_parent`, `session_swarm_identity`, `session_workflow_agent_identity`, `session_trigger` | `session` lineage | 7 |
 | `session_hibernated`, `session_dormant_since`, `session_startup_history`, `session_startup_cleanup` | `session` state while the worker is stopped or its start failed | 7 |
@@ -123,6 +123,7 @@ Not constants, but keys of the same table:
 | --- | --- | --- | --- |
 | `session-create:<digest>` | Receipts of created sessions (`store/creation_receipts.rs`). A repeated request gets the first answer instead of a second session, and pending ones are finished after a restart | `session`, seen commands | 7 |
 | `transcript_ledger:in_use`, `transcript_ledger:session:<id>`, `transcript_ledger:clear:<id>`, `notification_ledger:in_use` | Notes that the ledger has the data, for a start without it, and that it has yet to clear a session | End with the main Store | 11 |
+| `session_ledger:session:<id>` | Mark of a session that an actor has, or may have (`store/session_marks.rs`). A start does not restore the rows of such a session | End with the main Store | 11 |
 | `reset_schedules:restore` | The restore that scheduled resets have dealt with | `quota` | 10 |
 | `session.autoResume.default` | Retired | Not imported | — |
 
@@ -322,10 +323,10 @@ only), preferences (moved), notifications (built, not in use).
 | Agent API receipts | `agent_api_operations` | 4930 | Design in [domains.md](domains.md#agent-api-receipts): rows of the parent session. The code |
 | Subagents | `subagent_sessions`, `subagent_turns`, `subagent_notices`, `subagent_events` | 77k events | Design in [domains.md](domains.md#subagents). The code |
 | Experiments | `experiments` and four tables | 3 | Design in [domains.md](domains.md#experiments). The code |
-| Widgets and pinned documents | `session_widgets` and six tables, `session_doc_snapshots`, `session_pinned_docs` | 12, 60, 46 | Designed: widgets with `session`, pinned documents in `principal`. Clear and purge change them in the session's transaction |
-| Incidents | `runtime_incidents` | 7729 | Built, not in use. Needs a reader of `INCIDENTS` first |
+| Widgets and pinned documents | `session_widgets` and six tables, `session_doc_snapshots`, `session_pinned_docs` | 12, 60, 46 | Pinned documents are in the ledger (`principal`) since 2026-12-24. Widgets are designed: with `session`. Clear and purge change them in the session's transaction |
+| Incidents | `runtime_incidents` | 7729 | Built, read by a release (12), not written yet |
 | Task acknowledgements | `task_acknowledgements` | 9 | Built in `principal`, not in use. Needs a reader of `ACKNOWLEDGEMENTS` first |
-| Notification outbox | `notification_intents` | 900 a week | Its writers are the event batch and calls. It ends with them and is nobody's step yet |
+| Notification outbox | `notification_intents` | 900 a week | The deliveries are in the ledger since 2026-12-24. Of the outbox: its writers are the event batch and calls. It ends with them and is nobody's step yet |
 | Push subscriptions | `web_push_subscriptions`, capabilities | 0 | A Core table. The sign-in session owns a subscription, so with auth |
 | Cache facts | `session_cache_events`, `turn_cache_facts`, `turn_cache_backfill_state` | 73k, 17k, 1 | Projection from the transcript exists for `turn_cache_facts` (transcript reader). `session_cache_events` is written to `evals.sqlite`, and the backfill state ended |
 | Experiment facts | `experiment_mcp_call_facts` | 201 | With Evals |

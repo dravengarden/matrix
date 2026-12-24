@@ -3,11 +3,32 @@
 
 use super::super::{queue, request};
 use super::items::position;
-use super::{Item, New, Origin, Refusal, Turn};
+use super::{Command, Item, New, Origin, Refusal, Turn};
 
 type Done = Result<(), Refusal>;
 
 impl Turn<'_> {
+    pub(super) fn joins_the_turn(&mut self, command: Command) -> Done {
+        match command {
+            Command::HoldDelivery { operation } => self.hold_delivery(operation),
+            Command::ReleaseDelivery { operation } => self.release_delivery(&operation),
+            Command::ReplaceTurn { new, by } => self.replace_turn(new, by),
+            Command::Steer {
+                id: Some(id),
+                operation,
+            } => self.steer_item(&id, operation),
+            Command::Steer {
+                id: None,
+                operation,
+            } => self.steer_new(&operation),
+            Command::Steered {
+                operation,
+                delivered,
+            } => self.steer_ended(&operation, delivered),
+            _ => Ok(()),
+        }
+    }
+
     /// A message ID that names no other prompt of this session.
     fn unused(&self, cmid: &str) -> Done {
         if self.accepted(cmid) {
@@ -18,13 +39,13 @@ impl Turn<'_> {
 
     /// A message of its own joins the turn. No row stands for it, so only its
     /// message ID is taken.
-    pub(super) fn steer_new(&self, operation: &str) -> Done {
+    fn steer_new(&self, operation: &str) -> Done {
         self.refuse_trashed()?;
         self.unused(operation)
     }
 
     /// An item joins the turn. It may do so under its own message ID.
-    pub(super) fn steer_item(&mut self, id: &str, operation: String) -> Done {
+    fn steer_item(&mut self, id: &str, operation: String) -> Done {
         let own = |items: &[Item]| {
             let at = position(items, id);
             at.is_some_and(|at| items[at].cmid.as_ref() == Some(&operation))
@@ -37,7 +58,7 @@ impl Turn<'_> {
 
     /// Nothing else leaves until the message of `operation` did, or it is
     /// released.
-    pub(super) fn hold_delivery(&mut self, operation: String) -> Done {
+    fn hold_delivery(&mut self, operation: String) -> Done {
         self.refuse_trashed()?;
         if self.s.identity.managed || self.s.identity.automated {
             return Err(Refusal::Controlled);
@@ -52,7 +73,7 @@ impl Turn<'_> {
     }
 
     /// Only the operation that holds the queue releases it.
-    pub(super) fn release_delivery(&mut self, operation: &str) -> Done {
+    fn release_delivery(&mut self, operation: &str) -> Done {
         if (self.s.delivery_hold.as_deref()).is_some_and(|held| held != operation) {
             return Err(Refusal::NotCurrent);
         }
@@ -64,7 +85,7 @@ impl Turn<'_> {
     /// The turn is over, and the message that ended it takes the next one, also
     /// through a pause. It is refused, and the hold stays, until the session
     /// has heard that the turn ended.
-    pub(super) fn replace_turn(&mut self, new: New, by: Origin) -> Done {
+    fn replace_turn(&mut self, new: New, by: Origin) -> Done {
         let owns = self.s.delivery_hold.is_some() && self.s.delivery_hold == new.cmid;
         if !owns {
             return Err(Refusal::NotCurrent);

@@ -4,8 +4,8 @@ use super::*;
 use crate::matrix_session_rules::{queue, schedule};
 
 mod automatic_restart;
-pub(in crate::core) use automatic_restart::HELD_DETAIL;
 use automatic_restart::Start;
+pub(in crate::core) use automatic_restart::{HELD_DETAIL, is_timer};
 mod draft_transfers;
 mod drain_metrics;
 pub(in crate::core) use draft_transfers::LockedDrafts;
@@ -313,7 +313,23 @@ impl Hub {
         by: queue::Drain,
         revive: bool,
     ) -> queue::Decision {
-        let head = s.queue.first();
+        self.head_decision(session_id, s, s.queue.first(), by, revive)
+    }
+
+    /// Whether `row` would go to a worker if it were first and asked for.
+    fn leaves_if_asked(&self, session_id: &str, s: &Session, row: &QueuedMessage) -> bool {
+        let asked = queue::Drain::Requested;
+        self.head_decision(session_id, s, Some(row), asked, true) == queue::Decision::Dispatch
+    }
+
+    fn head_decision(
+        &self,
+        session_id: &str,
+        s: &Session,
+        head: Option<&QueuedMessage>,
+        by: queue::Drain,
+        revive: bool,
+    ) -> queue::Decision {
         let cmid = head.and_then(|head| head.cmid.as_deref());
         queue::drain(
             Self::gate(s),
@@ -405,14 +421,21 @@ impl Hub {
             if self.drain_decision(session_id, s, by, revive) != queue::Decision::Dispatch {
                 return;
             }
-            let person = trigger.is_some_and(crate::prompt_origin::RequestCaller::is_person);
-            let cmid = s.queue.first().and_then(|head| head.cmid.as_deref());
-            if !manual
-                && !person
-                && let Start::Waits { tell } = self.start_unasked(s, cmid, true)
-            {
+            let head = s.queue.first();
+            // A repeated request is still the one of whoever asked.
+            let by_owner = match trigger {
+                Some(caller) => caller.is_person(),
+                None if manual => (head.and_then(|head| head.initiator.as_ref()))
+                    .is_some_and(crate::prompt_origin::DeliveryOrigin::is_owner),
+                None => false,
+            };
+            let cmid = head.and_then(|head| head.cmid.as_deref());
+            if !by_owner && let Start::Waits { tell } = self.start_unasked(s, cmid, true) {
                 drop(sessions);
                 self.tell_automatic_hold(session_id, tell);
+                if manual && trigger.is_some() {
+                    self.tell_prompt_kept(session_id, command);
+                }
                 return;
             }
             let mut head = s.queue.remove(0);
@@ -972,7 +995,10 @@ impl Hub {
         caller: &crate::prompt_origin::RequestCaller,
         command: Option<&str>,
     ) -> bool {
-        if self.is_managed_child(session_id) || !self.promote_queued(session_id, id, caller) {
+        if self.is_managed_child(session_id)
+            || self.refuses_send_now(session_id, id, caller, command, true)
+            || !self.promote_queued(session_id, id, caller)
+        {
             return false;
         }
         self.drain_head_inner(

@@ -384,3 +384,236 @@ fn only_a_returned_timer_of_a_failed_claude_session_is_limited() {
         }
     }
 }
+
+/// Three automatic prompts that wait in the queue of a paused, failed session.
+fn waiting_in_queue() -> (Hub, Sent) {
+    let (hub, rx) = session("claude-code");
+    hub.set_paused(S, true);
+    let draft = schedule(&hub, "timer");
+    hub.fire_scheduled_draft(S, &draft);
+    notice(&hub, "notice");
+    assert!(wake(&hub, 1));
+    assert_eq!(queued(&hub), ["timer", "notice", "wake 1"]);
+    (hub, rx)
+}
+
+fn row(hub: &Hub, text: &str) -> String {
+    let queue = hub.queue_and_drafts(S, |_| true).unwrap().0;
+    queue.into_iter().find(|row| row.text == text).unwrap().id
+}
+
+/// The ways `caller` can send a queued prompt now. The last two take the head.
+fn sends_now(hub: &Hub, row: &str, way: usize, caller: &RequestCaller) {
+    match way {
+        0 => hub.request_send_queued(S, row, caller),
+        1 => {
+            hub.request_send_queued_as(S, row, caller, Some("ask"));
+        }
+        2 => hub.drain_now(S, caller),
+        _ => hub.retry_turn(S, caller, None),
+    }
+}
+
+#[test]
+fn a_program_starts_a_failed_session_once_with_a_queued_prompt() {
+    let program = &RequestCaller::Automation;
+    for way in 0..4 {
+        for (first, second) in [("timer", "notice"), ("timer", "wake 1")] {
+            let (hub, mut rx) = waiting_in_queue();
+            sends_now(&hub, &row(&hub, first), way, program);
+            assert_eq!(sent(&mut rx), [first], "way {way}");
+            crash(&hub);
+            let rows = queued(&hub);
+            for way in 0..4 {
+                sends_now(&hub, &row(&hub, second), way, program);
+                crash_report_again(&hub);
+            }
+            assert!(sent(&mut rx).is_empty(), "way {way}");
+            assert_eq!(queued(&hub), rows, "they stay as they were");
+            hub.request_send_queued(S, &row(&hub, second), PERSON);
+            assert_eq!(sent(&mut rx), [second], "way {way}");
+            assert!(hub.automatic_restart(S).is_none());
+        }
+    }
+}
+
+#[test]
+fn a_program_hears_why_its_send_now_is_refused() {
+    let (hub, mut rx) = spent();
+    notice(&hub, "one");
+    let mut heard = hub.subscribe();
+    let program = &RequestCaller::Automation;
+    assert!(!hub.request_send_queued_as(S, &row(&hub, "one"), program, Some("ask")));
+    assert!(sent(&mut rx).is_empty());
+    let mut refused = 0;
+    while let Ok(out) = heard.try_recv() {
+        if let Outbound::CommandResult {
+            cmid,
+            outcome: CommandOutcome::Rejected,
+            message,
+            ..
+        } = out.outbound()
+        {
+            assert_eq!((cmid.as_str(), message.as_str()), ("ask", PROMPT_KEPT));
+            refused += 1;
+        }
+    }
+    assert_eq!(refused, 1);
+}
+
+/// A wait for the Machine or the account does not hide who asked.
+#[test]
+fn a_send_now_of_a_program_that_waits_starts_no_failed_session() {
+    let program = &RequestCaller::Automation;
+    let hold = |hub: &Hub, caller| {
+        let row = row(hub, "one");
+        hub.hold_queued(S, &row, caller, Some("ask"), "wait")
+    };
+    // After the failure it cannot leave at once, whether a start is left or not.
+    for (hub, mut rx) in [session("claude-code"), spent()] {
+        hub.set_paused(S, true);
+        notice(&hub, "one");
+        assert_eq!(hold(&hub, program), HoldOutcome::Missing);
+        assert!(!hub.explicit_wait(S));
+        assert_eq!(hold(&hub, PERSON), HoldOutcome::Held);
+        hub.retry_explicit_wait(S);
+        assert_eq!(sent(&mut rx), ["one"], "the owner is never refused");
+    }
+    // Asked before the failure, it takes the one start or none.
+    for spent in [false, true] {
+        let (hub, mut rx) = session("claude-code");
+        if spent {
+            assert!(wake(&hub, 1));
+            sent(&mut rx);
+        }
+        hub.set_status(S, Status::Starting, None);
+        hub.set_status(S, Status::Busy, None);
+        notice(&hub, "one");
+        assert_eq!(hold(&hub, program), HoldOutcome::Held);
+        hub.set_status(S, Status::Crashed, None);
+        hub.retry_explicit_wait(S);
+        assert_eq!(sent(&mut rx).len(), usize::from(!spent));
+        crash(&hub);
+        notice(&hub, "two");
+        hub.retry_explicit_wait(S);
+        assert!(sent(&mut rx).is_empty());
+    }
+}
+
+/// A message is not limited, nor are other Providers and working sessions.
+#[test]
+fn only_a_queued_automatic_prompt_of_a_failed_claude_session_is_limited() {
+    let program = &RequestCaller::Automation;
+    let (hub, mut rx) = spent();
+    hub.set_paused(S, true);
+    send(&hub, "note");
+    hub.request_send_queued(S, &row(&hub, "note"), program);
+    assert_eq!(sent(&mut rx), ["note"]);
+    for (provider, fails) in [("codex", true), ("claude-code", false)] {
+        let (hub, mut rx) = session(provider);
+        hub.set_paused(S, true);
+        for text in ["one", "two"] {
+            if !fails {
+                hub.set_status(S, Status::Starting, None);
+                finish_turn(&hub);
+            }
+            notice(&hub, text);
+            hub.request_send_queued(S, &row(&hub, text), program);
+            assert_eq!(sent(&mut rx), [text], "{provider}");
+            crash(&hub);
+        }
+    }
+}
+
+/// The worker takes the prompt, shows it, and fails. Returns its text.
+fn fails_with(hub: &Hub, rx: &mut Sent) -> Option<String> {
+    let req = rx.try_recv().ok()?;
+    let (text, cmid) = (req.text.clone(), req.cmid.clone());
+    // The dispatcher is done with it before the turn ends.
+    drop(req);
+    hub.set_status(S, Status::Starting, None);
+    hub.set_status(S, Status::Busy, None);
+    let update = serde_json::json!({
+        "sessionUpdate": "user_message_chunk",
+        "content": {"type": "text", "text": text},
+    });
+    hub.push_tagged(S, Event::Update { update }, cmid);
+    hub.set_status(S, Status::Crashed, Some("exit 1".into()));
+    Some(text)
+}
+
+/// Who retried it before does not hide what the prompt is.
+#[test]
+fn a_program_retries_an_automatic_prompt_of_a_failed_session_once() {
+    let program = &RequestCaller::Automation;
+    let starts: [fn(&Hub); 3] = [
+        |hub| assert!(wake(hub, 1)),
+        |hub| hub.fire_scheduled_draft(S, &schedule(hub, "later")),
+        |hub| notice(hub, "call"),
+    ];
+    for start in starts {
+        let (hub, mut rx) = session("claude-code");
+        hub.set_status(S, Status::Starting, None);
+        hub.set_status(S, Status::Running, None);
+        start(&hub);
+        let text = fails_with(&hub, &mut rx);
+        assert!(text.is_some() && hub.automatic_restart(S).is_none());
+        for _ in 0..2 {
+            assert!(hub.retry_decides_first(S, program, None));
+            hub.retry_turn(S, program, None);
+            assert_eq!(fails_with(&hub, &mut rx), text, "the one start");
+            assert!(!wake(&hub, 9), "it counts for all others");
+            for _ in 0..3 {
+                hub.retry_turn(S, program, None);
+                crash_report_again(&hub);
+            }
+            assert!(rx.try_recv().is_err());
+            assert!(queued(&hub).is_empty(), "what is refused is not queued");
+            assert!(!hub.retry_decides_first(S, PERSON, None));
+            hub.retry_turn(S, PERSON, None);
+            hub.lift_automatic_hold(S);
+            assert_eq!(fails_with(&hub, &mut rx), text, "the owner's retry");
+            assert!(hub.automatic_restart(S).is_none(), "is not counted");
+        }
+    }
+}
+
+#[test]
+fn a_retry_of_a_message_or_by_another_provider_is_not_limited() {
+    for (provider, automatic) in [("claude-code", false), ("codex", true)] {
+        let (hub, mut rx) = session(provider);
+        if automatic {
+            assert!(wake(&hub, 1));
+        } else {
+            send(&hub, "hello");
+        }
+        let text = fails_with(&hub, &mut rx);
+        for _ in 0..3 {
+            assert!(!hub.retry_decides_first(S, &RequestCaller::Automation, None));
+            hub.retry_turn(S, &RequestCaller::Automation, None);
+            assert_eq!(fails_with(&hub, &mut rx), text, "{provider}");
+        }
+    }
+}
+
+/// The failure can be known before the dispatcher is done with the prompt.
+/// Then there is nothing to retry yet, and no worker is prepared for that.
+#[test]
+fn a_retry_by_a_program_that_has_nothing_to_send_prepares_no_worker() {
+    let program = &RequestCaller::Automation;
+    let (hub, mut rx) = session("claude-code");
+    // The agent has not shown any prompt, and none waits.
+    assert!(hub.retry_decides_first(S, program, None));
+    send(&hub, "hello");
+    let on_its_way = rx.try_recv().unwrap();
+    let update = serde_json::json!({
+        "sessionUpdate": "user_message_chunk",
+        "content": {"type": "text", "text": "hello"},
+    });
+    hub.push_tagged(S, Event::Update { update }, on_its_way.cmid.clone());
+    hub.set_status(S, Status::Crashed, Some("exit 1".into()));
+    assert!(hub.retry_decides_first(S, program, None));
+    assert!(!hub.retry_decides_first(S, PERSON, None));
+    hub.retry_turn(S, program, None);
+    assert!(rx.try_recv().is_err());
+}

@@ -56,6 +56,8 @@ pub struct PersistenceLifetime {
     moved_output: Option<MovedOutput>,
     /// This release moves transcripts, so it can need the ledger at any time.
     may_move: bool,
+    /// This release runs the actors of sessions.
+    runs_session_actors: bool,
 }
 
 impl Default for PersistenceLifetime {
@@ -70,6 +72,7 @@ impl Default for PersistenceLifetime {
             _writer_hub: None,
             moved_output: None,
             may_move: crate::ledger_format::WRITES.contains(&crate::ledger_format::TRANSCRIPTS),
+            runs_session_actors: crate::ledger_format::READER >= crate::ledger_format::SESSIONS,
         }
     }
 }
@@ -83,6 +86,29 @@ impl PersistenceLifetime {
     #[cfg(test)]
     pub(super) fn move_nothing(&mut self) {
         self.may_move = false;
+    }
+
+    /// As in a release that runs the actors of sessions.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn run_session_actors(&mut self) {
+        self.runs_session_actors = true;
+    }
+
+    /// Whether the sessions that moved come back at the start of this one.
+    #[must_use]
+    pub const fn runs_session_actors(&self) -> bool {
+        self.runs_session_actors
+    }
+
+    /// The newest ledger format that this release reads. Outside of tests that
+    /// is `READER`: only a release that reads `SESSIONS` runs the actors.
+    pub(super) const fn ledger_reader(&self) -> u32 {
+        use crate::ledger_format::{READER, SESSIONS};
+        if self.runs_session_actors && READER < SESSIONS {
+            SESSIONS
+        } else {
+            READER
+        }
     }
 
     pub fn store_shutdown(&self) -> watch::Receiver<bool> {

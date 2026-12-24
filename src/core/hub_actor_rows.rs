@@ -16,6 +16,8 @@ pub struct ActorRow {
     pub item: String,
     pub row: QueuedMessage,
     pub text: bool,
+    /// Something else decides about it now: a steer or a move.
+    pub in_use: bool,
 }
 
 /// What the actor committed, with the texts as far as they came along.
@@ -25,6 +27,9 @@ pub struct ActorRows {
     pub drafts: Vec<ActorRow>,
     /// The prompt on its way. No client sees it, but it may come back.
     pub sent: Option<ActorRow>,
+    /// Drafts that another session is asked to take. No client sees them
+    /// either, and they may come back.
+    pub offered: Vec<ActorRow>,
     pub editing: Option<String>,
     pub editing_token: Option<String>,
 }
@@ -38,8 +43,13 @@ impl ActorRow {
         if recovery {
             row.id = format!("{RECOVERY}{item}");
         }
-        let text = false;
-        Self { item, row, text }
+        let (text, in_use) = (false, false);
+        Self {
+            item,
+            row,
+            text,
+            in_use,
+        }
     }
 
     pub fn give(&mut self, text: String, content: Vec<serde_json::Value>) {
@@ -49,13 +59,15 @@ impl ActorRow {
 
 impl ActorRows {
     fn all(&self) -> impl Iterator<Item = &ActorRow> {
-        self.queue.iter().chain(&self.drafts).chain(&self.sent)
+        let shown = self.queue.iter().chain(&self.drafts);
+        shown.chain(&self.sent).chain(&self.offered)
     }
 
     pub fn all_mut(&mut self) -> impl Iterator<Item = &mut ActorRow> {
         (self.queue.iter_mut())
             .chain(&mut self.drafts)
             .chain(&mut self.sent)
+            .chain(&mut self.offered)
     }
 
     fn complete(&self) -> bool {
@@ -170,13 +182,17 @@ impl Hub {
                 session::Event::CancelUncertain { cmid } => {
                     self.report_uncertain_cancel(session_id, cmid);
                 }
-                // The actor sends no notices yet, and the rest only the caller
-                // wants to know.
+                // The actor of the notices hears of them by message, and the
+                // rest only the caller wants to know.
                 session::Event::NoticeSettled { .. }
+                | session::Event::NoticeAnswered { .. }
+                | session::Event::NoticeChanged { .. }
+                | session::Event::Lease { .. }
                 | session::Event::Duplicate { .. }
                 | session::Event::CancelNoted { .. }
                 | session::Event::Parked { .. }
                 | session::Event::TimersMissed
+                | session::Event::TransferAnswered { .. }
                 | session::Event::Editing { .. } => {}
             }
         }
@@ -193,6 +209,7 @@ impl Hub {
             let mut texts: HashMap<_, _> = (before.queue.into_iter())
                 .chain(before.drafts)
                 .chain(before.sent)
+                .chain(before.offered)
                 .filter(|row| row.text)
                 .map(|row| (row.item, (row.row.text, row.row.content)))
                 .collect();
@@ -241,6 +258,17 @@ impl Hub {
         Some((copy(&rows.queue), copy(&rows.drafts)))
     }
 
+    /// The drafts of an actor's session that a fork may copy.
+    pub(in crate::core) fn actor_drafts_for_fork(
+        &self,
+        session_id: &str,
+    ) -> Option<Vec<QueuedMessage>> {
+        let actors = self.inner.actor_sessions.lock();
+        let rows = actors.rows.get(session_id).filter(|rows| rows.complete())?;
+        let free = rows.drafts.iter().filter(|draft| !draft.in_use);
+        Some(free.map(|draft| draft.row.clone()).collect())
+    }
+
     /// The item that a client means by this ID.
     #[must_use]
     pub fn actor_item(&self, session_id: &str, id: &str) -> String {
@@ -251,6 +279,24 @@ impl Hub {
             rows.find(|row| row.row.id == id)
         });
         known.map_or_else(|| id.to_owned(), |row| row.item.clone())
+    }
+
+    /// Whether this message of the owner is the next one that an actor's session
+    /// sends. The rows are those of its last commit, so an edit that is being
+    /// stored just now is not seen.
+    #[must_use]
+    pub fn actor_offers_next(&self, session_id: &str, message: super::WrapUpFollowUp<'_>) -> bool {
+        let actors = self.inner.actor_sessions.lock();
+        let rows = actors.rows.get(session_id);
+        let Some(head) = rows.and_then(|rows| rows.queue.first()) else {
+            return false;
+        };
+        let origin = head.row.origin.as_ref();
+        let same = match message {
+            super::WrapUpFollowUp::RowId(id) => head.item == id,
+            super::WrapUpFollowUp::Cmid(cmid) => head.row.cmid.as_deref() == Some(cmid),
+        };
+        same && !head.in_use && origin.is_some_and(crate::prompt_origin::DeliveryOrigin::is_owner)
     }
 
     /// The first prompt that waits in an actor's session, as clients know it.

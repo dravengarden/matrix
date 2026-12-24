@@ -4,6 +4,7 @@
 mod trace;
 
 pub mod actor;
+pub mod wrap_up;
 
 use super::*;
 use std::ops::ControlFlow;
@@ -11,6 +12,7 @@ use std::ops::ControlFlow;
 mod clear;
 mod open;
 mod residency;
+mod retry;
 use clear::clear_conversation;
 
 /// Commands that are rejected at the client-command gateway when targeting an
@@ -45,6 +47,7 @@ pub(in crate::server) use clear::{
     clear_conversation_checked, clear_conversation_with, clear_fenced,
 };
 pub use open::open_session_command;
+pub use retry::retry_turn_command;
 
 /// Refuse a command for a missing, foreign, view-only, trashed or
 /// context-pending session, reporting why. Returns whether it was refused.
@@ -75,12 +78,14 @@ pub fn refuse_command(
     if let (Some(sid), Some(cmid)) = (&session_id_for_err, &authored_cmid)
         && state.hub.session_info(sid).is_none()
     {
-        state.hub.command_result(
-            sid,
-            cmid,
-            CommandOutcome::NotFound,
-            "this session no longer exists",
-        );
+        let (outcome, reason) = match state.hub.left_out_reason(sid) {
+            Some(reason) => (CommandOutcome::Rejected, reason),
+            None => (
+                CommandOutcome::NotFound,
+                "this session no longer exists".to_owned(),
+            ),
+        };
+        state.hub.command_result(sid, cmid, outcome, &reason);
         return true;
     }
     if let Some(sid) = &session_id_for_err {
@@ -243,6 +248,36 @@ pub fn set_queue_editing_command(
     Ok(())
 }
 
+/// Why no wrap-up is asked for with this new message.
+fn wrap_up_refusal(
+    caller: &crate::prompt_origin::RequestCaller,
+    text: &str,
+    content: &[serde_json::Value],
+    cmid: Option<&str>,
+    force: bool,
+) -> Option<&'static str> {
+    const EMPTY: &str = "empty prompt: no substantive text or content";
+    if force {
+        return Some("wrap_up conflicts with force");
+    }
+    if !caller.is_person() {
+        return Some("wrap_up delivery is restricted to the session owner");
+    }
+    if !cmid.is_some_and(|id| {
+        crate::wrap_up::is_valid_wrap_up_operation_id(id) && crate::core::Hub::is_authored_cmid(id)
+    }) {
+        return Some("wrap_up requires a valid authored client message id");
+    }
+    let Some(built_blocks) = build_prompt_blocks(text, content) else {
+        return Some(EMPTY);
+    };
+    let json_blocks: Vec<serde_json::Value> = built_blocks
+        .iter()
+        .map(|b| serde_json::to_value(b).unwrap_or_default())
+        .collect();
+    (!crate::wrap_up::has_substantive_prompt_blocks(&json_blocks)).then_some(EMPTY)
+}
+
 /// Queue an authored prompt: plain, jump to the front, or force-push.
 #[allow(clippy::too_many_arguments)]
 fn submit_wrap_up_command(
@@ -263,38 +298,8 @@ fn submit_wrap_up_command(
         }
         ControlFlow::Continue(Err(message.to_owned()))
     };
-    if force {
-        return reject_wrap_up(cmid.as_deref(), "wrap_up conflicts with force");
-    }
-    if !caller.is_person() {
-        return reject_wrap_up(
-            cmid.as_deref(),
-            "wrap_up delivery is restricted to the session owner",
-        );
-    }
-    if !cmid.as_deref().is_some_and(|id| {
-        crate::wrap_up::is_valid_wrap_up_operation_id(id) && crate::core::Hub::is_authored_cmid(id)
-    }) {
-        return reject_wrap_up(
-            cmid.as_deref(),
-            "wrap_up requires a valid authored client message id",
-        );
-    }
-    let Some(built_blocks) = build_prompt_blocks(&text, &content) else {
-        return reject_wrap_up(
-            cmid.as_deref(),
-            "empty prompt: no substantive text or content",
-        );
-    };
-    let json_blocks: Vec<serde_json::Value> = built_blocks
-        .iter()
-        .map(|b| serde_json::to_value(b).unwrap_or_default())
-        .collect();
-    if !crate::wrap_up::has_substantive_prompt_blocks(&json_blocks) {
-        return reject_wrap_up(
-            cmid.as_deref(),
-            "empty prompt: no substantive text or content",
-        );
+    if let Some(refusal) = wrap_up_refusal(caller, &text, &content, cmid.as_deref(), force) {
+        return reject_wrap_up(cmid.as_deref(), refusal);
     }
     let cmid_for_reject = cmid.clone();
     match state
@@ -971,9 +976,7 @@ pub async fn prehandle_command(
     {
         return Some(done);
     }
-    if let Some(session) = session_id_for_err
-        && actor::concerns(state, cmd, session)
-    {
+    if let Some(session) = actor::concerned(state, cmd, session_id_for_err.as_deref()) {
         return actor::handle(state, principal, caller, command_trace, held, cmd, session).await;
     }
     if let Some(done) = try_commit_recovery_draft_activation(state, caller, cmd).await {
@@ -1473,26 +1476,6 @@ pub(crate) async fn resolve_retry_original_in(
     let store = store?;
     let record = store.prompt_dispatch(session_id, &cmid).await.ok()??;
     Some((cmid, record.origin))
-}
-
-/// Retry the last prompt using its proven original dispatch origin (if
-/// recorded) and the retrying caller as trigger.
-pub fn retry_turn_command(
-    state: &Arc<AppState>,
-    caller: &crate::prompt_origin::RequestCaller,
-    session_id: &str,
-    resolved_original: Option<(String, crate::prompt_origin::DeliveryOrigin)>,
-) -> Result<(), String> {
-    if super::colocated_preparation::pending(&state.hub, session_id).is_some() {
-        super::colocated_preparation::retry_admitted(state, session_id);
-        return Ok(());
-    }
-    state.supervisor.prepare_session(session_id).map(|_| {
-        state.hub.retry_turn(session_id, caller, resolved_original);
-        if caller.is_person() {
-            state.hub.lift_automatic_hold(session_id);
-        }
-    })
 }
 
 #[cfg(test)]

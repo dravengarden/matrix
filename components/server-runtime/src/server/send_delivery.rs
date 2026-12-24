@@ -1,7 +1,6 @@
 //! Native current-turn delivery. Admission survives disconnects and crashes;
 //! an unresolved admission is observation-only, never a replay instruction.
 use super::*;
-use crate::core::ACTOR_REFUSAL;
 use crate::store::agent_api_operations::Admission;
 use std::time::Duration;
 
@@ -921,7 +920,7 @@ pub async fn wrap_up_queued(
             .into_response();
     }
     if state.hub.is_actor_session(&session_id) {
-        return (StatusCode::CONFLICT, ACTOR_REFUSAL).into_response();
+        return client_commands::wrap_up::queued(&state, &caller, &session_id, &row_id, req).await;
     }
     if crate::session_context::pending(&state.hub, &session_id) {
         return (
@@ -1067,7 +1066,7 @@ pub async fn options(State(state): State<Arc<AppState>>, Path(session): Path<Str
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::capability_exposure::test_support::Fixture;
     use super::super::peer_notices::tests::{fixture, worker};
     use super::*;
@@ -1078,7 +1077,7 @@ mod tests {
     };
     use serde_json::json;
 
-    pub(super) async fn connect_workers(
+    pub(in crate::server) async fn connect_workers(
         fixture: &Fixture,
         workers: Vec<WorkerSnapshot>,
     ) -> (Arc<RemoteRuntime>, tokio::net::UnixStream) {

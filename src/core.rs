@@ -52,12 +52,13 @@ mod hub_actor_sessions;
 mod hub_config;
 pub use crate::matrix_session_rules::configuration::accepts as config_option_accepts;
 use crate::matrix_session_rules::configuration::reconcile as reconcile_config_preferences;
-pub use hub_actor_evidence::ActorEvidence;
+pub use hub_actor_evidence::{ActorEvidence, prompt_kind};
 pub use hub_actor_prompt::{
     ATTEMPT_TAKEN, ActorPrompt, ActorPromptEnd, ActorPromptWait, Of, attempt_cmid, is_attempt_cmid,
 };
 pub use hub_actor_sessions::{
     ACTOR_REFUSAL, ActorFacts, ActorReport, ActorRow, ActorRows, ActorView, ActorWay, Late,
+    SessionMark,
 };
 mod hub_dispatch_origin;
 pub use hub_dispatch_origin::RetainedOwnerPrompts;
@@ -114,8 +115,7 @@ pub(crate) use output_pause::{Offer, Worker as OutputWorker};
 pub use stored_queue::{NOT_STORED, SaveTicket};
 mod session_attention;
 mod session_residency;
-pub use session_attention::SessionAttention;
-pub use session_residency::ColdRestoreProjection;
+pub use {session_attention::SessionAttention, session_residency::ColdRestoreProjection};
 mod clear_conversation;
 mod lost_execution;
 mod lost_handoffs;
@@ -123,10 +123,11 @@ pub use lost_handoffs::{HandoffOwner, LostHandoff};
 mod owner_turn_loss;
 mod runtime_epoch_fence;
 mod session_agent_advance;
-pub use session_agent_advance::ExecutionMaintenanceGuard;
 mod session_broadcast;
+mod session_leaving;
 pub use clear_conversation::{ClearCommit, ClearEpoch};
-pub use runtime_epoch_fence::RuntimeEpoch;
+pub use session_leaving::{Leaving, Returning};
+pub use {runtime_epoch_fence::RuntimeEpoch, session_agent_advance::ExecutionMaintenanceGuard};
 mod runtime_reconciliation;
 mod session_trash;
 mod startup_failure;
@@ -3248,7 +3249,7 @@ impl Hub {
     /// agent thread will linger uselessly until its rx is dropped on
     /// process shutdown).
     pub fn delete_session(&self, session_id: &str) -> bool {
-        self.remove_session(session_id, true)
+        !self.is_actor_session(session_id) && self.remove_session(session_id, true)
     }
 
     /// Remove a session after a caller-owned durable transaction has already
@@ -3285,14 +3286,7 @@ impl Hub {
                 .provider_reload_rollbacks
                 .lock()
                 .remove(session_id);
-            // The per-session sync states die with the session. Their dedupe
-            // sets must not keep growing for ids no client can replay any more.
-            {
-                let mut sync = self.inner.sync.lock();
-                sync.remove(&format!("queue:{session_id}"));
-                sync.remove(&format!("mobile-review:{session_id}"));
-                self.forget_stored_rows(session_id);
-            }
+            self.forget_sync_states(session_id);
             if persist && let Some(tx) = self.inner.store_tx.as_ref() {
                 if self.output_is_abandoned(session_id) {
                     self.mark_output(session_id, MovedMark::Abandon);
@@ -3313,6 +3307,9 @@ impl Hub {
     }
 
     pub fn rename_session(&self, session_id: &str, title: String) {
+        if self.actor_renames(session_id, &title, None) {
+            return;
+        }
         {
             let mut sessions = self.inner.sessions.lock();
             let Some(s) = sessions.get_mut(session_id) else {
@@ -3450,10 +3447,8 @@ impl Hub {
     ) -> Result<ContextEditGuard, String> {
         let sessions = self.inner.sessions.lock();
         let session = sessions.get(id).ok_or("Session unavailable")?;
-        if self.agent_advance_reserved(id)
-            || self.waiting(session).leaving
-            || session.delivery_hold.is_some()
-        {
+        let waiting = self.waiting(session);
+        if self.agent_advance_reserved(id) || waiting.leaving || waiting.delivery_held {
             return Err("Wait for the current submission, or clear the pending context to release queued messages".into());
         }
         if !self.inner.context_edits.lock().insert(id.to_owned()) {
@@ -3576,6 +3571,9 @@ impl Hub {
             if s.meta.title != default {
                 return; // manually renamed or already auto-titled
             }
+            if self.actor_renames(session_id, &title, Some(default)) {
+                return;
+            }
             s.meta.title.clone_from(&title);
         }
         if let Some(tx) = self.inner.store_tx.as_ref() {
@@ -3606,7 +3604,8 @@ impl Hub {
             }
             let default_title = format!("{} · {}", session.meta.provider, session.meta.cwd);
             let title = (session.meta.title == default_title)
-                .then(|| format!("{} · {cwd}", session.meta.provider));
+                .then(|| format!("{} · {cwd}", session.meta.provider))
+                .filter(|title| !self.actor_renames(session_id, title, Some(default_title)));
             session.meta.cwd.clone_from(&cwd);
             session.code_incarnation = code_scope::CodeIncarnation::default();
             if let Some(title) = &title {
@@ -3732,7 +3731,7 @@ impl Hub {
             sessions.get_mut(session_id).is_some_and(|s| {
                 discarded = s.meta.agent_session_id.take();
                 s.runtime_epochs.advance();
-                Self::settle_flight(s, flight::Command::ContextDiscarded);
+                self.discard_flight(session_id, s);
                 let background_changed = s.reset_worker_background(false);
                 let changed = s.meta.context_used != 0
                     || s.meta.context_size != 0

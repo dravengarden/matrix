@@ -148,18 +148,36 @@ pub(super) async fn recent(
 /// its session's widget write order once the store confirms, against that
 /// generation, that it is still deliverable: a Clear since it was recorded
 /// (or one racing this recovery) keeps it out of the new transcript.
-pub(in crate::server) async fn recover_decisions(state: &AppState) -> bool {
+pub(in crate::server) async fn recover_decisions(state: &Arc<AppState>) -> bool {
     let Some(store) = state.store.as_ref() else {
         return true;
     };
     let since = chrono::Utc::now().timestamp_millis() - RECOVERY_WINDOW_MS;
-    recover_pending_decisions(&state.hub, store, since).await
+    recover_pending_decisions(&state.hub, store, since, Some(state)).await
+}
+
+/// Give the prompt of a decision to the actor of its session, under the message ID
+/// of the decision. The actor knows every ID that it ever took, also of a prompt
+/// that was removed since, became a draft, or may have reached the agent, and does
+/// nothing for those.
+async fn give_to_actor(
+    state: &Arc<AppState>,
+    session_id: &str,
+    message: String,
+    cmid: String,
+) -> bool {
+    use crate::server::client_commands::actor::{Admission, Place, submit};
+    let person = crate::prompt_origin::RequestCaller::Person;
+    let prompt = (message, Vec::new());
+    let admission = submit(state, &person, session_id, prompt, Some(cmid), Place::Back).await;
+    matches!(admission, Admission::Accepted | Admission::Repeated)
 }
 
 async fn recover_pending_decisions(
     hub: &crate::core::Hub,
     store: &crate::store::Store,
     since: i64,
+    actors: Option<&Arc<AppState>>,
 ) -> bool {
     let mut settled = true;
     let pending = match store.undelivered_widget_decisions(since).await {
@@ -191,7 +209,13 @@ async fn recover_pending_decisions(
         match store.widget_prompt_deliverable(&write, &cmid).await {
             Ok(true) => {
                 tracing::info!(session = %session_id, %cmid, "re-queued an undelivered widget decision");
-                if !hub
+                if hub.is_actor_session(&session_id) {
+                    let given = match actors {
+                        Some(state) => give_to_actor(state, &session_id, message, cmid).await,
+                        None => false,
+                    };
+                    settled &= given;
+                } else if !hub
                     .submit(
                         &session_id,
                         message,
@@ -252,8 +276,6 @@ fn admissible_hub(
             .execution_binding
             .as_ref()
             .is_some_and(|binding| binding.managed().is_some())
-        // The actor of a session takes no widget answers yet.
-        || hub.is_actor_session(session_id)
     {
         return Err((StatusCode::CONFLICT, "session_unavailable"));
     }
@@ -330,7 +352,7 @@ pub(in crate::server) async fn api_widget_interaction(
 
 /// Record, queue and republish one confirmed decision, under `write`.
 async fn send(
-    state: &AppState,
+    state: &Arc<AppState>,
     store: &crate::store::Store,
     write: &OrderedWidgetWrite,
     widget: &StoredWidget,
@@ -360,7 +382,11 @@ async fn send(
         )
             .into_response()
     };
-    let queue = || {
+    let queue = || async {
+        if state.hub.is_actor_session(session_id) {
+            let message = decision.message.clone();
+            return give_to_actor(state, session_id, message, cmid.clone()).await;
+        }
         state
             .hub
             .submit(
@@ -381,7 +407,7 @@ async fn send(
             match store.prompt_echoed(session_id, &cmid).await {
                 Ok(true) => {}
                 Ok(false) => match store.widget_prompt_deliverable(write, &cmid).await {
-                    Ok(true) if queue() => {}
+                    Ok(true) if queue().await => {}
                     Ok(true) => return unavailable(),
                     Ok(false) => {}
                     Err(_) => return unavailable(),
@@ -424,7 +450,7 @@ async fn send(
             return unavailable();
         }
     };
-    if !queue() {
+    if !queue().await {
         return unavailable();
     }
     let decided = decided(store, session_id, &updated).await;
@@ -436,6 +462,11 @@ async fn send(
 mod tests {
     use super::*;
     use crate::prompt_origin::RequestCaller;
+    use crate::server::actor_commands;
+
+    fn document() -> Value {
+        json!({"schema":"cowboy.widget/1","title":"T","root":{"type":"divider"}})
+    }
 
     struct RecoveryTickBridge(tokio::sync::mpsc::UnboundedSender<()>);
     impl crate::server::agent_api_bridge::AgentApiBridge for RecoveryTickBridge {
@@ -715,7 +746,7 @@ mod tests {
         );
         let admission = store.admit_widget_write(id).await.unwrap();
         let write = store.order_widget_write(&admission).await;
-        let document = json!({"schema":"cowboy.widget/1","title":"T","root":{"type":"divider"}});
+        let document = document();
         use crate::store::session_widgets::{PublishOutcome, WriteExtras};
         assert!(matches!(
             store
@@ -742,7 +773,7 @@ mod tests {
                 .is_some()
         );
         drop(write);
-        assert!(!recover_pending_decisions(&hub, &store, 0).await);
+        assert!(!recover_pending_decisions(&hub, &store, 0, None).await);
         assert!(hub.snapshot(id).is_none());
         hub.set_residency_store(store.clone());
         let trash = hub
@@ -753,11 +784,11 @@ mod tests {
                 1,
             )
             .unwrap();
-        assert!(!recover_pending_decisions(&hub, &store, 0).await);
+        assert!(!recover_pending_decisions(&hub, &store, 0, None).await);
         assert!(hub.queue_and_drafts(id, |_| true).unwrap().0.is_empty());
         drop(trash);
 
-        assert!(recover_pending_decisions(&hub, &store, 0).await);
+        assert!(recover_pending_decisions(&hub, &store, 0, None).await);
         let (queue, _) = hub.queue_and_drafts(id, |_| true).unwrap();
         assert_eq!(queue.len(), 1);
         assert_eq!(queue[0].cmid.as_deref(), Some("widget-decision"));
@@ -777,7 +808,7 @@ mod tests {
         let admission = store.admit_widget_write(id).await.unwrap();
         let write = store.order_widget_write(&admission).await;
         use crate::store::session_widgets::{PublishOutcome, WriteExtras};
-        let document = json!({"schema":"cowboy.widget/1","title":"T","root":{"type":"divider"}});
+        let document = document();
         assert!(matches!(
             store
                 .publish_session_widget(&write, "w", &document, 1, WriteExtras::default())
@@ -816,13 +847,139 @@ mod tests {
         );
         drop(write);
         drop(reservation);
-        assert!(recover_pending_decisions(&state.hub, store, 0).await);
+        assert!(recover_pending_decisions(&state.hub, store, 0, Some(state)).await);
         assert_eq!(
             state.hub.queue_and_drafts(id, |_| true).unwrap().0[0]
                 .cmid
                 .as_deref(),
             Some(cmid.as_str())
         );
+    }
+
+    /// The way to the actors, with the answers that the test wants.
+    #[derive(Default)]
+    struct Actor {
+        given: std::sync::Mutex<Vec<(String, String)>>,
+        answers: std::sync::Mutex<std::collections::VecDeque<actor_commands::Answer>>,
+    }
+
+    impl actor_commands::ActorCommands for Actor {
+        fn give(
+            &self,
+            command: actor_commands::ActorCommand,
+        ) -> matrix_codeact_runtime::BoxFuture<'_, actor_commands::Answer> {
+            assert_eq!(command.session, "widget-of-an-actor");
+            assert!(!command.again);
+            let text = command.text.unwrap().0;
+            self.given.lock().unwrap().push((command.op, text));
+            let answer = self.answers.lock().unwrap().pop_front().unwrap();
+            Box::pin(async { answer })
+        }
+
+        fn transfer(
+            &self,
+            _: actor_commands::Transfer,
+        ) -> matrix_codeact_runtime::BoxFuture<
+            '_,
+            anyhow::Result<Option<crate::matrix_session_rules::transfer::Record>>,
+        > {
+            unreachable!()
+        }
+
+        fn move_draft(
+            self: Arc<Self>,
+            _: actor_commands::Moved,
+        ) -> matrix_codeact_runtime::BoxFuture<
+            'static,
+            Result<actor_commands::Answer, crate::matrix_session_rules::transfer::Reason>,
+        > {
+            unreachable!()
+        }
+
+        fn settle_moves(&self) -> matrix_codeact_runtime::BoxFuture<'_, anyhow::Result<()>> {
+            unreachable!()
+        }
+
+        fn open_transfers(&self) -> anyhow::Result<Vec<(String, String)>> {
+            unreachable!()
+        }
+    }
+
+    /// A click in a session of an actor goes to the actor under its own message ID,
+    /// first by the person and then by the recovery, and never to the Hub.
+    #[tokio::test]
+    async fn a_click_goes_to_the_actor_of_its_session() {
+        use crate::store::session_widgets::{PublishOutcome, WriteExtras};
+        use actor_commands::Answer;
+        let bridge = Arc::new(super::super::bridge::Bridge);
+        let fixture = crate::server::capability_exposure::test_support::Fixture::new(bridge).await;
+        let state = &fixture.state;
+        let store = state.store.as_ref().unwrap();
+        let id = "widget-of-an-actor";
+        fixture.add(id, "codex", false).await;
+        state.hub.set_status(id, crate::core::Status::Running, None);
+        let view = crate::core::ActorView::default();
+        state.hub.show_actor(id, Some(view));
+        let actor = Arc::new(Actor::default());
+        assert!(state.session_maintenance.commands.install(actor.clone()));
+        let answer = |answer| actor.answers.lock().unwrap().push_back(answer);
+        let given = || std::mem::take(&mut *actor.given.lock().unwrap());
+
+        let admission = store.admit_widget_write(id).await.unwrap();
+        let write = store.order_widget_write(&admission).await;
+        let document = document();
+        let published = store
+            .publish_session_widget(&write, "w", &document, 1, WriteExtras::default())
+            .await;
+        assert!(matches!(published.unwrap(), PublishOutcome::Committed(_)));
+        let widget = store.session_widget(id, "w").await.unwrap().unwrap();
+        let decision = interactions::Decision {
+            node_id: "app".into(),
+            group_key: "app".into(),
+            signature: "sig".into(),
+            labels: vec![],
+            message: "hello".into(),
+        };
+        let cmid = interactions::decision_cmid(id, "w", widget.revision, &decision);
+        let expected = [(format!("client/submit/{cmid}"), "hello".to_owned())];
+
+        // The person hears that it is not queued, and clicks again.
+        for refused in [Answer::NotStored, Answer::Unknown] {
+            answer(refused);
+            let response = send(state, store, &write, &widget, &decision).await;
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(given(), expected);
+        }
+        let done = Answer::Done {
+            events: vec![],
+            sent: false,
+        };
+        for done in [done, Answer::Repeated { waiting: None }] {
+            answer(done);
+            let response = send(state, store, &write, &widget, &decision).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(given(), expected);
+        }
+        drop(write);
+
+        for (reply, settled) in [
+            (Answer::Unknown, false),
+            (Answer::NotStored, false),
+            (Answer::Repeated { waiting: None }, true),
+        ] {
+            answer(reply);
+            assert_eq!(
+                recover_pending_decisions(&state.hub, store, 0, Some(state)).await,
+                settled
+            );
+            assert_eq!(given(), expected);
+        }
+        // Nobody can reach the actor from here.
+        assert!(!recover_pending_decisions(&state.hub, store, 0, None).await);
+        assert_eq!(given(), []);
+        state.hub.show_actor(id, None);
+        let rows = state.hub.queue_and_drafts(id, |_| true);
+        assert!(rows.is_none_or(|(queue, drafts)| queue.is_empty() && drafts.is_empty()));
     }
 
     #[tokio::test]

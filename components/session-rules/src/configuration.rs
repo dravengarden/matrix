@@ -31,7 +31,7 @@ pub struct Pending {
     pub selected_at: Now,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Selection {
     pub id: String,
     pub value: Value,
@@ -72,15 +72,22 @@ pub enum Refusal {
     NeedsOwner,
 }
 
-impl std::fmt::Display for Refusal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
+impl Refusal {
+    #[must_use]
+    pub const fn reason(self) -> &'static str {
+        match self {
             Self::InvalidId => "configuration id is invalid",
             Self::InvalidValue => "configuration values must be a string id or boolean",
             Self::NeedsOwner => {
                 "enabling paid cache protection requires interactive owner authorization"
             }
-        })
+        }
+    }
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.reason())
     }
 }
 

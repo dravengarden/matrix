@@ -812,7 +812,10 @@ pub fn authorize_session_route(
         .decode_utf8()
         .map_err(|_| StatusCode::NOT_FOUND)?;
     let Some(info) = hub.session_info(&session_id) else {
-        return if path.starts_with("/api/code/sessions/") {
+        let left_out = hub.left_out_row(&session_id);
+        return if left_out.is_some_and(|meta| principal_can_see_session_meta(principal, &meta)) {
+            Err(StatusCode::SERVICE_UNAVAILABLE)
+        } else if path.starts_with("/api/code/sessions/") {
             Ok(())
         } else {
             Err(StatusCode::NOT_FOUND)

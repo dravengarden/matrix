@@ -729,6 +729,10 @@ impl Hub {
                     });
                 }
             }
+            // Its actor hears of it first; see [`Hub::confirm_rename`].
+            Op::Rename { session_id, .. } if self.is_actor_session(&session_id) => {
+                return Err(ACTOR_REFUSAL.to_owned());
+            }
             Op::Rename { session_id, title } => {
                 return self.apply_rename_sync(state, id, name, args, session_id, title);
             }

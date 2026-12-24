@@ -135,12 +135,6 @@ const CASES: &[Case] = &[
     }),
     case!("wrap_up_queued_row", |hub| hub.wrap_up_queued_row(S, "q2", BY, None)),
     case!("activate_draft_wrap_up", |hub| hub.activate_draft_wrap_up(S, "d2", cmid(), BY, None)),
-    Case { name: "try_enqueue_wrap_up_hint", act: |hub, turn| {
-        hub.set_status(S, Status::Busy, None);
-        hub.set_wrap_up_steering(S, true);
-        turn();
-        show(hub.try_enqueue_wrap_up_hint(S, None, || true))
-    } },
     case!("front_submit_with_outcome", |hub| {
         hub.front_submit_with_outcome(S, text().0, vec![], cmid(), BY)
     }),

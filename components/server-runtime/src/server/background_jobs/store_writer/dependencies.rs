@@ -466,6 +466,12 @@ async fn attempt_other(
                 ..Attempt::retry()
             }
         }
+        // The transcript and the evidence of the session are not concerned, so
+        // neither its lane nor a later read of them has to hear of it.
+        NonEventWriteOutcome::Fenced => {
+            refuse_queue_save(write, "an actor has the session");
+            Attempt::complete()
+        }
         NonEventWriteOutcome::TerminalFailure | NonEventWriteOutcome::SessionInsertConflict => {
             refuse_queue_save(write, "the Store cannot hold it");
             let mut result = Attempt {

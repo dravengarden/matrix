@@ -457,15 +457,19 @@ impl Hub {
     }
 
     fn wrap_up_hint_blocked_locked(&self, s: &Session) -> bool {
+        let waiting = self.waiting(s);
+        let edited = |id: &str| (self.actor_editor(id)).is_some_and(|(open, _)| open.is_some());
         s.meta.execution_binding.as_ref().is_some_and(|binding| {
             binding.managed().is_some() || binding.automation_run().is_some()
         }) || s.meta.is_orchestrated_child()
             || s.clear_pending
-            || s.delivery_hold.is_some()
+            || waiting.delivery_held
             || s.editing.is_some()
+            || edited(&s.meta.id)
+            || (self.actor_view(&s.meta.id)).is_some_and(|view| view.clear.is_some())
             || s.active_turn_compacting
             || s.compaction_usage.in_progress()
-            || self.waiting(s).paused
+            || waiting.paused
             || s.meta.system
             || s.meta.closing
             || s.meta.trashed_at_ms.is_some()
@@ -496,15 +500,16 @@ impl Hub {
         follow_up: Option<WrapUpFollowUp<'_>>,
         enqueue: impl FnOnce() -> bool,
     ) -> bool {
-        if self.refuses_actor(session_id, None) {
-            return false;
-        }
         let sessions = self.inner.sessions.lock();
         let Some(s) = sessions.get(session_id) else {
             return false;
         };
         if self.wrap_up_hint_blocked_locked(s) {
             return false;
+        }
+        if self.is_actor_session(session_id) {
+            let next = |message| self.actor_offers_next(session_id, message);
+            return follow_up.is_some_and(next) && enqueue();
         }
         if let Some(expected) = follow_up {
             let Some(head) = s.queue.first() else {
@@ -670,6 +675,66 @@ mod tests {
         let hub = Hub::new();
         add_session(&hub, "s1");
         hub
+    }
+
+    /// The hint goes only while the message is the next one of the actor and
+    /// nothing holds its queue.
+    #[test]
+    fn the_hint_follows_the_rows_of_an_actor() {
+        use crate::prompt_origin::DeliveryOrigin;
+        let hub = idle_hub();
+        hub.set_status("s1", Status::Busy, None);
+        hub.set_wrap_up_steering("s1", true);
+        let show = |origin: DeliveryOrigin, in_use: bool, view: ActorView, editing: bool| {
+            hub.show_actor("s1", Some(view));
+            let row = serde_json::json!({"id": "i1", "text": "x", "cmid": "c1"});
+            let mut row = ActorRow::new(serde_json::from_value(row).unwrap(), false);
+            row.row.origin = Some(origin);
+            row.in_use = in_use;
+            row.give("x".into(), Vec::new());
+            let rows = ActorRows {
+                queue: vec![row],
+                editing: editing.then(|| "i1".to_owned()),
+                ..ActorRows::default()
+            };
+            hub.show_actor_rows("s1", rows);
+        };
+        let hinted = |message| hub.try_enqueue_wrap_up_hint("s1", message, || true);
+        let next = Some(WrapUpFollowUp::Cmid("c1"));
+        let owner = || DeliveryOrigin::Owner;
+        show(owner(), false, ActorView::default(), false);
+        assert!(hinted(next) && hinted(Some(WrapUpFollowUp::RowId("i1"))));
+        assert!(!hinted(None) && !hinted(Some(WrapUpFollowUp::Cmid("c2"))));
+        show(
+            DeliveryOrigin::Automation,
+            false,
+            ActorView::default(),
+            false,
+        );
+        assert!(!hinted(next), "not the owner's");
+        show(owner(), true, ActorView::default(), false);
+        assert!(!hinted(next), "it is being steered");
+        show(owner(), false, ActorView::default(), true);
+        assert!(!hinted(next), "it is being edited");
+        for view in [
+            ActorView {
+                paused: true,
+                ..ActorView::default()
+            },
+            ActorView {
+                delivery_hold: Some("op".into()),
+                ..ActorView::default()
+            },
+            ActorView {
+                clear: Some("op".into()),
+                ..ActorView::default()
+            },
+        ] {
+            show(owner(), false, view.clone(), false);
+            assert!(!hinted(next), "{view:?}");
+        }
+        hub.show_actor("s1", None);
+        assert!(!hinted(next), "nobody has read it");
     }
 
     #[test]

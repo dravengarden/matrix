@@ -323,7 +323,14 @@ fn a_cancelled_prompt_that_was_not_delivered_does_not_leave_again() {
     assert!(uncertain.state.unconfirmed());
     assert_eq!(decide(&uncertain.state, cancel()), Err(Refusal::TooLate));
 
-    let delivered = decide(&noted, Command::Delivered { epoch: 1 }).unwrap();
+    let delivered = decide(
+        &noted,
+        Command::Delivered {
+            epoch: 1,
+            from_seq: None,
+        },
+    )
+    .unwrap();
     assert_eq!(delivered.events, []);
     assert_eq!(decide(&delivered.state, cancel()), Err(Refusal::Missing));
 }
@@ -506,7 +513,7 @@ fn every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner() {
         |state, _| state.status = Status::Starting,
         |state, _| state.trash.moving = true,
         |state, _| state.delivery_hold = Some("interrupt".to_owned()),
-        |state, _| state.clearing = true,
+        |state, _| state.clear = Some("clear".to_owned()),
         |state, _| state.moving = true,
         |state, _| state.fork_staging = true,
         |_, facts| facts.unread = true,
@@ -564,9 +571,15 @@ fn command(state: &State, n: usize, what: u8, pick: usize) -> Command {
     let epoch = state.flight.epoch;
     let by = Origin::Owner;
     let id = format!("n{n}");
-    match what % 33 {
+    match what % 34 {
         0..=4 => submit(&id),
         32 => first(&id, pick % 2 == 0),
+        33 => Command::WrapUp {
+            id: any(if pick % 2 == 0 { &queue } else { &drafts }),
+            cmid: (pick % 3 > 0).then(|| format!("w-{id}")),
+            by,
+            token: None,
+        },
         5 => Command::EditQueued {
             id: any(&queue),
             text: Text::Given,
@@ -606,7 +619,10 @@ fn command(state: &State, n: usize, what: u8, pick: usize) -> Command {
             id: (pick % 2 == 0).then(|| any(&queue)),
             token: None,
         },
-        16 => Command::Delivered { epoch },
+        16 => Command::Delivered {
+            epoch,
+            from_seq: None,
+        },
         17 => Command::Returned {
             epoch,
             keeps_request: pick % 2 == 0,
@@ -752,6 +768,49 @@ fn a_prompt_for_the_front_leaves_first_and_only_when_nothing_is_on_its_way() {
     assert_eq!(repeated.state, held.state);
 }
 
+/// It respects what "Send now" passes: a pause, an open editor and the author.
+#[test]
+fn a_wrap_up_puts_only_a_free_message_of_the_owner_first() {
+    use matrix_session_rules::session::WrapUpRefusal::{Editing, NotOwner, Paused};
+    let wrap_up = |id: &str, by: Origin, token: Option<&str>| Command::WrapUp {
+        id: id.to_owned(),
+        cmid: None,
+        by,
+        token: token.map(str::to_owned),
+    };
+    let own = |id: &str| wrap_up(id, Origin::Owner, None);
+    let waits = after([submit("a"), submit("b"), submit("c")]);
+    let ids = |state: &State| -> Vec<_> {
+        let ids = state.queue.iter().map(|item| item.id.clone());
+        ids.collect()
+    };
+    let wrapped = decide(&waits, own("c")).unwrap();
+    assert_eq!(
+        (sends(&wrapped), ids(&wrapped.state)),
+        (0, vec!["c".into(), "b".into()])
+    );
+    assert_eq!(decide(&waits, own("gone")), Err(Refusal::Missing));
+
+    let refused = |state: &State, command| decide(state, command).unwrap_err();
+    let other = wrap_up("c", Origin::Automation, None);
+    assert_eq!(refused(&waits, other), Refusal::WrapUp(NotOwner));
+    let on = decide(&waits, Command::Pause { on: true }).unwrap().state;
+    assert_eq!(refused(&on, own("c")), Refusal::WrapUp(Paused));
+
+    let edit = Command::Edit {
+        id: Some("c".to_owned()),
+        token: Some("tab".to_owned()),
+    };
+    let open = decide(&waits, edit).unwrap().state;
+    for (id, token) in [("c", None), ("c", Some("other")), ("b", Some("tab"))] {
+        let command = wrap_up(id, Origin::Owner, token);
+        assert_eq!(refused(&open, command), Refusal::WrapUp(Editing), "{id}");
+    }
+    let own = decide(&open, wrap_up("c", Origin::Owner, Some("tab"))).unwrap();
+    assert_eq!(own.state.editing, None);
+    assert_eq!(ids(&own.state), ["c", "b"]);
+}
+
 /// Who opened the editor closes only its own.
 #[test]
 fn an_editor_hears_its_number() {
@@ -796,6 +855,40 @@ fn a_lasting_refusal_is_not_retried_but_a_person_can_send() {
 }
 
 /// An automatic prompt that came back to an interrupted session.
+/// As in the Hub: nobody sends it again without being asked.
+#[test]
+fn a_returned_prompt_that_is_another_one_now_is_not_retried() {
+    let returned = |keeps_request: bool| {
+        let returned = Command::Returned {
+            epoch: 1,
+            keeps_request,
+            passes: true,
+            reason: Some("waiting for memory".into()),
+        };
+        after([submit("a"), submit("b"), returned])
+    };
+    let state = returned(false);
+    assert!(state.returned_head().is_some());
+    // Somebody else wrote its text again.
+    let edit = Command::EditQueued {
+        id: "a".into(),
+        text: Text::Given,
+        by: Origin::Automation,
+    };
+    let edited = decide(&state, edit).unwrap().state;
+    assert!(edited.returned_head().is_none());
+    // Its request ended when another row went before it.
+    let state = returned(true);
+    assert!(state.queue[0].request.is_some() && state.returned_head().is_some());
+    let order = |order: [&str; 2]| Command::ReorderQueue {
+        order: order.map(str::to_owned).to_vec(),
+    };
+    let behind = decide(&state, order(["b", "a"])).unwrap().state;
+    let again = decide(&behind, order(["a", "b"])).unwrap().state;
+    assert_eq!(again.queue[0].id, "a");
+    assert!(again.returned_head().is_none());
+}
+
 fn came_back(by_restart: bool, more: impl IntoIterator<Item = Command>) -> State {
     let wakeup = Command::Submit {
         new: new("w"),
@@ -911,7 +1004,13 @@ fn the_wait_for_the_machine_lasts_until_an_arrival() {
     assert_eq!(sends(&next), 0);
     assert_eq!(sends(&with(&next.state, RETRY)), 1);
     // It ends with an arrival, a lasting refusal or an empty queue.
-    let ends = [Command::Delivered { epoch: 3 }, returned(3, false, "no")];
+    let ends = [
+        Command::Delivered {
+            epoch: 3,
+            from_seq: None,
+        },
+        returned(3, false, "no"),
+    ];
     let third = with(&other, RETRY).state;
     for end in ends {
         assert!(!with(&third, end).state.requests.awaits_target);
@@ -1081,6 +1180,123 @@ fn a_program_that_sends_a_draft_of_a_timer_does_not_pass_the_hold() {
     }
 }
 
+/// To send a queued timer or notice now is the one start as well, or refused.
+#[test]
+fn a_program_that_sends_a_queued_automatic_prompt_now_does_not_pass_the_hold() {
+    let identity = Identity {
+        counts_restarts: true,
+        ..Identity::default()
+    };
+    let mut state = State::new(identity, Status::Crashed);
+    state.stop.failed = true;
+    state.paused = true;
+    for (id, kind) in [("a", Kind::Timer), ("b", Kind::Notice)] {
+        let queue = Command::Submit {
+            new: New { kind, ..new(id) },
+            origin: Some(Origin::Owner),
+            by: Origin::controller("draft"),
+            front: false,
+            managed: false,
+        };
+        state = decide(&state, queue).unwrap().state;
+    }
+    let send = |id: &str, by| Command::SendNow {
+        id: id.into(),
+        by,
+        command: Some("ask".into()),
+    };
+    let again = Command::Drain {
+        by: Drain::RepeatedRequest,
+        row: None,
+        revive: true,
+    };
+    // It leaves at once or stays.
+    let shut = Input {
+        facts: Facts {
+            open: false,
+            ..open()
+        },
+        command: send("b", Origin::Automation),
+    };
+    let shut = Session::decide(&state, shut, Now::from_unix_ms(1_000));
+    assert_eq!(shut, Err(Refusal::StartsFail));
+
+    let first = decide(&state, send("b", Origin::Automation)).unwrap();
+    assert_eq!(sends(&first), 1);
+    assert_eq!(first.state.restart.as_ref().unwrap().cmid, "c-b");
+    let state = decide(
+        &first.state,
+        Command::Delivered {
+            epoch: 1,
+            from_seq: None,
+        },
+    );
+    let mut state = state.unwrap().state;
+    for to in [Status::Starting, Status::Crashed] {
+        let status = Command::StatusChanged {
+            to,
+            reason: stop::Reason::Other,
+            by_restart: false,
+        };
+        state = decide(&state, status).unwrap().state;
+    }
+    let second = decide(&state, send("a", Origin::Automation));
+    assert_eq!(second, Err(Refusal::StartsFail));
+    let person = decide(&state, send("a", Origin::Owner)).unwrap();
+    assert_eq!((sends(&person), person.state.restart), (1, None));
+    // One that waited for its Machine is still the one of whoever asked.
+    state.queue[0].request = Some(matrix_session_rules::request::Request { command: None });
+    for (by, leaves) in [(Origin::Automation, 0), (Origin::Owner, 1)] {
+        state.queue[0].by = Some(by);
+        assert_eq!(state.holds_unasked_head(), leaves == 0);
+        assert_eq!(sends(&decide(&state, again.clone()).unwrap()), leaves);
+    }
+}
+
+/// A program's retry of a timer comes as a timer, and is a start as well.
+#[test]
+fn a_program_that_retries_an_automatic_prompt_does_not_pass_the_hold() {
+    let identity = Identity {
+        counts_restarts: true,
+        ..Identity::default()
+    };
+    let mut state = State::new(identity, Status::Crashed);
+    state.stop.failed = true;
+    let retry = |id: &str, kind, by| Command::SubmitFirst {
+        new: New { kind, ..new(id) },
+        origin: Some(Origin::Owner),
+        by,
+        now: true,
+    };
+    let first = decide(&state, retry("a", Kind::Timer, Origin::Automation)).unwrap();
+    assert_eq!(sends(&first), 1);
+    assert_eq!(first.state.restart.as_ref().unwrap().cmid, "c-a");
+    let mut state = decide(
+        &first.state,
+        Command::Delivered {
+            epoch: 1,
+            from_seq: None,
+        },
+    );
+    for to in [Status::Starting, Status::Crashed] {
+        let status = Command::StatusChanged {
+            to,
+            reason: stop::Reason::Other,
+            by_restart: false,
+        };
+        state = decide(&state.unwrap().state, status);
+    }
+    let state = state.unwrap().state;
+    let second = decide(&state, retry("b", Kind::Timer, Origin::Automation));
+    assert_eq!(second, Err(Refusal::StartsFail));
+    for (kind, by) in [
+        (Kind::Timer, Origin::Owner),
+        (Kind::Prompt, Origin::Automation),
+    ] {
+        assert_eq!(sends(&decide(&state, retry("b", kind, by)).unwrap()), 1);
+    }
+}
+
 /// They wait for the session that took over, whoever asks for the queue.
 #[test]
 fn notices_of_a_session_that_was_taken_over_stay() {
@@ -1128,6 +1344,7 @@ fn a_prompt_that_comes_back_after_its_turn_sends_nothing_by_itself() {
         origin: Some(Origin::Owner),
         by: Some(Origin::Owner),
         parked,
+        stored: None,
     };
     let sent = after([submit("a")]);
     let refused = decide(&sent, back(Kind::Prompt, false)).unwrap_err();
@@ -1135,7 +1352,10 @@ fn a_prompt_that_comes_back_after_its_turn_sends_nothing_by_itself() {
 
     let over = after([
         submit("a"),
-        Command::Delivered { epoch: 1 },
+        Command::Delivered {
+            epoch: 1,
+            from_seq: None,
+        },
         Command::Over { epoch: Some(1) },
     ]);
     assert_eq!((over.sent.is_none(), over.queue.len()), (true, 0));
@@ -1165,7 +1385,14 @@ fn a_delivered_prompt_without_a_trace_becomes_a_draft() {
     let sent = after([submit("a"), submit("b")]);
     let refused = decide(&sent, no_trace()).unwrap_err();
     assert_eq!(refused, Refusal::NotUnconfirmed);
-    let delivered = decide(&sent, Command::Delivered { epoch: 1 }).unwrap();
+    let delivered = decide(
+        &sent,
+        Command::Delivered {
+            epoch: 1,
+            from_seq: None,
+        },
+    )
+    .unwrap();
     let parked = decide(&delivered.state, no_trace()).unwrap();
     let draft = &parked.state.drafts[0];
     assert_eq!((draft.id.as_str(), draft.kind), ("a", Kind::Recovery));

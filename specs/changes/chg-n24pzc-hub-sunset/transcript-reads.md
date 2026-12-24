@@ -301,6 +301,13 @@ queue.
 - The owner's cancel or stop of a held session does not reach its worker.
 - An idle worker of an older release that does not say whether something runs in the
   background keeps its session in the main Store.
+- For a session that has not moved, the Controller acknowledges a row to the Machine
+  while the row still waits in memory for the main Store. If the Controller dies hard in
+  between (kill, crash, loss of power), the row is lost for good, because the Machine
+  has already deleted it. The move closes this session by session: rows of a moved
+  session are acknowledged only once the ledger has them. A planned stop first takes no
+  more events from the Machines and then writes out the pending rows; it loses rows only
+  if the main Store refuses them or the writer needs more than its 10 seconds.
 - A hard death of the Controller between the marker of a context renewal and the
   forgotten context completes the renewal, but does not record the old conversation for
   deletion on its Machine. It is so for sessions in either place, and was before the move.

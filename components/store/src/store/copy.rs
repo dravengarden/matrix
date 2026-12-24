@@ -765,13 +765,14 @@ async fn copy_snapshot(
         "store-copy cannot relocate core-owned security; it requires a separate namespace/authority migration"
     );
     let moved: i64 = sql::query_scalar(
-        "SELECT COUNT(*) FROM settings WHERE key LIKE 'transcript\\_ledger:session:%' ESCAPE '\\'",
+        "SELECT COUNT(*) FROM settings WHERE substr(key, 1, 26) = 'transcript_ledger:session:' \
+         OR substr(key, 1, 23) = 'session_ledger:session:'",
     )
     .fetch_one(&mut *snapshot)
     .await?;
     anyhow::ensure!(
         moved == 0,
-        "store-copy cannot copy transcripts that have moved to the home ledger: {moved} sessions"
+        "store-copy cannot copy sessions whose rows have moved to the home ledger: {moved} marks"
     );
     check_library(&mut snapshot, &eras).await?;
 

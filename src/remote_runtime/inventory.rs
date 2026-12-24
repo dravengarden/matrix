@@ -114,7 +114,7 @@ pub(super) fn command_admitted(shared: &Arc<Shared>, id: &str) -> bool {
     {
         return false;
     }
-    if shared.hub.output_is_held(id) {
+    if shared.hub.output_is_held(id) || shared.hub.is_left_out(id) {
         return false;
     }
     if shared.hub.session_is_cold(id) {

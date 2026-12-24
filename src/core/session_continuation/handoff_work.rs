@@ -204,4 +204,68 @@ mod tests {
         let moved = hub.wakeup_generation("b").unwrap();
         assert!(hub.clear_persisted_wakeup_if_current("b", moved));
     }
+
+    #[test]
+    fn the_hub_moves_no_queue_to_or_from_a_session_of_an_actor() {
+        use super::super::{CancelHandoffBegin, PendingTransferBegin};
+        use crate::core::ActorView;
+        let person = crate::prompt_origin::RequestCaller::Person;
+        for of_an_actor in ["src", "dst"] {
+            let hub = hub(&["src", "dst"]);
+            for id in ["src", "dst"] {
+                hub.add_draft(id, "x".into(), Vec::new(), None, &person);
+            }
+            hub.show_actor(of_an_actor, Some(ActorView::default()));
+            let moved = hub.begin_transfer_pending_on_replace("src", "dst", None, &person);
+            assert!(matches!(moved, PendingTransferBegin::Ineligible));
+            let moved = hub.begin_restore_drafts_on_cancel_replay("dst", "src", &person);
+            assert!(matches!(moved, PendingTransferBegin::Ineligible));
+            let back = hub.begin_cancel_handoff_with_restore("dst", "src", "c", &[], &person);
+            assert!(matches!(back, CancelHandoffBegin::Refused));
+            hub.show_actor(of_an_actor, None);
+        }
+    }
+
+    #[test]
+    fn a_fork_copies_the_drafts_of_an_actor_only_when_it_knows_them() {
+        use crate::core::{ActorRow, ActorRows, ActorView};
+        let hub = hub(&["src", "dst"]);
+        let caller = crate::prompt_origin::RequestCaller::Person;
+        let row = |id: &str, text: bool, in_use: bool| {
+            let row = serde_json::json!({"id": id, "text": "", "cmid": id});
+            let mut row = ActorRow::new(serde_json::from_value(row).unwrap(), false);
+            row.in_use = in_use;
+            if text {
+                row.give(format!("text of {id}"), Vec::new());
+            }
+            row
+        };
+        let show = |id: &str, drafts: Vec<ActorRow>| {
+            hub.show_actor(id, Some(ActorView::default()));
+            let rows = ActorRows {
+                drafts,
+                ..ActorRows::default()
+            };
+            hub.show_actor_rows(id, rows);
+        };
+        let copy = || hub.copy_drafts_for_fork("src", "dst", &caller);
+        let copied = || hub.queue_and_drafts("dst", |_| true).unwrap().1;
+        hub.show_actor("src", Some(ActorView::default()));
+        assert!(copy().is_err(), "nothing is known");
+        show("src", vec![row("a", true, false), row("b", false, false)]);
+        assert!(copy().is_err(), "a text is missing");
+        assert!(copied().is_empty());
+        show("src", vec![row("a", true, false), row("b", true, true)]);
+        assert_eq!(copy(), Ok(1), "one is being steered or moved");
+        assert_eq!(copied()[0].text, "text of a");
+        assert_eq!(copy(), Ok(0));
+
+        // The copy went to an actor before the answer was seen.
+        let mut has = row("x", true, false);
+        has.row.cmid = Some("fork-draft:src:a".to_owned());
+        show("dst", vec![has]);
+        assert_eq!(copy(), Ok(0));
+        show("dst", vec![row("y", true, false)]);
+        assert!(copy().is_err());
+    }
 }

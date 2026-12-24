@@ -14,6 +14,7 @@
     clippy::must_use_candidate
 )]
 
+mod configuring;
 mod crashed_drain;
 mod delivery;
 mod hibernation;
@@ -1396,81 +1397,6 @@ impl Supervisor {
         runtime.reset(launch);
         reload_fence.disarm();
         Ok(())
-    }
-
-    /// Apply a Cowboy-managed configuration effect selected by the session's
-    /// signed Provider behavior. Managed settings change process startup rather
-    /// than ACP state, so recycle only this idle worker while preserving both
-    /// the Cowboy and native agent session ids. Returns `false` when the option
-    /// is ordinary adapter-owned protocol data.
-    pub fn set_managed_config_option(
-        &self,
-        session_id: &str,
-        config_id: &str,
-        value: serde_json::Value,
-    ) -> Result<bool, String> {
-        self.set_managed_config_option_for_caller(session_id, config_id, value, true)
-    }
-
-    pub fn set_managed_config_option_for_caller(
-        &self,
-        session_id: &str,
-        config_id: &str,
-        value: serde_json::Value,
-        owner_authorized: bool,
-    ) -> Result<bool, String> {
-        let _lifecycle = self.lifecycle.lock();
-        let meta = self
-            .hub
-            .session_row(session_id)
-            .ok_or_else(|| format!("unknown session {session_id:?}"))?;
-        let configuration = session_configuration(&meta);
-        let Some(effect) = crate::managed_config::effect_for_id(&configuration, config_id) else {
-            return Ok(false);
-        };
-        let deferred = self.defer_configuration(session_id);
-        if !deferred
-            && (matches!(meta.status, Status::Busy | Status::Starting)
-                || self.hub.session_has_in_flight_prompt(session_id))
-        {
-            return Err(
-                "wait for the current turn to finish before changing this managed setting"
-                    .to_owned(),
-            );
-        }
-        let preferences = self
-            .hub
-            .config_preferences(session_id)
-            .unwrap_or_else(|| serde_json::json!({}));
-        let mut unchanged = crate::managed_config::change_is_unchanged(
-            effect,
-            &configuration,
-            &preferences,
-            &value,
-        )?;
-        // An adopted live worker launched under an older default can still run
-        // with `auto` (or unknown) while the Controller fallback reports Off.
-        // Force a recycle whenever the live worker does not match the target.
-        if !deferred
-            && effect == crate::managed_config::ManagedConfigEffect::CacheProtectionV1
-            && let Some(applied) = self.applied_cache_protection(session_id)
-            && applied != value.as_bool()
-        {
-            unchanged = false;
-        }
-        self.hub.set_owner_config_preference(
-            session_id,
-            config_id.to_owned(),
-            value,
-            owner_authorized,
-        )?;
-        // A dormant session's next launch reads the new preference.
-        if unchanged || deferred {
-            return Ok(true);
-        }
-        self.resolve_and_persist_cwd(session_id)?;
-        self.recycle_session_inner(session_id)?;
-        Ok(true)
     }
 }
 

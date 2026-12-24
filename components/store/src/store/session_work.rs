@@ -13,7 +13,7 @@ use moved::{MOVED, work_here};
 mod leases;
 mod moved;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// `sessions` alias-correlated guard: no session-owned work blocks purge.
 /// Work in the ledger is not in it, see [`MovedWork`].
@@ -36,14 +36,15 @@ const NO_OPEN_DRAFT_TRANSFER: &str = " AND NOT EXISTS (SELECT 1 FROM session_dra
      WHERE transfer.session_id = sessions.id AND transfer.ended_at_ms IS NULL)";
 
 /// Every purge guard: no session-owned work blocks purge and no Agent
-/// Provider Plugin uninstall is unfinished, and no draft is on its way
-/// (alias-correlated on `sessions`). The caller leaves out what `moved` keeps. If
-/// more has moved since it was read, nothing is purged this time.
+/// Provider Plugin uninstall is unfinished, no draft is on its way, and no actor
+/// may have the session (alias-correlated on `sessions`). The caller leaves out what
+/// `moved` keeps. If more has moved since it was read, nothing is purged this time.
 #[must_use]
 pub(in crate::store) fn work_purge_guards(moved: &MovedWork) -> String {
+    let no_mark = super::session_marks::NO_MARK;
     let domains = moved.domains;
     format!(
-        "{NO_PURGE_BLOCKING_WORK}{NO_PENDING_PLUGIN_UNINSTALL}{NO_OPEN_DRAFT_TRANSFER} \
+        "{NO_PURGE_BLOCKING_WORK}{NO_PENDING_PLUGIN_UNINSTALL}{NO_OPEN_DRAFT_TRANSFER}{no_mark} \
          AND {MOVED} = {domains}"
     )
 }
