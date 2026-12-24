@@ -531,12 +531,19 @@ impl World {
                 .compare("rows left after a purge", &left, &[0, 0, 0]);
         }
         say(&format!("{kept} purged sessions have a fork"));
+        let mut gone = 0;
         for (session, fork, before) in &beginnings {
+            // One that was purged as well shows nothing any more.
+            if ids.contains(fork) {
+                gone += 1;
+                continue;
+            }
             let shown = beginning(&self.store, session, fork).await;
             if let Some(after) = self.seen.done("read a fork after a purge", shown) {
                 self.seen.compare("a fork after a purge", before, &after);
             }
         }
+        say(&format!("{gone} forks were purged as well"));
         let mut read = 0;
         for (other, before) in others.iter().zip(&before) {
             let shown = shown(&self.store, other).await;
@@ -701,7 +708,7 @@ async fn real_transcripts_move_there_and_back() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_rehearsal_takes_codex_only_and_finds_no_difference() {
     let old = Old::new().await;
-    let taking_part = ["one", "two", "trashed", "deleted"];
+    let taking_part = ["one", "two", "trashed", "deleted", "deleted-fork"];
     let others = [
         "claude",
         "was-claude",
@@ -717,7 +724,7 @@ async fn the_rehearsal_takes_codex_only_and_finds_no_difference() {
                   WHERE id='claude' OR id LIKE 'fork-%';
                   UPDATE session_agents SET provider='claude-code' WHERE session_id='was-claude';
                   UPDATE sessions SET trashed_at_ms=1 WHERE id='trashed';
-                  UPDATE sessions SET deleted_at_ms=1 WHERE id='deleted'";
+                  UPDATE sessions SET deleted_at_ms=1 WHERE id LIKE 'deleted%'";
     old.db.execute_batch(others).unwrap();
     // More forks than the ledger has connections for readers. Those of another
     // Provider take no part.
@@ -727,24 +734,24 @@ async fn the_rehearsal_takes_codex_only_and_finds_no_difference() {
     }
     let parents = "UPDATE session_lineage_edges SET parent_session_id='two';
                    UPDATE session_lineage_edges SET parent_session_id='trashed'
-                   WHERE child_session_id='fork-4'";
-    old.store
-        .upsert_lineage_edge(&edge("fork-4", 2))
-        .await
-        .unwrap();
+                   WHERE child_session_id IN ('fork-4','deleted-fork')";
+    // One that is purged together with its parent, and one that lives on.
+    for fork in ["fork-4", "deleted-fork"] {
+        old.store.upsert_lineage_edge(&edge(fork, 2)).await.unwrap();
+    }
     old.db.execute_batch(parents).unwrap();
     let dir = directory();
     let from = old.db.path().unwrap().to_owned();
     let seen = rehearse(from, dir.path(), 10).await;
     assert!(seen.is_clean(), "{:?}", (&seen.unequal, &seen.failures));
     for what in ["gate to the ledger", "gate to the main Store"] {
-        let again = if what == "gate to the ledger" { 2 } else { 0 };
-        assert_eq!(seen.times[what].len(), 4 + again);
+        let again = if what == "gate to the ledger" { 3 } else { 0 };
+        assert_eq!(seen.times[what].len(), 5 + again);
     }
     for (what, count) in [
-        (("after a restore", "rows"), 2),
-        // The other one has a fork.
-        (("rows left after a purge", ""), 1),
+        (("after a restore", "rows"), 3),
+        // The third has a fork that lives on.
+        (("rows left after a purge", ""), 2),
         (("a fork after a purge", ""), 1),
         (("the others after a purge", "rows"), 2),
     ] {
