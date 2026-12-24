@@ -1178,7 +1178,7 @@ is a setting of the Hub, which a move does not touch, and the offer shows it. No
 leaves for the worker that is replaced: once the reload has begun, the Hub refuses
 what the actor offers (`begin_actor_prompt`). Tests for both kinds of session:
 `a_live_worker_is_replaced_after_its_turn_and_the_queue_goes_to_the_new_one`,
-`an_update_waits_for_the_prompts_that_wait` and
+`an_update_waits_for_a_prompt_and_its_turn_and_repeats_neither` and
 `a_session_without_a_worker_only_gets_a_new_binding`. An
 advance to another agent is refused for such a session. No release starts one yet; it
 needs a way (back to the Hub first, or in the actor) before one does.

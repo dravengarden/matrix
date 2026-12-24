@@ -246,9 +246,10 @@ async fn a_live_worker_is_replaced_after_its_turn_and_the_queue_goes_to_the_new_
     }
 }
 
-/// The queue goes first: a prompt that is on its way is work that runs.
+/// The queue goes first: a prompt that is on its way is work that runs. Its
+/// turn ends on the old worker and is not sent again to the new one.
 #[tokio::test]
-async fn an_update_waits_for_the_prompts_that_wait() {
+async fn an_update_waits_for_a_prompt_and_its_turn_and_repeats_neither() {
     for session in [HUB, ACTOR] {
         let mut test = Upgrade::new(session, true).await;
         let hub = test.desk.hub().clone();
@@ -265,6 +266,60 @@ async fn an_update_waits_for_the_prompts_that_wait() {
         assert!(test.waits(), "{session}");
         assert_eq!(test.release(), "1.0.0");
         assert!(hub.provider_update_when_idle(session), "the wish is kept");
+
+        // The worker takes it and works. The update waits for the end of the turn.
+        if session == ACTOR {
+            let epoch = test.desk.state().sent.unwrap().epoch;
+            let from_seq = None;
+            test.desk.worker(Rule::Delivered { epoch, from_seq }).await;
+        }
+        hub.set_status(session, Status::Busy, None);
+        let update = json!({"sessionUpdate": "user_message_chunk",
+            "content": {"type": "text", "text": "text of a"}});
+        let shown = crate::agent_model::Event::Update { update };
+        hub.push_tagged(session, shown, Some("a".into()));
+        test.round().await;
+        assert!(test.waits(), "{session}");
+        assert_eq!(
+            (test.release().as_str(), hub.status(session)),
+            ("1.0.0", Some(Status::Busy)),
+            "the turn goes on"
+        );
+        if session == ACTOR {
+            until("the actor hears that it works", || {
+                state_of(&test.desk.host, ACTOR).status == RuleStatus::Busy
+            })
+            .await;
+        }
+
+        // The new worker does not get the prompt of that turn again.
+        test.ready().await;
+        until("the turn is over", || {
+            !hub.session_has_in_flight_prompt(session)
+        })
+        .await;
+        test.round().await;
+        assert_eq!(test.release(), "1.1.0", "{session}");
+        test.ready().await;
+        if session == ACTOR {
+            until("the actor hears of the new worker", || {
+                state_of(&test.desk.host, ACTOR).status == RuleStatus::Running
+            })
+            .await;
+            test.desk.drain().await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert_eq!(test.sent(), None, "{session}: once only");
+        assert!(test.desk.ids(session, "queue").is_empty());
+        assert_eq!(
+            hub.last_user_prompt_cmid(session).as_deref(),
+            Some("a"),
+            "the turn is still in the transcript"
+        );
+        assert_eq!(
+            test.desk.scalar("SELECT count(*) FROM effects"),
+            i64::from(session == ACTOR)
+        );
         test.end().await;
     }
 }
