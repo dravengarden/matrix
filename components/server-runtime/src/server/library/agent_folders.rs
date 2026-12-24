@@ -53,17 +53,19 @@ impl AgentFolders {
     /// Hold the folders, decide the Agent with those that use it, and let the
     /// chosen ones follow. The caller can go away meanwhile: this still ends.
     ///
-    /// `decide` changes the main Store in one transaction, or not at all. The
-    /// caller first calls [`Self::resume`] and looks for a receipt: a repeat of
-    /// an operation that has ended gets its answer from there.
+    /// `decide` changes the main Store in one transaction, or not at all.
+    /// `earlier` looks for its receipt: a repeat of an operation that has ended
+    /// gets that answer. It runs when no other change is open any more, so of
+    /// two equal requests the second one finds the answer of the first.
     ///
     /// # Errors
     /// `agent_conflict` if the operation ID stands for something else; the
     /// error of `decide`; or that the folders have not followed yet. The hold
     /// then stays for [`Self::resume`].
-    pub async fn run<T, D, F>(&self, change: Change, decide: D) -> Result<T>
+    pub async fn run<T, E, D, F>(&self, change: Change, earlier: E, decide: D) -> Result<T>
     where
         T: Send + 'static,
+        E: Future<Output = Result<Option<T>>> + Send + 'static,
         D: FnOnce(Folders) -> F + Send + 'static,
         F: Future<Output = Result<T>> + Send + 'static,
     {
@@ -71,6 +73,10 @@ impl AgentFolders {
         let running = async move {
             let live = this.live.clone().lock_owned().await;
             this.end_left().await?;
+            if let Some(done) = earlier.await? {
+                return Ok(done);
+            }
+            let agent = change.request.agent().to_owned();
             let hold = Step::Hold {
                 owner: change.owner.clone(),
                 operation: change.operation.clone(),
@@ -88,7 +94,7 @@ impl AgentFolders {
             let decided = decide(folders).await;
             #[cfg(test)]
             faults::hit("after the decision")?;
-            let ended = this.finish(&change.owner, &change.operation).await;
+            let ended = this.finish(&change.owner, &change.operation, &agent).await;
             drop(live);
             match (decided, ended) {
                 (Ok(decided), Ok(())) => Ok(decided),
@@ -108,8 +114,8 @@ impl AgentFolders {
             .context("the change of the Agent stopped")?
     }
 
-    /// At a start, before anything reads the folders of an Agent, and from time
-    /// to time: end what is still held, as the main Store has decided.
+    /// At a start, when the catalog is connected and before anything reads the
+    /// folders of an Agent, and from time to time: end what is still held, as the main Store has decided.
     ///
     /// # Errors
     /// When a decision cannot be read. The folders then stay held.
@@ -127,7 +133,8 @@ impl AgentFolders {
     /// Under `live` nothing in this process decides any more.
     async fn end_left(&self) -> Result<()> {
         if let Some(held) = self.ledger.read(agents::open)? {
-            self.finish(&held.owner, &held.operation).await?;
+            let agent = held.request.agent();
+            self.finish(&held.owner, &held.operation, agent).await?;
         }
         Ok(())
     }
@@ -148,9 +155,11 @@ impl AgentFolders {
         }
     }
 
-    async fn finish(&self, owner: &str, operation: &str) -> Result<()> {
-        let settled = self.store.settled_replacement(owner, operation).await;
-        let receipt = settled.context("read what was decided of the Agent")?;
+    async fn finish(&self, owner: &str, operation: &str, agent: &str) -> Result<()> {
+        let settled = self.store.settled_replacement(owner, operation, agent);
+        let receipt = settled
+            .await
+            .context("read what was decided of the Agent")?;
         let step = Step::Finish {
             owner: owner.into(),
             operation: operation.into(),
@@ -159,7 +168,7 @@ impl AgentFolders {
         #[cfg(test)]
         faults::hit("after the receipt")?;
         match self.step(step).await? {
-            Answer::Applied(_) | Answer::Released => Ok(()),
+            Answer::Applied | Answer::Released => Ok(()),
             Answer::Conflict => {
                 // Another request has this operation ID. The user of that one
                 // has the receipt, and `decide` has refused this one.

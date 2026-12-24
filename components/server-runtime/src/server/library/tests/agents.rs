@@ -1,6 +1,7 @@
 //! Replacing and archiving an Agent whose folders are in the library.
 use std::os::unix::process::ExitStatusExt as _;
 
+use ::futures::future::BoxFuture;
 use tokio::sync::oneshot;
 
 use super::{
@@ -195,15 +196,25 @@ impl Home {
         }
     }
 
-    /// Like the later route, without looking for a receipt first.
+    fn earlier(&self, new: &New) -> impl Future<Output = Result<Option<Value>>> + use<> {
+        let (store, new) = (self.store.clone(), new.clone());
+        async move {
+            let receipt = store.replacement_receipt(OWNER, &new.operation, &new.digest);
+            receipt.await
+        }
+    }
+
+    /// Like the later route.
     async fn replace(&self, new: &New) -> Result<Value> {
         let inputs = self.inputs().await;
         let change = self.change(new, &inputs);
+        let asked = new.clone();
         let (store, source, new) = (self.store.clone(), self.source.clone(), new.clone());
         let decide = move |held: Folders| async move {
             replace(&store, &source, &new, &inputs, Some(&held)).await
         };
-        self.folders.run(change, decide).await
+        let earlier = self.earlier(&asked);
+        self.folders.run(change, earlier, decide).await
     }
 
     async fn rows(&self) -> Vec<Folder> {
@@ -313,14 +324,18 @@ async fn an_operation_id_stands_for_one_request() {
     assert!(!home.held().await);
     assert_eq!(home.rows().await, before);
 
-    home.replace(&first).await.unwrap();
+    // Two at the same time get one answer.
+    let (one, two) = tokio::join!(home.replace(&first), home.replace(&first));
+    let receipt = one.unwrap();
+    assert_eq!(two.unwrap(), receipt);
     let after = home.rows().await;
     assert_ne!(after, before);
-    for again in [&first, &other] {
-        assert_eq!(reason(home.replace(again).await), "agent_conflict");
-        assert_eq!(home.rows().await, after);
-        assert!(!home.held().await);
-    }
+    assert_eq!(home.replace(&first).await.unwrap(), receipt);
+    assert_eq!(reason(home.replace(&other).await), "agent_conflict");
+    // Also when a restore has lost the receipt.
+    assert_eq!(ask(hold(&first)).await, Answer::Conflict);
+    assert_eq!(home.rows().await, after);
+    assert!(!home.held().await);
     let seen = home.store.replacement_receipt(OWNER, "op", "digest");
     assert!(seen.await.unwrap().is_some());
     home.close().await;
@@ -331,16 +346,32 @@ async fn a_refused_replacement_changes_no_folder_and_can_be_tried_again() {
     let dir = tempfile::tempdir().unwrap();
     let home = Home::new(dir.path(), false).await;
     let new = new("agt-new", "op", "digest", &["one"]);
-    let stale = home.inputs().await;
+    let mut stale = home.inputs().await;
     // Every change of a folder raises the revision of all of its owner.
     home.rename().await.unwrap();
     let before = home.rows().await;
+    // The library refuses a chosen folder that has changed or that does not use
+    // the Agent, before anything is decided.
+    let other = self::new("agt-new", "op", "digest", &["trash"]);
+    for change in [
+        home.change(&new, &stale),
+        home.change(&other, &home.inputs().await),
+    ] {
+        let decide = |_: Folders| -> BoxFuture<'static, Result<Value>> { panic!("it was decided") };
+        let refused = home.folders.run(change, home.earlier(&new), decide).await;
+        assert_eq!(reason(refused), "agent_conflict");
+        assert!(!home.held().await);
+    }
+    // The main Store refuses what else the user has not seen.
+    stale.folders = home.inputs().await.folders;
+    stale.registry += 1;
     let change = home.change(&new, &stale);
     let (store, source, asked) = (home.store.clone(), home.source.clone(), new.clone());
     let decide = move |held: Folders| async move {
         replace(&store, &source, &asked, &stale, Some(&held)).await
     };
-    let refused = home.folders.run(change, decide).await;
+    let earlier = home.earlier(&new);
+    let refused = home.folders.run(change, earlier, decide).await;
     assert_eq!(reason(refused), "agent_conflict");
     assert_eq!(home.rows().await, before);
     assert!(!home.held().await);
@@ -370,7 +401,8 @@ async fn a_live_replacement_is_never_ended_by_another() {
             replace(&store, &source, &new, &inputs, Some(&held)).await
         };
         let folders = home.folders.clone();
-        let request = tokio::spawn(async move { folders.run(change, decide).await });
+        let earlier = async { Ok(None) };
+        let request = tokio::spawn(async move { folders.run(change, earlier, decide).await });
         begun.await.unwrap();
         request.abort();
         assert!(request.await.unwrap_err().is_cancelled());
@@ -472,7 +504,7 @@ async fn only_an_agent_without_folders_is_archived() {
                 let archived = store.archive_held_agent(OWNER, &agent, 1, &head, &held);
                 archived.await
             };
-            home.folders.run(change, decide).await
+            home.folders.run(change, async { Ok(None) }, decide).await
         };
         // Without the list the old rows would decide.
         let head = home
@@ -502,6 +534,58 @@ async fn only_an_agent_without_folders_is_archived() {
         assert!(!home.held().await);
         home.close().await;
     }
+}
+
+/// The library may only name the folders once it has them all.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_of_the_library_counts_only_after_the_mark() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, source) = seeded(dir.path()).await;
+    let head = store.agent(OWNER, &source).await.unwrap().unwrap();
+    let none = Folders::new();
+    let archived = store.archive_held_agent(OWNER, &source, 1, &head, &none);
+    assert_eq!(reason(archived.await), "library_not_moved");
+    let inputs = store.replacement_inputs_with(OWNER, &source, ACCOUNT, Some(&none));
+    assert_eq!(reason(inputs.await), "library_not_moved");
+    let head = store.agent(OWNER, &source).await.unwrap().unwrap();
+    assert!(!head.archived);
+}
+
+/// The ledger has the new Agent, and the main Store does not know it yet.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_mark_waits_for_folders_that_a_replacement_owes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, source) = seeded(dir.path()).await;
+    let home = started(dir.path(), &store).await;
+    move_to_home(dir.path(), &store, &home).await;
+    let first = new("agt-new", "op", "digest", &["one"]);
+    let inputs = store.replacement_inputs(OWNER, &source, ACCOUNT).await;
+    let inputs = inputs.unwrap();
+    let before = store.main_folders().await.unwrap();
+    let cut = replace(&store, &source, &first, &inputs, None);
+    let cut = failing_at("before the main commit", cut).await;
+    assert!(cut.is_err());
+    assert_eq!(store.main_folders().await.unwrap(), before);
+
+    store.fence_library().await.unwrap();
+    assert_ne!(store.main_folders().await.unwrap(), before);
+    import(&store, &home).await;
+    let home = Home::with(dir.path(), store, source, home).await;
+    assert_eq!(home.agent_of("one").await, "agt-new");
+    assert_eq!(home.agent_of("two").await, home.source);
+
+    // Later repairs of the copy leave the old folders alone.
+    let old = home.store.main_folders().await.unwrap();
+    let mut other = definition("other");
+    other.tools.clear();
+    let cut = home.store.create_agent(OWNER, "Other", &other, None);
+    let cut = failing_at("before the main commit", cut).await;
+    assert!(cut.is_err());
+    drop(home.inputs().await);
+    let agents = home.store.main_catalog().await.unwrap();
+    assert!(format!("{agents:?}").contains("Other"));
+    assert_eq!(home.store.main_folders().await.unwrap(), old);
+    home.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -583,25 +667,34 @@ async fn a_kill_leaves_agent_and_folders_in_agreement() {
 async fn postgres_the_question_waits_for_a_running_replacement() {
     let dir = tempfile::tempdir().unwrap();
     let home = Home::new(dir.path(), false).await;
-    let ask = || home.store.settled_replacement(OWNER, "op");
+    let ask = || {
+        home.store
+            .settled_replacement(OWNER, "op", home.source.as_str())
+    };
     assert_eq!(ask().await.unwrap(), None);
-    let running = tokio::spawn({
+    // The first lock of a replacement, and the one of archiving.
+    for lock in [
+        format!(
+            "UPDATE provider_account_registries SET revision=revision
+             WHERE owner_user_id='{OWNER}'"
+        ),
+        format!(
+            "UPDATE agents SET current_revision=current_revision
+             WHERE owner_user_id='{OWNER}' AND id='{}'",
+            home.source
+        ),
+    ] {
         let store = home.store.clone();
-        async move {
-            // The first lock of a replacement.
-            let slow = format!(
-                "WITH first AS (UPDATE provider_account_registries SET revision=revision
-                     WHERE owner_user_id='{OWNER}' RETURNING 1)
-                 SELECT pg_sleep(2) FROM first"
-            );
+        let running = tokio::spawn(async move {
+            let slow = format!("WITH first AS ({lock} RETURNING 1) SELECT pg_sleep(2) FROM first");
             store.execute_for_test(&slow).await
-        }
-    });
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let started = Instant::now();
-    assert_eq!(ask().await.unwrap(), None);
-    assert!(started.elapsed() > Duration::from_millis(500));
-    running.await.unwrap().unwrap();
+        });
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let started = Instant::now();
+        assert_eq!(ask().await.unwrap(), None);
+        assert!(started.elapsed() > Duration::from_millis(500));
+        running.await.unwrap().unwrap();
+    }
 
     home.replace(&new("agt-new", "op", "digest", &["one"]))
         .await

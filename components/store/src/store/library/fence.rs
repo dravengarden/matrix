@@ -304,6 +304,9 @@ impl Store {
             Some(Fence::Moved) => return Ok(()),
             Some(Fence::Returned) => bail!("the way back of the library has not ended"),
         }
+        // Folders that a replaced Agent still owes are written now, and none is
+        // owed again: with the mark a replacement gets its list from the library.
+        let _turn = self.change_catalog().await?;
         // A read repairs drafts of an earlier release. Later it could not.
         self.main_drafts().await?;
         match &self.backend {

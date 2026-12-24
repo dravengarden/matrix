@@ -83,8 +83,8 @@ macro_rules! snapshot {
  let registry:i64=sql::query_scalar("SELECT revision FROM provider_account_registries WHERE owner_user_id=$1").bind($owner).fetch_one(&mut *$tx).await?;
  let identity:i64=sql::query_scalar("SELECT i.revision FROM provider_accounts p JOIN entitlements e ON e.owner_user_id=p.owner_user_id AND e.entitlement_id=p.entitlement_id JOIN identities i ON i.owner_user_id=e.owner_user_id AND i.identity_id=e.identity_id WHERE p.owner_user_id=$1 AND p.account_id=$2").bind($owner).bind($account).fetch_one(&mut *$tx).await?;
  let aliases:Vec<(String,i64)>=sql::query_as("SELECT id,current_revision FROM agents WHERE owner_user_id=$1 AND alias_of=$2").bind($owner).bind($source).fetch_all(&mut *$tx).await?;
+ ensure_place_of_folders!(&mut *$tx,$held);
  let folders=if let Some(held)=$held {Folders::clone(held)} else {
- ensure_folders_here!(&mut *$tx);
  let raw:Vec<(String,i64,String)>=sql::query_as("SELECT id,folder_revision,defaults_json FROM session_folders WHERE owner_user_id=$1 AND trashed_at_ms IS NULL").bind($owner).fetch_all(&mut *$tx).await?;
  let mut folders=Folders::new();
  for (id,rev,value) in raw {if serde_json::from_str::<Value>(&value)?["default_agent_id"]==$source {folders.insert(id,rev);}}
@@ -262,8 +262,9 @@ impl Store {
         Ok(receipt)
     }
 
-    /// What a replacement has decided: the digest of its request, and the new
-    /// Agent. This waits for one that still runs, also in another connection.
+    /// What a replacement of `agent` has decided: the digest of its request, and
+    /// the new Agent. This waits for one that still runs, also in another
+    /// connection, and for a change of `agent` itself, such as archiving it.
     /// One that has not begun is not seen: only its own process knows of it.
     ///
     /// # Errors
@@ -272,6 +273,7 @@ impl Store {
         &self,
         owner: &str,
         operation: &str,
+        agent: &str,
     ) -> Result<Option<(String, String)>> {
         let _turn = self.change_catalog().await?;
         let row: Option<(String, String)> = both!(self, db, {
@@ -283,6 +285,12 @@ impl Store {
             .bind(owner)
             .execute(&mut *tx)
             .await?;
+            // The one that every archiving takes.
+            sql::query("UPDATE agents SET current_revision=current_revision WHERE owner_user_id=$1 AND id=$2")
+                .bind(owner)
+                .bind(agent)
+                .execute(&mut *tx)
+                .await?;
             let row = sql::query_as(
                 "SELECT digest,receipt FROM agent_replacements WHERE owner_user_id=$1 AND operation_id=$2",
             )

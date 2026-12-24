@@ -40,14 +40,15 @@ pub type AgentUseCheck = std::sync::Arc<
 >;
 
 /// After the library has moved, the folders here are old: nothing may be decided
-/// on them.
-macro_rules! ensure_folders_here {
-    ($tx:expr) => {
+/// on them. Before that, a list of the library is not complete.
+macro_rules! ensure_place_of_folders {
+    ($tx:expr, $held:expr) => {
         let moved: bool =
             sql::query_scalar("SELECT EXISTS(SELECT 1 FROM library_moved WHERE state='moved')")
                 .fetch_one($tx)
                 .await?;
-        ensure!(!moved, "library_moved");
+        ensure!(!moved || $held.is_some(), "library_moved");
+        ensure!(moved || $held.is_none(), "library_not_moved");
     };
 }
 
@@ -78,10 +79,10 @@ macro_rules! private_rows {
                 id: &str,
                 held: Option<&replacement::Folders>,
             ) -> Result<()> {
+                ensure_place_of_folders!(&mut **tx, held);
                 if let Some(held) = held {
                     ensure!(held.is_empty(), "agent_in_use");
                 } else {
-                    ensure_folders_here!(&mut **tx);
                     let folders:Vec<String>=sql::query_scalar("SELECT defaults_json FROM session_folders WHERE owner_user_id=$1")
                         .bind(owner).fetch_all(&mut **tx).await?;
                     rules::no_folder_uses(id, folders.iter())?;

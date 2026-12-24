@@ -1532,8 +1532,30 @@ Nothing calls it yet. One operation is open at a time in a Home. An operation
 that ended without a receipt does not use up its ID, so the user can try again.
 While the main Store has the mark "moved", replacing or archiving without the
 list of `library` is refused with `library_moved`: the old rows never decide.
-The switch settles what a change still owes, and keeps the copy of the catalog
-locked (`catalog_copy`) until the folders are read.
+Without the mark a list is refused with `library_not_moved`, because `library`
+does not have all folders yet.
+
+Step 1 refuses a chosen folder that does not use the agent at the named revision,
+because the main Store does not see that choice. If a folder differs in step 3
+all the same, it keeps its agent, the error is logged, and the operation ends:
+the agent is decided, and an error would hold all folders for ever. A receipt is
+looked for when no other change is open any more, so the second of two equal
+requests gets the answer of the first. The question for the receipt also locks
+the row of the agent, which every archiving takes.
+
+`fence_library` takes the turn of the catalog before it sets the mark. That
+writes the folders which a replacement still owes, and none is owed again
+afterwards. A later repair of the catalog would otherwise meet the trigger and
+fail. The turn needs the catalog connected, so the switch, and the end of open
+operations at a start, come after `connect_catalog`.
+
+What still uses the old folder rows for agents, and changes with the switch:
+
+- `server/agents/replace.rs` loads and publishes the folders after a replacement.
+- `server/agents/migration.rs` reads them as references of old agents, writes
+  them with `translate_agent_folder`, and **gives all of them to the Hub at each
+  start**. With the old rows that would undo the state of `library` in the Hub.
+- Archiving with `revise_agent` or `revise_agent_blueprint` has to pass the list.
 
 **What B needs from the session side.** One interface, answered by the Hub now
 and by the session actors later:
@@ -1720,6 +1742,9 @@ Claude session sends the same single stop to its idle worker as today.
 - Verified-by: `test:components/server-runtime/src/server/library/tests/agents.rs::nothing_changes_a_folder_while_it_is_held`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/agents.rs::only_an_agent_without_folders_is_archived`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/agents.rs::an_early_folder_gets_its_agent_once`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/agents.rs::a_list_of_the_library_counts_only_after_the_mark`
+- Verified-by: `test:components/server-runtime/src/server/library/tests/agents.rs::the_mark_waits_for_folders_that_a_replacement_owes`
+- Verified-by: `test:components/store/src/store/library/agents.rs::a_folder_that_differs_never_keeps_the_hold`
 - Verified-by: `test:components/server-runtime/src/server/library/tests/agents.rs::a_kill_leaves_agent_and_folders_in_agreement`
 - Verified-by: `test:components/store/src/store/storage_contract_tests/session_reservations.rs::sqlite_a_hold_writes_todays_marks_and_an_abort_removes_them`
 - Verified-by: `test:components/store/src/store/storage_contract_tests/session_reservations.rs::sqlite_two_operations_never_hold_one_session`

@@ -33,6 +33,16 @@ pub enum Request {
     Archive { agent: String },
 }
 
+impl Request {
+    /// The Agent that is replaced or archived.
+    #[must_use]
+    pub fn agent(&self) -> &str {
+        match self {
+            Self::Replace { source: agent, .. } | Self::Archive { agent } => agent,
+        }
+    }
+}
+
 /// The decision of the main Store.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -69,11 +79,12 @@ pub enum Step {
 pub enum Answer {
     /// The folders that use the Agent; to archive it, also those in the Trash.
     Held(Folders),
-    /// These folders have the new Agent, now or since an earlier step.
-    Applied(Vec<String>),
+    /// The chosen folders have the new Agent, now or since an earlier step.
+    Applied,
     /// It ended and changed no folder.
     Released,
-    /// The operation ID stands for something else.
+    /// The operation ID stands for something else, or a chosen folder does not
+    /// use the Agent at this revision.
     Conflict,
     Translated(bool),
 }
@@ -84,7 +95,7 @@ pub struct Hold {
     pub operation: String,
     phase: String,
     digest: String,
-    request: Request,
+    pub request: Request,
 }
 
 const COLUMNS: &str = "SELECT owner,operation,phase,digest,request FROM core_library_agent_changes";
@@ -272,6 +283,14 @@ pub fn decide(facts: Facts, step: &Step) -> Result<(Answer, Option<Rows>)> {
                     "Another folder Trash operation is in progress; try again".into()
                 ));
             }
+            // The main Store does not see the chosen folders of the request.
+            if let Request::Replace { folders, .. } = request
+                && folders
+                    .iter()
+                    .any(|(id, revision)| facts.using.get(id) != Some(revision))
+            {
+                return Ok((Answer::Conflict, None));
+            }
             Ok((Answer::Held(facts.using), Some(Rows::Hold)))
         }
         Step::Finish { receipt, .. } => finish(facts, receipt.as_ref()),
@@ -302,7 +321,7 @@ fn finish(facts: Facts, receipt: Option<&Receipt>) -> Result<(Answer, Option<Row
     let (Request::Replace { folders, .. }, Some(receipt)) = (&named.request, receipt) else {
         return Ok(match named.phase.as_str() {
             "open" => (Answer::Released, Some(ended(Vec::new()))),
-            "final" => (Answer::Applied(chosen(&named.request)), None),
+            "final" => (Answer::Applied, None),
             _ => (Answer::Released, None),
         });
     };
@@ -312,14 +331,19 @@ fn finish(facts: Facts, receipt: Option<&Receipt>) -> Result<(Answer, Option<Row
     }
     match named.phase.as_str() {
         "open" => {}
-        "final" => return Ok((Answer::Applied(chosen(&named.request)), None)),
+        "final" => return Ok((Answer::Applied, None)),
         _ => bail!("a replacement of an Agent was ended before it was decided"),
     }
     let mut changed = Vec::new();
     let mut defaults = facts.defaults;
     for (id, held) in folders {
-        let (revision, text) = defaults.remove(id).flatten().context("a folder is gone")?;
-        ensure!(revision == *held, "a held folder has changed");
+        // The Agent is decided, so an error here would hold all folders for
+        // ever. As when the catalog is repaired, a later change stays.
+        let found = defaults.remove(id).flatten();
+        let Some((revision, text)) = found.filter(|(revision, _)| revision == held) else {
+            tracing::error!(folder = id, "a held folder has changed and keeps its Agent");
+            continue;
+        };
         let mut fields: Value = serde_json::from_str(&text)?;
         fields["default_agent_id"] = json!(receipt.agent);
         fields["_agent_epoch"] = json!(receipt.agent);
@@ -329,20 +353,13 @@ fn finish(facts: Facts, receipt: Option<&Receipt>) -> Result<(Answer, Option<Row
         phase: "final",
         folders: changed,
     };
-    Ok((Answer::Applied(chosen(&named.request)), Some(rows)))
+    Ok((Answer::Applied, Some(rows)))
 }
 
 const fn ended(folders: Vec<(String, i64, String)>) -> Rows {
     Rows::End {
         phase: "ended",
         folders,
-    }
-}
-
-fn chosen(request: &Request) -> Vec<String> {
-    match request {
-        Request::Replace { folders, .. } => folders.keys().cloned().collect(),
-        Request::Archive { .. } => Vec::new(),
     }
 }
 
@@ -411,4 +428,41 @@ pub fn write(tx: &CoreTx<'_, LibraryTables>, step: &Step, rows: &Rows, now_ms: i
         _ => bail!("these are the rows of another step"),
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn a_folder_that_differs_never_keeps_the_hold() {
+    let folders = Folders::from([("gone".into(), 1), ("later".into(), 2), ("same".into(), 3)]);
+    let facts = Facts {
+        named: Some(Hold {
+            owner: "a".into(),
+            operation: "op".into(),
+            phase: "open".into(),
+            digest: "digest".into(),
+            request: Request::Replace {
+                source: "old".into(),
+                folders,
+            },
+        }),
+        busy: false,
+        using: Folders::new(),
+        defaults: BTreeMap::from([
+            ("gone".into(), None),
+            ("later".into(), Some((4, "{}".into()))),
+            ("same".into(), Some((3, "{}".into()))),
+        ]),
+    };
+    let receipt = Receipt {
+        digest: "digest".into(),
+        agent: "new".into(),
+    };
+    let (answer, rows) = finish(facts, Some(&receipt)).unwrap();
+    assert_eq!(answer, Answer::Applied);
+    let Some(Rows::End { phase, folders }) = rows else {
+        panic!("it stays open");
+    };
+    assert_eq!(phase, "final");
+    let ids: Vec<_> = folders.iter().map(|(id, ..)| id.as_str()).collect();
+    assert_eq!(ids, ["same"]);
 }
