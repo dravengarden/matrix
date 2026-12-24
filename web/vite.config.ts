@@ -5,6 +5,7 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { splashLoadingCss } from "../components/app-shell/loading";
 import { EDITOR_PLUGIN_SANDBOX_BOOT, EDITOR_PLUGIN_SANDBOX_BOOT_ID } from "./src/editorPlugins/sandboxBoot";
+import { asciiScripts } from "./asciiScripts";
 import { checkedBootAssets } from "./bootAssets";
 
 const webRoot = dirname(fileURLToPath(import.meta.url));
@@ -120,6 +121,7 @@ export default defineConfig({
       },
     },
     react(),
+    asciiScripts(),
     {
       // The service worker promotes a freshly deployed shell only after the
       // assets it needs to paint are cached (web/public/sw.js). The document
