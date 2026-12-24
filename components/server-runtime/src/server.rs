@@ -478,6 +478,9 @@ pub async fn run_purge_sweeper(store: Store, config: crate::config::Handle) {
         if let Err(error) = store.settle_moved_work().await {
             tracing::warn!(%error, "a Clear or a purge has not reached the ledger yet");
         }
+        if let Err(error) = store.forget_pins_of_purged_sessions().await {
+            tracing::warn!(%error, "pinned documents of purged sessions stay for now");
+        }
         let unpinned_cutoff = chrono::Utc::now().timestamp_millis()
             - crate::store::session_pinned_docs::UNPINNED_RETENTION_MS;
         if let Err(error) = store.purge_expired_unpinned_docs(unpinned_cutoff).await {

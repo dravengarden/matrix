@@ -7,6 +7,9 @@ use crate::store::observed_sql as sql;
 pub mod clears;
 pub mod interactions;
 pub mod order;
+#[cfg(any(test, feature = "test-support"))]
+#[allow(clippy::unwrap_used)]
+pub mod sequence;
 use anyhow::Result;
 use order::OrderedWidgetWrite;
 use serde_json::Value;

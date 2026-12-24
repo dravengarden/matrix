@@ -46,7 +46,8 @@ pub fn home_directory(args: &ServeArgs) -> anyhow::Result<Option<std::path::Path
 }
 
 /// Tell the Store where the receipts of the Agent API, the experiments, the
-/// catalog, and the notices with all that writes them are. Before the Hub restores the sessions with their assignments. A ledger that
+/// catalog, the pinned documents, and the notices with all that writes them are.
+/// Before the Hub restores the sessions with their assignments. A ledger that
 /// cannot be read now makes them unavailable, not the start.
 pub(in crate::server) async fn locate_moved(args: &ServeArgs, store: &Store) -> anyhow::Result<()> {
     let home = home_directory(args)?;
@@ -62,6 +63,10 @@ pub(in crate::server) async fn locate_moved(args: &ServeArgs, store: &Store) -> 
         .locate_catalog(home.clone())
         .await
         .context("locating the catalog")?;
+    store
+        .locate_pins(home.clone())
+        .await
+        .context("locating the pinned documents")?;
     store
         .locate_notices(home.as_deref(), args.ledger_reader_floor.as_deref())
         .await

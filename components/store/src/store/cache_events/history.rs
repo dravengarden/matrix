@@ -1,7 +1,7 @@
 //! What Evals reads of the cache events.
 use anyhow::Result;
 
-use super::super::eval_sources::read_source;
+use super::super::eval_facts::{EvalLedger, read_ledger};
 use super::{Store, sql};
 
 #[derive(sqlx::FromRow)]
@@ -28,7 +28,7 @@ impl Store {
         after: (i64, &str, &str, &str),
         limit: i64,
     ) -> Result<Vec<CacheObservation>> {
-        Ok(read_source!(self, |pool, _postgres| {
+        Ok(read_ledger!(self.cache_events().await?, |pool| {
             sql::query_as(
                 "SELECT session_id, event_id, agent_no, owner_user_id, provider, account_id, at_ms, kind,
                         payload

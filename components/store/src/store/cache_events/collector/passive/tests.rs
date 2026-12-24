@@ -174,7 +174,8 @@ fn passive_pricing_preserves_unknowns_and_zeros() {
         cached: Some(500),
         writes: Some(0),
         output: Some(100),
-        payload: None,
+        session_id: String::new(),
+        event_id: String::new(),
     };
     assert_eq!(
         Turn::from_fact("matrix-pi-openai", &row, None).cost,

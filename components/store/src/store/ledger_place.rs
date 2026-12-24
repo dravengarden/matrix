@@ -23,7 +23,7 @@ use super::{
     observed_sql as sql,
 };
 use crate::{
-    actor_ledger::{CoreTables, CoreTx, Ledger, WriteClass},
+    actor_ledger::{CoreTables, CoreTx, Ledger, LocalCas, ObjectRef, WriteClass},
     ledger_format,
 };
 
@@ -221,11 +221,30 @@ impl<D> Default for Place<D> {
     }
 }
 
+impl<D: Domain> Place<D> {
+    /// Store an Object in the open Home. It stays as long as its reference
+    /// lives, also before a row holds it.
+    pub(in crate::store) async fn stage(&self, bytes: Vec<u8>) -> Result<ObjectRef> {
+        let ledger = self.ledger.get().cloned();
+        let ledger = ledger.ok_or_else(|| LedgerUnavailable::new::<D>("the Home is not open"))?;
+        spawn_blocking(move || ledger.cas().stage(&bytes)).await?
+    }
+
+    /// The bytes of an Object that a row of the open Home holds.
+    pub(in crate::store) async fn object(&self, digest: &str) -> Result<Vec<u8>> {
+        let ledger = self.ledger.get().cloned();
+        let ledger = ledger.ok_or_else(|| LedgerUnavailable::new::<D>("the Home is not open"))?;
+        let digest = digest.to_owned();
+        spawn_blocking(move || ledger.cas().read(&digest)).await?
+    }
+}
+
 #[derive(Default)]
 pub(in crate::store) struct Places {
     pub(super) receipts: Place<ReceiptTables>,
     pub(super) experiments: Place<ExperimentTables>,
     pub(super) catalog: super::agents::home::place::Catalog,
+    pub(super) pins: super::session_pinned_docs::home::PinPlace,
     pub(super) notices: super::notices::start::Notices,
     pub(super) watches: Place<super::notices::watches::WatchTables>,
     pub(super) tasks: Place<super::tasks::TaskTables>,
@@ -269,7 +288,7 @@ fn look<D: Domain>(home: &Path, ledger: Option<&Ledger>) -> Result<bool> {
 }
 
 /// Whether this ledger has the domain. False too if the tables are missing.
-fn has<D: Domain>(db: &Connection) -> Result<bool> {
+pub(in crate::store) fn has<D: Domain>(db: &Connection) -> Result<bool> {
     let table = format!("core_{}_moved", D::NAME);
     let installed: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?)",
@@ -301,6 +320,16 @@ impl Home {
         })
         .await?
         .map_err(unavailable::<D>)
+    }
+
+    /// The bytes of an Object that one of the rows holds.
+    pub(in crate::store) async fn object(self: &Arc<Self>, digest: String) -> Result<Vec<u8>> {
+        let home = Arc::clone(self);
+        spawn_blocking(move || match home.ledger.get() {
+            Some(ledger) => ledger.cas().read(&digest),
+            None => LocalCas::reader(&home.path).read(&digest),
+        })
+        .await?
     }
 
     /// Change rows in one commit.

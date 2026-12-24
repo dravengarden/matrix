@@ -2,6 +2,7 @@
 mod collector;
 mod history;
 mod model;
+mod place;
 pub use history::CacheObservation;
 #[cfg(test)]
 mod tests;
@@ -11,6 +12,7 @@ pub use model::{Attempt, Binding, Delegation, UPDATE};
 
 use super::{
     StorageBackend, Store,
+    eval_facts::{EvalLedger, read_ledger},
     ledger_place::from_place,
     managed_calls::ledger::{CallTables, reads},
     notices::watches::{self, WatchTables},
@@ -74,8 +76,8 @@ impl Store {
              ON CONFLICT (session_id,event_id,kind) DO NOTHING"
         );
         macro_rules! write {
-            ($pool:expr) => {{
-                let mut tx = sql::begin(&$pool).await?;
+            ($tx:expr) => {{
+                let mut tx = $tx;
                 for event in events {
                     sql::query(&sql)
                         .bind(&event.session_id)
@@ -95,9 +97,11 @@ impl Store {
                 sql::commit(tx).await?;
             }};
         }
-        match &self.backend {
-            StorageBackend::Postgres(db) => write!(db.pool),
-            StorageBackend::Sqlite(db) => write!(db.pool),
+        match self.cache_events().await? {
+            EvalLedger::Postgres(pool) => write!(sql::begin(pool).await?),
+            EvalLedger::Sqlite(ledger) => {
+                write!(sql::immediate(ledger.writer(), "cache_events").await?);
+            }
         }
         for event in events {
             tracing::info!(event_name = signal_codes::SignalCode::CowboyCacheHeartbeatShadow.as_str(), kind = %event.kind,
@@ -131,13 +135,10 @@ impl Store {
                 } else {
                     query
                 };
-                query.bind(REPORT_LIMIT + 1).fetch_all(&$pool).await?
+                query.bind(REPORT_LIMIT + 1).fetch_all($pool).await?
             }};
         }
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => read!(db.pool),
-            StorageBackend::Sqlite(db) => read!(db.pool),
-        })
+        Ok(read_ledger!(self.cache_events().await?, |pool| read!(pool)))
     }
 
     async fn cache_requests(
@@ -165,14 +166,11 @@ impl Store {
                     .bind(to)
                     .bind(limit)
                     .bind(binding.agent_no)
-                    .fetch_all(&$pool)
+                    .fetch_all($pool)
                     .await?
             };
         }
-        let payloads = match &self.backend {
-            StorageBackend::Postgres(db) => read!(db.pool),
-            StorageBackend::Sqlite(db) => read!(db.pool),
-        };
+        let payloads = read_ledger!(self.cache_events().await?, |pool| read!(pool));
         Ok(payloads
             .iter()
             .map(|raw| serde_json::from_str(raw))
@@ -210,14 +208,11 @@ impl Store {
                     .bind(&binding.provider)
                     .bind(&binding.account)
                     .bind(binding.agent_no)
-                    .fetch_all(&$pool)
+                    .fetch_all($pool)
                     .await?
             };
         }
-        let rows = match &self.backend {
-            StorageBackend::Postgres(db) => read!(db.pool),
-            StorageBackend::Sqlite(db) => read!(db.pool),
-        };
+        let rows = read_ledger!(self.cache_events().await?, |pool| read!(pool));
         let mut attempts = rows.iter().map(|row| serde_json::from_str::<Attempt>(row));
         let first = attempts.next().transpose()?;
         let next = attempts.next().transpose()?;
@@ -248,15 +243,12 @@ impl Store {
                     .bind(prior.start_ms)
                     .bind(next.start_ms)
                     .bind(binding.agent_no)
-                    .fetch_optional(&$pool)
+                    .fetch_optional($pool)
                     .await?
                     .is_some()
             };
         }
-        Ok(match &self.backend {
-            StorageBackend::Postgres(db) => read!(db.pool),
-            StorageBackend::Sqlite(db) => read!(db.pool),
-        })
+        Ok(read_ledger!(self.cache_events().await?, |pool| read!(pool)))
     }
 
     async fn cache_retention_for_request(
@@ -370,21 +362,25 @@ impl Store {
         })
     }
 
+    /// Also the rows of the main database that were copied.
     pub async fn prune_cache_events(&self, now: i64) -> Result<u64> {
         let sql = "DELETE FROM session_cache_events WHERE at_ms < $1";
         let cutoff = now.saturating_sub(RETENTION_MS);
-        let result = match &self.backend {
-            StorageBackend::Postgres(db) => sql::query(sql)
-                .bind(cutoff)
-                .execute(&db.pool)
-                .await?
-                .rows_affected(),
-            StorageBackend::Sqlite(db) => sql::query(sql)
-                .bind(cutoff)
-                .execute(&db.pool)
-                .await?
-                .rows_affected(),
-        };
-        Ok(result)
+        macro_rules! delete {
+            ($pool:expr) => {
+                sql::query(sql)
+                    .bind(cutoff)
+                    .execute($pool)
+                    .await?
+                    .rows_affected()
+            };
+        }
+        if let StorageBackend::Sqlite(db) = &self.backend {
+            delete!(&db.pool);
+        }
+        Ok(match self.cache_events().await? {
+            EvalLedger::Postgres(pool) => delete!(pool),
+            EvalLedger::Sqlite(ledger) => delete!(ledger.writer()),
+        })
     }
 }

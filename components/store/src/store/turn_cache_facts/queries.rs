@@ -66,8 +66,10 @@ enum ProjectionMode {
     BackfillMissing,
 }
 
+/// How far the reconciliation of this process has come. Every start begins
+/// again, so nobody has to keep it.
 #[derive(Debug, Clone)]
-struct BackfillState {
+pub(in crate::store) struct BackfillState {
     cursor_session_id: String,
     cursor_seq: i64,
     completed_at_ms: Option<i64>,
@@ -343,7 +345,6 @@ macro_rules! impl_turn_cache_backend {
         $project_one_fn:ident,
         $write_fact_fn:ident,
         $session_snapshot_fn:ident,
-        $backfill_state_fn:ident,
         $decode_agg_fn:ident,
         $decode_turn_fn:ident,
         $begin_tx_fn:ident,
@@ -354,8 +355,7 @@ macro_rules! impl_turn_cache_backend {
         $sess_created_expr:literal,
         $known:expr,
         $bool_true:literal,
-        $owner_eq_expr:literal,
-        $min_fn:literal
+        $owner_eq_expr:literal
     ) => {
         fn $decode_agg_fn(row: &$row_ty) -> Result<AggRow> {
             Ok(AggRow {
@@ -740,51 +740,11 @@ macro_rules! impl_turn_cache_backend {
             Ok(inserted)
         }
 
-        async fn $backfill_state_fn<'e, E>(exec: E) -> Result<BackfillState>
-        where
-            E: sqlx::Executor<'e, Database = $db>,
-        {
-            let row = sql::query(
-                "SELECT cursor_session_id, cursor_seq, completed_at_ms \
-                 FROM turn_cache_backfill_state WHERE slot = 1",
-            )
-            .fetch_optional(exec)
-            .await?;
-            let Some(row) = row else {
-                return Ok(BackfillState::default());
-            };
-            Ok(BackfillState {
-                cursor_session_id: row.try_get("cursor_session_id")?,
-                cursor_seq: row.try_get("cursor_seq")?,
-                completed_at_ms: row.try_get("completed_at_ms")?,
-            })
-        }
-
         impl $storage {
-            /// Reset the reconciliation cursor on Controller startup so any
-            /// retained `TurnEnd` rows written during a temporary Controller
-            /// rollback are discovered and inserted (`ON CONFLICT DO NOTHING`)
-            /// without overwriting live-projected facts.
-            pub(in crate::store) async fn begin_turn_cache_reconcile(&self) -> Result<()> {
-                let now_ms = chrono::Utc::now().timestamp_millis();
+            /// Repair any zero-defaulted unmetered `cache_write_tokens` rows
+            /// inserted by an older Controller during a temporary rollback.
+            async fn repair_unmetered_cache_writes(&self) -> Result<()> {
                 let mut tx = $begin_tx_fn(&self.pool).await?;
-                sql::query(
-                    "INSERT INTO turn_cache_backfill_state ( \
-                        slot, cursor_session_id, cursor_seq, completed_at_ms, \
-                        oldest_backfilled_ms, rows_backfilled, updated_at_ms \
-                     ) VALUES (1, '', -1, NULL, NULL, 0, $1) \
-                     ON CONFLICT (slot) DO UPDATE SET \
-                        cursor_session_id = '', \
-                        cursor_seq = -1, \
-                        completed_at_ms = NULL, \
-                        updated_at_ms = EXCLUDED.updated_at_ms",
-                )
-                .bind(now_ms)
-                .execute(&mut *tx)
-                .await
-                .context("reset turn_cache_backfill_state for startup reconcile")?;
-                // Also repair any zero-defaulted unmetered cache_write_tokens rows
-                // inserted by an older Controller during a temporary rollback.
                 sql::query(
                     "UPDATE turn_cache_facts                      SET cache_write_tokens = NULL,                          other_uncached_input_tokens = NULL                      WHERE cache_write_tokens = 0                        AND provider IN (                            'codex', 'antigravity', 'claude-deepseek',                            'codex-deepseek', 'deepseek-harness', 'grok'                        )",
                 )
@@ -803,7 +763,7 @@ macro_rules! impl_turn_cache_backend {
                 retention_days: i64,
             ) -> Result<BackfillProgress> {
                 let limit = scan_limit.clamp(1, 5_000);
-                let state = $backfill_state_fn(&self.pool).await?;
+                let state = store.turn_cache_backfill().lock().clone();
                 if state.completed_at_ms.is_some() {
                     return Ok(BackfillProgress {
                         scanned_events: 0,
@@ -821,7 +781,6 @@ macro_rules! impl_turn_cache_backend {
                 let completed = scan.completed;
                 let mut tx = $begin_tx_fn(&self.pool).await?;
                 let mut projected = 0usize;
-                let mut batch_oldest: Option<i64> = None;
                 for (session_id, turn) in &scan.turns {
                     let session = $session_snapshot_fn(&mut tx, session_id, turn.seq).await?;
                     let mode = ProjectionMode::BackfillMissing;
@@ -829,40 +788,15 @@ macro_rules! impl_turn_cache_backend {
                         && $write_fact_fn(&mut tx, session_id, &session, turn, mode).await?
                     {
                         projected += 1;
-                        let oldest = batch_oldest.unwrap_or(turn.at_ms);
-                        batch_oldest = Some(oldest.min(turn.at_ms));
                     }
                 }
 
-                let completed_at_ms = completed.then_some(now_ms);
-                let state_sql = concat!(
-                    "INSERT INTO turn_cache_backfill_state ( \
-                        slot, cursor_session_id, cursor_seq, completed_at_ms, \
-                        oldest_backfilled_ms, rows_backfilled, updated_at_ms \
-                     ) VALUES (1, $1, $2, $3, $4, $5, $6) \
-                     ON CONFLICT (slot) DO UPDATE SET \
-                        cursor_session_id = EXCLUDED.cursor_session_id, \
-                        cursor_seq = EXCLUDED.cursor_seq, \
-                        completed_at_ms = COALESCE(turn_cache_backfill_state.completed_at_ms, EXCLUDED.completed_at_ms), \
-                        oldest_backfilled_ms = CASE \
-                            WHEN turn_cache_backfill_state.oldest_backfilled_ms IS NULL THEN EXCLUDED.oldest_backfilled_ms \
-                            WHEN EXCLUDED.oldest_backfilled_ms IS NULL THEN turn_cache_backfill_state.oldest_backfilled_ms \
-                            ELSE ", $min_fn, "(turn_cache_backfill_state.oldest_backfilled_ms, EXCLUDED.oldest_backfilled_ms) \
-                        END, \
-                        rows_backfilled = turn_cache_backfill_state.rows_backfilled + EXCLUDED.rows_backfilled, \
-                        updated_at_ms = EXCLUDED.updated_at_ms"
-                );
-                sql::query(state_sql)
-                    .bind(&scan.cursor.0)
-                    .bind(scan.cursor.1)
-                    .bind(completed_at_ms)
-                    .bind(batch_oldest)
-                    .bind(i64::try_from(projected).unwrap_or(0))
-                    .bind(now_ms)
-                    .execute(&mut *tx)
-                    .await
-                    .context("advance turn_cache_backfill_state")?;
                 sql::commit(tx).await?;
+                *store.turn_cache_backfill().lock() = BackfillState {
+                    cursor_session_id: scan.cursor.0.clone(),
+                    cursor_seq: scan.cursor.1,
+                    completed_at_ms: completed.then_some(now_ms),
+                };
 
                 Ok(BackfillProgress {
                     scanned_events: scan.rows,
@@ -906,8 +840,10 @@ macro_rules! impl_turn_cache_backend {
                 Ok(result.rows_affected())
             }
 
+            #[allow(clippy::too_many_arguments)]
             pub(in crate::store) async fn account_cache_metrics(
                 &self,
+                backfill: &BackfillState,
                 owner_user_id: &str,
                 provider: &str,
                 provider_account_id: &str,
@@ -986,10 +922,9 @@ macro_rules! impl_turn_cache_backend {
                     .map(|(cause, count)| (cause, to_u64(count)))
                     .collect();
 
-                let backfill = $backfill_state_fn(&mut *tx).await?;
                 let _ = sql::rollback(tx).await;
                 let totals = agg_to_totals(&agg);
-                let coverage = build_scoped_coverage(&totals, &agg, &backfill);
+                let coverage = build_scoped_coverage(&totals, &agg, backfill);
                 Ok(AccountCacheMetrics {
                     provider: provider.to_owned(),
                     provider_account_id: provider_account_id.to_owned(),
@@ -1008,6 +943,7 @@ macro_rules! impl_turn_cache_backend {
             #[allow(clippy::too_many_lines)]
             pub(in crate::store) async fn session_cache_metrics(
                 &self,
+                backfill: &BackfillState,
                 session_id: &str,
                 owner_user_id: Option<&str>,
                 provider: &str,
@@ -1130,10 +1066,9 @@ macro_rules! impl_turn_cache_backend {
                     .map(|(cause, count)| (cause, to_u64(count)))
                     .collect();
 
-                let backfill = $backfill_state_fn(&mut *tx).await?;
                 let _ = sql::rollback(tx).await;
                 let totals = agg_to_totals(&agg);
-                let coverage = build_scoped_coverage(&totals, &agg, &backfill);
+                let coverage = build_scoped_coverage(&totals, &agg, backfill);
                 Ok(SessionCacheMetrics {
                     session_id: session_id.to_owned(),
                     provider: provider.to_owned(),
@@ -1156,7 +1091,6 @@ impl_turn_cache_backend!(
     project_turn_end_pg,
     write_fact_pg,
     session_snapshot_pg,
-    backfill_state_pg,
     decode_agg_pg,
     decode_turn_pg,
     begin_write_tx_pg,
@@ -1167,8 +1101,7 @@ impl_turn_cache_backend!(
     "round(extract(epoch FROM created_at) * 1000)::bigint",
     KNOWN_PG,
     "TRUE",
-    "owner_user_id IS NOT DISTINCT FROM $4",
-    "LEAST"
+    "owner_user_id IS NOT DISTINCT FROM $4"
 );
 
 impl_turn_cache_backend!(
@@ -1177,7 +1110,6 @@ impl_turn_cache_backend!(
     project_turn_end_sqlite,
     write_fact_sqlite,
     session_snapshot_sqlite,
-    backfill_state_sqlite,
     decode_agg_sqlite,
     decode_turn_sqlite,
     begin_write_tx_sqlite,
@@ -1188,8 +1120,7 @@ impl_turn_cache_backend!(
     "created_at_ms",
     KNOWN_SQLITE,
     "1",
-    "owner_user_id IS $4",
-    "min"
+    "owner_user_id IS $4"
 );
 
 impl Store {
@@ -1197,9 +1128,10 @@ impl Store {
     /// temporary Controller rollback are repaired on redeploy without
     /// overwriting live-projected facts.
     pub async fn begin_turn_cache_reconcile(&self) -> Result<()> {
+        *self.turn_cache_backfill().lock() = BackfillState::default();
         match &self.backend {
-            StorageBackend::Postgres(db) => db.begin_turn_cache_reconcile().await,
-            StorageBackend::Sqlite(db) => db.begin_turn_cache_reconcile().await,
+            StorageBackend::Postgres(db) => db.repair_unmetered_cache_writes().await,
+            StorageBackend::Sqlite(db) => db.repair_unmetered_cache_writes().await,
         }
     }
 
@@ -1241,9 +1173,11 @@ impl Store {
         to_ms: i64,
         window: &str,
     ) -> Result<AccountCacheMetrics> {
+        let backfill = self.turn_cache_backfill().lock().clone();
         match &self.backend {
             StorageBackend::Postgres(db) => {
                 db.account_cache_metrics(
+                    &backfill,
                     owner_user_id,
                     provider,
                     provider_account_id,
@@ -1255,6 +1189,7 @@ impl Store {
             }
             StorageBackend::Sqlite(db) => {
                 db.account_cache_metrics(
+                    &backfill,
                     owner_user_id,
                     provider,
                     provider_account_id,
@@ -1278,9 +1213,11 @@ impl Store {
         provider_account_id: &str,
         recent_turn_limit: usize,
     ) -> Result<SessionCacheMetrics> {
+        let backfill = self.turn_cache_backfill().lock().clone();
         match &self.backend {
             StorageBackend::Postgres(db) => {
                 db.session_cache_metrics(
+                    &backfill,
                     session_id,
                     owner_user_id,
                     provider,
@@ -1291,6 +1228,7 @@ impl Store {
             }
             StorageBackend::Sqlite(db) => {
                 db.session_cache_metrics(
+                    &backfill,
                     session_id,
                     owner_user_id,
                     provider,

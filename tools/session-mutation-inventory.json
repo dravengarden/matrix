@@ -666,8 +666,10 @@
   "components/server-runtime/src/server/home_domains.rs": {
     "call:move_catalog": 1,
     "call:move_experiments": 1,
+    "call:move_pins": 1,
     "call:move_receipts": 1,
-    "call:settle_catalog": 1
+    "call:settle_catalog": 1,
+    "call:settle_pins": 1
   },
   "components/server-runtime/src/server/library.rs": {
     "call:begin_archive": 1,
@@ -1487,6 +1489,9 @@
     "call:finish_ready": 1,
     "call:record_cache_events": 2
   },
+  "components/store/src/store/cache_events/place.rs": {
+    "sql:insert_into:session_cache_events": 1
+  },
   "components/store/src/store/cache_events/model.rs": {
     "call:write_retention_ms": 1
   },
@@ -2053,15 +2058,36 @@
   "components/store/src/store/session_pinned_docs.rs": {
     "call:create_or_update_pinned_doc_preview": 1
   },
+  "components/store/src/store/session_pinned_docs/home.rs": {
+    "call:move_domain": 2,
+    "call:put_all_pins": 1
+  },
   "components/store/src/store/session_pinned_docs/queries.rs": {
-    "call:put_snapshot_tx": 2,
+    "call:put_snapshot_tx": 3,
     "call:update_placement": 1,
     "call:update_presentation": 1,
-    "sql:delete_from:session_doc_snapshots": 1,
-    "sql:delete_from:session_pinned_docs": 3,
+    "sql:delete_from:session_doc_snapshots": 2,
+    "sql:delete_from:session_pinned_docs": 4,
     "sql:insert_into:session_doc_snapshots": 1,
     "sql:insert_into:session_pinned_docs": 1,
     "sql:update:session_pinned_docs": 4
+  },
+  "components/store/src/store/session_pinned_docs/rules.rs": {
+    "call:put_snapshot": 2,
+    "call:update_placement": 1,
+    "call:update_presentation": 1
+  },
+  "components/store/src/store/session_pinned_docs/sequence.rs": {
+    "call:clear_sidebar_folder_for_pinned_docs": 1,
+    "call:create_or_update_pinned_doc_preview": 1,
+    "call:delete_pinned_doc": 1,
+    "call:delete_session": 1,
+    "call:insert_session": 1,
+    "call:insert_user": 1,
+    "call:purge_deleted": 1,
+    "call:purge_expired_unpinned_docs": 1,
+    "call:update_pinned_doc_placement": 1,
+    "call:upsert_event_batch": 1
   },
   "components/store/src/store/session_trash.rs": {
     "call:set_sessions_trashed": 2,
@@ -2098,6 +2124,20 @@
     "call:admit_widget_write": 1,
     "ordering:order_session_clear": 1,
     "ordering:order_widget_write": 1
+  },
+  "components/store/src/store/session_widgets/sequence.rs": {
+    "call:admit_widget_write": 1,
+    "call:clear_events": 1,
+    "call:delete_session": 1,
+    "call:insert_session": 1,
+    "call:publish_session_widget": 2,
+    "call:purge_deleted": 1,
+    "call:record_widget_interaction": 1,
+    "call:retire_widget_interactions": 1,
+    "call:update_session_widget": 1,
+    "call:upsert_event_batch": 1,
+    "ordering:order_widget_write": 2,
+    "sql:update:session_widget_interactions": 1
   },
   "components/store/src/store/session_work/leases.rs": {
     "sql:delete_from:session_work_leases": 2,
@@ -2185,7 +2225,7 @@
     "sql:update:sessions": 1
   },
   "components/store/src/store/turn_cache_facts/queries.rs": {
-    "call:begin_turn_cache_reconcile": 2,
+    "call:repair_unmetered_cache_writes": 2,
     "sql:insert_into:events": 4
   },
   "components/store/src/store/turn_cache_facts/transactions.rs": {

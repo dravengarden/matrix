@@ -695,18 +695,10 @@ export function readCacheTelemetryAudit(
       : 0;
     let projectionComplete = false;
     if (hasFacts) {
-      const hasState = db
-        .query(
-          "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'turn_cache_backfill_state'",
-        )
-        .get();
-      if (hasState) {
-        const stateRow = db
-          .query("SELECT completed_at_ms FROM turn_cache_backfill_state WHERE slot = 1")
-          .get() as { completed_at_ms: number | null } | null;
-        projectionComplete = stateRow !== null && stateRow.completed_at_ms !== null;
-      }
-      if (projectionComplete && hasEvents && hasSessions) {
+      // The service keeps its own progress in memory. Here only a turn without
+      // a fact shows that the projection is not complete.
+      projectionComplete = true;
+      if (hasEvents && hasSessions) {
         const hasIncarnationCol = (
           db.query("PRAGMA table_info(turn_cache_facts)").all() as Array<{ name: string }>
         ).some((col) => col.name === "session_created_at_ms");
