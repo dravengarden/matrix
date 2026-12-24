@@ -54,6 +54,11 @@ impl Turn<'_> {
         if self.s.steered.iter().any(other) {
             return Err(Refusal::Steered);
         }
+        // Its first row may still reach the agent, and keeps a cancel.
+        let used = |held: &Steered| held.id != id && held.operation == operation;
+        if self.s.steered.iter().any(used) {
+            return Err(Refusal::IdInUse);
+        }
         let known = |items: &[Item]| position(items, id).is_some();
         if !known(&self.s.queue) && !known(&self.s.drafts) {
             return Err(Refusal::Missing);

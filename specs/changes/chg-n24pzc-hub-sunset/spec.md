@@ -516,6 +516,8 @@ number or a gap.
 run on this data. That is the exact point after which going back that far needs
 an export. No such export is built. The way back to the Hub ends when Stage 11
 deletes the Hub.
+Before that, agent advances are removed or have a path of the actor
+("Before the Hub is deleted: agent advances").
 
 ### Moving a session
 
@@ -1178,9 +1180,28 @@ that were never with an actor. The run is not stored, so a restart ends it.
 
 **Upgrades.** A session with an actor takes a new Provider release as before, by a
 reload of its idle worker or by a new binding while it has none. The wish "when idle"
-is a setting of the Hub, which a move does not touch, and the offer shows it. An
-advance to another agent is refused for such a session. No release starts one yet; it
-needs a way (back to the Hub first, or in the actor) before one does.
+is a setting of the Hub, which a move does not touch, and the offer shows it. Nothing
+leaves for the worker that is replaced: once the reload has begun, the Hub refuses
+what the actor offers (`begin_actor_prompt`). Tests for both kinds of session:
+`a_live_worker_is_replaced_after_its_turn_and_the_queue_goes_to_the_new_one`,
+`an_update_waits_for_a_prompt_and_its_turn_and_repeats_neither` and
+`a_session_without_a_worker_only_gets_a_new_binding`. An
+advance to another agent is refused for such a session (`reserve_agent_advance`), before
+anything is reserved.
+
+**Before the Hub is deleted: agent advances.** No client, API, command line or job can
+start one. Only tests begin an advance (`AgentAdvanceAction::Begin`); the product only
+resumes one at its start (`recover_session_agent_advances`). On 24 December 2026 the table
+`session_agent_advances` of the live main Store had no row at all, so none is unfinished.
+The refusal therefore holds up no move of a session. Before Stage 11 deletes the Hub, one of
+two things happens. A way through the Hub is not built.
+
+1. Preferred: they are removed as unused, together with the recovery at the start, the
+   reservations of the Hub, the driver and the checks for a pending advance. The count is
+   taken again right before; it must still be 0. The gate and the reservation for
+   maintenance stay: they also serve imports, deletion and recovery. The Machine protocol is
+   pinned, so its commands go in a change of their own.
+2. If a release is to start advances, they first get a path of the actor.
 
 **Back for a command** (`session_actor/returning.rs`). A draft that goes between a
 session with an actor and one of the Hub's is written to `session_waiting_moves:<session>`
@@ -1875,6 +1896,23 @@ Conditions for the tests and for the lane, decided on 2026-12-23:
       but the command is not refused: the prompt is stored.
     - A Send now that is too old is refused as too old, also when it was handled
       before.
+    - One operation joins one message to a turn. If its ID comes with another row,
+      the actor refuses it and keeps the first row held. The Hub's function
+      (`reserve_steer_source`) takes the new row and frees the first, which might
+      reach the agent twice, and it forgets on that row that a client took it
+      back. No client gets there: both kinds of sessions refuse such an ID before
+      (`send_native`). The Hub is not changed. The random comparison found this
+      (seed 53438).
+
+    A scheduled draft that came due can go back to the drafts. If a program and not
+    the owner then sends it to a Claude session that failed, it counts as the one
+    automatic start. If that one is used, or the draft could not leave at once, the
+    command is refused and the draft stays where the owner sees it and can send it.
+    So does one that may have been delivered. This holds in the Hub since 2026-12-24
+    (`refuses_draft`) and in the actor; the random comparison had found that the Hub
+    let such a program start a failing session again and again (seed 191063). Tests:
+    `a_program_that_sends_a_draft_of_a_timer_does_not_pass_the_hold`, and in the Hub
+    `a_program_does_not_restart_a_failing_session_again_and_again` with a fake worker.
 
     Tests:
 
@@ -1905,6 +1943,13 @@ Conditions for the tests and for the lane, decided on 2026-12-23:
       `an_interrupt_that_nobody_confirms_holds_the_queue_until_a_person_releases_it`;
       and `nothing_reaches_the_turn_if_the_ledger_does_not_take_it`.
     - `the_rows_of_an_actors_session_read_like_those_of_the_hub` for the Agent API.
+    - For both kinds of session, over HTTP:
+      `a_copy_over_http_is_the_same_for_both_kinds_of_sessions` (with the new
+      session) and `a_native_fork_over_http_is_the_same_for_both_kinds_of_sessions`
+      (from the point where that session exists).
+    - For both kinds of session, with a fake worker that can end its turn early:
+      `the_agent_is_asked_once_and_only_for_a_stored_message` and
+      `the_agent_is_not_asked_for_another_turn`.
 
 What the drains of an actor do not cover yet, each to be closed before the first
 move:

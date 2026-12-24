@@ -30,11 +30,13 @@ use crate::{
         },
     },
     session_rows::SessionTables,
+    store::fixtures::leave_one_connection,
 };
 
 pub(in crate::server) const HUB: &str = "of-the-hub";
 pub(in crate::server) const ACTOR: &str = "of-an-actor";
 const SCOPE: &str = "owner/session";
+const ACCOUNT: &str = "00000000-0000-4000-8000-000000000001";
 const HOUR: i64 = 3_600_000;
 
 pub(in crate::server) struct Desk {
@@ -47,6 +49,7 @@ pub(in crate::server) struct Desk {
     heard: broadcast::Receiver<Arc<FanoutFrame>>,
     ops: u64,
     _ledger: tempfile::TempDir,
+    _taken: Box<dyn std::any::Any + Send>,
 }
 
 async fn ledger(path: &std::path::Path, hub: &Hub) -> Arc<Host> {
@@ -70,6 +73,11 @@ async fn add(fixture: &Fixture, id: &str, provider: &str, account: &str) -> Sess
     let mut meta =
         crate::server::capability_exposure::test_support::register(&hub, id, provider, false);
     meta.provider_account_id = account.to_owned().try_into().unwrap();
+    if !meta.provider_account_id.is_default() {
+        // Without them no worker of a named account is taken for its own.
+        meta.provider_auth_generation = Some(1);
+        meta.provider_behavior = Some(crate::provider_behavior::legacy_behavior(provider));
+    }
     add_meta(fixture, meta).await
 }
 
@@ -127,9 +135,12 @@ async fn tell_to(host: &Host, session: &str, op: &str, command: &Command) {
 impl Desk {
     /// Two sessions that run, one of each kind, on an account that lets them.
     pub(in crate::server) async fn new(provider: &str) -> Self {
-        let desk = Self::on("00000000-0000-4000-8000-000000000001", provider).await;
-        let accounts = &desk.fixture.state.accounts;
-        let meta = desk.hub().session_info(ACTOR).unwrap().meta;
+        Self::on(ACCOUNT, provider).await.opened().await
+    }
+
+    async fn opened(self) -> Self {
+        let accounts = &self.fixture.state.accounts;
+        let meta = self.hub().session_info(ACTOR).unwrap().meta;
         provider_accounts::controls::start(accounts);
         let open = async {
             while provider_accounts::controls::parked_reason(accounts, &meta).is_some() {
@@ -140,7 +151,7 @@ impl Desk {
         tokio::time::timeout(limit, open)
             .await
             .expect("the account");
-        desk
+        self
     }
 
     pub(in crate::server) async fn on(account: &str, provider: &str) -> Self {
@@ -171,6 +182,7 @@ impl Desk {
             held: Held::new(),
             ops: 0,
             _ledger: directory,
+            _taken: Box::new(()),
             fixture,
             host,
             commands,
@@ -178,6 +190,10 @@ impl Desk {
         };
         let begin = begin(desk.hub(), ACTOR, provider);
         desk.tell(&begin).await;
+        // No command may need a second connection while it holds the first one:
+        // it would wait in vain when all of them are in use.
+        let store = desk.fixture.state.store.clone().unwrap();
+        desk._taken = Box::new(leave_one_connection(&store).await);
         desk
     }
 
@@ -746,6 +762,63 @@ async fn a_repeated_command_has_one_effect() {
     desk.host.shutdown().await.unwrap();
 }
 
+/// The prompt was shown as `cmid`, and then the session failed.
+async fn fails_after(desk: &mut Desk, cmid: &str) {
+    let epoch = desk.state().sent.unwrap().epoch;
+    let from_seq = None;
+    desk.worker(Rule::Delivered { epoch, from_seq }).await;
+    let update = json!({"sessionUpdate": "user_message_chunk",
+        "content": {"type": "text", "text": "wake"}});
+    let event = crate::core::Event::Update { update };
+    let hub = desk.hub().clone();
+    hub.push_tagged(ACTOR, event, Some(cmid.into()));
+    for (shown, to) in [
+        (Status::Starting, RuleStatus::Starting),
+        (Status::Crashed, RuleStatus::Crashed),
+    ] {
+        hub.set_status(ACTOR, shown, None);
+        let reason = crate::matrix_session_rules::stop::Reason::Other;
+        let by_restart = false;
+        desk.worker(Rule::StatusChanged {
+            to,
+            reason,
+            by_restart,
+        })
+        .await;
+    }
+}
+
+/// The one start is used then, so its retry stays out whatever was shown last.
+#[tokio::test]
+async fn a_program_retries_an_automatic_prompt_of_an_actor_once() {
+    let mut desk = Desk::new("claude-code").await;
+    let (program, retry) = (RequestCaller::Automation, json!({"type": "retry_turn"}));
+    assert!(desk.ask(ACTOR, &submit("a")).await);
+    let wakeup = format!("{}1", crate::agent_model::WAKEUP_PREFIX);
+    fails_after(&mut desk, &wakeup).await;
+    assert!(desk.ask_as(ACTOR, &program, &retry).await);
+    let state = desk.state();
+    let sent = state.sent.unwrap().item.cmid.unwrap();
+    assert_eq!(state.restart.unwrap().cmid, sent);
+
+    for shown in [sent.as_str(), "of the program"] {
+        if desk.state().sent.is_some() {
+            fails_after(&mut desk, shown).await;
+        } else {
+            let update = json!({"sessionUpdate": "user_message_chunk",
+                "content": {"type": "text", "text": "mine"}});
+            let event = crate::core::Event::Update { update };
+            (desk.hub()).push_tagged(ACTOR, event, Some(shown.into()));
+        }
+        let before = desk.state();
+        desk.ask_as(ACTOR, &program, &retry).await;
+        assert_eq!(desk.state(), before, "{shown}");
+        assert!(desk.ids(ACTOR, "queue").is_empty());
+        assert_eq!(desk.scalar("SELECT count(*) FROM effects"), 2);
+    }
+    desk.host.shutdown().await.unwrap();
+}
+
 /// The account takes no prompt now. The dispatcher gives the prompt back, and it
 /// waits first in the queue with the request of the person.
 #[tokio::test]
@@ -1029,6 +1102,8 @@ mod moved_drafts;
 mod settings;
 #[path = "timer_tests.rs"]
 mod timers;
+#[path = "upgrade_tests.rs"]
+mod upgrades;
 #[path = "widget_tests.rs"]
 mod widgets;
 #[path = "wrap_up_tests.rs"]
