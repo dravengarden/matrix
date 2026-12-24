@@ -300,10 +300,12 @@ impl HomeDomains {
             if let Some(difference) = difference {
                 shown["difference"] = difference;
             }
-            if domain == Domain::Library
-                && let Some(asked) = self.parts.store.library_asked().await?
-            {
-                shown["asked"] = serde_json::to_value(asked)?;
+            if domain == Domain::Library {
+                // The orders of the sidebar follow the contents, and stay there.
+                shown["orders_in_home"] = self.parts.store.library_is_home().await.into();
+                if let Some(asked) = self.parts.store.library_asked().await? {
+                    shown["asked"] = serde_json::to_value(asked)?;
+                }
             }
             let name = serde_json::to_value(domain)?;
             domains.insert(name.as_str().unwrap_or_default().to_owned(), shown);

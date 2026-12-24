@@ -71,20 +71,6 @@ pub struct Asked {
     pub took_ms: Option<u64>,
 }
 
-#[cfg(any(test, feature = "test-support"))]
-tokio::task_local! {
-    /// Within it, this is the later release that writes the format.
-    pub static LATER_RELEASE: ();
-}
-
-fn writes() -> &'static [u32] {
-    #[cfg(any(test, feature = "test-support"))]
-    if LATER_RELEASE.try_with(|()| ()).is_ok() {
-        return &[ledger_format::LIBRARY];
-    }
-    ledger_format::WRITES
-}
-
 /// Before the Home is open, nobody asks the actor.
 struct NotOpen;
 
@@ -178,7 +164,7 @@ impl Store {
         let floor = files.and_then(|(_, floor)| floor.as_deref());
         ensure!(
             to == DomainPlace::Main
-                || (writes().contains(&FORMAT)
+                || (ledger_format::WRITES.contains(&FORMAT)
                     && floor.map_or(0, ledger_format::reader_floor) >= FORMAT),
             "rollback_release_unverified"
         );
@@ -294,8 +280,14 @@ impl Store {
         let ledger = writer.await??;
         let moved = if to == DomainPlace::Home {
             let floor: &Path = floor.as_deref().context("rollback_release_unverified")?;
-            self.move_contents_as(home, &ledger, floor, Arc::new(NotOpen), writes())
-                .await
+            self.move_contents_as(
+                home,
+                &ledger,
+                floor,
+                Arc::new(NotOpen),
+                ledger_format::WRITES,
+            )
+            .await
         } else {
             self.return_library(&ledger).await.map(|returned| {
                 let without_session = returned.without_session;

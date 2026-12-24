@@ -312,7 +312,10 @@ async fn only_what_this_release_writes_can_move() {
         assert_eq!(moved.is_ok(), may_move, "{name}");
     }
     assert_eq!(server.answers().await, answers);
-    let library = json!({"place": "main", "format": ledger_format::LIBRARY, "may_move": false});
+    // The library is not here: nothing located it for this small start.
+    let library = json!({
+        "place": "main", "format": ledger_format::LIBRARY, "may_move": true, "orders_in_home": false,
+    });
     assert_eq!(status["domains"]["library"], library);
     let asked = server.domains.move_to(Domain::Library, Target::Home).await;
     assert_eq!(asked.unwrap().unwrap_err().to_string(), REFUSED);

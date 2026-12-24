@@ -19,10 +19,11 @@ use crate::{
     store::{
         DomainPlace::{self, Home, Main},
         draft_documents::{DraftArchiveOptions, DraftChange, DraftKind, DraftMutation},
+        fixtures::leave_one_connection,
         library::{
             import::Library,
             marks::{self, Mark},
-            switch::{Asked, Counts, LATER_RELEASE, Step},
+            switch::{Asked, Counts, Step},
         },
         preferences::faults::failing_at,
     },
@@ -51,21 +52,19 @@ impl Drop for OwnRuntime {
     }
 }
 
-/// The start of the later release that writes the format.
 async fn start(dir: &Path) -> Controller {
-    start_as(dir, true, None).await
+    start_failing(dir, None).await
 }
 
-async fn start_as(dir: &Path, later: bool, failing: Option<&'static str>) -> Controller {
+async fn start_failing(dir: &Path, point: Option<&'static str>) -> Controller {
     let dir = dir.to_owned();
     let start = move || {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let mut server = runtime.block_on(async {
             let start = Box::pin(started(&dir));
-            match (later, failing) {
-                (false, _) => start.await,
-                (true, None) => LATER_RELEASE.scope((), start).await,
-                (true, Some(point)) => failing_at(point, LATER_RELEASE.scope((), start)).await,
+            match point {
+                None => start.await,
+                Some(point) => failing_at(point, start).await,
             }
         });
         server.runtime = OwnRuntime(Some(runtime));
@@ -128,7 +127,7 @@ impl Controller {
     }
 
     async fn ask(&self, to: DomainPlace) -> Result<()> {
-        LATER_RELEASE.scope((), self.store.ask_library(to)).await
+        self.store.ask_library(to).await
     }
 
     async fn asked(&self) -> Asked {
@@ -144,37 +143,58 @@ impl Controller {
         self.hub
             .sync_apply_as(&alice(), "folders", id.into(), "rename", &args)
             .unwrap();
+        arrange(&self.hub, id);
     }
 
     async fn draft(&self, id: &str, change: DraftChange, expected_revision: i64) {
-        let mutation = DraftMutation {
-            operation_id: format!("{id}-{expected_revision}"),
-            document_id: id.into(),
-            expected_revision,
-            change,
-        };
-        let options = DraftArchiveOptions::default();
-        let changed =
-            self.store
-                .mutate_draft_document_with_options("alice", &mutation, &[], &options);
-        Box::pin(changed).await.unwrap();
+        draft(&self.store, id, change, expected_revision).await;
     }
 
     /// Everything a user sees of the library.
     async fn seen(&self) -> Value {
-        let mut sessions: Vec<_> = self
+        let sessions: Vec<_> = self
             .hub
             .session_list()
             .into_iter()
             .map(|meta| json!([meta.id, meta.trashed_at_ms, meta.trash_kept]))
             .collect();
-        sessions.sort_by_key(Value::to_string);
         json!([
             self.hub.sync_value("folders"),
+            self.hub.sync_value("order"),
+            self.hub.sync_value("workspace-order"),
             sessions,
             self.store.draft_documents("alice").await.unwrap(),
         ])
     }
+}
+
+/// Put another session first, and everything else behind it.
+fn arrange(hub: &Hub, id: &str) {
+    let first = ["a", "c", "d"][id.len() % 3];
+    let args = json!({"order": [first, "f"]});
+    hub.sync_apply("order", format!("{id}-o"), "reorder", &args)
+        .unwrap();
+    let args = json!({"order": [format!("session:{first}"), "session:f"]});
+    hub.sync_apply_as(
+        &alice(),
+        "workspace-order",
+        format!("{id}-w"),
+        "reorder",
+        &args,
+    )
+    .unwrap();
+}
+
+async fn draft(store: &Store, id: &str, change: DraftChange, expected_revision: i64) {
+    let mutation = DraftMutation {
+        operation_id: format!("{id}-{expected_revision}"),
+        document_id: id.into(),
+        expected_revision,
+        change,
+    };
+    let options = DraftArchiveOptions::default();
+    let changed = store.mutate_draft_document_with_options("alice", &mutation, &[], &options);
+    Box::pin(changed).await.unwrap();
 }
 
 fn new_draft(body: &str) -> DraftChange {
@@ -200,7 +220,7 @@ async fn seeded(dir: &Path) {
     server.stop().await;
     // A real start refuses running sessions without an account.
     main_store(dir, "UPDATE sessions SET status='exited'");
-    floor_of(dir, ledger_format::LIBRARY);
+    floor_of(dir, ledger_format::LIBRARY_ORDERS);
     let first = start(dir).await;
     first.draft("d1", new_draft("one"), 0).await;
     first.draft("d2", new_draft("two"), 0).await;
@@ -230,11 +250,15 @@ async fn the_next_start_moves_what_was_asked_for_and_nothing_else_does() {
         let from = if to == Home { Main } else { Home };
         let server = start(dir).await;
         assert_eq!(server.store.library_place().await, from);
-        // Without this release's permission, or with the wish taken back.
+        // The host still activates a release that cannot read it.
         if to == Home {
-            let refused = server.store.ask_library(to).await.unwrap_err();
+            floor_of(dir, ledger_format::LIBRARY - 1);
+            let refused = server.ask(to).await.unwrap_err();
             assert_eq!(refused.to_string(), REFUSED);
+            floor_of(dir, ledger_format::LIBRARY_ORDERS);
         }
+        // The orders go with the first move and stay there.
+        assert_eq!(server.store.library_is_home().await, round > 0);
         server.ask(to).await.unwrap();
         server.ask(from).await.unwrap();
         let left = server.store.library_asked().await.unwrap();
@@ -258,6 +282,7 @@ async fn the_next_start_moves_what_was_asked_for_and_nothing_else_does() {
 
         let server = start(dir).await;
         assert_eq!(server.store.library_place().await, to);
+        assert!(server.store.library_is_home().await);
         assert_eq!(server.seen().await, before);
         let done = server.asked().await;
         assert_eq!((done.to, done.step), (to, Step::Done), "{done:?}");
@@ -324,7 +349,7 @@ async fn a_refused_move_holds_up_no_start() {
     // The host still activates a release that cannot read it.
     floor_of(dir, ledger_format::LIBRARY - 1);
     refused(REFUSED).await;
-    floor_of(dir, ledger_format::LIBRARY);
+    floor_of(dir, ledger_format::LIBRARY_ORDERS);
     // The ledger of a backup, which no start has admitted.
     let ledger = state(dir).join("home.sqlite3");
     let id = |id: i64| {
@@ -338,7 +363,7 @@ async fn a_refused_move_holds_up_no_start() {
         .locate_library(Some(state(dir)), Some(floor))
         .await
         .unwrap();
-    LATER_RELEASE.scope((), store.move_asked_library()).await;
+    store.move_asked_library().await;
     assert_eq!(store.library_place().await, Main);
     let reason = store.library_asked().await.unwrap().unwrap().reason;
     assert!(reason.unwrap().contains("put back from a backup"));
@@ -348,22 +373,6 @@ async fn a_refused_move_holds_up_no_start() {
     assert_eq!(server.store.library_place().await, Home);
     assert_eq!(server.asked().await.step, Step::Done);
     assert_eq!(server.seen().await, before);
-    server.stop().await;
-}
-
-/// This release has no permission, also not for a question of a later one.
-#[tokio::test(flavor = "multi_thread")]
-async fn this_release_moves_nothing_there() {
-    assert!(!ledger_format::WRITES.contains(&ledger_format::LIBRARY));
-    let dir = tempfile::tempdir().unwrap();
-    let dir = dir.path();
-    seeded(dir).await;
-    let server = start(dir).await;
-    server.ask(Home).await.unwrap();
-    server.stop().await;
-    let server = start_as(dir, false, None).await;
-    assert_eq!(server.store.library_place().await, Main);
-    assert_eq!(server.asked().await.reason.unwrap(), REFUSED);
     server.stop().await;
 }
 
@@ -386,11 +395,15 @@ fn kill(dir: &Path, point: &str) {
     assert_eq!(ended.status.signal(), Some(9), "{point}: {said}");
 }
 
-const THERE: [(&str, bool); 4] = [
+const THERE: [(&str, bool); 7] = [
     ("after the note", false),
     ("after the library mark", false),
     ("inside the library commit", false),
     ("before the answer is noted", true),
+    // The orders follow in the same start.
+    ("after the mark", true),
+    ("inside the ledger commit", true),
+    ("after the ledger commit", true),
 ];
 const BACK: [(&str, bool); 5] = [
     ("after the note", false),
@@ -447,6 +460,59 @@ async fn a_start_killed_at_any_step_is_followed_by_one_that_serves() {
     }
 }
 
+/// A step that asks the main Store while it holds a transaction there would
+/// wait for a connection that never comes.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_connection_is_enough_for_a_move_a_change_and_the_way_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    seeded(dir).await;
+    for (round, to) in [Home, Main].into_iter().enumerate() {
+        let begun = Instant::now();
+        let server = Server::start(dir).await;
+        let floor = dir.join("library-floor.json");
+        let taken = leave_one_connection(&server.store).await;
+        // Any change of a user, on the side where it is.
+        let id = format!("one-{round}");
+        let args = json!({"id": "x", "name": id});
+        server
+            .hub
+            .sync_apply_as(&alice(), "folders", id.clone(), "rename", &args)
+            .unwrap();
+        arrange(&server.hub, &id);
+        draft(&server.store, &id, new_draft("one"), 0).await;
+        draft(&server.store, &id, DraftChange::Trash, 1).await;
+        let sessions = [["c", "d"][round].to_owned()];
+        trash_today(&server, &[], &sessions, 9).await.unwrap();
+        server.flushed().await;
+        server.hub.restore_items(&alice(), &[], &sessions).unwrap();
+        server.flushed().await;
+        drop(taken);
+        server.stop().await;
+
+        let store = store(dir).await;
+        store
+            .locate_library(Some(state(dir)), Some(floor))
+            .await
+            .unwrap();
+        let taken = leave_one_connection(&store).await;
+        store.ask_library(to).await.unwrap();
+        store.move_asked_library().await;
+        let asked = store.library_asked().await.unwrap().unwrap();
+        assert_eq!(asked.step, Step::Done, "{asked:?}");
+        assert_eq!(store.library_place().await, to);
+        let home = open(dir).await;
+        super::super::start(Some(&store), &home.service, &Hub::new()).await;
+        assert!(store.library_is_home().await, "the orders follow");
+        let runtime = Arc::downgrade(&home.runtime().unwrap());
+        home.shutdown().await.unwrap();
+        drop((taken, store, home));
+        gone(&runtime).await;
+        // The Store gives up a connection only after much longer.
+        assert!(begun.elapsed() < Duration::from_secs(12));
+    }
+}
+
 /// An error instead of a crash: this very start goes on.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_step_leaves_one_side_that_serves_this_start() {
@@ -469,7 +535,7 @@ async fn a_failed_step_leaves_one_side_that_serves_this_start() {
         server.ask(to).await.unwrap();
         let before = server.seen().await;
         server.stop().await;
-        let server = start_as(dir, true, Some(point)).await;
+        let server = start_failing(dir, Some(point)).await;
         let place = if arrived { to } else { from };
         assert_eq!(server.store.library_place().await, place, "{point}");
         assert_eq!(server.seen().await, before, "{point}");
@@ -486,7 +552,7 @@ async fn a_failed_step_leaves_one_side_that_serves_this_start() {
     }
 }
 
-/// Of the sessions, only ID, folder and the two times are real.
+/// Of the sessions, only ID, folder, position and the two times are real.
 fn fill(dir: &Path, copy: &str) {
     let db = Connection::open(dir.join("main.sqlite")).unwrap();
     db.execute("ATTACH ? AS real", [copy]).unwrap();
@@ -495,12 +561,15 @@ fn fill(dir: &Path, copy: &str) {
          INSERT INTO main.machines(id,display_name,connection_mode,platform,architecture)
              VALUES ('local','Local','outbound_wss','linux','x86_64');
          INSERT INTO main.sessions(id,provider,machine_id,cwd,title,origin,status,next_seq,
-                 folder_id,trashed_at_ms,created_at_ms,updated_at_ms)
+                 folder_id,position,trashed_at_ms,created_at_ms,updated_at_ms)
              SELECT id,'codex','local','/tmp','t','web','exited',0,
-                 folder_id,trashed_at_ms,created_at_ms,created_at_ms FROM real.sessions;",
+                 folder_id,position,trashed_at_ms,created_at_ms,created_at_ms FROM real.sessions;",
     )
     .unwrap();
-    for table in TABLES.iter().chain(&["folder_trash_only_receipts"]) {
+    for table in TABLES
+        .iter()
+        .chain(&["folder_trash_only_receipts", "workspace_item_order"])
+    {
         let mut columns = db
             .prepare("SELECT name FROM pragma_table_info(?,'real')")
             .unwrap();
@@ -515,6 +584,16 @@ fn fill(dir: &Path, copy: &str) {
         assert!(copied.is_ok(), "a row was not copied");
     }
     db.execute_batch("COMMIT").unwrap();
+}
+
+/// How many strings there are.
+fn names(value: &Value) -> usize {
+    match value {
+        Value::String(_) => 1,
+        Value::Array(list) => list.iter().map(names).sum(),
+        Value::Object(map) => map.values().map(names).sum(),
+        _ => 0,
+    }
 }
 
 /// Trash marks of the main Store.
@@ -601,11 +680,18 @@ async fn rehearse(copy: &str, root: &Path, rounds: usize) {
     std::fs::create_dir(&asked_there).unwrap();
     drop(store(&asked_there).await);
     fill(&asked_there, copy);
-    floor_of(&asked_there, ledger_format::LIBRARY);
+    floor_of(&asked_there, ledger_format::LIBRARY_ORDERS);
     let begun = Instant::now();
     let server = start(&asked_there).await;
     println!("first start {} ms", begun.elapsed().as_millis());
     let source = server.store.main_library().await.unwrap();
+    let orders = |hub: &Hub| ["order", "workspace-order"].map(|list| hub.sync_value(list));
+    let source_orders = orders(&server.hub);
+    println!(
+        "orders {} {}",
+        names(&source_orders[0]),
+        names(&source_orders[1])
+    );
     let trashed = main_marks(&asked_there);
     server.stop().await;
     for n in 0..3 {
@@ -638,6 +724,7 @@ async fn rehearse(copy: &str, root: &Path, rounds: usize) {
         assert!(main_marks(dir) == trashed, "a Trash mark differs");
         let folders = server.store.load_session_folders().await.unwrap().len();
         assert!(folders == source.folders.folders.len(), "a folder is lost");
+        assert!(orders(&server.hub) == source_orders, "an order differs");
     };
     let asked_back = root.join("back");
     for n in 0..rounds {
@@ -650,6 +737,7 @@ async fn rehearse(copy: &str, root: &Path, rounds: usize) {
             let asked = server.asked().await;
             assert!(asked.step == Step::Done, "the move was refused");
             assert!(server.store.library_place().await == to, "not there");
+            assert!(server.store.library_is_home().await, "the orders stayed");
             println!(
                 "round {n} to {to:?}: move {} ms, start {whole} ms",
                 asked.took_ms.unwrap()

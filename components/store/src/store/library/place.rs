@@ -465,8 +465,9 @@ impl Store {
         Ok(())
     }
 
-    /// Give the Store the `library` actor of the open Home, and move the
-    /// orders there once this release and this host allow it.
+    /// Give the Store the `library` actor of the open Home, and move the orders
+    /// there once the contents are there, which only a person asks for, and
+    /// this release and this host allow it.
     ///
     /// # Errors
     /// When the move fails; it leaves the orders where they were.
@@ -495,7 +496,8 @@ impl Store {
         }
         match floor {
             Some(floor)
-                if ledger_format::WRITES.contains(&ledger_format::LIBRARY_ORDERS)
+                if self.library_place().await == crate::store::DomainPlace::Home
+                    && ledger_format::WRITES.contains(&ledger_format::LIBRARY_ORDERS)
                     && ledger_format::reader_floor(floor) >= ledger_format::LIBRARY_ORDERS =>
             {
                 self.move_library_as(home, ledger, floor, commands, ledger_format::WRITES)

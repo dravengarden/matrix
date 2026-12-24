@@ -102,7 +102,14 @@ const KINDS: &[u32] = &[
 /// The newest format this release reads.
 pub const READER: u32 = LIBRARY_ORDERS;
 /// The formats this release puts in use. A newer one does not imply an older.
-pub const WRITES: &[u32] = &[PREFERENCES, PLACEMENT, RECEIPTS, TRANSCRIPTS];
+pub const WRITES: &[u32] = &[
+    PREFERENCES,
+    PLACEMENT,
+    RECEIPTS,
+    TRANSCRIPTS,
+    LIBRARY,
+    LIBRARY_ORDERS,
+];
 /// The newest of `WRITES`; 0 while there is none.
 pub const WRITER: u32 = newest(WRITES);
 const _: () = assert!(WRITER <= READER, "a release reads every format it writes");

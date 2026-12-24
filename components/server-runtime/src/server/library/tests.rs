@@ -344,8 +344,9 @@ async fn nothing_moves_before_older_releases_are_refused() {
     drop(ledger);
     server.stop().await;
 
-    // With the floor, a start moves exactly what this release puts in use.
-    let switched = ledger_format::WRITES.contains(&ledger_format::LIBRARY_ORDERS);
+    // Also with the floor, no start moves the orders before a person has had the
+    // contents moved.
+    assert!(ledger_format::WRITES.contains(&ledger_format::LIBRARY_ORDERS));
     let store = store(dir).await;
     let floor = floor(dir);
     store
@@ -354,13 +355,9 @@ async fn nothing_moves_before_older_releases_are_refused() {
         .unwrap();
     let home = open(dir).await;
     super::start(Some(&store), &home.service, &Hub::new()).await;
-    assert_eq!(store.library_is_home().await, switched);
-    assert_eq!(mark(dir).is_some(), switched);
-    let used = ledger_format::inspect(&state(dir));
-    assert_eq!(
-        used == LedgerState::InUse(ledger_format::LIBRARY_ORDERS),
-        switched
-    );
+    assert!(!store.library_is_home().await);
+    assert_eq!(mark(dir), None);
+    assert_eq!(ledger_format::inspect(&state(dir)), LedgerState::Unused);
     let runtime = Arc::downgrade(&home.runtime().unwrap());
     drop((store, home));
     gone(&runtime).await;
