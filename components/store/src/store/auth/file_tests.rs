@@ -687,3 +687,57 @@ async fn a_lost_file_keeps_administrators_unless_the_main_store_was_restored() {
     assert_eq!(host.locate(), Place::Lost(Lost::Missing));
     assert_eq!(administrators(&host), (0, false));
 }
+
+/// Another process has the main Store locked while the start looks where it comes
+/// from. That is no sign of a restore, so nobody is signed out for it.
+#[tokio::test]
+async fn a_locked_main_store_stops_a_start_after_the_move_and_ends_nothing() {
+    let host = Host::new().await;
+    let mut other = rusqlite::Connection::open(host.main()).unwrap();
+    let locked = {
+        let origins = Origins::default();
+        let _lock = other
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        origins.locate(host.home());
+        origins.observe_main(&host.main());
+        origins
+    };
+    assert!(locked.main_was_locked());
+    assert_eq!(locked.last_restore(DataFile::Main), None);
+
+    // Before the move the start goes on as ever, but a move waits for a better one.
+    let file = AuthFile::beside(&host.main(), &locked);
+    assert_eq!(file.locate().unwrap(), Place::Main);
+    let error = file.relocate().unwrap_err().to_string();
+    assert!(error.contains("locked"), "{error}");
+    assert!(!host.file().exists());
+    assert_eq!(administrators(&host), (1, true));
+
+    host.relocate().unwrap();
+    let error = file.locate().unwrap_err().to_string();
+    assert!(error.contains("locked"), "{error}");
+    assert_eq!(administrators(&host), (1, true));
+    assert!(invited(&host));
+
+    // The next start finds it free, and what was restored meanwhile still counts.
+    assert_eq!(host.locate(), Place::File { voided: None });
+    assert_eq!(administrators(&host), (1, true));
+    let copy = host.backup(&host.main(), false);
+    put_back(&copy, &host.main());
+    assert!(file.locate().is_err());
+    assert_eq!(administrators(&host), (1, true));
+    host.locate();
+    assert_eq!(administrators(&host), (0, false));
+}
+
+/// Any other reason not to know it still counts as a restore.
+#[tokio::test]
+async fn an_unobserved_main_store_that_was_not_locked_ends_the_sign_ins() {
+    let host = Host::new().await;
+    host.relocate().unwrap();
+    let unknown = Origins::default();
+    assert!(!unknown.main_was_locked());
+    AuthFile::beside(&host.main(), &unknown).locate().unwrap();
+    assert_eq!(administrators(&host), (0, false));
+}

@@ -4739,7 +4739,10 @@ registration are in the settings of the main Store, so a restore of either file 
 them. An invitation that was used up would work again. The accounts and the rule who
 may register stay. The main Store keeps the restore epochs of both files that they have survived (`auth.admin`
 beside the mark), in the commit that ends them. A crash after the commit in the file
-is made good at the next start, and if this fails, the start does not go on. Before
+is made good at the next start, and if this fails, the start does not go on. If the
+start cannot tell where the main Store comes from, that counts as a restore, with one
+exception: a lock of another process is no sign of one, so such a start ends with that
+reason and changes nothing. Before
 the move, a restored main Store keeps them, as today.
 
 The place is found out right after the migrations. A start is refused if something
