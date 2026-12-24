@@ -382,8 +382,8 @@ an agent asks for (`__wake__`) are not part of this; they move with the leases.
 **Handoff.** Choosing the context of the next prompt works as before; the choice is
 a setting of the Hub, and the actor hears of it as a fact (`Context::Held`). A
 message with links (`sessions.context_send` without a new agent) goes to the actor
-first in its queue, through a pause and without stopping a turn, under the ID
-`context-<operation>`. If the ledger refuses it, the receipt says `failed`, and
+first in its queue, without stopping a turn, under the ID `context-<operation>`. As
+in the Hub it leaves at once if nothing holds the queue, and waits behind a pause. If the ledger refuses it, the receipt says `failed`, and
 nothing was sent. If nobody knows, the receipt says `unknown`: only that message
 may still leave, and a person looks at it before anything else does.
 
@@ -1251,8 +1251,8 @@ Where the actor checks it:
 | H3 | In the Trash, or on its way there | `gate`, `refuse_trashed` | Rules | `Gate::trashed`; the handler asks again | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, `a_session_reserved_for_the_trash_sends_nothing` |
 | H4 | An interrupting message owns the next turn | `gate`, `dispatch_interrupt_once` | Rules | `Gate::delivery_hold` | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, `random_commands_decide_the_same_as_in_the_hub`, `an_interrupt_that_nobody_confirms_holds_the_queue_until_a_person_releases_it` |
 | H5 | A Clear runs | `gate` | Rules | `Gate::clearing` | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, Slice 5 `a_clear_holds_the_queue_until_the_transcript_is_empty` |
-| H6 | The conversation moves to another session | `gate` | Rules | `Gate::moving` | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, for an actor it cannot happen, see "Handoff" |
-| H7 | A native fork is being prepared | `gate`, `dispatch_interrupt_once` | Rules | `Gate::fork_staging` | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, for an actor it cannot happen, see "Fork and copy" |
+| H6 | The conversation moves to another session | `gate` | Rules | `Gate::moving`; for an actor it cannot happen, see "Handoff" | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner` |
+| H7 | A native fork is being prepared | `gate`, `dispatch_interrupt_once` | Rules | `Gate::fork_staging`; for an actor it cannot happen, see "Fork and copy" | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner` |
 | H8 | The stored history cannot be read | `gate` | Rules | `Facts::unread` | `nothing_leaves_while_the_history_cannot_be_read`, `random_commands_decide_the_same_as_in_the_hub` |
 | H9 | Paused | `queue::drain` | Rules | The same rule | `random_commands_decide_the_same_as_in_the_hub` |
 | H10 | Somebody edits the head or a row | `queue::drain` | Rules | The same rule | `random_commands_decide_the_same_as_in_the_hub` |

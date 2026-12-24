@@ -160,7 +160,10 @@ async fn a_clear_that_fails_changes_nothing_and_lets_the_queue_go_on() {
     // Nobody knows. It is taken back.
     test.desk.fail(&[Fault::After, Fault::Before, Fault::Gone]);
     assert!(test.desk.ask(ACTOR, &clear).await);
-    until("the actor has it", || test.desk.state().clear.is_some()).await;
+    // The second try has to fail too, or the actor has said that it began.
+    let gone = || test.desk.commands.faults.lock().len() < 2;
+    until("nobody knows", gone).await;
+    assert!(test.desk.state().clear.is_some());
     test.desk.commands.faults.lock().clear();
     until("it is taken back", || test.desk.state().clear.is_none()).await;
     assert!(!hub.clear_pending(ACTOR));

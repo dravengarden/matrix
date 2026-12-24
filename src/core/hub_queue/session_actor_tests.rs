@@ -537,6 +537,19 @@ impl Pair {
     /// Before everything that waits, and `now` as `submit_command` does it.
     fn first(&mut self, dice: &mut Dice, caller: &RequestCaller, by: Origin) -> Option<String> {
         let (_, text, new) = self.new_text();
+        if let Some(cmid) = new.cmid.clone().filter(|_| dice.roll(3) == 0) {
+            // A message with links.
+            self.hub
+                .submit_context(S, text.clone(), vec![], cmid, caller);
+            let command = Command::Submit {
+                new,
+                origin: Some(by.clone()),
+                by,
+                front: true,
+                managed: false,
+            };
+            return self.actor(command, Some(&text));
+        }
         let now = dice.roll(2) == 0;
         let (given, cmid) = (text.clone(), new.cmid.clone());
         let taken = (self.hub).force_submit_admission(S, given, vec![], cmid, now, caller);

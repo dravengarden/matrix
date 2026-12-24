@@ -26,7 +26,8 @@ pub enum Place {
     First,
     /// The same, and a turn that runs is stopped for it.
     Now,
-    /// First, also through a pause, but a turn that runs goes on.
+    /// The same as `First`, and it leaves at once if nothing holds it. A pause
+    /// does, and so does a turn that runs.
     Next,
 }
 
@@ -267,12 +268,12 @@ impl Client<'_> {
         let new = self.new_item(&op, Kind::Prompt, Text::Given);
         let (origin, by) = (prompt.origin, actor_commands::by(self.caller));
         let now = place == Place::Now;
-        let rule = if place == Place::Back {
+        let rule = if matches!(place, Place::Back | Place::Next) {
             Rule::Submit {
                 new,
                 origin,
                 by,
-                front: false,
+                front: place == Place::Next,
                 managed: false,
             }
         } else {
@@ -280,7 +281,7 @@ impl Client<'_> {
                 new,
                 origin,
                 by,
-                now: now || place == Place::Next,
+                now,
             }
         };
         let text = Some((prompt.text, prompt.content));

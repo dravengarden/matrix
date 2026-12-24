@@ -127,7 +127,14 @@ impl Turn<'_> {
             request: None,
         };
         let passes = self.passes_notices(owner);
+        let first = front.then(|| (item.id.clone(), by.clone()));
         self.place(item, by, front, passes, requested);
+        if let Some((id, by)) = first {
+            // Others may wait although nothing holds this one.
+            self.settle_requests();
+            let automatic = queue::Drain::Automatic;
+            self.drain(automatic, true, Some(&id), Some(&by), None);
+        }
         if owner {
             self.owner_turn();
         }
