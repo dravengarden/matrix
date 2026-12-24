@@ -37,8 +37,13 @@ use super::{
     epoch_record,
 };
 use crate::server::{
-    call_actor::CallActor, catalog::CatalogActor, library::LibraryActor, notice_actor::NoticeActor,
-    principal::PrincipalActor, task_actor::TaskActor, workflow_actor::WorkflowActor,
+    call_actor::{CallActor, approvals::ApprovalActor},
+    catalog::CatalogActor,
+    library::LibraryActor,
+    notice_actor::NoticeActor,
+    principal::PrincipalActor,
+    task_actor::TaskActor,
+    workflow_actor::WorkflowActor,
 };
 use crate::{home_admission::NodeRole, oidc::cardea_v4::Profile};
 
@@ -770,6 +775,7 @@ fn open_fixed<B: PoolBackend, E: ActorPackExecutor + 'static>(
             .with_rust_actor(library)
             .with_rust_actor(NoticeActor)
             .with_rust_actor(CallActor)
+            .with_rust_actor(ApprovalActor)
             .with_rust_actor(TaskActor)
             .with_rust_actor(WorkflowActor),
     );
@@ -1112,6 +1118,7 @@ impl PackRuntimeStartupConfig {
             .with_rust_actor(library)
             .with_rust_actor(NoticeActor)
             .with_rust_actor(CallActor)
+            .with_rust_actor(ApprovalActor)
             .with_rust_actor(TaskActor)
             .with_rust_actor(WorkflowActor),
         );

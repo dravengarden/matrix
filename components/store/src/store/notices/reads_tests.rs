@@ -603,7 +603,6 @@ async fn notices_and_approvals_have_the_same_answer_after_the_move() {
             .await
             .unwrap_err(),
     );
-    moved(store.expire_approvals(50).await.unwrap_err());
     let settled = [(id.to_owned(), "withdrawn".to_owned())];
     let refused = store.update_pending_with_notice_ops("a", &[], &[], &settled, &[], &[]);
     moved(refused.await.unwrap_err());

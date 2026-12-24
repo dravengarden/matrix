@@ -9,7 +9,7 @@ use anyhow::{Context as _, Result, bail, ensure};
 use serde::{Serialize, de::DeserializeOwned};
 
 use super::{
-    call_actor::{self, CallActor},
+    call_actor::{self, CallActor, approvals::ApprovalActor},
     home_admission_http::HomeAdmissionHttpService,
     notice_actor::{self, NoticeActor},
     task_actor::{self, TaskActor},
@@ -20,7 +20,11 @@ use crate::{
     managed_calls::lifecycle::Record as Call,
     store::{
         background_commands::BackgroundCommandRecord as Record,
-        managed_calls::{CallCommands, ledger as call_rows},
+        managed_calls::{
+            CallCommands,
+            approvals::steps::{Command as Approval, Reply as Asked},
+            ledger as call_rows,
+        },
         notices::{
             ledger::Open,
             moving::WorkCommands,
@@ -122,6 +126,10 @@ impl CallCommands for Actors {
             // It may have been forgotten since.
             self.call(call, command).await.map(drop)
         })
+    }
+
+    fn approvals<'a>(&'a self, parent: &'a str, command: Approval) -> Said<'a, Asked> {
+        Box::pin(self.give::<ApprovalActor>(parent, command))
     }
 }
 

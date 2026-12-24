@@ -9,6 +9,7 @@ use anyhow::{Context as _, Result, ensure};
 
 use super::{
     Record, Request, StorageBackend, Store,
+    approvals::steps::{Command, Reply},
     ledger::{CallTables, Entry, reads},
 };
 use crate::{
@@ -32,6 +33,8 @@ pub trait CallCommands: Send + Sync {
     fn read<'a>(&'a self, call: &'a str) -> Said<'a, ()>;
     /// The conversation of the parent was cleared, and has this generation now.
     fn cleared<'a>(&'a self, call: &'a str, before_ms: i64, generation: u64) -> Said<'a, ()>;
+    /// What a person is asked for this parent, by the actor `approvals:<parent>`.
+    fn approvals<'a>(&'a self, parent: &'a str, command: Command) -> Said<'a, Reply>;
 }
 
 #[derive(Default)]

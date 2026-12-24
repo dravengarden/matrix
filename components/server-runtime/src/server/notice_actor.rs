@@ -13,7 +13,7 @@ use anyhow::{Context as _, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    call_actor,
+    call_actor::{self, approvals},
     managed_calls::moved_session::{Settled, settled, told},
     task_actor, workflow_actor,
 };
@@ -319,6 +319,7 @@ fn by_producer(input: ActorInput<Command>) -> Result<ActorInput<Command>> {
                 task_actor::PREFIX,
                 call_actor::PREFIX,
                 workflow_actor::PREFIX,
+                approvals::PREFIX,
             ]
             .iter()
             .any(|prefix| from.starts_with(prefix)) =>
@@ -327,7 +328,8 @@ fn by_producer(input: ActorInput<Command>) -> Result<ActorInput<Command>> {
             ensure!(
                 task_actor::commands::may_say(&from, &command)
                     || call_actor::may_say(&from, &command)
-                    || workflow_actor::may_say(&from, &command),
+                    || workflow_actor::may_say(&from, &command)
+                    || approvals::may_say(&from, &command),
                 "{from} speaks about other work"
             );
             ActorInput::Command(command)
