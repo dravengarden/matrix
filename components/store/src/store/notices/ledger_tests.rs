@@ -174,7 +174,7 @@ async fn open_notices_move_as_they_are() {
     let main = NoticeTables::read_main(&host.store).await.unwrap();
     for _ in 0..2 {
         host.move_there().await.unwrap();
-        assert!(host.ledger.read(NoticeTables::read).unwrap() == main);
+        assert_eq!(host.ledger.read(NoticeTables::read).unwrap(), main);
     }
     let open = host.ledger.read(left).unwrap();
     let as_left: Vec<_> = open

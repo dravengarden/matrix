@@ -143,9 +143,8 @@ impl Store {
         ledger: &Ledger,
         commands: Arc<dyn NoticeCommands>,
     ) -> Result<()> {
-        let mut known = (self.moved.notices.commands.write()).unwrap_or_else(PoisonError::into_inner);
-        *known = Some(commands);
-        drop(known);
+        *(self.moved.notices.commands.write()).unwrap_or_else(PoisonError::into_inner) =
+            Some(commands);
         self.connect_domain::<NoticeTables>(ledger).await
     }
 
