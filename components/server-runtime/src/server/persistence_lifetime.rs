@@ -97,7 +97,8 @@ impl PersistenceLifetime {
         runtime_health: Arc<RuntimeHealth>,
         persistence_health: Arc<PersistenceHealth>,
     ) -> anyhow::Result<()> {
-        let needed = !store.moved_sessions().await?.is_empty();
+        // Also for the rows of a purged session.
+        let needed = store.marks_moved_sessions().await?;
         let lane = (needed || self.may_move).then(|| {
             let (moved, lane) = MovedOutput::new(needed);
             self.moved_output = Some(moved);

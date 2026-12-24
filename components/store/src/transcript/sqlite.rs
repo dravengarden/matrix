@@ -511,7 +511,7 @@ pub(super) fn keep_images(
 /// Delete the rows of a session that nobody reads: not the session itself, as
 /// they are cleared or it is deleted, and no fork. A deleted session goes with
 /// its last fork, and then gives up the rows that it read as a fork itself.
-fn reclaim(tx: &Tx<'_>, session_id: &str) -> Result<()> {
+pub(super) fn reclaim(tx: &Tx<'_>, session_id: &str) -> Result<()> {
     let mut sessions = vec![session_id.to_owned()];
     while let Some(id) = sessions.pop() {
         let limit: Option<i64> = tx
@@ -731,6 +731,30 @@ pub(super) fn forget_progress(tx: &Tx<'_>, session_id: &str) -> Result<()> {
         )?;
     }
     Ok(())
+}
+
+/// Delete at most `limit` rows of a deleted session that no fork reads. `true`
+/// when none is left.
+pub(super) fn drop_unread(tx: &Tx<'_>, session_id: &str, limit: i64) -> Result<bool> {
+    let rows: Vec<(i64, bool)> = tx
+        .prepare_cached(
+            "DELETE FROM core_transcript_rows WHERE session_id=?1 AND seq IN (
+                 SELECT seq FROM core_transcript_rows r
+                 JOIN core_transcript_sessions s USING(session_id)
+                 WHERE session_id=?1 AND s.deleted_at_ms IS NOT NULL
+                 AND NOT EXISTS(SELECT 1 FROM core_transcript_forks f
+                     WHERE f.session_id=?1 AND r.seq>=f.from_seq AND r.seq<f.before_seq)
+                 ORDER BY seq LIMIT ?2)
+             RETURNING seq,object IS NOT NULL",
+        )?
+        .query_map(params![session_id, limit], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    for (seq, _) in rows.iter().filter(|(_, object)| *object) {
+        tx.release(&row_holder(session_id, *seq))?;
+    }
+    Ok(i64::try_from(rows.len())? < limit)
 }
 
 /// Delete at most `limit` rows that an unfinished import copied, and the import

@@ -29,6 +29,7 @@ mod direct_reads;
 mod forks;
 mod lineage;
 mod pages;
+mod purges;
 mod returns;
 pub(crate) use returns::MainTranscriptState;
 
@@ -641,8 +642,9 @@ async fn kept(
         return Ok(None);
     };
     match reader {
-        // A deleted transcript reads as an empty one, as in the main Store.
-        As::Session if deleted => Ok(Some(0..0)),
+        // Only a purge deletes it. A session that is here again came with an
+        // older main Store, and must not look like an empty one.
+        As::Session if deleted => Ok(None),
         As::Session => Ok(Some(cleared..next)),
         As::Fork(fork) => {
             let held: Option<(i64, i64)> = sql::query_as(
