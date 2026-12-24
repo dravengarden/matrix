@@ -192,12 +192,13 @@ test("New session is a cover sheet on the mobile navbar so Title clears the PWA 
   // to the top would hide its header, and its close button, under the status bar.
   const pinned = html.split("}").filter((rule) => rule.includes("var(--vv-height"));
   assertEquals(pinned.length, 1);
-  assertEquals(pinned[0]?.includes('[data-detent-cover="true"]'), true);
+  // A cover is the one DetentSheet without a shadow, and MUI names that class.
+  assertEquals(pinned[0]?.includes('[data-detent-sheet="true"].MuiPaper-elevation0'), true);
   const detent = await readFile(
     new URL("../../components/app-shell/detent-sheet.tsx", import.meta.url),
     "utf8",
   );
-  assertEquals(detent.includes('data-detent-cover={isCover ? "true" : undefined}'), true);
+  assertEquals(detent.includes("elevation={isCover ? 0 : 8}"), true);
   assertEquals(
     html.includes(
       '[aria-hidden="true"]:not([data-obsidian-sheet-scrim="true"])[style*="opacity: 0;"]',
