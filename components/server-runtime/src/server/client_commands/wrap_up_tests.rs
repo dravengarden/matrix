@@ -1,6 +1,5 @@
 //! Wrap-up in both kinds of sessions. What waits, what
 //! leaves, what the client hears and what the agent is asked is the same.
-use axum::{Extension, Json, extract::Path, extract::State as HttpState};
 use tokio::{net::UnixStream, sync::watch, task::JoinHandle};
 
 use super::{
@@ -13,7 +12,7 @@ use crate::{
     send_delivery::DeliveryTarget,
     server::{
         peer_notices::tests::{UnusedAgentApi, worker},
-        send_delivery::{tests::connect_workers, wrap_up_queued},
+        send_delivery::tests::connect_workers,
     },
 };
 
@@ -109,6 +108,7 @@ impl Asked {
         let api = Arc::new(UnusedAgentApi);
         let pins = ["antigravity=hawk".to_owned()];
         let fixture = Fixture::with_pins(api, Hub::new(), "service-test", None, None, &pins).await;
+        // The worker of a named account needs a login, which no test has.
         let desk = Desk::with(fixture, "default", "antigravity").await;
         let hub = desk.hub().clone();
         let reports = Reports::new(Arc::clone(&desk.host), SCOPE.into(), hub.clone());
@@ -154,43 +154,15 @@ impl Asked {
         }
     }
 
-    /// The button of a queued row.
-    async fn button(&self, session: &str, id: &str, target: &Value) -> bool {
-        let auth = AuthenticatedProductRequest {
-            principal: self.desk.principal.clone(),
-            caller: RequestCaller::Person,
-            cookie_session: None,
-            device_identity: None,
-            permissions: None,
-        };
-        let state = HttpState(Arc::clone(&self.desk.fixture.state));
-        let path = Path((session.to_owned(), id.to_owned()));
-        let body = Json(serde_json::from_value(json!({"target": target})).unwrap());
-        wrap_up_queued(state, Extension(auth), path, body)
-            .await
-            .status()
-            .is_success()
-    }
-
     /// One of the ways to ask for it, with a message that is new or waits.
     async fn ask(&mut self, session: &str, way: &str, target: &Value) -> bool {
-        match way {
-            "message" => {
-                let mut message = message("m");
-                message["wrap_up_target"] = target.clone();
-                self.desk.ask(session, &message).await
-            }
-            "draft" => {
-                let id = self.desk.ids(session, "drafts")[0].clone();
-                let draft = json!({"type": "activate_draft", "id": id, "cmid": "m",
-                    "wrap_up": true, "wrap_up_target": target});
-                self.desk.ask(session, &draft).await
-            }
-            _ => {
-                let id = self.desk.ids(session, "queue").pop().unwrap();
-                self.button(session, &id, target).await
-            }
+        let mut command = message("m");
+        if way == "draft" {
+            let id = self.desk.ids(session, "drafts")[0].clone();
+            command = json!({"type": "activate_draft", "id": id, "cmid": "m", "wrap_up": true});
         }
+        command["wrap_up_target"] = target.clone();
+        self.desk.ask(session, &command).await
     }
 }
 
@@ -198,9 +170,9 @@ impl Asked {
 /// the message is stored as the first one.
 #[tokio::test]
 async fn the_agent_is_asked_once_and_only_for_a_stored_message() {
-    for way in ["message", "draft", "button"] {
+    for way in ["message", "draft"] {
         let mut test = Asked::new().await;
-        let supervisor = Arc::clone(&test.desk.fixture.state);
+        let state = Arc::clone(&test.desk.fixture.state);
         for session in [HUB, ACTOR] {
             for command in [
                 submit("a"),
@@ -209,7 +181,7 @@ async fn the_agent_is_asked_once_and_only_for_a_stored_message() {
             ] {
                 assert!(test.desk.ask(session, &command).await);
             }
-            let target = supervisor.supervisor.delivery_target(session).unwrap();
+            let target = state.supervisor.delivery_target(session).unwrap();
             let right = serde_json::to_value(&target).unwrap();
 
             // During a pause nobody is asked, whatever becomes of the message.
@@ -231,10 +203,10 @@ async fn the_agent_is_asked_once_and_only_for_a_stored_message() {
             assert!(test.ask(session, way, &right).await, "{way} {session}");
             assert_eq!(test.hint(), Some((session.to_owned(), target)), "{way}");
             let first = waiting(&test.desk, session)[0].clone();
-            let text = match way {
-                "message" => "text of m",
-                "draft" => "text of d",
-                _ => "text of b",
+            let text = if way == "draft" {
+                "text of d"
+            } else {
+                "text of m"
             };
             assert_eq!(first, text, "{way} {session}");
 

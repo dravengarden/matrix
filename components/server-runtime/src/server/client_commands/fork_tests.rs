@@ -1,12 +1,18 @@
 //! Copies of a session, taken from both kinds of sessions.
-use super::contexts::post;
 use super::*;
+use super::{contexts::post, upgrades::release_of};
 use crate::{
+    provider_account::{NativeIdentity, NativeProfileReceipt},
     server::{
+        ResolvedProviderGeneration,
+        agents::tests_support::{identity, seed},
+        capability_exposure::test_support::OWNER_ID,
         client_commands::folder_actor,
+        send_delivery::tests::connect_workers,
         session_context::fork::{self, admit_point, finish_duplicate_session},
     },
     session_context::NextAgent,
+    store::provider_accounts::logins::{DispatchScope, NativeCompletion, Request},
 };
 use axum::http::StatusCode;
 
@@ -26,6 +32,7 @@ async fn add_copy(fixture: &Fixture, id: &str, provider: &str) {
     );
     let like = fixture.state.hub.session_info(HUB).unwrap().meta;
     meta.provider_account_id = like.provider_account_id;
+    meta.provider_auth_generation = like.provider_auth_generation;
     meta.provider_version = version;
     meta.provider_generation_digest = digest;
     add_meta(fixture, meta).await;
@@ -99,8 +106,12 @@ async fn a_copy_of_an_actors_session_is_like_one_of_the_hubs() {
 }
 
 /// Two sessions with an answer in a turn that is over, over a Hub whose writes
-/// reach the main Store as in a Controller.
-async fn with_a_store(account: &str, provider: &str) -> (Desk, tokio::sync::watch::Sender<bool>) {
+/// reach the main Store as in a Controller. Without an account they get one that
+/// the owner added, with the Agents that belong to it.
+async fn with_a_store(
+    account: Option<&str>,
+    provider: &str,
+) -> (Desk, tokio::sync::watch::Sender<bool>) {
     let health = Arc::new(PersistenceHealth::default());
     let (sink, writes) = StoreSink::channel(4096, health.clone());
     let fixture = document_fixture_with_hub(Hub::with_store(Some(sink))).await;
@@ -112,9 +123,14 @@ async fn with_a_store(account: &str, provider: &str) -> (Desk, tokio::sync::watc
         stopped,
         Some(fixture.state.hub.store_ack_sink()),
     ));
-    let desk = Desk::with(fixture, account, provider).await;
+    let account = match account {
+        Some(account) => account.to_owned(),
+        None => seed(&fixture.state, provider).await.unwrap().1,
+    };
+    let desk = Desk::with(fixture, &account, provider).await;
     for session in [HUB, ACTOR] {
         desk.hub().set_agent_session_id(session, "native".into());
+        desk.hub().set_background_tasks(session, 0);
         for (kind, text) in [("user", "question"), ("agent", "answer")] {
             let update = json!({"sessionUpdate": format!("{kind}_message_chunk"),
                 "content": {"type": "text", "text": text}});
@@ -154,34 +170,84 @@ fn copied(desk: &Desk, copy: &str, source: &str) -> Value {
     ])
 }
 
-/// The whole of a copy, from the request to the session that it makes. The
-/// Provider needs no login here, so that a session can be made without one.
+/// The owner signs in to the account of the two sessions on their Machine. All
+/// of it is a record in the Store.
+async fn sign_in(desk: &Desk, release: &ResolvedProviderGeneration) {
+    let store = desk.fixture.state.store.as_ref().unwrap();
+    let meta = desk.hub().session_info(HUB).unwrap().meta;
+    let key = base64::engine::general_purpose::STANDARD.encode([9; 32]);
+    let machine = store.create_machine_enrollment(&meta.machine_id, "Machine", 60);
+    let machine = machine.await.unwrap();
+    store
+        .consume_machine_enrollment(&machine, &format!("ssh-ed25519 {key}"), &key)
+        .await
+        .unwrap();
+    let catalog = &desk.fixture.state.provider_catalog;
+    let package = catalog.package(&meta.provider, &release.version, &release.digest);
+    let compatibility = package.unwrap().manifest.compatibility;
+    let contract = compatibility.auth_contract_fingerprint;
+    let request = Request {
+        account_id: meta.provider_account_id,
+        machine_id: meta.machine_id,
+        provider_version: release.version.clone(),
+        generation_digest: release.digest.clone(),
+        method: "chatgpt-subscription".into(),
+    };
+    let claim = store.claim_native_provider_login(OWNER_ID, "login", &request);
+    let claim = claim.await.unwrap();
+    let scope = DispatchScope {
+        registry_revision: store.provider_accounts(OWNER_ID).await.unwrap().revision,
+        recipient_fingerprint: crate::digest::hex_sha256(key.as_bytes()),
+    };
+    store
+        .with_provider_login_dispatch(OWNER_ID, "login", &claim, &scope, || Ok(()))
+        .await
+        .unwrap();
+    let done = NativeCompletion {
+        machine_id: request.machine_id,
+        recipient_fingerprint: scope.recipient_fingerprint,
+        profile: NativeProfileReceipt {
+            account_id: request.account_id,
+            provider_id: meta.provider,
+            request_id: claim.receipt.request_id,
+            generation: claim.receipt.native_generation.unwrap(),
+            method: request.method,
+            provider_version: request.provider_version,
+            generation_digest: request.generation_digest,
+            auth_contract_fingerprint: contract,
+            identity: NativeIdentity {
+                authority: "chatgpt".into(),
+                subject: "fixture".into(),
+                tenant: Some("fixture".into()),
+            },
+        },
+    };
+    let stored = store.record_native_login_completion(OWNER_ID, "login", &done);
+    stored.await.unwrap();
+    let revision = scope.registry_revision;
+    let bound = store.bind_native_login_identity(OWNER_ID, "login", &done, revision);
+    bound.await.unwrap();
+    identity(&desk.fixture.state).await.unwrap();
+}
+
+/// The whole of a copy, from the request to the session that it makes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_copy_over_http_is_the_same_for_both_kinds_of_sessions() {
-    const PROVIDER: &str = "test-native";
-    let (mut desk, stop) = with_a_store("default", PROVIDER).await;
+    let (mut desk, stop) = with_a_store(None, "codex").await;
     let state = Arc::clone(&desk.fixture.state);
-    let mut package = crate::server::agents::tests_support::package("codex");
-    package.manifest.id = PROVIDER.into();
-    package.manifest.authentication.required = false;
-    let fingerprint = package.contract_fingerprint.clone();
-    let (version, digest) = state.provider_catalog.install_fixture_package(package);
-    let meta = desk.hub().session_info(HUB).unwrap().meta;
-    let project = meta.workspace_id.unwrap();
-    let inventory = json!({
-        "workspaces": [{"id": project, "display_name": project,
-            "canonical_path": meta.workspace_source_path}],
-        "plugins": [{"plugin_id": PROVIDER, "plugin_version": version, "state": "active",
-            "generation_digest": digest, "contract_fingerprint": fingerprint}],
-    });
-    let machine = format!(
-        "INSERT INTO machines(id, display_name, connection_mode, platform, architecture, \
-         status, inventory) VALUES ('{0}', '{0}', 'outbound_wss', 'linux', 'x86_64', 'online', \
-         '{inventory}')",
-        meta.machine_id
+    let release = release_of("codex", &desk, "9.0.0", false).await;
+    sign_in(&desk, &release).await;
+    release_of("codex", &desk, "9.0.0", true).await;
+    let _connected = connect_workers(&desk.fixture, Vec::new()).await;
+    let (tx, mut asked) = mpsc::unbounded_channel();
+    state.machine_control.install(
+        desk.hub().session_info(HUB).unwrap().meta.machine_id,
+        "epoch".into(),
+        true,
+        crate::machine_protocol::MACHINE_PROTOCOL_VERSION,
+        tx,
     );
     let store = state.store.as_ref().unwrap();
-    store.execute_for_test(&machine).await.unwrap();
 
     let mut seen = Vec::new();
     for source in [HUB, ACTOR] {
@@ -195,7 +261,10 @@ async fn a_copy_over_http_is_the_same_for_both_kinds_of_sessions() {
         }
         let (before, others) = (desk.seen(source), sessions(&desk));
         while desk.left.try_recv().is_ok() {}
-        let request = json!({"operation": "copy", "provider": PROVIDER});
+        let account = desk.hub().session_info(source).unwrap().meta;
+        let account = account.provider_account_id;
+        let request = json!({"operation": "copy", "provider": "codex",
+            "provider_account_id": account});
         let mut copies = Vec::new();
         for _ in 0..2 {
             let (status, body) = post(&desk, source, request.clone(), fork::duplicate).await;
@@ -215,6 +284,11 @@ async fn a_copy_over_http_is_the_same_for_both_kinds_of_sessions() {
     assert_eq!(seen[0].0[0], json!("mine (copy)"));
     assert_eq!(seen[0].0[2][0][0], json!("one"));
     assert!(seen[0].1 > 0, "it has the conversation");
+    let mut worktrees = 0;
+    while let Ok(command) = asked.try_recv() {
+        worktrees += 1;
+        assert!(worktrees <= 2, "one for each copy, not {command:?}");
+    }
     stop.send_replace(true);
     desk.host.shutdown().await.unwrap();
 }
@@ -223,9 +297,8 @@ async fn a_copy_over_http_is_the_same_for_both_kinds_of_sessions() {
 /// was not finished is finished by a repeat of the request.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_native_fork_over_http_is_the_same_for_both_kinds_of_sessions() {
-    let account = "00000000-0000-4000-8000-000000000001";
     for provider in ["codex", "claude-code"] {
-        let (mut desk, stop) = with_a_store(account, provider).await;
+        let (mut desk, stop) = with_a_store(Some(ACCOUNT), provider).await;
         let state = Arc::clone(&desk.fixture.state);
         let mut seen = Vec::new();
         for source in [HUB, ACTOR] {

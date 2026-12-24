@@ -16,8 +16,7 @@ const LINKED: &str = "linked";
 
 async fn two(provider: &str) -> Desk {
     let desk = Desk::new(provider).await;
-    let account = "00000000-0000-4000-8000-000000000001";
-    add(&desk.fixture, LINKED, provider, account).await;
+    add(&desk.fixture, LINKED, provider, ACCOUNT).await;
     desk
 }
 
