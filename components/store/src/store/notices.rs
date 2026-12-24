@@ -6,6 +6,7 @@ mod conversation;
 pub mod follow;
 pub mod ledger;
 pub mod moving;
+pub mod new_work;
 mod place;
 pub mod reads;
 pub mod rules;

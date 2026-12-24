@@ -11,7 +11,7 @@ const DEADLINE: i64 = 1_000;
 
 /// When a command or question fails: before the session took it, or after.
 #[derive(Clone, Copy, Debug)]
-enum Lost {
+pub(in crate::server) enum Lost {
     Command,
     Answer,
 }
@@ -28,6 +28,8 @@ struct Sessions {
     /// How often each prompt or notice was queued.
     queued: Vec<String>,
     fail: Option<(usize, Lost)>,
+    /// Its leases end before anybody keeps them.
+    late: bool,
 }
 
 impl Sessions {
@@ -63,6 +65,10 @@ impl Sessions {
                     born_at_ms: 5,
                     clear_generation: 2,
                 }
+            }
+            Command::Keep { work } if self.late => {
+                lease(work, &[LeaseState::Granted], LeaseState::Ended);
+                Answer::Ended
             }
             Command::Keep { work } => match lease(work, &[LeaseState::Granted], LeaseState::Kept) {
                 LeaseState::Kept => Answer::Kept,
@@ -140,13 +146,32 @@ impl Sessions {
 }
 
 #[derive(Default)]
-struct Fake(Mutex<Sessions>);
+pub(in crate::server) struct Fake(Mutex<Sessions>);
 
 impl Fake {
     fn failing(at: usize, lost: Lost) -> Self {
         let fake = Self::default();
         fake.0.lock().fail = Some((at, lost));
         fake
+    }
+
+    /// From now on: which command fails, what a lease is refused with, and whether it
+    /// ends too early.
+    pub(in crate::server) fn does(
+        &self,
+        fail: Option<(usize, Lost)>,
+        refuse: Option<Refusal>,
+        late: bool,
+    ) {
+        let mut all = self.0.lock();
+        (all.fail, all.refuse, all.late) = (fail, refuse, late);
+    }
+
+    /// How many leases are held now.
+    pub(in crate::server) fn held(&self) -> usize {
+        let all = self.0.lock();
+        let held = |state: &&LeaseState| **state == LeaseState::Kept;
+        all.leases.values().filter(held).count()
     }
 
     fn lost(&self) -> Option<Lost> {
@@ -286,7 +311,10 @@ async fn an_admission_that_is_refused_leaves_no_lease() {
     let refused = admit(&desk, &a, &BOTH, DEADLINE, async |_| Ok(Recorded::Yes(())));
     assert_eq!(
         refused.await.unwrap(),
-        Admitted::Refused(Refusal::Trashed),
+        Admitted::Refused {
+            holder: 0,
+            reason: Refusal::Trashed
+        },
         "nothing is recorded"
     );
     desk.0.lock().refuse = None;

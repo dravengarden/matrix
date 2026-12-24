@@ -9,9 +9,9 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result, bail, ensure};
 
 use super::{
-    AdmitWorkflowAgentOutcome as Admitted, AdmitWorkflowAgentRun, AdmitWorkflowAgentTurn,
-    CancelWorkflowRpcOutcome, RecordWorkflowAgentFinish,
-    RecordWorkflowAgentFinishOutcome as Finished, RecordWorkflowEvent,
+    AdmitWorkflow, AdmitWorkflowAgentOutcome as Admitted, AdmitWorkflowAgentRun,
+    AdmitWorkflowAgentTurn, AdmitWorkflowOutcome, CancelWorkflowRpcOutcome,
+    RecordWorkflowAgentFinish, RecordWorkflowAgentFinishOutcome as Finished, RecordWorkflowEvent,
     RecordWorkflowEventOutcome as EventOutcome, RpcReserveOutcome as Reserved,
     SettleWorkflowAgentTurnEnd, SettleWorkflowAgentTurnEndOutcome, SettleWorkflowTerminal,
     SettleWorkflowTerminalOutcome, WORKFLOW_FINISH_JSON_MAX_BYTES, WorkflowAgentCleanupOutcome,
@@ -435,6 +435,40 @@ async fn may_work(store: &Store, owner: &str, account: &str) -> Result<bool> {
     Ok(match &store.backend {
         StorageBackend::Postgres(db) => check!(db, check_account_active_pg),
         StorageBackend::Sqlite(db) => check!(db, check_account_active_sqlite),
+    })
+}
+
+/// A new workflow, whose parent grants a lease for it. The caller may ask the Machine
+/// to start the one that is admitted, and nobody may ask again.
+pub(super) async fn admit(store: &Store, new: AdmitWorkflow) -> Result<AdmitWorkflowOutcome> {
+    if !may_work(store, &new.owner_user_id, &new.provider_account_id).await? {
+        return Ok(AdmitWorkflowOutcome::AccountStopped);
+    }
+    let parent = new.parent_session_id.clone();
+    let owner = store.managed_call_parent_owner(&parent).await?;
+    if owner.unwrap_or_default() != new.owner_user_id {
+        return Ok(AdmitWorkflowOutcome::ParentMissingOrTrashed);
+    }
+    let reply = store.moved.new_work.get()?.workflow(new).await?;
+    let (id, first) = match reply {
+        None => return Ok(AdmitWorkflowOutcome::ParentMissingOrTrashed),
+        Some(Reply::Workflow { workflow, first }) => (workflow, first),
+        Some(Reply::Refused { code, .. }) => {
+            return Ok(match code.as_str() {
+                "operation_conflict" => AdmitWorkflowOutcome::OperationConflict,
+                "session_workflow_limit" => AdmitWorkflowOutcome::SessionConcurrencyLimit,
+                "machine_workflow_limit" => AdmitWorkflowOutcome::MachineConcurrencyLimit,
+                other => bail!("a new workflow was refused with {other}"),
+            });
+        }
+        Some(other) => return unexpected(&other),
+    };
+    let record = store.get_workflow_by_id(&id).await?;
+    let record = Box::new(record.with_context(|| format!("the workflow {id} is gone"))?);
+    Ok(if first {
+        AdmitWorkflowOutcome::Admitted(record)
+    } else {
+        AdmitWorkflowOutcome::IdempotentReplay(record)
     })
 }
 

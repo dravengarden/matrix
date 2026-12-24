@@ -29,6 +29,7 @@ const SESSION: &str = "session:s";
 pub(crate) mod calls;
 mod follow;
 mod moved;
+mod new_work;
 mod session;
 mod tasks;
 mod workflows;
@@ -663,6 +664,7 @@ fn begin(target: &str, prompt: &str) -> Watches {
     Watches::Begin {
         target: target.into(),
         prompt: prompt.into(),
+        work: watches::work("s", target, prompt).id,
         owner: Some("owner".into()),
         kind: "submit".into(),
         sender_born_ms: Some(1),

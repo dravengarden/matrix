@@ -86,7 +86,10 @@ impl Controller {
         assert_eq!(store.notices_go_on(), !held);
         let home = open(dir).await;
         home_domains::move_work(Some(&store), hold.as_ref(), &files, &home.service).await;
-        let domains = home_domains::connect(Some(&store), &placement, files, &home.service).await;
+        let sessions = Arc::default();
+        let connected =
+            home_domains::connect(Some(&store), &placement, files, &home.service, sessions);
+        let domains = connected.await;
         drop(hold);
         assert!(store.notices_go_on());
         assert_eq!(store.notices_tell_themselves().await.unwrap(), held);

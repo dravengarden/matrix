@@ -1,6 +1,6 @@
 //! `workflow:<id>` beside the notices and made-up sessions, compared with what the
 //! main Store does with the same steps, from the start or from an import on.
-use super::{moved::import, *};
+use super::{moved::import, new_work::NothingNew, *};
 use crate::server::task_actor;
 use crate::server::workflow_actor::{self, Command as Say, Reply as Said, Step, WorkflowActor};
 use crate::store::{
@@ -344,6 +344,7 @@ pub(super) async fn located(dir: &Path, home: &Path, host: &Arc<Host>) -> Result
         tasks: Arc::new(Actors(Arc::clone(host), AtomicUsize::new(first))),
         workflows: Arc::new(Actors(Arc::clone(host), AtomicUsize::new(first))),
         notices: Arc::new(Decides(Arc::clone(host), AtomicUsize::new(first))),
+        new: Arc::new(NothingNew),
     };
     store.connect_work(host.ledger(), commands).await?;
     Ok(store)

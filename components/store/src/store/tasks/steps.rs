@@ -9,6 +9,10 @@ use crate::store::background_commands::SettleBackgroundCommand;
 /// What became of a command. The Machine it runs on has said so.
 #[derive(Clone, Debug)]
 pub enum Step {
+    /// Its session keeps the lease, so it may start.
+    Start,
+    /// The caller knows that the start was refused.
+    Heard,
     Running {
         machine: String,
         started_at_ms: i64,

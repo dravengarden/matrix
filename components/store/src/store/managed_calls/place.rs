@@ -16,7 +16,7 @@ use crate::{
     actor_ledger::{Connection, Ledger},
     store::{
         ledger_place::{Commands, Place, from_place},
-        notices::start::Said,
+        notices::{new_work::NewCall, start::Said},
     },
 };
 
@@ -300,8 +300,32 @@ impl Store {
         Self::check_call_admission(record, request)?;
         // Kept until the commit, so that no call is left behind by a move.
         let stay = self.stay::<CallTables>().await?;
-        ensure!(stay.home().is_none(), "a call in the ledger needs leases");
-        dispatch!(self, admit_managed_call(record, request, owner_turn, false))
+        if stay.home().is_none() {
+            return dispatch!(self, admit_managed_call(record, request, owner_turn, false));
+        }
+        drop(stay);
+        let parent = &record.placement.parent_session_id;
+        let new = NewCall {
+            record,
+            request,
+            owner_turn,
+            owner: self.managed_call_parent_owner(parent).await?,
+        };
+        let first = self.moved.new_work.get()?.call(new).await?;
+        let first = self.managed_call(parent, &first).await?;
+        first.context("managed call admission missing")
+    }
+
+    /// Whether the sessions of a call that waits still hold it. If not, it has to end
+    /// without a start. A call of the main Store needs no such word.
+    ///
+    /// # Errors
+    /// When a session did not answer. Then the call must not start yet.
+    pub async fn managed_call_may_start(&self, record: &Record) -> Result<bool> {
+        if !self.calls_have_moved().await? {
+            return Ok(true);
+        }
+        self.moved.new_work.get()?.call_may_start(record).await
     }
 
     /// Whether a person dismissed this call from the session's list.

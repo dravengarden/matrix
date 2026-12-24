@@ -59,7 +59,14 @@ impl Server {
         let (placement, files) = open_placement(&args).unwrap();
         let before = answers(&store, &placement).await;
         let home = open(dir).await;
-        let domains = connect(Some(&store), &placement, files, &home.service).await;
+        let domains = connect(
+            Some(&store),
+            &placement,
+            files,
+            &home.service,
+            Arc::default(),
+        )
+        .await;
         assert_eq!(answers(&store, &placement).await, before);
         Self {
             store,
@@ -377,9 +384,15 @@ async fn a_ledger_that_cannot_be_read_for_a_moment_is_connected_once_it_can() {
     move_ledger(&aside, &state(dir));
 
     let home = open(dir).await;
-    let domains = connect(Some(&store), &placement, files, &home.service)
-        .await
-        .unwrap();
+    let domains = connect(
+        Some(&store),
+        &placement,
+        files,
+        &home.service,
+        Arc::default(),
+    )
+    .await
+    .unwrap();
     for domain in Domain::ALL {
         // Asked for the place it already has, a move only looks again.
         for wait in [0, 1_100] {

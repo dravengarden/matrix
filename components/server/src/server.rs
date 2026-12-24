@@ -951,7 +951,8 @@ async fn start_home_actors(
     if let Some(home) = home {
         let (store, placement) = (state.store.as_ref(), &state.project_placement);
         home_domains::move_work(store, hold.as_ref(), &files, &home.service).await;
-        domains = home_domains::connect(store, placement, files, &home.service).await;
+        let sessions = state.session_maintenance.commands.clone();
+        domains = home_domains::connect(store, placement, files, &home.service, sessions).await;
         principal::start(state.store.as_ref(), &home.service).await;
         matrix_server_runtime::server::doc_translation::start(state.store.as_ref(), &home.service)
             .await;
@@ -973,6 +974,8 @@ async fn start_home_actors(
     let mut effects = swarms::install(state, &home.service).await;
     effects.extend(automations::install(state, &home.service).await);
     let effects = notifications::handlers(effects, state);
+    let effects =
+        matrix_server_runtime::server::background_commands::start::handlers(effects, state);
     home.service
         .start_actors(effects, state.shutdown.clone())
         .await;

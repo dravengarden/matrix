@@ -273,6 +273,7 @@ impl Turn<'_> {
         let Command::Begin {
             target,
             prompt,
+            work,
             owner,
             kind,
             sender_born_ms,
@@ -282,7 +283,14 @@ impl Turn<'_> {
         else {
             bail!("not a new watch")
         };
-        if at.is_some() {
+        if let Some(at) = at {
+            // The first one stays. A repeat of it is not a second one.
+            if facts.all[at].work != work {
+                let kind = WorkKind::Watch;
+                let work = Work { kind, id: work };
+                self.say_to(&target, ToSession::End { work: work.clone() })?;
+                self.say(ToSession::End { work })?;
+            }
             return Ok(());
         }
         if facts.everywhere >= MOST {
@@ -291,7 +299,7 @@ impl Turn<'_> {
         }
         self.state.clear_generation = self.state.clear_generation.max(clear_generation);
         let watch = Watch {
-            work: work(self.session, &target, &prompt).id,
+            work,
             target,
             prompt,
             owner,

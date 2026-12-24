@@ -208,6 +208,9 @@ impl Store {
     }
 
     pub async fn admit_workflow(&self, req: AdmitWorkflow) -> Result<AdmitWorkflowOutcome> {
+        if self.moved_workflows().await? {
+            return moved::admit(self, req).await;
+        }
         let _here = self.change_in_main::<WorkflowTables>().await?;
         dispatch!(self, admit_workflow(req))
     }

@@ -11,7 +11,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{sync::Mutex, task::spawn_blocking};
 
-use super::{catalog, home_admission_http::HomeAdmissionHttpService, principal, work_commands};
+use super::{
+    actor_commands::Source, catalog, home_admission_http::HomeAdmissionHttpService, principal,
+    work_commands,
+};
 use crate::{
     actor_ledger::Ledger,
     ledger_format,
@@ -158,6 +161,7 @@ pub async fn connect(
     placement: &project_placement::Store,
     files: Files,
     home: &Arc<HomeAdmissionHttpService>,
+    sessions: Arc<Source>,
 ) -> Option<Arc<HomeDomains>> {
     let parts = Arc::new(Parts {
         store: store?.clone(),
@@ -176,7 +180,7 @@ pub async fn connect(
             );
         }
     }
-    let work = work_commands::commands(home);
+    let work = work_commands::commands(home, work_commands::Sessions(sessions));
     if let Err(error) = parts.store.connect_work(&parts.ledger, work).await {
         tracing::error!(
             error = format!("{error:#}"),

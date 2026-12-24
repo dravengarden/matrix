@@ -121,6 +121,11 @@ impl Store {
         watch: &PeerWatch,
         mode: PeerWatchAdmissionMode,
     ) -> Result<PeerWatchAdmission> {
+        if self.watches_have_moved().await? {
+            // What is open there is never lost, so nobody has to admit it again.
+            anyhow::ensure!(mode == PeerWatchAdmissionMode::Live, "the ledger has it");
+            return self.moved.new_work.get()?.watch(watch).await;
+        }
         let _here = self.change_in_main::<WatchTables>().await?;
         let mut ids = vec![watch.sender.as_str(), watch.target.as_str()];
         ids.sort_unstable();

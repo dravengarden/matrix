@@ -85,6 +85,8 @@ impl From<Step> for Command {
                 started_at_ms,
                 deadline_ms,
             },
+            Step::Start => Self::Start,
+            Step::Heard => Self::Heard,
             Step::Stop => Self::Stop,
             Step::Settle(end) => Self::Settle { end },
             Step::Clean => Self::Clean,
@@ -109,6 +111,12 @@ pub struct Begin {
     pub args_hash: String,
     /// As the session's lease says.
     pub clear_generation: i64,
+    /// Of the conversation that asks, if the caller knows it.
+    #[serde(default)]
+    pub expected_clear_generation: Option<i64>,
+    /// The account may not start one now. An earlier request still gets its answer.
+    #[serde(default)]
+    pub refused: Option<NotStarted>,
     /// Only to be read. The row keeps its first 512 bytes.
     pub preview: String,
     pub cwd: String,
@@ -155,7 +163,7 @@ pub struct Started {
     pub deadline_ms: i64,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NotStarted {
     pub code: String,
     pub message: String,
@@ -235,6 +243,13 @@ fn begin(
             "operation_conflict",
             "operation ID was already used with different arguments".into(),
         );
+    }
+    // In the order of the main Store.
+    if (new.expected_clear_generation).is_some_and(|expected| expected != new.clear_generation) {
+        return refused("session_cleared", "session transcript was cleared".into());
+    }
+    if let Some(NotStarted { code, message }) = new.refused {
+        return refused(&code, message);
     }
     if let Some((code, message)) = over_limit(counts) {
         return refused(code, message);

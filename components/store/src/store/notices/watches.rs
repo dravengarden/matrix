@@ -97,10 +97,12 @@ impl Watch {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "watch", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
-    /// Both sessions hold a lease for [`work_id`], and keep it after this.
+    /// Both sessions hold a lease for `work`, and keep it after this. Every request has
+    /// one of its own: a lease that has ended never opens again.
     Begin {
         target: String,
         prompt: String,
+        work: String,
         owner: Option<String>,
         kind: String,
         sender_born_ms: Option<i64>,

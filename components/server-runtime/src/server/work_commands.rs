@@ -11,6 +11,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use super::{
     call_actor::{self, CallActor, approvals::ApprovalActor},
     home_admission_http::HomeAdmissionHttpService,
+    managed_calls::moved_session::Desk,
     notice_actor::{self, NoticeActor},
     task_actor::{self, TaskActor},
     workflow_actor::{self, WorkflowActor},
@@ -39,12 +40,24 @@ use crate::{
     },
 };
 
+mod new_work;
+
+pub use new_work::Sessions;
+
 struct Actors(Weak<HomeAdmissionHttpService>);
 
-/// Everything the Store has to say to them.
-pub fn commands(home: &Arc<HomeAdmissionHttpService>) -> WorkCommands {
+/// Everything the Store has to say to them. `desk` is the way to the sessions.
+pub fn commands(
+    home: &Arc<HomeAdmissionHttpService>,
+    desk: impl Desk + Send + Sync + 'static,
+) -> WorkCommands {
     let actors = Arc::new(Actors(Arc::downgrade(home)));
+    let new = new_work::Admissions {
+        actors: actors.clone(),
+        desk,
+    };
     WorkCommands {
+        new: Arc::new(new),
         calls: actors.clone(),
         tasks: actors.clone(),
         workflows: actors.clone(),
