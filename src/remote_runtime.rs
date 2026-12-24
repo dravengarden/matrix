@@ -59,6 +59,7 @@ use highwaters::update_snapshot_from_event;
 mod native_admission;
 mod native_donor;
 mod notice_recovery;
+mod paused_output;
 mod pending_commands;
 mod prompt_tracking;
 mod protocol_gate;
@@ -2100,6 +2101,7 @@ async fn send_pending<W: tokio::io::AsyncWrite + Unpin + Send>(
     writer: &mut W,
 ) -> Result<()> {
     highwaters::send_stored_acks(shared, writer).await?;
+    paused_output::ask_again(shared, writer).await?;
     let mut commands: Vec<_> = {
         let pending = shared.pending.lock();
         pending

@@ -101,6 +101,11 @@ impl RemoteRuntime {
                     {
                         return None;
                     }
+                    if self.shared.hub.output_is_behind(&worker.session_id) {
+                        // Its next prompt starts one with the new login.
+                        tracing::info!(session = %worker.session_id, "a worker keeps its old login until its output is stored");
+                        return None;
+                    }
                     let launch = worker.launch.as_ref()?;
                     if launch.provider_account_id != *account_id
                         || !crate::provider_account::native_only(&launch.provider)

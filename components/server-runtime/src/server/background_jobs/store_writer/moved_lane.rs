@@ -85,7 +85,8 @@ pub enum Report {
 
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
-    /// What one session, and all together, may keep in memory.
+    /// What one session, and all together, may keep in memory. The Hub pauses
+    /// a session well before that, so more is a fault.
     pub session_bytes: usize,
     pub session_items: usize,
     pub all_bytes: usize,
@@ -98,9 +99,9 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            session_bytes: 8 * 1024 * 1024,
-            session_items: 2_048,
-            all_bytes: 32 * 1024 * 1024,
+            session_bytes: 16 * 1024 * 1024,
+            session_items: 8_192,
+            all_bytes: 64 * 1024 * 1024,
             wait: Duration::from_secs(10),
             retry: (Duration::from_millis(100), Duration::from_secs(5)),
         }

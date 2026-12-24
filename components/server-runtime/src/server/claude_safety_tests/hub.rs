@@ -29,7 +29,7 @@ use crate::server::capability_exposure::test_support::{Fixture, OWNER_ID};
 use crate::server::persistence_lifetime::moved_output;
 use crate::server::{
     background_jobs, client_ws, peer_notices, provider_accounts, restore_hub_from_store,
-    send_delivery, session_maintenance, startup_tasks,
+    send_delivery, session_maintenance, startup_restore, startup_tasks,
 };
 
 const SERVICE: &str = "svc-c1a0de5afe00000000000000000000c1";
@@ -192,6 +192,7 @@ impl HubController {
             startup_tasks::start_scheduler(&hub, Some(&store), &state.runtime_health).await;
         provider_accounts::controls::start(&state.accounts);
         session_maintenance::start(state);
+        startup_restore::spawn_history_recovery(&hub, Some(&store), &shutdown);
         let dispatcher = tokio::spawn(background_jobs::run_dispatcher(
             Arc::clone(state),
             requests,
@@ -635,9 +636,10 @@ impl Controller for HubController {
             let info = hub.session_info(&session.id).unwrap();
             let log = hub.snapshot(&session.id).map(|(log, _)| log);
             lines.push(format!(
-                "{} {:?} queued {} drafts {} waits {:?} log {:?}",
+                "{} {:?} {:?} queued {} drafts {} waits {:?} log {:?}",
                 session.id,
                 info.meta.status,
+                info.meta.history_unavailable,
                 info.queue_count,
                 info.drafts_count,
                 info.meta.resource_wait,
@@ -648,6 +650,11 @@ impl Controller for HubController {
                     .collect::<Vec<_>>()
             ));
         }
+        let pump = |machine: &str| {
+            let runtime = self.fixture.state.runtime_router.runtime(machine)?;
+            Some(format!("{:?}", runtime.pump_progress()))
+        };
+        lines.extend(pump(MACHINE));
         // A refused dispatch says why here.
         let store = self.fixture.state.store.as_ref().unwrap();
         lines.push(format!("{:?}", store.runtime_incidents(3).await));

@@ -1205,6 +1205,7 @@ impl Supervisor {
         {
             return Err("session has background work in progress".to_owned());
         }
+        self.refuse_output_behind(session_id)?;
         runtime.hibernate(session_id);
         Ok(())
     }
@@ -1364,6 +1365,7 @@ impl Supervisor {
         if runtime.hibernation_pending(&expected.id) {
             return Err("session is finishing hibernation".into());
         }
+        self.refuse_output_behind(&expected.id)?;
         let behavior = generation
             .behavior
             .ok_or_else(|| "missing signed Provider behavior".to_owned())?;
