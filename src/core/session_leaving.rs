@@ -3,8 +3,21 @@
 use std::collections::BTreeSet;
 
 use super::rule_inputs::rule_status;
-use super::{Hub, QueuedMessage, Session, Status};
+use super::{Hub, QueuedMessage, Session, Status, hub_queue, settings_keys as keys};
 use crate::matrix_session_rules::{Status as RuleStatus, stop};
+use crate::prompt_origin::PromptDispatchRecord;
+
+/// The settings that an actor takes over.
+const SETTINGS: &[&str] = &[
+    keys::SESSION_QUEUE_PAUSED_PREFIX,
+    keys::SESSION_HIBERNATED_PREFIX,
+    keys::SESSION_FAILURE_HOLD_PREFIX,
+    keys::SESSION_STOP_ASKED_PREFIX,
+    keys::SESSION_AUTOMATIC_RESTART_PREFIX,
+    keys::SESSION_RESOURCE_WAIT_PREFIX,
+    keys::SESSION_HELD_SENDS_PREFIX,
+    keys::SESSION_REMOVED_PROMPTS_PREFIX,
+];
 
 /// The Hub's side of the comparison before a move.
 #[derive(Clone, Debug)]
@@ -18,34 +31,95 @@ pub struct Leaving {
     pub paused: bool,
     pub status: Status,
     pub rule_status: RuleStatus,
+    /// Only a restart ended its last turn, so its work may go on.
+    pub interrupted_by_restart: bool,
     pub stop: stop::State,
+    /// Those that move, by prefix, without the ones that say nothing.
+    pub settings: Vec<(&'static str, Option<serde_json::Value>)>,
     /// The message IDs that the Hub takes for a repeat.
     pub known: BTreeSet<String>,
+}
+
+impl Leaving {
+    /// Whether nothing happened between two looks.
+    #[must_use]
+    pub fn is_same(&self, other: &Self) -> bool {
+        let rows = |s: &Self| serde_json::json!([s.queue, s.drafts]);
+        let rest = |s: &Self| Self {
+            queue: Vec::new(),
+            drafts: Vec::new(),
+            ..s.clone()
+        };
+        rows(self) == rows(other) && format!("{:?}", rest(self)) == format!("{:?}", rest(other))
+    }
+}
+
+/// What the main Store has again of a session that comes back.
+#[derive(Clone, Debug, Default)]
+pub struct Returning {
+    pub queue: Vec<QueuedMessage>,
+    pub drafts: Vec<QueuedMessage>,
+    pub title: Option<String>,
+    pub config_preferences: Option<serde_json::Value>,
+    pub paused: bool,
+    pub stop: stop::State,
+    /// Those that changed, by prefix.
+    pub settings: Vec<(&'static str, serde_json::Value)>,
+    pub dispatches: Vec<PromptDispatchRecord>,
 }
 
 impl Hub {
     /// `None` when the Hub has no such session.
     #[must_use]
     pub fn session_leaving(&self, session_id: &str) -> Option<Leaving> {
-        let actor = self.is_actor_session(session_id);
+        self.look_at_leaving(session_id, false)
+    }
+
+    /// The same, and if nothing keeps the session here, nobody gives the Hub
+    /// anything for it from now on: it looks like one whose actor was not read
+    /// yet, which is paused and busy for everyone. Until its actor has it, a
+    /// client hears that its command was not stored.
+    pub fn fence_for_actor(&self, session_id: &str) -> Option<Leaving> {
+        self.look_at_leaving(session_id, true)
+    }
+
+    /// The same again, behind that fence.
+    #[must_use]
+    pub fn fenced_leaving(&self, session_id: &str) -> Option<Leaving> {
+        let mut seen = self.look_at_leaving(session_id, false)?;
+        if self.actor_view(session_id).is_none() {
+            seen.reasons.retain(|why| *why != ACTOR);
+        }
+        Some(seen)
+    }
+
+    fn look_at_leaving(&self, session_id: &str, fence: bool) -> Option<Leaving> {
         let paused_output = self.output_is_behind(session_id);
         let in_ledger = self.output_is_in_ledger(session_id);
         let sessions = self.inner.sessions.lock();
         let s = sessions.get(session_id)?;
         let mut reasons = held(s);
         let elsewhere = [
-            (actor, "actor"),
+            (self.is_actor_session(session_id), ACTOR),
             (paused_output, "output_paused"),
             (!in_ledger, "transcript"),
             (self.has_unsaved_rows(session_id), "unsaved_rows"),
+            (self.execution_changing(session_id), "agent_advance"),
+            (
+                self.inner.context_edits.lock().contains(session_id),
+                "context_edit",
+            ),
         ];
         reasons.extend(elsewhere.iter().filter(|(is, _)| *is).map(|(_, why)| *why));
         let mut known = known(s);
-        let claims = self.inner.notice_claims.lock();
-        let parked = claims.parked_recovery_cmids.get(session_id);
-        known.extend(parked.into_iter().flatten().cloned());
-        Some(Leaving {
-            reasons,
+        {
+            let claims = self.inner.notice_claims.lock();
+            let parked = claims.parked_recovery_cmids.get(session_id);
+            known.extend(parked.into_iter().flatten().cloned());
+        }
+        let setting =
+            |prefix: &&'static str| (*prefix, self.setting(&format!("{prefix}{session_id}")));
+        let seen = Leaving {
             queue: s.queue.clone(),
             drafts: s.drafts.clone(),
             title: s.meta.title.clone(),
@@ -53,11 +127,89 @@ impl Hub {
             paused: s.meta.paused,
             status: s.meta.status,
             rule_status: rule_status(s.meta.status),
+            interrupted_by_restart: self.cut_off_by_restart(s),
             stop: s.exit_flags,
+            settings: SETTINGS.iter().map(setting).collect(),
             known,
-        })
+            reasons,
+        };
+        if fence && seen.reasons.is_empty() {
+            // Still under the session lock, so nothing comes in between.
+            let mut actors = self.inner.actor_sessions.lock();
+            actors.views.insert(session_id.to_owned(), None);
+        }
+        Some(seen)
+    }
+
+    /// The session stays after all.
+    pub fn lift_actor_fence(&self, session_id: &str) {
+        {
+            let mut actors = self.inner.actor_sessions.lock();
+            if !matches!(actors.views.get(session_id), Some(None)) {
+                return;
+            }
+            actors.views.remove(session_id);
+        }
+        self.publish_pending_snapshot(session_id, &[]);
+        self.broadcast_session(session_id);
+    }
+
+    /// The actor has the session. The Hub's own rows of it are old from now on.
+    pub fn left_for_actor(&self, session_id: &str) {
+        let timers: Vec<String> = {
+            let mut sessions = self.inner.sessions.lock();
+            let Some(s) = sessions.get_mut(session_id) else {
+                return;
+            };
+            s.queue.clear();
+            s.explicit = hub_queue::ExplicitIntent::default();
+            let scheduled = |draft: QueuedMessage| draft.schedule.is_some().then_some(draft.id);
+            s.drafts.drain(..).filter_map(scheduled).collect()
+        };
+        self.forget_stored_rows(session_id);
+        for draft in timers {
+            self.cancel_draft_timer(session_id, &draft);
+        }
+    }
+
+    /// The Hub has the session again. This is what a start would load of it.
+    /// Nothing leaves by it.
+    pub fn returned_from_actor(&self, session_id: &str, back: Returning) {
+        for (prefix, value) in back.settings {
+            self.set_setting(format!("{prefix}{session_id}"), value);
+        }
+        let timers: Vec<(String, i64)> = {
+            let mut sessions = self.inner.sessions.lock();
+            let Some(s) = sessions.get_mut(session_id) else {
+                return;
+            };
+            (s.queue, s.drafts) = (back.queue, back.drafts);
+            let mut corrected = false;
+            s.explicit =
+                hub_queue::ExplicitIntent::restored(self, session_id, &mut s.queue, &mut corrected);
+            s.meta.title = back.title.unwrap_or_else(|| s.meta.title.clone());
+            if let Some(preferences) = back.config_preferences {
+                s.config_preferences = preferences;
+            }
+            s.meta.paused = back.paused;
+            s.exit_flags = back.stop;
+            (s.editing, s.editing_token) = (None, None);
+            self.forget_actor(session_id);
+            let due = |draft: &QueuedMessage| {
+                Some((draft.id.clone(), draft.schedule.as_ref()?.fire_at_ms))
+            };
+            s.drafts.iter().filter_map(due).collect()
+        };
+        self.hydrate_prompt_dispatches(back.dispatches);
+        for (draft, at_ms) in timers {
+            self.arm_draft_timer(session_id, &draft, at_ms);
+        }
+        self.publish_pending_snapshot(session_id, &[]);
+        self.broadcast_session(session_id);
     }
 }
+
+const ACTOR: &str = "actor";
 
 fn held(s: &Session) -> Vec<&'static str> {
     let running = matches!(s.meta.status, Status::Starting | Status::Busy);

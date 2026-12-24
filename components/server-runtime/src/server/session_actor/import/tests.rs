@@ -1,0 +1,692 @@
+//! A session goes from a real Hub and Store to its actor and back. No prompt
+//! leaves: the effects have no handler, and the Hub's dispatcher is the test.
+use std::{path::Path, sync::Arc};
+
+use serde_json::{Value, json};
+use tokio::{
+    sync::{mpsc, watch},
+    task::JoinHandle,
+};
+
+use super::{moves::Moves, *};
+use crate::{
+    actor_runtime::{
+        Turn,
+        tests::{Backend, Executor, Host, open, request},
+    },
+    core::{
+        DispatchReq, Hub, PersistenceHealth, PromptAdmission, Returning, SessionOrigin, Status,
+        StoreSink,
+    },
+    matrix_session_rules::{
+        Status as RuleStatus,
+        session::{Command as Rule, Context as Ctx, Event, Kind, New, Origin, Text as Given},
+    },
+    model::{QueuedMessage, settings_keys as keys},
+    prompt_origin::{DeliveryOrigin, PromptDispatchRecord, RequestCaller},
+    remote_runtime::RemoteRuntime,
+    runtime_router::RuntimeRouter,
+    server::{
+        background_jobs,
+        peer_notices::tests::worker,
+        principal::tests::store,
+        restore_hub_from_store,
+        session_actor::{Command, SessionActor, sought},
+    },
+    session_import::StoredSession,
+    store::Store,
+    transcript::sqlite::TranscriptTables,
+};
+
+const S: &str = "sess-1";
+const SCOPE: &str = "owner/session";
+const DUE: i64 = 4_000_000_000_000;
+
+pub(super) struct Desk {
+    pub store: Store,
+    pub hub: Hub,
+    pub host: Arc<Host>,
+    pub router: Arc<RuntimeRouter>,
+    left: mpsc::Receiver<DispatchReq>,
+    stop: watch::Sender<bool>,
+    writer: JoinHandle<()>,
+    ops: u64,
+    _dir: tempfile::TempDir,
+}
+
+fn row(id: &str, cmid: Option<&str>) -> Value {
+    json!({
+        "id": id, "text": format!("text of {id}"), "content": [], "cmid": cmid,
+        "origin": {"kind": "owner"}, "initiator": {"kind": "owner"},
+    })
+}
+
+fn draft(id: &str, cmid: Option<&str>) -> Value {
+    let mut row = row(id, cmid);
+    row["initiator"] = Value::Null;
+    row
+}
+
+fn rows_of(rows: &[Value]) -> Vec<QueuedMessage> {
+    serde_json::from_value(json!(rows)).unwrap()
+}
+
+/// What a session has when it wants to move.
+#[derive(Default)]
+pub(super) struct Seed {
+    queue: Vec<Value>,
+    drafts: Vec<Value>,
+    settings: Vec<(&'static str, Value)>,
+    sent: Vec<(&'static str, bool)>,
+}
+
+impl Desk {
+    pub async fn new(seed: Seed) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path()).await;
+        let machine = "INSERT OR IGNORE INTO
+            machines(id,display_name,connection_mode,platform,architecture)
+            VALUES ('local','Local','outbound_wss','linux','x86_64')";
+        store.execute_for_test(machine).await.unwrap();
+        let desk = Self::open(store, dir).await;
+        desk.create(S, "codex").await;
+        let runtime = RemoteRuntime::for_test(desk.hub.clone(), vec![worker(S, "running")]);
+        desk.router.install("local".into(), runtime);
+        desk.seed(seed).await;
+        desk
+    }
+
+    /// The Hub of a real start, without any Machine.
+    pub async fn on_copy(copy: &Path) -> Self {
+        let dir = tempfile::tempdir_in(copy).unwrap();
+        let desk = Self::open(store(copy).await, dir).await;
+        restore_hub_from_store(&desk.store, &desk.hub)
+            .await
+            .unwrap();
+        desk.flushed().await;
+        desk
+    }
+
+    async fn open(store: Store, dir: tempfile::TempDir) -> Self {
+        let health = Arc::new(PersistenceHealth::default());
+        let (sink, writes) = StoreSink::channel(1_024, health.clone());
+        let hub = Hub::with_store(Some(sink));
+        let (stop, stopped) = watch::channel(false);
+        let writer = tokio::spawn(background_jobs::run_store_writer_with_acks(
+            store.clone(),
+            writes,
+            health,
+            stopped,
+            Some(hub.store_ack_sink()),
+        ));
+        let (tx, left) = mpsc::channel(8);
+        hub.set_dispatch_tx(tx);
+        let host = open(&dir.path().join("home")).await.unwrap();
+        let actor = SessionActor::new(host.cas().clone()).shown_in(hub.clone());
+        let host = host.with_rust_actor(actor);
+        host.ledger().install_core::<SessionTables>().unwrap();
+        host.ledger().install_core::<TranscriptTables>().unwrap();
+        Self {
+            store,
+            hub,
+            host: Arc::new(host),
+            router: RuntimeRouter::new(),
+            left,
+            stop,
+            writer,
+            ops: 0,
+            _dir: dir,
+        }
+    }
+
+    pub async fn create(&self, id: &str, provider: &str) {
+        self.hub.create_local_session(
+            id.into(),
+            provider.into(),
+            "/tmp".into(),
+            "a title".into(),
+            SessionOrigin::Web,
+            false,
+        );
+        self.hub.set_status(id, Status::Running, None);
+        self.flushed().await;
+    }
+
+    async fn flushed(&self) {
+        assert!(self.hub.store_barrier().unwrap().await.unwrap().unwrap());
+    }
+
+    async fn sql(&self, text: &str) {
+        self.store.execute_for_test(text).await.unwrap();
+    }
+
+    async fn setting(&self, prefix: &str, value: &Value) {
+        self.setting_of(S, prefix, value).await;
+    }
+
+    pub async fn setting_of(&self, session: &str, prefix: &str, value: &Value) {
+        let value = value.to_string().replace('\'', "''");
+        self.sql(&format!(
+            "INSERT OR REPLACE INTO settings(key,value) VALUES('{prefix}{session}','{value}')"
+        ))
+        .await;
+    }
+
+    /// The same in the Store and in the Hub, as after a start.
+    async fn seed(&self, seed: Seed) {
+        let Seed {
+            queue,
+            drafts,
+            settings,
+            sent,
+        } = seed;
+        // As the Hub writes them.
+        let (queue, drafts) = (rows_of(&queue), rows_of(&drafts));
+        let text = |rows: &[QueuedMessage]| json!(rows).to_string().replace('\'', "''");
+        self.sql(&format!(
+            "UPDATE sessions SET queue='{}', drafts='{}' WHERE id='{S}'",
+            text(&queue),
+            text(&drafts)
+        ))
+        .await;
+        self.setting("transcript_ledger:session:", &json!("moved"))
+            .await;
+        self.hub.keep_output_in_ledger(S);
+        self.hub.learn_durable_output(S, []);
+        for (prefix, value) in &settings {
+            self.setting(prefix, value).await;
+        }
+        let mut dispatches = Vec::new();
+        for (at, (cmid, retired)) in (1..).zip(sent) {
+            self.sql(&format!(
+                "INSERT INTO prompt_dispatches VALUES('{S}','{cmid}','{{\"kind\":\"owner\"}}',
+                 '{{\"kind\":\"owner\"}}',{at},{},{at})",
+                i64::from(retired)
+            ))
+            .await;
+            dispatches.push(PromptDispatchRecord {
+                session_id: S.into(),
+                cmid: cmid.into(),
+                origin: DeliveryOrigin::Owner,
+                trigger: DeliveryOrigin::Owner,
+                dispatched_at_ms: at,
+                undelivered_retired: retired,
+                dispatch_seq: at,
+            });
+        }
+        let on = |prefix: &str| settings.contains(&(on_key(prefix), json!(true)));
+        let back = Returning {
+            queue,
+            drafts,
+            paused: on(keys::SESSION_QUEUE_PAUSED_PREFIX),
+            settings,
+            dispatches,
+            ..Returning::default()
+        };
+        self.hub.returned_from_actor(S, back);
+        self.flushed().await;
+    }
+
+    pub fn moves(&self) -> Moves<'_, Backend, Executor> {
+        Moves {
+            host: &self.host,
+            scope: SCOPE,
+            hub: &self.hub,
+            store: &self.store,
+            router: &self.router,
+        }
+    }
+
+    /// Without the time of the last change, which every write sets.
+    pub async fn main_of(&self, session: &str) -> StoredSession {
+        self.flushed().await;
+        let stored = self.store.stored_session(session).await;
+        let mut stored = stored.unwrap().unwrap();
+        stored.columns.remove("updated_at_ms");
+        stored
+    }
+
+    async fn main(&self) -> StoredSession {
+        self.main_of(S).await
+    }
+
+    pub fn state_of(&self, session: &str) -> State {
+        let actor = format!("session:{session}");
+        load(self.host.actor_state(&actor, SCOPE).unwrap()).unwrap()
+    }
+
+    fn state(&self) -> State {
+        self.state_of(S)
+    }
+
+    fn owned(&self) -> Option<u64> {
+        let ledger = self.host.ledger();
+        ledger.read(|db| rows::generation(db, S)).unwrap()
+    }
+
+    async fn give(&mut self, rule: Rule, text: Option<&str>) -> Result<Option<Reply>> {
+        self.ops += 1;
+        let op = format!("session/{S}/test/{}", self.ops);
+        let command = Command::Decide {
+            rule,
+            open: true,
+            unread: false,
+            context: Ctx::Open,
+            text: text.map(|text| Text {
+                text: text.into(),
+                content: Vec::new(),
+            }),
+            request: None,
+            again: false,
+        };
+        let turn = Turn {
+            component: Some("session"),
+            input: serde_json::to_value(command)?,
+            ..request(self.host.ledger().epoch(), "session:sess-1", &op, 0)
+        };
+        let reply = self.host.turn_reply(&turn, None).await?.reply;
+        Ok(reply.map(serde_json::from_value).transpose()?)
+    }
+
+    /// A client gives this message to the actor. Whether it was a repeat.
+    async fn repeats(&mut self, cmid: &str) -> bool {
+        let new = New {
+            id: format!("new-{cmid}"),
+            cmid: Some(cmid.into()),
+            kind: Kind::Prompt,
+            text: Given::Given,
+        };
+        let rule = Rule::Submit {
+            new,
+            origin: Some(Origin::Owner),
+            by: Origin::Owner,
+            front: false,
+            managed: false,
+        };
+        match self.give(rule, Some("again")).await.unwrap() {
+            Some(Reply::Done { events, .. }) => {
+                (events.iter()).any(|event| matches!(event, Event::Duplicate { .. }))
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn submit(&self, cmid: &str) -> PromptAdmission {
+        let cmid = Some(cmid.to_owned());
+        (self.hub).submit(S, "again".into(), Vec::new(), cmid, &RequestCaller::Person)
+    }
+
+    /// The prompts that anybody has sent.
+    pub fn sent(&mut self) -> usize {
+        let hub = std::iter::from_fn(|| self.left.try_recv().ok()).count();
+        let query = "SELECT count(*) FROM effects";
+        let actors = self.host.ledger();
+        let actors: usize = actors
+            .read(|db| Ok(db.query_row(query, [], |row| row.get(0))?))
+            .unwrap();
+        hub + actors
+    }
+
+    fn nothing_left(&mut self) {
+        assert_eq!(self.sent(), 0);
+    }
+
+    pub async fn end(self) {
+        self.stop.send_replace(true);
+        drop(self.hub);
+        self.writer.await.unwrap();
+    }
+}
+
+fn on_key(prefix: &str) -> &'static str {
+    let known = [
+        keys::SESSION_QUEUE_PAUSED_PREFIX,
+        keys::SESSION_HIBERNATED_PREFIX,
+        keys::SESSION_FAILURE_HOLD_PREFIX,
+    ];
+    known.into_iter().find(|known| *known == prefix).unwrap()
+}
+
+fn reasons(error: &anyhow::Error) -> Vec<&'static str> {
+    let Some(stays) = error.downcast_ref::<Stays>() else {
+        panic!("{error:#}");
+    };
+    stays.0.iter().map(Refusal::name).collect()
+}
+
+/// A paused session with something in every place that moves.
+pub(super) fn full() -> Seed {
+    let mut head = row("q1", Some("head"));
+    head["explicit"] = json!({"command": "send-now"});
+    let mut peer = row("q2", Some("from-a-peer"));
+    peer["origin"] = json!({"kind": "peer", "from_session": "sess-2"});
+    peer["initiator"] = json!({"kind": "cowboy", "source": "wakeup"});
+    let mut later = draft("d1", Some("later"));
+    later["schedule"] = json!({
+        "fire_at_ms": DUE, "delivery": "front", "scheduled_by": {"kind": "owner"},
+    });
+    let mut overdue = draft("d2", Some("overdue"));
+    overdue["schedule"] = json!({"fire_at_ms": 5, "delivery": "back"});
+    let mut unsure = draft("recovery-q9", None);
+    unsure["origin"] = Value::Null;
+    let mut saved = draft("recovery-q8", Some("recovery-lost"));
+    saved["content"] = json!([{"type": "text", "text": "x".repeat(10_000)}]);
+    let mut old = row("q3", None);
+    old["origin"] = Value::Null;
+    old["initiator"] = Value::Null;
+    Seed {
+        queue: vec![head, peer, old],
+        drafts: vec![later, overdue, unsure, saved, draft("d3", None)],
+        settings: vec![
+            (keys::SESSION_QUEUE_PAUSED_PREFIX, json!(true)),
+            (
+                keys::SESSION_RESOURCE_WAIT_PREFIX,
+                json!({"reason": "no memory", "since_ms": 7, "retry_dispatch": "head"}),
+            ),
+            (
+                keys::SESSION_HELD_SENDS_PREFIX,
+                json!([{"cmid": "sent-now", "at_ms": super::super::queue::now_ms()}]),
+            ),
+            (keys::SESSION_REMOVED_PROMPTS_PREFIX, json!(["removed"])),
+        ],
+        sent: vec![("head", false), ("click", false), ("unsure", true)],
+    }
+}
+
+const REPEATS: &[&str] = &[
+    "head",
+    "from-a-peer",
+    "later",
+    "overdue",
+    "click",
+    "unsure",
+    "removed",
+    "recovery-lost",
+];
+
+#[tokio::test]
+async fn a_session_goes_to_its_actor_and_back_without_a_change() {
+    let mut desk = Desk::new(full()).await;
+    let before = desk.main().await;
+    let queue = desk.hub.queue_resync(S).map(|patch| json!(patch));
+    for round in 1..=2 {
+        desk.moves().to_actor(S).await.unwrap();
+        assert_eq!(desk.owned(), Some(round));
+        let state = desk.state();
+        assert_eq!((state.queue.len(), state.drafts.len()), (3, 5));
+        assert!(state.paused);
+        let back = state.came_back.unwrap();
+        assert_eq!((back.id.as_str(), back.passes), ("q1", true));
+        assert_eq!(state.requests.held.as_deref(), Some("send-now"));
+        let kinds: Vec<_> = state.drafts.iter().map(|draft| draft.kind).collect();
+        let (plain, unsure) = (Kind::Prompt, Kind::Recovery);
+        assert_eq!(kinds, [plain, plain, unsure, unsure, plain]);
+        // Clients see the same rows, and the main Store keeps the old ones.
+        let shown = desk.hub.queue_resync(S).map(|patch| json!(patch));
+        let value = |patch: &Option<Value>| patch.as_ref().unwrap()["value"].clone();
+        for list in ["queue", "drafts"] {
+            assert_eq!(value(&shown)[list], value(&queue)[list], "{list}");
+        }
+        assert_eq!(desk.main().await, before);
+
+        desk.moves().to_hub(S).await.unwrap();
+        assert_eq!(desk.owned(), None);
+        assert_eq!(desk.main().await, before);
+        let shown = desk.hub.queue_resync(S).map(|patch| json!(patch));
+        for list in ["queue", "drafts"] {
+            assert_eq!(value(&shown)[list], value(&queue)[list], "{list}");
+        }
+        assert!(!desk.hub.is_actor_session(S));
+    }
+    desk.nothing_left();
+    desk.end().await;
+}
+
+#[tokio::test]
+async fn every_recorded_id_is_a_repeat_before_and_after_the_move_and_the_return() {
+    let mut desk = Desk::new(full()).await;
+    for cmid in REPEATS {
+        assert_eq!(desk.submit(cmid), PromptAdmission::Duplicate, "{cmid}");
+    }
+    desk.moves().to_actor(S).await.unwrap();
+    for cmid in REPEATS {
+        assert!(desk.repeats(cmid).await, "{cmid} would be sent twice");
+    }
+    // One that only the actor got, and that a person removed there.
+    assert!(!desk.repeats("actors-own").await);
+    let id = "new-actors-own".to_owned();
+    desk.give(Rule::RemoveQueued { id }, None).await.unwrap();
+    desk.moves().to_hub(S).await.unwrap();
+    for cmid in REPEATS.iter().chain(&["actors-own"]) {
+        assert_eq!(desk.submit(cmid), PromptAdmission::Duplicate, "{cmid}");
+    }
+    assert!(matches!(
+        desk.submit("really-new"),
+        PromptAdmission::Accepted { .. }
+    ));
+    desk.nothing_left();
+    desk.end().await;
+}
+
+#[tokio::test]
+async fn an_overdue_timer_says_that_it_is_late() {
+    let desk = Desk::new(full()).await;
+    desk.moves().to_actor(S).await.unwrap();
+    let wakes = desk.host.ledger().read(|db| {
+        let mut query = db.prepare("SELECT at_ms, payload FROM wakes ORDER BY at_ms")?;
+        let wakes = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(wakes.collect::<Result<Vec<(i64, Vec<u8>)>, _>>()?)
+    });
+    let wakes: Vec<_> = (wakes.unwrap().into_iter())
+        .map(|(at_ms, due)| (at_ms, serde_json::from_slice::<Value>(&due).unwrap()))
+        .collect();
+    assert_eq!(wakes.len(), 2);
+    assert_eq!((wakes[0].0, &wakes[0].1["late"]), (5, &json!(true)));
+    assert_eq!((wakes[1].0, &wakes[1].1["late"]), (DUE, &json!(false)));
+    desk.end().await;
+}
+
+#[tokio::test]
+async fn whatever_the_two_sides_say_differently_keeps_the_session_in_the_hub() {
+    for (change, reason) in [
+        ("UPDATE sessions SET title='another'", "title_differs"),
+        ("UPDATE sessions SET queue='[]'", "queue_differs"),
+        ("UPDATE sessions SET drafts='[]'", "drafts_differ"),
+        (
+            "UPDATE sessions SET config_preferences='{\"model\":\"m\"}'",
+            "options_differ",
+        ),
+        (
+            "UPDATE settings SET value='false' WHERE key='session_queue_paused:sess-1'",
+            "pause_differs",
+        ),
+        (
+            "INSERT INTO settings(key,value) VALUES('session_hibernated:sess-1','true')",
+            "stop_differs",
+        ),
+        (
+            "UPDATE settings SET value='[]' WHERE key='session_removed_prompts:sess-1'",
+            "settings_differ",
+        ),
+    ] {
+        let mut desk = Desk::new(full()).await;
+        desk.sql(change).await;
+        let before = desk.main().await;
+        let error = desk.moves().to_actor(S).await.unwrap_err();
+        assert!(reasons(&error).contains(&reason), "{reason}: {error}");
+        assert_eq!(desk.owned(), None);
+        assert!(!desk.hub.is_actor_session(S), "the fence is gone");
+        assert_eq!(desk.main().await, before);
+        desk.nothing_left();
+        desk.end().await;
+    }
+}
+
+#[tokio::test]
+async fn a_worker_that_works_or_that_nobody_knows_keeps_the_session_in_the_hub() {
+    let with = |change: Value| {
+        let mut one = serde_json::to_value(worker(S, "running")).unwrap();
+        let change = change.as_object().unwrap().clone();
+        one.as_object_mut().unwrap().extend(change);
+        vec![serde_json::from_value(one).unwrap()]
+    };
+    for (workers, reason) in [
+        (Vec::new(), "worker_unknown"),
+        (with(json!({"state": "busy"})), "worker_busy"),
+        (with(json!({"state": "starting"})), "worker_busy"),
+        (with(json!({"current_turn_id": "t"})), "worker_busy"),
+        (with(json!({"pending_prompt_count": 1})), "worker_busy"),
+        (
+            with(json!({"last_runtime_seq": 3})),
+            "worker_ahead_of_transcript",
+        ),
+    ] {
+        let desk = Desk::new(full()).await;
+        let runtime = RemoteRuntime::for_test(desk.hub.clone(), workers);
+        desk.router.install("local".into(), runtime);
+        let info = desk.hub.session_info(S).unwrap();
+        let found = moves::worker_refusals(&desk.hub, &desk.router, &info.meta);
+        let found: Vec<_> = found.iter().map(Refusal::name).collect();
+        assert_eq!(found, [reason]);
+        let error = desk.moves().to_actor(S).await.unwrap_err();
+        assert!(!reasons(&error).is_empty());
+        assert_eq!(desk.owned(), None);
+        desk.end().await;
+    }
+}
+
+/// A command that comes while the session is held is answered, and is in
+/// neither of the two places.
+#[tokio::test]
+async fn a_command_during_a_move_that_fails_is_answered_and_stored_nowhere() {
+    let mut desk = Desk::new(full()).await;
+    let before = desk.main().await;
+    let mut heard = desk.hub.subscribe();
+    let fenced = desk.moves().fence(S).await.unwrap();
+    assert!(!desk.submit("meanwhile").admitted());
+    let answered = std::iter::from_fn(|| heard.try_recv().ok()).any(|frame| {
+        let said = json!(frame.outbound());
+        said["type"] == "command_result" && said["cmid"] == "meanwhile"
+    });
+    assert!(answered, "the client hears that it was not stored");
+    // Its actor does not exist yet.
+    let new = New {
+        id: "x".into(),
+        cmid: Some("meanwhile".into()),
+        kind: Kind::Prompt,
+        text: Given::Given,
+    };
+    let rule = Rule::Submit {
+        new,
+        origin: Some(Origin::Owner),
+        by: Origin::Owner,
+        front: false,
+        managed: false,
+    };
+    assert!(desk.give(rule, Some("x")).await.is_err());
+    // Somebody changes the Store between the two looks.
+    desk.sql("UPDATE sessions SET title='another'").await;
+    let error = desk.moves().commit(S, &fenced, 1).await.unwrap_err();
+    assert_eq!(reasons(&error), ["changed"]);
+    assert!(!desk.moves().settle(S).unwrap());
+    desk.sql("UPDATE sessions SET title='a title'").await;
+    assert_eq!(desk.main().await, before);
+    assert!(desk.submit("meanwhile").admitted());
+    desk.nothing_left();
+    desk.end().await;
+}
+
+#[tokio::test]
+async fn an_unconfirmed_prompt_comes_back_as_a_draft_and_is_never_sent_again() {
+    let mut desk = Desk::new(Seed::default()).await;
+    desk.moves().to_actor(S).await.unwrap();
+    assert!(!desk.repeats("uncertain").await);
+    let error = desk.moves().to_hub(S).await.unwrap_err();
+    assert_eq!(reasons(&error), ["prompt_in_flight"]);
+    let epoch = desk.state().sent.unwrap().epoch;
+    desk.give(Rule::Unconfirmed { epoch }, None).await.unwrap();
+    assert!(!sought(S, 1, &desk.state().sent.unwrap()).is_empty());
+    desk.moves().to_hub(S).await.unwrap();
+
+    let stored = desk.main().await;
+    assert!(stored.queue().unwrap().is_empty());
+    let drafts = stored.drafts().unwrap();
+    assert_eq!(drafts.len(), 1);
+    assert!(drafts[0].id.starts_with("recovery-"));
+    assert_eq!(
+        (drafts[0].cmid.as_deref(), drafts[0].text.as_str()),
+        (None, "again")
+    );
+    let known = stored.dispatches.iter().find(|one| one.cmid == "uncertain");
+    assert!(known.unwrap().retired);
+    assert_eq!(desk.submit("uncertain"), PromptAdmission::Duplicate);
+    assert!(desk.left.try_recv().is_err(), "nothing is sent");
+    desk.end().await;
+}
+
+/// Every step can be the last one of a process.
+#[tokio::test]
+async fn a_return_that_stops_half_way_leaves_the_actor_with_the_session() {
+    let mut desk = Desk::new(full()).await;
+    desk.moves().to_actor(S).await.unwrap();
+    let (state, _) = desk.moves().export(S).await.unwrap();
+    assert_eq!(desk.owned(), Some(1));
+    // The actor goes on, and the export is out of date.
+    assert!(!desk.repeats("after-the-export").await);
+    let error = desk.moves().hand_over(S, &state).await.unwrap_err();
+    assert!(error.to_string().contains("changed since"), "{error:#}");
+    assert_eq!(desk.owned(), Some(1));
+    assert_eq!(desk.state().queue.len(), 4);
+    // The next try writes everything again.
+    desk.moves().to_hub(S).await.unwrap();
+    assert_eq!(desk.main().await.queue().unwrap().len(), 4);
+    assert_eq!(desk.submit("after-the-export"), PromptAdmission::Duplicate);
+    // Whatever the actor hears now, it refuses.
+    let late = desk.give(Rule::Pause { on: false }, None).await;
+    assert!(late.is_err());
+    assert_eq!(
+        desk.state(),
+        State::new(state.identity, RuleStatus::Running)
+    );
+    desk.nothing_left();
+    desk.end().await;
+}
+
+#[tokio::test]
+async fn what_the_actor_changed_comes_back() {
+    let mut desk = Desk::new(full()).await;
+    desk.moves().to_actor(S).await.unwrap();
+    let title = "a new title".to_owned();
+    desk.give(Rule::Rename { title, only: None }, None)
+        .await
+        .unwrap();
+    desk.give(Rule::RemoveQueued { id: "q1".into() }, None)
+        .await
+        .unwrap();
+    desk.give(Rule::RemoveDraft { id: "d2".into() }, None)
+        .await
+        .unwrap();
+    desk.moves().to_hub(S).await.unwrap();
+    let stored = desk.main().await;
+    assert_eq!(stored.columns["title"], "a new title");
+    let ids = |rows: Option<Vec<QueuedMessage>>| -> Vec<_> {
+        rows.unwrap().into_iter().map(|row| row.id).collect()
+    };
+    assert_eq!(ids(stored.queue()), ["q2", "q3"]);
+    assert_eq!(
+        ids(stored.drafts()),
+        ["d1", "recovery-q9", "recovery-q8", "d3"]
+    );
+    // The head that waited is gone, and its command has ended.
+    assert!(stored.settings[keys::SESSION_RESOURCE_WAIT_PREFIX].is_null());
+    let receipts = stored.settings[keys::SESSION_HELD_SENDS_PREFIX].to_string();
+    assert!(receipts.contains("send-now") && receipts.contains("sent-now"));
+    assert_eq!(desk.hub.held_send_replay(S, "send-now"), Some(false));
+    let info = desk.hub.session_info(S).unwrap();
+    assert_eq!(info.meta.title, "a new title");
+    for cmid in ["head", "overdue"] {
+        assert_eq!(desk.submit(cmid), PromptAdmission::Duplicate, "{cmid}");
+    }
+    desk.nothing_left();
+    desk.end().await;
+}

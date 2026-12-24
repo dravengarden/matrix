@@ -31,6 +31,7 @@ use crate::superagent::DispatchContext;
 pub mod commands;
 pub mod dispatch;
 pub mod evidence;
+pub mod import;
 pub mod moving;
 pub mod queue;
 pub mod reports;
@@ -78,6 +79,8 @@ pub enum Command {
         /// owner asks for the same prompt again.
         again: bool,
     },
+    /// The session comes from the Hub, or goes back to it.
+    Move(Box<import::Move>),
     /// A prompt of the superagent. It leaves now, or the actor refuses it.
     Supervise {
         cmid: String,
@@ -425,6 +428,9 @@ impl RustActor for SessionActor {
                 status,
                 settings,
             }) => self.begin(id, identity, status, settings),
+            ActorInput::Command(Command::Move(step)) => {
+                self.moves(id, call.now_ms, state, *step, &known)
+            }
             ActorInput::Command(command @ Command::Supervise { .. }) => {
                 self.supervise(id, call.now_ms, state, command, known)
             }

@@ -126,7 +126,7 @@ mod session_broadcast;
 mod session_leaving;
 pub use clear_conversation::{ClearCommit, ClearEpoch};
 pub use runtime_epoch_fence::RuntimeEpoch;
-pub use session_leaving::Leaving;
+pub use session_leaving::{Leaving, Returning};
 mod runtime_reconciliation;
 mod session_trash;
 mod startup_failure;

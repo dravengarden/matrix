@@ -7,7 +7,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Result, ensure};
-use rusqlite::params;
+use rusqlite::{OptionalExtension as _, params};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::actor_ledger::{Connection, CoreTx};
@@ -17,9 +18,12 @@ use crate::model::QueuedMessage;
 use crate::model::settings_keys as keys;
 use crate::session_rows::{self as rows, ClientId, NewPrompt, PromptKey, SessionTables, Stage};
 use crate::store::in_flight_prompts::PersistedInFlightState;
-pub use crate::store::session_export::{Dispatch, Refusal, StoredSession, Transfer};
+pub use crate::store::session_export::{
+    Dispatch, Refusal, StoredSession, Transfer, give_back::Back,
+};
 use crate::store::transcript_source::{MOVABLE, staying};
 
+pub mod back;
 #[cfg(test)]
 mod tests;
 
@@ -145,6 +149,7 @@ pub const SETTINGS: &[(&str, Setting)] = {
         (keys::SESSION_WORKFLOW_AGENT_POLICY_PREFIX, Stays),
         // Private keys of the Store.
         (TRANSCRIPT, Settled(transcript)),
+        (MARK, Settled(mark)),
         (
             "transcript_ledger:clear:",
             Settled(|value| open(value, Refusal::Transcript)),
@@ -154,6 +159,8 @@ pub const SETTINGS: &[(&str, Setting)] = {
 };
 
 const TRANSCRIPT: &str = "transcript_ledger:session:";
+/// Says that the session moves or has moved. See `session_marks`.
+pub const MARK: &str = "session_ledger:session:";
 
 /// What the move does with a column of `sessions`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -249,6 +256,12 @@ fn context(value: &Value) -> Option<Refusal> {
 
 fn transcript(value: &Value) -> Option<Refusal> {
     (value.as_str() != Some("moved")).then_some(Refusal::Transcript)
+}
+
+/// The session is read once more under the mark that this very move wrote.
+fn mark(value: &Value) -> Option<Refusal> {
+    let moving = value.get("state").and_then(Value::as_str) == Some("moving");
+    (!moving).then_some(Refusal::Marked)
 }
 
 impl Shape {
@@ -371,19 +384,38 @@ fn waits_for_agent(stored: &StoredSession, queue: &[QueuedMessage]) -> bool {
     continues && first.is_some_and(queued)
 }
 
+/// How a prompt of the Hub's time ended. Nothing of it may look as if it were
+/// still on its way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum End {
+    Ended,
+    Returned,
+    Parked,
+}
+
+impl End {
+    const fn stage(self) -> Stage {
+        match self {
+            Self::Ended => Stage::Ended,
+            Self::Returned => Stage::Returned,
+            Self::Parked => Stage::Parked,
+        }
+    }
+}
+
 /// A prompt that left before the move.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Left {
     pub cmid: String,
     pub origin: DeliveryOrigin,
     pub sender: DeliveryOrigin,
     pub at_ms: i64,
-    /// One of the final stages.
-    pub stage: Stage,
+    pub end: End,
 }
 
 /// Every ID that a client, or Matrix for it, could use a second time.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ids {
     /// In the order in which they left.
     pub left: Vec<Left>,
@@ -398,6 +430,18 @@ pub struct Ids {
 pub struct Echo {
     pub cmid: String,
     pub at_ms: i64,
+}
+
+/// How often the session has moved to an actor.
+///
+/// # Errors
+/// Fails if the ledger cannot be read.
+pub fn moved_before(db: &Connection, session: &str) -> Result<u64> {
+    let query = "SELECT generation FROM core_session_owners WHERE session_id=?";
+    let found = db
+        .query_row(query, [session], |row| row.get(0))
+        .optional()?;
+    Ok(found.unwrap_or(0))
 }
 
 /// The message IDs in a transcript of the ledger, oldest first.
@@ -444,7 +488,7 @@ pub fn ids(stored: &StoredSession, echoes: &[Echo], memory: &BTreeSet<String>) -
         origin: unknown.clone(),
         sender: unknown.clone(),
         at_ms: echo.at_ms,
-        stage: Stage::Ended,
+        end: End::Ended,
     }));
     let waits = |cmid: &str| {
         // The draft of a prompt that may have arrived does not free its ID.
@@ -461,19 +505,19 @@ pub fn ids(stored: &StoredSession, echoes: &[Echo], memory: &BTreeSet<String>) -
             retired,
             ..
         } = dispatch;
-        let stage = if *retired {
-            Stage::Parked
+        let end = if *retired {
+            End::Parked
         } else if waits(cmid) && !echoed.contains(cmid.as_str()) {
-            Stage::Returned
+            End::Returned
         } else {
-            Stage::Ended
+            End::Ended
         };
         ids.left.push(Left {
             cmid: cmid.clone(),
             origin: origin.clone(),
             sender: sender.clone(),
             at_ms: *at_ms,
-            stage,
+            end,
         });
     }
     let rows = queue.iter().chain(&drafts);
@@ -560,12 +604,7 @@ pub fn write_ids(
             effect_id: &effect_id,
         };
         rows::prompt_leaves(tx, key, &prompt, left.at_ms)?;
-        // Nothing of the Hub's time may look as if it were on its way.
-        ensure!(
-            matches!(left.stage, Stage::Ended | Stage::Returned | Stage::Parked),
-            "a prompt that has no final stage"
-        );
-        rows::set_prompt(tx, key, left.stage, None, left.at_ms)?;
+        rows::set_prompt(tx, key, left.end.stage(), None, left.at_ms)?;
     }
     for id in &ids.messages {
         rows::set_command(tx, session, ClientId::Message(id), false, at_ms)?;
@@ -633,10 +672,10 @@ pub fn check_written(
     let found: Vec<(String, String, String, String, i64)> =
         found.collect::<rusqlite::Result<_>>()?;
     let expected = ids.left.iter().map(|left| {
-        let stage = match left.stage {
-            Stage::Returned => "returned",
-            Stage::Parked => "parked",
-            _ => "ended",
+        let stage = match left.end {
+            End::Ended => "ended",
+            End::Returned => "returned",
+            End::Parked => "parked",
         };
         (
             left.cmid.clone(),

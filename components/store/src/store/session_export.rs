@@ -1,15 +1,18 @@
 //! One session as the main Store has it, for the move to its actor
-//! ([`crate::session_import`]). Nothing here writes.
+//! ([`crate::session_import`]). Only [`give_back`] writes.
 
 use std::collections::BTreeMap;
 
 use anyhow::{Context as _, Result, bail};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{Column as _, Row as _, SqliteConnection, TypeInfo as _, ValueRef as _};
 
 use super::{SqliteStorage, StorageBackend, Store, sql};
 use crate::delivery_origin::DeliveryOrigin;
 use crate::model::QueuedMessage;
+
+pub mod give_back;
 
 /// Why a session stays where it is.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -57,6 +60,8 @@ pub enum Refusal {
     SettingValue(&'static str),
     /// Rows, columns or records that this release cannot read.
     Unreadable(&'static str),
+    /// Another move of the session has not ended, or its actor has it.
+    Marked,
     /// The Hub knows something that forbids it.
     Hub(&'static str),
 }
@@ -98,6 +103,7 @@ impl Refusal {
             Self::UnknownSetting(_) => "unknown_setting",
             Self::SettingValue(_) => "setting_value",
             Self::Unreadable(_) => "unreadable",
+            Self::Marked => "marked",
             Self::Hub(reason) => reason,
         }
     }
@@ -311,7 +317,7 @@ pub struct Dispatch {
 }
 
 /// What the session answered to a move of a draft.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Transfer {
     pub id: String,
     pub record: String,
@@ -383,6 +389,20 @@ impl Store {
         let found = read(&mut tx, session).await?;
         sql::rollback(tx).await?;
         Ok(found)
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Store {
+    /// The message IDs in the transcript of the main Store, oldest first.
+    pub async fn message_ids_for_test(&self, session: &str) -> Result<Vec<(String, i64)>> {
+        let db = self.session_source()?;
+        let ids = sql::query_as(
+            "SELECT json_extract(payload,'$.cmid'), min(created_at_ms) FROM events
+             WHERE session_id=$1 AND json_extract(payload,'$.cmid') IS NOT NULL
+             GROUP BY 1 ORDER BY min(seq)",
+        );
+        Ok(ids.bind(session).fetch_all(&db.pool).await?)
     }
 }
 
