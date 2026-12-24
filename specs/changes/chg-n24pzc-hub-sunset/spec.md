@@ -3416,7 +3416,8 @@ So the rules of the session stay as they are, and this one can move first.
   between sessions always arrives. A notice and the end of its watches are one commit. The rules
   for waves are shared with the tasks of today (`notice_actor/wave.rs`).
 - **A replaced session** hands its open watches over by message. If the new one is
-  gone, the watch comes back.
+  gone, the watch comes back. The old one keeps its lease, and a copy, until the new
+  one has said that it has the watch.
 
 What moves:
 
@@ -3481,10 +3482,15 @@ one as it does today, but the actor carries it out:
   claimed, and neither the end of a turn that was cut off nor a history that is read
   again settles one. They wait as long as the Home needs to open. The import takes
   the hold, so it cannot run later. Without a hold nothing waits, as today.
-- **Copies in the queue of the Hub** cannot be sent any more, because their claim
-  is refused. The recovery removes each copy after the actor has decided, and the
-  copy of a notice that arrived. After a
-  crash between the two, the next start does it.
+- **Copies in the queue of the Hub** cannot be sent any more. The recovery of the
+  start that moves the notices removes each copy, also in the sessions that the Hub
+  keeps, once the actor has decided. A crash before that leaves it to the next start.
+  Nothing else in the queue changes, so the messages behind a copy go on as usual.
+  The Hub gives a session no notice of an actor. So a copy that shows up later, with a
+  prompt that came back or a session from the Trash, is an old one, and the dispatcher
+  drops it. If a hold keeps a copy in the queue, the recovery tries again.
+- **A queued copy without a row** refuses the move, because nobody could decide about
+  it. Today's dispatcher settles it, and a later start moves the notices.
 - **The main Store** still takes the events of a transcript. It no longer settles the
   moved notices by them (`Kinds` in `notice_delivery/projection.rs`).
 - A result that is read before the recovery: an unsent notice ends at once, because
@@ -3555,6 +3561,14 @@ the main Store has the work.
     and without a notice. The runner asks again before it starts a call.
   - After an error nobody knows whether it was recorded. Nothing has started then, and a
     repeat of the request finds the row.
+- **The prompt of a call** (`managed_calls/runner/actor_child.rs`) goes to the actor of
+  the child with `Round`, if there is one. A new child gets the lease of the call first.
+  The runner then asks the actor how far the prompt is.
+  - A prompt that nobody could confirm ends the call as `prompt_unconfirmed`, once no
+    worker can still show it. Only its own echo proves that it arrived.
+  - A call ends only after the actor has said that the prompt will not start, or that it
+    has left. Without that answer the runner comes back.
+  - If the actor refuses the prompt for good, the call ends as `child_removed`.
 - **The start of a command** (`background_commands/start.rs`) is an effect of its actor.
   The caller waits as long as today. An answer that got lost is never followed by a
   second start. The effect's handler (`start_effect.rs`) takes the whole start from
@@ -3562,9 +3576,10 @@ the main Store has the work.
 
 Before either is switched on:
 
-1. The import of a session has to leave out the queued copies of moved notices. A call
-   whose child belongs to an actor has to give its prompt to that actor with `Round`. The
-   runner still gives it to the Hub.
+1. The import of a session has to leave out the queued copies of moved notices that are
+   still there. The
+   prompt of a call that it finds in the queue needs a row in `core_session_notices`, or
+   `Drop` does not find it.
 2. The session's side: it takes `Tell` and `Untell` as messages, answers them, and
    reports later states. The messages are `Message` and `Report` in
    `notice_actor.rs`. It also takes `Lease`, `Keep`, `Cleanup` and `End` as
@@ -3591,6 +3606,9 @@ Before either is switched on:
 - Verified-by: `test:components/server-runtime/src/server/peer_notices/in_ledger/tests.rs::a_start_tells_the_same_from_the_ledger`
 - Verified-by: `test:components/server-runtime/src/server/work_commands/tests/new_work.rs::new_work_needs_the_word_of_its_session`
 - Verified-by: `test:components/server-runtime/src/server/work_commands/tests/new_work.rs::a_lost_answer_records_nothing_twice`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/runner/actor_child/tests.rs::the_actor_gets_the_prompt_once`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/runner/actor_child/tests.rs::an_earlier_answer_is_not_taken_for_this_one`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/runner/actor_child/tests.rs::a_call_ends_only_after_its_prompt_is_taken_back`
 - Verified-by: `test:components/server-runtime/src/server/background_commands/start_effect.rs::only_a_clear_answer_is_an_outcome`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/follow.rs::rows_of_the_main_store_settle_moved_notices`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/tasks/through.rs::a_moved_store_answers_as_it_did`
@@ -3615,6 +3633,7 @@ Before either is switched on:
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices.rs::time_ends_what_waits`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices.rs::an_idle_target_is_told_once`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices.rs::a_watch_is_not_lost_on_its_way`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices.rs::a_purge_after_a_move_loses_no_watch`
 - Verified-by: `test:components/store/src/store/notices/ledger_tests.rs::open_notices_move_as_they_are`
 - Verified-by: `test:components/store/src/store/notices/ledger_tests.rs::a_notice_that_does_not_fit_keeps_all_in_the_main_store`
 - Verified-by: `test:components/store/src/store/notices/ledger_tests.rs::notices_are_held_only_before_anything_has_one`
@@ -3622,6 +3641,8 @@ Before either is switched on:
 - Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/moved_tests.rs::imported_call_notices_are_recovered_as_recorded`
 - Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/moved_tests.rs::imported_peer_notices_are_recovered_as_recorded`
 - Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/moved_tests.rs::unsent_notices_keep_their_order_and_uncertain_ones_are_never_told`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/moved_tests.rs::only_the_copies_of_moved_notices_leave_a_queue`
+- Verified-by: `test:components/store/src/store/notices/moving_tests.rs::a_queued_copy_without_its_row_keeps_everything_where_it_is`
 - Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/moved_tests.rs::a_notice_read_before_the_recovery_is_not_told`
 - Verified-by: `test:components/server-runtime/src/server/managed_calls/notice_delivery/moved_tests.rs::a_home_that_opens_slowly_gets_the_notices_first`
 - Verified-by: `test:components/store/src/store/notices/ledger_tests.rs::settled_notices_move_with_every_column`
@@ -3743,9 +3764,9 @@ belongs to an actor cannot hand over before new sessions belong to actors too. A
   of the Hub. The answer is `Done` or `Waiting`, and the host asks again.
 - **What was held** goes to a later successor that did not have it. It certainly did not
   leave.
-- **Watches** go with `Move`, which whoever looks at the target says, as today. They have
-  no `Taken` yet, so a purge right after a `Move` may lose one. A session with an open
-  watch is not purged today, and that has to stay so until the `Move` has arrived.
+- **Watches** go with `Move`, which whoever looks at the target says, as today. The new
+  session answers with the lease ID of the watch, as with `Taken`. Until then the watch
+  counts for `Following` and `Drained`, so a purge right after a `Move` loses nothing.
 
 - **"Continue here" while an `Untell` is open.** The notice does not go to the
   successor that was named last: a notice never starts a turn in a session that the
