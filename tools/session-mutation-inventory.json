@@ -945,6 +945,14 @@
     "setting:SESSION_DELIVERY_HOLD_PREFIX": 2,
     "setting:SESSION_DELIVERY_POLICY_PREFIX": 1
   },
+  "components/server-runtime/src/server/session_actor/dispatch.rs": {
+    "call:begin_actor_prompt": 1
+  },
+  "components/server-runtime/src/server/session_actor/evidence.rs": {
+    "call:park_actor_handoff": 1,
+    "call:retire_lost_handoff": 2,
+    "call:settle_actor_prompt": 1
+  },
   "components/server-runtime/src/server/session_api.rs": {
     "call:drain_now": 1,
     "call:set_status": 1,
@@ -1041,6 +1049,9 @@
     "call:publish_setting": 1,
     "call:set_resource_wait": 2,
     "setting:SESSION_RESOURCE_WAIT_PREFIX": 1
+  },
+  "components/server-runtime/src/server/session_maintenance/actor_queues.rs": {
+    "call:set_resource_wait": 2
   },
   "components/server-runtime/src/server/session_provider_updates.rs": {
     "call:clear_provider_generation_missing": 3,
@@ -2394,6 +2405,22 @@
   "src/core/experiments.rs": {
     "call:set_session_experiment_overrides": 1
   },
+  "src/core/hub_actor_evidence.rs": {
+    "call:remove_pending_echo": 1,
+    "call:settle_flight": 1,
+    "ordering:sessions": 3
+  },
+  "src/core/hub_actor_prompt.rs": {
+    "call:note_attempt": 1,
+    "call:note_dispatched": 1,
+    "call:remove_pending_echo": 1,
+    "call:settle_flight": 2,
+    "ordering:DispatchOwnership": 1,
+    "ordering:sessions": 2
+  },
+  "src/core/hub_actor_sessions.rs": {
+    "ordering:sessions": 2
+  },
   "src/core/hub_config.rs": {
     "call:apply_config_option_filter": 6,
     "call:set_owner_config_preference": 2,
@@ -2663,7 +2690,7 @@
     "call:remove_pending_echo": 1,
     "call:settle_flight": 1,
     "ordering:DispatchOwnership": 1,
-    "ordering:sessions": 5
+    "ordering:sessions": 6
   },
   "src/core/hub_sync.rs": {
     "call:apply_folders": 1,
@@ -2709,6 +2736,7 @@
   "src/core/lost_handoffs.rs": {
     "call:mutate_in_flight_prompts": 1,
     "call:park_recovery_draft": 1,
+    "call:park_with_actor": 1,
     "call:remove_draft_if_unchanged": 1,
     "call:retire_lost_handoff": 1
   },

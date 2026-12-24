@@ -6,7 +6,7 @@ use super::rule_inputs::{rule_now, rule_status};
 use super::*;
 use crate::matrix_session_rules::release::{self, AuthRecovery, Binding, Holder};
 use crate::matrix_session_rules::reload::{self, Commit, Phase};
-use crate::matrix_session_rules::{Now, Rules, settled};
+use crate::matrix_session_rules::{Now, Rules, session, settled};
 use cowboy_provider_sdk::ProviderBehaviorContract;
 pub(super) use reload_rollback::ProviderReloadRollbackSlot;
 pub(crate) use reload_rollback::{
@@ -61,11 +61,11 @@ fn binding(meta: &SessionMeta) -> Binding<'_> {
 }
 
 /// `session` as a release change prepared against `expected` finds it.
-fn holder(session: &Session, expected: &SessionMeta) -> Holder {
+fn holder(hub: &Hub, session: &Session, expected: &SessionMeta) -> Holder {
     let meta = &session.meta;
     Holder {
         status: rule_status(meta.status),
-        in_flight: session.in_flight,
+        in_flight: hub.waiting(session).in_flight,
         managed: meta
             .execution_binding
             .as_ref()
@@ -240,7 +240,7 @@ impl Hub {
                 && (session.meta.status, session.lifecycle_epoch) == expected_status_revision
                 && unresolved_crash_detail_for_session(session) == Some(expected_crash_detail)
                 && session.meta.provider_auth_generation == Some(expected_generation)
-                && !session.in_flight
+                && !self.waiting(session).in_flight
                 && matches!(session.meta.status, Status::Crashed | Status::Running);
             let state = release::State {
                 attempt: session.provider_auth_recovery_attempt,
@@ -256,6 +256,7 @@ impl Hub {
             if reserved {
                 session.meta.status = Status::Starting;
                 session.lifecycle_epoch = session.lifecycle_epoch.wrapping_add(1);
+                self.tell_actor(session_id, session::Command::Reloading);
             }
             reserved
         };
@@ -401,6 +402,7 @@ impl Hub {
             let session = sessions
                 .get_mut(&expected.id)
                 .ok_or_else(|| "session no longer exists".to_owned())?;
+            let in_flight = self.waiting(session).in_flight;
             let meta = &mut session.meta;
             if expected.provider_account_id.is_default()
                 || target.account_id != expected.provider_account_id
@@ -409,7 +411,7 @@ impl Hub {
                     .provider_auth_generation
                     .is_none_or(|old| old >= target.generation)
                 || meta.closing
-                || session.in_flight
+                || in_flight
                 || meta.status != Status::Exited
                 || meta.owner_user_id != expected.owner_user_id
                 || meta.provider_account_id != expected.provider_account_id
@@ -470,7 +472,7 @@ impl Hub {
                 .get_mut(&expected.id)
                 .ok_or_else(|| "session no longer exists".to_owned())?;
             release::admit_repin(
-                holder(session, expected),
+                holder(self, session, expected),
                 after_rejected_launch.then_some(session.provider_generation_missing),
             )
             .map_err(|refusal| refusal.to_string())?;
@@ -516,8 +518,10 @@ impl Hub {
                 tracing::error!(session_id = %expected.id, "Provider reload requires resident admission");
                 return Err("session requires resident admission".into());
             }
+            let mut holder = holder(self, session, expected);
+            holder.unchanged &= session.meta.status == expected.status;
             validate_provider_reload_session(
-                session, expected, version, digest, behavior, automatic, carry,
+                session, holder, version, digest, behavior, automatic, carry,
             )?;
             let rollback = ProviderReloadRollback {
                 operation_id: uuid::Uuid::new_v4().to_string(),
@@ -866,15 +870,13 @@ impl Hub {
 
 fn validate_provider_reload_session(
     session: &Session,
-    expected: &SessionMeta,
+    holder: Holder,
     version: &str,
     digest: &str,
     behavior: &ProviderBehaviorContract,
     automatic: bool,
     carry: Option<&NamedReleaseCarry>,
 ) -> Result<(), String> {
-    let mut holder = holder(session, expected);
-    holder.unchanged &= session.meta.status == expected.status;
     let worker_free = session.worker_background.pins() == Some(0);
     release::admit_reload(holder, automatic, worker_free).map_err(|refusal| refusal.to_string())?;
     session

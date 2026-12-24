@@ -204,6 +204,7 @@ impl Hub {
     pub fn is_cmid_parked_or_fenced(&self, session_id: &str, cmid: &str) -> bool {
         let in_session = self.inner.sessions.lock().get(session_id).is_some_and(|s| {
             s.drafts.iter().any(|m| m.cmid.as_deref() == Some(cmid))
+                || self.actor_parks(s, cmid)
                 || s.committed_parked_cmids.iter().any(|c| c == cmid)
                 || s.dispatched_origins
                     .get(cmid)

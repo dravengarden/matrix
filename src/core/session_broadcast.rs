@@ -25,6 +25,7 @@ fn visible_provider_offer<'a>(
 }
 
 fn derive_session_meta(
+    hub: &Hub,
     session: &Session,
     offers: &HashMap<String, ProviderUpdateOffer>,
     now: i64,
@@ -35,11 +36,8 @@ fn derive_session_meta(
     meta.history_unavailable = session.history_reason();
     // Surface the soonest scheduled-draft fire so the session-row
     // clock badge can show it, without shipping the drafts here.
-    meta.next_schedule_ms = session
-        .drafts
-        .iter()
-        .filter_map(|m| m.schedule.as_ref().map(|sc| sc.fire_at_ms))
-        .min();
+    meta.next_schedule_ms = hub.schedules(session).into_iter().min();
+    meta.paused = hub.waiting(session).paused;
     meta.provider_update_available =
         visible_provider_offer(session, offers).map(|offer| ProviderUpdateAvailable {
             version: offer.version.clone(),
@@ -55,6 +53,7 @@ fn derive_session_meta(
 }
 
 fn build_session_list(
+    hub: &Hub,
     sessions: &HashMap<String, Session>,
     order: &[String],
     offers: &HashMap<String, ProviderUpdateOffer>,
@@ -70,7 +69,7 @@ fn build_session_list(
                     return None;
                 }
                 keep(s.meta.owner_user_id.as_deref()).then(|| {
-                    let meta = derive_session_meta(s, offers, now);
+                    let meta = derive_session_meta(hub, s, offers, now);
                     if for_client { meta.for_client() } else { meta }
                 })
             })
@@ -107,7 +106,7 @@ impl Hub {
                             && matches!(session.meta.status, Status::Running | Status::Exited)
                             && (session.meta.status == Status::Exited
                                 || session.worker_background.pins() == Some(0))
-                            && !session.in_flight
+                            && !self.waiting(session).in_flight
                             && !self.output_is_behind(id)
                     })
                 })
@@ -129,7 +128,7 @@ impl Hub {
         self.with_ordered_session_read(|sessions, offers, _| {
             sessions
                 .get(session_id)
-                .map(|session| derive_session_meta(session, offers, now))
+                .map(|session| derive_session_meta(self, session, offers, now))
         })
     }
 
@@ -160,7 +159,7 @@ impl Hub {
                         s.meta.id.clone(),
                         s.meta.provider.clone(),
                         s.meta.machine_id.clone(),
-                        s.meta.paused,
+                        self.waiting(s).paused,
                     )
                 })
                 .collect()
@@ -177,7 +176,7 @@ impl Hub {
             .fetch_add(1, Ordering::Relaxed);
         let now = now_ms();
         self.with_ordered_session_read(|sessions, offers, order| {
-            build_session_list(sessions, order, offers, now, keep, false)
+            build_session_list(self, sessions, order, offers, now, keep, false)
         })
     }
 
@@ -199,7 +198,7 @@ impl Hub {
         let sessions = self.inner.sessions.lock();
         let offers = self.inner.provider_update_offers.lock();
         let order = self.inner.order.lock();
-        let list = build_session_list(&sessions, &order, &offers, now, keep, true);
+        let list = build_session_list(self, &sessions, &order, &offers, now, keep, true);
         let seq = self.inner.session_fanout_seq.load(Ordering::Acquire);
         (list, seq)
     }
@@ -222,7 +221,7 @@ impl Hub {
             let offers = self.inner.provider_update_offers.lock();
             let order = self.inner.order.lock();
 
-            let list = build_session_list(&sessions, &order, &offers, now, keep, true);
+            let list = build_session_list(self, &sessions, &order, &offers, now, keep, true);
             let seq = self.inner.session_fanout_seq.load(Ordering::Acquire);
 
             let title_value = serde_json::Value::Object(
@@ -334,7 +333,7 @@ impl Hub {
         if affected.len() <= SESSION_DELTA_BATCH_LIMIT {
             for id in affected {
                 if let Some(session) = sessions.get(&id) {
-                    let meta = derive_session_meta(session, &current, now).for_client();
+                    let meta = derive_session_meta(self, session, &current, now).for_client();
                     let owner = meta.owner_user_id.clone();
                     let seq = self.next_session_fanout_seq();
                     self.publish_session_frame(
@@ -348,7 +347,7 @@ impl Hub {
             }
         } else {
             let order = self.inner.order.lock();
-            let list = build_session_list(&sessions, &order, &current, now, |_| true, true);
+            let list = build_session_list(self, &sessions, &order, &current, now, |_| true, true);
             drop(order);
             let seq = self.next_session_fanout_seq();
             self.publish_session_frame(Outbound::Sessions { sessions: list }, seq, None);
@@ -421,7 +420,7 @@ impl Hub {
         let sessions = self.inner.sessions.lock();
         let offers = self.inner.provider_update_offers.lock();
         let order = self.inner.order.lock();
-        let list = build_session_list(&sessions, &order, &offers, now, |_| true, true);
+        let list = build_session_list(self, &sessions, &order, &offers, now, |_| true, true);
         drop(order);
         drop(offers);
         let seq = self.next_session_fanout_seq();
@@ -446,7 +445,7 @@ impl Hub {
         }
         let now = now_ms();
         let offers = self.inner.provider_update_offers.lock();
-        let meta = derive_session_meta(session, &offers, now).for_client();
+        let meta = derive_session_meta(self, session, &offers, now).for_client();
         drop(offers);
         let owner = meta.owner_user_id.clone();
         let seq = self.next_session_fanout_seq();

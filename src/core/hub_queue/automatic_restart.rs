@@ -2,6 +2,7 @@
 //! person asked for. Its later wakeups, scheduled drafts and notices wait.
 
 use super::*;
+use crate::matrix_session_rules::session;
 use stop::{Restart, Unasked};
 
 /// Shown once in the timeline of a session whose automatic prompts wait. It is
@@ -156,6 +157,11 @@ impl Hub {
     /// the timers that waited are due. Queued notices follow with the queue.
     /// A stop from before is over as well; a new one is noted after this.
     pub fn lift_automatic_hold(&self, session_id: &str) {
+        self.tell_actor(session_id, session::Command::LiftHold);
+        self.lift_hold(session_id);
+    }
+
+    pub(in crate::core) fn lift_hold(&self, session_id: &str) {
         self.forget_stop_asked(session_id);
         let (wakeup, drafts) = {
             let sessions = self.inner.sessions.lock();
