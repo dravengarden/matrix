@@ -27,12 +27,12 @@ so every way into the ledger refuses. No release raises either in this slice.
 | 1 | A session can only be moved for the next start. The queue, the Hub and the holds for forks learn of it at a start | A move while the Controller runs would have two writers |
 | 2 | `finish` reads the whole transcript twice under the session's gate. The largest live one has 68 MB. The connection of a Machine waits at that gate when the session's worker sends anything | It would hold up all sessions of that Machine |
 | 3 | The conditions for a move (idle, position of the worker known, no fork, no Clear) and the open rows are not collected anywhere | `finish` trusts its caller |
-| 4 | No command, no status, no check before a move | |
+| 4 | No command and no status. The check exists: `matrix transcript-check` | |
 | 5 | No way back | |
-| 6 | Only `claude-code` is refused. `matrix-pi-anthropic` and `claude-deepseek` are not | Both have to stay as well: the first is on Anthropic accounts, the second runs the same agent |
+| 6 | Done: `import::MOVABLE` is the list of providers a release may move. It names `codex` only | |
 | 7 | `TranscriptTables` are installed in tests only, and the collector of images is not connected to the ledger | |
-| 8 | Reads that still use the old rows of a moved session: the two anchor indexes at a start, `calls_missing_anchor`, `transcript_anchor`, `subagent_anchor_row*` | Wrong or missing anchors, not wrong text |
-| 9 | An advance to another agent writes its row directly to `events` | It has to be refused for a moved session. Nothing in production starts one yet |
+| 8 | Done: the anchor reads ask the ledger for a moved session. When it cannot answer, an anchor counts as unknown, not as missing | |
+| 9 | Done: an advance to another agent is refused for a moved session, when it is planned and when it is committed | |
 | 10 | Rows of a purged session stay in the ledger | Data that the owner deleted |
 | 11 | The owner cannot delete a held session whose history stays broken | See the open list in spec.md |
 | 12 | The echo test that the guard in `moved_rows.rs` waits for | `READER` cannot reach 11 before |
@@ -90,8 +90,10 @@ Live on 2026-12-24, content only:
 
 ### What can go live before the switch
 
-- The check of step 1, with counts and reasons per provider. It reads only.
+- `matrix transcript-check`: counts and reasons per provider. It reads only.
 - The refusals of 6 and 9, and the reads of 8. They change nothing while no session has moved.
+
+All of these are on the branch `matrix/transcript-checks`.
 
 **What the switch itself needs from others.** The formats are one sequence, and
 reader N reads all up to N. So `READER` can reach 11 only in a release that also

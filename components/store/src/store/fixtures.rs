@@ -250,10 +250,7 @@ pub async fn try_advance_agent(
         provider_account_id: account.into(),
     };
     let op = uuid::Uuid::new_v4().to_string();
-    store
-        .plan_agent_advance(&key, &op, &from, &to)
-        .await
-        .unwrap();
+    store.plan_agent_advance(&key, &op, &from, &to).await?;
     store
         .phase_agent_advance(&key, &op, "planned", "stop_requested", None)
         .await

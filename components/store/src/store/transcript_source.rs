@@ -7,6 +7,7 @@ use anyhow::{Context as _, Result, bail};
 use futures::TryStreamExt as _;
 
 use super::{SqliteStorage, StorageBackend, Store, sql};
+use crate::transcript::import::staying;
 
 /// Everything about a session's transcript beside its rows.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,6 +24,8 @@ pub struct TranscriptHead {
     /// A fork of the session is being made, and reads rows that no lineage
     /// record names yet.
     pub forking: bool,
+    /// The session is changing its agent, which writes a row past the Hub.
+    pub advancing: bool,
 }
 
 /// One stored row, with its JSON as it is.
@@ -31,6 +34,19 @@ pub struct OldRow {
     pub seq: u64,
     pub at_ms: i64,
     pub payload: String,
+}
+
+/// What speaks for or against a move of one session, as far as the main Store
+/// knows. The Hub adds whether the session is idle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Candidate {
+    pub session_id: String,
+    pub providers: Vec<String>,
+    pub rows: u64,
+    pub bytes: u64,
+    pub moved: bool,
+    /// Why it cannot move now. Empty for a session that can.
+    pub reasons: Vec<&'static str>,
 }
 
 fn unsigned(value: i64) -> Result<u64> {
@@ -43,6 +59,56 @@ impl Store {
             StorageBackend::Sqlite(db) => Ok(db),
             StorageBackend::Postgres(_) => bail!("the ledger takes transcripts only from SQLite"),
         }
+    }
+
+    /// Every session, with what a move of it would have to copy. Reads only.
+    ///
+    /// # Errors
+    /// Outside SQLite, or when the Store cannot be read.
+    pub async fn transcript_candidates(&self) -> Result<Vec<Candidate>> {
+        let db = self.transcript_source()?;
+        type Facts = (String, String, i64, i64, bool, bool, bool, bool);
+        let facts: Vec<Facts> = sql::query_as(
+            "SELECT s.id, \
+             (SELECT group_concat(provider, ',') FROM (SELECT s.provider AS provider UNION \
+                SELECT a.provider FROM session_agents a WHERE a.session_id = s.id ORDER BY 1)), \
+             (SELECT count(*) FROM events e WHERE e.session_id = s.id), \
+             (SELECT coalesce(sum(octet_length(e.payload)), 0) FROM events e \
+                WHERE e.session_id = s.id), \
+             EXISTS(SELECT 1 FROM settings WHERE key = 'transcript_ledger:session:' || s.id), \
+             EXISTS(SELECT 1 FROM settings WHERE key = 'transcript_ledger:clear:' || s.id), \
+             EXISTS(SELECT 1 FROM session_duplicate_receipts d \
+                WHERE d.source_session_id = s.id AND d.state = 'reserved'), \
+             EXISTS(SELECT 1 FROM session_agent_advances v \
+                WHERE v.session_id = s.id AND v.phase NOT IN ('committed', 'aborted')) \
+             FROM sessions s ORDER BY s.id",
+        )
+        .fetch_all(&db.pool)
+        .await
+        .context("SELECT SQLite transcript candidates")?;
+        let candidate =
+            |(session_id, providers, rows, bytes, moved, clearing, forking, advancing): Facts| {
+                let providers: Vec<_> = providers.split(',').map(str::to_owned).collect();
+                let reasons = [
+                    (moved, "moved"),
+                    (staying(&providers).is_some(), "provider"),
+                    (clearing, "clear_pending"),
+                    (forking, "fork_pending"),
+                    (advancing, "advance_pending"),
+                ];
+                Ok(Candidate {
+                    session_id,
+                    rows: unsigned(rows)?,
+                    bytes: unsigned(bytes)?,
+                    moved,
+                    reasons: reasons
+                        .into_iter()
+                        .filter_map(|(is, reason)| is.then_some(reason))
+                        .collect(),
+                    providers,
+                })
+            };
+        facts.into_iter().map(candidate).collect()
     }
 
     /// `None` when there is no such session.
@@ -76,6 +142,14 @@ impl Store {
         .fetch_one(&mut *tx)
         .await
         .context("SELECT SQLite forks in progress")?;
+        let advancing: bool = sql::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM session_agent_advances \
+             WHERE session_id = ?1 AND phase NOT IN ('committed', 'aborted'))",
+        )
+        .bind(session_id)
+        .fetch_one(&mut *tx)
+        .await
+        .context("SELECT SQLite agent advances")?;
         let providers: Vec<String> = sql::query_scalar(
             "SELECT provider FROM sessions WHERE id = ?1 \
              UNION SELECT provider FROM session_agents WHERE session_id = ?1 ORDER BY 1",
@@ -104,6 +178,7 @@ impl Store {
                 .collect::<Result<_>>()?,
             providers,
             forking: forking != 0,
+            advancing,
         }))
     }
 
