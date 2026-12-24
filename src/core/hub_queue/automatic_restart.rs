@@ -8,11 +8,14 @@ use stop::{Restart, Unasked};
 /// a failure row of its own and never the reason of the failure before it.
 pub(in crate::core) const HELD_DETAIL: &str = "The session failed again after an automatic restart. Its wakeups, scheduled drafts and notices wait until you send a message or retry.";
 
+/// A wakeup or a scheduled draft that came due.
+pub(super) fn is_timer(cmid: &str) -> bool {
+    cmid.starts_with(crate::agent_model::WAKEUP_PREFIX) || cmid.starts_with(SCHED_PREFIX)
+}
+
 /// A wakeup, a scheduled draft or a completion notice.
 fn is_unasked(cmid: &str) -> bool {
-    cmid.starts_with(crate::agent_model::WAKEUP_PREFIX)
-        || cmid.starts_with(SCHED_PREFIX)
-        || crate::agent_model::is_tracked_notice_cmid(cmid)
+    is_timer(cmid) || crate::agent_model::is_tracked_notice_cmid(cmid)
 }
 
 /// What a start nobody asked for has to do.

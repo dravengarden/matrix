@@ -22,6 +22,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
 use super::{StorageBackend, Store, observed_sql as sql};
 use crate::actor_ledger::LocalCas;
 
+mod anchors;
 mod clears;
 #[cfg(test)]
 mod direct_reads;
@@ -265,6 +266,7 @@ macro_rules! on {
     };
 }
 
+pub(super) use anchors::MovedAnchor;
 pub(super) use clears::note_clear;
 pub use forks::{Changed, ForkRows, Hold};
 // Here, because it uses `on`.

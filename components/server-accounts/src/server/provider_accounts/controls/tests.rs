@@ -802,6 +802,7 @@ async fn the_first_dispatch_after_a_rate_limit_ends_resumes_the_account() {
     assert_eq!(resumed.reason, "rate_limit_ended");
 }
 
+mod hold_gate_tests;
 mod logout_tests;
 mod lost_row_tests;
 mod outage_tests;

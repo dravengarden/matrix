@@ -12,6 +12,7 @@ use super::writer::Observed;
 use crate::actor_ledger::{CoreTx, HomeWriter, RecoveryEvidence, Startup};
 use crate::agent_model::Event;
 
+mod anchors;
 mod crash;
 mod decided;
 mod deletes;

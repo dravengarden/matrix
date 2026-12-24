@@ -49,6 +49,8 @@ mod plugin_catalog_tests;
 mod preference_http_tests;
 #[cfg(test)]
 mod session_task_stop_tests;
+#[cfg(test)]
+mod transcript_check_tests;
 
 static ACTIVE_APP_STATE: std::sync::LazyLock<
     parking_lot::RwLock<Option<std::sync::Weak<server::AppState>>>,

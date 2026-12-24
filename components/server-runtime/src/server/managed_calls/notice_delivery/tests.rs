@@ -675,6 +675,7 @@ async fn round2_owner_withdrawal_edit_fence_and_recovery_park() {
         id: &edit_row_id,
         text: "edited user text",
         content: &[],
+        by: &crate::prompt_origin::DeliveryOrigin::Owner,
     };
     let (mut preview, ack_rx) = ctrl
         .hub

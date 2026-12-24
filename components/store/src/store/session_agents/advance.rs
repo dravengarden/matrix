@@ -42,6 +42,11 @@ impl ExitProof {
     }
 }
 
+/// The commit adds a row to `events`, which a moved session no longer uses. A
+/// move waits for an advance that has begun.
+const MOVED_AWAY: &str =
+    "SELECT EXISTS(SELECT 1 FROM settings WHERE key='transcript_ledger:session:'||$1)";
+
 macro_rules! journal {
     ($plan:ident, $phase:ident, $commit:ident, $db:ty, $event_stamp:literal, $event_time:literal, $capture:path) => {
         async fn $plan(tx: &mut sqlx::Transaction<'_, $db>, key: &SessionAgentKey, op: &str, from: &AgentRef, to: &AgentRef, target: Option<&Target>,policy:Option<&Verified>) -> Result<()> {
@@ -70,6 +75,8 @@ macro_rules! journal {
                     ensure!(receipt.revocation_completed || receipt.account_id.as_str()!=to.provider_account_id || receipt.revocation.is_none(), "target account revocation pending");
                 }
             }
+            let marked:bool=sql::query_scalar(MOVED_AWAY).bind(key.session_id()).fetch_one(&mut **tx).await?;
+            ensure!(!marked,"transcript_in_ledger: a session whose transcript has moved cannot change its agent yet");
             let mut to_json = serde_json::to_value(to)?;
             if let Some(proof)=policy{to_json["policy"]=serde_json::json!(proof.destination.0);to_json["policy_snapshot"]=serde_json::json!(proof.destination.1);}
             if let Some(target) = target {
@@ -122,6 +129,8 @@ macro_rules! journal {
             let to: AgentRef=serde_json::from_value(to)?;
             ensure!(from.agent_no==key.agent_no() && to==target.identity, "advance identity mismatch");
             if phase=="committed" { return Ok(()); }
+            let marked:bool=sql::query_scalar(MOVED_AWAY).bind(key.session_id()).fetch_one(&mut **tx).await?;
+            ensure!(!marked,"transcript_in_ledger: a session whose transcript has moved cannot change its agent yet");
             ensure!(phase=="machine_advanced", "advance not confirmed");
             let receipt=receipt.ok_or_else(|| anyhow::anyhow!("exit proof missing"))?;
             ensure!(serde_json::from_value::<ExitProof>(receipt.clone())?.complete(), "incomplete exit proof");
