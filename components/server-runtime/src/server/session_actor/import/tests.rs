@@ -24,6 +24,7 @@ use crate::{
     },
     matrix_session_rules::{
         Status as RuleStatus,
+        configuration::Selection,
         session::{Command as Rule, Context as Ctx, Event, Kind, New, Origin, Text as Given},
     },
     model::{QueuedMessage, settings_keys as keys},
@@ -736,6 +737,18 @@ async fn what_the_actor_changed_comes_back() {
     desk.give(Rule::Rename { title, only: None }, None)
         .await
         .unwrap();
+    let option = Rule::Configure {
+        selection: Selection {
+            id: "model".to_owned(),
+            value: json!("another"),
+            reserved: false,
+            billable: false,
+            by_owner: true,
+        },
+        marks: serde_json::Map::new(),
+        needs_idle: false,
+    };
+    desk.give(option, None).await.unwrap();
     desk.give(Rule::RemoveQueued { id: "q1".into() }, None)
         .await
         .unwrap();
@@ -745,6 +758,11 @@ async fn what_the_actor_changed_comes_back() {
     desk.moves().to_hub(S).await.unwrap();
     let stored = desk.main().await;
     assert_eq!(stored.columns["title"], "a new title");
+    // The row of the agent has the option too.
+    let options = "SELECT config_preferences FROM session_agents
+         WHERE session_id='sess-1' AND state='active'";
+    let options: Value = serde_json::from_str(&desk.store.texts(options).await[0]).unwrap();
+    assert_eq!(options["model"], "another");
     let ids = |rows: Option<Vec<QueuedMessage>>| -> Vec<_> {
         rows.unwrap().into_iter().map(|row| row.id).collect()
     };

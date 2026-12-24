@@ -445,12 +445,21 @@ impl Turn<'_> {
             // Its own ID names the prompt that may have been sent.
             return Err(Refusal::IdInUse);
         }
-        if cmid.is_some() {
-            self.s.drafts[at].kind = Kind::Prompt;
-        }
+        let new = cmid.is_some();
         let cmid = cmid.or_else(|| self.s.drafts[at].cmid.clone());
         if cmid.as_deref().is_some_and(|cmid| self.taken(cmid, at)) {
             return Err(Refusal::IdInUse);
+        }
+        if self.refuses_draft(at, cmid.as_deref(), front, &by) {
+            return Err(Refusal::StartsFail);
+        }
+        if new {
+            let draft = &mut self.s.drafts[at];
+            let kind = std::mem::replace(&mut draft.kind, Kind::Prompt);
+            if !by.is_owner() {
+                let own = draft.cmid.clone();
+                self.starts_unasked(kind, own.as_deref(), true);
+            }
         }
         self.activate(at, cmid, front, by);
         Ok(())
@@ -478,6 +487,7 @@ impl Turn<'_> {
                 || self.s.is_steered(&item.id)
                 || self.s.is_held(&item.id)
                 || cmid.as_deref().is_some_and(|cmid| self.taken(cmid, at))
+                || self.refuses_draft(at, cmid.as_deref(), false, by)
             {
                 at += 1;
                 continue;

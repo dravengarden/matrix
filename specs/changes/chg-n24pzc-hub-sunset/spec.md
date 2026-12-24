@@ -1198,7 +1198,7 @@ back at once.
 
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions.rs::a_session_stays_with_its_actor_over_restarts_and_comes_back`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions.rs::a_kill_at_any_step_of_a_move_leaves_a_whole_session`
-- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions.rs::a_draft_waits_for_the_end_of_a_turn_and_then_moves_in_the_hub`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions.rs::a_draft_waits_for_the_end_of_an_operation_and_then_moves_in_the_hub`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions.rs::a_session_with_its_actor_still_gets_the_release_that_it_waits_for`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions.rs::a_counted_run_takes_so_many_and_stops`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions.rs::a_session_whose_actor_cannot_be_read_is_unavailable_and_the_others_work`
@@ -2648,17 +2648,14 @@ ledger holds, therefore the host has to refuse it.
 
 #### Switching notification deliveries
 
-The code is in place, and only a command moves them. No start does. Until a release
-writes `NOTIFICATIONS` and the host's floor covers it, the command answers
-`rollback_release_unverified`. N is 9.
+Only a command moves them. No start and no release does. The format is 9.
 
-1. **Reader.** A release that gives `NOTIFICATIONS` the number after `READER`,
-   raises `READER` to it, and does not name it in `WRITES`. It must be accepted, and so must the release the host would fall back
-   to. Otherwise the host does not raise its floor and step 2 changes nothing.
-2. **Writer.** The next release adds `NOTIFICATIONS` to `WRITES` and sets
-   `writer` to its number in `ledger_format.json`. A lower format that is not
-   switched on yet stays out of `WRITES`; the number only says what a reader must
-   know. The activation raises the floor to it.
+1. **Reader.** A release with `readerSchema` 9 or more. It must be accepted, and the
+   release that the host would fall back to must read 9 as well. Otherwise the host does
+   not raise its floor and step 2 changes nothing.
+2. **Writer.** The next release has `NOTIFICATIONS` in `WRITES` and `writer` 9. Its
+   activation raises the floor to 9. As long as the floor is lower, the command answers
+   `rollback_release_unverified` and nothing changes.
 3. **Move.** `matrix operator home-domains --domain notifications --to home`, with the
    steps of [the placement](domains.md#switching-the-placement). It waits for the pass
    that runs, so no push is on its way, and the next pass uses the ledger.
@@ -2683,8 +2680,8 @@ ended without a report, so the device may have had it. The repeat has the same
 topic and tag and replaces the banner. Any other double would have to pass the
 primary key of an occurrence and device.
 
-**The way back.** Any release that reads N keeps delivering from the ledger, also
-with `WRITES` without N. `notifications.delivery = false` stops all pushes at
+**The way back.** Any release that reads 9 keeps delivering from the ledger, also
+with `WRITES` without 9. `notifications.delivery = false` stops all pushes at
 once and keeps them pending. There is no move back into the main Store: a
 waiting push is worth an hour at most, and `--to main` says so. The main Store keeps a note,
 `notification_ledger:in_use`. A start that cannot open the ledger then delivers
@@ -2890,8 +2887,8 @@ names it. Every write already takes a lock on the owner.
 refusal and a change of nothing never reach the ledger. It stages the text as an
 Object and sends the actor only its digest and length. The actor decides again,
 over all documents of the user, and its commit stores the rows and holds the
-Object. The ledger format `PINS` means "pinned documents are in the ledger". No release reads or writes it yet, so the move answers
-`rollback_release_unverified`. `home_domains` moves the documents and brings them
+Object. The ledger format `PINS` (10) means "pinned documents are in the
+ledger". Only a command moves them, never a start. `home_domains` moves the documents and brings them
 back like the catalog; the way back refuses a document whose session was purged
 meanwhile and can be repeated.
 
@@ -4508,7 +4505,9 @@ today as well. Therefore all Claude accounts start held after a restore, see
    | Machines: reads and status writes. Enrolment, revocation and the binding of the encryption key stay as they are | `store/machines/` | Built |
    | Admission policy and tool grants, with passive spend | `store/admission_ledger/`, `store/p10_management/`, `store/supply/tool_grants.rs` | Built |
    | Auth and push subscriptions. Only the source, the rows stay in the main tables | `store/auth/`, `store/push_subscriptions.rs` | Built |
-   | Registry, then holds and fences, then reset schedules | — | Last, as a whole: the registry is one document per owner, with the Claude accounts in it |
+   | Holds and fences | `store/account_controls.rs` | Built |
+   | Reset schedules and the log of resets | `store/account_reset_schedules.rs`, `store/reset_actions.rs`, `store/restored_resets.rs` | Built |
+   | Registry | — | Last: it is one document per owner, with the Claude accounts in it |
 
    Some statements on `machines` stay where they are, because they belong to a
    transaction of another domain: the accounts lock the row and check the key, the
@@ -4521,6 +4520,16 @@ today as well. Therefore all Claude accounts start held after a restore, see
    join a sign-in or a browser with their own rows. Which sign-ins and requests are
    accepted is recorded in the two `auth_decisions_tests.json`, taken from the code
    before the slice.
+
+   Three transactions of other domains read a hold: child agents and workflows,
+   background commands, and the readings of an account. They ask through `ReadHold`
+   on their own transaction, and a state that is not known refuses. What every gate
+   and every reader answers for each hold, and for each way of not knowing it, is
+   recorded in `hold_gate_tests.json` and `hold_reader_tests.json`.
+
+   What the timer does with a scheduled reset in each state (sends it, waits, counts
+   a refusal or withdraws it, and what it writes in the log) is recorded in
+   `routes/tests/usage_restart/reset_timer.json`. The timers are unchanged.
 
    The collector of Claude usage has to give the same results before and after each
    slice (decided by the owner). What it sends and shows is recorded in
