@@ -73,6 +73,9 @@ pub const TASKS: u32 = 1011;
 pub const CALLS: u32 = 1012;
 /// Workflows are in the ledger. They move in the one commit with the notices.
 pub const WORKFLOWS: u32 = 1013;
+/// The enrolled Machines and the tokens to enrol one are in the ledger, no longer in
+/// the main Store.
+pub const MACHINES: u32 = 1014;
 /// Everything that writes notices. A release writes all of them or none, and they
 /// move in one commit: once the notices are gone, no other row of the main Store
 /// could commit its end.
@@ -98,6 +101,7 @@ const KINDS: &[u32] = &[
     TASKS,
     CALLS,
     WORKFLOWS,
+    MACHINES,
 ];
 
 /// The newest format this release reads.

@@ -4791,6 +4791,40 @@ move, and no answer changes.
 
 Not decided: enrolling and revoking a Machine from the command line.
 
+#### Machines in the ledger
+
+`store/machines/ledger.rs` serves Machines and enrolment tokens from
+`core_machines_*`. Nothing can move them there: the format is provisional, only
+tests move them, and no start looks for them yet.
+
+- A token is used in the commit that writes its Machine. A revocation removes the
+  token of its Machine in the same commit.
+- `machines/answers.json` has the answers of the main Store to a fixed list of
+  requests, recorded before. The ledger gives the same ones.
+- From the mark on, the main Store refuses every change of both old tables. This
+  covers other processes, and the statements with which accounts and Plugins lock a
+  Machine. So the command line cannot revoke an old row and report success. It gets
+  an error, until it is decided how it reaches the Controller.
+- A ledger that is lost or cannot be read refuses each request. No Machine is taken
+  for current or for unknown.
+
+Before a release can move them:
+
+1. A start looks for them before anything asks for a Machine.
+2. Accounts, Plugins and usage ask one function whether the Machine is current and
+   has this key. Eight places read the old rows without a lock or before it, where
+   the fence does not stop them: `portable.rs` (two), `portable/sign_in.rs`,
+   `browser_pending_navigations.rs` (two), `browser_share_resets.rs`,
+   `account_removals.rs`, `native_admission.rs`. So do `session_dimensions.rs` and
+   both files of the usage.
+3. `sessions` and `usage_execution_machines` refer to `machines` by foreign key. A
+   Machine enrolled after the move is not there, so they have to move first.
+4. The reserved local Machine is written with a session (`policy_profiles/fence.rs`).
+
+For the owner: after a restore, a Machine that was revoked since the backup is
+admitted again. That is so today, with the main Store, and would be so with the
+ledger. Whether a restore should close Machines is not decided.
+
 #### Open points
 
 The receipts in group A name identities and key fingerprints. Step 2 of the order
