@@ -1,70 +1,179 @@
 //! Every session of a Store to its actor and back, and a report without
 //! anything that belongs to one session. `tools/rehearse-session-move.sh` runs
 //! it on a private copy of a real Store; without one it uses made-up data.
+//!
+//! A transcript that is in the ledger already is read from the copy of it. The
+//! others are written as if they had moved.
 use std::{collections::BTreeMap, path::Path, time::Instant};
 
 use super::{tests::*, *};
 use crate::{
-    actor_ledger::{CoreTx, WriteClass},
+    actor_ledger::{Connection, CoreTx, WriteClass},
     model::settings_keys as keys,
     remote_runtime::RemoteRuntime,
     session_import::StoredSession,
     transcript::sqlite::TranscriptTables,
 };
 
-/// A directory with the copy, `main.sqlite`.
+/// A directory with the copy, `main.sqlite`, and `ledger` with that of the Home.
 const COPY: &str = "MATRIX_REHEARSAL_DIR";
+const TRANSCRIPT: &str = "transcript_ledger:session:";
+
+type Counts = BTreeMap<&'static str, usize>;
+
+/// Of all moves in one direction, in microseconds.
+#[derive(Debug, Default, serde::Serialize)]
+struct Times {
+    median: u128,
+    ninety_ninth: u128,
+    longest: u128,
+}
+
+impl Times {
+    fn of(mut all: Vec<u128>) -> Self {
+        all.sort_unstable();
+        let at = |percent: usize| {
+            let rank = (all.len() * percent).div_ceil(100).max(1);
+            all.get(rank - 1).copied().unwrap_or_default()
+        };
+        Self {
+            median: at(50),
+            ninety_ninth: at(99),
+            longest: at(100),
+        }
+    }
+}
+
+/// A start with the whole Store.
+#[derive(Debug, Default, serde::Serialize)]
+pub(super) struct Start {
+    pub ms: u128,
+    /// Shown by their actors, with their queues.
+    pub with_actors: usize,
+    pub unavailable: usize,
+}
 
 #[derive(Debug, Default, serde::Serialize)]
-struct Report {
+struct Provider {
     sessions: usize,
-    /// Why sessions stay, as they are stored. One can have several reasons.
-    stay: BTreeMap<&'static str, usize>,
-    /// The same if the transcripts had moved.
-    stay_with_transcript: BTreeMap<&'static str, usize>,
-    /// What only a move that was tried has found.
-    stay_when_tried: BTreeMap<&'static str, usize>,
     moved_and_returned: usize,
+    transcript_in_ledger: usize,
+    /// Why sessions stay, as they are stored. One can have several reasons.
+    /// Without the reason that the transcript has not moved.
+    stay: Counts,
+    /// What only a move that was tried has found.
+    stay_when_tried: Counts,
+}
+
+#[derive(Debug, Default, serde::Serialize)]
+pub(in crate::server) struct Report {
+    pub sessions: usize,
+    pub moved_and_returned: usize,
+    /// With a mark that the transcript is in the ledger.
+    pub transcript_in_ledger: usize,
+    /// These have the mark, but there is no copy of the ledger. They are left
+    /// out, and are in none of the counts below.
+    pub left_out_without_ledger: usize,
+    /// They would stay today, because their transcripts have not moved.
+    transcript_not_moved: usize,
+    /// By the first Provider of the session.
+    providers: BTreeMap<String, Provider>,
     queued: usize,
     drafts: usize,
     timers: usize,
     message_ids: usize,
-    /// Kinds of rows that differ after the return. It has to be empty.
-    differ: BTreeMap<&'static str, usize>,
+    /// Rows and values that were compared after the return.
+    compared: Counts,
+    /// Those that differ. It has to be empty.
+    differ: Counts,
     /// Failures without a reason. It has to be empty as well.
-    failed: BTreeMap<&'static str, usize>,
+    failed: Counts,
     prompts_sent: usize,
-    longest_move_ms: u128,
-    longest_return_ms: u128,
+    to_actor_us: Times,
+    to_hub_us: Times,
+    start_with_the_hub: Start,
+    /// With every session that can move at its actor.
+    start_with_actors: Start,
     whole_ms: u128,
+    #[serde(skip)]
+    took: [Vec<u128>; 2],
+    #[serde(skip)]
+    movable: Vec<String>,
 }
 
-fn count(into: &mut BTreeMap<&'static str, usize>, name: &'static str) {
+impl Report {
+    pub fn is_good(&self) -> bool {
+        self.differ.is_empty() && self.failed.is_empty() && self.prompts_sent == 0
+    }
+}
+
+/// Only letters, so that the script knows the form of every line.
+fn plain(provider: &str) -> String {
+    let letter = |c: char| if c.is_ascii_lowercase() { c } else { '_' };
+    provider.chars().map(letter).collect()
+}
+
+fn count(into: &mut Counts, name: &'static str) {
     *into.entry(name).or_default() += 1;
 }
 
-/// The kinds of rows that are not the same. Records that the Hub had only in
-/// memory may be there in addition.
-fn differ(before: &StoredSession, after: &StoredSession) -> Vec<&'static str> {
-    let kept = |all: &StoredSession| {
-        let mut known = all.dispatches.iter();
-        known.all(|one| after.dispatches.contains(one))
-    };
-    let checks = [
-        (before.columns == after.columns, "columns"),
-        (before.settings == after.settings, "settings"),
-        (before.transfers == after.transfers, "transfers"),
-        (before.providers == after.providers, "providers"),
-        (before.open == after.open, "open_rows"),
-        (kept(before), "dispatches"),
-    ];
-    let different = checks.into_iter().filter(|(same, _)| !same);
-    different.map(|(_, name)| name).collect()
+/// How many values of two maps there are, and how many are not the same.
+fn maps(before: &BTreeMap<String, Value>, after: &BTreeMap<String, Value>) -> (usize, usize) {
+    let keys: BTreeSet<_> = before.keys().chain(after.keys()).collect();
+    let other = keys
+        .iter()
+        .filter(|key| before.get(**key) != after.get(**key));
+    (keys.len(), other.count())
 }
 
-/// The message IDs of a transcript that is still in the main Store.
-async fn echoes(desk: &Desk, session: &str) {
-    let ids = desk.store.message_ids_for_test(session).await.unwrap();
+/// The same of two lists, whose order counts.
+fn lists<T: PartialEq>(before: &[T], after: &[T]) -> (usize, usize) {
+    let pairs = before.iter().zip(after);
+    let other = pairs.filter(|(before, after)| before != after).count();
+    let longer = before.len().max(after.len());
+    (longer, other + before.len().abs_diff(after.len()))
+}
+
+/// Count what was compared and what is not the same. Records that the Hub had
+/// only in memory may be there in addition.
+fn compare(before: &StoredSession, after: &StoredSession, report: &mut Report) {
+    let sent = before.dispatches.iter();
+    let lost = sent.filter(|one| !after.dispatches.contains(one)).count();
+    let other = usize::from(before.clear_generation != after.clear_generation);
+    let parts = [
+        ("columns", maps(&before.columns, &after.columns)),
+        ("settings", maps(&before.settings, &after.settings)),
+        ("transfers", lists(&before.transfers, &after.transfers)),
+        ("providers", lists(&before.providers, &after.providers)),
+        ("open_rows", lists(&before.open, &after.open)),
+        ("dispatches", (before.dispatches.len(), lost)),
+        ("clear_generation", (1, other)),
+    ];
+    for (name, (all, other)) in parts {
+        *report.compared.entry(name).or_default() += all;
+        if other > 0 {
+            *report.differ.entry(name).or_default() += other;
+        }
+    }
+}
+
+/// Give the ledger of this test the message IDs of a transcript, from the copy
+/// of the ledger that has it, or from the main Store.
+async fn echoes(desk: &Desk, session: &str, moved: bool) -> Result<(), &'static str> {
+    let ids = match &desk.ledger_copy {
+        Some(copy) if moved => {
+            let db = Connection::open(copy.join("home.sqlite3")).map_err(|_| "ledger")?;
+            let has = "SELECT EXISTS(SELECT 1 FROM core_transcript_sessions WHERE session_id=?)";
+            let has = db.query_row(has, [session], |row| row.get::<_, bool>(0));
+            if !has.map_err(|_| "ledger")? {
+                return Err("transcript_not_in_ledger");
+            }
+            let echoes = session_import::echoes(&db, session).map_err(|_| "ledger")?;
+            let ids = echoes.into_iter().map(|echo| (echo.cmid, echo.at_ms));
+            ids.collect()
+        }
+        _ => desk.store.message_ids_for_test(session).await.unwrap(),
+    };
     let session = session.to_owned();
     let stored = (desk.host.ledger()).core(
         WriteClass::Command,
@@ -85,20 +194,45 @@ async fn echoes(desk: &Desk, session: &str) {
         },
     );
     stored.await.unwrap();
+    Ok(())
 }
 
 async fn one(desk: &Desk, session: &str, report: &mut Report) -> Result<(), &'static str> {
     let stored = desk.main_of(session).await;
-    let reasons = session_import::refusals(&stored);
-    for reason in &reasons {
-        count(&mut report.stay, reason.name());
+    let provider = stored.providers.first().map_or("none", String::as_str);
+    let mut provider = report
+        .providers
+        .remove(&plain(provider))
+        .unwrap_or_default();
+    provider.sessions += 1;
+    let done = tried(desk, session, &stored, &mut provider, report).await;
+    let name = stored.providers.first().map_or("none", String::as_str);
+    report.providers.insert(plain(name), provider);
+    done
+}
+
+async fn tried(
+    desk: &Desk,
+    session: &str,
+    stored: &StoredSession,
+    provider: &mut Provider,
+    report: &mut Report,
+) -> Result<(), &'static str> {
+    let in_ledger = stored.settings.contains_key(TRANSCRIPT);
+    if in_ledger {
+        report.transcript_in_ledger += 1;
+        provider.transcript_in_ledger += 1;
+        if desk.ledger_copy.is_none() {
+            report.left_out_without_ledger += 1;
+            return Ok(());
+        }
     }
     // The transcripts move before the sessions do.
-    let others: Vec<_> = (reasons.iter())
-        .filter(|reason| **reason != Refusal::Transcript)
-        .collect();
+    let (transcript, others): (Vec<_>, Vec<_>) = (session_import::refusals(stored).into_iter())
+        .partition(|reason| *reason == Refusal::Transcript);
+    report.transcript_not_moved += transcript.len();
     for reason in &others {
-        count(&mut report.stay_with_transcript, reason.name());
+        count(&mut provider.stay, reason.name());
     }
     if !others.is_empty() {
         return Ok(());
@@ -107,15 +241,9 @@ async fn one(desk: &Desk, session: &str, report: &mut Report) -> Result<(), &'st
     if !resident.map_err(|_| "load")? {
         return Err("not_resident");
     }
-    if !stored.settings.contains_key("transcript_ledger:session:") {
-        echoes(desk, session).await;
-    }
-    (desk.setting_of(
-        session,
-        "transcript_ledger:session:",
-        &serde_json::json!("moved"),
-    ))
-    .await;
+    echoes(desk, session, in_ledger).await?;
+    desk.setting_of(session, TRANSCRIPT, &serde_json::json!("moved"))
+        .await;
     desk.hub.keep_output_in_ledger(session);
     desk.hub.learn_durable_output(session, []);
     let info = desk.hub.session_info(session).ok_or("no_session")?;
@@ -129,11 +257,11 @@ async fn one(desk: &Desk, session: &str, report: &mut Report) -> Result<(), &'st
     if let Err(error) = desk.moves().to_actor(session).await {
         let stays = error.downcast_ref::<Stays>().ok_or("move")?;
         for reason in &stays.0 {
-            count(&mut report.stay_when_tried, reason.name());
+            count(&mut provider.stay_when_tried, reason.name());
         }
         return Ok(());
     }
-    report.longest_move_ms = report.longest_move_ms.max(clock.elapsed().as_millis());
+    report.took[0].push(clock.elapsed().as_micros());
     let state = desk.state_of(session);
     report.queued += state.queue.len();
     report.drafts += state.drafts.len();
@@ -150,56 +278,89 @@ async fn one(desk: &Desk, session: &str, report: &mut Report) -> Result<(), &'st
 
     let clock = Instant::now();
     desk.moves().to_hub(session).await.map_err(|_| "return")?;
-    report.longest_return_ms = report.longest_return_ms.max(clock.elapsed().as_millis());
-    for part in differ(&before, &desk.main_of(session).await) {
-        count(&mut report.differ, part);
-    }
+    report.took[1].push(clock.elapsed().as_micros());
+    compare(&before, &desk.main_of(session).await, report);
     report.moved_and_returned += 1;
+    provider.moved_and_returned += 1;
+    report.movable.push(session.to_owned());
+    if !in_ledger {
+        desk.forget_setting(session, TRANSCRIPT).await;
+    }
     Ok(())
 }
 
-async fn rehearse(desk: &mut Desk) -> Report {
+/// Move everything that can move at once, and start with it.
+async fn all_at_once(desk: &Desk, copy: &Path, report: &mut Report) {
+    for session in std::mem::take(&mut report.movable) {
+        let mark = desk.main_of(&session).await.settings.remove(TRANSCRIPT);
+        desk.setting_of(&session, TRANSCRIPT, &serde_json::json!("moved"))
+            .await;
+        if desk.moves().to_actor(&session).await.is_err() {
+            count(&mut report.failed, "second_move");
+        }
+        // The rest of its transcript is still in the main Store.
+        if mark.is_none() {
+            desk.forget_setting(&session, TRANSCRIPT).await;
+        }
+    }
+    report.start_with_actors = desk.start(copy).await;
+    let start = &report.start_with_actors;
+    if (start.with_actors, start.unavailable) != (report.moved_and_returned, 0) {
+        count(&mut report.failed, "start_with_actors");
+    }
+}
+
+async fn rehearse(desk: &mut Desk, copy: &Path) -> Report {
     let mut report = Report::default();
     let clock = Instant::now();
+    report.start_with_the_hub = desk.start(copy).await;
     for session in desk.store.session_ids().await.unwrap() {
         report.sessions += 1;
         if let Err(step) = one(desk, &session, &mut report).await {
             count(&mut report.failed, step);
         }
     }
+    all_at_once(desk, copy, &mut report).await;
     report.prompts_sent = desk.sent();
+    let [there, back] = std::mem::take(&mut report.took);
+    (report.to_actor_us, report.to_hub_us) = (Times::of(there), Times::of(back));
     report.whole_ms = clock.elapsed().as_millis();
+    report
+}
+
+/// Of a directory as [`COPY`] names it. It changes the copy.
+pub(in crate::server) async fn rehearse_copy(copy: &Path) -> Report {
+    let mut desk = Desk::on_copy(copy).await;
+    let report = rehearse(&mut desk, copy).await;
+    desk.end().await;
     report
 }
 
 #[tokio::test]
 async fn every_session_of_a_store_goes_out_and_in_again() {
-    let copy = std::env::var_os(COPY);
-    let mut desk = match &copy {
-        Some(dir) => Desk::on_copy(Path::new(dir)).await,
-        None => {
-            let desk = Desk::new(full()).await;
-            for (id, provider) in [("sess-2", "claude-code"), ("sess-3", "codex")] {
-                desk.create(id, provider).await;
-            }
-            (desk.setting_of(
-                "sess-3",
-                keys::SESSION_FORK_PREFIX,
-                &serde_json::json!({"state": "staging"}),
-            ))
-            .await;
-            desk
+    let report = if let Some(dir) = std::env::var_os(COPY) {
+        rehearse_copy(Path::new(&dir)).await
+    } else {
+        let mut desk = Desk::new(full()).await;
+        for (id, provider) in [("sess-2", "claude-code"), ("sess-3", "codex")] {
+            desk.create(id, provider).await;
         }
-    };
-    let report = rehearse(&mut desk).await;
-    if copy.is_none() {
+        let staging = serde_json::json!({"state": "staging"});
+        desk.setting_of("sess-3", keys::SESSION_FORK_PREFIX, &staging)
+            .await;
+        // Its transcript is in the main Store.
+        desk.forget_setting("sess-1", TRANSCRIPT).await;
+        let dir = desk.directory();
+        let report = rehearse(&mut desk, &dir).await;
+        desk.end().await;
         assert_eq!((report.sessions, report.moved_and_returned), (3, 1));
-        assert_eq!(report.stay["provider"], 1);
-        assert_eq!(report.stay["fork_staging"], 1);
+        assert_eq!(report.providers["claude_code"].stay["provider"], 1);
+        assert_eq!(report.providers["codex"].stay["fork_staging"], 1);
+        assert_eq!(report.providers["codex"].moved_and_returned, 1);
         assert_eq!((report.queued, report.drafts, report.timers), (3, 5, 2));
-    }
+        assert_eq!(report.start_with_actors.with_actors, 1);
+        report
+    };
     println!("{}", serde_json::to_string_pretty(&report).unwrap());
-    let good = report.differ.is_empty() && report.failed.is_empty() && report.prompts_sent == 0;
-    desk.end().await;
-    assert!(good, "the report names what is wrong");
+    assert!(report.is_good(), "the report names what is wrong");
 }

@@ -119,6 +119,8 @@ pub const SETTINGS: &[(&str, Setting)] = {
             keys::SESSION_WAITING_DELETION_PREFIX,
             Settled(|value| open(value, Refusal::InTrash)),
         ),
+        // Only a mark for one time in the Trash. After its return it says nothing.
+        (keys::SESSION_TRASH_KEPT_PREFIX, Stays),
         (keys::SESSION_FORK_PREFIX, Settled(fork)),
         (keys::SESSION_CONTEXT_PREFIX, Settled(context)),
         (keys::SESSION_SOL_DELEGATION_REFUSALS_PREFIX, Stays),

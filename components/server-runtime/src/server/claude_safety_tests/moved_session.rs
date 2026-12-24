@@ -91,7 +91,7 @@ pub(super) async fn texts(store: &crate::store::Store, kind: &str) -> Vec<String
 }
 
 pub(super) struct Scene {
-    directory: tempfile::TempDir,
+    pub(super) directory: tempfile::TempDir,
     pub(super) machine: Machine,
     gate: Gate,
     mode: Arc<AtomicU8>,

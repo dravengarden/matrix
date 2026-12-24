@@ -4821,20 +4821,27 @@ Every read goes through `Store::transcript` (`store/transcripts.rs`), which find
 out for each session where its rows are. A mark in the main Store, written before
 the commit that moves a session, closes the old rows: without the ledger the
 session is unavailable. [transcript-reads.md](transcript-reads.md) lists the
-queries that still go to `events` directly. A session that uses or used
-`claude-code` does not move in this release; `copy` and `finish` refuse it.
+queries that still go to `events` directly. A release names the Providers that it
+may move, now only `codex`. A session that uses or used `claude-code`,
+`matrix-pi-anthropic` or `claude-deepseek` is refused by name, before anything is
+written, also when a release lists them by mistake.
 
 - Verified-by: `test:components/store/src/transcript/tests/import.rs::no_session_moves_before_older_releases_are_refused`
 - Verified-by: `test:components/store/src/transcript/tests/reads.rs::a_moved_session_is_never_read_from_its_old_rows`
 - Verified-by: `test:components/store/src/transcript/tests/reads.rs::a_failed_move_keeps_the_session_readable`
 - Verified-by: `test:components/store/src/transcript/tests/lineage.rs::a_fork_of_a_moved_session_shows_the_same_beginning`
-- Verified-by: `test:components/store/src/transcript/tests/reads.rs::a_session_that_used_claude_code_does_not_move`
+- Verified-by: `test:components/store/src/transcript/tests/reads.rs::a_session_that_used_an_anthropic_account_does_not_move`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/live_move.rs::sessions_on_anthropic_accounts_are_refused_by_name`
+- Verified-by: `test:components/store/src/transcript/tests/rehearsal.rs::the_rehearsal_takes_codex_only_and_finds_no_difference`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start.rs::a_controller_start_finds_a_transcript_in_the_ledger`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start.rs::a_controller_start_finds_a_transcript_that_came_back`
 - Verified-by: `test:components/store/src/transcript/tests/purges.rs::a_crash_at_any_step_is_finished_by_the_next_pass`
 - Verified-by: `test:components/store/src/transcript/tests/purges.rs::a_missing_session_without_a_purge_keeps_its_rows`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/broken.rs::a_session_that_a_restart_holds_again_can_be_given_up`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/broken.rs::a_session_that_the_ledger_lost_can_be_given_up`
+
+The operating plan of the first moves and the known limits are in
+[transcript-reads.md](transcript-reads.md#the-first-moves).
 
 **Still open in this track:**
 

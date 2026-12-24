@@ -12,6 +12,7 @@ const OTHER: &str = "other";
 /// Every column that names a session with open work. If one goes from here, a
 /// session with such work moves, and its actor knows nothing of the work.
 const WORK: &[(&str, &str)] = &[
+    ("approval_notices", "parent_session_id"),
     ("background_command_notices", "parent_session_id"),
     ("background_commands", "session_id"),
     ("managed_agent_calls", "child_session_id"),
@@ -119,6 +120,13 @@ fn ended(told: &str) -> Vec<(&'static str, String)> {
             workflow(S, "completed", "confirmed") + &notice("workflow_notices", told),
         ),
         ("peer_notice", notice("peer_notices", told)),
+        (
+            "approval_notice",
+            gone(
+                approval("p", S, "decided", "decided"),
+                &notice("approval_notices", told),
+            ),
+        ),
     ]
 }
 
@@ -146,11 +154,11 @@ async fn each_kind_of_open_work_refuses_by_its_name() {
         ),
         (
             "subagent",
-            subagent("s", S, OTHER, "working", "unconfirmed"),
+            subagent("s", S, OTHER, "running", "unconfirmed"),
         ),
         (
             "subagent",
-            subagent("s", OTHER, S, "working", "unconfirmed"),
+            subagent("s", OTHER, S, "running", "unconfirmed"),
         ),
         ("swarm", swarm("w", S, "active")),
         (
@@ -173,14 +181,6 @@ async fn each_kind_of_open_work_refuses_by_its_name() {
         main.sql(&change).await;
         let found = refusals(&main.read().await);
         assert_eq!(found, [Refusal::Work(kind.to_owned())], "{change}");
-    }
-    // The view does not know of these.
-    let decided = approval("p", S, "decided", "decided");
-    for (state, wanted) in [("enqueued", &["notice"][..]), ("consumed", &[])] {
-        let main = main().await;
-        let change = format!("{decided};{}", notice("approval_notices", state));
-        main.sql(&change).await;
-        assert_eq!(main.refused().await, wanted, "{state}");
     }
 }
 

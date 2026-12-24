@@ -26,7 +26,7 @@ pub mod back;
 pub mod build;
 pub mod moves;
 #[cfg(test)]
-mod rehearsal;
+pub mod rehearsal;
 #[cfg(test)]
 mod tests;
 

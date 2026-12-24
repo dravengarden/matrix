@@ -82,10 +82,10 @@ impl PersistenceLifetime {
         self.lock = Some(Arc::new(lock));
     }
 
-    /// As in a release that moves transcripts.
+    /// As in a release that reads moved transcripts and moves none.
     #[cfg(test)]
-    pub(super) fn move_transcripts(&mut self) {
-        self.may_move = true;
+    pub(super) fn move_nothing(&mut self) {
+        self.may_move = false;
     }
 
     /// As in a release that runs the actors of sessions.
@@ -98,6 +98,17 @@ impl PersistenceLifetime {
     #[must_use]
     pub const fn runs_session_actors(&self) -> bool {
         self.runs_session_actors
+    }
+
+    /// The newest ledger format that this release reads. Outside of tests that
+    /// is `READER`: only a release that reads `SESSIONS` runs the actors.
+    pub(super) const fn ledger_reader(&self) -> u32 {
+        use crate::ledger_format::{READER, SESSIONS};
+        if self.runs_session_actors && READER < SESSIONS {
+            SESSIONS
+        } else {
+            READER
+        }
     }
 
     pub fn store_shutdown(&self) -> watch::Receiver<bool> {
