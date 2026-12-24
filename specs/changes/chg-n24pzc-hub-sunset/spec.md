@@ -4359,6 +4359,11 @@ usage reading, neither by the poller nor by a person's Refresh, and no due reset
 - Every other state is read as before, also a blocked account with a native login.
   A reset that a person confirms by hand is not stopped either. Neither was part
   of the decision.
+- A due automatic reset also waits while the account is blocked, refused from its
+  location, refused for an unknown reason or in need of attention, by the same
+  rules. The usage view says so (`reset_notice`). It does not wait for a rate limit,
+  which is what a reset is for. An account has at most one schedule, so its release
+  sends at most one, under the usual spacing of the Provider.
 
 #### Moving auth
 
