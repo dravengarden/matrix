@@ -273,7 +273,7 @@ async fn postgres_every_kind_of_row_is_imported() {
 }
 
 /// The tables of a real Store that the import reads.
-const TABLES: [&str; 9] = [
+pub(super) const TABLES: [&str; 9] = [
     "session_folders",
     "draft_document_owners",
     "draft_documents",

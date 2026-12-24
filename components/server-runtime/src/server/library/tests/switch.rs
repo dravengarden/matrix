@@ -1,8 +1,9 @@
 //! The move that a person asks for and the next start carries out, through the
 //! start of the Controller itself.
-use std::os::unix::process::ExitStatusExt as _;
+use std::{collections::BTreeMap, os::unix::process::ExitStatusExt as _};
 
 use super::{
+    import::{TABLES, library},
     startup::args,
     trash::{alice, trash_today, twins},
     *,
@@ -18,7 +19,11 @@ use crate::{
     store::{
         DomainPlace::{self, Home, Main},
         draft_documents::{DraftArchiveOptions, DraftChange, DraftKind, DraftMutation},
-        library::switch::{Asked, Counts, LATER_RELEASE, Step},
+        library::{
+            import::Library,
+            marks::{self, Mark},
+            switch::{Asked, Counts, LATER_RELEASE, Step},
+        },
         preferences::faults::failing_at,
     },
 };
@@ -435,4 +440,217 @@ async fn a_failed_step_leaves_one_side_that_serves_this_start() {
         server.flushed().await;
         server.stop().await;
     }
+}
+
+/// Of the sessions, only ID, folder and the two times are real.
+fn fill(dir: &Path, copy: &str) {
+    let db = Connection::open(dir.join("main.sqlite")).unwrap();
+    db.execute("ATTACH ? AS real", [copy]).unwrap();
+    db.execute_batch(
+        "BEGIN;
+         INSERT INTO main.machines(id,display_name,connection_mode,platform,architecture)
+             VALUES ('local','Local','outbound_wss','linux','x86_64');
+         INSERT INTO main.sessions(id,provider,machine_id,cwd,title,origin,status,next_seq,
+                 folder_id,trashed_at_ms,created_at_ms,updated_at_ms)
+             SELECT id,'codex','local','/tmp','t','web','exited',0,
+                 folder_id,trashed_at_ms,created_at_ms,created_at_ms FROM real.sessions;",
+    )
+    .unwrap();
+    for table in TABLES.iter().chain(&["folder_trash_only_receipts"]) {
+        let mut columns = db
+            .prepare("SELECT name FROM pragma_table_info(?,'real')")
+            .unwrap();
+        let columns = columns.query_map([table], |row| row.get::<_, String>(0));
+        let columns: Vec<_> = columns.unwrap().map(Result::unwrap).collect();
+        assert!(!columns.is_empty(), "{table} is not in the copy");
+        let columns = columns.join(",");
+        let copied = db.execute(
+            &format!("INSERT INTO main.{table}({columns}) SELECT {columns} FROM real.{table}"),
+            [],
+        );
+        assert!(copied.is_ok(), "a row was not copied");
+    }
+    db.execute_batch("COMMIT").unwrap();
+}
+
+/// Trash marks of the main Store.
+fn main_marks(dir: &Path) -> BTreeMap<String, i64> {
+    let query = "SELECT id,CAST(trashed_at_ms AS TEXT) FROM sessions
+        WHERE trashed_at_ms IS NOT NULL AND deleted_at_ms IS NULL";
+    rows(&dir.join("main.sqlite"), query)
+        .into_iter()
+        .map(|row| (row[0].clone(), row[1].parse().unwrap()))
+        .collect()
+}
+
+async fn in_ledger(server: &Controller) -> (Library, BTreeMap<String, Mark>) {
+    let ledger = server.home.service.ledger().await.unwrap();
+    (
+        ledger.read(library).unwrap(),
+        ledger.read(marks::read).unwrap(),
+    )
+}
+
+fn copy_files(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let (path, to) = (entry.path(), to.join(entry.file_name()));
+        if entry.file_type().unwrap().is_dir() {
+            copy_files(&path, &to);
+        } else {
+            std::fs::copy(path, to).unwrap();
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a private copy of real rows"]
+async fn real_rows_move_there_and_back_by_a_start() {
+    let copy = std::env::var(COPY).expect(COPY);
+    let root = PathBuf::from(std::env::var_os(DIR).expect(DIR));
+    Box::pin(rehearse(&copy, &root, 5)).await;
+}
+
+/// The same with made-up rows, so that it is not first tried on real ones.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_rehearsal_finds_made_up_rows_equal() {
+    let (source, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    seeded(source.path()).await;
+    let copy = source.path().join("main.sqlite");
+    Box::pin(rehearse(copy.to_str().unwrap(), root.path(), 1)).await;
+}
+
+/// Prints counts and times only. The rows can be private, so no assertion may
+/// show them.
+async fn rehearse(copy: &str, root: &Path, rounds: usize) {
+    let asked_there = root.join("there");
+    std::fs::create_dir(&asked_there).unwrap();
+    drop(store(&asked_there).await);
+    fill(&asked_there, copy);
+    floor_of(&asked_there, ledger_format::LIBRARY);
+    let begun = Instant::now();
+    let server = start(&asked_there).await;
+    println!("first start {} ms", begun.elapsed().as_millis());
+    let source = server.store.main_library().await.unwrap();
+    let trashed = main_marks(&asked_there);
+    server.stop().await;
+    for n in 0..3 {
+        let begun = Instant::now();
+        let server = start(&asked_there).await;
+        println!("plain start {n}: {} ms", begun.elapsed().as_millis());
+        server.stop().await;
+    }
+    let server = start(&asked_there).await;
+    let begun = Instant::now();
+    assert!(server.ask(Home).await.is_ok(), "the question was refused");
+    println!("asked in {} ms", begun.elapsed().as_millis());
+    println!("counts {}", json!(server.asked().await.counts));
+    server.stop().await;
+
+    let equal = async |dir: &Path, server: &Controller| {
+        if server.store.library_place().await == Main {
+            let main = server.store.main_library().await.unwrap();
+            assert!(main == source, "a row differs in the main Store");
+            let (left, marks) = in_ledger(server).await;
+            assert!(left == Library::default(), "the ledger was not cleared");
+            assert!(marks.is_empty(), "a mark is left in the ledger");
+        } else {
+            let (ledger, marks) = in_ledger(server).await;
+            assert!(ledger == source, "a row differs in the ledger");
+            assert!(marks.values().all(|mark| !mark.kept), "a session is kept");
+            let marks: BTreeMap<_, _> = marks.into_iter().map(|(id, m)| (id, m.at_ms)).collect();
+            assert!(marks == trashed, "a Trash mark differs in the ledger");
+        }
+        assert!(main_marks(dir) == trashed, "a Trash mark differs");
+        let folders = server.store.load_session_folders().await.unwrap().len();
+        assert!(folders == source.folders.folders.len(), "a folder is lost");
+    };
+    let asked_back = root.join("back");
+    for n in 0..rounds {
+        let dir = root.join(format!("round-{n}"));
+        copy_files(&asked_there, &dir);
+        for to in [Home, Main] {
+            let begun = Instant::now();
+            let server = start(&dir).await;
+            let whole = begun.elapsed().as_millis();
+            let asked = server.asked().await;
+            assert!(asked.step == Step::Done, "the move was refused");
+            assert!(server.store.library_place().await == to, "not there");
+            println!(
+                "round {n} to {to:?}: move {} ms, start {whole} ms",
+                asked.took_ms.unwrap()
+            );
+            equal(&dir, &server).await;
+            if to == Home {
+                assert!(server.ask(Main).await.is_ok(), "the way back was refused");
+            }
+            server.stop().await;
+            if to == Home && n == 0 {
+                copy_files(&dir, &asked_back);
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    println!("equal there and back");
+
+    let there = THERE.map(|(point, arrived)| (Home, &asked_there, point, arrived));
+    let back = BACK.map(|(point, arrived)| (Main, &asked_back, point, arrived));
+    for (to, from, point, arrived) in there.into_iter().chain(back) {
+        let dir = root.join("killed");
+        copy_files(from, &dir);
+        kill(&dir, point);
+        let begun = Instant::now();
+        let server = start(&dir).await;
+        let whole = begun.elapsed().as_millis();
+        assert!(
+            (server.store.library_place().await == to) == arrived,
+            "the wrong side after a kill"
+        );
+        equal(&dir, &server).await;
+        if !arrived {
+            assert!(server.ask(to).await.is_ok(), "asking again was refused");
+        }
+        server.stop().await;
+        let server = start(&dir).await;
+        assert!(server.store.library_place().await == to, "not there");
+        equal(&dir, &server).await;
+        server.stop().await;
+        println!("killed to {to:?} {point}: next start {whole} ms, equal");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // The main Store from another time: some are out of the Trash there.
+    main_store(
+        &asked_back,
+        "DELETE FROM agent_api_operations WHERE operation_id='library.asked';
+         UPDATE sessions SET trashed_at_ms=NULL
+             WHERE id IN (SELECT id FROM sessions WHERE trashed_at_ms IS NOT NULL ORDER BY id
+                 LIMIT (SELECT (count(*)+2)/3 FROM sessions WHERE trashed_at_ms IS NOT NULL));",
+    );
+    let out = trashed.len() - main_marks(&asked_back).len();
+    let server = start(&asked_back).await;
+    let (_, marks) = in_ledger(&server).await;
+    let kept = marks.values().filter(|mark| mark.kept).count();
+    assert!(out > 0 && kept == out, "not all are kept");
+    assert!(
+        main_marks(&asked_back) == trashed,
+        "a mark was not repaired"
+    );
+    println!(
+        "marks {}, taken out {out}, repaired and kept {kept}",
+        marks.len()
+    );
+    // They stay kept on the way back.
+    assert!(server.ask(Main).await.is_ok(), "the way back was refused");
+    server.stop().await;
+    let server = start(&asked_back).await;
+    assert!(server.store.library_place().await == Main, "not there");
+    let shown = server.hub.session_list().into_iter();
+    assert!(
+        shown.filter(|meta| meta.trash_kept).count() == kept,
+        "a session is no longer kept"
+    );
+    println!("kept after the way back {kept}");
+    server.stop().await;
 }

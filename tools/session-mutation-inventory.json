@@ -1101,6 +1101,7 @@
   "components/server-runtime/src/server/startup_restore.rs": {
     "call:apply_session_experiment_assignments": 1,
     "call:freeze_lineage_prefix": 3,
+    "call:move_asked_library": 1,
     "call:observe_origin": 1,
     "call:restore_agent_advance_reservations": 1,
     "call:restore_continuations": 1,
@@ -1711,6 +1712,11 @@
     "call:set_mark": 5,
     "call:update_session_placement": 1,
     "ordering:folders": 2
+  },
+  "components/store/src/store/library/switch.rs": {
+    "call:move_before_start": 1,
+    "call:move_contents_as": 1,
+    "call:set_mark": 1
   },
   "components/store/src/store/library/trash.rs": {
     "call:release_sessions": 1,
