@@ -12,7 +12,12 @@ use super::{
     StorageBackend, Store,
 };
 
+mod admin;
+pub mod drill;
+pub mod file;
+pub mod place;
 pub(super) mod postgres;
+pub(super) mod push;
 pub(super) mod sqlite;
 
 impl Store {
@@ -21,7 +26,7 @@ impl Store {
     /// # Errors
     /// Returns when the id is not 32-hex, the username is taken, or the insert fails.
     pub async fn insert_user(&self, user: &ProductUser) -> Result<()> {
-        dispatch_storage!(self, insert_user(user))
+        self.add_user(user).await
     }
 
     /// Load a product user by id.
@@ -29,7 +34,7 @@ impl Store {
     /// # Errors
     /// Returns when the query fails.
     pub async fn user_by_id(&self, id: &str) -> Result<Option<ProductUser>> {
-        dispatch_storage!(self, user_by_id(id))
+        dispatch_auth!(self, user_by_id(id))
     }
 
     /// Load a product user by normalized username.
@@ -37,7 +42,7 @@ impl Store {
     /// # Errors
     /// Returns when the query fails.
     pub async fn user_by_username(&self, username: &str) -> Result<Option<ProductUser>> {
-        dispatch_storage!(self, user_by_username(username))
+        dispatch_auth!(self, user_by_username(username))
     }
 
     /// List product users ordered by username.
@@ -45,7 +50,7 @@ impl Store {
     /// # Errors
     /// Returns when the query fails.
     pub async fn list_users(&self) -> Result<Vec<ProductUser>> {
-        dispatch_storage!(self, list_users())
+        dispatch_auth!(self, list_users())
     }
 
     /// Replace the stored password hash and revoke every existing login,
@@ -59,7 +64,8 @@ impl Store {
         password_algo: &str,
         password_hash: &str,
     ) -> Result<()> {
-        dispatch_storage!(self, update_user_password(id, password_algo, password_hash))
+        let _ended = self.ending_sign_ins().await;
+        dispatch_auth!(self, update_user_password(id, password_algo, password_hash))
     }
 
     /// Set or clear `disabled_at` and bump `updated_at`.
@@ -67,7 +73,8 @@ impl Store {
     /// # Errors
     /// Returns when the user is missing or the update fails.
     pub async fn set_user_disabled_at(&self, id: &str, disabled_at_ms: Option<i64>) -> Result<()> {
-        dispatch_storage!(self, set_user_disabled_at(id, disabled_at_ms))
+        let _ended = self.ending_sign_ins().await;
+        dispatch_auth!(self, set_user_disabled_at(id, disabled_at_ms))
     }
 
     /// Persist a hashed login session.
@@ -75,7 +82,7 @@ impl Store {
     /// # Errors
     /// Returns when the user is missing or the insert fails.
     pub async fn insert_user_session(&self, session: &ProductUserSession) -> Result<()> {
-        dispatch_storage!(self, insert_user_session(session))
+        dispatch_auth!(self, insert_user_session(session))
     }
 
     /// Atomically admit a new browser/native session under the configured
@@ -89,7 +96,8 @@ impl Store {
         enforce: bool,
         newest_wins: bool,
     ) -> Result<ProductSessionAdmission> {
-        dispatch_storage!(
+        let _ended = self.ending_sign_ins().await;
+        dispatch_auth!(
             self,
             admit_user_session(session, limit, enforce, newest_wins)
         )
@@ -100,7 +108,8 @@ impl Store {
     /// # Errors
     /// Returns when the delete fails.
     pub async fn delete_user_session(&self, token_hash: &str) -> Result<()> {
-        dispatch_storage!(self, delete_user_session(token_hash))
+        let _ended = self.ending_sign_ins().await;
+        dispatch_auth!(self, delete_user_session(token_hash))
     }
 
     /// Delete every login session for a product user.
@@ -108,7 +117,8 @@ impl Store {
     /// # Errors
     /// Returns when the delete fails.
     pub async fn delete_user_sessions_for_user(&self, user_id: &str) -> Result<u64> {
-        dispatch_storage!(self, delete_user_sessions_for_user(user_id))
+        let _ended = self.ending_sign_ins().await;
+        dispatch_auth!(self, delete_user_sessions_for_user(user_id))
     }
 
     /// List live login sessions for one product user, newest activity first.
@@ -117,7 +127,7 @@ impl Store {
         user_id: &str,
         now_ms: i64,
     ) -> Result<Vec<ProductUserSession>> {
-        dispatch_storage!(self, list_user_sessions_for_user(user_id, now_ms))
+        dispatch_auth!(self, list_user_sessions_for_user(user_id, now_ms))
     }
 
     /// Revoke one stable login-session identity owned by the caller.
@@ -128,7 +138,8 @@ impl Store {
         reason: &str,
         now_ms: i64,
     ) -> Result<u64> {
-        dispatch_storage!(
+        let _ended = self.ending_sign_ins().await;
+        dispatch_auth!(
             self,
             revoke_user_session_for_user(user_id, session_id, reason, now_ms)
         )
@@ -144,7 +155,8 @@ impl Store {
         reason: &str,
         now_ms: i64,
     ) -> Result<u64> {
-        dispatch_storage!(
+        let _ended = self.ending_sign_ins().await;
+        dispatch_auth!(
             self,
             revoke_user_sessions_for_provider(user_id, provider_id, reason, now_ms)
         )
@@ -163,7 +175,8 @@ impl Store {
         token_expires_at_ms: i64,
         now_ms: i64,
     ) -> Result<OidcBackchannelLogout> {
-        dispatch_storage!(
+        let _ended = self.ending_sign_ins().await;
+        dispatch_auth!(
             self,
             apply_oidc_backchannel_logout(
                 provider_id,
@@ -183,7 +196,8 @@ impl Store {
         previous_token_hash: &str,
         session: &ProductUserSession,
     ) -> Result<()> {
-        dispatch_storage!(self, replace_user_session(previous_token_hash, session))
+        let _ended = self.ending_sign_ins().await;
+        dispatch_auth!(self, replace_user_session(previous_token_hash, session))
     }
 
     /// Replace one cookie session atomically after a successful Passkey assertion.
@@ -192,17 +206,19 @@ impl Store {
         previous_token_hash: &str,
         session: &ProductUserSession,
     ) -> Result<()> {
-        dispatch_storage!(self, rotate_user_session(previous_token_hash, session))
+        let _ended = self.ending_sign_ins().await;
+        dispatch_auth!(self, rotate_user_session(previous_token_hash, session))
     }
 
     /// Coarsely record real browser activity without writing on every input event.
     pub async fn touch_user_session_activity(&self, token_hash: &str, now_ms: i64) -> Result<u64> {
-        dispatch_storage!(self, touch_user_session_activity(token_hash, now_ms))
+        dispatch_auth!(self, touch_user_session_activity(token_hash, now_ms))
     }
 
     /// Shorten any extended sessions when Passkey refresh is disabled or removed.
     pub async fn cap_user_session_expiry(&self, user_id: &str, expires_at_ms: i64) -> Result<u64> {
-        dispatch_storage!(self, cap_user_session_expiry(user_id, expires_at_ms))
+        let _ended = self.ending_sign_ins().await;
+        dispatch_auth!(self, cap_user_session_expiry(user_id, expires_at_ms))
     }
 
     /// Claim or renew one logical interactive-client lease. Admission is
@@ -213,7 +229,7 @@ impl Store {
         &self,
         claim: &ActiveClientClaim,
     ) -> Result<ActiveClientAdmission> {
-        dispatch_storage!(self, claim_active_client(claim))
+        dispatch_auth!(self, claim_active_client(claim))
     }
 
     /// Extend a live lease only when its fencing token still matches.
@@ -224,7 +240,7 @@ impl Store {
         now_ms: i64,
         lease_ms: i64,
     ) -> Result<bool> {
-        dispatch_storage!(
+        dispatch_auth!(
             self,
             heartbeat_active_client(client_id, fencing_token, now_ms, lease_ms)
         )
@@ -233,7 +249,7 @@ impl Store {
     /// Release a live lease using fencing, then reserve the freed slot for the
     /// next fair waiter. Returns whether this caller owned the lease.
     pub async fn release_active_client(&self, release: &ActiveClientRelease<'_>) -> Result<bool> {
-        dispatch_storage!(self, release_active_client(release))
+        dispatch_auth!(self, release_active_client(release))
     }
 
     /// Release one of this account's live logical clients. The user predicate
@@ -244,7 +260,7 @@ impl Store {
         user_id: &str,
         release: &ActiveClientRelease<'_>,
     ) -> Result<bool> {
-        dispatch_storage!(self, release_active_client_for_user(user_id, release))
+        dispatch_auth!(self, release_active_client_for_user(user_id, release))
     }
 
     /// List this account's live logical clients for account/security UI.
@@ -253,7 +269,7 @@ impl Store {
         user_id: &str,
         now_ms: i64,
     ) -> Result<Vec<ActiveClientLease>> {
-        dispatch_storage!(self, list_active_clients_for_user(user_id, now_ms))
+        dispatch_auth!(self, list_active_clients_for_user(user_id, now_ms))
     }
 
     /// Revoke every API token for a product user.
@@ -261,7 +277,7 @@ impl Store {
     /// # Errors
     /// Returns when the update fails.
     pub async fn revoke_user_api_tokens_for_user(&self, user_id: &str) -> Result<u64> {
-        dispatch_storage!(self, revoke_user_api_tokens_for_user(user_id))
+        dispatch_auth!(self, revoke_user_api_tokens_for_user(user_id))
     }
 
     /// Persist the security audit record for one short-lived, sender-bound
@@ -275,7 +291,7 @@ impl Store {
         expires_at_ms: i64,
         now_ms: i64,
     ) -> Result<()> {
-        dispatch_storage!(
+        dispatch_auth!(
             self,
             record_automation_credential_issued(
                 user_id,
@@ -293,7 +309,7 @@ impl Store {
     /// # Errors
     /// Returns when the user is missing, the hash is taken, or the insert fails.
     pub async fn insert_user_api_token(&self, token: &ProductApiToken) -> Result<()> {
-        dispatch_storage!(self, insert_user_api_token(token))
+        dispatch_auth!(self, insert_user_api_token(token))
     }
 
     /// Load a personal access token by stored token hash.
@@ -304,7 +320,7 @@ impl Store {
         &self,
         token_hash: &str,
     ) -> Result<Option<ProductApiToken>> {
-        dispatch_storage!(self, user_api_token_by_hash(token_hash))
+        dispatch_auth!(self, user_api_token_by_hash(token_hash))
     }
 
     /// List a user's own unrevoked personal access tokens.
@@ -315,7 +331,7 @@ impl Store {
         &self,
         user_id: &str,
     ) -> Result<Vec<ProductApiToken>> {
-        dispatch_storage!(self, list_user_api_tokens_for_user(user_id))
+        dispatch_auth!(self, list_user_api_tokens_for_user(user_id))
     }
 
     /// Revoke one of a user's own tokens. Other users' ids are a no-op.
@@ -327,7 +343,7 @@ impl Store {
         user_id: &str,
         token_id: &str,
     ) -> Result<u64> {
-        dispatch_storage!(self, revoke_user_api_token_for_user(user_id, token_id))
+        dispatch_auth!(self, revoke_user_api_token_for_user(user_id, token_id))
     }
 
     /// Stamp `last_used_at` at most once per ten minutes.
@@ -335,7 +351,7 @@ impl Store {
     /// # Errors
     /// Returns when the update fails.
     pub async fn touch_user_api_token_last_used(&self, token_id: &str, now_ms: i64) -> Result<u64> {
-        dispatch_storage!(self, touch_user_api_token_last_used(token_id, now_ms))
+        dispatch_auth!(self, touch_user_api_token_last_used(token_id, now_ms))
     }
 
     /// Atomically persist a browser-approved device and its first refresh token.
@@ -344,7 +360,7 @@ impl Store {
         device: &ProductDevice,
         refresh: &ProductDeviceRefreshToken,
     ) -> Result<()> {
-        dispatch_storage!(self, insert_user_device(device, refresh))
+        dispatch_auth!(self, insert_user_device(device, refresh))
     }
 
     /// Atomically admit a new authorized CLI/ACP client. Existing clients are
@@ -357,12 +373,12 @@ impl Store {
         limit: u32,
         enforce: bool,
     ) -> Result<ProductDeviceAdmission> {
-        dispatch_storage!(self, admit_user_device(device, refresh, limit, enforce))
+        dispatch_auth!(self, admit_user_device(device, refresh, limit, enforce))
     }
 
     /// List a user's active device sessions without returning credential hashes.
     pub async fn list_user_devices_for_user(&self, user_id: &str) -> Result<Vec<ProductDevice>> {
-        dispatch_storage!(self, list_user_devices_for_user(user_id))
+        dispatch_auth!(self, list_user_devices_for_user(user_id))
     }
 
     /// Resolve a refresh token to its device and rotation record.
@@ -370,7 +386,7 @@ impl Store {
         &self,
         token_hash: &str,
     ) -> Result<Option<(ProductDevice, ProductDeviceRefreshToken)>> {
-        dispatch_storage!(self, user_device_refresh_by_hash(token_hash))
+        dispatch_auth!(self, user_device_refresh_by_hash(token_hash))
     }
 
     /// Consume one refresh token and insert its replacement in one transaction.
@@ -380,7 +396,7 @@ impl Store {
         refresh: &ProductDeviceRefreshToken,
         now_ms: i64,
     ) -> Result<bool> {
-        dispatch_storage!(
+        dispatch_auth!(
             self,
             rotate_user_device_refresh(previous_token_hash, refresh, now_ms)
         )
@@ -393,7 +409,7 @@ impl Store {
         device_id: &str,
         now_ms: i64,
     ) -> Result<u64> {
-        dispatch_storage!(
+        dispatch_auth!(
             self,
             revoke_user_device_for_user(user_id, device_id, now_ms)
         )
@@ -401,17 +417,17 @@ impl Store {
 
     /// Revoke a device after refresh-token replay is detected.
     pub async fn revoke_user_device(&self, device_id: &str, now_ms: i64) -> Result<u64> {
-        dispatch_storage!(self, revoke_user_device(device_id, now_ms))
+        dispatch_auth!(self, revoke_user_device(device_id, now_ms))
     }
 
     /// Revoke every device session for a disabled product user.
     pub async fn revoke_user_devices_for_user(&self, user_id: &str, now_ms: i64) -> Result<u64> {
-        dispatch_storage!(self, revoke_user_devices_for_user(user_id, now_ms))
+        dispatch_auth!(self, revoke_user_devices_for_user(user_id, now_ms))
     }
 
     /// Coarsely update device activity without writing on every API request.
     pub async fn touch_user_device_last_used(&self, device_id: &str, now_ms: i64) -> Result<u64> {
-        dispatch_storage!(self, touch_user_device_last_used(device_id, now_ms))
+        dispatch_auth!(self, touch_user_device_last_used(device_id, now_ms))
     }
 
     pub async fn list_user_passkeys(
@@ -421,14 +437,14 @@ impl Store {
         if let Some(namespace) = self.passkey_storage.get() {
             return crate::core_passkeys::list_user(namespace, user_id).await;
         }
-        dispatch_storage!(self, list_user_passkeys(user_id))
+        dispatch_auth!(self, list_user_passkeys(user_id))
     }
 
     pub async fn insert_user_passkey(&self, passkey: &crate::passkey::UserPasskey) -> Result<()> {
         if let Some(namespace) = self.passkey_storage.get() {
             return crate::core_passkeys::insert_user(namespace, passkey).await;
         }
-        dispatch_storage!(self, insert_user_passkey(passkey))
+        dispatch_auth!(self, insert_user_passkey(passkey))
     }
 
     pub async fn delete_user_passkey(&self, user_id: &str, passkey_id: &str) -> Result<u64> {
@@ -436,11 +452,11 @@ impl Store {
             let affected =
                 crate::core_passkeys::delete_user(namespace, user_id, passkey_id).await?;
             if affected == 1 && crate::core_passkeys::count_user(namespace, user_id).await? == 0 {
-                dispatch_storage!(self, clear_user_passkey_reauth(user_id))?;
+                dispatch_auth!(self, clear_user_passkey_reauth(user_id))?;
             }
             return Ok(affected);
         }
-        dispatch_storage!(self, delete_user_passkey(user_id, passkey_id))
+        dispatch_auth!(self, delete_user_passkey(user_id, passkey_id))
     }
 
     pub async fn update_user_passkey(
@@ -460,7 +476,7 @@ impl Store {
             )
             .await;
         }
-        dispatch_storage!(
+        dispatch_auth!(
             self,
             update_user_passkey(user_id, passkey_id, passkey_json, now_ms)
         )
@@ -470,7 +486,7 @@ impl Store {
         &self,
         user_id: &str,
     ) -> Result<Option<crate::passkey::PasskeyPolicy>> {
-        let mut policy = dispatch_storage!(self, user_passkey_policy(user_id))?;
+        let mut policy = dispatch_auth!(self, user_passkey_policy(user_id))?;
         if let (Some(namespace), Some(policy)) = (self.passkey_storage.get(), policy.as_mut()) {
             policy.passkey_count = crate::core_passkeys::count_user(namespace, user_id).await?;
         }
@@ -494,12 +510,12 @@ impl Store {
                     "user not found or no Passkey is registered"
                 );
             }
-            return dispatch_storage!(
+            return dispatch_auth!(
                 self,
                 set_user_passkey_reauth_flags(user_id, enabled, reauth_after_ms)
             );
         }
-        dispatch_storage!(
+        dispatch_auth!(
             self,
             set_user_passkey_reauth(user_id, enabled, reauth_after_ms)
         )
@@ -512,7 +528,7 @@ impl Store {
         if let Some(namespace) = self.passkey_storage.get() {
             return crate::core_passkeys::upsert_ceremony(namespace, ceremony).await;
         }
-        dispatch_storage!(self, upsert_external_passkey_ceremony(ceremony))
+        dispatch_auth!(self, upsert_external_passkey_ceremony(ceremony))
     }
 
     pub async fn external_passkey_ceremony(
@@ -523,11 +539,11 @@ impl Store {
         if let Some(namespace) = self.passkey_storage.get() {
             return crate::core_passkeys::ceremony(namespace, transaction_hash, now_ms).await;
         }
-        dispatch_storage!(self, external_passkey_ceremony(transaction_hash, now_ms))
+        dispatch_auth!(self, external_passkey_ceremony(transaction_hash, now_ms))
     }
 
     pub async fn touch_user_last_step_up(&self, user_id: &str, now_ms: i64) -> Result<()> {
-        dispatch_storage!(self, touch_user_last_step_up(user_id, now_ms))
+        dispatch_auth!(self, touch_user_last_step_up(user_id, now_ms))
     }
 
     pub async fn list_admin_passkeys(
@@ -537,21 +553,21 @@ impl Store {
         if let Some(namespace) = self.passkey_storage.get() {
             return crate::core_passkeys::list_admin(namespace, account).await;
         }
-        dispatch_storage!(self, list_admin_passkeys(account))
+        dispatch_auth!(self, list_admin_passkeys(account))
     }
 
     pub async fn insert_admin_passkey(&self, passkey: &crate::passkey::UserPasskey) -> Result<()> {
         if let Some(namespace) = self.passkey_storage.get() {
             return crate::core_passkeys::insert_admin(namespace, passkey).await;
         }
-        dispatch_storage!(self, insert_admin_passkey(passkey))
+        dispatch_auth!(self, insert_admin_passkey(passkey))
     }
 
     pub async fn delete_admin_passkey(&self, account: &str, passkey_id: &str) -> Result<u64> {
         if let Some(namespace) = self.passkey_storage.get() {
             return crate::core_passkeys::delete_admin(namespace, account, passkey_id).await;
         }
-        dispatch_storage!(self, delete_admin_passkey(account, passkey_id))
+        dispatch_auth!(self, delete_admin_passkey(account, passkey_id))
     }
 
     pub async fn update_admin_passkey(
@@ -571,7 +587,7 @@ impl Store {
             )
             .await;
         }
-        dispatch_storage!(
+        dispatch_auth!(
             self,
             update_admin_passkey(account, passkey_id, passkey_json, now_ms)
         )
@@ -581,19 +597,22 @@ impl Store {
         if let Some(namespace) = self.passkey_storage.get() {
             return crate::core_passkeys::count_admin(namespace, account).await;
         }
-        dispatch_storage!(self, count_admin_passkeys(account))
+        dispatch_auth!(self, count_admin_passkeys(account))
     }
 
     pub async fn export_passkey_snapshot(&self) -> Result<PasskeySnapshot> {
-        dispatch_storage!(self, export_passkey_snapshot())
+        dispatch_auth!(self, export_passkey_snapshot())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    const ALLOWED: [&str; 27] = [
+    const ALLOWED: [&str; 29] = [
         // Core passkeys, their own source.
         "components/store/src/core_passkeys.rs",
+        // The move into a file of its own.
+        "components/store/src/store/auth/file.rs",
+        "components/store/src/store/auth/place.rs",
         "components/store/src/store/auth/postgres/clients.rs",
         "components/store/src/store/auth/postgres/devices.rs",
         "components/store/src/store/auth/postgres/passkeys.rs",

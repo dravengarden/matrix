@@ -1643,8 +1643,27 @@
     "call:write_agent": 1
   },
   "components/store/src/store/auth.rs": {
+    "call:add_user": 1,
     "call:delete_user": 1,
     "call:insert_user": 1
+  },
+  "components/store/src/store/auth/admin.rs": {
+    "sql:update:settings": 1
+  },
+  "components/store/src/store/auth/drill.rs": {
+    "call:observe_origin": 1
+  },
+  "components/store/src/store/auth/file.rs": {
+    "call:write_auth_mark": 4
+  },
+  "components/store/src/store/auth/place.rs": {
+    "call:delete_user": 3,
+    "call:insert_user": 2
+  },
+  "components/store/src/store/auth/push.rs": {
+    "call:apply_push": 2,
+    "call:push_documents": 1,
+    "call:record_audit": 1
   },
   "components/store/src/store/background_commands/queries.rs": {
     "call:enqueue_notice_tx": 1,
@@ -1771,9 +1790,9 @@
     "sql:update:session_experiment_assignments": 1
   },
   "components/store/src/store/experiments/ledger_users.rs": {
-    "call:delete_main_user": 2,
     "call:finish_deletions": 2,
-    "call:note_deletion": 1
+    "call:note_deletion": 1,
+    "call:remove_user": 2
   },
   "components/store/src/store/experiments/queries.rs": {
     "sql:insert_into:session_experiment_assignments": 1,
@@ -1822,6 +1841,11 @@
   },
   "components/store/src/store/library/documents/transfers.rs": {
     "ordering:folders": 1
+  },
+  "components/store/src/store/library/erase.rs": {
+    "sql:delete_from:draft_document_history": 1,
+    "sql:delete_from:draft_document_trash_meta": 1,
+    "sql:delete_from:draft_documents": 1
   },
   "components/store/src/store/library/fence.rs": {
     "call:put_library_back": 1,
@@ -1985,7 +2009,7 @@
     "call:rollback_parity": 1
   },
   "components/store/src/store/portolan.rs": {
-    "call:upsert_automation_push_settings": 1,
+    "call:push_documents": 1,
     "sql:update:provider_account_registries": 1
   },
   "components/store/src/store/portolan/defaults.rs": {
@@ -2160,6 +2184,10 @@
     "sql:insert_into:settings": 2,
     "sql:update:sessions": 4,
     "sql:update:settings": 2
+  },
+  "components/store/src/store/push_subscriptions.rs": {
+    "call:apply_push": 1,
+    "call:apply_push_settings": 1
   },
   "components/store/src/store/restore/benchmark.rs": {
     "call:insert_session": 1,

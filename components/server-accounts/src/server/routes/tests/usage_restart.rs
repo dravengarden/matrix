@@ -4,7 +4,7 @@
 //! The production poller and reset timer run against a fake Machine. A restart
 //! is a new process state over a copy of the usage files, as a killed process
 //! leaves them. Time passes by ageing the times in those files.
-use super::usage::signed_in;
+use super::usage::signed_in_as;
 use super::*;
 use crate::account_controls::AccountState;
 use crate::machine_protocol::{MACHINE_PROTOCOL_VERSION, MachineCommand, MachineEvent};
@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 mod reset_timer;
+mod several;
 
 const MINUTE: i64 = 60_000;
 const MACHINE: &str = "ovh";
@@ -81,6 +82,8 @@ struct Requests {
     resets: usize,
     /// The request ID of each reset, as the Provider sees it.
     reset_ids: Vec<String>,
+    /// When each collection and each reset (`true`) was asked for.
+    starts: Vec<(i64, bool)>,
     silent: bool,
     /// The account has no reset to spend.
     no_grants: bool,
@@ -92,12 +95,18 @@ struct Scene {
     root: tempfile::TempDir,
     state: Arc<AccountsState>,
     account: ProviderAccountId,
+    /// With [`Self::account`].
+    accounts: Vec<ProviderAccountId>,
     requests: Arc<parking_lot::Mutex<Requests>>,
     restarts: usize,
 }
 
 impl Scene {
     async fn new() -> Self {
+        Self::with_accounts(&["usage"]).await
+    }
+
+    async fn with_accounts(names: &[&str]) -> Self {
         let root = tempfile::tempdir().unwrap();
         let (state, store) = restricted_state(root.path(), &["claude-code=ovh".into()]).await;
         store
@@ -107,7 +116,7 @@ impl Scene {
             )
             .await
             .unwrap();
-        let account = signed_in(&state).await;
+        let accounts = signed_in_as(&state, names).await;
         let requests = Arc::new(parking_lot::Mutex::new(Requests::default()));
         let (tx, mut commands) = tokio::sync::mpsc::unbounded_channel();
         let connection = state.machine_control.install(
@@ -125,6 +134,7 @@ impl Scene {
                 let (request_id, payload) = match command {
                     MachineCommand::CollectNativeUsage { request_id, .. } => {
                         seen.collections += 1;
+                        seen.starts.push((now_ms(), false));
                         seen.collected_at_ms = now_ms();
                         let status = if seen.no_grants { "used" } else { "available" };
                         let credits = json!({"credits":[{"id":"grant:1","status":status}]});
@@ -140,6 +150,7 @@ impl Scene {
                         ..
                     } => {
                         seen.resets += 1;
+                        seen.starts.push((now_ms(), true));
                         seen.reset_ids.push(request.idempotency_key);
                         refused = seen.refuses;
                         (request_id, json!({"outcome":"reset","credit_id":"grant:1"}))
@@ -165,7 +176,8 @@ impl Scene {
         let mut scene = Self {
             state: process(&state, root.path()),
             root,
-            account,
+            account: accounts[0].clone(),
+            accounts,
             requests,
             restarts: 0,
         };

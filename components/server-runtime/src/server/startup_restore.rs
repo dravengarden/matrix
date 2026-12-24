@@ -520,6 +520,9 @@ pub async fn open_persistence(
         super::startup_phases::done("main_store_origin");
         store.migrate().await.context("running migrations")?;
         super::startup_phases::done("migrations");
+        // Before anything asks for a user. If the sign-ins are lost, the start goes
+        // on: health and logs can be read, and every request with one is refused.
+        store.locate_auth().await.context("locating the sign-ins")?;
         ledger::locate_transcripts(args, &store).await?;
         ledger::settle_session_marks(args, &store).await?;
         ledger::locate_moved(args, &store).await?;
