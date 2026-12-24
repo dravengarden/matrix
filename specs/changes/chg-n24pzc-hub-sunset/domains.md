@@ -427,6 +427,7 @@ They are not among the four: their own `locate` and `connect` find them in the m
 Store.
 
 - Verified-by: `test:components/server-runtime/src/server/home_domains/tests.rs::every_mix_of_places_is_served_over_restarts`
+- Verified-by: `test:components/server-runtime/src/server/home_domains/tests/startup.rs::a_controller_start_finds_each_domain_where_it_is`
 - Verified-by: `test:components/server-runtime/src/server/home_domains/tests.rs::only_what_this_release_writes_can_move`
 - Verified-by: `test:components/server-runtime/src/server/home_domains/tests.rs::a_caller_who_goes_away_does_not_cut_a_move`
 - Verified-by: `test:components/server-runtime/src/server/home_domains/tests.rs::a_stop_during_a_move_is_settled_by_the_next_start`
@@ -683,6 +684,45 @@ new, so nothing is sent twice. If only the answer cannot be stored, the operatio
 **Restoring a backup.** Take the main Store and the Home from the same complete set. A
 main Store with the mark and a Home from before the move is `lost`: every request that
 needs a receipt is refused until the right ledger is back.
+
+## Switching the experiments
+
+The last of the three, in a release of its own with `WRITES` 2 to 5 (`writer` 5). The
+steps are those of [the placement](#switching-the-placement). This section holds only
+what differs.
+
+**Before the release.** The receipts are in the ledger, were seen there after a restart,
+and that release is accepted. It and the bootstrap release must read 5. The activation
+raises the floor from 4 to 5.
+
+**What moves.** The definitions, revisions, proposals, audit log and snapshots. The
+assignments stay with their sessions in the main Store, and so does a copy of the
+definitions that each later change updates.
+
+**No experiment may run.** Otherwise the command answers HTTP 409 with its ID. The
+move itself could cope, but nothing should be assigned while a person compares.
+
+| Read | Before | After |
+| --- | --- | --- |
+| `$M home-domains` | `floor` 5, `writes` `[2, 3, 4, 5]`, experiments `main` with `may_move` true | experiments `home`, the others unchanged |
+| `core_experiments_moved` in the ledger, read-only | No such table | One row: the number of experiments, and the last ID of the audit log |
+| Mark in the main Store: `agent_api_operations` with owner `matrix.moved` and operation `experiments` | No row | `request_hash` is `moved` |
+| `SELECT reader FROM ledger_use` | 4 | 5, or higher if a later format is in use |
+| The experiments in the app | | As before |
+
+**Command**, and the way back at any time:
+
+    $M home-domains --domain experiments --to home
+    $M home-domains --domain experiments --to main
+
+The way back takes along every change made since. It does not ask whether an experiment
+runs.
+
+**If the ledger cannot be read** after the move, the start goes on, and sessions are
+created as before from the copy. Reading or changing an experiment is refused until the
+ledger can be read again.
+
+- Verified-by: `test:components/store/src/store/experiments/ledger_tests.rs::nothing_moves_before_the_host_allows_it_or_while_an_experiment_runs`
 
 ## Switching the catalog
 
