@@ -413,6 +413,7 @@ another release writes it. The numbers are in `components/store/src/ledger_forma
 | Provisional | `TASKS` | Background commands and browsers | 9 |
 | Provisional | `CALLS` | Calls and their approvals | 9 |
 | Provisional | `WORKFLOWS` | Workflows | 9 |
+| Provisional | `PINS` | Pinned documents and their snapshots | 7 |
 
 Reader N reads every format up to N, so a kind gets its number only when its reader
 ships: the one after `READER`, which rises with it. Until then it has a provisional
@@ -2051,8 +2052,8 @@ the row. The triage is in the digest's own file.
 
 ### Moving widgets and pinned documents
 
-Design only. They look alike and are not: a widget belongs to a transcript, a
-pinned document to a user.
+They look alike and are not: a widget belongs to a transcript, a pinned document
+to a user. Slices 1 to 5 are built and not in use; the rest is design.
 
 **Widgets go with their session.** Rows of 2026-12-23: 12 widgets with 18 kB, 4
 clears, no interactions and no HTML versions.
@@ -2075,15 +2076,16 @@ the interactions are rows of that commit, HTML versions are Objects. The
 snapshots, at most 24 active pins per session, and a snapshot goes when no pin
 names it. Every write already takes a lock on the owner.
 
-- Rows `core_pins_documents`; each snapshot, up to 4 MB, is an Object that its
-  document holds. The Object goes with its last holder, which replaces
-  `gc_snapshots_tx`.
+- Rows `core_pins_documents` and `core_pins_snapshots`. Each text, up to 4 MB, is
+  an Object that its snapshot row holds. The row goes with the last document that
+  names it, as `gc_snapshots_tx` does today.
 - Three questions reach outside: the message a pin points to (`events`, by
   `Store::transcript`), whether the origin session was deleted (`sessions`), and
   the sidebar folder (`library`).
 - Two foreign transactions change pins today: the purge of sessions
   (`purge_session_pins_*`) and the removal of a folder. The purge becomes a command
-  after the deletion, repeated at each start, as for acknowledgements. The folder
+  after the deletion, repeated at each start and sweep, as for acknowledgements
+  (`Store::forget_pins_of_purged_sessions`). The folder
   removal belongs to the operation of `library`, which already treats it as a step
   of its own.
 
@@ -2102,26 +2104,80 @@ names it. Every write already takes a lock on the owner.
 6. Widgets: into the rules of `session`, and into its import. This is part of
    Stage 7 and 8, not a move of its own. **No Claude session before Stage 8.**
 
-Slice 3 waits for the transcript reader (slice 1). Slice 6 waits for the
+**How slice 3 works.** The caller decides first on the committed rows, so that a
+refusal and a change of nothing never reach the ledger. It stages the text as an
+Object and sends the actor only its digest and length. The actor decides again,
+over all documents of the user, and its commit stores the rows and holds the
+Object. The ledger format `PINS` means "pinned documents are in the ledger". No release reads or writes it yet, so the move answers
+`rollback_release_unverified`. `home_domains` moves the documents and brings them
+back like the catalog; the way back refuses a document whose session was purged
+meanwhile and can be repeated.
+
+Requests before the Home is open can read moved documents, and a change is refused
+as unavailable. Without the ledger every method is refused: the rows that a move
+leaves behind never answer.
+
+- Verified-by: `test:components/store/src/store/session_pinned_docs/sequence.rs::the_answers_of_the_pinned_documents_are_unchanged`
+- Verified-by: `test:components/store/src/store/session_pinned_docs/sequence.rs::only_these_files_name_the_tables_of_the_pinned_documents`
+- Verified-by: `test:components/server-runtime/src/server/principal/tests/pins.rs::the_recorded_answers_of_the_pinned_documents_come_from_the_ledger_too`
+- Verified-by: `test:components/server-runtime/src/server/principal/tests/pins.rs::a_move_and_the_way_back_change_no_answer_about_pinned_documents`
+- Verified-by: `test:components/server-runtime/src/server/principal/tests/pins.rs::pins_at_the_same_time_do_not_pass_the_limit`
+- Verified-by: `test:components/server-runtime/src/server/principal/tests/pins.rs::a_late_command_does_not_write_to_a_ledger_without_the_documents`
+- Verified-by: `test:components/server-runtime/src/server/principal/tests/pins.rs::without_the_ledger_no_old_pinned_document_answers`
+
+**How slice 4 works.** Both foreign changes are commands that change nothing when
+they are repeated. A purge that ended before the ledger heard of it is finished by
+the next start or sweep. A folder removal clears the pins first, so a stop leaves
+them at the top level and the folder in place. For `library` the step is
+`clear_sidebar_folder_for_pinned_docs`, once for each removed folder with its
+subfolders, between recording the operation and deciding it, under
+`order_placements`. An error leaves the operation open. That lock stays after the
+switch, and a placement then asks `library` whether the folder accepts it.
+Moving only the folder to the Trash clears after its commit, as today.
+
+- Verified-by: `test:components/server-runtime/src/server/principal/tests/pins.rs::a_purge_that_the_ledger_has_not_heard_of_is_finished_by_the_next_start`
+- Verified-by: `test:components/server-runtime/src/server/principal/tests/pins.rs::a_folder_removal_that_ends_between_its_two_commits_can_be_repeated`
+
+**Widgets, slice 5.** Three random runs record every answer about widgets: what a
+publish, an update and a click get back, also when they were admitted before a
+Clear and arrive after it, the limits, whether a prompt may still be queued, and
+what a start would deliver. The session actor has to give the same answers.
+
+- Verified-by: `test:components/store/src/store/session_widgets/sequence.rs::the_answers_about_widgets_are_unchanged`
+
+Slice 6 waits for the
 session actor. Agents present documents and widgets by tools, and a click sends
 a prompt, so slice 6 also needs the comparison of what Claude observes.
 
 ### Artifacts and cache facts
 
-Who should own what is left. A proposal; nothing is built.
+Who should own what is left. The last two rows are built, the others are a proposal.
 
 | Data | Owner | Why, and what it takes |
 | --- | --- | --- |
 | `artifacts/`, 2,400 files with 467 MB | The CAS. Each reference is held by the row that names it: transcript, managed call, widget, archived lineage | Today a sweep reads every payload to find what is still named. With holders the sweep ends. Three steps: new images go to the CAS while `/api/artifacts/<name>` reads both places; the import of each domain takes its images along; the directory goes with the last domain. The name is a hash of the content, so URLs in old transcripts stay valid. Owner of the first step: the transcript track, which writes nearly all of them |
 | `turn_cache_facts` | Evals, projected from the transcript | As in `transcript-reads.md` |
-| `turn_cache_backfill_state`, 1 row | Nobody. It ends | The cursor of the projection replaces it. Not imported: a new projection starts from the beginning |
+| `turn_cache_backfill_state`, 1 row | Nobody. It has ended | Every start began the reconciliation again, so the cursor is in memory. The table stays for older releases, and nothing reads or writes it |
 | `session_cache_events`, 74,000 rows with 49 MB, 30 days | Evals | Observations of requests, in no transaction with anything else. They already pass through a queue that may drop them, and no decision reads them. So they belong in `evals.sqlite`, not in the Home ledger, where they would be its largest table after the transcripts. The report for the cache heartbeat reads them there. Rows of the last 30 days are copied once |
 
-`next_session_number` looks for used session numbers in both `turn_cache_facts`
-and `session_cache_events`. It has to stop, or ask Evals, before they leave.
+**`session_cache_events` in `evals.sqlite`.** The table has the same columns and
+keys there. On PostgreSQL the facts of Evals are in the main database, so
+nothing changes. After each start the collector copies, in the background, the
+rows of the last 30 days from the main database, and rows that are already there stay as they
+are. Until that has succeeded there is no answer: a report with missing events
+would be wrong, so it is an error, and the next use tries again. New events are
+written only to `evals.sqlite`. The old rows expire in the main database, and
+its table stays.
 
-Moving `session_cache_events` needs no ledger format. An older release would
-see a gap in the heartbeat report until the rows it writes itself fill it.
+It needs no ledger format. An older release sees a gap in the heartbeat report
+until the rows it writes itself fill it. The next start of a newer release
+copies those rows.
+
+The search for used session ids, `retained_session_ids` and
+`next_session_number`, asks both places.
+
+- Verified-by: `test:components/store/src/store/cache_events/tests.rs::the_cache_events_of_an_older_release_are_in_the_report`
+- Verified-by: `test:components/store/src/store/cache_events/tests.rs::a_copy_that_fails_is_no_report_with_missing_events`
 
 ### Moving the translation cache
 

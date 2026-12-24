@@ -221,6 +221,9 @@ const TABLES: &[&str] = &[
     "p10_profile_bindings",
 ];
 
+/// The main database keeps this table as well. Its rows are copied there, and
+/// the first start takes them over.
+const CACHE_EVENTS: &str = "session_cache_events";
 const EVAL_LEDGER_TABLES: &[&str] = &[
     "eval_facts",
     "eval_digests",
@@ -749,7 +752,7 @@ async fn copy_snapshot(
     )?;
     require_tables(
         &sqlite_tables(evals).await?,
-        EVAL_LEDGER_TABLES.iter().copied(),
+        EVAL_LEDGER_TABLES.iter().copied().chain([CACHE_EVENTS]),
         "evals.sqlite",
     )?;
 
@@ -1613,7 +1616,7 @@ mod tests {
                 .unwrap();
                 require_tables(
                     &sqlite_tables(&mut evals).await.unwrap(),
-                    EVAL_LEDGER_TABLES.iter().copied(),
+                    EVAL_LEDGER_TABLES.iter().copied().chain([CACHE_EVENTS]),
                     "evals.sqlite",
                 )
                 .unwrap();
