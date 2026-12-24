@@ -1231,7 +1231,13 @@ fn a_program_that_sends_a_queued_automatic_prompt_now_does_not_pass_the_hold() {
     let first = decide(&state, send("b", Origin::Automation)).unwrap();
     assert_eq!(sends(&first), 1);
     assert_eq!(first.state.restart.as_ref().unwrap().cmid, "c-b");
-    let state = decide(&first.state, Command::Delivered { epoch: 1 });
+    let state = decide(
+        &first.state,
+        Command::Delivered {
+            epoch: 1,
+            from_seq: None,
+        },
+    );
     let mut state = state.unwrap().state;
     for to in [Status::Starting, Status::Crashed] {
         let status = Command::StatusChanged {
@@ -1272,7 +1278,13 @@ fn a_program_that_retries_an_automatic_prompt_does_not_pass_the_hold() {
     let first = decide(&state, retry("a", Kind::Timer, Origin::Automation)).unwrap();
     assert_eq!(sends(&first), 1);
     assert_eq!(first.state.restart.as_ref().unwrap().cmid, "c-a");
-    let mut state = decide(&first.state, Command::Delivered { epoch: 1 });
+    let mut state = decide(
+        &first.state,
+        Command::Delivered {
+            epoch: 1,
+            from_seq: None,
+        },
+    );
     for to in [Status::Starting, Status::Crashed] {
         let status = Command::StatusChanged {
             to,

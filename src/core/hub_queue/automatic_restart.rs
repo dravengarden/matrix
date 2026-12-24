@@ -144,6 +144,10 @@ impl Hub {
         if caller.is_person() || provider != Some(true) {
             return false;
         }
+        // Only the actor knows whether the one start is used.
+        if self.is_actor_session(session_id) {
+            return true;
+        }
         let queued = |id: Option<String>| {
             let (queue, _) = self.queue_and_drafts(session_id, |_| true)?;
             let mut rows = queue.into_iter();

@@ -762,6 +762,62 @@ async fn a_repeated_command_has_one_effect() {
     desk.host.shutdown().await.unwrap();
 }
 
+/// The prompt was shown as `cmid`, and then the session failed.
+async fn fails_after(desk: &mut Desk, cmid: &str) {
+    let epoch = desk.state().sent.unwrap().epoch;
+    let from_seq = None;
+    desk.worker(Rule::Delivered { epoch, from_seq }).await;
+    let update = json!({"sessionUpdate": "user_message_chunk",
+        "content": {"type": "text", "text": "wake"}});
+    let event = crate::core::Event::Update { update };
+    let hub = desk.hub().clone();
+    hub.push_tagged(ACTOR, event, Some(cmid.into()));
+    for (shown, to) in [
+        (Status::Starting, RuleStatus::Starting),
+        (Status::Crashed, RuleStatus::Crashed),
+    ] {
+        hub.set_status(ACTOR, shown, None);
+        let reason = crate::matrix_session_rules::stop::Reason::Other;
+        let by_restart = false;
+        desk.worker(Rule::StatusChanged {
+            to,
+            reason,
+            by_restart,
+        })
+        .await;
+    }
+}
+
+/// The one start is used then, so its retry stays out whatever was shown last.
+#[tokio::test]
+async fn a_program_retries_an_automatic_prompt_of_an_actor_once() {
+    let mut desk = Desk::new("claude-code").await;
+    let (program, retry) = (RequestCaller::Automation, json!({"type": "retry_turn"}));
+    assert!(desk.ask(ACTOR, &submit("a")).await);
+    fails_after(&mut desk, "__wakeup-1").await;
+    assert!(desk.ask_as(ACTOR, &program, &retry).await);
+    let state = desk.state();
+    let sent = state.sent.unwrap().item.cmid.unwrap();
+    assert_eq!(state.restart.unwrap().cmid, sent);
+
+    for shown in [sent.as_str(), "of the program"] {
+        if desk.state().sent.is_some() {
+            fails_after(&mut desk, shown).await;
+        } else {
+            let update = json!({"sessionUpdate": "user_message_chunk",
+                "content": {"type": "text", "text": "mine"}});
+            let event = crate::core::Event::Update { update };
+            (desk.hub()).push_tagged(ACTOR, event, Some(shown.into()));
+        }
+        let before = desk.state();
+        desk.ask_as(ACTOR, &program, &retry).await;
+        assert_eq!(desk.state(), before, "{shown}");
+        assert!(desk.ids(ACTOR, "queue").is_empty());
+        assert_eq!(desk.scalar("SELECT count(*) FROM effects"), 2);
+    }
+    desk.host.shutdown().await.unwrap();
+}
+
 /// The account takes no prompt now. The dispatcher gives the prompt back, and it
 /// waits first in the queue with the request of the person.
 #[tokio::test]
