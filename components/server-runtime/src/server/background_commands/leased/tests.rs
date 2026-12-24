@@ -218,10 +218,11 @@ impl Case {
                 .await
         );
         let state = &desk.fixture.state;
-        let mark = json!({"state": "moved", "generation": 1});
-        let key = format!("session_ledger:session:{ACTOR}");
         let store = state.store.as_ref().unwrap();
-        store.put_setting(&key, &mark).await.unwrap();
+        store.fence_session_for_test(ACTOR).await.unwrap();
+        let moved = "UPDATE settings SET value='{\"state\":\"moved\",\"generation\":1}' \
+                     WHERE substr(key, 1, 15)='session_ledger:'";
+        store.execute_for_test(moved).await.unwrap();
         let machine = Machine::connect(state, says);
         Self { desk, machine }
     }
@@ -427,6 +428,26 @@ async fn an_end_waits_while_the_session_is_held_or_moves() {
         assert_eq!(case.queued().len(), 1);
         assert_eq!(case.notice(&id).await, kept);
     }
+}
+
+/// The start cannot read the ledger, so nobody knows whose session it is.
+#[tokio::test]
+async fn nobody_starts_or_tells_anything_while_every_session_is_held() {
+    let case = Case::new(Says::Started).await;
+    let id = case.running().await.command_id;
+    let hub = &case.state().hub;
+    hub.hold_every_session("the ledger is gone".into());
+    case.ends(&id).await;
+    case.next_process().await;
+    assert!(case.queued().is_empty());
+    let kept = Some((NoticeDeliveryState::Enqueued, None));
+    assert_eq!(case.notice(&id).await, kept);
+    for session in [ACTOR, HUB] {
+        assert_eq!(hub.work_owner(session), WorkOwner::Nobody);
+        let refused = start_command(case.state(), params(session, "another")).await;
+        assert!(refused.is_err(), "{refused:?}");
+    }
+    assert_eq!(case.machine.starts(), 1);
 }
 
 #[tokio::test]
