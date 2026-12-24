@@ -121,14 +121,17 @@ impl Store {
         dispatch_storage!(self, upsert_runtime_incident(incident))
     }
 
+    /// End the active incidents of the session that began before its event
+    /// `seq`. The event can come again, and a crash after it is still open.
     pub async fn recover_runtime_incident(
         &self,
         session_id: &str,
+        seq: u64,
         recovered_at_ms: i64,
         outcome: &str,
     ) -> Result<u64> {
         let place = self.stay::<SignalTables>().await?;
-        self.recover_incident_at(&place, session_id, recovered_at_ms, outcome)
+        self.recover_incident_at(&place, session_id, seq, recovered_at_ms, outcome)
             .await
     }
 
@@ -136,15 +139,17 @@ impl Store {
         &self,
         place: &Stay<'_>,
         session_id: &str,
+        seq: u64,
         recovered_at_ms: i64,
         outcome: &str,
     ) -> Result<u64> {
+        let seq = i64::try_from(seq).context("the sequence of a recovery")?;
         if let Some(home) = place.home() {
-            return ledger::recover(home, session_id, recovered_at_ms, outcome).await;
+            return ledger::recover(home, session_id, seq, recovered_at_ms, outcome).await;
         }
         dispatch_storage!(
             self,
-            recover_runtime_incident(session_id, recovered_at_ms, outcome)
+            recover_runtime_incident(session_id, seq, recovered_at_ms, outcome)
         )
     }
 
@@ -250,6 +255,7 @@ impl PostgresStorage {
     pub(super) async fn recover_runtime_incident(
         &self,
         session_id: &str,
+        seq: i64,
         recovered_at_ms: i64,
         outcome: &str,
     ) -> Result<u64> {
@@ -257,11 +263,13 @@ impl PostgresStorage {
             "UPDATE runtime_incidents SET state = 'recovered', \
              recovered_at = to_timestamp($2::double precision / 1000), \
              recovery_outcome = $3, updated_at = now() WHERE session_id = $1 \
-               AND source = 'controller' AND state = 'active'",
+               AND source = 'controller' AND state = 'active' \
+               AND COALESCE((detail->>'lifecycle_seq')::bigint, -1) < $4",
         )
         .bind(session_id)
         .bind(recovered_at_ms)
         .bind(outcome)
+        .bind(seq)
         .execute(&self.pool)
         .await
         .with_context(|| format!("recover runtime incident for {session_id}"))?;
@@ -367,18 +375,21 @@ impl SqliteStorage {
     pub(super) async fn recover_runtime_incident(
         &self,
         session_id: &str,
+        seq: i64,
         recovered_at_ms: i64,
         outcome: &str,
     ) -> Result<u64> {
         let result = sql::query(
             "UPDATE runtime_incidents SET state = 'recovered', recovered_at_ms = ?2, \
              recovery_outcome = ?3, updated_at_ms = ?4 WHERE session_id = ?1 \
-             AND source = 'controller' AND state = 'active'",
+             AND source = 'controller' AND state = 'active' \
+             AND coalesce(json_extract(detail, '$.lifecycle_seq'), -1) < ?5",
         )
         .bind(session_id)
         .bind(recovered_at_ms)
         .bind(outcome)
         .bind(chrono::Utc::now().timestamp_millis())
+        .bind(seq)
         .execute(&self.pool)
         .await
         .with_context(|| format!("recover SQLite runtime incident for {session_id}"))?;

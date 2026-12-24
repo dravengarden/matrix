@@ -265,7 +265,12 @@ pub async fn record_lifecycle_incident(
     };
     if let Some(recovery_outcome) = lifecycle_incident_recovery_outcome(*status) {
         let recovered = store
-            .note_incident_recovery(&envelope.session_id, occurred_at_ms, recovery_outcome)
+            .note_incident_recovery(
+                &envelope.session_id,
+                envelope.seq,
+                occurred_at_ms,
+                recovery_outcome,
+            )
             .await?;
         if recovered > 0 {
             tracing::info!(

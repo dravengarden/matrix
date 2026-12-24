@@ -2045,7 +2045,7 @@ async fn run_storage_contract(store: &Store, session_id: &str) -> Result<()> {
     assert!(store.diagnostic_log_detail(&log_id).await?.is_some());
     assert_eq!(
         store
-            .recover_runtime_incident(session_id, 1_900_000_002_000, "contract complete")
+            .recover_runtime_incident(session_id, 1, 1_900_000_002_000, "contract complete")
             .await?,
         1
     );

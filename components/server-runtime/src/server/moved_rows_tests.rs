@@ -3,6 +3,7 @@ use std::cell::Cell;
 use serde_json::json;
 
 use super::*;
+use crate::agent_model::Status;
 use crate::store::fixtures::{TranscriptHome, session};
 use crate::store::transcripts::Find;
 use crate::transcript_anchors::SUBAGENT_UPDATE;
@@ -179,6 +180,27 @@ async fn a_crash_between_any_two_steps_loses_and_repeats_nothing() {
         assert!(catch_up(&world.store).await.unwrap().is_empty());
         assert_eq!(world.effects().await, whole, "crash before {step:?}");
     }
+}
+
+/// The rows of one commit have one time, so only their order says which crash a
+/// recovery ended.
+#[tokio::test]
+async fn a_repeated_recovery_leaves_a_later_crash_open() {
+    let world = World::new().await;
+    let lifecycle = |seq, status| {
+        let detail = (status == Status::Crashed).then(|| "exit status 1".to_owned());
+        envelope(seq, Event::Lifecycle { status, detail })
+    };
+    let rows = [Status::Crashed, Status::Running, Status::Crashed];
+    let rows = (1..).zip(rows).map(|(seq, status)| lifecycle(seq, status));
+    world.home.append("s", rows.collect()).await;
+    CRASH.set(Some(Step::Settle));
+    apply(&world.store, "s", Seen::Live).await.unwrap_err();
+    CRASH.set(None);
+    let states = ["lifecycle:s:1recovered", "lifecycle:s:3active"];
+    assert_eq!(world.effects().await.2, states);
+    assert!(catch_up(&world.store).await.unwrap().is_empty());
+    assert_eq!(world.effects().await.2, states);
 }
 
 /// The Hub had written an occurrence before the move, or the main Store came

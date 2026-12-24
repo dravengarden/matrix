@@ -324,6 +324,7 @@ pub(super) async fn upsert(
 pub(super) async fn recover(
     home: &Arc<Home>,
     session: &str,
+    seq: i64,
     at_ms: i64,
     outcome: &str,
 ) -> Result<u64> {
@@ -333,8 +334,9 @@ pub(super) async fn recover(
         let recovered = tx.execute(
             "UPDATE core_signal_incidents SET state='recovered',recovered_at_ms=?,
                     recovery_outcome=?,updated_at_ms=?
-                 WHERE session_id=? AND source='controller' AND state='active'",
-            params![at_ms, outcome, now, session],
+                 WHERE session_id=? AND source='controller' AND state='active'
+                     AND coalesce(json_extract(detail,'$.lifecycle_seq'),-1)<?",
+            params![at_ms, outcome, now, session, seq],
         )?;
         Ok(u64::try_from(recovered)?)
     })
