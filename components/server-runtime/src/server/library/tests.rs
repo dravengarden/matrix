@@ -26,6 +26,7 @@ use crate::{
 };
 
 mod actors;
+mod agents;
 mod drafts;
 mod fence;
 mod folder_only;

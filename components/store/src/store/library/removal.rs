@@ -16,6 +16,7 @@ use rusqlite::{OptionalExtension as _, Row, params};
 use serde::{Deserialize, Serialize};
 
 use super::{
+    agents,
     folders::{self, Change, Refused, Written},
     purge::{self, Folders},
     rows::LibraryTables,
@@ -176,7 +177,7 @@ impl Facts {
             .optional()?;
         Ok(Self {
             tree: folders::read(db)?.tree()?,
-            busy: trash::open_operation(db)?.is_some(),
+            busy: trash::open_operation(db)?.is_some() || agents::open(db)?.is_some(),
             named: named.map(removal).transpose()?,
             open: open(db)?,
         })

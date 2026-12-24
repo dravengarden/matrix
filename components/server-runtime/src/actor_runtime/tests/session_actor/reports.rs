@@ -29,7 +29,7 @@ fn hub(sessions: &[&str]) -> (Hub, mpsc::Receiver<DispatchReq>) {
             provider_account_id: ProviderAccountId::default(),
             provider_auth_generation: None,
             provider_behavior: None,
-            machine_id: "hawk".into(),
+            machine_id: "host-a".into(),
             workspace_id: None,
             workspace_name: None,
             workspace_source_path: None,

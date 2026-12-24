@@ -17,6 +17,8 @@ use clap::{Args, Parser, Subcommand};
 pub mod cardea;
 #[cfg(feature = "full")]
 pub mod model_audit;
+#[cfg(feature = "full")]
+pub mod transcript_check;
 
 #[derive(Parser)]
 #[command(
@@ -129,6 +131,13 @@ pub enum Command {
         #[command(subcommand)]
         command: model_audit::Command,
     },
+    /// Print, as JSON, which transcripts could move to the Home ledger, and why
+    /// the others could not.
+    ///
+    /// Reads the database and the Home ledger beside a serving Controller. It
+    /// moves nothing, takes no write lock, creates and migrates nothing.
+    #[cfg(feature = "full")]
+    TranscriptCheck(transcript_check::TranscriptCheckArgs),
     /// Register this computer with a Matrix instance.
     ///
     /// Create a one-time code in the web UI first, then run:
@@ -428,6 +437,8 @@ impl Cli {
             Command::StoreCopy(args) => run_store_copy(args).await,
             #[cfg(feature = "full")]
             Command::ModelAudit { command } => model_audit::run(command).await,
+            #[cfg(feature = "full")]
+            Command::TranscriptCheck(args) => transcript_check::run(args).await,
             Command::Register(args) => register_computer(args).await,
             Command::Composition {
                 command: CompositionCommand::Check { file },

@@ -18,7 +18,7 @@ use crate::core::Hub;
 use crate::session_folders::SessionFolders;
 use crate::store::Store;
 use crate::store::library::{
-    LibraryCommands,
+    LibraryCommands, agents,
     documents::{self, Began, Beside, Draft, Transfer},
     folder_only::{self, Moved, Receipt},
     folders, purge, removal,
@@ -26,6 +26,7 @@ use crate::store::library::{
     trash::{self, Operation, Phase},
 };
 
+pub mod agent_folders;
 pub mod removals;
 pub mod sessions;
 pub mod transfers;
@@ -64,6 +65,7 @@ pub enum Facts {
         open: Option<Box<Operation>>,
     },
     Removal(Box<removal::Facts>),
+    Agent(Box<agents::Facts>),
     Draft {
         draft: Arc<Draft>,
         facts: Box<documents::Facts>,
@@ -158,6 +160,11 @@ fn single_commit(command: Command, facts: Facts, now: i64) -> Result<(Reply, Opt
                 .map(|change| write(move |tx| removal::write(tx, step.operation(), &change, now)));
             (Reply::Removal(answer), rows)
         }
+        (Command::Agent(step), Facts::Agent(facts)) => {
+            let (answer, rows) = agents::decide(*facts, &step)?;
+            let rows = rows.map(|rows| write(move |tx| agents::write(tx, &step, &rows, now)));
+            (Reply::Agent(answer), rows)
+        }
         _ => bail!("the library read something else"),
     })
 }
@@ -180,6 +187,16 @@ impl RustActor for LibraryActor {
         call: ActorCall<'_>,
         input: &ActorInput<Command>,
     ) -> Result<Facts> {
+        // A move of folders waits for the end of a change of an Agent.
+        if let ActorInput::Command(
+            Command::Folders(_)
+            | Command::Record { .. }
+            | Command::TrashFolderOnly(_)
+            | Command::UndoFolderOnly(_),
+        ) = input
+        {
+            agents::refuse_while_held(db)?;
+        }
         Ok(match input {
             ActorInput::Command(Command::SetOrder { key, .. }) => {
                 Facts::Order(rows::order(db, key)?)
@@ -251,6 +268,9 @@ impl RustActor for LibraryActor {
             },
             ActorInput::Command(Command::Removal(step)) => {
                 Facts::Removal(Box::new(removal::Facts::read(db, step.operation())?))
+            }
+            ActorInput::Command(Command::Agent(step)) => {
+                Facts::Agent(Box::new(agents::Facts::read(db, step)?))
             }
             ActorInput::Command(command) => Facts::Folders {
                 tree: folders::read(db)?.tree()?,
@@ -338,7 +358,8 @@ impl RustActor for LibraryActor {
                 | Command::UndoFolderOnly(_)
                 | Command::PurgeDrafts { .. }
                 | Command::PurgeExpiredDraft { .. }
-                | Command::Removal(_)),
+                | Command::Removal(_)
+                | Command::Agent(_)),
                 facts,
             ) => {
                 let (reply, rows) = single_commit(command, facts, now)?;
