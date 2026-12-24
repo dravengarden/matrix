@@ -166,6 +166,23 @@ async fn with_session(dir: &Path) -> (Store, OpenedHomeAdmission) {
     (store, home)
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn the_way_back_needs_one_connection() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let (store, home) = with_session(dir).await;
+    let doc = store
+        .create_or_update_pinned_doc(OWNERS[0], "one", None, &input("A"), "text", 1)
+        .await
+        .unwrap();
+    let ledger = home.service.ledger().await.unwrap();
+    let taken = fixtures::leave_one_connection(&store).await;
+    store.return_pins(&ledger).await.unwrap();
+    drop(taken);
+    let found = store.get_pinned_doc(OWNERS[0], &doc.id).await.unwrap();
+    assert_eq!(found, Some(doc));
+}
+
 /// Each of them has seen a free slot, and the actor decides.
 #[tokio::test(flavor = "multi_thread")]
 async fn pins_at_the_same_time_do_not_pass_the_limit() {

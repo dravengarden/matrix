@@ -5,6 +5,7 @@ use rusqlite::Connection;
 use super::forks::{World, world};
 use super::lineage::{NEXT, PARENT, edge, rows};
 use crate::actor_ledger::{CoreTx, WriteClass};
+use crate::store::fixtures::leave_one_connection;
 use crate::transcript::purge::forget_some;
 use crate::transcript::sqlite::TranscriptTables;
 
@@ -129,6 +130,20 @@ async fn a_fork_keeps_its_rows_after_the_purge_until_it_goes() {
     assert_eq!(world.forget().await, 1);
     assert_eq!(world.all(), []);
     assert_eq!(world.notes().await, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_fork_and_a_purge_need_one_connection() {
+    let world = world().await;
+    let taken = leave_one_connection(world.store()).await;
+    world.fork(&edge("fork", 9)).await.unwrap();
+    world.purge(PARENT).await;
+    assert_eq!(world.forget().await, 0);
+    assert_eq!(world.shown("fork").await.len(), 9);
+    world.purge("fork").await;
+    assert_eq!(world.forget().await, 1);
+    drop(taken);
+    assert_eq!(world.all(), []);
 }
 
 /// The ledger is older than the fork, so it would not keep the fork's rows.

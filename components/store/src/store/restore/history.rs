@@ -221,6 +221,8 @@ impl Transcript<'_> {
             order: Order::Newest,
             limit: HOT_TAIL,
             bytes: HOT_TAIL_MAX_BYTES,
+            // As the query of the old rows counts them, so the tail begins there.
+            row_bytes: self.session_id.len() + 64,
             ..Find::default()
         };
         let rows = self.find(&newest).await?;

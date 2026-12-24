@@ -1550,8 +1550,10 @@ impl Store {
         dispatch_storage!(self, diagnostic_log_detail(id))
     }
 
+    /// The rows of a moved session count once: those in the ledger.
     pub async fn storage_metrics(&self) -> Result<(i64, i64, i64)> {
-        dispatch_storage!(self, storage_metrics())
+        let (bytes, rows, deleted) = dispatch_storage!(self, storage_metrics())?;
+        Ok((bytes, rows + self.moved_row_difference().await?, deleted))
     }
 
     /// `storage_metrics` for monitoring gauges: concurrent callers share one
