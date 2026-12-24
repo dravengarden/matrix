@@ -26,6 +26,8 @@ pub enum Place {
     First,
     /// The same, and a turn that runs is stopped for it.
     Now,
+    /// First, also through a pause, but a turn that runs goes on.
+    Next,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -278,7 +280,7 @@ impl Client<'_> {
                 new,
                 origin,
                 by,
-                now,
+                now: now || place == Place::Next,
             }
         };
         let text = Some((prompt.text, prompt.content));

@@ -5,9 +5,8 @@
 /// goes back to the Hub for one, and the command runs there. The names are those
 /// of the table "Commands per Provider" of the design. Whoever makes a command
 /// work on the actor removes it here in the same commit.
-pub const RUNS_IN_THE_HUB: &[&str] = &[
-    "move_draft",
-    "drafts.move",
-    "sessions.context_set",
-    "sessions.context_send",
-];
+///
+/// `sessions.context_send` needs the Hub only when a new agent is chosen: then
+/// queue and drafts go to a new session, which is one of the Hub's. A message
+/// with links goes to the actor, see `session_context::dispatch_prepared_context`.
+pub const RUNS_IN_THE_HUB: &[&str] = &["move_draft", "drafts.move", "sessions.context_send"];

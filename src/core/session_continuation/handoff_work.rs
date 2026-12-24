@@ -206,6 +206,27 @@ mod tests {
     }
 
     #[test]
+    fn the_hub_moves_no_queue_to_or_from_a_session_of_an_actor() {
+        use super::super::{CancelHandoffBegin, PendingTransferBegin};
+        use crate::core::ActorView;
+        let person = crate::prompt_origin::RequestCaller::Person;
+        for of_an_actor in ["src", "dst"] {
+            let hub = hub(&["src", "dst"]);
+            for id in ["src", "dst"] {
+                hub.add_draft(id, "x".into(), Vec::new(), None, &person);
+            }
+            hub.show_actor(of_an_actor, Some(ActorView::default()));
+            let moved = hub.begin_transfer_pending_on_replace("src", "dst", None, &person);
+            assert!(matches!(moved, PendingTransferBegin::Ineligible));
+            let moved = hub.begin_restore_drafts_on_cancel_replay("dst", "src", &person);
+            assert!(matches!(moved, PendingTransferBegin::Ineligible));
+            let back = hub.begin_cancel_handoff_with_restore("dst", "src", "c", &[], &person);
+            assert!(matches!(back, CancelHandoffBegin::Refused));
+            hub.show_actor(of_an_actor, None);
+        }
+    }
+
+    #[test]
     fn a_fork_copies_the_drafts_of_an_actor_only_when_it_knows_them() {
         use crate::core::{ActorRow, ActorRows, ActorView};
         let hub = hub(&["src", "dst"]);

@@ -1,6 +1,7 @@
 //! Pure planning, live-delta extraction, and fence state helpers for
 //! cross-session Replace transfer and Cancel Switch restoration.
 use super::{HandoffCancelRestorePlan, PendingTransferPlan};
+use crate::core::Hub;
 use crate::core::{QueuedMessage, Session, hub_managed_calls::NoticeClaims};
 use crate::prompt_origin::DeliveryOrigin;
 use std::collections::HashMap;
@@ -59,6 +60,15 @@ pub struct AdmittedQueuedConsume {
     pub id: String,
     pub text: String,
     pub content: Vec<serde_json::Value>,
+}
+
+impl Hub {
+    /// Whether the Hub cannot move queue and drafts between these two. An actor
+    /// keeps those of its session, and the Hub's rows of it stay empty.
+    pub(super) fn pending_never_moves(&self, from: &str, to: &str) -> bool {
+        let of_an_actor = |session: &str| self.is_actor_session(session);
+        from == to || self.is_managed_child(to) || of_an_actor(from) || of_an_actor(to)
+    }
 }
 
 pub(super) fn sessions_accept_pending_transfer(

@@ -70,6 +70,7 @@ const ON_THE_ACTOR: &[&str] = &[
     "drafts.unschedule",
     "sessions.fork",
     "sessions.duplicate",
+    "sessions.context_set",
 ];
 
 /// The commands of the table, each with its slice.

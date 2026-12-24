@@ -73,6 +73,8 @@ pub(super) struct Waiting {
     pub leaving: bool,
     /// The same, or a turn runs.
     pub in_flight: bool,
+    /// A message is about to end the running turn and takes the next one.
+    pub delivery_held: bool,
 }
 
 /// Something that the actor of this session must hear.
@@ -206,18 +208,21 @@ impl Hub {
                 queued: s.queue.len(),
                 leaving: s.dispatch_pending.is_some(),
                 in_flight: s.in_flight,
+                delivery_held: s.delivery_hold.is_some(),
             },
             Some(None) => Waiting {
                 paused: true,
                 queued: 1,
                 leaving: true,
                 in_flight: true,
+                delivery_held: true,
             },
             Some(Some(view)) => Waiting {
                 paused: view.paused,
                 queued: view.queue.len(),
                 leaving: s.dispatch_pending.is_some() || view.leaving,
                 in_flight: s.in_flight || view.leaving,
+                delivery_held: view.delivery_hold.is_some(),
             },
         }
     }

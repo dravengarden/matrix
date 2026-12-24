@@ -3439,10 +3439,8 @@ impl Hub {
     ) -> Result<ContextEditGuard, String> {
         let sessions = self.inner.sessions.lock();
         let session = sessions.get(id).ok_or("Session unavailable")?;
-        if self.agent_advance_reserved(id)
-            || self.waiting(session).leaving
-            || session.delivery_hold.is_some()
-        {
+        let waiting = self.waiting(session);
+        if self.agent_advance_reserved(id) || waiting.leaving || waiting.delivery_held {
             return Err("Wait for the current submission, or clear the pending context to release queued messages".into());
         }
         if !self.inner.context_edits.lock().insert(id.to_owned()) {

@@ -269,7 +269,7 @@ impl Hub {
         consume: Option<&AdmittedQueuedConsume>,
         caller: &crate::prompt_origin::RequestCaller,
     ) -> PendingTransferBegin {
-        if source == destination || self.is_managed_child(destination) {
+        if self.pending_never_moves(source, destination) {
             return PendingTransferBegin::Ineligible;
         }
         let mover = crate::prompt_origin::DeliveryOrigin::from_caller(caller);
@@ -372,7 +372,7 @@ impl Hub {
         source: &str,
         caller: &crate::prompt_origin::RequestCaller,
     ) -> PendingTransferBegin {
-        if destination == source || self.is_managed_child(source) {
+        if self.pending_never_moves(destination, source) {
             return PendingTransferBegin::Ineligible;
         }
         let mover = crate::prompt_origin::DeliveryOrigin::from_caller(caller);
@@ -583,7 +583,7 @@ impl Hub {
         carried_queue_ids: &[String],
         caller: &crate::prompt_origin::RequestCaller,
     ) -> CancelHandoffBegin {
-        if destination == source || self.is_managed_child(source) {
+        if self.pending_never_moves(destination, source) {
             return CancelHandoffBegin::Refused;
         }
         let mover = crate::prompt_origin::DeliveryOrigin::from_caller(caller);
