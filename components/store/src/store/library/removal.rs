@@ -334,7 +334,7 @@ fn record(
             "Folder is being deleted permanently; try again".into()
         ));
     }
-    let owned = owners
+    let leaving = owners
         .folders()
         .iter()
         .filter(|one| removed.contains(&one.id));
@@ -342,7 +342,7 @@ fn record(
         id: operation.into(),
         phase: "open".into(),
         request,
-        folders: owned
+        folders: leaving
             .map(|one| {
                 let owner = one.owner_user_id.as_deref().unwrap_or("local");
                 (owner.to_owned(), one.id.clone())

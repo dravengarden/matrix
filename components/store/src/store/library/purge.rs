@@ -184,14 +184,12 @@ pub struct Removed {
 impl Folders {
     /// Whether `stored` is this request, with the times filled in.
     pub(super) fn asks_for(&self, stored: &Self) -> bool {
-        let same = |(new, old): (&(String, Option<i64>), &(String, Option<i64>))| {
-            new.0 == old.0 && (new.1.is_none() || new.1 == old.1)
-        };
         self.user == stored.user
             && self.sees_all == stored.sees_all
             && self.occupied == stored.occupied
             && self.folders.len() == stored.folders.len()
-            && self.folders.iter().zip(&stored.folders).all(same)
+            && (self.folders.iter().zip(&stored.folders))
+                .all(|(new, old)| new.0 == old.0 && (new.1.is_none() || new.1 == old.1))
     }
 }
 
