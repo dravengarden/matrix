@@ -71,11 +71,17 @@ async fn run(seed: u64) -> Result<[usize; 3]> {
     }
     for of in ALL {
         let session = format!("session:{of}");
-        session_does_as(&host, &session, "end", Does::Refuse(None)).await?;
+        session_does_as(&host, &session, &format!("end/{of}"), Does::Refuse(None)).await?;
     }
     settle(&host).await?;
     for of in ALL {
-        session_does_as(&host, &format!("session:{of}"), "drain", Does::Drain(1)).await?;
+        session_does_as(
+            &host,
+            &format!("session:{of}"),
+            &format!("drain/{of}"),
+            Does::Drain(1),
+        )
+        .await?;
     }
     settle(&host).await?;
     assert!(host.parked_deliveries(10)?.is_empty(), "seed {seed}");

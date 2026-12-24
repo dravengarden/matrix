@@ -241,7 +241,7 @@ pub struct NoticeActor;
 
 /// The rows that the input is about.
 pub enum Facts {
-    One(Option<Entry>),
+    One(Option<Box<Entry>>),
     Following(Vec<Entry>),
     Watches(watches::Facts),
     None,
@@ -280,12 +280,13 @@ impl RustActor for NoticeActor {
         let session = session(call)?;
         let input = &by_producer(session, input.clone())?;
         if let Some(relay) = replaced::Relay::of(input)? {
-            return Ok(Facts::One(rows::one(db, session, relay.notice())?));
+            let entry = rows::one(db, session, relay.notice())?;
+            return Ok(Facts::One(entry.map(Box::new)));
         }
         if let Some(event) = watches::Event::of(input)? {
             return Ok(Facts::Watches(watches::facts(db, session, &event)?));
         }
-        let one = |notice: &str| Ok(Facts::One(rows::one(db, session, notice)?));
+        let one = |notice: &str| Ok(Facts::One(rows::one(db, session, notice)?.map(Box::new)));
         match input {
             ActorInput::Command(
                 Command::Tell { notice, .. }
@@ -323,7 +324,7 @@ impl RustActor for NoticeActor {
             let Facts::One(entry) = facts else {
                 bail!("missing facts")
             };
-            turn.relayed(relay, entry)?;
+            turn.relayed(relay, entry.map(|entry| *entry))?;
             return turn.end();
         }
         if let Facts::Watches(facts) = facts {
@@ -335,7 +336,7 @@ impl RustActor for NoticeActor {
         }
         match (input, facts) {
             (ActorInput::Command(tell @ Command::Tell { .. }), Facts::One(entry)) => {
-                turn.tell(tell, entry)?;
+                turn.tell(tell, entry.map(|entry| *entry))?;
             }
             (
                 ActorInput::Command(Command::Untell {
@@ -344,9 +345,9 @@ impl RustActor for NoticeActor {
                     because,
                 }),
                 Facts::One(entry),
-            ) => turn.untell(notice, subject, because, entry)?,
+            ) => turn.untell(notice, subject, because, entry.map(|entry| *entry))?,
             (ActorInput::Command(Command::Decide { seen, verdict, .. }), Facts::One(entry)) => {
-                turn.decide(entry.context("unknown notice")?, &seen, verdict)?
+                turn.decide(*entry.context("unknown notice")?, &seen, verdict)?
             }
             (ActorInput::Command(follow @ Command::Follow { .. }), Facts::Following(entries)) => {
                 turn.follow(follow, entries)?;
@@ -373,7 +374,7 @@ impl RustActor for NoticeActor {
             }
             (ActorInput::Delivered(_), Facts::Following(entries)) => turn.pay(&entries)?,
             (ActorInput::Delivered(delivered), Facts::One(entry)) => {
-                turn.delivered(delivered, entry)?;
+                turn.delivered(delivered, entry.map(|entry| *entry))?;
             }
             // A session that is gone needs no lease ended.
             (ActorInput::Delivered(_), _) => {}
@@ -726,7 +727,7 @@ impl<'a> Turn<'a> {
                     let source = source(&entry.id)?;
                     let kept = Kept {
                         text: text.clone(),
-                        source: serde_json::to_value(&source)?,
+                        source: serde_json::to_value(source)?,
                         had: Vec::new(),
                     };
                     let tell = ToSession::Tell {

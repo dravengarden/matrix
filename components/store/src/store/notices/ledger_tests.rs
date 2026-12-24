@@ -137,11 +137,8 @@ async fn settled_notices_move_with_every_column() {
         ids,
         ["call-notice:b", "workflow-notice:w", "session-notice:p"]
     );
-    assert!(
-        host.ledger
-            .read(|db| one(db, "other", "call-notice:b"))
-            .is_err()
-    );
+    let other = host.ledger.read(|db| one(db, "other", "call-notice:b"));
+    assert_eq!(other.unwrap(), None);
 
     // The old rows stay as they are, and a deleted session takes them along.
     assert_eq!(host.writable(), [false, false]);

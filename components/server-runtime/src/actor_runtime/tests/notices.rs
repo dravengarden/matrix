@@ -865,7 +865,7 @@ async fn a_result_is_told_once() -> Result<()> {
                 let told = (texts(own, text), texts(other, text));
                 assert_eq!(told, (1, 0), "seed {seed}: {text} of {}", one.prompt);
             }
-            let work = watches::work("a", &one.target, &one.prompt).id;
+            let work = watches::work("s", &one.target, &one.prompt).id;
             let target = session(&host, &format!("session:{}", one.target));
             assert!(target.ended.contains(&work), "seed {seed}: {}", one.prompt);
             assert!(own.ended.contains(&work), "seed {seed}: {}", one.prompt);
