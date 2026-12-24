@@ -209,8 +209,8 @@ async fn each_open_setting_refuses_by_its_name() {
         ),
         (
             keys::SESSION_DELIVERY_HOLD_PREFIX,
-            json!("op"),
-            "delivery_hold",
+            json!({"operation": "op"}),
+            "setting_value",
         ),
         (
             keys::SESSION_PENDING_UNDELIVERED_NOTICES_PREFIX,

@@ -51,6 +51,8 @@ pub enum Shape {
     Receipts,
     /// Why the head of the queue waits.
     Wait,
+    /// Of a message that ended the turn before it.
+    Operation,
     /// The one start after a failure that nobody asked for.
     Restart,
 }
@@ -81,7 +83,8 @@ pub const SETTINGS: &[(&str, Setting)] = {
         ),
         (
             keys::SESSION_DELIVERY_HOLD_PREFIX,
-            Settled(|value| open(value, Refusal::DeliveryHold)),
+            // The caller asks whether the message that set it is over.
+            Moves(Shape::Operation),
         ),
         (
             keys::SESSION_PENDING_UNDELIVERED_NOTICES_PREFIX,
@@ -288,6 +291,9 @@ impl Shape {
         };
         match self {
             Self::Flag => value.is_boolean(),
+            Self::Operation => value
+                .as_str()
+                .is_some_and(|operation| !operation.is_empty()),
             Self::Ids => all(&Value::is_string),
             Self::Receipts => all(&|entry| {
                 entry.is_string()

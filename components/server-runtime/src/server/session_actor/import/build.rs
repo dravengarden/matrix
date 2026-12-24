@@ -263,6 +263,8 @@ pub fn import(sides: &Sides<'_>, generation: u64, now_ms: i64) -> Result<Import>
             token,
         }),
         editing_epoch: hub.editing_epoch,
+        delivery_hold: setting(stored, keys::SESSION_DELIVERY_HOLD_PREFIX)
+            .and_then(|operation| Some(operation.as_str()?.to_owned())),
         clear_generation: u64::try_from(stored.clear_generation)?,
         ..State::new(identity, hub.rule_status)
     };

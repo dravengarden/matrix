@@ -17,6 +17,7 @@ const SETTINGS: &[&str] = &[
     keys::SESSION_RESOURCE_WAIT_PREFIX,
     keys::SESSION_HELD_SENDS_PREFIX,
     keys::SESSION_REMOVED_PROMPTS_PREFIX,
+    keys::SESSION_DELIVERY_HOLD_PREFIX,
 ];
 
 /// The Hub's side of the comparison before a move.
@@ -112,6 +113,10 @@ impl Hub {
             (paused_output, "output_paused"),
             (!in_ledger, "transcript"),
             (self.has_unsaved_rows(session_id), "unsaved_rows"),
+            (
+                s.delivery_hold != self.restored_delivery_hold(session_id),
+                "delivery_hold",
+            ),
             (self.execution_changing(session_id), "agent_advance"),
             (
                 self.inner.context_edits.lock().contains(session_id),
@@ -174,6 +179,7 @@ impl Hub {
             s.queue.clear();
             s.explicit = hub_queue::ExplicitIntent::default();
             (s.editing, s.editing_token) = (None, None);
+            s.delivery_hold = None;
             // The timers of the actor find them again.
             s.deferred_scheduled_drafts.clear();
             let scheduled = |draft: QueuedMessage| draft.schedule.is_some().then_some(draft.id);
@@ -191,6 +197,7 @@ impl Hub {
         for (prefix, value) in back.settings {
             self.set_setting(format!("{prefix}{session_id}"), value);
         }
+        let hold = self.restored_delivery_hold(session_id);
         let timers: Vec<(String, i64)> = {
             let mut sessions = self.inner.sessions.lock();
             let Some(s) = sessions.get_mut(session_id) else {
@@ -206,6 +213,7 @@ impl Hub {
             }
             s.meta.paused = back.paused;
             s.exit_flags = back.stop;
+            s.delivery_hold = hold;
             let (row, token) = back.editing.unzip();
             (s.editing, s.editing_token) = (row, token.flatten());
             s.editing_epoch = back.editing_epoch;
@@ -257,7 +265,6 @@ fn held(s: &Session) -> Vec<&'static str> {
         (s.output_pause.is_some(), "output_paused"),
         (s.unpersisted_min_seq.is_some(), "transcript"),
         (!s.steer_reservations.is_empty(), "steer"),
-        (s.delivery_hold.is_some(), "delivery_hold"),
         (drafts, "draft_activation"),
         (wakeup, "wakeup"),
     ]
@@ -290,7 +297,7 @@ mod tests {
             "refuses while something is open",
             "trash_pending clear_pending active_turn_id lineage_pins unpersisted_min_seq \
              handoff_fences native_fork_staging cold_tail history_unavailable output_pause \
-             steer_reservations in_flight delivery_hold \
+             steer_reservations in_flight \
              dispatch_pending durable_handoff_head pending_echoes pending_retired_dispatches \
              reserved_recovery_cmids in_flight_dispatch_cmids activating_recovery_drafts \
              pending_wakeup_generation committed_wakeup active_echo",
@@ -298,7 +305,8 @@ mod tests {
         (
             "goes to the actor",
             "queue drafts config_preferences exit_flags dispatched_cmids dispatched_origins \
-             committed_parked_cmids meta log editing editing_token editing_epoch",
+             committed_parked_cmids meta log editing editing_token editing_epoch \
+             delivery_hold",
         ),
         (
             "is found again by the timers, which start on both ways",
@@ -388,6 +396,7 @@ mod tests {
             ("history_unavailable", |s| s.history_unavailable = true),
             ("output_paused", |s| s.output_pause = Some("why")),
             ("transcript", |s| s.unpersisted_min_seq = Some(1)),
+            // The setting does not say so.
             ("delivery_hold", |s| s.delivery_hold = Some("op".to_owned())),
             ("draft_activation", |s| {
                 s.reserved_recovery_cmids.insert("c".to_owned());

@@ -41,7 +41,6 @@ pub fn refusals(state: &State) -> Vec<Refusal> {
         (state.clear.is_some(), "clear_pending"),
         (state.moving, "handoff"),
         (state.fork_staging, "fork_staging"),
-        (state.delivery_hold.is_some(), "delivery_hold"),
         (!state.steered.is_empty(), "steer"),
         (!state.held_drafts.is_empty(), "draft_transfer"),
         (state.has_leases(), "work"),
@@ -160,6 +159,10 @@ pub fn export(sides: &Sides<'_>, now_ms: i64) -> Result<Back> {
         (keys::SESSION_FAILURE_HOLD_PREFIX, flag(state.stop.failed)),
         (keys::SESSION_STOP_ASKED_PREFIX, flag(state.stop_asked)),
         (keys::SESSION_AUTOMATIC_RESTART_PREFIX, restart),
+        (
+            keys::SESSION_DELIVERY_HOLD_PREFIX,
+            json!(state.delivery_hold),
+        ),
         (
             keys::SESSION_RESOURCE_WAIT_PREFIX,
             wait(&state, old(keys::SESSION_RESOURCE_WAIT_PREFIX), now_ms),

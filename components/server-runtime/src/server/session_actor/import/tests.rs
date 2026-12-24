@@ -43,6 +43,7 @@ use crate::{
 };
 
 mod editing;
+mod holds;
 
 const S: &str = "sess-1";
 const SCOPE: &str = "owner/session";
