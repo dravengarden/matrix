@@ -1194,6 +1194,8 @@ fn spawn_background_tasks(
 }
 
 #[cfg(test)]
+mod auth_start_tests;
+#[cfg(test)]
 mod persistence_tests;
 
 fn automation_store(

@@ -4,6 +4,7 @@ use crate::store::observed_sql as sql;
 use anyhow::{Result, ensure};
 
 use super::types::EligiblePushDeliveryTarget;
+use crate::store::push_subscriptions::{PushEdit, PushSettings};
 use crate::store::{PostgresStorage, SqliteStorage};
 
 #[derive(sqlx::FromRow)]
@@ -15,7 +16,7 @@ struct EligibleTargetRow {
 }
 
 macro_rules! automation_push_impl {
-    ($storage:ty, $db:ty, $begin:literal, $for_update:literal) => {
+    ($storage:ty, $db:ty, $for_update:literal) => {
         impl $storage {
             pub(in crate::store::automations) async fn automation_push_targets(
                 &self,
@@ -95,20 +96,21 @@ macro_rules! automation_push_impl {
             /// Atomically update browser-owned Push v2 capability (ONLY when explicitly
             /// advertised by the active service worker) and Automation category preferences
             /// bound to the locked `web_push_subscriptions.subscription_generation`.
-            #[allow(clippy::too_many_arguments)]
-            pub(in crate::store) async fn upsert_automation_push_settings(
-                &self,
-                endpoint_sha256: &str,
-                owner_user_id: &str,
-                advertised_max_payload_version: Option<i64>,
-                completed: Option<bool>,
-                needs_attention: Option<bool>,
-                failed: Option<bool>,
-                now_ms: i64,
+            pub(in crate::store) async fn apply_push_settings(
+                tx: &mut sqlx::Transaction<'_, $db>,
+                settings: &PushSettings<'_>,
                 capture: bool,
-                expected:Option<&crate::store::portolan::NotificationUpdate>,
-            ) -> Result<i64> {
-                let mut tx = sql::labeled_begin(&self.pool, $begin, "automations::upsert_automation_push_settings").await?;
+            ) -> Result<(i64, Vec<PushEdit>)> {
+                let PushSettings {
+                    endpoint: endpoint_sha256,
+                    owner: owner_user_id,
+                    max_payload_version: advertised_max_payload_version,
+                    completed,
+                    needs_attention,
+                    failed,
+                    now_ms,
+                    expected,
+                } = *settings;
                 let sub_sql = format!(
                     "SELECT subscription_generation FROM web_push_subscriptions \
                      WHERE endpoint_sha256 = $1 AND owner_user_id = $2{}",
@@ -117,7 +119,7 @@ macro_rules! automation_push_impl {
                 let generation: i64 = sql::query_scalar(&sub_sql)
                     .bind(endpoint_sha256)
                     .bind(owner_user_id)
-                    .fetch_optional(&mut *tx)
+                    .fetch_optional(&mut **tx)
                     .await?
                     .ok_or_else(|| anyhow::anyhow!("subscription_not_found"))?;
 
@@ -139,13 +141,13 @@ macro_rules! automation_push_impl {
                     .bind(generation)
                     .bind(version)
                     .bind(now_ms)
-                    .execute(&mut *tx)
+                    .execute(&mut **tx)
                     .await?;
                 }
 
                 if let Some(edit)=expected {
                     let current:Option<i64>=sql::query_scalar("SELECT revision FROM automation_notification_prefs WHERE owner_user_id=$1 AND endpoint_sha256=$2 AND binding_id=$3")
-                    .bind(owner_user_id).bind(endpoint_sha256).bind(&edit.binding).fetch_optional(&mut *tx).await?;
+                    .bind(owner_user_id).bind(endpoint_sha256).bind(&edit.binding).fetch_optional(&mut **tx).await?;
                     ensure!(generation==edit.generation && current==Some(edit.expected_revision),"notification_conflict");
                 }
                 let (binding,completed,attention,failed):(String,bool,bool,bool)=sql::query_as(
@@ -161,24 +163,25 @@ macro_rules! automation_push_impl {
                         updated_at_ms=EXCLUDED.updated_at_ms
                      RETURNING binding_id,completed,needs_attention,failed")
                 .bind(endpoint_sha256).bind(owner_user_id).bind(completed).bind(needs_attention).bind(failed).bind(now_ms)
-                .bind(crate::model::short_id::mint_l("notify")).fetch_one(&mut *tx).await?;
+                .bind(crate::model::short_id::mint_l("notify")).fetch_one(&mut **tx).await?;
+                let mut edits = Vec::new();
                 if capture {
                     let projection=serde_json::to_string(&serde_json::json!({"kind":"notifications","id":binding,"version":1,
                       "fields":{"completed":completed,"needs_attention":attention,"failed":failed}}))?;
-                    let op=crate::model::short_id::mint_l("push");
-                    let digest=crate::digest::hex_sha256(projection.as_bytes());
-                    self.append_portolan(&mut tx,crate::store::portolan::Edit{
-                       owner:owner_user_id,operation:expected.map_or(&op,|e|&e.operation),
-                       digest:expected.map_or(digest.as_str(),|e|e.digest.as_str()),agent_session:expected.and_then(|e|e.agent_session.as_deref()),
-                       base:expected.map(|e|e.base),projection,privileged:false
-                    }).await?;
+                    edits.push(PushEdit {
+                        owner: owner_user_id.into(),
+                        operation: expected.map_or_else(|| crate::model::short_id::mint_l("push"), |e| e.operation.clone()),
+                        digest: expected.map_or_else(|| crate::digest::hex_sha256(projection.as_bytes()), |e| e.digest.clone()),
+                        agent_session: expected.and_then(|e| e.agent_session.clone()),
+                        base: expected.map(|e| e.base),
+                        projection,
+                    });
                 }
-                sql::commit(tx).await?;
-                Ok(generation)
+                Ok((generation, edits))
             }
         }
     };
 }
 
-automation_push_impl!(PostgresStorage, sqlx::Postgres, "BEGIN", " FOR UPDATE");
-automation_push_impl!(SqliteStorage, sqlx::Sqlite, "BEGIN IMMEDIATE", "");
+automation_push_impl!(PostgresStorage, sqlx::Postgres, " FOR UPDATE");
+automation_push_impl!(SqliteStorage, sqlx::Sqlite, "");

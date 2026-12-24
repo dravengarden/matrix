@@ -62,6 +62,7 @@ impl<'a> ReadView<'a> {
                 reservations: None,
                 artifacts: db.artifacts.clone(),
                 database_path: None,
+                auth: db.auth.clone(),
                 _observe_lifeline: Some(reader.lifeline.clone()),
             }),
             passkey_storage: Arc::clone(&store.passkey_storage),

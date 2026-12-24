@@ -37,6 +37,23 @@ use chrono::{DateTime, Utc};
 use sqlx::Row as _;
 use sqlx::postgres::{PgPool, PgPoolOptions};
 
+macro_rules! dispatch_storage {
+    ($store:expr, $method:ident($($argument:expr),* $(,)?)) => {
+        match &$store.backend {
+            StorageBackend::Postgres(backend) => backend.$method($($argument),*).await,
+            StorageBackend::Sqlite(backend) => backend.$method($($argument),*).await,
+        }
+    };
+}
+/// The same for the auth rows, which can be in a file of their own.
+macro_rules! dispatch_auth {
+    ($store:expr, $method:ident($($argument:expr),* $(,)?)) => {
+        match $store.auth_rows()? {
+            StorageBackend::Postgres(backend) => backend.$method($($argument),*).await,
+            StorageBackend::Sqlite(backend) => backend.$method($($argument),*).await,
+        }
+    };
+}
 mod observed_sql;
 use observed_sql as sql;
 #[cfg(any(test, feature = "test-support"))]
@@ -1001,15 +1018,10 @@ pub struct ProductDeviceRefreshToken {
     pub revoked_at_ms: Option<i64>,
 }
 
-macro_rules! dispatch_storage {
-    ($store:expr, $method:ident($($argument:expr),* $(,)?)) => {
-        match &$store.backend {
-            StorageBackend::Postgres(backend) => backend.$method($($argument),*).await,
-            StorageBackend::Sqlite(backend) => backend.$method($($argument),*).await,
-        }
-    };
-}
 mod auth;
+pub use auth::drill::move_a_copy;
+pub use auth::file as auth_file;
+pub use auth::place::AuthUnavailable;
 pub mod cardea_v4;
 pub mod library;
 pub mod machines;
@@ -1048,6 +1060,9 @@ impl Store {
         &mut self,
         namespace: &crate::plugin_storage::PluginNamespace,
     ) -> Result<()> {
+        if self.sign_ins_lost() {
+            return Ok(());
+        }
         self.passkey_storage.attach(namespace, self).await
     }
 
@@ -1487,12 +1502,6 @@ impl Store {
 
     pub async fn purge_provider_usage(&self, retention_days: i32) -> Result<u64> {
         dispatch_storage!(self, purge_provider_usage(retention_days))
-    }
-}
-
-impl Store {
-    async fn delete_main_user(&self, id: &str) -> Result<()> {
-        dispatch_storage!(self, delete_user(id))
     }
 }
 
