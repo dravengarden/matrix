@@ -1,7 +1,7 @@
 //! A session on its way into the Trash, out of it, or to its deletion.
 
 use super::super::{Rules, schedule, trash};
-use super::{Event, Kind, Refusal, Release, Turn};
+use super::{Command, Event, Kind, Refusal, Release, Turn};
 
 type Done = Result<(), Refusal>;
 
@@ -13,8 +13,34 @@ impl Turn<'_> {
         Ok(())
     }
 
+    /// What an operation of the library does to the session.
+    pub(super) fn library(&mut self, command: Command) -> Done {
+        match command {
+            Command::Reserve {
+                operation,
+                changing,
+                orchestrated,
+                system,
+                background,
+            } => {
+                let gate = self.s.gate(false);
+                let standing = trash::Standing {
+                    status: self.s.status,
+                    changing: changing || gate.changing(),
+                    orchestrated,
+                    system,
+                    in_flight: !gate.free,
+                    background: background || self.s.has_work(),
+                };
+                self.reserve(operation, standing)
+            }
+            Command::Release { operation, to } => self.release(&operation, to),
+            _ => Ok(()),
+        }
+    }
+
     /// The same operation may ask again, and hears the same.
-    pub(super) fn reserve(&mut self, operation: String, standing: trash::Standing) -> Done {
+    fn reserve(&mut self, operation: String, standing: trash::Standing) -> Done {
         match &self.s.reserved_by {
             Some(by) if *by == operation => return Ok(()),
             Some(_) => return Err(Refusal::Stays(trash::Refusal::Changing)),
@@ -29,7 +55,7 @@ impl Turn<'_> {
 
     /// Repeating it, or a word of an operation that has nothing reserved,
     /// changes nothing.
-    pub(super) fn release(&mut self, operation: &str, to: Release) -> Done {
+    fn release(&mut self, operation: &str, to: Release) -> Done {
         if self.s.reserved_by.as_deref() != Some(operation) {
             return Ok(());
         }

@@ -340,7 +340,7 @@ pub(in crate::server) fn told_notice() -> Command {
         notice: NOTICE.into(),
         text: "done".into(),
         source: NoticeSource::SessionNotice,
-        clear_generation: 0,
+        clear_generation: Some(0),
         ends: None,
     }
 }

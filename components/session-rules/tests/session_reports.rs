@@ -128,7 +128,14 @@ fn a_turn_that_ends_before_its_acceptance_is_heard_frees_the_session() {
         // It may still turn out that the prompt never arrived.
         assert_eq!(state.sent.as_ref().unwrap().stage, Stage::Leaving);
         let running = state.status == Status::Running;
-        let heard = decide(&state, Command::Delivered { epoch: 1 }).unwrap();
+        let heard = decide(
+            &state,
+            Command::Delivered {
+                epoch: 1,
+                from_seq: None,
+            },
+        )
+        .unwrap();
         assert!(heard.state.flight.free());
         let next = decide(&heard.state, DRAIN).unwrap();
         assert_eq!(sent(&next), if running { vec!["b"] } else { vec![] });
@@ -156,7 +163,14 @@ fn the_end_of_a_turn_does_not_confirm_an_uncertain_prompt() {
     assert!(state.unconfirmed());
     assert_eq!(sent(&decide(&state, DRAIN).unwrap()), [""; 0]);
     // The evidence that it did arrive came late, and after its turn.
-    let heard = decide(&state, Command::Delivered { epoch: 1 }).unwrap();
+    let heard = decide(
+        &state,
+        Command::Delivered {
+            epoch: 1,
+            from_seq: None,
+        },
+    )
+    .unwrap();
     let next = decide(&heard.state, DRAIN).unwrap();
     assert_eq!(sent(&next), ["b"]);
     // An end that belongs to an earlier prompt says nothing about this one.

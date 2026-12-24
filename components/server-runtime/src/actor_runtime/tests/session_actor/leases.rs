@@ -1,8 +1,7 @@
 //! Leases in the ledger: what is stored, what a caller cannot claim, and the wake.
 use super::*;
-use crate::matrix_session_rules::{
-    session::LeaseAsk,
-    work::{LeaseState, Role, Work, WorkKind},
+use crate::matrix_session_rules::work::{
+    Answer, Command as Ask, LeaseState, Refusal as NoWork, Role, Work, WorkKind,
 };
 
 fn work(id: &str) -> Work {
@@ -12,24 +11,32 @@ fn work(id: &str) -> Work {
     }
 }
 
-fn lease(id: &str, ask: LeaseAsk, stored: LeaseState) -> Command {
-    let work = work(id);
-    command(Rule::Lease { work, ask, stored }, None)
-}
-
-fn grant() -> LeaseAsk {
-    LeaseAsk::Grant {
-        role: Role::Owner,
-        deadline_ms: now_ms() + 3_600_000,
+fn ask(command: Ask) -> Command {
+    Command::Work {
+        command,
+        open: true,
+        unread: false,
+        context: Context::Open,
     }
 }
 
+fn grant(id: &str, role: Role, in_ms: i64) -> Command {
+    ask(Ask::Lease {
+        work: work(id),
+        role,
+        deadline_ms: now_ms() + in_ms,
+    })
+}
+
 fn answer(reply: Option<Reply>) -> LeaseState {
-    let Some(Reply::Done { events, .. }) = reply else {
-        panic!("{reply:?}")
-    };
-    match events.as_slice() {
-        [Event::Lease { state, .. }] => *state,
+    match reply {
+        Some(Reply::Worked { answer: Some(said) }) => match said {
+            Answer::Granted { .. } => LeaseState::Granted,
+            Answer::Kept => LeaseState::Kept,
+            Answer::CleaningUp => LeaseState::Cleanup,
+            Answer::Ended => LeaseState::Ended,
+            other => panic!("{other:?}"),
+        },
         other => panic!("{other:?}"),
     }
 }
@@ -43,24 +50,47 @@ fn row(host: &Host, id: &str) -> Option<String> {
 async fn an_ended_lease_is_a_row_and_no_caller_can_open_it_again() -> Result<()> {
     let dir = tempdir()?;
     let host = begun(dir.path()).await?;
-    let unknown = LeaseState::Unknown;
+    let new = |id| grant(id, Role::Owner, 3_600_000);
+    let work = || work("a");
     let steps = [
-        ("lease", grant(), LeaseState::Granted, "granted"),
-        ("keep", LeaseAsk::Keep, LeaseState::Kept, "kept"),
-        ("cleanup", LeaseAsk::Cleanup, LeaseState::Cleanup, "cleanup"),
-        ("end", LeaseAsk::End, LeaseState::Ended, "ended"),
-        // The caller says that there was no such work, but the row knows better.
-        ("again", grant(), LeaseState::Ended, "ended"),
+        ("lease", new("a"), LeaseState::Granted, "granted"),
+        (
+            "keep",
+            ask(Ask::Keep { work: work() }),
+            LeaseState::Kept,
+            "kept",
+        ),
+        (
+            "cleanup",
+            ask(Ask::Cleanup { work: work() }),
+            LeaseState::Cleanup,
+            "cleanup",
+        ),
+        (
+            "end",
+            ask(Ask::End { work: work() }),
+            LeaseState::Ended,
+            "ended",
+        ),
+        ("again", new("a"), LeaseState::Ended, "ended"),
     ];
-    for (op, ask, expected, stored) in steps {
-        let reply = give(&host, op, &lease("a", ask, unknown)).await?;
+    for (op, command, expected, stored) in steps {
+        let reply = give(&host, op, &command).await?;
         assert_eq!(answer(reply), expected, "{op}");
         assert_eq!(row(&host, "a").as_deref(), Some(stored), "{op}");
     }
     assert!(!state(&host).has_leases());
-    // Nor can it say that new work has ended.
-    let new = lease("b", grant(), LeaseState::Ended);
-    assert_eq!(answer(give(&host, "new", &new).await?), LeaseState::Granted);
+    assert_eq!(
+        answer(give(&host, "new", &new("b")).await?),
+        LeaseState::Granted
+    );
+    // A caller cannot say itself what the row says.
+    let claim = Rule::Lease {
+        work: work(),
+        ask: crate::matrix_session_rules::session::LeaseAsk::Keep,
+        stored: LeaseState::Granted,
+    };
+    assert!(give(&host, "claim", &command(claim, None)).await.is_err());
     drop(host);
 
     let host = sessions(dir.path()).await?;
@@ -81,9 +111,10 @@ async fn a_refused_lease_leaves_no_row_and_can_be_asked_for_again() -> Result<()
         background: false,
     };
     give(&host, "reserve", &command(reserve, None)).await?;
-    let ask = lease("a", grant(), LeaseState::Unknown);
+    let ask = grant("a", Role::Owner, 3_600_000);
     let refused = give(&host, "lease", &ask).await.unwrap_err();
-    assert!(refused.is::<Refused>(), "{refused:#}");
+    let refused = refused.downcast::<Refused>()?;
+    assert_eq!(refused.0, Refusal::Work(NoWork::Reserved));
     assert_eq!(row(&host, "a"), None);
     let release = Rule::Release {
         operation: "op".into(),
@@ -100,18 +131,14 @@ async fn a_refused_lease_leaves_no_row_and_can_be_asked_for_again() -> Result<()
 async fn a_grant_that_nobody_kept_ends_by_its_wake_after_a_restart() -> Result<()> {
     let dir = tempdir()?;
     let host = begun(dir.path()).await?;
-    let soon = LeaseAsk::Grant {
-        role: Role::Participant,
-        deadline_ms: now_ms() + 1_500,
-    };
     for id in ["lost", "kept"] {
-        let ask = lease(id, soon, LeaseState::Unknown);
+        let ask = grant(id, Role::Participant, 1_500);
         assert_eq!(
             answer(give(&host, &format!("lease/{id}"), &ask).await?),
             LeaseState::Granted
         );
     }
-    let keep = lease("kept", LeaseAsk::Keep, LeaseState::Unknown);
+    let keep = ask(Ask::Keep { work: work("kept") });
     give(&host, "keep", &keep).await?;
     drop(host);
 

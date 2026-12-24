@@ -188,7 +188,18 @@ async fn a_prompt_its_text_and_its_effect_are_one_commit() -> Result<()> {
         give(&host, "client/a", &submit("a", "a", "hello")).await?,
         None
     );
-    give(&host, "worker/1", &command(Rule::Delivered { epoch }, None)).await?;
+    give(
+        &host,
+        "worker/1",
+        &command(
+            Rule::Delivered {
+                epoch,
+                from_seq: None,
+            },
+            None,
+        ),
+    )
+    .await?;
     let ended = command(
         Rule::TurnEnded {
             turn: None,
@@ -340,7 +351,18 @@ async fn an_id_the_controller_makes_again_is_refused_only_while_it_is_open() -> 
         assert_eq!(sent(again), None);
         assert_eq!(state(&host).queue, []);
     }
-    give(&host, "worker/3", &command(Rule::Delivered { epoch }, None)).await?;
+    give(
+        &host,
+        "worker/3",
+        &command(
+            Rule::Delivered {
+                epoch,
+                from_seq: None,
+            },
+            None,
+        ),
+    )
+    .await?;
     give(
         &host,
         "worker/4",
@@ -490,7 +512,10 @@ async fn a_full_session_still_hears_what_became_of_its_prompt() -> Result<()> {
     assert_eq!(error, "the session has too many prompts and drafts");
     assert!(taken > 10);
     for rule in [
-        Rule::Delivered { epoch },
+        Rule::Delivered {
+            epoch,
+            from_seq: None,
+        },
         Rule::TurnStarted {
             turn: "t".repeat(64),
         },
@@ -589,7 +614,13 @@ fn random(state: &State, n: usize, dice: &mut StdRng) -> (Rule, bool) {
             )
         }
         9 => (Rule::SendAllDrafts { by }, false),
-        10 => (Rule::Delivered { epoch }, false),
+        10 => (
+            Rule::Delivered {
+                epoch,
+                from_seq: None,
+            },
+            false,
+        ),
         11 => (
             Rule::TurnEnded {
                 turn: None,

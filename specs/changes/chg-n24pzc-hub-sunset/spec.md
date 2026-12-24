@@ -931,7 +931,7 @@ one session.
 | `core_session_items` | Text and attachments of a queue item, draft or notice. A large one is an Object |
 | `core_session_prompts` | One row per dispatch: `cmid`, origin, effect, turn, outcome. It replaces `prompt_dispatches`. Named by the epoch and by the count of moves to the actor, because the Hub's epoch starts again with each process |
 | `core_session_commands` | A client's `cmid` or request ID and its result, for the life of the session |
-| `core_session_work` | Leases, and the state of each notice and round |
+| `core_session_leases`, `core_session_notices` | Leases, and the state of each notice and round |
 | `core_session_details` | Option lists of the agent, usage and other values that no rule reads |
 
 Not in the actor: the worker's live state, background work, last activity and
@@ -1034,7 +1034,7 @@ the session.
 | --- | --- | --- |
 | Queue, turn, configuration, Clear | Hub under its lock | Actor |
 | Trash, restore, purge of a mixed group | Its member interface | The same calls as commands; `library` asks each owner |
-| Leases | `session_work` | `core_session_work`. A call in the main Store takes its lease first |
+| Leases | `session_work` | `core_session_leases`. A call in the main Store takes its lease first |
 | Handoff between owners | The source gives the items away in one commit under a fixed ID, then the target takes them. A crash in between leaves them with the operation, not in both queues | The same |
 | Account hold, spacing, memory | Controller | Controller, the same code |
 | Reads: list, open, search | Hub memory | A copy in Hub memory, filled from committed state. The Hub refuses to change it |
@@ -1168,8 +1168,14 @@ the first proposal:
   for a command whose process still has to be cleaned up.
 - The session keeps the state of each item until it is purged itself. So
   `unknown` always means "never taken".
-- `Round` answers with `from_seq`, the first sequence that can belong to the
-  prompt. It is stored with the armed echo and survives a crash.
+- `Round` leads to `started` with `from_seq`, the first sequence that can belong to
+  the prompt. The handler reads it when the session takes no other prompt any more
+  and before anything is sent, and it is stored with the word that the Machine has
+  the prompt. If a crash loses that word, the round stays `unconfirmed` without a
+  sequence, also when its echo is found later: without the place an answer to an
+  earlier call could be taken for this one. The caller then looks for the echo by
+  its message ID, `managed-call:<call>`. A round is kept like a notice, in
+  `core_session_notices`. A Clear does not drop it.
 - A lease that was not kept ends by a wake of the session.
   If the wake is late, the deadline still counts: `Keep` after it answers `ended`,
   and the work does not start.
@@ -1180,8 +1186,10 @@ the first proposal:
   work, not what the caller says.
 - A refusal is not stored. The same command can be given again under its ID.
 - A notice whose echo nobody can read gets an end. `sent` says whether the turn
-  of the notice's prompt is over, and the session says so only after the
-  transcript has that end. The calls side then reads the transcript to its end.
+  of the notice's prompt is over. The session hears of that end from the Hub, and
+  the rows of the transcript may be stored a moment later. So whoever reads the
+  transcript for the notices first waits until everything that the Hub had to
+  store is stored, and then reads to the end. **Condition of the reader, not built.**
   If the row is still open, it becomes `unknown` with the reason
   `echo_unreadable`. The owner sees it, and only a person closes it. Nothing is
   sent again. A readable echo that is found later still counts. How the owner's
@@ -1190,6 +1198,24 @@ the first proposal:
   round as never started, or the notice as withdrawn, and a later `Round` or
   `Tell` queues nothing. A lease that such a `Tell` ends still ends. The Trash
   and a reservation refuse neither command.
+- **Notices are built** (`session/notices.rs` in the rules, `session_actor/inbox.rs`
+  and `desk.rs`), each with a row in `core_session_notices`. No command says what
+  it does to a notice: after each command the rules look where the notice is now,
+  store a change and report it. So a new command cannot forget one.
+  - A notice that was taken back, or that belongs to a cleared conversation, never
+    leaves the queue, also when it comes back from the Machine later.
+  - A message ID that the session used before it kept such rows is `unconfirmed`
+    at once: it may have arrived, so nobody sends it.
+  - A session without room for more refuses with `full`. The actor asks again after
+    60 s. Nothing is lost and nothing is parked.
+  - While the Hub has the session, `Tell` and `Untell` are refused as `reserved`.
+  - A notice joins a running turn as `sending`. If the agent got it, it is over
+    with that turn.
+  - What a person removes from the queue, or rewrites, is `withdrawn`.
+  - A message queues only. The Controller lets the queue go on, as after a timer.
+  - `Cleared {generation}` says how often the conversation was cleared. Whoever
+    clears it has to give it after the commit of the main Store. **Not connected
+    yet**, and a condition for moving notices.
 - **After a handoff** (Slice 5, decided by the coordinator on 2026-12-24). The turn
   that records an accepted handoff sends `Replaced {by, revision}` to
   `notices:<old>`. `by` is the direct successor only, with the revision of that
@@ -3360,6 +3386,11 @@ Before either is switched on:
    (`note_startup_failure_cleanup`). Whoever gives the result arms it, as today.
 
 - Verified-by: `test:components/store/src/transcript/tests/notices.rs::the_rules_settle_the_notices_as_the_main_store_does`
+- Verified-by: `test:components/session-rules/tests/session_notices.rs::no_order_tells_a_notice_twice`
+- Verified-by: `test:components/session-rules/tests/session_notices.rs::a_call_that_takes_its_prompt_back_never_starts`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/session.rs::a_call_gives_its_prompt_once_and_finds_its_turn`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/session.rs::the_session_and_its_notices_agree_in_any_order`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/session.rs::a_full_session_gets_a_notice_later`
 - Verified-by: `test:components/server-runtime/src/server/notice_actor/tests.rs::an_answer_means_the_same_as_in_the_main_store`
 - Verified-by: `test:components/server-runtime/src/server/notice_actor/tests.rs::a_state_means_the_same_as_in_the_main_store`
 - Verified-by: `test:components/server-runtime/src/server/notice_actor/tests.rs::a_withdrawal_ends_as_in_the_main_store`
@@ -3390,14 +3421,14 @@ Before either is switched on:
 ##### Messages between `notices:<session>` and `session:<id>`
 
 Agreed with the session track, except for what is marked as open. The calls
-side is built for everything up to the replacement; the session side is not. The
+side and the session side are built for everything up to the replacement. The
 types are `Message` and `Report` in `notice_actor.rs`, around those of
 `components/session-rules/src/work.rs`.
 
 **To the session:** `{operation, command}`. The operation ID is
 `session/<id>/<verb>/<kind>/<item>`, for example
 `session/s1/tell/notice/call-notice:c1`. The ledger gives each delivery an ID of
-its own, so the session tells a repeat by its row in `core_session_work`, never by
+its own, so the session tells a repeat by its row in `core_session_notices`, never by
 the ID of the turn.
 
 | Command | Answer |
@@ -3424,7 +3455,7 @@ believed.
 - **"Did not take it"** is an explicit answer `refused`, and nothing else. A refusal
   is not stored, and nothing was queued. The actor gives the same command again
   under the same operation ID: after 2 s for `reserved`, after 60 s for `trashed`,
-  `closing` and `no_lease`. A session in the Trash takes a notice, so `trashed` is
+  `closing`, `full` and `no_lease`. A session in the Trash takes a notice, so `trashed` is
   not expected for `Tell`.
 - **Back to `waiting`** means that the notice certainly did not leave. The session
   still has it and sends it itself. It never asks for the `Tell` again.
@@ -3440,9 +3471,6 @@ believed.
 - **A deleted session.** `refused: deleted`, or a `Tell` that cannot be delivered,
   ends the notice as `unknown`, reason `withdrawn`. After an `Untell` it changes
   nothing, because the session may have sent the notice before.
-- **Until the leases exist**, the session answers every `Tell` and `Untell` with
-  `refused: no_lease` and queues nothing. That is safe with the rules above, but no
-  notice arrives. So nobody registers this actor in a Home before then.
 
 **When the session is replaced.** Not built on either side; the types come with
 Slice 5. Agreed:

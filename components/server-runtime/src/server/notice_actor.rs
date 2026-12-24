@@ -491,7 +491,7 @@ impl<'a> Turn<'a> {
             notice: notice.clone(),
             text,
             source,
-            clear_generation,
+            clear_generation: Some(clear_generation),
             ends,
         };
         self.changes.push(Change::Insert(Entry {
@@ -566,7 +566,7 @@ impl<'a> Turn<'a> {
                         notice: entry.id.clone(),
                         text,
                         source: source(&entry.id)?,
-                        clear_generation,
+                        clear_generation: Some(clear_generation),
                         ends: None,
                     };
                     entry.tell = Some(serde_json::to_string(&tell)?);

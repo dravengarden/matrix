@@ -663,7 +663,13 @@ impl Pair {
             drop(req);
             // As `finish_dispatch_outcome`.
             self.hub.clear_resource_wait_unless_held(S);
-            return self.actor(Command::Delivered { epoch }, None);
+            return self.actor(
+                Command::Delivered {
+                    epoch,
+                    from_seq: None,
+                },
+                None,
+            );
         }
         // By the actor's own ID: that of a fired draft differs from the Hub's.
         let returned = self.state.sent.as_ref();

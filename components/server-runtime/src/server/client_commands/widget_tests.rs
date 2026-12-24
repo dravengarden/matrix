@@ -87,7 +87,11 @@ async fn bring_about(desk: &mut Desk, fate: Fate) {
         }
         Fate::Over => {
             let epoch = epoch(desk);
-            desk.worker(Rule::Delivered { epoch }).await;
+            desk.worker(Rule::Delivered {
+                epoch,
+                from_seq: None,
+            })
+            .await;
             let turn = "turn-1".to_owned();
             desk.worker(Rule::TurnStarted { turn: turn.clone() }).await;
             let turn = Some(turn);

@@ -323,7 +323,14 @@ fn a_cancelled_prompt_that_was_not_delivered_does_not_leave_again() {
     assert!(uncertain.state.unconfirmed());
     assert_eq!(decide(&uncertain.state, cancel()), Err(Refusal::TooLate));
 
-    let delivered = decide(&noted, Command::Delivered { epoch: 1 }).unwrap();
+    let delivered = decide(
+        &noted,
+        Command::Delivered {
+            epoch: 1,
+            from_seq: None,
+        },
+    )
+    .unwrap();
     assert_eq!(delivered.events, []);
     assert_eq!(decide(&delivered.state, cancel()), Err(Refusal::Missing));
 }
@@ -606,7 +613,10 @@ fn command(state: &State, n: usize, what: u8, pick: usize) -> Command {
             id: (pick % 2 == 0).then(|| any(&queue)),
             token: None,
         },
-        16 => Command::Delivered { epoch },
+        16 => Command::Delivered {
+            epoch,
+            from_seq: None,
+        },
         17 => Command::Returned {
             epoch,
             keeps_request: pick % 2 == 0,
@@ -911,7 +921,13 @@ fn the_wait_for_the_machine_lasts_until_an_arrival() {
     assert_eq!(sends(&next), 0);
     assert_eq!(sends(&with(&next.state, RETRY)), 1);
     // It ends with an arrival, a lasting refusal or an empty queue.
-    let ends = [Command::Delivered { epoch: 3 }, returned(3, false, "no")];
+    let ends = [
+        Command::Delivered {
+            epoch: 3,
+            from_seq: None,
+        },
+        returned(3, false, "no"),
+    ];
     let third = with(&other, RETRY).state;
     for end in ends {
         assert!(!with(&third, end).state.requests.awaits_target);
@@ -1057,6 +1073,7 @@ fn a_prompt_that_comes_back_after_its_turn_sends_nothing_by_itself() {
         origin: Some(Origin::Owner),
         by: Some(Origin::Owner),
         parked,
+        stored: None,
     };
     let sent = after([submit("a")]);
     let refused = decide(&sent, back(Kind::Prompt, false)).unwrap_err();
@@ -1064,7 +1081,10 @@ fn a_prompt_that_comes_back_after_its_turn_sends_nothing_by_itself() {
 
     let over = after([
         submit("a"),
-        Command::Delivered { epoch: 1 },
+        Command::Delivered {
+            epoch: 1,
+            from_seq: None,
+        },
         Command::Over { epoch: Some(1) },
     ]);
     assert_eq!((over.sent.is_none(), over.queue.len()), (true, 0));
@@ -1094,7 +1114,14 @@ fn a_delivered_prompt_without_a_trace_becomes_a_draft() {
     let sent = after([submit("a"), submit("b")]);
     let refused = decide(&sent, no_trace()).unwrap_err();
     assert_eq!(refused, Refusal::NotUnconfirmed);
-    let delivered = decide(&sent, Command::Delivered { epoch: 1 }).unwrap();
+    let delivered = decide(
+        &sent,
+        Command::Delivered {
+            epoch: 1,
+            from_seq: None,
+        },
+    )
+    .unwrap();
     let parked = decide(&delivered.state, no_trace()).unwrap();
     let draft = &parked.state.drafts[0];
     assert_eq!((draft.id.as_str(), draft.kind), ("a", Kind::Recovery));

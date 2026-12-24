@@ -357,6 +357,9 @@ impl Turn<'_> {
         if !self.facts.open || only.is_some_and(|id| head.id != id) {
             return;
         }
+        if self.s.head_is_unwanted() {
+            return;
+        }
         // Trying a lasting refusal again changes nothing.
         let lasting = || self.s.returned_head().is_some_and(|back| !back.passes);
         if by == queue::Drain::Retry && lasting() {
@@ -743,6 +746,7 @@ impl Turn<'_> {
         let over = |sent: &mut Sent| sent.stage == Stage::Delivered;
         if let Some(sent) = self.s.sent.take_if(over) {
             self.effects.push(Effect::Drop { id: sent.item.id });
+            self.left.over.extend(sent.item.cmid);
         }
     }
 

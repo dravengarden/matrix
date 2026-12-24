@@ -182,9 +182,11 @@ impl Hub {
                 session::Event::CancelUncertain { cmid } => {
                     self.report_uncertain_cancel(session_id, cmid);
                 }
-                // The actor sends no notices yet, and the rest only the caller
-                // wants to know.
+                // The actor of the notices hears of them by message, and the
+                // rest only the caller wants to know.
                 session::Event::NoticeSettled { .. }
+                | session::Event::NoticeAnswered { .. }
+                | session::Event::NoticeChanged { .. }
                 | session::Event::Lease { .. }
                 | session::Event::Duplicate { .. }
                 | session::Event::CancelNoted { .. }

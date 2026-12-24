@@ -514,7 +514,11 @@ impl Desk {
             let epoch = self.state().sent.expect("both sent one").epoch;
             drop(leaves);
             self.hub().clear_resource_wait_unless_held(HUB);
-            self.worker(Rule::Delivered { epoch }).await;
+            self.worker(Rule::Delivered {
+                epoch,
+                from_seq: None,
+            })
+            .await;
             self.both(Status::Busy, None, stop::Reason::Other).await;
             self.hub().note_turn_started(HUB, &turn);
             self.worker(Rule::TurnStarted { turn }).await;

@@ -76,6 +76,7 @@ impl Turn<'_> {
         let queued = position(&self.s.queue, &id);
         if delivered {
             if let Some(at) = queued {
+                self.left.joined.extend(self.s.queue[at].cmid.clone());
                 self.take_queued(at);
             } else if let Some(at) = position(&self.s.drafts, &id) {
                 let item = self.take_draft(at);
@@ -105,7 +106,7 @@ impl Turn<'_> {
     }
 
     /// Take a queued item out for good.
-    fn take_queued(&mut self, at: usize) {
+    pub(super) fn take_queued(&mut self, at: usize) {
         let item = self.s.queue.remove(at);
         self.settle_notice(&item);
         self.stop_editing(&item.id);

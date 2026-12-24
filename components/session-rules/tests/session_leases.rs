@@ -1,8 +1,8 @@
 //! What the session promises to those who work for it.
 
 use matrix_session_rules::session::{
-    LeaseAsk, Command, Context, Effect, Event, Facts, Identity, Input, LeaseStage, Refusal, Release,
-    Session, State,
+    Command, Context, Effect, Event, Facts, Identity, Input, LeaseAsk, LeaseStage, Refusal,
+    Release, Session, State,
 };
 use matrix_session_rules::work::{self, LeaseState, Role, Work, WorkKind};
 use matrix_session_rules::{Now, Outcome, Rules, Status, trash};

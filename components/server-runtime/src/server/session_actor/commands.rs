@@ -148,7 +148,7 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Commands<B, E> {
                     let waiting = Some(waiting);
                     return Answer::Repeated { waiting };
                 }
-                Ok(None) => return self.repeated(&session).await,
+                Ok(None | Some(Reply::Worked { .. })) => return self.repeated(&session).await,
                 Err(error) => {
                     if let Some(Refused(refusal)) = error.downcast_ref() {
                         return Answer::Refused(*refusal);
