@@ -244,8 +244,9 @@ enum OperatorCommand {
         machine: String,
     },
     /// Show which parts of the Controller are in the Home ledger, or move one
-    /// there or back with --domain and --to. The library is only asked to move:
-    /// the next start of the Controller does it, and `asked` shows the result.
+    /// there or back with --domain and --to. The library and the sign-ins are only
+    /// asked to move: the next start of the Controller does it, and `asked` shows
+    /// the result. The sign-ins go to `auth.sqlite3` and do not move back.
     HomeDomains {
         #[arg(long, requires = "to")]
         domain: Option<String>,

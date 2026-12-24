@@ -161,7 +161,7 @@ impl Server {
                 let moved = parts.deliveries.move_there(store, &service, moving).await;
                 moved.unwrap();
             }
-            Domain::Library => unreachable!("only a start moves it"),
+            Domain::Library | Domain::SignIns => unreachable!("only a start moves them"),
         }
     }
 
@@ -323,9 +323,12 @@ async fn answers(store: &Store, placement: &project_placement::Store) -> Value {
     })
 }
 
-/// Covers all of them, also those that have only a provisional number.
+/// Covers all that the ledger can have, also those that have only a provisional number.
+/// With the number of the sign-ins the host would say that calls can have moved.
 fn newest() -> u32 {
-    Domain::ALL.into_iter().map(Domain::format).max().unwrap()
+    let in_ledger = |domain: &Domain| *domain != Domain::SignIns;
+    let domains = Domain::ALL.into_iter().filter(in_ledger);
+    domains.map(Domain::format).max().unwrap()
 }
 
 async fn seeded(dir: &Path) -> Server {
@@ -437,6 +440,13 @@ async fn only_what_this_release_writes_can_move() {
         assert_eq!(moved.is_ok(), may_move, "{name}");
     }
     assert_eq!(server.answers().await, answers);
+    // No release may move the sign-ins yet, whatever the host has recorded.
+    let sign_ins = json!({"place": "main", "format": ledger_format::AUTH, "may_move": false});
+    assert_eq!(status["domains"]["sign_ins"], sign_ins);
+    let asked = server.domains.move_to(Domain::SignIns, Target::Home).await;
+    assert_eq!(asked.unwrap().unwrap_err().to_string(), REFUSED);
+    let shown = server.domains.status().await.unwrap();
+    assert_eq!(shown["domains"]["sign_ins"], sign_ins, "nothing is asked");
     // The library is only asked for, and stays until the next start.
     let mut library = json!({
         "place": "main", "format": ledger_format::LIBRARY, "may_move": true, "orders_in_home": false,
