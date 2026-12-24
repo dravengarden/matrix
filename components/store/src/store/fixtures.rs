@@ -288,6 +288,22 @@ pub async fn try_advance_agent(
         .await
 }
 
+/// Take all main connections but one, until the answer is dropped. Work that
+/// needs a second one while it holds the first then fails.
+///
+/// # Panics
+/// Without a SQLite file.
+pub async fn leave_one_connection(store: &Store) -> impl Send + use<> {
+    let TestPool::Sqlite(pool) = store.test_pool() else {
+        panic!("needs SQLite");
+    };
+    let mut taken = Vec::new();
+    for _ in 1..pool.options().get_max_connections() {
+        taken.push(super::observed_sql::acquire(pool).await.unwrap());
+    }
+    taken
+}
+
 /// Real file-backed WAL admission fixture: one write transaction owns the
 /// lock and every other prewarmed main connection attempts a write. Readers
 /// must prove progress while this guard is retained, not after a timeout
