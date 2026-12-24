@@ -3628,8 +3628,8 @@ queue a notice that the actor has sent.
 ##### Work of a session with an actor
 
 Decided by the coordinator on 2026-12-24. **The rows of work stay in the main Store
-until the last session has moved**, those of Claude included. Only then do the
-formats `NOTICES` to `WORKFLOWS` come into use. So a session of the Hub keeps the
+until the last session has moved**, those of Claude included. Only then does the
+format `WORK` come into use. So a session of the Hub keeps the
 path of today, and a session with an actor uses the same rows with a lease.
 
 The kinds come one at a time: commands, watches, calls with their approvals, then
@@ -3692,16 +3692,18 @@ Built for commands:
 - Verified-by: `test:components/server-runtime/src/server/background_commands/leased/tests.rs::a_session_of_the_hub_has_no_lease`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/commands.rs::a_session_goes_home_and_back_between_two_commands`
 
-**The five formats after that.** The move at a start by itself goes away. Each domain
-gets an explicit command, which is refused while any session is in the Hub. It has to
-check that itself: new work asks the actor of its session for a lease, so a session of
-the Hub could begin nothing any more. Two
-things are open, and have to be decided before each writer:
+**The format `WORK` after that.** Decided by the coordinator on 2026-12-24: notices,
+watches, tasks, calls and workflows are one format, because the end of a work and its
+notice are one commit, so no ledger may have only some of them. Until the constants
+are changed, the code has five names for it, `NOTICES` to `WORKFLOWS`.
 
-- **The way back is not built** for any of `NOTICES`, `WATCHES`, `TASKS`, `CALLS` and
-  `WORKFLOWS`. It needs an export into the main Store.
-- Today all five move in one commit, because the end of a work and its notice are one
-  commit. A command for each domain needs an order in which that stays true.
+- The move at a start by itself goes away. One explicit command moves all five.
+- The command refuses while any session is in the Hub. It has to check that itself:
+  new work asks the actor of its session for a lease, so a session of the Hub could
+  begin nothing any more.
+- It refuses when only some of the five are in the ledger.
+- **The way back is not built.** It is one for all five, an export into the main Store,
+  and has to be decided before this format is written.
 
 ##### The actor `notices:<session>`
 
