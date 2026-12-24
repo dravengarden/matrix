@@ -147,6 +147,7 @@ impl Hub {
     /// of a person leaves, a person retries or resumes, or the session starts
     /// again for any other reason.
     pub fn note_stop_asked(&self, session_id: &str) {
+        self.tell_actor_stop(session_id);
         let works = matches!(
             self.status(session_id),
             Some(Status::Busy | Status::Starting | Status::Interrupted)

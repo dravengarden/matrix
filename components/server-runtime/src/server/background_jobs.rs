@@ -14,7 +14,7 @@ mod wakeup_writes;
 use super::*;
 #[cfg(test)]
 pub use dispatch::retain_failed_dispatch;
-pub use dispatch::{dispatch_preflight, run_dispatcher};
+pub use dispatch::{dispatch_one, dispatch_preflight, run_dispatcher};
 use in_flight_writes::{apply_in_flight_store_write, apply_update_pending_in_flight};
 use provider_reload_writes::{
     retry_mark_reload_stop_attempted_write, retry_reload_provider_with_rollback_write,

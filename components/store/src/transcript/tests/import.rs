@@ -17,7 +17,7 @@ use crate::store::Store;
 use crate::store::fixtures::session;
 use crate::store::transcript_source::{MOVABLE, staying};
 use crate::store::transcripts::Find;
-use crate::transcript::import::{Gate, Handover, copy, finish, finish_noted, is_moved};
+use crate::transcript::import::{Gate, Handover, copy, finish, finish_unmarked, is_moved};
 use crate::transcript::position::{Arrival, Position};
 use crate::transcript::record::{Body, Owner, Reader, StoredSession, TranscriptRecord as _};
 use crate::transcript::sqlite::{self, TranscriptTables};
@@ -400,10 +400,9 @@ async fn no_session_moves_before_older_releases_are_refused() {
     let moved = finish(&old.gate, &old.store, &ledger, "s", Handover::default(), 5).await;
     assert!(moved.unwrap().is_some());
     assert_eq!(required(), Some(TRANSCRIPTS));
-    // The release as it is now refuses to start on it.
-    const { assert!(ledger_format::READER < TRANSCRIPTS) };
+    // This release starts on it, although it moves nothing itself.
     let state = ledger_format::inspect(home.path());
-    assert!(matches!(state, LedgerState::TooNew(_)), "{state:?}");
+    assert_eq!(state, LedgerState::InUse(TRANSCRIPTS));
 }
 
 /// Import every session of a real Store into ledgers that are thrown away, and
@@ -439,11 +438,11 @@ async fn every_session_of_a_given_store_can_be_imported() {
         let home = directory();
         let mut ledger = Ledger::start(open_home(home.path()));
         let start = std::time::Instant::now();
-        let last = finish_noted(&gate, &store, &ledger, id, Handover::default(), 5, false).await;
+        let last = finish_unmarked(&gate, &store, &ledger, id, Handover::default(), 5).await;
         match last {
             Ok(copied) => {
                 moved += 1;
-                rows += copied.unwrap().rows;
+                rows += copied.rows;
                 slowest = slowest.max(start.elapsed());
                 let stored = ledger.load(id).unwrap().unwrap();
                 let named = |key: &str| head.anchors.get(key).copied();

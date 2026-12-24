@@ -13,13 +13,13 @@ use crate::store::fixtures::{TranscriptHome, session};
 use crate::store::{LineageEdge, Store};
 use crate::transcript::writer::Change;
 
-struct World {
-    old: Old,
-    home: TranscriptHome,
+pub(super) struct World {
+    pub(super) old: Old,
+    pub(super) home: TranscriptHome,
 }
 
 /// The parent has moved without a fork, and its first 20 rows are frozen.
-async fn world() -> World {
+pub(super) async fn world() -> World {
     let old = Old::new().await;
     let home = TranscriptHome::new(&old.store).await;
     for id in [PARENT, "fork", "second", "stranger"] {
@@ -35,15 +35,15 @@ async fn world() -> World {
 }
 
 impl World {
-    fn store(&self) -> &Store {
+    pub(super) fn store(&self) -> &Store {
         &self.old.store
     }
 
-    async fn fork(&self, edge: &LineageEdge) -> anyhow::Result<()> {
+    pub(super) async fn fork(&self, edge: &LineageEdge) -> anyhow::Result<()> {
         self.store().upsert_lineage_edge(edge).await
     }
 
-    fn holds(&self) -> Vec<String> {
+    pub(super) fn holds(&self) -> Vec<String> {
         let holds = "SELECT session_id || ' for ' || fork_id, from_seq || '..' || before_seq \
                      FROM core_transcript_forks ORDER BY 1";
         let holds = self.home.pairs(holds).into_iter();
@@ -51,7 +51,7 @@ impl World {
     }
 
     /// Every row and hold that the ledger has.
-    fn ledger(&self) -> (Vec<String>, Vec<(String, String)>) {
+    pub(super) fn ledger(&self) -> (Vec<String>, Vec<(String, String)>) {
         let rows = "SELECT session_id || ' ' || seq, coalesce(payload, object) \
                     FROM core_transcript_rows ORDER BY session_id, seq";
         (self.holds(), self.home.pairs(rows))
@@ -59,7 +59,7 @@ impl World {
 
     /// The rows that a fork shows of the parent, through whatever it was forked
     /// from.
-    async fn shown(&self, fork: &str) -> Vec<u64> {
+    pub(super) async fn shown(&self, fork: &str) -> Vec<u64> {
         let above = self.store().child_display_lineage(fork).await.unwrap();
         let mut hops = above.hops.into_iter();
         let hop = hops.find(|hop| hop.parent_session_id == PARENT);

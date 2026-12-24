@@ -82,11 +82,12 @@ impl Hub {
         let _projection = self.runtime_projection_exclusive();
         let sessions = self.inner.sessions.lock();
         let state = sessions.get(session).ok_or("session unavailable")?;
+        let waits = self.waiting(state);
         let standing = Standing {
             status: rule_status(state.meta.status),
-            prompt: !state.queue.is_empty()
-                || state.in_flight
-                || state.dispatch_pending.is_some()
+            prompt: waits.queued > 0
+                || waits.in_flight
+                || waits.leaving
                 || state.delivery_hold.is_some()
                 || state.active_turn_id.is_some(),
             unreadable_binding: state

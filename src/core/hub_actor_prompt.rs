@@ -1,0 +1,307 @@
+//! Prompts that the actor of a session sends (Stage 7 of
+//! `chg-n24pzc-hub-sunset`). They take the dispatcher's own way to the Machine,
+//! so every gate on it holds for them as well. What becomes of one goes back to
+//! the actor through here and never into the Hub's queue or drafts.
+use tokio::sync::oneshot;
+
+use super::*;
+use crate::{matrix_session_rules::queue, prompt_origin::DeliveryOrigin};
+
+/// Follows [`hub_dispatch_origin::DISPATCH_CMID_PREFIX`] in the message ID of
+/// one attempt.
+const ATTEMPT: &str = "actor/";
+
+/// The reason when the message ID of an attempt is taken. What it belongs to may
+/// have reached the agent, so the prompt neither leaves nor gets another ID.
+pub const ATTEMPT_TAKEN: &str = "this attempt to send the prompt was made before";
+
+/// The message ID of one attempt to send a prompt of an actor, when it has none
+/// or its own belongs to something else. It is not random, so that a search
+/// after a crash finds the prompt under it without a stored note.
+#[must_use]
+pub fn attempt_cmid(session: &str, generation: u64, epoch: u64) -> String {
+    let prefix = hub_dispatch_origin::DISPATCH_CMID_PREFIX;
+    format!("{prefix}{ATTEMPT}{session}/{generation}/{epoch}")
+}
+
+/// Whether a message ID has the form of [`attempt_cmid`], which no client may
+/// give to a message.
+#[must_use]
+pub fn is_attempt_cmid(cmid: &str) -> bool {
+    let rest = cmid.strip_prefix(hub_dispatch_origin::DISPATCH_CMID_PREFIX);
+    rest.is_some_and(|rest| rest.starts_with(ATTEMPT))
+}
+
+/// Session, generation and epoch of an [`attempt_cmid`].
+pub(super) fn attempt_parts(attempt: &str) -> Option<(&str, u64, u64)> {
+    let rest = attempt.strip_prefix(hub_dispatch_origin::DISPATCH_CMID_PREFIX)?;
+    let (rest, epoch) = rest.strip_prefix(ATTEMPT)?.rsplit_once('/')?;
+    let (session, generation) = rest.rsplit_once('/')?;
+    Some((session, generation.parse().ok()?, epoch.parse().ok()?))
+}
+
+/// What became of a prompt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ActorPromptEnd {
+    /// The Machine took it.
+    Delivered,
+    /// It certainly did not reach the agent. `keeps_request` as in the Hub: a
+    /// person's request survives a condition that clears by itself, and no
+    /// other refusal. `passes` when the Hub would keep a wait for it, or puts it
+    /// back for a condition that clears by itself.
+    Returned {
+        reason: String,
+        keeps_request: bool,
+        passes: bool,
+    },
+    /// It certainly did not reach the agent and never will: it has nothing to
+    /// say, or its message ID was retired.
+    Dropped,
+    /// It may have reached the agent.
+    Unconfirmed { reason: String },
+}
+
+pub struct ActorPrompt {
+    pub text: String,
+    pub content: Vec<serde_json::Value>,
+    pub cmid: Option<String>,
+    /// See [`attempt_cmid`].
+    pub attempt: String,
+    /// The actor's own number of this send.
+    pub epoch: u64,
+    /// A prompt of the superagent, and what must still hold when it leaves.
+    pub supervision: Option<crate::superagent::DispatchContext>,
+    /// A person asked for this send.
+    pub requested: bool,
+    pub origin: Option<DeliveryOrigin>,
+    pub trigger: DeliveryOrigin,
+}
+
+/// A prompt on its way, until its end is known.
+pub(super) struct Travelling {
+    pub(super) epoch: u64,
+    /// Every return names it, so that another prompt of the session is never
+    /// taken for this one.
+    pub(super) cmid: String,
+    pub(super) attempt: String,
+    /// The command that carries it, once the Machine's connection has it.
+    command: Option<String>,
+    end: oneshot::Sender<ActorPromptEnd>,
+}
+
+/// Waits for the end of a prompt. When it is dropped, the Hub forgets it.
+pub struct ActorPromptWait {
+    hub: Hub,
+    session: String,
+    epoch: u64,
+    pub end: oneshot::Receiver<ActorPromptEnd>,
+}
+
+impl ActorPromptWait {
+    /// The command that carries the prompt. Without one it was certainly not
+    /// sent.
+    #[must_use]
+    pub fn command(&self) -> Option<String> {
+        let travelling = self.hub.inner.actor_prompts.lock();
+        let prompt = travelling.get(&self.session)?;
+        (prompt.epoch == self.epoch)
+            .then(|| prompt.command.clone())
+            .flatten()
+    }
+}
+
+impl Drop for ActorPromptWait {
+    fn drop(&mut self) {
+        let reason = "nobody waits for this prompt any more".to_owned();
+        let end = ActorPromptEnd::Unconfirmed { reason };
+        let of = Of::Epoch(self.epoch);
+        self.hub.end_actor_prompt(&self.session, of, end);
+    }
+}
+
+/// Which prompt ended.
+#[derive(Clone, Copy, Debug)]
+pub enum Of<'a> {
+    Epoch(u64),
+    /// By its message ID, and by the epoch if the sender knows it.
+    Message(&'a str, Option<u64>),
+    Command(&'a str),
+    /// One that nothing carries yet: the dispatcher let go of it.
+    Uncarried,
+}
+
+impl Of<'_> {
+    fn is(self, prompt: &Travelling) -> bool {
+        match self {
+            Self::Epoch(epoch) => prompt.epoch == epoch,
+            Self::Message(cmid, epoch) => {
+                prompt.cmid == cmid && epoch.is_none_or(|epoch| prompt.epoch == epoch)
+            }
+            Self::Command(command) => prompt.command.as_deref() == Some(command),
+            Self::Uncarried => prompt.command.is_none(),
+        }
+    }
+}
+
+impl Hub {
+    fn ready_for_actor(&self, s: &Session, cmid: Option<&str>) -> bool {
+        let gate = queue::Gate {
+            fork_staging: self.native_fork_staging(&s.meta.id),
+            ..Self::gate(s)
+        };
+        gate.ready(true) && self.context_allows_dispatch(&s.meta.id, cmid)
+    }
+
+    /// Whether [`Self::begin_actor_prompt`] would take this prompt now.
+    #[must_use]
+    pub fn takes_actor_prompt(&self, session_id: &str, cmid: Option<&str>) -> bool {
+        self.inspect_session(session_id, |s| self.ready_for_actor(s, cmid)) == Some(true)
+    }
+
+    /// Take the session's slot for a prompt of its actor. The request is for
+    /// the dispatcher's own path.
+    ///
+    /// # Errors
+    /// When the Hub sees a reason to send nothing now. Nothing has changed then.
+    pub fn begin_actor_prompt(
+        &self,
+        session_id: &str,
+        prompt: ActorPrompt,
+    ) -> Result<(DispatchReq, ActorPromptWait), &'static str> {
+        let ActorPrompt {
+            text,
+            content,
+            cmid,
+            attempt,
+            epoch: own,
+            supervision,
+            requested,
+            origin,
+            trigger,
+        } = prompt;
+        let cmid = cmid.filter(|cmid| !cmid.is_empty());
+        let cmid = cmid.unwrap_or_else(|| attempt.clone());
+        let dispatch_origin =
+            crate::prompt_origin::compute_dispatch_origin(origin.as_ref(), Some(&trigger));
+        let mut sessions = self.inner.sessions.lock();
+        let s = (sessions.get_mut(session_id)).ok_or("the session is not known")?;
+        // The superagent starts no worker.
+        let runs = supervision.is_none() || Self::ready(s, false);
+        if !runs || !self.ready_for_actor(s, Some(&cmid)) {
+            return Err("the session takes no prompt now");
+        }
+        Self::settle_flight(s, flight::Command::Dispatch);
+        Self::note_dispatched(s, Some(&cmid));
+        let epoch = s.in_flight_epoch;
+        let (sender, end) = oneshot::channel();
+        let travelling = Travelling {
+            epoch,
+            cmid: cmid.clone(),
+            attempt,
+            command: None,
+            end: sender,
+        };
+        self.note_attempt(session_id, &travelling);
+        // An earlier one ended for the Hub when the slot came free.
+        (self.inner.actor_prompts.lock()).insert(session_id.to_owned(), travelling);
+        self.actor_takes_slot(session_id, epoch, Some(own));
+        drop(sessions);
+        let request = DispatchReq {
+            ownership: DispatchOwnership::supervised(self, session_id, epoch, supervision),
+            session_id: session_id.to_owned(),
+            text,
+            content,
+            cmid: Some(cmid),
+            explicit: requested,
+            origin,
+            initiator: Some(trigger.clone()),
+            dispatch_origin,
+            trigger,
+        };
+        let wait = ActorPromptWait {
+            hub: self.clone(),
+            session: session_id.to_owned(),
+            epoch,
+            end,
+        };
+        Ok((request, wait))
+    }
+
+    /// Whether a prompt of the session's actor is on its way.
+    #[must_use]
+    pub fn sends_actor_prompt(&self, session_id: &str) -> bool {
+        self.inner.actor_prompts.lock().contains_key(session_id)
+    }
+
+    /// The attempt behind a prompt that is on its way under this message ID.
+    pub(crate) fn actor_attempt(&self, session_id: &str, cmid: &str) -> Option<String> {
+        let travelling = self.inner.actor_prompts.lock();
+        let prompt = travelling.get(session_id)?;
+        (prompt.cmid == cmid).then(|| prompt.attempt.clone())
+    }
+
+    /// The Machine's connection takes the prompt under this command.
+    pub(crate) fn carry_actor_prompt(&self, session_id: &str, cmid: &str, command_id: &str) {
+        let mut travelling = self.inner.actor_prompts.lock();
+        if let Some(prompt) = travelling.get_mut(session_id)
+            && prompt.cmid == cmid
+        {
+            prompt.command = Some(command_id.to_owned());
+        }
+    }
+
+    /// The message ID that the prompt `old` gets because its own is taken: `new`,
+    /// or that of the attempt for a prompt of an actor.
+    ///
+    /// # Errors
+    /// [`ATTEMPT_TAKEN`] when the ID of the attempt is the one that is taken.
+    pub fn rename_dispatch(
+        &self,
+        session_id: &str,
+        old: &str,
+        new: String,
+    ) -> Result<String, &'static str> {
+        let mut travelling = self.inner.actor_prompts.lock();
+        let prompt = travelling.get_mut(session_id);
+        let Some(prompt) = prompt.filter(|prompt| prompt.cmid == old) else {
+            return Ok(new);
+        };
+        if prompt.attempt == old {
+            return Err(ATTEMPT_TAKEN);
+        }
+        prompt.cmid.clone_from(&prompt.attempt);
+        let renamed = prompt.cmid.clone();
+        drop(travelling);
+        self.rename_attempt(session_id, &renamed);
+        Ok(renamed)
+    }
+
+    /// Tell the actor what became of its prompt. False when it is not one that
+    /// the actor sent: then the Hub decides, as for its own. The Hub decides
+    /// about no prompt by its message ID in an actor's session.
+    pub fn end_actor_prompt(&self, session_id: &str, of: Of<'_>, end: ActorPromptEnd) -> bool {
+        let mut sessions = self.inner.sessions.lock();
+        let ended = (self.inner.actor_prompts.lock())
+            .extract_if(|session, prompt| session == session_id && of.is(prompt))
+            .next();
+        let Some((_, prompt)) = ended else {
+            return self.end_late(&mut sessions, session_id, of, &end);
+        };
+        if end != ActorPromptEnd::Delivered
+            && let Some(s) = sessions.get_mut(session_id)
+        {
+            let owner = flight::Owner::Epoch(prompt.epoch);
+            Self::settle_flight(s, flight::Command::Return { owner });
+            self.actor_leaves_slot(session_id, prompt.epoch);
+            // The echo of one that may have arrived is still expected.
+            if !matches!(end, ActorPromptEnd::Unconfirmed { .. }) {
+                flight::forget(&mut s.dispatched_cmids, &prompt.cmid, None);
+                hub_dispatch_origin::remove_pending_echo(s, &prompt.cmid);
+            }
+        }
+        drop(sessions);
+        // Nobody listens any more when the wait was dropped.
+        let _ = prompt.end.send(end);
+        true
+    }
+}

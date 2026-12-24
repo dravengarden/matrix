@@ -6,10 +6,11 @@
 //! leaves them. Time passes by ageing the times in those files.
 use super::usage::signed_in;
 use super::*;
+use crate::account_controls::AccountState;
 use crate::machine_protocol::{MACHINE_PROTOCOL_VERSION, MachineCommand, MachineEvent};
 use crate::provider_account::ProviderAccountId;
 use crate::usage::UsageService;
-use provider_accounts::usage::{refresh_one, reset::schedule, run};
+use provider_accounts::usage::{read_one, refresh_one, reset::schedule, run};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -202,6 +203,64 @@ impl Scene {
         poller.abort();
     }
 
+    /// Store `state` for the account, as a refusal or a person would.
+    async fn hold(&self, state: AccountState) {
+        let change = crate::store::account_controls::StateChange {
+            account_id: self.account.as_str(),
+            owner_user_id: "owner",
+            provider_id: "claude-code",
+            state,
+            reason: "fixture",
+            until_ms: None,
+            expected_revision: None,
+            fence: None,
+            now_ms: now_ms(),
+        };
+        let store = self.state.store.as_ref().unwrap();
+        store.set_account_state(&change).await.unwrap().unwrap();
+    }
+
+    async fn sql(&self, sql: &str) {
+        let store = self.state.store.as_ref().unwrap();
+        store.execute_for_test(sql).await.unwrap();
+    }
+
+    async fn read(&self) -> Value {
+        read_one(&self.state, "owner", &self.account).await.unwrap()
+    }
+
+    /// The five minutes until the next collection is due, and its poll.
+    async fn next_poll(&mut self) -> usize {
+        self.restart(5 * MINUTE);
+        self.poll().await;
+        self.collections()
+    }
+
+    /// A reset that is due now.
+    async fn schedule_reset(&self) {
+        let auth = account_caller_cases()
+            .into_iter()
+            .find_map(|(auth, person)| person.then_some(auth));
+        let routes = accounts_routes().with_state(self.state.clone());
+        let client = AccountTestClient::new(routes, auth.unwrap()).await;
+        let path = format!("{ROOT}/{}/usage/reset/schedule", self.account.as_str());
+        let body = json!({"confirm":"confirm","fire_at_ms":now_ms() + 10 * MINUTE});
+        allowed::ok(&client, "PUT", &path, body).await;
+        self.reset_due_since(1).await;
+    }
+
+    async fn reset_due_since(&self, ms: i64) {
+        let store = self.state.store.as_ref().unwrap();
+        let row = store.account_reset_schedule("owner", self.account.as_str());
+        let row = row.await.unwrap().unwrap();
+        let (key, authority) = (&row.idempotency_key, &row.authority);
+        let account = self.account.as_str();
+        store
+            .upsert_account_reset_schedule("owner", account, now_ms() - ms, key, authority)
+            .await
+            .unwrap();
+    }
+
     /// The reset timer's first look, long enough to claim and dispatch.
     async fn look_for_resets(&self) {
         let timer = tokio::spawn(schedule::run(Arc::clone(&self.state)));
@@ -297,8 +356,8 @@ async fn a_scheduled_claude_reset_is_sent_once_across_restarts() {
 
 /// A main Store restored from a backup taken before the reset was sent has the
 /// schedule again. Without the withdrawal at the start, the timer sends it a
-/// second time within an hour, under the same request ID, even for a held
-/// account. See "Scheduled resets after a restore" in chg-n24pzc-hub-sunset.
+/// second time within an hour, under the same request ID, unless the account is
+/// held. See "Scheduled resets after a restore" in chg-n24pzc-hub-sunset.
 #[tokio::test]
 async fn a_restored_main_store_does_not_repeat_a_spent_claude_reset() {
     let mut scene = Scene::new().await;
@@ -339,21 +398,12 @@ async fn a_restored_main_store_does_not_repeat_a_spent_claude_reset() {
     scene.restart(10 * MINUTE);
     scene.poll().await;
     scene.restart(4 * MINUTE);
-    store
-        .set_account_state(&crate::store::account_controls::StateChange {
-            account_id: &account,
-            owner_user_id: "owner",
-            provider_id: "claude-code",
-            state: crate::account_controls::AccountState::VerificationRequired,
-            reason: "fixture",
-            until_ms: None,
-            expected_revision: None,
-            fence: None,
-            now_ms: now_ms(),
-        })
-        .await
-        .unwrap()
-        .unwrap();
+    scene.hold(AccountState::VerificationRequired).await;
+    put_back(now_ms() - 59 * MINUTE).await;
+    scene.look_for_resets().await;
+    assert_eq!(scene.requests.lock().reset_ids, std::slice::from_ref(key));
+    // The hold only stops it while it lasts.
+    scene.hold(AccountState::Ok).await;
     put_back(now_ms() - 59 * MINUTE).await;
     scene.look_for_resets().await;
     assert_eq!(scene.requests.lock().reset_ids, [key.clone(), key.clone()]);
@@ -372,4 +422,139 @@ async fn a_restored_main_store_does_not_repeat_a_spent_claude_reset() {
     assert!(shown["reset_schedule"].is_null());
     scene.look_for_resets().await;
     assert_eq!(scene.requests.lock().resets, 2);
+}
+
+const HELD: [AccountState; 2] = [AccountState::VerificationRequired, AccountState::Suspended];
+
+/// Neither the poller nor a person's Refresh asks for a held account, the old
+/// figures stay and say why, and the release brings one collection, not several.
+#[tokio::test]
+async fn a_held_claude_account_is_not_asked_for_its_usage() {
+    for state in HELD {
+        let mut scene = Scene::new().await;
+        scene.poll().await;
+        assert_eq!(scene.collections(), 1);
+        let before = scene.read().await;
+        assert!(before["reason"].is_null(), "{before}");
+        scene.hold(state).await;
+        for _ in 0..3 {
+            assert_eq!(scene.next_poll().await, 1, "{state:?}");
+            let read = scene.read().await;
+            assert_eq!(read["reason"], "account_on_hold");
+            assert!(read["message"].as_str().unwrap().contains("on hold"));
+            assert_eq!(read["usage"]["refresh"]["stale"], true);
+            let limits = "/usage/rate_limits";
+            assert_eq!(read.pointer(limits), before.pointer(limits));
+        }
+        scene.hold(AccountState::Ok).await;
+        scene.poll().await;
+        scene.poll().await;
+        assert_eq!(scene.collections(), 2, "{state:?}");
+        assert!(scene.read().await["reason"].is_null());
+        assert_eq!(scene.next_poll().await, 3, "{state:?}");
+    }
+}
+
+/// Every other state is asked as often as an account without a record.
+#[tokio::test]
+async fn other_states_of_a_claude_account_are_collected_as_before() {
+    let others = AccountState::ALL.into_iter().filter(|s| !HELD.contains(s));
+    for state in std::iter::once(None).chain(others.map(Some)) {
+        let mut scene = Scene::new().await;
+        if let Some(state) = state {
+            scene.hold(state).await;
+        }
+        scene.poll().await;
+        assert_eq!(scene.collections(), 1, "{state:?}");
+        scene.poll().await;
+        assert_eq!(scene.collections(), 1, "{state:?}");
+        assert_eq!(scene.next_poll().await, 2, "{state:?}");
+        assert!(scene.read().await["reason"].is_null(), "{state:?}");
+    }
+}
+
+/// Not knowing the hold counts as a hold, also at the last moment before the
+/// request, where only the memory is asked.
+#[tokio::test]
+async fn an_unknown_or_a_new_hold_stops_a_collection() {
+    use provider_accounts::controls;
+    let mut scene = Scene::new().await;
+    scene.poll().await;
+    scene
+        .sql("ALTER TABLE provider_account_controls RENAME TO gone")
+        .await;
+    assert_eq!(scene.next_poll().await, 1, "unreadable");
+    scene
+        .sql("ALTER TABLE gone RENAME TO provider_account_controls")
+        .await;
+
+    // Memory knows a hold that the store does not have.
+    scene.restart(5 * MINUTE);
+    let known = controls::of(&scene.state).unwrap();
+    scene.hold(AccountState::Suspended).await;
+    known.refresh().await.unwrap();
+    scene.hold(AccountState::Ok).await;
+    let held = controls::usage_held(&scene.state, "claude-code", &scene.account);
+    assert_eq!(held.await, Ok(false));
+    assert!(controls::usage_held_now(&scene.state, &scene.account));
+    scene.poll().await;
+    assert_eq!(scene.collections(), 1, "stopped when it is handed over");
+    known.refresh().await.unwrap();
+    assert_eq!(scene.next_poll().await, 2);
+
+    // A refusal that is not stored yet.
+    scene.restart(5 * MINUTE);
+    let hub = &scene.state.hub;
+    hub.create_local_session(
+        "refused".into(),
+        "claude-code".into(),
+        "/tmp".into(),
+        "Refused".into(),
+        crate::core::SessionOrigin::Api,
+        false,
+    );
+    let mut meta = hub.session_info("refused").unwrap().meta;
+    meta.provider_account_id = scene.account.clone();
+    controls::of(&scene.state).unwrap().begin_signal(&meta);
+    scene.poll().await;
+    assert_eq!(scene.collections(), 2, "a refusal is being recorded");
+}
+
+/// A due reset of a held account waits without a request. It is sent once if the
+/// hold ends within its hour, and withdrawn with the reason if not.
+#[tokio::test]
+async fn a_due_reset_of_a_held_claude_account_is_not_sent() {
+    for state in HELD {
+        let mut scene = Scene::new().await;
+        scene.poll().await;
+        scene.restart(4 * MINUTE);
+        scene.schedule_reset().await;
+        scene.hold(state).await;
+        for _ in 0..4 {
+            scene.look_for_resets().await;
+            scene.reset_due_since(MINUTE).await;
+        }
+        assert_eq!(scene.requests.lock().resets, 0, "{state:?}");
+        assert_eq!(scene.collections(), 1, "{state:?}");
+        assert!(scene.read().await["reset_schedule"].is_object());
+
+        scene.hold(AccountState::Ok).await;
+        scene.look_for_resets().await;
+        scene.look_for_resets().await;
+        assert_eq!(scene.requests.lock().resets, 1, "{state:?}");
+
+        // The usual cutoff, with the hold as the reason.
+        scene.restart(10 * MINUTE);
+        scene.poll().await;
+        scene.restart(4 * MINUTE);
+        scene.schedule_reset().await;
+        scene.hold(state).await;
+        scene.reset_due_since(61 * MINUTE).await;
+        scene.look_for_resets().await;
+        assert_eq!(scene.requests.lock().resets, 1, "{state:?}");
+        assert!(scene.read().await["reset_schedule"].is_null());
+        let store = scene.state.store.as_ref().unwrap();
+        let logs = store.provider_action_logs(1).await.unwrap();
+        assert!(format!("{logs:?}").contains("on hold"), "{logs:?}");
+    }
 }
