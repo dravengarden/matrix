@@ -5,7 +5,7 @@ actual Controller and Machine release executables with synthetic private writer
 policies and disposable journals. Run from clean committed Matrix source in the
 pinned Linux shell. It never enables a production writer or installs a Plugin.
 
-The [Hawk acceptance record](releases/telemetry-writer-conformance-2026-09-13.md)
+The Workshop acceptance record
 binds the first complete run to independently captured actual host roles.
 
 The closed schema-one input is the same complete two-Site matrix as

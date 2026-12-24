@@ -612,7 +612,7 @@ do not bump an envelope or add a dummy host merely to make the old reader skip.
    ```
 
    The production artifact base is
-   `https://matrix.stormbird.xyz/plugin-artifacts`. Do not copy the base
+   `https://matrix.example.com/plugin-artifacts`. Do not copy the base
    from an older receipt: `plugin-publish` rejects the retired origin.
 
    This uses `components/provider-runtime/lock.json` and the isolated npm v3 lock payloads
@@ -640,7 +640,7 @@ do not bump an envelope or add a dummy host merely to make the old reader skip.
    ```
 
    Always publish into the canonical `<controller-data-dir>/plugins/catalog`
-   directory (on Hawk: `/var/lib/matrix/plugins/catalog`). `plugin-publish`
+   directory (on Workshop: `/var/lib/matrix/plugins/catalog`). `plugin-publish`
    rejects the legacy read-only `plugin-catalog` compatibility directory and
    refuses same-version releases whose `artifact_digest` conflicts with an
    existing release in either catalog root.

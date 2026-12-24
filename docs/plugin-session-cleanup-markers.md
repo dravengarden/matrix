@@ -1,6 +1,6 @@
 # Bounded Cargo cleanup markers
 
-The [October 5 Hawk release](releases/plugin-session-cleanup-markers-2026-10-05.md)
+The October 5 Workshop release
 records the activated artifact and bounded continuity evidence.
 
 Deleted-session cleanup recognizes a Cargo `target` only when both

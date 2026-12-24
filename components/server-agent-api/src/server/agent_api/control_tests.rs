@@ -527,8 +527,8 @@ async fn delegate_copies_effective_agent_tools_capabilities_and_mcp_before_prepa
             "schema":1,"revision":4,"commands":true,"code_reads":false,"post_edit":"off","workflows":false
         }),
     );
-    let bindings = json!([{"name":"suger","server":{"plugin_id":"suger",
-        "generation_digest":format!("sha256:{}", "b".repeat(64))},"tools":["suger_status"],"sources":["github"]}]);
+    let bindings = json!([{"name":"acme","server":{"plugin_id":"acme",
+        "generation_digest":format!("sha256:{}", "b".repeat(64))},"tools":["acme_status"],"sources":["github"]}]);
     // Use the normal owner writer to establish an explicit, scoped policy.
     let response = web::mcp_bindings::configure(
         web::State(state.clone()),
@@ -697,8 +697,8 @@ async fn delegate_preserves_inherited_mcp_while_colocated_worktree_is_pending() 
         "claude-code",
         crate::execution_environment::fixture(),
     );
-    let bindings = json!([{"name":"suger","server":{"plugin_id":"suger",
-        "generation_digest":format!("sha256:{}", "b".repeat(64))},"tools":["suger_status"]}]);
+    let bindings = json!([{"name":"acme","server":{"plugin_id":"acme",
+        "generation_digest":format!("sha256:{}", "b".repeat(64))},"tools":["acme_status"]}]);
     hub.set_setting(
         format!("{SESSION_MCP_DEFAULT_PREFIX}{}", source.id),
         json!({"state":"pending","bindings":bindings}),
@@ -788,8 +788,8 @@ async fn delegate_keeps_required_mcp_policy_when_launch_preparation_fails() {
         "codex",
         crate::execution_environment::fixture(),
     );
-    let bindings = json!([{"name":"suger","server":{"plugin_id":"suger",
-        "generation_digest":format!("sha256:{}", "b".repeat(64))},"tools":["suger_status"],"sources":["github"]}]);
+    let bindings = json!([{"name":"acme","server":{"plugin_id":"acme",
+        "generation_digest":format!("sha256:{}", "b".repeat(64))},"tools":["acme_status"],"sources":["github"]}]);
     hub.set_setting(
         format!("{SESSION_MCP_DEFAULT_PREFIX}{}", target.id),
         json!({"state":"pending","required":true,"bindings":bindings}),
@@ -2360,6 +2360,7 @@ async fn claude_placement_writes_refused_at_both_layers() {
             | "accounts.native_claude_login"
             | "accounts.antigravity_admitted"
             | "accounts.antigravity_orchestrator_grants"
+            | "accounts.hold_after_restore"
             | "accounts.machine_browser"
             | "browsers.standalone" => true,
             // Includes operator-only settings and preferences which cannot override the pin.

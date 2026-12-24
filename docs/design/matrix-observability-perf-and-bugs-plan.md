@@ -3,7 +3,7 @@
 - **Status**: Revision 3 (Approved — resolved all 15 Round 1 findings `call-f8aftwtv` and all 3 Round 2 findings `call-pzs94s8a`)
 - **Scope**: Matrix (`cowboy`) Controller, MCP Skills catalog, Web Desktop + Mobile UI, and Phase 2 Frontend Performance Gates
 - **Depends on**: [`docs/frontend-performance-budgets.md`](../frontend-performance-budgets.md), [`docs/client-opentelemetry.md`](../client-opentelemetry.md), [`docs/design/cowboy-mcp-skills.md`](cowboy-mcp-skills.md)
-- **Non-goals**: Retiring Hawk host-level VictoriaMetrics/VictoriaLogs for non-Matrix NixOS services (tracked separately in §8), expanding `frontend_performance_scope` beyond already-accepted `desktop-blink` without device receipts, Pillar 1 (`/matrix:upgrade`), and Pillar 3 (`/matrix:evals`).
+- **Non-goals**: Retiring Workshop host-level VictoriaMetrics/VictoriaLogs for non-Matrix NixOS services (tracked separately in §8), expanding `frontend_performance_scope` beyond already-accepted `desktop-blink` without device receipts, Pillar 1 (`/matrix:upgrade`), and Pillar 3 (`/matrix:evals`).
 
 ---
 
@@ -256,15 +256,15 @@ Every file below belongs to **at most one task in Wave 1** (verified disjoint).
    - `GET /api/observability/overview?window=24h` (authenticated Operator) returns valid Clio-native JSON; unauthenticated / non-operator returns `401`/`403`.
    - `matrix.skills.load("perf")` returns `/matrix:perf` with valid digest and read-only config.
    - `matrix.control.read("diagnostics.observability_overview", { query: { window: "24h" } })` returns matching aggregate JSON (`<= 16 KiB`).
-5. Build and activate `matrix-web-release`; verify `/var/lib/hawk-component-deployments/cowboy-web/current.json` (`outcome: succeeded`, `published: true`), `/version` hash update, `/sw.js`, and live Desktop + Mobile Observability & Performance UI in Light & Dark themes.
-6. **Hawk pilot scope stays on already-approved `desktop-blink`**: zero `service.toml` mutation and 100% safe rollback. Any future expansion (`desktop-webkit`, `mobile-webkit`) requires its own device/A/B overhead receipt and explicit pre-rollback `matrix config check --scope service` verification.
+5. Build and activate `matrix-web-release`; verify `/var/lib/workshop-component-deployments/cowboy-web/current.json` (`outcome: succeeded`, `published: true`), `/version` hash update, `/sw.js`, and live Desktop + Mobile Observability & Performance UI in Light & Dark themes.
+6. **Workshop pilot scope stays on already-approved `desktop-blink`**: zero `service.toml` mutation and 100% safe rollback. Any future expansion (`desktop-webkit`, `mobile-webkit`) requires its own device/A/B overhead receipt and explicit pre-rollback `matrix config check --scope service` verification.
 7. **Machine-side MCP discovery note**: Controller + Web rollout immediately activates `/matrix:perf` via Composer slash expansion, `matrix.skills.load("perf")`, `matrix.skills.config("perf")`, and `Settings → Matrix Integration`. Native Machine-side `skills/list` / `prompts/list` / `resources/read skill://perf/...` discovery updates automatically on the next `cowboy-workers` / Machine component rollout.
 
 ---
 
 ## 8. Non-Blocking Follow-Up: Fleet-Wide Victoria Retirement
 
-Under this plan, Matrix's frontend performance SLOs (`PERF-PROD-01..05`), UI bug/anomaly triage, and `/matrix:perf` workflows are **Clio-native with zero Victoria dependency**. Retiring Hawk's host-level `victoriametrics.service` and `victorialogs.service` remains a separate Columbus infrastructure follow-up requiring:
+Under this plan, Matrix's frontend performance SLOs (`PERF-PROD-01..05`), UI bug/anomaly triage, and `/matrix:perf` workflows are **Clio-native with zero Victoria dependency**. Retiring Workshop's host-level `victoriametrics.service` and `victorialogs.service` remains a separate Columbus infrastructure follow-up requiring:
 1. Adding a visible-session-hours denominator to Clio frontend-performance reporting if per-hour stall rates (beyond `p95` duration + active sample counts) are needed for fleet-wide SLA rollups.
-2. Auditing and migrating non-Matrix Hawk consumers (Argus, Stormbird, Vector/journald, legacy pre-rollout browser bundles emitting `long_tasks`).
+2. Auditing and migrating non-Matrix Workshop consumers (Argus, the overlay network, Vector/journald, legacy pre-rollout browser bundles emitting `long_tasks`).
 3. Adding lightweight time-bucketed metric rollup (`clio metrics --step`) to Clio CLI if host-level systemd/exporter scrape dashboards need multi-day step aggregation.

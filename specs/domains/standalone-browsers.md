@@ -55,16 +55,17 @@ with the expected revision, behind a persisted request id that is retried
 until it settles.
 
 All Claude and Anthropic browsing, including sign-in, verification and
-ordinary use in standalone browsers, must run on OVH through its approved
-native public egress. Never open those pages on Hawk, Falcon or the viewer
-device. Use a separate standalone browser for each Claude account.
+ordinary use in standalone browsers, must run on the Machine the operator
+designates for those accounts, through that Machine's approved native public
+egress. Never open those pages on another Machine or the viewer device. Use a
+separate standalone browser for each Claude account.
 
-- Verified-by: manual:Before opening Claude or Anthropic pages, verify the browser runs on OVH with approved native public egress and has a dedicated profile for the intended account.
+- Verified-by: manual:Before opening Claude or Anthropic pages, verify the browser runs on the designated Machine with approved native public egress and has a dedicated profile for the intended account.
 
 - Verified-by: test:components/server-accounts/src/server/standalone_browsers/lifecycle_tests.rs::a_standalone_browser_opens_on_its_machine_and_navigates_its_start_page_once
 - Verified-by: test:components/server-accounts/src/server/standalone_browsers/lifecycle_tests.rs::creation_needs_the_gate_and_a_machine_with_a_browser_slot
 - Verified-by: test:components/server-accounts/src/server/standalone_browsers/tests.rs::start_pages_satisfy_both_the_machine_and_the_launcher
-- Verified-by: manual:2026-12-12 OVH acceptance (owner-approved): created, opened with the start page once, hibernated, reopened from snapshot, reclaimed by a second standalone browser at max_instances 1, cleared and deleted with the derived revoke receipt; the designated test account was disabled, so the account-browser coexistence checks were not run. S4 OVH acceptance opens a standalone browser beside a test account browser and checks the ready confinement evidence, separate profile directories, the start URL on first open only, persistence across hibernate and reopen, and, at OVH's unchanged max_instances of 1, the sequential checks plus the capacity refusal and reclaim tests
+- Verified-by: manual:2026-12-12 Studio acceptance (owner-approved): created, opened with the start page once, hibernated, reopened from snapshot, reclaimed by a second standalone browser at max_instances 1, cleared and deleted with the derived revoke receipt; the designated test account was disabled, so the account-browser coexistence checks were not run. S4 Studio acceptance opens a standalone browser beside a test account browser and checks the ready confinement evidence, separate profile directories, the start URL on first open only, persistence across hibernate and reopen, and, at Studio's unchanged max_instances of 1, the sequential checks plus the capacity refusal and reclaim tests
 - Verified-by: test:components/machine/src/machine_browser/manager/tests.rs::an_ipv4_only_device_runs_every_unit_ipv4_only_and_reports_it
 
 ### req-sbr4a4: Deleting a standalone browser is fenced until the Machine confirms

@@ -294,8 +294,8 @@ async fn applies_large_signed_netmap_above_24kib_and_rejects_oversize() -> Resul
                     "signature_der": vec![0x30u8; 72]
                 },
                 "hints": {
-                    "lan_ips": ["192.168.0.96"],
-                    "tailnet_ip": "100.64.0.4",
+                    "lan_ips": ["192.168.1.10"],
+                    "tailnet_ip": "100.64.0.1",
                     "edge_hostname": format!("node-{i:02}.stormbird.xyz"),
                     "sealing_pubkey_hint": vec![0x11u8; 32],
                     "issued_at_ms": 1_700_000_000_000i64

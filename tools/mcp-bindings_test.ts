@@ -26,7 +26,7 @@ const plan = () => ({
     schema: 1,
     command: "/immutable/cowboy",
     bindings: [
-      { name: "suger", descriptor: "/private/suger.json" },
+      { name: "acme", descriptor: "/private/acme.json" },
       { name: "other", descriptor: "/private/other.json" },
     ],
   },
@@ -35,7 +35,7 @@ const plan = () => ({
 test("one exact target probe serves all bindings without overriding native servers", async () => {
   const calls: string[][] = [];
   const entries = await prepareMcpBindings(plan(), {
-    servers: ["cowboy_binding_suger", "cowboy_binding_suger_2"],
+    servers: ["cowboy_binding_acme", "cowboy_binding_acme_2"],
     probe: async (argv: string[]) => {
       calls.push(argv);
       return reply();
@@ -44,9 +44,9 @@ test("one exact target probe serves all bindings without overriding native serve
   assertEquals(calls, [["/immutable/cowboy", "mcp", "--binding-capabilities"]]);
   assertEquals(
     entries.map((entry: { name: string }) => entry.name),
-    ["cowboy_binding_suger_3", "cowboy_binding_other"],
+    ["cowboy_binding_acme_3", "cowboy_binding_other"],
   );
-  assertEquals(entries[0].argv, ["/immutable/cowboy", "mcp", "--binding", "/private/suger.json"]);
+  assertEquals(entries[0].argv, ["/immutable/cowboy", "mcp", "--binding", "/private/acme.json"]);
   assertEquals(
     entries.every((entry: { placement: string }) => entry.placement === "target"),
     true,
@@ -72,8 +72,8 @@ test("invalid launch plans fail before target execution", async () => {
     { ...plan().mcp, bindings: Array(9).fill(plan().mcp.bindings[0]) },
     { ...plan().mcp, bindings: [plan().mcp.bindings[0], plan().mcp.bindings[0]] },
     { ...plan().mcp, bindings: [{ name: "bad.name", descriptor: "/private/path" }] },
-    { ...plan().mcp, bindings: [{ name: "suger", descriptor: "relative/path" }] },
-    { ...plan().mcp, bindings: [{ name: "suger", descriptor: "/private/path", args: [] }] },
+    { ...plan().mcp, bindings: [{ name: "acme", descriptor: "relative/path" }] },
+    { ...plan().mcp, bindings: [{ name: "acme", descriptor: "/private/path", args: [] }] },
   ];
   let calls = 0;
   for (const mcp of invalid) {
@@ -124,7 +124,7 @@ test("the probed command and descriptor selection are captured before awaiting",
       return reply();
     },
   });
-  assertEquals(entries[0].argv, ["/immutable/cowboy", "mcp", "--binding", "/private/suger.json"]);
+  assertEquals(entries[0].argv, ["/immutable/cowboy", "mcp", "--binding", "/private/acme.json"]);
 });
 
 test("a Claude session on its own machine mounts the same plan as native servers", async () => {
@@ -135,7 +135,7 @@ test("a Claude session on its own machine mounts the same plan as native servers
   });
   assertEquals(
     Object.keys(mounted).map((name) => name.replace(/^.*_binding_/, "")),
-    ["suger", "other"],
+    ["acme", "other"],
   );
   const { command, bindings } = plan().mcp;
   assertEquals(
@@ -150,7 +150,7 @@ test("a Claude session on its own machine mounts the same plan as native servers
 test("Claude uses existing target stdio routing and keeps managed sessions empty", async () => {
   const target = [
     {
-      name: "cowboy_binding_suger",
+      name: "cowboy_binding_acme",
       placement: "runtime",
       config: { type: "http", url: "https://example.test" },
     },
@@ -167,13 +167,13 @@ test("Claude uses existing target stdio routing and keeps managed sessions empty
   );
   assertEquals(
     entries.map((entry: { name: string }) => entry.name),
-    ["cowboy_binding_suger", "cowboy_binding_suger_2", "cowboy_binding_other", "cowboy"],
+    ["cowboy_binding_acme", "cowboy_binding_acme_2", "cowboy_binding_other", "cowboy"],
   );
   const configs = nativeMcpServers(entries, { command: "/relay", args: ["--stdio"] });
-  assertEquals(configs.cowboy_binding_suger_2, {
+  assertEquals(configs.cowboy_binding_acme_2, {
     type: "stdio",
     command: "/relay",
-    args: ["--stdio", "cowboy_binding_suger_2"],
+    args: ["--stdio", "cowboy_binding_acme_2"],
   });
   assertEquals(
     await sessionMcpServers(target, {

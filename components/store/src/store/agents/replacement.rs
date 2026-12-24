@@ -72,6 +72,7 @@ impl Store {
         source: &str,
         account: &str,
     ) -> Result<Inputs> {
+        let _copy = self.catalog_copy().await?;
         Ok(both!(self, db, {
             let mut tx = sql::begin(&db.pool).await?;
             let inputs = snapshot!(tx, owner, source, account);
@@ -85,7 +86,7 @@ impl Store {
         operation: &str,
         digest: &str,
     ) -> Result<Option<Value>> {
-        let row = self.catalog().replacement(owner, operation).await?;
+        let row = self.catalog().await?.replacement(owner, operation).await?;
         let Some((prior, receipt)) = row else {
             return Ok(None);
         };
@@ -118,6 +119,10 @@ impl Store {
         Ok(())
     }
     pub async fn replace_agent(&self, r: Replacement<'_>) -> Result<Value> {
+        Box::pin(noting(self.replace_agent_noted(r))).await
+    }
+
+    async fn replace_agent_noted(&self, r: Replacement<'_>) -> Result<Value> {
         let guard = self.portolan.admit().await?;
         let owner = r.owner;
         if let Some(receipt) = self
@@ -128,6 +133,7 @@ impl Store {
         }
         self.validate_replacement(&r).await?;
         let d = r.definition;
+        let turn = self.change_catalog().await?;
         let receipt = both!(self, db, {
             let mut tx = db.policy_write_tx("agents::replace_agent").await?;
             db.confirm_agent_edit(&mut tx, owner, r.operation, r.digest)
@@ -151,25 +157,24 @@ impl Store {
             // The caller holds the automations' lock and checked these.
             current.automations.clone_from(&r.inputs.automations);
             ensure!(&current == r.inputs, "agent_conflict");
+            let change = home::change::Change::Replace(Box::new(home::change::Replaced {
+                adopt: r.adopt,
+                source: r.source.into(),
+                id: r.id.into(),
+                name: r.name.into(),
+                slug: r.slug.into(),
+                operation: r.operation.into(),
+                digest: r.digest.into(),
+                definition: d.clone(),
+                private: r.private.to_vec(),
+                staged: r.staged.to_vec(),
+                selected: r.selected.clone(),
+                revision: r.inputs.revision,
+                aliases: r.inputs.aliases.clone(),
+                routes: r.inputs.routes.clone(),
+            }));
             #[cfg(any(test, feature = "test-support"))]
-            crate::store::agents::home::observed::saw(owner, || {
-                home::change::Change::Replace(Box::new(home::change::Replaced {
-                    adopt: r.adopt,
-                    source: r.source.into(),
-                    id: r.id.into(),
-                    name: r.name.into(),
-                    slug: r.slug.into(),
-                    operation: r.operation.into(),
-                    digest: r.digest.into(),
-                    definition: d.clone(),
-                    private: r.private.to_vec(),
-                    staged: r.staged.to_vec(),
-                    selected: r.selected.clone(),
-                    revision: r.inputs.revision,
-                    aliases: r.inputs.aliases.clone(),
-                    routes: r.inputs.routes.clone(),
-                }))
-            });
+            home::observed::saw(owner, || change.clone());
             let mut projections = Vec::new();
             if r.adopt {
                 let locked=sql::query("UPDATE agents SET current_revision=current_revision WHERE owner_user_id=$1 AND id=$2 AND current_revision=1 AND generation_key IS NOT NULL AND archived=FALSE AND alias_of IS NULL AND slug=$3 AND name=$4")
@@ -213,7 +218,8 @@ impl Store {
             }
             let receipt = receipt(r.adopt, r.id, r.slug, r.operation, r.selected, r.staged);
             sql::query("INSERT INTO agent_replacements(owner_user_id,operation_id,digest,receipt) VALUES($1,$2,$3,$4)").bind(owner).bind(r.operation).bind(r.digest).bind(receipt.to_string()).execute(&mut *tx).await?;
-            sql::commit(tx).await?;
+            db.commit_catalog(tx, &turn, owner, change, &[r.operation])
+                .await?;
             receipt
         });
         self.portolan.notify.notify_one();

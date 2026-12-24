@@ -303,7 +303,7 @@ click, preserving the existing `#task=` navigation for ordinary alerts.
    interrupted, withdrawn, not delivered, cleared, gone and expired; `Crashed`
    followed by a late `TurnEnd`; recycled target and sender ids; notice
    recovery for unclaimed and claimed rows; reminder dedupe and holds; capacity.
-   Live acceptance on OVH: Claude Opus planner creates a Codex
+   Live acceptance on Studio: Claude Opus planner creates a Codex
    `sol-6-2-medium` session with `notify:true`, receives a `needs_context`
    status, answers with `queue.submit notify:true`, survives a Controller
    restart mid-turn, and receives the final `done` notice.

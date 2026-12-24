@@ -231,8 +231,7 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
         let machine_presence_task =
             spawn_machine_presence_sweeper(store.as_ref(), &machine_snapshots, &shutdown_rx);
         restore_provider_reset_schedules(&usage, store.as_ref()).await?;
-        let reset_task =
-            spawn_provider_reset_timer(usage.clone(), store.clone(), shutdown_rx.clone());
+        let reset_task = start_provider_reset_timer(&usage, store.as_ref(), &shutdown_rx);
         let supervisor = Arc::new(
             Supervisor::new(
                 hub.clone(),
@@ -959,6 +958,8 @@ async fn start_home_actors(
     principal::connect_acknowledgements(state.store.as_ref(), service).await;
     connect_incidents(state.store.as_ref(), service).await;
     notifications::connect(state, service).await;
+    // The Home has opened the ledger, or there is none.
+    provider_accounts::controls::files_observed(&state.accounts);
     let home = home?;
     quota_actor::start(&state.accounts, &home.service).await;
     let mut effects = swarms::install(state, &home.service).await;
@@ -1159,9 +1160,7 @@ fn spawn_background_tasks(
         tokio::spawn(run_usage_broadcast(Arc::clone(state))),
         tokio::spawn(superagent::run(Arc::clone(state))),
         tokio::spawn(provider_accounts::usage::run(Arc::clone(&state.accounts))),
-        tokio::spawn(provider_accounts::usage::reset::schedule::run(Arc::clone(
-            &state.accounts,
-        ))),
+        tokio::spawn(run_account_resets(Arc::clone(&state.accounts))),
         tokio::spawn(session_context::rollover::observe(Arc::clone(state))),
         tokio::spawn(session_context::settlement::run(Arc::clone(state))),
         tokio::spawn(background_commands::reconcile::run_reconciler(

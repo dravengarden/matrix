@@ -1,18 +1,18 @@
 # Native projects and AI placement
 
 Matrix owns Projects, their Machines, installed AI Plugins, and session
-placement. Stormbird supplies connectivity. Matrix directories, SSH aliases,
+placement. The overlay network supplies connectivity. Matrix directories, SSH aliases,
 `mx`, and copied routing instructions are not part of this workflow.
 
 New Session selects **Project**, then **AI installation**. A choice such as
-`Hawk / columbus / cowboy` has the stable identity `(hawk, cowboy)`; its label
-only controls presentation. `Claude · OVH` selects the installed, ready Claude
-Plugin on OVH. Matrix derives Remote when the two Machines differ, and Local
+`Workshop / columbus / cowboy` has the stable identity `(workshop, cowboy)`; its label
+only controls presentation. `Claude · Studio` selects the installed, ready Claude
+Plugin on Studio. Matrix derives Remote when the two Machines differ, and Local
 when they match. Remote candidates additionally require the exact Provider
 generation to accept the target executor. Missing connectivity, installation,
 authentication or executor compatibility never falls back to local execution.
 
-Clicking a registered parent such as Hawk / columbus expands its children,
+Clicking a registered parent such as Workshop / columbus expands its children,
 selects the parent by default, and keeps the picker open. The current directory
 has a distinct outlined row, open-folder icon and caption above its children.
 Selecting a leaf closes the picker. Groups without a registered project only
@@ -29,7 +29,7 @@ The existing signed Codex and Claude Plugins keep their native runtime and
 authentication on the AI Machine. The target Machine owns the worktree and
 execution keeper. No separate remote Plugin is installed. Matrix creates its
 private runtime entry automatically; the operator need not create a matching
-directory on OVH. Provider installation and login retain their existing owners.
+directory on Studio. Provider installation and login retain their existing owners.
 
 ## Project owner
 
@@ -79,7 +79,9 @@ have sessions or are the current project.
 
 ## Runtime policy
 
-Matrix Service persists `<data-dir>/project-placement.json`. Each enrolled
+Matrix Service persists `<data-dir>/project-placement.json`. An operator can move
+this record into the Home ledger; `matrix operator home-domains` shows where it is,
+and the file left behind is then no longer read. Each enrolled
 Machine can offer projects, run AI locally, remotely, in either mode, or disable
 new AI placement. Remote policy may restrict target Machines. One Machine can
 be preferred for AI; this is a preference among compatible installations, never
@@ -93,8 +95,8 @@ The legacy caller-owned local API workspace contract remains unchanged.
 
 The Controller host can additionally restrict exact Provider IDs with repeated
 `matrix serve --provider-runtime-machine PROVIDER=MACHINE` arguments. For
-example, `--provider-runtime-machine codex=ovh --provider-runtime-machine
-claude-code=ovh` permits those Providers only on OVH, including after other
+example, `--provider-runtime-machine codex=studio --provider-runtime-machine
+claude-code=studio` permits those Providers only on Studio, including after other
 Machines enroll. Provider variants retain independent identities and policies.
 Multiple entries for one Provider form an allowlist. This host restriction
 intersects project placement; an editable preference cannot override it.
@@ -102,8 +104,8 @@ intersects project placement; an editable preference cannot override it.
 For automatic placement the Controller host can also supply ordered,
 Provider-specific hints with repeated
 `--provider-preferred-runtime-machine PROVIDER=MACHINE` arguments (for example
-`codex=ovh` then `codex=hawk`), or the comma-separated environment variable
-`MATRIX_PROVIDER_PREFERRED_RUNTIME_MACHINES=codex=ovh,antigravity=hawk`.
+`codex=studio` then `codex=workshop`), or the comma-separated environment variable
+`MATRIX_PROVIDER_PREFERRED_RUNTIME_MACHINES=codex=studio,antigravity=workshop`.
 The first occurrence of each Provider/Machine pair determines its order.
 These are preferences, not an allowlist: both `--provider-runtime-machine`
 and `project-placement.json` still govern admission. Managed calls and
@@ -138,10 +140,10 @@ Machine and other registered Machines for managed calls, the target, Service
 default and enrolled Machines for delegation, and the sole allowed runtime or
 Service default for session creation). A list without tokens keeps the
 established parent-first order. For example,
-`MATRIX_PROVIDER_PREFERRED_RUNTIME_MACHINES=codex=@execution,codex=ovh,antigravity=@execution,antigravity=ovh`
-keeps a Claude parent on OVH from pulling its Codex and Antigravity children
-onto OVH. Tokens are candidates like any Machine: host restrictions (such as
-`claude-code=ovh`), project placement, connection, an Active Provider
+`MATRIX_PROVIDER_PREFERRED_RUNTIME_MACHINES=codex=@execution,codex=studio,antigravity=@execution,antigravity=studio`
+keeps a Claude parent on Studio from pulling its Codex and Antigravity children
+onto Studio. Tokens are candidates like any Machine: host restrictions (such as
+`claude-code=studio`), project placement, connection, an Active Provider
 installation and draining still apply, and an Antigravity managed call never
 resolves `@execution` to its own execution Machine because it must run split.
 Startup rejects any other `@` token, and `--provider-runtime-machine` accepts
@@ -149,11 +151,11 @@ only Machine IDs.
 
 The Provider `*` applies a list to every Provider without entries of its own;
 a Provider's own entries replace the `*` list entirely. The single rule
-`MATRIX_PROVIDER_PREFERRED_RUNTIME_MACHINES=*=@execution,*=ovh` therefore
+`MATRIX_PROVIDER_PREFERRED_RUNTIME_MACHINES=*=@execution,*=studio` therefore
 means: run natively on the project Machine when the Provider can run there,
-otherwise use an OVH runtime against the project Machine. Host restrictions
-still filter each candidate, so `claude-code` restricted to OVH skips
-`@execution` and lands on OVH. `*` is not accepted by
+otherwise use a Studio runtime against the project Machine. Host restrictions
+still filter each candidate, so `claude-code` restricted to Studio skips
+`@execution` and lands on Studio. `*` is not accepted by
 `--provider-runtime-machine`.
 
 Every automatic candidate passed over is logged at info level with the
@@ -212,31 +214,31 @@ original authenticated connection. An older Machine rejects registry requests
 before dispatch; its advertised roots remain usable until it is upgraded.
 
 Examples on a Controller with host delegation already enabled (set
-`COLUMBUS_ROOT` to the absolute Columbus checkout path on Hawk):
+`COLUMBUS_ROOT` to the absolute Columbus checkout path on Workshop):
 
 ```sh
 matrix operator machines
-matrix operator projects --machine hawk
-matrix operator project-discover --machine hawk --root "$COLUMBUS_ROOT"
-matrix operator project-register --machine hawk --revision <observed-revision> \
+matrix operator projects --machine workshop
+matrix operator project-discover --machine workshop --root "$COLUMBUS_ROOT"
+matrix operator project-register --machine workshop --revision <observed-revision> \
   --id cowboy --name columbus/cowboy --path "$COLUMBUS_ROOT/projects/cowboy"
 matrix operator project-policies
-matrix operator set-project-policy --machine ovh --file ovh-policy.json
+matrix operator set-project-policy --machine studio --file studio-policy.json
 ```
 
 The policy update file includes `expected_revision`, `preferred: true`, and
 `policy: {agent_mode: "remote", hosts_projects: false,
-remote_targets: ["hawk", "falcon"]}`. Read the resulting receipt. No browser
+remote_targets: ["workshop", "attic"]}`. Read the resulting receipt. No browser
 credential, live database edit, or installation-pointer write is needed.
 
 ## Matrix migration and release boundary
 
 Upgrade Controller, Web and the participating Machines through their component
 owners. Preserve workers through the separate Machine maintenance boundary.
-Verify real target registrations before removing OVH aliases; rename only
-presentation labels and retain existing target IDs. Set OVH to prefer Remote
-with Hawk/Falcon targets and disable OVH's project offering. Remove the retired
-OVH registrations through the registry API. Keep old Matrix source directories
+Verify real target registrations before removing Studio aliases; rename only
+presentation labels and retain existing target IDs. Set Studio to prefer Remote
+with Workshop/Attic targets and disable Studio's project offering. Remove the retired
+Studio registrations through the registry API. Keep old Matrix source directories
 and task worktrees until their owners finish or explicitly migrate their work.
 An already-running legacy conversation is not silently rebound or replayed.
 
@@ -254,32 +256,32 @@ latency.
 
 ## Production activation, 2026-10-02
 
-Matrix `89bf4b72` is active on the Controller, Web, and Hawk/Falcon/OVH
-Machines. Columbus `6a145781` supplies the accepted Hawk/Falcon cold readers
-and OVH's versioned host override and shared guidance. The
-[release receipt](experiments/native-projects-release-2026-10-02.json) records
+Matrix `89bf4b72` is active on the Controller, Web, and Workshop/Attic/Studio
+Machines. Columbus `6a145781` supplies the accepted Workshop/Attic cold readers
+and Studio's versioned host override and shared guidance. The
+release receipt records
 the component transactions, actual recovery artifacts, tests and final policy.
 
-Matrix owns 30 available Hawk projects and 25 Falcon projects, grouped under
-`columbus/...` and `suger/...`. Target validation found four absent Hawk
-bootstrap directories and nine absent Falcon directories, including Matrix;
-their new-session entries were retired without deleting files. OVH advertises
+Matrix owns 30 available Workshop projects and 25 Attic projects, grouped under
+`columbus/...` and `acme/...`. Target validation found four absent Workshop
+bootstrap directories and nine absent Attic directories, including Matrix;
+their new-session entries were retired without deleting files. Studio advertises
 zero projects and is the preferred Remote-only AI Machine, permitted to target
-Hawk and Falcon. Both targets report ready `Codex · OVH` and `Claude · OVH`
+Workshop and Attic. Both targets report ready `Codex · Studio` and `Claude · Studio`
 installations. Existing Provider packages and subscription authentication were
 retained. No new model request was made for release acceptance.
 
-The OVH maintenance retained all three original worker processes at acceptance.
+The Studio maintenance retained all three original worker processes at acceptance.
 Historical Matrix directories and sessions keep their original ownership;
 start a new session to use native Project placement. Hard-reload the PWA for
 the new picker; a WebSocket reconnect alone retains the previous JavaScript.
 Project registration and Machine mode settings now live under Settings →
 Machines → Details → AI and projects.
 
-All 13 native-session checks passed for the standalone release, actual Hawk
-cold outputs and actual Falcon cold Machine. The Firefox picker fixture passed
+All 13 native-session checks passed for the standalone release, actual Workshop
+cold outputs and actual Attic cold Machine. The Firefox picker fixture passed
 seven checks; the Rust, Web, PostgreSQL, populated reader and startup gates
-also passed. Deployment observation caught an OVH heartbeat timeout followed
+also passed. Deployment observation caught a Studio heartbeat timeout followed
 by automatic reconnection of the unchanged Machine process. Its cause was not
 established in this change. The final readiness checks passed, but this receipt
 does not establish long-duration connection stability, production model
@@ -291,7 +293,7 @@ projects. The earlier picker fixture bypassed that occupancy projection and
 missed the production failure. Its replacement exercises both Codex and Claude
 through the real projection; the enrolled-session fixture now checks the actual
 browser Machine inventory after removing every runtime project. Controller and
-Web (`cowboy-v1792`) activation succeeded, with OVH online, schedulable and still
+Web (`cowboy-v1792`) activation succeeded, with Studio online, schedulable and still
 hosting zero projects. The existing Machine generation and project registries
 were retained. The follow-up receipt (in Git history)
 records the failing old behavior, passing regressions, and live Provider joins.

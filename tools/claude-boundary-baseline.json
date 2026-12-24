@@ -23,7 +23,7 @@
       }
     },
     "plugin": {
-      "reason": "First recorded state, taken from main at debd10a42. The usage collector (collector/), with its own requests and headers, is existing behaviour, kept by owner decision 2026-12-22.",
+      "reason": "Claude Code 3.20.190 starts the unmodified native client with one more documented setting, CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL=1h, unless the environment already sets it. It changes only the prompt cache lifetime that the client requests for subagents and its other requests outside the main conversation; prompts, tools, credentials, network and what can send a request are unchanged. Subagents had the five-minute default and wrote their whole context again after each longer wait. Recorded before it: the first state, taken from main at debd10a42. The usage collector (collector/), with its own requests and headers, is existing behaviour, kept by owner decision 2026-12-22.",
       "entries": {
         "components/memory-client/index.mjs": "8c0d92b3766461c5a992696524b358bc801682728347d58ca61bd04554e46cb0",
         "components/provider-runtime/diagnostics-client.mjs": "36562d5750f91e589e6e98030f92b37cb011d932e20abd06c9527421e199b2d9",
@@ -52,7 +52,7 @@
         "plugins/claude-code/runtime/idle-compaction.mjs": "d2a99b4c27033de7e7649181331e80d5b5d99e47a7814beb24d353cf49ff4b77",
         "plugins/claude-code/runtime/instructions.mjs": "eddf87b016e557a7fd834d91b6f8bca2c319a24c30f497437a508c737ea8ed13",
         "plugins/claude-code/runtime/keeper-mirrors.mjs": "df7cf3d502494dc45bdc401ce4d3f17c083ce0f463918aa5ca74a4707f7a6b12",
-        "plugins/claude-code/runtime/launch.mjs": "79d1c459803e842fd8405b5b89bd909655d009001fd0248b1fab49330856cae8",
+        "plugins/claude-code/runtime/launch.mjs": "0b0db7bde186029998a3a9df434e707c6dbc1b4f2096450eaff192be8a730d64",
         "plugins/claude-code/runtime/managed.mjs": "53893a42630a6acf445e8abdf4b43c22a64e4ba99a54a082dec9679877ab6fd1",
         "plugins/claude-code/runtime/mcp-proxy.mjs": "d494fe23808380730a4a9a3402f122cf29e1f7e0262fca73c895f00671c8a7eb",
         "plugins/claude-code/runtime/mcp.mjs": "b8c41c6779f8f253a51d3228a4ad156f96cc6faa28f836a8d3110f47865bcae4",
@@ -129,7 +129,7 @@
       }
     },
     "prompt-sources": {
-      "reason": "A wakeup that fell due while its session was in the Trash becomes a plain draft (hub_queue/missed_timers.rs) and keeps its origin \"schedule\", so it never counts as the words of the owner. This is no new way to send: the draft has no time, and only a person sends or schedules it. It removes one: a restart after a restore used to send such a wakeup unasked. Recorded before it: The start of an automation run becomes the effect automation.start_run. It adds no new prompt path: the same engine code sends the same prompt after the same checks, which now run again just before the send. The effect is tried once, one prompt at a time with the scheduler spacing, and what it would send lives only in memory, so a restart or an unknown outcome never sends it again. The placement check that keeps claude-code and antigravity out of automations is unchanged. Recorded before it: the rule that marks an unknown worker prompt as unverified_worker moved unchanged from the Hub to the transcript projection. Also: new effect handler for Web Push (notifications/place.rs). It sends no prompt: sends_prompt is false, it only calls the push service, and the scheduler refuses its repeatable class for every handler that can prompt.",
+      "reason": "A new read of the command kind, no new prompt: the next prompt that leaves the queue replaces a worker whose conversation a Clear discarded, under the usual admission, account hold and spacing. Recorded before it: A wakeup that fell due while its session was in the Trash becomes a plain draft (hub_queue/missed_timers.rs) and keeps its origin \"schedule\", so it never counts as the words of the owner. This is no new way to send: the draft has no time, and only a person sends or schedules it. It removes one: a restart after a restore used to send such a wakeup unasked. Recorded before it: The start of an automation run becomes the effect automation.start_run. It adds no new prompt path: the same engine code sends the same prompt after the same checks, which now run again just before the send. The effect is tried once, one prompt at a time with the scheduler spacing, and what it would send lives only in memory, so a restart or an unknown outcome never sends it again. The placement check that keeps claude-code and antigravity out of automations is unchanged. Recorded before it: the rule that marks an unknown worker prompt as unverified_worker moved unchanged from the Hub to the transcript projection. Also: new effect handler for Web Push (notifications/place.rs). It sends no prompt: sends_prompt is false, it only calls the push service, and the scheduler refuses its repeatable class for every handler that can prompt.",
       "entries": {
         "components/server-agent-api/src/server/agent_api/widget_app_messages.rs#owner prompt": 1,
         "components/server-agent-api/src/server/agent_api/widget_interactions.rs#owner prompt": 2,
@@ -197,7 +197,7 @@
         "src/remote_runtime/prompt_tracking.rs#origin \"superagent\"": 1,
         "src/remote_runtime/prompt_tracking.rs#origin \"worker_requeue\"": 2,
         "src/scheduler.rs#scheduled draft": 1,
-        "src/supervisor.rs#worker prompt": 6,
+        "src/supervisor.rs#worker prompt": 7,
         "src/supervisor/runtime_policy.rs#worker prompt": 1,
         "src/worker.rs#worker prompt": 2,
         "src/worker/remote_sink.rs#worker prompt": 1

@@ -1,8 +1,8 @@
 # Antigravity restricted-role supervision on Linux
 
-This design covers t5 of the [remaining execution plan](phase2-remaining-execution-plan.md#t5--linux-r3-3-supervisor-design-322-docs-only) and the admission contract in [Phase 2 §3](phase2-antigravity-direct-tasks-acpv2-plan.md#3-phase-22a--antigravity-direct-native-mode-on-linux-hawk--falcon-first--agy-1522).
+This design covers t5 of the [remaining execution plan](phase2-remaining-execution-plan.md#t5--linux-r3-3-supervisor-design-322-docs-only) and the admission contract in [Phase 2 §3](phase2-antigravity-direct-tasks-acpv2-plan.md#3-phase-22a--antigravity-direct-native-mode-on-linux-workshop--attic-first--agy-1522).
 The host privilege mechanism is pending owner selection. All new restricted
-roles remain closed pending runtime acceptance. The existing OVH
+roles remain closed pending runtime acceptance. The existing Studio
 split-execution placement and concurrency policy remain in force. The owner’s
 Option 2A exception for own-account access applies only to interactive
 writable direct-native sessions on approved development hosts. Sibling
@@ -15,7 +15,7 @@ Antigravity 0.2.44 retired `account_sandbox_v1` and the
 `cowboy-account-sandbox` daemon. The current user units and IPv4-only address
 family restriction are the [deployed baseline](architecture/04-providers.md#colocated-direct-native-antigravity).
 The [historical account design](antigravity-real-accounts-design.md#why-separate-os-identities)
-records why same-user Landlock was insufficient and the earlier OVH
+records why same-user Landlock was insufficient and the earlier Studio
 system-unit spike. Its [R3-3 profile](antigravity-real-accounts-design.md)
 specified signal and abstract Unix-socket scopes, masked runtime directories
 and IP denial with a narrow resolver exception. Landlock ABI 6 supplies both
@@ -72,7 +72,7 @@ Machine-local.
   vendor's identity. Require a vendor-enforced tool/credential split or an
   immutable native-tool disable proven with hooks absent and a separate
   mediated executor. Otherwise refuse the role. The
-  [1.5.22 preflight](experiments/antigravity-1.5.22-native-preflight.md)
+  1.5.22 preflight
   showed a native read of a same-home dummy file and a signed-out HOME-based
   token lookup. The live credential backend and any immutable tool disable
   remain open.
@@ -113,7 +113,7 @@ Machine-local.
   resolver route and verify it serves DNS, rather than broadly granting
   loopback or host sockets. A private namespace design can resolve through
   its broker and expose no host stub. Authorize required provider endpoints
-  and the enrolled account's egress route, including OVH requirements. An IP
+  and the enrolled account's egress route, including Studio requirements. An IP
   filter alone cannot enforce DNS names or distinguish services on a shared IP.
   A proxy must validate the final resolved destination at connection time,
   including re-resolution and redirects, with no generic forwarding or
@@ -136,10 +136,10 @@ Machine-local.
 
 ## Mechanism comparison
 
-The tables distinguish capability from deployed evidence. Hawk was checked
-locally (Linux 6.18.56, Landlock ABI 7, cgroup v2, systemd 260.2). OVH ABI 8
+The tables distinguish capability from deployed evidence. Workshop was checked
+locally (Linux 6.18.56, Landlock ABI 7, cgroup v2, systemd 260.2). Studio ABI 8
 and the system-unit spike are historical observations from the account design.
-Falcon's running kernel, Landlock ABI and enforcement capabilities are
+Attic's running kernel, Landlock ABI and enforcement capabilities are
 unverified here. No host has evidence for this exact supervisor profile.
 Each matrix applies to both the credential and tool sides where present.
 
@@ -159,9 +159,9 @@ ownership and custody design.
 
 | Host | Landlock ABI | cgroup BPF egress | Mount isolation | Host UID separation | Signal and abstract-socket isolation |
 | --- | --- | --- | --- | --- | --- |
-| Hawk | 7 observed | Candidate, cgroup v2 observed. Attachment and traffic unverified | Private root and role binds proposed, unverified | Fixed users or ephemeral tool UIDs proposed, unverified | ABI 6 scopes supported by reported ABI. Runtime denial unverified |
-| OVH | 8 historically | Historical address policy. Current attachment, traffic and enrolled route unverified | Historical dedicated-unit spike. Full profile unverified | Dedicated UID in spike. Current profile unverified | ABI 6 scopes supported by reported ABI. Current denial unverified |
-| Falcon | Unverified, require 6+ | Require usable cgroup v2 and BPF, unverified | Require private root and role binds, unverified | Require separate users, unverified | Require both scopes and runtime denial, unverified |
+| Workshop | 7 observed | Candidate, cgroup v2 observed. Attachment and traffic unverified | Private root and role binds proposed, unverified | Fixed users or ephemeral tool UIDs proposed, unverified | ABI 6 scopes supported by reported ABI. Runtime denial unverified |
+| Studio | 8 historically | Historical address policy. Current attachment, traffic and enrolled route unverified | Historical dedicated-unit spike. Full profile unverified | Dedicated UID in spike. Current profile unverified | ABI 6 scopes supported by reported ABI. Current denial unverified |
+| Attic | Unverified, require 6+ | Require usable cgroup v2 and BPF, unverified | Require private root and role binds, unverified | Require separate users, unverified | Require both scopes and runtime denial, unverified |
 
 Systemd IP accounting/filtering support depends on the host and configuration.
 Require attachment evidence and positive and negative controls. Inherited
@@ -174,7 +174,7 @@ NixOS needs the narrow launcher and authenticated Machine-only control access,
 identity and state ownership setup, a bounded system slice outside
 agent-controlled delegation, and enforceable BPF or a verified controlled
 egress path. Check host and agent headroom when moving work into a system
-slice, especially OVH's capped user subtree. Stage compatible callers and
+slice, especially Studio's capped user subtree. Stage compatible callers and
 recovery inputs before changing access. Measure cold spawn, plan switch and
 child overhead.
 
@@ -192,9 +192,9 @@ inaccessible to the outer agent UID.
 
 | Host | Landlock ABI | cgroup BPF egress | Mount isolation | Host UID separation | Signal and abstract-socket isolation |
 | --- | --- | --- | --- | --- | --- |
-| Hawk | 7 observed | Proxy path instead of unit BPF. Namespace and proxy enforcement unverified | Candidate with allowed user namespaces and private binds, unverified | Single-ID setup fails requirement. Distinct mapping or caller UID unverified | ABI 6 scopes plus PID/network namespaces proposed. Runtime denial unverified |
-| OVH | 8 historically | Proxy path instead of unit BPF. Enrolled route and traffic policy unverified | User namespace and role binds unverified | Single-ID setup fails requirement. Distinct mapping or caller UID unverified | ABI 6 scopes plus PID/network namespaces proposed. Runtime denial unverified |
-| Falcon | Unverified, require 6+ | Proxy path instead of unit BPF, unverified | User namespace and role binds unverified | Single-ID setup fails requirement. Distinct mapping or caller UID unverified | Require ABI 6 scopes and PID/network namespaces, unverified |
+| Workshop | 7 observed | Proxy path instead of unit BPF. Namespace and proxy enforcement unverified | Candidate with allowed user namespaces and private binds, unverified | Single-ID setup fails requirement. Distinct mapping or caller UID unverified | ABI 6 scopes plus PID/network namespaces proposed. Runtime denial unverified |
+| Studio | 8 historically | Proxy path instead of unit BPF. Enrolled route and traffic policy unverified | User namespace and role binds unverified | Single-ID setup fails requirement. Distinct mapping or caller UID unverified | ABI 6 scopes plus PID/network namespaces proposed. Runtime denial unverified |
+| Attic | Unverified, require 6+ | Proxy path instead of unit BPF, unverified | User namespace and role binds unverified | Single-ID setup fails requirement. Distinct mapping or caller UID unverified | Require ABI 6 scopes and PID/network namespaces, unverified |
 
 **Cost and host changes.** This shrinks the system-manager launch API at the
 cost of a new proxy, namespace setup and identity mechanism. NixOS needs
@@ -217,9 +217,9 @@ as A or a completed B for both sides.
 
 | Host | Landlock ABI | cgroup BPF egress | Mount isolation | Host UID separation | Signal and abstract-socket isolation |
 | --- | --- | --- | --- | --- | --- |
-| Hawk | 7 observed, scopes available to underlying launcher | Mediation supplies none. Underlying filter or proxy unverified | No workspace in credential unit. Relay role binds require verified launcher | Requires separate host identities. Same-UID mediation fails | Requires both scopes and closed namespaces from launcher, unverified |
-| OVH | 8 historically, scopes available to underlying launcher | Mediation supplies none. Filter or proxy and OVH route unverified | Existing split placement. New full mount profile unverified | Requires separate host identities. Historical spike only | Requires both scopes and closed namespaces from launcher, unverified |
-| Falcon | Unverified, require 6+ | Mediation supplies none. Underlying filter or proxy unverified | Require absent credential-side workspace and verified relay binds | Requires separate host identities, unverified | Requires both scopes and closed namespaces from launcher, unverified |
+| Workshop | 7 observed, scopes available to underlying launcher | Mediation supplies none. Underlying filter or proxy unverified | No workspace in credential unit. Relay role binds require verified launcher | Requires separate host identities. Same-UID mediation fails | Requires both scopes and closed namespaces from launcher, unverified |
+| Studio | 8 historically, scopes available to underlying launcher | Mediation supplies none. Filter or proxy and Studio route unverified | Existing split placement. New full mount profile unverified | Requires separate host identities. Historical spike only | Requires both scopes and closed namespaces from launcher, unverified |
+| Attic | Unverified, require 6+ | Mediation supplies none. Underlying filter or proxy unverified | Require absent credential-side workspace and verified relay binds | Requires separate host identities, unverified | Requires both scopes and closed namespaces from launcher, unverified |
 
 **Cost and host changes.** This preserves colocated mediated tools at the cost
 of native tool UX, with relay request and lifecycle overhead. NixOS needs the
@@ -308,7 +308,7 @@ Synthetic probes can falsify the design and validate kernel, supervisor and
 broker mechanics. They cannot pass live A1/A2 admission by themselves.
 [Phase 2 §3.8](phase2-antigravity-direct-tasks-acpv2-plan.md#38-single-account-development-and-admission)
 and the [dedicated-account and soak requirements](requirements.md) still
-govern rollout. Keep new admission and the OVH 1.5.22 upgrade closed pending
+govern rollout. Keep new admission and the Studio 1.5.22 upgrade closed pending
 applicable evidence. Concurrent sessions plus usage across actual refresh are
 required before relaxing proposed serialization.
 
@@ -317,7 +317,7 @@ required before relaxing proposed serialization.
 Recommend **A with a dedicated narrow root service, fixed per-account
 credential users and separate tool identities**. It provides a direct host
 identity boundary, trusted mount and network setup before exec, and
-system-manager ownership of the whole tree. The OVH spike gives limited
+system-manager ownership of the whole tree. The Studio spike gives limited
 precedent for the unit mechanics. Its privilege is concentrated in a typed
 launcher that can be reviewed. B needs a separate solution for host UID
 separation and adds a proxy. C remains the mediated path for own-token
@@ -326,11 +326,11 @@ needs a host supervisor. This recommendation leaves the mechanism undecided.
 
 Open questions for the decision and acceptance work include:
 
-- Which service identity or protected channel can authorize the Hawk,
-  OVH and Falcon Machine brokers without granting the agent UID launch
+- Which service identity or protected channel can authorize the Workshop,
+  Studio and Attic Machine brokers without granting the agent UID launch
   authority? Which persistent ownership and recovery scheme should handle
   existing vendor homes and transient tool UIDs?
-- What do Falcon's running kernel and service policy support? Can each host
+- What do Attic's running kernel and service policy support? Can each host
   attach and enforce the required egress policy on the real socket owners?
   Which resolver and provider endpoints are needed on each enrolled route?
 - Can the exact `agy 1.5.22` build enforce a native-tool disable or split tool

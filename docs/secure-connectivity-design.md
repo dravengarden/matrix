@@ -2,11 +2,11 @@
 
 决策日期：2026-10-03。**当前唯一交付方案是 Option 1：强制 HTTPS/WSS、
 账号认证和设备持钥证明。Option 2 暂不进入产品实现、配置或部署。**
-内网部署也使用同一安全基线；Matrix 不依赖 Stormbird 或 VPN 才能安全运行。
+内网部署也使用同一安全基线；Matrix 不依赖 overlay network 或 VPN 才能安全运行。
 
 本文收敛产品方向与验收范围。当前协议细节见
 [设备认证与 HTTPS](device-transport-security.md)，既有生产交付见
-[Option 1 发布记录](releases/device-transport-security-2026-10-03.md)。
+Option 1 发布记录。
 通信和安全仍属于 [Matrix 核心](plugin-spatiotemporal-design.md)，不进入 Plugin 生命周期。
 
 ## 1. Option 1 的安全模型
@@ -79,7 +79,7 @@ domain/IP 描述地址，不建立信任。使用 IP 也需要匹配该 IP、客
 本次补强了 Option 1 的浏览器验收：保持证书验证开启，仅在临时 profile 信任
 fixture CA，实际拒绝 HTTPS/WSS 的不受信证书和错误名称，然后完成原有登录、
 设备签名、防重放、OIDC handoff 与 Controller 重启恢复。合计 22 项通过，
-见 [精确测试回执](experiments/option1-browser-security-2026-10-03.json)。
+见 精确测试回执。
 这是测试与文档更新，未修改或重新部署生产认证实现。
 
 优先修复有证据的 Option 1 缺陷并补回归。新增抽象须解决当前问题，不为尚未确定
@@ -112,7 +112,7 @@ facade 等仅作为候选思路；本次不将它们确立为已批准的实现�
   8 项隔离检查，证明基本数据通道与 hostname/IP/TLS 实验可行。
 - [浏览器用户态调研](browser-wireguard-transport.md)：Firefox Worker 中
   WASM WireGuard 通过 WSS 与 native peer 完成 15 项检查。
-- [浏览器运行回执](experiments/browser-wireguard-runtime-2026-10-03.json)：
+- 浏览器运行回执：
   使用预置 fixture 信任的 HTTPS/WSS；没有证明脱离 HTTPS 的 PWA 首次加载，
   也没有验证完整 Matrix 应用或 Safari/物理移动设备。
 

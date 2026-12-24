@@ -85,7 +85,7 @@ a claim about a read that already started.
 
 ## Evidence, and the coverage this does not have
 
-The [accepted Controller rollout](releases/plugin-local-root-identity-2026-09-21.md)
+The accepted Controller rollout
 records the complete quality gate, four source regressions verified to fail
 against the previous behaviour, and the unchanged connected v12 chain.
 

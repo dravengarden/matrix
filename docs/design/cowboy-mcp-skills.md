@@ -5,7 +5,7 @@ rounds: `call-826dbe6cc81c172789b25001` (Rev 1 → 2),
 `call-3b1e614ca70a66905f2bbd17` (Rev 2 → 3), and
 `call-665b6db4089d15999634a360` (Rev 3 → 4; all 21 findings resolved in §0).
 
-Supersedes the [former Sol delegation preference](https://github.com/dravengarden/matrix/blob/0261ae9a5a7f2a88078fabf751d809fe47a7cf92/docs/design/sol-delegation-preference.md), whose transition contract is retained in
+Supersedes the former Sol delegation preference, whose transition contract is retained in
 [Configuration](../configuration.md#legacy-sol-delegation-transition), and
 replaces per-agent Review Settings in `Agent behavior` / Session `Tools` with
 configurable Matrix MCP Skills surfaced under `Settings → Matrix Integration`.
@@ -17,7 +17,7 @@ configurable Matrix MCP Skills surfaced under `Settings → Matrix Integration`.
 | # | Severity | Finding summary | Resolution |
 | --- | --- | --- | --- |
 | R3-1 | high | Legacy Sol gate not bound to native context lifetime (Clear/fork/unconfirmed off) | D7/Plan `t1a`: treat any session with persisted `session_sol_delegation:<id>.enabled == true` OR surviving un-cleared legacy delivery state as transition-gated; inherit that marker on native forks; clear both the delivery state AND transition gate on Clear (`src/core/clear_conversation.rs`) and rollover; add `clear_conversation.rs` to `t1a` ownership |
-| R3-2 | high | Machine milestone omitted Hawk active deletion-writer host release | §5 Milestone 2: separate accepting `.#matrix-machine-release` (advancing `cowboy-workers` pin) from Hawk activation; on Hawk with an active schema-1 deletion writer, deploy `.#matrix-machine-writer-host-release` pinned to that accepted worker generation |
+| R3-2 | high | Machine milestone omitted Workshop active deletion-writer host release | §5 Milestone 2: separate accepting `.#matrix-machine-release` (advancing `cowboy-workers` pin) from Workshop activation; on Workshop with an active schema-1 deletion writer, deploy `.#matrix-machine-writer-host-release` pinned to that accepted worker generation |
 | R3-3 | high | Fail-closed policy loading vs hard security guardrails | D2/D3: **clean architectural separation** — existing Controller hard guardrails (`astra_gate`, `fable_gate`, `agent_tools`, `managed_calls/runner.rs`, `selection/rounds.rs`) remain untouched and authoritative; `skills` Config strictly defines **defaults and priority order** within those hard guardrails (never replacing or relaxing them). On DB storage/decode error for `skills`, reject automatic `skills`-based routing cleanly (`preferences_unavailable`) rather than substituting permissive defaults |
 | R3-4 | high | General owner-intent scanner risked false-positive authorization on arbitrary `explicit_only` | D3: do NOT invent a new arbitrary Controller authorization gate; `explicit_only` in `skills.review` & `skills.delegation` is strictly an **auto-selection exclusion preference** (skipped by automatic tier ranking and skill auto-picking), while Controller's existing `astra_gate` (`codex/astra:max`) and `fable_gate` (`claude-code/fable:*`) remain unchanged and authoritative for hard model gating |
 | R3-5 | high | `explicit_only` vs custom Tools analysis options & continuations | D3: resolved by R3-4 — hard Controller guardrails are untouched; `skills.review` affects automatic preset ranking only, preserving existing analysis custom Tools options, native defaults, and continuation binding intact |
@@ -534,11 +534,11 @@ pending or the Controller is restarting. Live `cowboy://skills/<id>/config` and
     UI; launches `Settings → Matrix Integration` & `skills` Config; delivers
     `/cowboy:<skill>` across Claude Code, Codex, and Antigravity via
     transparent non-slash Composer expansion.
-- **Milestone 2 — Machine / Worker pin acceptance & Hawk writer-safe activation**:
+- **Milestone 2 — Machine / Worker pin acceptance & Workshop writer-safe activation**:
   1. Build and accept `.#matrix-machine-release` (advancing `cowboy-workers`
      pin so the bundled `matrix` CLI includes `t4` `src/agent_mcp.rs` SEP-2640
      + MCP Prompts; zero `components/wire/src` changes).
-  2. On Hawk (which has an active schema-1 deletion writer), activate
+  2. On Workshop (which has an active schema-1 deletion writer), activate
      `.#matrix-machine-writer-host-release` pinned to that accepted worker
      generation (never activating reader-only `.#matrix-machine-release`
      directly over the active deletion writer).

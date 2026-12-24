@@ -91,6 +91,8 @@ struct State {
     replays: Vec<String>,
     /// Receive a launch and do nothing, as a Machine that dies over it.
     loses_launches: bool,
+    /// The same for the replacement of a worker.
+    loses_resets: bool,
     /// When each session was asked to start a worker, also a lost one.
     asked_to_start: Vec<(String, Instant)>,
     overlapping: usize,
@@ -374,6 +376,11 @@ impl Machine {
     /// Lose (or stop losing) every launch: no worker, and no answer.
     pub(super) fn lose_launches(&self, lose: bool) {
         self.0.lock().loses_launches = lose;
+    }
+
+    /// Lose (or stop losing) every request to replace a worker.
+    pub(super) fn lose_resets(&self, lose: bool) {
+        self.0.lock().loses_resets = lose;
     }
 
     /// Every worker is gone, and nothing reports it.
@@ -712,6 +719,9 @@ fn command_received(state: &mut State, command: CoreCommand) {
             session_id,
             command_id,
         } if command_id.starts_with("reset-") => {
+            if state.loses_resets {
+                return;
+            }
             let staged = state.staged.remove(&session_id).unwrap();
             if !state.workers.contains_key(&session_id) {
                 let asked = (session_id.clone(), Instant::now());

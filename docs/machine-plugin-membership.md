@@ -13,8 +13,8 @@ every host-authorized convergence run:
 {
   "schema": 1,
   "machines": {
-    "hawk":   { "plugins": ["claude-code", "codex", "zed"], "unlisted": "keep" },
-    "falcon": { "plugins": ["claude-code", "codex"], "unlisted": "uninstall" }
+    "workshop":   { "plugins": ["claude-code", "codex", "zed"], "unlisted": "keep" },
+    "attic": { "plugins": ["claude-code", "codex"], "unlisted": "uninstall" }
   }
 }
 ```

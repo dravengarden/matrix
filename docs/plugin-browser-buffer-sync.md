@@ -1,7 +1,7 @@
 # Browser-owned Code synchronization
 
 Core Web now owns typed continuations for the [Service synchronization API](plugin-service-buffer-sync.md).
-Its [verified Web-only delivery](releases/browser-buffer-sync-2026-09-17.md)
+Its verified Web-only delivery
 is published and active with all sixteen observed workers retained.
 This is not an installable Plugin, a generic DAG executor or an additional
 native grant. The later [Review source consumer](plugin-review-owned-consumer.md)

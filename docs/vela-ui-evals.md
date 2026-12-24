@@ -4,7 +4,7 @@ description: Run bounded Vela performance plans and deterministic Layer-1 checks
 
 # Vela UI performance and Layer-1 checks
 
-Use these [templates](../observability/vela/) as a host operator on Hawk.
+Use these [templates](../observability/vela/) as a host operator on Workshop.
 They read the shared UI stream across owners. Keep the stream, raw records
 and IDs local. Use [scoped diagnostics](client-opentelemetry.md#operator-diagnostics)
 for product requests. These checks produce aggregate observations without
@@ -80,7 +80,7 @@ record arrived, so records that a browser held back count when they came in.
   to `op_id` (outbox), which is the ID on persist and echo. Old builds
   cannot supply this link. Neither check proves server delivery.
 
-## Hawk pilot observations
+## Workshop pilot observations
 
 Through 2026-12-13 10:06 UTC, the retained scan reported **partial**
 coverage of the file store that Matrix had then, with one unreadable or

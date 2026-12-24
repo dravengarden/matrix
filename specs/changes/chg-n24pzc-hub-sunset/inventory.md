@@ -1,6 +1,6 @@
 # Inventory: where every part of the legacy server goes
 
-State of `origin/main` at `debd10a42` and of the Hawk main Store on 2026-12-22
+State of `origin/main` at `debd10a42` and of the Workshop main Store on 2026-12-22
 (205 tables). "Core" means a Rust Core record in `home.sqlite3`. "Stage" is the
 stage in [spec.md](spec.md) that moves the item. The old table itself is
 deleted in Stage 11. Where a row says Stage 6 or 7, the rows of Claude sessions
@@ -29,8 +29,8 @@ follow in Stage 8.
 | `capacity_waiters` | Messages to `quota` | 10 |
 | `swarms`, `swarm_members`, `swarm_messages`, `swarm_notices`, `swarm_operations`, `swarm_read_cursors`, `swarm_tasks` | `swarm` | 10 |
 | `workflows`, `workflow_agents`, `workflow_events`, `workflow_notices`, `workflow_rpc_receipts` | `workflow`; the delivery state of a notice is `session` state | 9 |
-| `automations`, `automation_revisions`, `automation_revision_bindings`, `automation_runs`, `automation_run_descendants`, `automation_operation_receipts`, `automation_approval_challenges`, `automation_capacity_locks`, `automation_machine_fences`, `automation_notification_intents`, `automation_notification_deliveries` | Replaced by the Pack `automation`. No code writes them; the import at a start still reads them. No rows on Hawk. Owner: the accounts track | 10 |
-| `automation_notification_prefs` | With the push subscriptions, see "Push subscriptions" in [spec.md](spec.md). Written today, no rows on Hawk | 10 |
+| `automations`, `automation_revisions`, `automation_revision_bindings`, `automation_runs`, `automation_run_descendants`, `automation_operation_receipts`, `automation_approval_challenges`, `automation_capacity_locks`, `automation_machine_fences`, `automation_notification_intents`, `automation_notification_deliveries` | Replaced by the Pack `automation`. No code writes them; the import at a start still reads them. No rows on Workshop. Owner: the accounts track | 10 |
+| `automation_notification_prefs` | With the push subscriptions, see "Push subscriptions" in [spec.md](spec.md). Written today, no rows on Workshop | 10 |
 | `background_commands`, `background_command_notices` | `task`; the delivery state of a notice is `session` state | 9 |
 | `subagent_sessions`, `subagent_turns`, `subagent_notices` | `task`, with calls; the delivery state of a notice is `session` state | 9 |
 | `subagent_events` | Second timeline in the transcript of the parent; nearly all rows are from Claude | 6, 8 |
@@ -48,7 +48,7 @@ follow in Stage 8.
 | `web_push_subscriptions`, `web_push_subscription_capabilities` | Core (endpoint keys) | 10 |
 | `experiments`, `experiment_revisions`, `experiment_proposals`, `experiment_decision_snapshots`, `experiment_audit_log` | `experiment`; with the sessions, because creating a session assigns it, also on the native Claude login path | 7, 8 |
 | `experiment_mcp_call_facts`, `turn_cache_facts`, `turn_cache_backfill_state`, `session_cache_events`, `provider_usage_events`, `usage_execution_machines` | Evals or usage projection | 10 |
-| `quota_pools`, `quota_observation_pools`, `passive_spend_ledger`, `provider_account_controls`, `provider_account_agent_stops`, `provider_account_stops`, `provider_account_reset_schedules`, `scheduled_provider_actions`, `provider_action_logs` | `quota` state, wakes and effects | 10 |
+| `quota_pools`, `quota_observation_pools`, `passive_spend_ledger`, `provider_account_controls`, `provider_account_restores`, `provider_account_unobserved_files`, `provider_account_agent_stops`, `provider_account_stops`, `provider_account_reset_schedules`, `scheduled_provider_actions`, `provider_action_logs` | `quota` state, wakes and effects | 10 |
 | `specialized_tool_grants`, `specialized_tool_holds` | `quota` | 10 |
 | `p10_management_profiles`, `p10_profile_bindings`, `p10_account_grants`, `p10_admission_freezes`, `p10_admission_records`, `p10_reservation_ledger` | `quota` policy and holds; grants in Core | 10 |
 | `provider_accounts`, `provider_account_registries`, `provider_account_grants`, `provider_account_fences`, `provider_account_operations`, `provider_grant_routes`, `provider_login_operations`, `provider_native_generations`, `provider_native_login_renewals`, `provider_usage_producers`, `account_metadata` | Core account registry; the fence is the account generation | 10 |
@@ -66,8 +66,9 @@ follow in Stage 8.
 | `_sqlx_migrations` | Ends with the main Store | 11 |
 | `session_reservations` | `session`, as its reservation; new for the library | 8 |
 | `session_draft_transfers` | `session`, its answers to draft transfers; new for the library | 8 |
+| `session_work_leases` | `session`, as its leases; new for the runs of automations | 9 |
 
-View `session_work`: ends in Stage 9. Until then a table of work leases is one
+View `session_work`: ends in Stage 9. Until then the table of work leases is one
 more source of it. Afterwards the leases in `session` state replace it.
 
 ## Files and stores in the data directory
@@ -85,7 +86,7 @@ Names only. Files with keys are never read or copied by a migration step.
 | `web-push-subscriptions.json` | Retired; no code reads or writes it. Deleted with the old files | 11 |
 | `project-placement.json` | Core record beside the Machine registry | 10 |
 | `plugins/live/<id>/state/db.sqlite` | Stays: private store of one Plugin. Its `core_passkeys` rows become Core auth records | 10 |
-| `machine-plugins.json`, `plugin-hosts.json`, `telemetry-plugin.json`, `retired-providers` | Stay Core files, not moved with the journal. The desired set for OVH must not change | 10 |
+| `machine-plugins.json`, `plugin-hosts.json`, `telemetry-plugin.json`, `retired-providers` | Stay Core files, not moved with the journal. The desired set for Studio must not change | 10 |
 | `plugin-catalog`, `provider-catalog`, `model-intel` | Files stay as signed input; `catalog` holds the chosen revision | 10 |
 | `convergence-freeze.json` | Stays in Core | — |
 | `file-buffers.json`, `code-cache` | Stay in Core; can be rebuilt | — |
@@ -119,6 +120,7 @@ Not constants, but keys of the same table:
 | --- | --- | --- | --- |
 | `session-create:<digest>` | Receipts of created sessions (`store/creation_receipts.rs`). A repeated request gets the first answer instead of a second session, and pending ones are finished after a restart | `session`, seen commands | 7 |
 | `transcript_ledger:in_use`, `transcript_ledger:session:<id>`, `transcript_ledger:clear:<id>`, `notification_ledger:in_use` | Notes that the ledger has the data, for a start without it, and that it has yet to clear a session | End with the main Store | 11 |
+| `reset_schedules:restore` | The restore that scheduled resets have dealt with | `quota` | 10 |
 | `session.autoResume.default` | Retired | Not imported | — |
 
 ## Hub memory per session (`struct Session`)

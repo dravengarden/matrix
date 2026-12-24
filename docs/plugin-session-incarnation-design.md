@@ -94,7 +94,7 @@ reader-first discipline:
 
 The owner currently binds one floor to one dataset path. Generalizing it to a
 dataset key must leave the deletion dataset's bytes, floor and behaviour
-unchanged, and applies to every host with an installed owner (Hawk and Falcon),
+unchanged, and applies to every host with an installed owner (Workshop and Attic),
 each needing its own host activation and acceptance.
 
 ## Carriage to the Controller
@@ -133,13 +133,13 @@ for it.
 
 ## Order of work
 
-1. Owner dataset-key generalization, reader-only, on Hawk and Falcon. Hawk is
-   active (Columbus `5af9f70b`); Falcon still needs its own host activation and
-   must have it before any release declaring the dataset reaches Falcon.
+1. Owner dataset-key generalization, reader-only, on Workshop and Attic. Workshop is
+   active (Columbus `5af9f70b`); Attic still needs its own host activation and
+   must have it before any release declaring the dataset reaches Attic.
 2. Machine reader and declaration with the writer disabled.
 3. Writer admission, mint/rotate/end rules and negative acknowledgements.
-   **Implemented and active on Hawk**, see the [writer contract](plugin-session-incarnation-writer.md)
-   and [release](releases/incarnation-writer-2026-10-06.md).
+   **Implemented and active on Workshop**, see the [writer contract](plugin-session-incarnation-writer.md)
+   and release.
 4. Protocol carriage, Controller scope and refusal vectors, then Web diagnostics.
    **Carriage and Controller scope implemented and tested on a local branch, held off
    main** (it changes the runtime wire, so host-only Machine releases would refuse to

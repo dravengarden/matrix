@@ -2089,7 +2089,7 @@ Desktop Vim + IME checks:
     after `interactive-widget=resizes-content` or its compact URL bar has
     already shortened `html`/`#root`. Padding that stale delta paints a
     lavender band above chrome that is already outside the webview (WeType
-    and the compact `cowboy.stormbird.xyz` bar make it intermittent). Measure
+    and the compact `matrix.example.com` bar make it intermittent). Measure
     `min(innerHeight, documentElement.clientHeight, #root.clientHeight)`
     against `visualViewport.height`. Subtract *clamped* `offsetTop` so a
     pan that keeps the focused field on screen is not counted as cover
@@ -3440,7 +3440,7 @@ double-counted a single lowercase `j` as `jj` and immediately exited Insert.
 
 Report: an empty Prompt in the focused work pane on macOS occasionally has
 neither a native caret nor a Vim block. The exact WKWebView failure is not yet
-reproduced. On the dedicated Hawk Chrome 151 fixture, trusted `i/a/Esc`,
+reproduced. On the dedicated Workshop Chrome 151 fixture, trusted `i/a/Esc`,
 IME composition/commit, clear (the send-settlement path), leader dismissal
 and pane return preserved the expected owner. Empty Normal had sink focus,
 no `cm-focused` or `cm-vim-native-caret`, and a visible 11.5×22 CSS-pixel

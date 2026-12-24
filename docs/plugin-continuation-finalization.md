@@ -60,7 +60,7 @@ cases: their effect remains Unknown until the independent Query observes it.
 No reply is fabricated, no live policy/database/credential is modified, and
 earlier cancellation, lost reply, uninstall and restart checks remain intact.
 
-The [accepted Controller rollout](releases/plugin-continuation-finalization-2026-09-19.md)
+The accepted Controller rollout
 records source and old-artifact negatives, two complete 31-check runs, final
 quality/build gates, 24 browser cases and actual Catalog/configuration floors.
 The published Controller-only activation retains all 14 workers observed in

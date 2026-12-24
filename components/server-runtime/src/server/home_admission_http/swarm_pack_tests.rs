@@ -52,6 +52,16 @@ async fn member(state: &crate::server::AppState) -> Value {
     status.members.last().cloned().unwrap_or_default()
 }
 
+/// How many open swarms hold the coordinator's session.
+async fn held(state: &crate::server::AppState) -> usize {
+    let work = state.store.as_ref().unwrap().session_work("lead").await;
+    let work = work.unwrap();
+    assert!(work.iter().all(|row| {
+        row.work_kind == "swarm" && row.blocks_trash && row.blocks_purge && row.pins_restore
+    }));
+    work.len()
+}
+
 async fn fixture() -> Fixture {
     let fixture = Fixture::new(Arc::new(crate::server::peer_notices::tests::UnusedAgentApi)).await;
     fixture.add("lead", "antigravity", true).await;
@@ -105,6 +115,9 @@ async fn a_swarm_adds_posts_claims_finishes_and_survives_a_restart() -> Result<(
     assert_eq!(started["kind"], "swarm.start_worker");
     assert_eq!(started["write"], false, "inherit is read-only");
 
+    // The workers are fakes without rows, so only the open swarm holds it, once.
+    assert_eq!(held(state).await, 1);
+
     let status = swarms::swarm_status(state, "lead").await.unwrap();
     let policy = SwarmLaunchPolicy {
         swarm_id: status.swarm.unwrap()["swarm_id"].as_str().unwrap().into(),
@@ -144,14 +157,21 @@ async fn a_swarm_adds_posts_claims_finishes_and_survives_a_restart() -> Result<(
     let opened = start(&bytes).await?;
     let second = fixture().await;
     let state = &second.state;
+    // Its main Store lacks the lease of the open swarm and has an old one.
+    let store = state.store.as_ref().unwrap();
+    assert!(store.take_work_lease("worker", "swarm", "gone").await?);
+    assert_eq!(held(state).await, 0);
     let effects = swarms::install(state, &opened.service).await;
+    assert_eq!(held(state).await, 1);
+    assert!(store.session_work("worker").await?.is_empty());
     let (stop, stopped) = tokio::sync::watch::channel(false);
     opened.service.start_actors(effects, stopped).await;
     let status = swarms::swarm_status(state, "lead").await.unwrap();
     assert_eq!(status.tasks[0]["result_summary"], "Found it");
     let lead = state.hub.session_info("lead").unwrap().meta;
-    let added = swarms::add_members(state, "lead", lead, "beta", add("beta")?).await;
+    let added = swarms::add_members(state, "lead", lead.clone(), "beta", add("beta")?).await;
     added.unwrap();
+    assert_eq!(held(state).await, 1, "no second swarm opened");
     until("the refusal", async || {
         member(state).await["state"] == "failed"
     })
@@ -161,6 +181,21 @@ async fn a_swarm_adds_posts_claims_finishes_and_survives_a_restart() -> Result<(
     killed.unwrap();
     let closed = swarms::close_swarm(state, "lead", Some("close")).await;
     assert_eq!(closed.unwrap()["swarm"]["state"], "closed");
+    assert_eq!(held(state).await, 0);
+
+    // A new swarm holds it again, but none opens in a trashed session.
+    let trashed = "UPDATE sessions SET trashed_at_ms = 1 WHERE id = 'lead'";
+    store.execute_for_test(trashed).await?;
+    let opened_late = swarms::add_members(state, "lead", lead.clone(), "late", add("late")?).await;
+    assert_eq!(opened_late.unwrap_err().code, "session_not_found");
+    let status = swarms::swarm_status(state, "lead").await.unwrap();
+    assert_eq!(status.swarm.unwrap()["state"], "closed");
+    let back = "UPDATE sessions SET trashed_at_ms = NULL WHERE id = 'lead'";
+    store.execute_for_test(back).await?;
+    swarms::add_members(state, "lead", lead, "next", add("next")?)
+        .await
+        .unwrap();
+    assert_eq!(held(state).await, 1);
     stop.send_replace(true);
     opened.shutdown().await
 }

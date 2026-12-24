@@ -27,7 +27,7 @@ protocol at or above the new floor and the retained worker generation
 constants, the Controller now refuses older peers itself:
 `MACHINE_PROTOCOL_FLOOR = 37` in `server/machine_handshake.rs` and
 `BROKER_PROTOCOL_FLOOR = 5` in `src/remote_runtime.rs`. Measured that day:
-Hawk, Falcon and OVH run Machine releases speaking 41 and the MacBook Air's
+Workshop, Attic and Studio run Machine releases speaking 41 and the laptop's
 bootstrap build (2026-11-01) at least 40; every retained worker pin since
 2026-10-19 speaks runtime 5, and every live worker on the four hosts started
 in November. A host rolled back to a Machine release older than 2026-10-22 is
@@ -43,7 +43,7 @@ Controller release, **W** ordinary Web release.
 
 | Path | Site | Keeps working | Exit condition | Proof | Boundary |
 |---|---|---|---|---|---|
-| Legacy artifact URL | `server/routes.rs` `/provider-artifacts/{digest}/{name}`; `http_policy.rs` | Published pre-Catalog URLs | Stated: "after those immutable URLs age out" | No `release.json` of an installed Machine generation names `/provider-artifacts/`. Not met on 2026-11-05: Falcon's installed `claude-code` generations still do. The Controller does not log request paths, so absence of callers cannot come from logs | C |
+| Legacy artifact URL | `server/routes.rs` `/provider-artifacts/{digest}/{name}`; `http_policy.rs` | Published pre-Catalog URLs | Stated: "after those immutable URLs age out" | No `release.json` of an installed Machine generation names `/provider-artifacts/`. Not met on 2026-11-05: Attic's installed `claude-code` generations still do. The Controller does not log request paths, so absence of callers cannot come from logs | C |
 | Handshake proof v2 | `machine_protocol.rs` (signs v2 when an older Controller asks) | Older Controllers | Every Controller requests v3 | Controller rollback window past the v3 release | M |
 | `SetDesiredGeneration.worker_command` optional | `runtime_wire.rs` | Older cores in a rolling update | Runtime floor | Raised `MIN_PROTOCOL_VERSION` | M |
 | Launch without `execution_binding` | `runtime_wire.rs` | Unbound workers | Runtime floor ≥ 2 and no unbound session | Floor plus a store query for sessions without a binding | M |

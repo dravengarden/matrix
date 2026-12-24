@@ -4,7 +4,7 @@ The complete Tauri product shell is owned by this checkout. It is not a
 separate project, a dependency on the old Mac shell directory, or a Codex plugin.
 Tauri/Wry, registry crates and Apple's Xcode/SDK are ordinary framework/toolchain
 dependencies; the running UI intentionally connects to the Matrix Controller
-(`https://matrix.stormbird.xyz`, with `https://cowboy.stormbird.xyz` retained as
+(`https://matrix.example.com`, with `https://matrix.example.com` retained as
 a transition alias). No Controller, Machine, Provider implementation or
 downloadable plugin UI is compiled into this thin client.
 
@@ -19,7 +19,7 @@ downloadable plugin UI is compiled into this thin client.
   OIDC callback (`xyz.stormbird.matrix.manager`, with legacy
   `xyz.stormbird.cowboy.manager` fallback).
 - Home Screen display name / `productName`: `Matrix`
-- App Store Connect app name: `Matrix AI` (fallback: `Matrix Agent` / `Stormbird Matrix`)
+- App Store Connect app name: `Matrix AI` (fallback: `Matrix Agent`)
 - Existing icon artwork assets are retained unchanged during Phase B.
 
 Desktop links open in the system browser. Markdown provides native Desktop
@@ -192,7 +192,7 @@ is consumed. The old external Mac shell is not a source or artifact fallback.
 
 ## Android
 
-Android builds run on a Linux host (Hawk) inside the pinned shell:
+Android builds run on a Linux host (Workshop) inside the pinned shell:
 
 ```sh
 nix develop .#native-android -c bash -c \
@@ -227,7 +227,7 @@ nix develop .#native-android -c bash -c '
 It re-verifies the APK digest, 16 KB page-aligns, signs (apksigner selects APK
 Signature Scheme v3 for minSdk 29), verifies the result and writes `signing-receipt.json` with the
 signed APK digest and certificate SHA-256. The keystore and password file stay
-outside every checkout (Hawk: `~/.local/share/cowboy-android-signing/`, mode
+outside every checkout (Workshop: `~/.local/share/cowboy-android-signing/`, mode
 0700). Every future update must be signed with the same key; back it up.
 
 `android/app/src/main/java/xyz/stormbird/matrix/MainActivity.kt` keeps
@@ -235,7 +235,7 @@ Tauri's edge-to-edge window but applies system bar, display cutout and IME
 insets to the WebView container. Android 15+ forces edge-to-edge, and the
 remote UI has no Android safe-area contract, so without this the page renders
 under the status bar and the keyboard covers the Composer. Emulator smoke
-checks run on Hawk with the SDK emulator through `android-fhs`.
+checks run on Workshop with the SDK emulator through `android-fhs`.
 
 `AuthenticationBrowser.kt` installs the iOS shell's page contract for Provider
 sign-in (`__matrixOpenAuthenticationBrowser` with legacy alias

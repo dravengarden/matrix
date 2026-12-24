@@ -61,6 +61,17 @@ pub enum Change {
     Seed {
         resources: Vec<(Resource, String)>,
     },
+    /// Bind one revision from before the registries, if it has no profile.
+    Backfill {
+        agent: String,
+        revision: i64,
+    },
+    /// The profile that follows the defaults of a provider.
+    Defaults {
+        id: String,
+        resource: Box<Resource>,
+        expected: i64,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -174,8 +185,24 @@ impl Rows {
             Change::Route { id, route } => self.save_route(id, route),
             Change::NarrowRoute(change) => self.narrow_route(change),
             Change::Replace(change) => self.replace(owner, change, outside),
+            Change::Backfill { agent, revision } => {
+                self.backfill(Some((agent, *revision)), outside)?;
+                Ok(Done::default())
+            }
+            Change::Defaults {
+                id,
+                resource,
+                expected,
+            } => {
+                let (id, revision) =
+                    self.append(resource, Some((id, *expected)), false, outside)?;
+                Ok(Done {
+                    value: json!([id, revision]),
+                    documents: Vec::new(),
+                })
+            }
             Change::Seed { resources } => {
-                self.backfill(outside)?;
+                self.backfill(None, outside)?;
                 self.seed(owner, resources)?;
                 Ok(Done::default())
             }
@@ -773,12 +800,13 @@ impl Rows {
     }
 
     /// Bind each revision that has no profile, as from before the registries.
-    fn backfill(&mut self, outside: &mut dyn Outside) -> Result<()> {
+    fn backfill(&mut self, only: Option<(&String, i64)>, outside: &mut dyn Outside) -> Result<()> {
         let missing: Vec<_> = self
             .revisions
             .iter()
             .filter(|((agent, number), (schema, _))| {
                 *schema == 1
+                    && only.is_none_or(|only| only == (agent, *number))
                     && self
                         .links_of("policy_profiles", agent, *number)
                         .next()

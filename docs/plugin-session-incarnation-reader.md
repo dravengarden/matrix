@@ -29,17 +29,17 @@ writer build cannot overlap it.
 
 ## Admission and provenance
 
-The installed Columbus owner learned the declaration first (Hawk, Columbus
+The installed Columbus owner learned the declaration first (Workshop, Columbus
 `5af9f70b`). Until a root-owned incarnation reader floor exists, an artifact
 without the declaration remains valid; this release is the first that declares
 it, and the floor is anchored by the activation after it. The native writer
 startup parser and the reader-conformance manifest accept the declaration only
 as reader 1 / writer 0, and still refuse unknown fields.
 
-## Status: activated on Hawk (2026-10-06)
+## Status: activated on Workshop (2026-10-06)
 
 The reader, the bounded cleanup retries and the shared `namespace.rs` are in the
-Machine release `48d3054d` that another task activated on Hawk as transaction
+Machine release `48d3054d` that another task activated on Workshop as transaction
 `1791247667920288462-48d3054db95c` (writer host release
 `/nix/store/nmr8a6kr…`, worker generation `worker-135348a7…`, pin advanced to
 `8909c1c8`). Startup logged `Session incarnation reader ready incarnations=0`,
@@ -47,7 +47,7 @@ the deletion journal reader with `deleted_sessions=5 writer_enabled=true`, and
 `durable Session cleanup continuations ready pending=0`. No incarnation record
 exists. The owner had not yet created the incarnation reader floor then (the
 previous release did not declare the dataset); the next activation, the
-[2026-10-06 hibernation release](releases/hibernation-cache-revoke-2026-10-06.md),
+2026-10-06 hibernation release,
 anchored it at `48d3054d`. A writer declaration is now admissible by the owner,
 but none exists.
 
@@ -57,7 +57,7 @@ releases of the same worker generation: **37 groups accepted**, including the
 five incarnation vectors (default reader owns an empty namespace and refuses an
 invalid record before binding; valid record reopened untouched; corrupt,
 foreign-owner and shared-lineage records refused before binding). The
-[receipt](experiments/incarnation-reader-native-conformance-2026-10-06.json) also
+receipt also
 covers the deletion journal after the `namespace.rs` refactor. The activating
 task's own acceptance of `48d3054d` is separate and was not reviewed here.
 
@@ -82,5 +82,5 @@ attempted. Production still runs `9c79b9c3`; no floor was created.
 This is validation and exclusive ownership of an empty-by-default namespace. It
 does not mint identities, rotate on reset, fence stale observations, carry a
 value to the Controller or add a state lease; those are later steps. Portable
-launchers do not read the namespace. Falcon's owner has not learned the
+launchers do not read the namespace. Attic's owner has not learned the
 declaration, so a release declaring it must not be activated there yet.

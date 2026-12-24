@@ -1,23 +1,19 @@
-//! The catalog in the Home ledger: its rows, what a change makes of them, and
-//! the import. Nothing in the product uses this yet. The main Store has the
-//! catalog, and the import refuses until a release puts its format in use.
-use crate::{
-    actor_ledger::{Ledger, WriteClass},
-    ledger_format,
-    store::{
-        StorageBackend, Store, observed_sql as sql, policy_profiles::registry::Selection,
-        policy_profiles::registry::approved_adoption,
-    },
+//! The catalog in the Home ledger: its rows, what a change makes of them, the
+//! way there and back, and the copy that stays in the main Store. A person
+//! moves it, and only once a release puts its format in use.
+use crate::store::{
+    policy_profiles::registry::{Selection, approved_adoption},
+    preferences::rows::{Approval, Audit},
 };
-use anyhow::{Context as _, Result, bail, ensure};
-use rows::{CatalogTables, Cell, Domain, Rows, TABLES, Table};
+use anyhow::{Context as _, Result, ensure};
+use rows::Rows;
 use serde::{Deserialize, Serialize};
-use sqlx::Row as _;
-use std::path::Path;
 
 pub mod change;
+pub(in crate::store) mod copy;
 #[cfg(any(test, feature = "test-support"))]
 pub mod observed;
+pub mod place;
 pub mod rows;
 
 use change::{Change, Done, Outside};
@@ -33,12 +29,63 @@ pub struct Command {
     pub approval: Option<String>,
 }
 
+/// What a change also writes in the main Store. The ledger has it until the
+/// main Store does.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Owed {
+    /// By operation.
+    pub approvals: Vec<(String, Approval)>,
+    pub audits: Vec<OwedAudit>,
+    pub folders: Vec<OwedFolder>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwedAudit {
+    pub operation: String,
+    pub audit: Audit,
+}
+
+/// The defaults of a folder, at the revision that they make.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwedFolder {
+    pub id: String,
+    pub revision: i64,
+    pub defaults: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Write {
+    /// Of this attempt.
+    pub id: String,
+    pub command: Command,
+    pub owed: Owed,
+}
+
+/// What an owner's actor takes.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Order {
+    Write(Box<Write>),
+    /// The main Store has what this write owed it.
+    Settled {
+        write: String,
+    },
+    /// Changes nothing. The answer comes after every turn that was running.
+    Finished,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Reply {
     Stored(Done),
     /// The rules or the present rows refuse it. Nothing was written.
     Refused(String),
+    /// Nothing is owed any more.
+    Settled,
 }
 
 /// What an actor has from outside its rows: only what the command carries.
@@ -141,153 +188,21 @@ pub fn decide(owner: &str, before: &Rows, command: &Command) -> (Reply, Option<R
     }
 }
 
-/// One of the tables in the main Store, as the ledger would store it.
-async fn main_rows(
-    store: &Store,
-    table: &'static Table,
-    kind: &'static str,
-) -> Result<Vec<(&'static str, &'static str, Vec<Cell>)>> {
-    // The booleans and numbers of both databases as text.
-    let number =
-        |name: &str| name == "archived" || name == "schema_version" || name.ends_with("revision");
-    let columns: Vec<_> = table
-        .columns
-        .iter()
-        .map(|(_, name)| match *name {
-            "archived" => "CAST(CAST(archived AS INTEGER) AS TEXT)".into(),
-            name => format!("CAST({name} AS TEXT)"),
-        })
-        .collect();
-    let query = format!("SELECT {} FROM {}", columns.join(","), table.main(kind));
-    macro_rules! read {
-        ($db:expr) => {{
-            let mut rows = Vec::new();
-            for row in sql::query(&query).fetch_all(&$db.pool).await? {
-                let mut cells = Vec::with_capacity(columns.len());
-                for (index, (_, name)) in table.columns.iter().enumerate() {
-                    let text: Option<String> = row.try_get(index)?;
-                    cells.push(match text {
-                        None => Cell::Null,
-                        Some(text) if number(name) => Cell::Number(text.parse()?),
-                        Some(text) => Cell::Text(text),
-                    });
-                }
-                rows.push((table.ledger, kind, cells));
-            }
-            rows
-        }};
-    }
-    Ok(match &store.backend {
-        StorageBackend::Postgres(db) => read!(db),
-        StorageBackend::Sqlite(db) => read!(db),
-    })
-}
-
-impl Store {
-    /// The catalog of all owners in the main Store.
-    ///
-    /// # Errors
-    /// When a row cannot be read.
-    pub async fn main_catalog(&self) -> Result<Domain> {
-        let mut rows = Vec::new();
-        for table in &TABLES {
-            for &kind in table.kinds() {
-                rows.extend(main_rows(self, table, kind).await?);
-            }
-        }
-        Ok(Domain::new(rows))
-    }
-
-    /// Copy the catalog of all owners into the ledger of the open Home. Its
-    /// commit decides; a failure before leaves the ledger without a catalog,
-    /// and it can be repeated. Does nothing if the ledger has it. The old rows
-    /// stay as they are. Refused until this release puts the format in use and
-    /// the host refuses every release that cannot find the catalog there.
-    ///
-    /// Not a move yet: readers and writers go on with the main Store, so no
-    /// product code calls this before they can be switched with it.
-    ///
-    /// # Errors
-    /// When the import is refused or fails.
-    pub async fn import_catalog(&self, home: &Path, ledger: &Ledger, floor: &Path) -> Result<()> {
-        self.import_catalog_as(home, ledger, floor, ledger_format::WRITES)
-            .await
-    }
-
-    /// The import of a later release, which writes the format.
-    ///
-    /// # Errors
-    /// Like the import.
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn import_catalog_for_test(
-        &self,
-        home: &Path,
-        ledger: &Ledger,
-        floor: &Path,
-    ) -> Result<()> {
-        self.import_catalog_as(home, ledger, floor, &[ledger_format::CATALOG])
-            .await
-    }
-
-    async fn import_catalog_as(
-        &self,
-        home: &Path,
-        ledger: &Ledger,
-        floor: &Path,
-        writes: &'static [u32],
-    ) -> Result<()> {
-        const FORMAT: u32 = ledger_format::CATALOG;
-        ensure!(
-            writes.contains(&FORMAT) && ledger_format::reader_floor(floor) >= FORMAT,
-            "rollback_release_unverified"
-        );
-        let _barrier = self.portolan.admit().await?;
-        let file = home.to_owned();
-        let has_it = || {
-            let file = file.clone();
-            tokio::task::spawn_blocking(move || rows::ledger_has_it(&file))
-        };
-        if has_it().await?? {
-            return Ok(());
-        }
-        let install = ledger.clone();
-        tokio::task::spawn_blocking(move || install.install_core::<CatalogTables>()).await??;
-        let failure = self.copy_catalog(ledger, floor, writes).await.err();
-        match (has_it().await??, failure) {
-            (true, failure) => {
-                if let Some(error) = failure {
-                    tracing::warn!(%error, "the catalog was imported, but the answer was lost");
-                }
-                Ok(())
-            }
-            (false, Some(error)) => Err(error),
-            (false, None) => bail!("the import left no trace"),
-        }
-    }
-
-    async fn copy_catalog(
-        &self,
-        ledger: &Ledger,
-        floor: &Path,
-        writes: &'static [u32],
-    ) -> Result<()> {
-        let domain = self.main_catalog().await?;
-        // The tables are read one after the other.
-        ensure!(self.main_catalog().await? == domain, "the catalog changes");
-        #[cfg(any(test, feature = "test-support"))]
-        crate::store::preferences::faults::hit("before the ledger commit")?;
-        let (floor, at_ms) = (floor.to_owned(), chrono::Utc::now().timestamp_millis());
-        ledger
-            .core::<CatalogTables, _>(WriteClass::Control, move |tx| {
-                domain.import(tx, at_ms)?;
-                ledger_format::mark_as(tx, &floor, ledger_format::CATALOG, writes)?;
-                #[cfg(any(test, feature = "test-support"))]
-                crate::store::preferences::faults::hit("inside the ledger commit")?;
-                Ok(())
-            })
-            .await?;
-        #[cfg(any(test, feature = "test-support"))]
-        crate::store::preferences::faults::hit("after the ledger commit")?;
-        Ok(())
-    }
+/// Give the ledger the rows while the main Store goes on having the catalog,
+/// to compare what both make of the same changes.
+///
+/// # Errors
+/// When the ledger has a catalog, or cannot be written.
+#[cfg(any(test, feature = "test-support"))]
+pub async fn lend_for_test(
+    store: &crate::store::Store,
+    ledger: &crate::actor_ledger::Ledger,
+) -> Result<()> {
+    use crate::actor_ledger::WriteClass;
+    let install = ledger.clone();
+    tokio::task::spawn_blocking(move || install.install_core::<rows::CatalogTables>()).await??;
+    let domain = store.main_catalog().await?;
+    ledger
+        .core::<rows::CatalogTables, _>(WriteClass::Control, move |tx| domain.import(tx, 0))
+        .await
 }

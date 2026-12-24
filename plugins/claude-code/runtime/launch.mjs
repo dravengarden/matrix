@@ -148,6 +148,19 @@ export function nativeRuntimeEnvironment(environment) {
   return { [BUN_GC_TIMER]: environment[BUN_GC_TIMER] ?? "100" };
 }
 
+// On a subscription Claude Code asks for a one-hour prompt cache only in the
+// main conversation; subagents get five minutes. Subagents here often wait
+// longer than that on a gate, a build or their next message, and then write
+// their whole context again. In 24 hours on OVH (2026-12-23) that was 106 of
+// the 152 million tokens subagents wrote. One-hour writes cost 2x instead of
+// 1.25x input, but that day's requests would have cost 37% less. An explicit
+// setting wins.
+export const SUBAGENT_CACHE_TTL = "CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL";
+
+export function promptCacheEnvironment(environment) {
+  return { [SUBAGENT_CACHE_TTL]: environment[SUBAGENT_CACHE_TTL] ?? "1h" };
+}
+
 // ACP 0.99 implements promptRequired but only advertises generic steering.
 // Advertise the pinned adapter's explicit no-new-turn contract to Cowboy.
 export function advertiseCurrentTurn(Agent) {
@@ -1866,6 +1879,7 @@ async function native(args) {
       CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
       ...toolStreamingEnvironment(process.env),
       ...nativeRuntimeEnvironment(process.env),
+      ...promptCacheEnvironment(process.env),
       // Native tool bodies never run for project operations. Keep local
       // checkpoints disabled; context-mod.js drops the attachments that
       // describe this machine's files and projects target context instead.

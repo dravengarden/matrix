@@ -188,7 +188,7 @@ mod tests {
         let extensions = json!({
             "schema": 1,
             "mcp": {"schema": 1, "command": "/nix/store/x/bin/cowboy", "bindings": [
-                {"name": "suger", "descriptor": "/private/suger.json"},
+                {"name": "acme", "descriptor": "/private/acme.json"},
                 {"name": "../bad", "descriptor": "/private/bad.json"},
             ]},
             "calls": {"profiles": [{"guidance": "Prefer Cowboy MCP."}, {"guidance": "Two."}]},
@@ -208,12 +208,12 @@ mod tests {
                     required: false,
                 },
                 ServerPlan {
-                    name: "suger".into(),
+                    name: "acme".into(),
                     argv: vec![
                         "/nix/store/x/bin/cowboy".into(),
                         "mcp".into(),
                         "--binding".into(),
-                        "/private/suger.json".into()
+                        "/private/acme.json".into()
                     ],
                     required: true,
                 },

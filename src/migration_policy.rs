@@ -12,6 +12,18 @@ use sha2::Digest as _;
 
 const PUBLISHED_POSTGRES_MIGRATIONS: &[(&str, &str)] = &[
     (
+        "0158_provider_account_unobserved_files.sql",
+        "c752bc224362b733fba772be20015b3f0471d3dd7331079cdcf667670dc601b9",
+    ),
+    (
+        "0157_provider_account_restores.sql",
+        "e8ec6e0f8ea3616af0e28ef3083655b6838cc86a290bed025586a7e1422546ad",
+    ),
+    (
+        "0156_session_work_leases.sql",
+        "97c603cab1531f55a25cad152051a32e3d7f720e3f6aa73be0988292a632dbdf",
+    ),
+    (
         "0155_evals_read_vela.sql",
         "d3d9e45a5e1551d56b8bec0fcef7c163206964545ed671389a7fbf3b1df3f40d",
     ),
@@ -501,6 +513,18 @@ const PUBLISHED_POSTGRES_MIGRATIONS: &[(&str, &str)] = &[
     ),
 ];
 const PUBLISHED_SQLITE_MIGRATIONS: &[(&str, &str)] = &[
+    (
+        "0130_provider_account_unobserved_files.sql",
+        "c752bc224362b733fba772be20015b3f0471d3dd7331079cdcf667670dc601b9",
+    ),
+    (
+        "0129_provider_account_restores.sql",
+        "d601c1a04076868eebcc2170f381db3453690523a7c5775e3be953d8c2a078bd",
+    ),
+    (
+        "0128_session_work_leases.sql",
+        "2d35e294e541c905f9576bb786d459961b2dab2c499ad46079d2bfc9931c30ad",
+    ),
     (
         "0127_session_draft_transfers.sql",
         "1195ed49b1b178afc9ffe07ac811679819e1a640c6f985605363c6ea1465d288",
@@ -1030,6 +1054,14 @@ fn doc_translation_cache_and_session_active_spec_migrations_have_backend_parity(
         (
             include_str!("../migrations/0117_session_active_spec.sql"),
             include_str!("../migrations/sqlite/0092_session_active_spec.sql"),
+        ),
+        (
+            include_str!("../migrations/0157_provider_account_restores.sql"),
+            include_str!("../migrations/sqlite/0129_provider_account_restores.sql"),
+        ),
+        (
+            include_str!("../migrations/0158_provider_account_unobserved_files.sql"),
+            include_str!("../migrations/sqlite/0130_provider_account_unobserved_files.sql"),
         ),
     ] {
         // SQLite's INTEGER (including timestamps) is 64-bit.

@@ -19,7 +19,7 @@ and accepting a production effect are different milestones.
   rejected candidates and distinguish a committed Plugin snapshot from a failed
   Provider projection. This is not unattended Machine installation, a new
   deployment credential, physical rollback or post-effect recovery. Its
-  [Controller release](../releases/plugin-catalog-observer-2026-09-15.md) passed both
+  Controller release passed both
   complete gates and identical 69-release reads by actual candidate, predecessor
   and cold Controllers; it is published and activated with all 16 observed
   workers retained. Unattended installation remains explicitly deferred.
@@ -32,7 +32,7 @@ and accepting a production effect are different milestones.
   existing binding/export executors. An observed invalid installation cannot
   revive an old operation by returning to the same tuple. This is not general
   graph resolution, a state-dataset lease or new execution authority. Its
-  [Controller release](../releases/resolved-telemetry-ports-2026-09-14.md) passed
+  Controller release passed
   all 45 connected flows and nine Victoria pairs and was activated without
   restarting the resident Machine, workers or Victoria processes.
 - [Core verified release observations](../plugin-release-leases.md) preserve the
@@ -40,7 +40,7 @@ and accepting a production effect are different milestones.
   awaits. Accepted removal/re-addition or publisher-envelope replacement cannot
   revive old confirmation; rejected candidates and unrelated releases preserve
   continuity. This extends the finite trust boundary, not graph/state authority.
-  Its [Controller release](../releases/plugin-release-leases-2026-09-15.md) passed
+  Its Controller release passed
   807 immutable role checks, including actual install/uninstall preflight ABA,
   and is activated with Machine and worker identities retained. This does not
   add generic graph execution or independent post-effect recovery.
@@ -48,7 +48,7 @@ and accepting a production effect are different milestones.
   identity owner and compare the exact Service/Machine pair in finite resolution,
   preflight and both final outgoing paths. All twelve scoped command variants,
   including historical queries, share the check; generic send/RPC entrypoints
-  cannot bypass it. The [Controller release](../releases/plugin-service-sites-2026-09-15.md)
+  cannot bypass it. The Controller release
   passed all 807 immutable role checks and is active with Machine and all 15
   observed workers retained. This does not resolve Workspace/Session scopes,
   grant state ownership or authorize a graph.
@@ -61,9 +61,9 @@ and accepting a production effect are different milestones.
   serialize the existing closed Rust operations with unchanged wire shapes.
   This does not fence all Code effects, supply continuous Workspace or filesystem
   identity, grant state authority or accept a native generation. The
-  [initial diff/Zed release](../releases/plugin-code-read-scopes-2026-09-15.md)
+  initial diff/Zed release
   passed the complete gate and retained its 15 observed workers. The expanded
-  [buffered-reader Controller release](../releases/plugin-buffered-code-reads-2026-09-15.md)
+  buffered-reader Controller release
   adds six response-boundary tests and fourteen wire vectors, passed the complete
   gate, and is published and activated with all 16 observed workers retained.
   File continuations now bind the same original context and exact requested
@@ -72,7 +72,7 @@ and accepting a production effect are different milestones.
   stale cursor via `304`. Local and cached readers repair UTF-8 page/view
   boundaries and incomplete EOF. Independent Code adapter tests are part of the
   complete gate; source coverage is not a running remote adapter upgrade.
-  The [file-page Controller release](../releases/plugin-file-page-scopes-2026-09-15.md)
+  The file-page Controller release
   passed both complete gates and is published and activated with 16 workers
   retained; its independently built core adapter passed seven actual disposable
   process cases without upgrading a resident Machine.
@@ -81,7 +81,7 @@ and accepting a production effect are different milestones.
   observations. Removal/path ABA, ambiguous IDs, budget refusal and same-epoch
   reconnect cannot revive original requests, buffered replies or file/diff
   cursors; unchanged roots preserve continuity independently. The
-  [Controller release](../releases/plugin-workspace-read-scopes-2026-09-19.md)
+  Controller release
   passes 14 new regressions, the complete gate, the existing 19-check connected
   Code chain and actual 94-release Catalog/host floors. It is published and
   activated with all 16 observed workers retained. This is Controller-observed
@@ -95,7 +95,7 @@ and accepting a production effect are different milestones.
   Sixteen new source tests cover these boundaries. This is not native-generation
   ownership, cross-request buffer release, compensation or post-effect recovery;
   see [the precise remaining lease gap](../plugin-code-read-scopes.md#zed-operation-connection-lifetime).
-  The [Controller release](../releases/plugin-zed-operation-scopes-2026-09-15.md)
+  The Controller release
   passed the complete gate and matching 72-release reads by actual candidate,
   predecessor and cold binaries. It is published and activated with all 12
   observed workers, Machine and Victoria retained in its deployment window.
@@ -104,7 +104,7 @@ and accepting a production effect are different milestones.
   retention, path-free release/query, bounded capacity and cancellation-safe
   cleanup. Open/ambiguous effects do not expire or replay. This is a native/Machine
   candidate, not the ordinary Controller/Web resource owner or a production
-  native-generation acceptance claim. Its [candidate evidence](../releases/plugin-native-buffer-leases-2026-09-15.md)
+  native-generation acceptance claim. Its candidate evidence
   includes 29 new tests, complete gates, immutable builds and real temporary
   signed Zed install/uninstall/path-removal drain. Production core-probe acceptance, client
   integration and separate Machine/Code Plugin activation remain required.
@@ -117,19 +117,19 @@ and accepting a production effect are different milestones.
   Review consumers below use this interface; abandoned-browser cleanup,
   restart restoration and independent recovery remain open. Native-generation
   rollout and consumer/device acceptance are separately recorded.
-  Its [Controller candidate](../releases/plugin-controller-buffer-owners-2026-09-15.md)
+  Its Controller candidate
   passed the complete gate (1,317 all-feature Rust tests) and immutable build.
   Its original six-publication prerequisite is now closed by
-  [independent signed Agent releases](../releases/agent-publication-2026-09-15.md):
+  independent signed Agent releases:
   Linux old/new worker gates, actual Mac probes, four immutable reader roles,
   all 24 public artifact URLs and automatic 78-release Catalog adoption passed.
   The separately activated Controller `0fded719` includes this implementation;
   the publication task retained all 13 observed workers and changed no installed
   Plugin or component. Authenticated Catalog API/native acceptance remains
-  unchecked. The later [Claude Code `3.1.23` publication](../releases/claude-stream-recovery-2026-09-15.md)
+  unchecked. The later Claude Code `3.1.23` publication
   now has its own Linux/Mac and 79-release reader/adoption evidence; neither
   publication installs it into retained sessions.
-  The subsequent [Claude Code `3.1.24` publication](../releases/claude-plan-usage-2026-09-16.md)
+  The subsequent Claude Code `3.1.24` publication
   is also integrated; its native quota collector still requires separate Plugin
   activation. The owned-buffer release below accepts the resulting 80-release
   Catalog without changing an installed Plugin.
@@ -140,7 +140,7 @@ and accepting a production effect are different milestones.
   consumes actual diagnostic buffer updates, acknowledges their transport and
   propagates native language transport failures rather than returning false empty
   success. Observed edits/reloads invalidate its bounded base coordinates.
-  Its [Controller release](../releases/plugin-owned-buffer-reads-2026-09-16.md) passed
+  Its Controller release passed
   the complete gate and actual static-Zed conformance and is active with all 13
   observed workers retained; the native Plugin remains an uninstalled candidate.
   Hover/navigation still need actual content/anchor version semantics;
@@ -155,7 +155,7 @@ and accepting a production effect are different milestones.
   base-only restriction above, not the closed owned-read API. Review content
   certificates, destination ownership, actual Plugin activation and supported
   device acceptance remain separate.
-  The [candidate acceptance](../releases/plugin-native-coordinates-2026-09-16.md)
+  The candidate acceptance
   records 51 private tests, the complete gate and exact static-process acceptance.
   Real headless Zed does not automatically reload on disk changes: explicit
   content synchronization is still missing. The candidate is unsigned and
@@ -167,7 +167,7 @@ and accepting a production effect are different milestones.
   or replace an owner. Browser capture/typed results and native text equality
   do not grant synchronization, owned navigation destinations, ordinary Review
   integration, native installation or device acceptance.
-  The [Controller/Web release](../releases/plugin-content-bound-reads-2026-09-16.md)
+  The Controller/Web release
   passed both complete gates, fourteen actual Firefox cases, static native
   conformance and identical 81-release reads by all four actual Controller
   roles. Both components are published and active; all fourteen observed workers,
@@ -194,7 +194,7 @@ and accepting a production effect are different milestones.
   product-store admission fixture also retains pending prompts without delivery.
   Review, native rollout, abandoned-browser recovery and device acceptance remain
   separate; the core facade is not a serialized grant or Plugin API.
-  Its [Web-only release](../releases/plugin-buffer-product-context-2026-09-16.md)
+  Its Web-only release
   is active with the full gate passing and all 13 observed workers retained.
 - [Core Code cleanup presentation](../plugin-buffer-cleanup-surface.md) projects
   original retained owners into Settings with stable typed observations,
@@ -204,7 +204,7 @@ and accepting a production effect are different milestones.
   View unmount does not cancel admitted work or replay it on remount. This closes
   the client cleanup-visibility prerequisite, not Review integration, durable
   native recovery, Machine/Plugin activation or supported-device acceptance.
-  Its [Web-only release](../releases/plugin-buffer-cleanup-surface-2026-09-16.md)
+  Its Web-only release
   passed the complete gate, nine new unit cases and thirty real-browser cases
   across four suites. It is published and active, with all fourteen workers,
   Controller, Machine and Victoria processes retained.
@@ -216,10 +216,10 @@ and accepting a production effect are different milestones.
   and missing-path reads, plus connection/restart refusal without adoption.
   Original native replies are held, never fabricated. Cleanup waits and reaps
   fixture descendants behind private PID/network and read-only cgroup isolation.
-  Its [source-only delivery](../releases/plugin-code-connected-conformance-2026-09-16.md)
+  Its source-only delivery
   passed the full gate after integrating main. Supplied artifacts are not actual
   host-role acceptance; forced fixture teardown is not production recovery.
-  The subsequent [installation and cleanup acceptance](../releases/plugin-process-cleanup-2026-09-16.md)
+  The subsequent installation and cleanup acceptance
   replaces pre-seeding with real authenticated installation into an empty slot;
   two actual-process runs pass all eight groups, including cancellation after
   the Machine receipt and duplicate-ID refusal without another install dispatch.
@@ -235,9 +235,9 @@ and accepting a production effect are different milestones.
   identity. The real private-server gate verifies actual text propagation,
   stale-observation rejection, invalid source refusal, lost-response queries,
   duplicate refusal and process-instance loss. Adapter framing/correlation tests
-  also pass. The [signed 1.7.0 rollout](../releases/zed-native-sync-2026-09-16.md)
+  also pass. The signed 1.7.0 rollout
   includes eight-group exact-pair acceptance, compatible actual Catalog readers,
-  separately authorized Hawk Machine maintenance and completed Plugin
+  separately authorized Workshop Machine maintenance and completed Plugin
   installation. This is not a public synchronization grant. Adapter multi-owner
   exclusion is accepted separately below; core purpose/authority, Review
   integration and independently authorized restoration remain required.
@@ -249,8 +249,8 @@ and accepting a production effect are different milestones.
   commands before generic runtime selection; its activation awaits separate
   maintenance. Focused cancellation/sharing/capacity tests, real native-owner
   synchronization, complete gates and both actual/candidate Machine connected
-  flows pass. The [signed Plugin rollout](../releases/zed-sync-owners-2026-09-16.md)
-  installed `1.8.0` on Hawk while retaining both original Code processes and all
+  flows pass. The signed Plugin rollout
+  installed `1.8.0` on Workshop while retaining both original Code processes and all
   16 observed workers. This is not core writer authority, public Review cutover
   or independent recovery; the closed purpose declaration supplies none of them.
 - [Machine synchronization continuation](../plugin-machine-buffer-sync.md) adds
@@ -260,7 +260,7 @@ and accepting a production effect are different milestones.
   One-use Apply, unknown exclusion, original-process retention and bounded
   observation/retirement are implemented. Source tests cover cancellation,
   connection/queued-authority loss, malformed replies, capacity and runtime death.
-  Its [candidate acceptance](../releases/machine-buffer-sync-candidate-2026-09-17.md)
+  Its candidate acceptance
   passes the complete gate, exact static native/core synchronization across
   uninstall, eight connected Code regressions and six Nix checks. Publication,
   installation and Machine activation remain separate. That earlier candidate
@@ -274,7 +274,7 @@ and accepting a production effect are different milestones.
   buffer admission now clears expired inert Machine preparations too, without
   clearing possible effects. Response-authorization job exclusion also prevents
   an older Drop from reopening a successor's admission. Its
-  [Controller-only rollout](../releases/service-buffer-sync-2026-09-17.md) passes
+  Controller-only rollout passes
   the complete gate, two actual 11-flow immutable process runs and all eight Nix
   checks; 15 original workers and four native Code processes survive activation.
   The resident Machine and installed Zed remain unchanged, so this is not
@@ -289,7 +289,7 @@ and accepting a production effect are different milestones.
   effects fence ordinary buffer cleanup, terminal evidence is immutable, and
   retirement is explicit rather than an undo. Closed Rust/Web wire fixtures,
   focused unit/compile tests and an eight-case isolated React/browser gate
-  cover these boundaries. Its [Web-only release](../releases/browser-buffer-sync-2026-09-17.md)
+  cover these boundaries. Its Web-only release
   passed the full gate and 38 browser cases, is published and active, and
   retained all 16 observed workers plus four native Code processes. This does
   not itself switch ordinary Review or activate a Machine/Code Plugin; production end-to-end synchronization, navigation,
@@ -299,7 +299,7 @@ and accepting a production effect are different milestones.
   observation. Exact displayed LF content, serialized/cancellation-safe reads,
   original-ID Open checks, explicit refresh preparation and stale Apply fencing
   share one owner without legacy fallback. Its
-  [Controller/Web delivery](../releases/review-owned-consumer-2026-09-17.md) passes
+  Controller/Web delivery passes
   the full gate, 44 browser cases, two actual eleven-group process runs and Nix
   checks; all 16 original workers and four Code processes survive activation.
   That delivery retained the then-protocol-19 Machine and Zed 1.8; it did not
@@ -309,7 +309,7 @@ and accepting a production effect are different milestones.
   UTF-16 positions. Projection replacement ends old observers even for equal
   source text; deleted/header taps cannot borrow nearby symbols. Staged/history
   views remain render-only, and no owned diff uses legacy resource operations or
-  prepares synchronization. Its [Web-only delivery](../releases/review-owned-diff-2026-09-17.md)
+  prepares synchronization. Its Web-only delivery
   passes the full gate, 55 browser cases and two eleven-group native runs;
   all 16 workers and two observed Code processes survive activation. The already
   deployed protocol-20 Machine is unchanged, and production Zed remains 1.8.
@@ -322,7 +322,7 @@ and accepting a production effect are different milestones.
   selecting a runtime. This is not a Service/Web navigation cutover, verified
   native cleanup, independent recovery or production native-generation acceptance;
   original-runtime routing and actual nonempty-LSP consumer acceptance remain open.
-  Its [candidate acceptance](../releases/owned-navigation-candidate-2026-09-17.md)
+  Its candidate acceptance
   passes the full gate, static builds, signed temporary lifecycle and all eleven
   connected Code regressions; the actual plaintext navigation gate does not
   establish nonempty-LSP acquisition, native allocation bounds or recovery.
@@ -335,7 +335,7 @@ and accepting a production effect are different milestones.
   arriving before their asynchronous target shares. Execute waits for the exact
   original shares and registers newly retained targets once, with failure
   retaining Unknown and original pins. Its
-  [candidate acceptance](../releases/owned-navigation-handoff-2026-09-17.md) passes
+  candidate acceptance passes
   four nonempty-LSP static-pair runs, temporary signed lifecycle, all eleven
   connected regressions and complete source gates after integrating main. This
   is not core acquisition authority, Machine/Service/Web navigation routing, a
@@ -347,7 +347,7 @@ and accepting a production effect are different milestones.
   Exact destination reservations join the ordinary buffer lifecycle/capacity,
   with saved lookup after observer loss and no path/installation reselection.
   Zed `1.12.0` adds the distinct actual-pair support probe; native dependencies
-  are unchanged. Its [candidate acceptance](../releases/machine-navigation-candidate-2026-09-17.md)
+  are unchanged. Its candidate acceptance
   records 22 new core tests, complete gates, static native and signed-lifecycle
   nonempty-LSP acceptance, and eleven connected buffer regressions. Independent
   review also closed expired inert synchronization fences blocking direct
@@ -363,7 +363,7 @@ and accepting a production effect are different milestones.
   original capacity/TTL through uncertainty. The connected gate advances to v4
   and 17 required checks, including nonempty Unicode navigation, lost replies,
   handoff after uninstall and independent reads after parent/path removal. Its
-  [candidate acceptance](../releases/service-navigation-candidate-2026-09-17.md)
+  candidate acceptance
   records the complete final source gate, unchanged exact native pair, supplied
   Controller/Machine and two successful 17-check connected runs.
   Full destination views, native budgets, Web integration, rollout and recovery
@@ -373,7 +373,7 @@ and accepting a production effect are different milestones.
   Bounded UTF-8 pages retain the original owner/revision, refuse content or
   snapshot changes and never reopen a path. The browser returns only a complete
   SHA-256-verified capture, drains cancellation and stops further page admission.
-  Its [candidate acceptance](../releases/native-text-reads-candidate-2026-09-18.md)
+  Its candidate acceptance
   passes the complete source gate, static native and temporary signed-lifecycle
   gates, 49 isolated browser cases and two v5 connected runs with all 18 checks.
   These include two-page Unicode reads after uninstall, parent release and path
@@ -387,7 +387,7 @@ and accepting a production effect are different milestones.
   actual group release frees a slot. Closed Rust/Web wire evidence, disjoint
   types and a passive recovery projection reject imported destination IDs and
   redact ended identity labels. Its
-  [candidate record](../releases/browser-navigation-candidate-2026-09-18.md) covers
+  candidate record covers
   complete source/Nix gates, 56 browser cases (18 in the owner suite) and all
   18 connected v5 checks against the unchanged exact native pair. Destination handoff,
   intended Review views, native budgets, production activation and independent
@@ -404,14 +404,14 @@ and accepting a production effect are different milestones.
   the exact static pair and all 18 connected v5 checks pass. Input review also
   repairs the upstream private-runtime version mismatch in a Zed `1.13.2`
   candidate, without publishing or installing it. Verification is recorded in the
-  [candidate acceptance](../releases/browser-destination-candidate-2026-09-18.md).
+  candidate acceptance.
 - [Single-use native Open](../plugin-native-open-once.md) advances the Zed candidate
   to `1.14.1` without changing private server `1.1.0` or third-party pins. Missing
   initial sharing no longer triggers implicit Close/reopen. A one-use original-
   owner commit ends the acquisition fence; cancellation/error retains it even
   before the native ID is known. New opens, navigation, synchronization and
   destination handoff cannot bypass it, while known safe reads/releases remain
-  available. Its [candidate acceptance](../releases/native-open-once-candidate-2026-09-18.md)
+  available. Its candidate acceptance
   passes 115 adapter tests, actual normal-timeout/original-peer and immutable
   socket failure checks, temporary signed lifecycle, all 18 connected v5 and
   24 browser checks, plus the complete source/Nix gates. This is not native close
@@ -423,7 +423,7 @@ and accepting a production effect are different milestones.
   original pins and exclusion with no replay; unrelated confirmed releases
   cannot clear that fence. This verifies native peer-map removal, not all buffer
   deallocation, background-effect drain, recovery or a production rollout.
-  Its [candidate acceptance](../releases/native-close-confirmation-candidate-2026-09-18.md)
+  Its candidate acceptance
   passes 124 adapter tests, 19 native tests, the exact static pair, temporary
   signed lifecycle, all 18 connected v5 and 24 browser checks, plus the complete
   source/Nix gates. Source-test loss of a real native Closed reply remains
@@ -434,7 +434,7 @@ and accepting a production effect are different milestones.
   failed/no-file exits retire only their own completed task. Reentrant
   replacement is protected by nonserialized invocation identity; no Unknown
   owner, effect authority or read fallback changes. Its
-  [candidate acceptance](../releases/native-reload-bounds-candidate-2026-09-18.md)
+  candidate acceptance
   passes the complete source gate, 24 native tests, the exact static pair,
   temporary signed lifecycle, all 18 connected v5 and 24 browser checks.
   Global retained-history/background budgets and production rollout remain open.
@@ -444,7 +444,7 @@ and accepting a production effect are different milestones.
   live buffer entities across worktrees. Actual loader/CRDT results and buffers
   retain shared charges, not Close ACKs or observers. Released weak indexes
   are removed only for their original entity. Its
-  [candidate acceptance](../releases/native-acquisition-budgets-candidate-2026-09-18.md)
+  candidate acceptance
   passes the complete source gate, 32 native tests, the exact static pair,
   temporary signed lifecycle, 18 connected v5 and 24 browser checks. This is
   not a total byte/history/snapshot/background budget or production cutover.
@@ -456,7 +456,7 @@ and accepting a production effect are different milestones.
   tests pass. This does not add PID-reuse immunity, escaped-descendant
   containment or independently verified native recovery. Controller activation
   and the initial separate Machine candidate are recorded in the same acceptance
-  note; the subsequent [Hawk maintenance](../releases/zed-native-sync-2026-09-16.md)
+  note; the subsequent Workshop maintenance
   activates this repair in Machine too, without an ambient helper workaround.
 - Typed Provider authoring, owned UI effects, state-store/resource scopes,
   subscription/task drain and explicit IDB connection/transaction ownership.
@@ -465,14 +465,14 @@ and accepting a production effect are different milestones.
   handoff and strict durable-send failure. The v1 data format is unchanged;
   that release alone does not fence pre-upgrade blind writers or grant general
   dataset authority.
-  The [Web release](../releases/atomic-idb-outboxes-2026-09-14.md) passed both
+  The Web release passed both
   real-browser suites and activation checks without restarting live workers.
 - [Core product browser datasets](../product-sync-datasets.md) now implement
   immutable Service/principal binding, closed Service/Session keys, exact IDB v2
   writer fencing, transaction-lifetime connections and bounded read-only legacy
   export. Source gates include 16 real-browser outbox cases and eight connection
-  lifetime cases. The historical [Controller bridge](../releases/product-datasets-and-lifecycle-2026-09-15.md)
-  is superseded by the [activated Web, bound Controller and compatible cold floor](../releases/dataset-bound-maintenance-2026-09-15.md).
+  lifetime cases. The historical Controller bridge
+  is superseded by the activated Web, bound Controller and compatible cold floor.
   Actual active/next-recovery/cold Controllers all pass bound-mode acceptance.
   This closes the finite deployment sequence, not general exclusive state
   leases, physical-device acceptance or adoption of unowned browser records.
@@ -483,9 +483,9 @@ and accepting a production effect are different milestones.
   exact operation identity, original confirmation/connection, prior-committed
   effect phases, install/uninstall claim exclusion and restart fences; closed,
   reloadable history is shared by the two installation clients. The
-  [historical schema-one writer milestone](../releases/plugin-install-journal-2026-09-14.md)
-  is now superseded by the [accepted Service/Machine receipt reader floor](../releases/plugin-install-receipt-readers-2026-09-14.md)
-  and [activated protocol-19 writer](../releases/plugin-install-writers-2026-09-14.md).
+  historical schema-one writer milestone
+  is now superseded by the accepted Service/Machine receipt reader floor
+  and activated protocol-19 writer.
   Two complete 45-case connected installation runs and another 240 actual-role
   reader checks passed. No production Plugin installation or native-generation
   swap is claimed.
@@ -497,12 +497,12 @@ and accepting a production effect are different milestones.
   RPC or effect path. Both installation clients share the view; source tests
   include the exact Rust/Web fixture and six real React/browser lifecycle cases.
   Its actual immutable Controller HTTP acceptance and Controller activation
-  [passed](../releases/product-datasets-and-lifecycle-2026-09-15.md); the shared Web
-  consumer is now [activated with the dataset release](../releases/dataset-bound-maintenance-2026-09-15.md).
+  passed; the shared Web
+  consumer is now activated with the dataset release.
 - Finite Victoria binding/revoke/restore, independently authorized recovery and
   settlement, bounded managed OTLP export, standing policy and private admission.
   Actual immutable role gates cover 96 reader, 294 writer, 78 startup and 45
-  connected-flow cases; [real Victoria acceptance](../releases/telemetry-victoria-conformance-2026-09-14.md)
+  connected-flow cases; real Victoria acceptance
   adds nine database-backed role pairs and reopen/no-replay checks.
 
 ## Code work still required
@@ -512,7 +512,7 @@ product credentials and current Session visibility to those eleven readers.
 It shares credential continuation with Operator approval without granting
 Viewer/automation reads mutation authority. It discards cached, conditional,
 raw and error replies after observed logout/revocation or visibility loss.
-Its [Controller rollout](../releases/plugin-code-read-authority-2026-09-19.md)
+Its Controller rollout
 passes the connected v8/21-check chain (including a held real file reply and
 product-API logout), an old-artifact negative test and the clean complete gate.
 It is published and activated; the release records both its sixteen-worker
@@ -522,7 +522,7 @@ unobserved principal ABA protection or an atomic delivery fence.
 
 The same boundary now covers the four legacy Session language queries through
 closed command types and the original pre-authorization connection observation.
-Its [accepted Controller rollout](../releases/plugin-language-read-authority-2026-09-19.md)
+Its accepted Controller rollout
 passes all 25 connected v9 checks, the old-artifact negative test and the
 complete quality gate. It retains all 16 original workers in its own bounded
 deployment window. Native open/close and original-ID resource cleanup remain
@@ -530,7 +530,7 @@ separate; discarding a legacy navigation reply is not destination release or
 post-effect restoration. None of the broader exits below is closed by this
 finite extension.
 
-The [ordinary buffer outcome rollout](../releases/plugin-buffer-outcome-authority-2026-09-19.md)
+The ordinary buffer outcome rollout
 now separates native effect recording from response authority for Open, Query
 and Release, including saved observations and remote failures. One original
 credential and absolute deadline span admission, the owned task and response;
@@ -551,7 +551,7 @@ promotion cannot expand them. Unchanged users/roles retain their observations.
 Both current and ended generations count against bounded live retention.
 Code responses and Operator install/uninstall/telemetry continuations share this
 core-only boundary while recording actual native effects independently. Its
-[accepted Controller rollout](../releases/plugin-product-permission-lifetimes-2026-09-19.md)
+accepted Controller rollout
 passes the source role-ABA negative/positive gates, complete quality gate, all
 28 connected v10 checks, 24 browser cases and actual Catalog/host floors.
 It is published and activated, retaining all 16 original workers in its bounded
@@ -563,7 +563,7 @@ same original-user response boundary to owned read, synchronization and
 navigation failures and saved outcomes. An expired original deadline cannot
 consume a new attempt; owned reads retain one total deadline across support,
 read and observer cancellation. Effect records and unresolved fences remain
-independent. Its [accepted Controller rollout](../releases/plugin-continuation-finalization-2026-09-19.md)
+independent. Its accepted Controller rollout
 passes the source and old-artifact negatives, two complete 31-check v11 chains,
 complete quality gate, 24 browser cases and actual Catalog/configuration floors.
 It is published and activated, retaining all 14 original workers in its bounded
@@ -575,7 +575,7 @@ The [Session read-route binding](../plugin-session-read-routes.md) additionally
 separates logical Session identity from the original core/Machine execution
 route. All eleven buffered readers, manifest readiness/selection and both
 continuation caches now preserve that route through reconnection. Its
-[accepted Controller-only rollout](../releases/plugin-session-read-routes-2026-09-19.md)
+accepted Controller-only rollout
 includes an old-artifact negative test, two v7/20-check actual-process runs,
 complete integrated gates and activation retaining all 16 original workers.
 That initial rollout did not supply Machine-owned filesystem identity, a state
@@ -586,7 +586,7 @@ now add a private protocol-25 directory incarnation to buffered filesystem/Git
 reads after original product authorization. Retained directory handles prevent
 inode reuse, bounded eviction/configuration retirement ends old observations,
 and original-connection verification covers cached, conditional and error
-responses. The [October 3 rollout](../releases/plugin-session-root-observations-2026-10-03.md)
+responses. The October 3 rollout
 passes an actual old-artifact 304 negative and 38 connected checks, then activates
 Controller and Machine separately with all 14 workers and two execution keepers
 retained across each activation. This is finite physical read observation;
@@ -607,14 +607,14 @@ unsound, because a recreated directory reuses its inode immediately on the
 deployed filesystem; the Controller compares creation time and refuses any root
 that cannot report one, rather than reading it unfenced. Resolution never
 refuses: an unobservable root is recorded as such and refused only where it
-would be read. Its [accepted Controller rollout](../releases/plugin-local-root-identity-2026-09-21.md)
+would be read. Its accepted Controller rollout
 records four source negatives verified against the previous behaviour, the
 complete quality gate and the unchanged connected chain. Its colocated branch now has
-real-process coverage too: [v13 check 33](../releases/plugin-colocated-connected-2026-09-25.md)
+real-process coverage too: v13 check 33
 reads a permitted local Machine's root with no Machine command at all, refuses
 a replaced root, and restores reads by explicit refresh. That coverage became
 honest only once colocated execution required a permission.
-The [v14 withdrawal acceptance](../releases/plugin-colocated-withdrawal-2026-09-28.md)
+The v14 withdrawal acceptance
 retains the same Machine and local declaration, withdraws only the fixture
 Controller's permission, and requires the same read to dispatch exactly one
 Machine command. This closes the connected withdrawal gap left by v13;
@@ -629,7 +629,7 @@ check cannot separate the cases, because the public origin is reverse-proxied
 to loopback. The declaration is now a request, and an explicit operator
 permission decides: both the declaration and membership of
 `COWBOY_COLOCATED_MACHINES` are required, and neither is sufficient. Its
-[accepted rollout](../releases/plugin-colocated-permission-2026-09-24.md) lands the
+accepted rollout lands the
 permission in the host unit first — an older Controller ignores an unknown
 environment variable, and the retained service does not restart — and then the
 Controller that enforces it, so the deployment is never in a broken order.
@@ -647,12 +647,12 @@ The Machine's closed `WorkspaceRootIdentityChanged` refusal — not a detail
 string — retires exactly that slot, so the Controller's own caches, ETags and
 page/diff continuations cannot answer for a replaced root either; the next
 inventory mints a new identity, so a fence is not a lost root. Its
-[accepted Controller rollout](../releases/plugin-machine-workspace-identity-2026-09-20.md)
+accepted Controller rollout
 records the source regressions that fail against the previous implementation,
 the complete quality gate and two v12/32-check connected runs including an
 actual advertised-root replacement. That September task activated only the
-Controller. The later [October 2 Machine activation](../releases/plugin-root-identity-adoption-2026-10-03.md)
-adopted the root-object fence on Hawk at protocol 24.
+Controller. The later October 2 Machine activation
+adopted the root-object fence on Workshop at protocol 24.
 This is one root-object fence. Session routes executing in session worktrees,
 Session/security-domain identity, state leases, general graph
 contracts and independent post-effect restoration all remain open below.
@@ -663,16 +663,16 @@ or ID change, even if inventory publication skips that configuration. Snapshot
 and identity capture share the original registry lock. The same October 2
 Machine activation includes this fix; its maintenance receipt establishes
 adoption rather than a new production configuration-ABA acceptance test.
-Its [candidate acceptance](../releases/plugin-workspace-configuration-identity-2026-09-28.md)
+Its candidate acceptance
 records the failing old-behaviour regression, complete gate and 34-check
 connected chain against the exact immutable Machine.
-The [alias-identity release](../releases/plugin-workspace-alias-identity-2026-10-03.md)
+The alias-identity release
 then keeps one Machine incarnation/handle for several configured IDs naming
 the same root, including aliases after handle-budget overflow. Its protocol-24
 connected negative reproduces an erroneous 410 on the preceding production
 artifact; the candidate passes all 36 v16 checks against the same Controller
 and native pair. The final freshly integrated artifact repeats all 36 checks
-and is activated on Hawk by the October 3 Machine maintenance transaction,
+and is activated on Workshop by the October 3 Machine maintenance transaction,
 with all 14 workers and two execution keepers retaining their original PIDs.
 
 The [continuous Workspace read scope](../plugin-workspace-read-scopes.md) now
@@ -681,7 +681,7 @@ buffered responses and file/diff continuations. Observed removal/path ABA,
 duplicate IDs and same-epoch reconnection cannot revive old reads. This is a
 Controller observation fence, not the remaining Machine-owned filesystem,
 Session/security-domain identity or state reader/writer lease contract.
-Its [accepted Controller release](../releases/plugin-workspace-read-scopes-2026-09-19.md)
+Its accepted Controller release
 is active; those broader P0/P3 requirements remain open below.
 
 The [ordinary Review source consumer](../plugin-review-owned-consumer.md) now selects
@@ -691,8 +691,8 @@ protocol-19 Machines remain on their pre-cutover route. This is not owned
 navigation, native activation or supported-device acceptance. The later
 [working-diff integration](../plugin-review-owned-diff.md) supplies explicit
 complete-current-file projection without adopting staged/history coordinates.
-The [source Controller/Web release](../releases/review-owned-consumer-2026-09-17.md)
-and later [working-diff Web release](../releases/review-owned-diff-2026-09-17.md)
+The source Controller/Web release
+and later working-diff Web release
 record exact accepted artifacts and bounded production continuity observations.
 
 The [Session worktree preparation containment](../plugin-session-worktree-containment.md)
@@ -723,21 +723,21 @@ handle and refuses observed replacement or file mount crossing before unlink.
 The final comparison/name unlink remains non-atomic; this does not complete
 continuous ownership or freeze filesystem mutations.
 
-The [cleanup retry plan](../releases/plugin-session-cleanup-retry-2026-10-05.md)
+The cleanup retry plan
 retains the first complete target scan and successful-target progress through
 ordinary I/O errors. Cloned workspaces do not rescan or admit same-path marked
 replacements during that plan. It remains process-local, not durable across a
 resident restart; continuous launch-time ownership and Session incarnation
 remain open.
 
-The [marker finalization progress](../releases/plugin-session-cleanup-marker-progress-2026-10-05.md)
+The marker finalization progress
 records successful marker unlinks and retains the pending original marker handles.
 I/O retry finishes only that phase, refusing marker recreation/replacement or
 identity changes and preserving late contents. This extends the process-local
 plan; it is not a durable cleanup journal or a filesystem transaction.
 
 The [durable cleanup continuation](../plugin-session-cleanup-continuation.md)
-([Hawk release](../releases/plugin-session-cleanup-continuation-2026-10-05.md), activated;
+(Workshop release, activated;
 startup/admission accepted, no live resume exercised yet) adds
 a separate advisory nomination of the original worktree root for a deletion
 already committed in the terminal journal. A writer-admitted Machine that
@@ -759,9 +759,9 @@ wall-clock budget (source only until released) bounds long walks but not a hung 
 
 | Exit | Remaining implementation | Required evidence |
 | --- | --- | --- |
-| P0 / typed resolution | Extend verified release observations, finite Service/Machine Site checks, telemetry resolution and code-read observations to applicable graph contracts, continuous Machine-owned Session and security-domain identity, state leases and policy; link exact resolved results to finite domain executors. Advertised-root and accepted-configuration identity are adopted by Hawk's October 2 protocol-24 Machine; the colocated Controller root fence is active. Protocol-25 Session filesystem read observations are adopted; continuous Session/worktree ownership remains open. The [worker snapshot placement fence](../plugin-session-snapshot-placement.md) protects declared runtime placement and staged reset from worker observations. The [process-local lifecycle fence](../plugin-session-lifecycle-fence.md) serializes launch declarations with deletion/reset/cleanup and refuses late declarations after deletion. The [reader-first terminal deletion journal](../plugin-session-deletion-journal.md) adds bounded cold-reader and IPC fixtures; its Hawk's [production writer](../releases/plugin-deletion-production-writer-2026-10-04.md) is active after exact native/IPC/startup-authority acceptance; installed component-owner activation, fallback and recovery enforce the durable reader floor. Portable writer admission and continuous ownership remain open. Durable Session incarnation remains open | General graph/site/state-lease vectors beyond accepted-Catalog, finite Site, code-reader, advertised-root and telemetry installation fences and shared structural link vectors; no serialized authorization |
+| P0 / typed resolution | Extend verified release observations, finite Service/Machine Site checks, telemetry resolution and code-read observations to applicable graph contracts, continuous Machine-owned Session and security-domain identity, state leases and policy; link exact resolved results to finite domain executors. Advertised-root and accepted-configuration identity are adopted by Workshop's October 2 protocol-24 Machine; the colocated Controller root fence is active. Protocol-25 Session filesystem read observations are adopted; continuous Session/worktree ownership remains open. The [worker snapshot placement fence](../plugin-session-snapshot-placement.md) protects declared runtime placement and staged reset from worker observations. The [process-local lifecycle fence](../plugin-session-lifecycle-fence.md) serializes launch declarations with deletion/reset/cleanup and refuses late declarations after deletion. The [reader-first terminal deletion journal](../plugin-session-deletion-journal.md) adds bounded cold-reader and IPC fixtures; its Workshop's production writer is active after exact native/IPC/startup-authority acceptance; installed component-owner activation, fallback and recovery enforce the durable reader floor. Portable writer admission and continuous ownership remain open. Durable Session incarnation remains open | General graph/site/state-lease vectors beyond accepted-Catalog, finite Site, code-reader, advertised-root and telemetry installation fences and shared structural link vectors; no serialized authorization |
 | P3 / state compatibility | General state-dataset identity and reader/writer coexistence beyond the finite security, telemetry and now-deployed browser namespaces | Actual old/new readers and writers, exclusive fenced ownership, principal changes, crash/reopen, version-change and independent workspace/generation coexistence |
-| P4 / capability acceptance | The core [connected installation writer](../releases/plugin-install-writers-2026-09-14.md) is active and its Victoria installation/reinstall/fault matrix is accepted; the supplied Code HTTP installation/read/uninstall chain is now accepted separately. Extend this to Agent authentication projection and actual native-generation replacement | Each supported Plugin lifecycle, cancellation/crash at its additional capability boundaries, same-ID deduplication and changed-input refusal; no native restoration inferred from telemetry or forced fixture teardown |
+| P4 / capability acceptance | The core connected installation writer is active and its Victoria installation/reinstall/fault matrix is accepted; the supplied Code HTTP installation/read/uninstall chain is now accepted separately. Extend this to Agent authentication projection and actual native-generation replacement | Each supported Plugin lifecycle, cancellation/crash at its additional capability boundaries, same-ID deduplication and changed-input refusal; no native restoration inferred from telemetry or forced fixture teardown |
 | P4 / Code consumer | The [Review destination reader](../plugin-review-owned-destinations.md) connects explicit navigation, original-target handoff, independently owned native-text display and passive Settings recovery. The [native input candidate](../plugin-native-input-bounds.md) bounds single inputs; the [whole-query candidate](../plugin-native-navigation-budgets.md) adds aggregate pre-acquisition location/target budgets, original-worktree-only opens and typed refusal. [Single-use Open](../plugin-native-open-once.md) removes implicit replay and fences unobserved acquisition; [native close confirmation](../plugin-native-close-confirmation.md) verifies original-peer removal. Global retained-history/background-effect limits and independent acceptance of the deployed Machine/exact native pair remain open | Actual deployed consumer cancellation, stale text/positions, independent readers and mismatch refusal; no legacy fallback after an owned attempt or reload disguised as a read; aggregate native lifetime/resource limits and supported-client native acceptance |
 | P4 / recovery | Independently authorized post-effect Plugin restoration and verified exact native-worker recovery; bounded evidence archival that retains unresolved references | Installation CAS, fresh recovery purpose/budget, partial outcomes, no restored-turn claim, no credential rollback or userdata deletion |
 | P4 / diagnostics | Extend the deployed unified install/uninstall/resolution Web consumer as additional finite domains and post-effect recovery exist | Reloaded UI reads durable status without replay or fabricated completion; recoveries remain explicitly separate and independent observations never claim an atomic cross-domain snapshot |
@@ -778,11 +778,11 @@ extends the original charge through native text snapshots, branches and
 background previews, including after BufferStore entity/index teardown.
 It addresses early release of acquisition capacity, not global snapshot
 counts, retained bytes/history or general background-effect budgets.
-Its [acceptance and signed publication](../releases/native-snapshot-lifetimes-2026-09-19.md)
+Its acceptance and signed publication
 passes 48 native, 19 connected v6 and 24 browser checks, the complete source gate
 and the actual active/next-recovery/cold readers of the full 88-release Catalog.
 Zed `1.19.0` is available and the separately authorized
-[Hawk upgrade](../releases/zed-snapshot-install-2026-09-19.md) records the exact
+Workshop upgrade records the exact
 installed generation with Service `completed` and Machine `applied` receipts.
 Its resident Machine and all 18 original ACP workers remain unchanged. A
 separate concurrent Controller/Web deployment is recorded explicitly; this
@@ -790,7 +790,7 @@ Plugin upgrade is not native-owner recovery or full continuity of every process.
 The [sync/reload replacement candidate](../plugin-native-replacement-budgets.md)
 adds shared actual-job/result lifetimes, bounded diff output and pre-mutation
 retained-history checks for those two writers. Its
-[candidate acceptance](../releases/native-replacement-budgets-candidate-2026-09-18.md)
+candidate acceptance
 passes the complete source gate, 43 native tests, the exact static pair,
 temporary signed lifecycle, 18 connected v5 and 24 browser checks. Other writers,
 global snapshot lifetimes remain open; no production native generation changed.
@@ -799,17 +799,17 @@ history admission to the local native server's incoming edit/undo batches.
 Unknown IDs cannot accumulate waiting operations, original sharing peers are
 checked, and a bounded native scratch branch validates the complete causal/
 Unicode/history result before publishing any prefix. Its
-[Zed 1.20.0 acceptance and signed publication](../releases/native-remote-edit-budgets-2026-09-19.md)
+Zed 1.20.0 acceptance and signed publication
 passes 57 native tests, two 19-check connected v6 runs, 24 browser checks and
 the complete source gate. All 89 Catalog releases pass actual-role reader
-preflights. Hawk remains on separately installed 1.19.0 in that observation;
+preflights. Workshop remains on separately installed 1.19.0 in that observation;
 independent Machine/Controller changes invalidate an all-process continuity
 claim. The later, separately authorized
-[Hawk 1.20.0 installation](../releases/zed-remote-edit-install-2026-09-19.md) records
+Workshop 1.20.0 installation records
 Service `completed`, Machine `applied` and the matching new installation revision.
 It retains all 17 original ACP workers and unchanged component profiles in its
 own observation window, without revising the earlier continuity failure.
-The subsequent [Agent publication and Hawk rollout](../releases/agent-upgrades-2026-09-19.md)
+The subsequent Agent publication and Workshop rollout
 closes all five missing exact publications, installs their signed generations
 and activates the Controller's Operator lock fix from integrated `e10bdaf3`.
 The final 94-release reader floor and empty convergence plan pass; all 18
@@ -822,14 +822,14 @@ adds exact terminal-refusal projection and original-ID reconciliation through
 adapter/Machine/Service/Web, retaining Unknown for ambiguous evidence and
 requiring separate retirement. It does not adopt old processes or implement
 independently authorized post-effect recovery. Its
-[acceptance](../releases/sync-budget-outcomes-2026-09-19.md) passes all 19 connected
+acceptance passes all 19 connected
 v6 checks and records Controller/Web reader activation. The separately authorized
-[Machine and signed Zed rollout](../releases/zed-budget-rollout-2026-09-19.md) repeats
+Machine and signed Zed rollout repeats
 those 19 checks and 72 Machine installation-reader checks, activates the new
-resident generation and installs the exact Zed `1.18.0` pair on Hawk. All 16
+resident generation and installs the exact Zed `1.18.0` pair on Workshop. All 16
 original ACP workers are retained in the bounded observation window; complete
 drain, native-owner migration/resume and supported-device acceptance remain open.
-The subsequent [Hawk cold-reader refresh](../releases/plugin-cold-reader-floor-2026-09-19.md)
+The subsequent Workshop cold-reader refresh
 closes the old Controller's current-Catalog runtime-binding incompatibility.
 The exact active/next-recovery/cold artifacts pass the complete 87-release
 Catalog and all 420 journal/dataset/policy checks before and after host activation.
@@ -838,7 +838,7 @@ workers; this is not native-owner adoption or general post-effect recovery.
 
 The [install continuation repair](../plugin-install-continuation.md) closes live
 HTTP cancellation, stale authority/connection and unsafe fence-release gaps. It
-is [published and activated on Controller/Web](../releases/plugin-install-continuation-2026-09-14.md),
+is published and activated on Controller/Web,
 and the subsequent Service installation journal adds restart protection.
 The Machine/Service receipt writer now has its own connected acceptance and
 activation evidence; none of these closes the independent recovery row above. Local disposal does
@@ -849,8 +849,8 @@ unconstrained workflow executor to hide these gaps.
 ## Production and supported-client acceptance still required
 
 - **Historical persistence loss:** the two append rejections after the
-  [1.8.0 installation window](../releases/zed-sync-owners-2026-09-16.md#later-persistence-degradation--unresolved)
-  led to a separately [repaired and activated Controller admission queue](../releases/persistence-admission-2026-09-16.md).
+  1.8.0 installation window
+  led to a separately repaired and activated Controller admission queue.
   Local/public health is now 200, with zero drops/failed batches in the new
   epoch and all 16 worker/four Code process identities retained. The original
   rejected contents and recovery remain unknown; no replay or DB edit was used
@@ -868,7 +868,7 @@ unconstrained workflow executor to hide these gaps.
   them individually.
 - **Supported browser and retained-worker acceptance:** dataset-aware Web, bound
   Controller, compatible cold recovery and independently authorized Machine
-  maintenance are [activated](../releases/dataset-bound-maintenance-2026-09-15.md).
+  maintenance are activated.
   The TLS floor is active in Controller and resident Machine, but retained worker
   generations were not force-replaced; their native-generation acceptance and
   actual supported-device reload/storage checks remain. One independent client
@@ -890,15 +890,15 @@ unconstrained workflow executor to hide these gaps.
   generation swap or native resume. No forced rebind, login or worker restart is
   authorized merely by a Controller/Web release.
 - **Remote core Code adapter:** the shared UTF-8 paging and owned Code changes
-  are now [activated on Hawk](../releases/zed-native-sync-2026-09-16.md) through the
+  are now activated on Workshop through the
   separately authorized Machine release, with exact connected acceptance and
-  installed Zed 1.7.0 evidence. The [subsequent 1.8.0 Plugin-only upgrade](../releases/zed-sync-owners-2026-09-16.md)
+  installed Zed 1.7.0 evidence. The subsequent 1.8.0 Plugin-only upgrade
   retained that Machine and existing Code connections; its new explicit generic
   synchronization guard was then a verified Machine candidate. The later
-  [working-diff release observation](../releases/review-owned-diff-2026-09-17.md)
+  working-diff release observation
   records an already-active protocol-20 Machine and retained Zed 1.8, not
   installation of the exact 1.9 native pair used by the owned-buffer gates.
-  The subsequent [Budget rollout](../releases/zed-budget-rollout-2026-09-19.md)
+  The subsequent Budget rollout
   records actual protocol-21 Machine activation and signed Zed `1.18.0`
   installation, with the exact adapter `1.18.0` / private server `1.4.0` pair
   and 19 connected v6 checks. Retained workers were not force-replaced and the

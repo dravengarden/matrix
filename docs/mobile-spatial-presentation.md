@@ -471,7 +471,7 @@ because those surfaces *contain* the blur.
 - Unit/source tests lock the contracts in `obsidianDrawerGesture`,
   `transcriptLiveWindow`, `mobilePresentationMotion`,
   `mobileCodeSurface`, and `mobileSpatialDrawer`.
-- Chrome CDP on `https://matrix.stormbird.xyz/` with an iPhone UA
+- Chrome CDP on `https://matrix.example.com/` with an iPhone UA
   (`platform: iPhone`, `maxTouchPoints > 1`, `pointer: coarse`, width
   under 600 or Matrix stays Desktop/tablet) can prove 1:1 matrices, a
   shared peek/frost/composer translate, standing `contain: none`, frost

@@ -59,7 +59,7 @@ routinely breaks another.
   accepts a third argument, `light` or `dark`; exercise both for visual and
   interaction changes. Firefox checks do not establish physical iOS acceptance.
   The same runner accepts a pinned `/bin/chromium`. For real Chrome on macOS
-  (or hawk), `just cdp-browser-conformance <endpoint> <suite>` runs a suite in
+  (or the Controller host), `just cdp-browser-conformance <endpoint> <suite>` runs a suite in
   a disposable context over the loopback DevTools bridge, and
   `just desktop-keyboard-acceptance <endpoint> <dir>` drives Desktop keys as
   trusted input with screenshots. CDP IME composition is not OS IME acceptance.
@@ -86,7 +86,7 @@ routinely breaks another.
   the registry, docs table, Controller admission, report and browser fixture.
 - Desktop keyboard, leader, label, modal or Draft-page changes must pass
   `just desktop-browser-gate` (pinned Firefox and Chromium in both themes, then
-  trusted-input acceptance with screenshots on hawk Chrome). Exit code 3 means
+  trusted-input acceptance with screenshots on the Controller host's Chrome). Exit code 3 means
   the trusted-input step was skipped for lack of a DevTools endpoint; report
   it as not run, never as passed. Look at the screenshots it writes.
 
@@ -369,7 +369,7 @@ then the live app cross-fading in over it. Rules worth keeping:
    structure ratchet, see the root AGENTS.md), commit on the branch.
 3. Build picks up new npm deps via a deps-FOD; if you ADDED deps, capture the new
    `depsHash` with `nix build .#cowboy-web --option sandbox false` (DNS fails
-   under the nix sandbox on hawk — see the columbus memory on the Vite FOD DNS sandbox,
+   under the nix sandbox on the Controller host — see the columbus memory on the Vite FOD DNS sandbox,
    recorded for the previous builder).
 4. A web-only host switch atomically retargets `/run/cowboy-web`; it does not
    restart Matrix, Machine, or session workers. Verify the new `/version` and

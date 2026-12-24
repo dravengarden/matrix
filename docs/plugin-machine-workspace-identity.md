@@ -109,17 +109,17 @@ Explicitly not closed by this slice, and still open in the
 - General graph contracts, state-dataset identity and reader/writer leases,
   security-domain epochs, independently authorized post-effect restoration,
   native-generation acceptance and supported-device acceptance.
-- The original slice introduced wire protocol 22. Hawk's later October 2
-  protocol-24 Machine [adopted the fence](releases/plugin-root-identity-adoption-2026-10-03.md).
+- The original slice introduced wire protocol 22. Workshop's later October 2
+  protocol-24 Machine adopted the fence.
   Against a protocol-21 Machine the Controller behaves exactly as before.
 
 ## Acceptance
 
-The [accepted Controller rollout](releases/plugin-machine-workspace-identity-2026-09-20.md)
+The accepted Controller rollout
 records the source negatives verified against the previous implementation, the
 retained-handle proof, the complete quality gate, two v12/32-check connected
 chains plus one against the published artifact, the production Controller's
 recorded HTTP 200 for a replaced root, 24 browser cases and actual
 Catalog/host floors before and after activation. Only the Controller is
 activated by that task; the resident protocol-21 Machine was unchanged then.
-The later Hawk adoption receipt is distinct from that isolated acceptance.
+The later Workshop adoption receipt is distinct from that isolated acceptance.

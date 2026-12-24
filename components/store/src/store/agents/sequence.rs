@@ -58,6 +58,60 @@ const ROUTES: [&str; 2] = ["coder", "reviewer"];
 const KINDS: [&str; 3] = ["skill", "mcp_server", "policy_profile"];
 const FAR: i64 = 4_000_000_000_000;
 
+/// Recorded with the SQL tables as the only place, before the rules moved
+/// out of the transactions. A new digest means that an answer, a stored
+/// text or a policy snapshot changed.
+pub const ANSWERS: [(u64, bool, &str); 4] = [
+    (
+        1,
+        false,
+        "23d414bdf0b92c11c186578bc39cab186bfaeb56a81de66f4fc895d1cdc04b6d",
+    ),
+    (
+        2,
+        false,
+        "931a8bd8eed7a7e32070ccad4030c76ad208df9f9b6ab3abce85f73952868b99",
+    ),
+    (
+        3,
+        true,
+        "079bd015d2fb0d91f35f34579f888e7a32f4d8d6cc15ba93a24b961dba5f50c0",
+    ),
+    (
+        4,
+        true,
+        "e8eca94970e53fdc68ae336a952eeb06c660e5f4a105c29e552c9dff7be34ea3",
+    ),
+];
+
+/// What an empty Store has before a recorded run.
+///
+/// # Errors
+/// When the database refuses a row.
+pub async fn prepare(store: &Store, capture: bool) -> Result<()> {
+    store.migrate().await?;
+    seed(store).await?;
+    if capture {
+        without_damage(store).await?;
+        store.index_agent_resources().await?;
+        store
+            .start_capture(|_| Ok(()), |_, value| value, None, false)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Every line that a recorded run compares.
+///
+/// # Errors
+/// When a table cannot be read.
+pub async fn run(store: &Store, seed: u64) -> Result<Vec<String>> {
+    let mut lines = Sequence::new(seed).run(store, 600).await?;
+    lines.extend(contents(store).await?);
+    lines.extend(rows(store).await?);
+    Ok(lines)
+}
+
 async fn execute(store: &Store, statement: &str, values: &[&str]) -> Result<()> {
     macro_rules! run {
         ($db:expr) => {{
@@ -1054,8 +1108,16 @@ async fn floors(store: &Store, owner: &str, agent: &str, revision: i64) -> Vec<F
 /// # Errors
 /// When the audit table cannot be read.
 pub async fn contents(store: &Store) -> Result<Vec<String>> {
+    contents_of(store, &OWNERS).await
+}
+
+/// The same for other owners.
+///
+/// # Errors
+/// When the audit table cannot be read.
+pub async fn contents_of(store: &Store, owners: &[&str]) -> Result<Vec<String>> {
     let mut lines = Vec::new();
-    for owner in OWNERS {
+    for owner in owners.iter().copied() {
         let mut say = |name: &str, text: String| lines.push(format!("{owner} {name} = {text}"));
         say("agents", answer(store.agents(owner).await));
         say("legacy", answer(store.legacy_agents(owner).await));
@@ -1121,6 +1183,36 @@ pub async fn contents(store: &Store) -> Result<Vec<String>> {
         ));
     }
     Ok(lines.iter().map(|line| plain(line)).collect())
+}
+
+/// What a new session of each agent would be bound to, or the refusal.
+///
+/// # Errors
+/// When the agents cannot be listed.
+pub async fn policies(store: &Store, owners: &[&str]) -> Result<Vec<String>> {
+    let mut lines = Vec::new();
+    for owner in owners.iter().copied() {
+        for (id, ..) in store.card_agent_index(owner).await? {
+            let Ok(Some(agent)) = store.agent(owner, &id).await else {
+                continue;
+            };
+            let revision = agent.current_revision;
+            let floors = floors(store, owner, &id, revision).await;
+            let scope = Scope {
+                owner: owner.into(),
+                session: "session".into(),
+                placement: "machine".into(),
+                incarnation: 1,
+                agent_no: 1,
+                agent: id.clone(),
+                revision,
+            };
+            let policy = store.destination_policy(scope, &floors).await;
+            let policy = policy.and_then(|snapshot| snapshot.encode());
+            lines.push(format!("{owner} {id} {}", answer(policy)));
+        }
+    }
+    Ok(lines)
 }
 
 /// The columns of a table which are compared. The digest of a skill changes
@@ -1200,32 +1292,6 @@ mod tests {
     use super::*;
     use std::path::Path;
 
-    /// Recorded with the SQL tables as the only place, before the rules moved
-    /// out of the transactions. A new digest means that an answer, a stored
-    /// text or a policy snapshot changed.
-    const ANSWERS: [(u64, bool, &str); 4] = [
-        (
-            1,
-            false,
-            "23d414bdf0b92c11c186578bc39cab186bfaeb56a81de66f4fc895d1cdc04b6d",
-        ),
-        (
-            2,
-            false,
-            "931a8bd8eed7a7e32070ccad4030c76ad208df9f9b6ab3abce85f73952868b99",
-        ),
-        (
-            3,
-            true,
-            "079bd015d2fb0d91f35f34579f888e7a32f4d8d6cc15ba93a24b961dba5f50c0",
-        ),
-        (
-            4,
-            true,
-            "e8eca94970e53fdc68ae336a952eeb06c660e5f4a105c29e552c9dff7be34ea3",
-        ),
-    ];
-
     pub(super) async fn store(dir: &Path, capture: bool) -> Store {
         let url = format!("sqlite://{}?mode=rwc", dir.join("catalog.sqlite").display());
         open(&url, dir, capture).await
@@ -1241,16 +1307,7 @@ mod tests {
 
     async fn open(url: &str, dir: &Path, capture: bool) -> Store {
         let store = Store::connect(url, dir.into()).await.unwrap();
-        store.migrate().await.unwrap();
-        seed(&store).await.unwrap();
-        if capture {
-            without_damage(&store).await.unwrap();
-            store.index_agent_resources().await.unwrap();
-            store
-                .start_capture(|_| Ok(()), |_, value| value, None, false)
-                .await
-                .unwrap();
-        }
+        prepare(&store, capture).await.unwrap();
         store
     }
 
@@ -1260,9 +1317,7 @@ mod tests {
         for (seed, capture, _) in ANSWERS {
             let dir = tempfile::tempdir().unwrap();
             let store = short_id::seeded(seed, store(dir.path(), capture)).await;
-            let mut lines = Sequence::new(seed).run(&store, 600).await.unwrap();
-            lines.extend(contents(&store).await.unwrap());
-            lines.extend(rows(&store).await.unwrap());
+            let lines = run(&store, seed).await.unwrap();
             // To compare them line by line.
             if let Some(dir) = std::env::var_os("CATALOG_ANSWERS") {
                 let name = Path::new(&dir).join(format!("{seed}.txt"));

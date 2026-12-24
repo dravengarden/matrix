@@ -27,7 +27,7 @@ refusal and is not permission to open production navigation admission.
 
 The `1.14.0` source adds a separate [whole-query native route](plugin-native-navigation-budgets.md)
 with aggregate pre-acquisition location/target budgets, original-worktree-only
-opens and typed refusal. Its [candidate acceptance](releases/native-navigation-budgets-candidate-2026-09-18.md)
+opens and typed refusal. Its candidate acceptance
 is separate from the `1.13.3` evidence; Unknown/recovery and production admission
 remain unchanged.
 
@@ -202,9 +202,9 @@ Before production cutover, still required:
 - Bound aggregate retained history/background effects and provide independently
   authorized native recovery; local release is not verified native cleanup.
 
-Zed `1.28.0` was published and installed on Hawk on 2026-11-06. The composite
+Zed `1.28.0` was published and installed on Workshop on 2026-11-06. The composite
 digest is `sha256:dad653c9635f6fb850e22dea62840ccb9b1a55dbc24453cc25215d17b71a36b7`;
-the fixed install operation `hawk-zed-1-28-0-converge` completed with Machine
+the fixed install operation `workshop-zed-1-28-0-converge` completed with Machine
 receipt `applied`. Public artifact bytes matched the signed package, adapter
 and server digests. The final immutable pair passed native navigation and
 actual install/drain conformance before publication. Production diagnostics
@@ -215,9 +215,9 @@ listed above. General DAG execution, state
 leases and independent recovery remain in the
 [completion ledger](history/plugin-refactor-completion.md).
 
-The [original candidate acceptance](releases/owned-navigation-candidate-2026-09-17.md)
+The original candidate acceptance
 records the `1.10.0` plaintext and deterministic-fixture milestone. The
-[handoff acceptance](releases/owned-navigation-handoff-2026-09-17.md) records the
+handoff acceptance records the
 exact `1.11.0` artifacts, four actual nonempty-LSP static-pair runs, full source
 gates and eleven connected regressions, including the remaining native allocation
 and ambiguous-outcome boundary.

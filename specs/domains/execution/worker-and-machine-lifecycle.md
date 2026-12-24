@@ -137,7 +137,7 @@ Source: `src/supervisor.rs`,
 
 ### req-q4fgdy: Remote runtime and target maintain truthful independent authority
 
-For the approved OVH split deployment, the native runtime owns its
+For the approved Studio split deployment, the native runtime owns its
 Provider API connections, clock, conversation and credentials; project
 tools, paths and processes belong to the authenticated bound target.
 Provider public egress uses the approved native uplink; cross-host tool
@@ -159,7 +159,7 @@ Evidence is bounded to the accepted runtime/target pair, not a guarantee
 about Provider eligibility or arbitrary output. Infrastructure-specific
 transport configuration remains outside Matrix.
 
-Source: `docs/execution-environments.md#ovh-remote-audit-2026-10-11`,
+Source: `docs/execution-environments.md#public-egress`,
 `src/worker_execution/`, `plugins/claude-code/runtime/context-mod.js`.
 
 - Verified-by: `test:src/worker_execution/tests.rs::lost_mutation_replies_mark_the_effect_uncertain_durably`

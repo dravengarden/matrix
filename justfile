@@ -1124,6 +1124,14 @@ namespace-check:
     ops/check-cowboy-remnants
     ops/check-cowboy-remnants --self-test
 
+# Keep deployment details out of this public repository. The list of private
+# names lives in the operator's private deployment repository: set
+# MATRIX_PRIVATE_NAMES to its path. Without it only addresses in documents are
+# checked. After removing names: python3 tools/check_public_names.py --update
+public-names-check:
+    python3 -m unittest discover -s tools -p check_public_names_test.py
+    python3 tools/check_public_names.py
+
 # Evaluate the exact release guard without building or activating a Machine.
 retained-worker-interface-check:
     nix eval --file nix/retained-worker-interface_test.nix
@@ -1388,6 +1396,7 @@ check-gate: toolchain-check
     background antigravity-remote-relay "$cargo_js"
     background session-rules-check "$cargo_js"
     just namespace-check
+    just public-names-check
     just retained-worker-interface-check failure-signals-check failure-signals-approval-check fmt structure-check docs-index-check protocol-contract-check typecheck model-intel-audit
     just design-check
     reap

@@ -875,6 +875,8 @@ impl Store {
         );
         let guard = self.portolan.admit().await?;
         let capture = guard.enabled;
+        // The target is one of the catalog.
+        let _copy = self.catalog_copy().await?;
         let row: BindingRow = match &self.backend {
             StorageBackend::Postgres(db) => {
                 let mut tx = sql::begin(&db.pool).await?;
@@ -1014,6 +1016,7 @@ impl Store {
         owner_user_id: &str,
     ) -> Result<Vec<P10CurrentTargetBinding>> {
         ensure!(valid_id(owner_user_id), "invalid_owner");
+        let _copy = self.catalog_copy().await?;
         let rows: Vec<JoinedBindingRow> = read_backend!(
             self,
             db,

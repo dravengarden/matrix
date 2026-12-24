@@ -156,7 +156,7 @@ accepted; fresh session and non-inheriting duplicate widening; an inherited deni
 kept across a Provider change; both discovery forms agree, with no model or quota
 request.
 
-Live: from a Codex session on Hawk with `self_images` on, one real `image.generate`
+Live: from a Codex session on Workshop with `self_images` on, one real `image.generate`
 call with its artifact verified; then a new `request_id` refused after turning
 `images` off.
 

@@ -276,7 +276,7 @@ test("disclosed compact actions use the existing shared browser and reset admiss
     ],
   };
   const card = pika();
-  const render = (supported: boolean, scheduled = false) =>
+  const render = (supported: boolean, scheduled = false, notice?: "paused" | "withdrawn") =>
     renderToStaticMarkup(
       createElement(UsageQuotaAccountActions, {
         account: {
@@ -289,6 +289,7 @@ test("disclosed compact actions use the existing shared browser and reset admiss
             usage: card.usage,
             resets_supported: supported,
             ...(scheduled ? { reset_schedule: { fire_at_ms: NOW + 3_600_000 } } : {}),
+            ...(notice ? { reset_notice: { kind: notice, message: `It is ${notice}.` } } : {}),
           },
         },
         snapshot,
@@ -315,6 +316,10 @@ test("disclosed compact actions use the existing shared browser and reset admiss
   assert.match(pending, /Cancel scheduled reset/);
   assert.match(pending, /Reset scheduled/);
   assert.doesNotMatch(pending, /Reset \/ schedule/);
+  assert.doesNotMatch(pending, /It is/);
+  assert.match(render(true, true, "paused"), /It is paused\./);
+  assert.match(render(true, false, "paused"), /It is paused\./);
+  assert.match(render(false, false, "withdrawn"), /It is withdrawn\./);
 });
 
 function passiveMarkup(provider: string, passive: unknown, reason?: string) {

@@ -71,6 +71,7 @@ impl<'a> ReadView<'a> {
             cardea_v4_subject: store.cardea_v4_subject.clone(),
             project_environment_floor: store.project_environment_floor.clone(),
             origins: store.origins.clone(),
+            reset_timers: store.reset_timers.clone(),
             ledger_images: store.ledger_images.clone(),
             transcripts: store.transcripts.clone(),
             translations: store.translations.clone(),

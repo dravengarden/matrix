@@ -160,7 +160,7 @@ pub struct Shared {
     /// Sessions of which this connection dropped events without an ACK, because
     /// their history cannot be read.
     withheld_events: Mutex<HashSet<String>>,
-    /// Moved sessions whose worker still has a conversation that was cleared.
+    /// Sessions whose worker still has a conversation that was cleared.
     cleared_workers: Mutex<HashSet<String>>,
     /// Workers of moved sessions, and up to where this connection has
     /// acknowledged their events.
@@ -445,6 +445,14 @@ impl RemoteRuntime {
     }
 
     #[cfg(any(test, feature = "test-support"))]
+    fn adopted(worker: &WorkerSnapshot) -> Option<(String, StartSession)> {
+        let mut session = worker.launch.clone()?;
+        session.adopt_only = true;
+        session.initial_config_preferences = None;
+        Some((session.session_id.clone(), session))
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     fn new_inner(
         hub: Hub,
         bootstrap: &RemoteBootstrap,
@@ -454,15 +462,7 @@ impl RemoteRuntime {
     ) -> Arc<Self> {
         let (notify, notify_rx) = mpsc::unbounded_channel();
         let workers = &bootstrap.workers;
-        let declarations = workers
-            .iter()
-            .filter_map(|worker| worker.launch.clone())
-            .map(|mut session| {
-                session.adopt_only = true;
-                session.initial_config_preferences = None;
-                (session.session_id.clone(), session)
-            })
-            .collect();
+        let declarations = workers.iter().filter_map(Self::adopted).collect();
         Arc::new(Self {
             shared: Arc::new(Shared {
                 socket: bootstrap.socket.clone(),
@@ -4463,7 +4463,7 @@ pub(crate) mod tests {
                 "{}s",
                 crate::core::settings_keys::SESSION_MCP_BINDINGS_PREFIX
             ),
-            serde_json::json!({"bindings":[{"name":"suger"}]}),
+            serde_json::json!({"bindings":[{"name":"acme"}]}),
         )]);
         assert_eq!(
             native_admission::send(
@@ -4514,7 +4514,7 @@ pub(crate) mod tests {
         launch.mcp_plan = Some(
             serde_json::from_value(serde_json::json!({
                 "schema":1,"command":"/bin/cowboy",
-                "bindings":[{"name":"suger","descriptor":"/private/suger.json"}]
+                "bindings":[{"name":"acme","descriptor":"/private/acme.json"}]
             }))
             .unwrap(),
         );
@@ -4597,7 +4597,7 @@ pub(crate) mod tests {
         let plan: crate::mcp_binding::NativeLaunchPlan =
             serde_json::from_value(serde_json::json!({
                 "schema":1,"command":"/nix/store/fixture/bin/cowboy",
-                "bindings":[{"name":"suger","descriptor":"/private/binding.json"}]
+                "bindings":[{"name":"acme","descriptor":"/private/binding.json"}]
             }))
             .unwrap();
         let runtime = RemoteRuntime::for_test(Hub::new(), vec![snapshot("s")]);
@@ -5312,7 +5312,7 @@ pub(crate) mod tests {
         launch.extensions = None;
         launch.mcp_plan = Some(Box::new(
             serde_json::from_value(serde_json::json!({"schema":1,"command":"/bin/cowboy",
-                "bindings":[{"name":"suger","descriptor":"/d.json"}]}))
+                "bindings":[{"name":"acme","descriptor":"/d.json"}]}))
             .unwrap(),
         ));
         let draining = worker.clone();

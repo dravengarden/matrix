@@ -30,7 +30,7 @@ const plan = {
   mcp: {
     schema: 1,
     command: "/nix/store/test-cli/bin/cowboy",
-    bindings: [{ name: "suger", descriptor: "/target/private/binding.json" }],
+    bindings: [{ name: "acme", descriptor: "/target/private/binding.json" }],
   },
 };
 
@@ -42,6 +42,8 @@ async function fixture(t, mode = "success") {
     server.close();
   });
   const calls = [];
+  // Replies that the test sends itself.
+  const held = [];
   let reads = 0;
   let initializations = 0;
   server.on("connection", (socket) =>
@@ -80,7 +82,7 @@ async function fixture(t, mode = "success") {
       if (frame.method === "process/read") {
         if (mode === "hang-read") return;
         if (mode === "late-read") {
-          setTimeout(() => reply({ closed: true, exited: true, exitCode: 0, chunks: [] }), 300);
+          held.push(() => reply({ closed: true, exited: true, exitCode: 0, chunks: [] }));
           return;
         }
         const index = reads++;
@@ -102,6 +104,7 @@ async function fixture(t, mode = "success") {
   );
   return {
     calls,
+    held,
     descriptor: {
       schema: 1,
       endpoint: `ws://127.0.0.1:${server.address().port}/`,
@@ -113,7 +116,7 @@ async function fixture(t, mode = "success") {
 
 test("Codex probes the bound target and emits only target placement and a context placeholder", async (t) => {
   const { calls, descriptor } = await fixture(t);
-  const entries = await codexMcpBindings(plan, descriptor, ["cowboy_binding_suger"]);
+  const entries = await codexMcpBindings(plan, descriptor, ["cowboy_binding_acme"]);
   const start = calls.find((call) => call.method === "process/start");
   assert.deepEqual(start.params.argv, [
     "/nix/store/test-cli/bin/cowboy",
@@ -125,7 +128,7 @@ test("Codex probes the bound target and emits only target placement and a contex
   assert.equal(calls.filter((call) => call.method === "process/start").length, 1);
   assert.equal(calls.filter((call) => call.method === "process/terminate").length, 0);
   const configuration = bindingConfiguration(entries, descriptor);
-  assert.match(configuration[1], /^mcp_servers.cowboy_binding_suger_2=/);
+  assert.match(configuration[1], /^mcp_servers.cowboy_binding_acme_2=/);
   assert.match(
     configuration[1],
     /environment_id="target-env",cwd="\/target",env=\{COWBOY_CALL_CONTEXT=""\}/,
@@ -143,7 +146,7 @@ test("a session without an execution binding mounts bindings on its own machine"
   assert.deepEqual(probed, [[null, [identity.command, "mcp", "--binding-capabilities"]]]);
   const [flag, value] = bindingConfiguration(entries, null);
   assert.equal(flag, "-c");
-  assert.match(value, /^mcp_servers\.\w+_binding_suger=/);
+  assert.match(value, /^mcp_servers\.\w+_binding_acme=/);
   // No keeper injects the context there; Codex passes its own by name only.
   assert.match(value, /env_vars=\["MATRIX_CALL_CONTEXT",/);
   assert.equal(/environment_id|cwd=/.test(value), false);
@@ -209,7 +212,7 @@ test("Codex refuses local fallback and managed binding plans before probing", as
   );
   assert.deepEqual(bindingConfiguration([], null), []);
   assert.throws(
-    () => bindingConfiguration([{ name: "suger", argv: ["/command"] }], { binding: {} }),
+    () => bindingConfiguration([{ name: "acme", argv: ["/command"] }], { binding: {} }),
     /target placement/,
   );
 });
@@ -330,7 +333,7 @@ async function until(reached) {
 }
 
 test("a request's own timeout rejects only it and ignores its late reply", async (t) => {
-  const { descriptor } = await fixture(t, "late-read");
+  const { descriptor, held } = await fixture(t, "late-read");
   const connection = await Connection.open(descriptor, { requestTimeoutMs: 5000 });
   t.after(() => connection.close());
   await assert.rejects(
@@ -338,6 +341,8 @@ test("a request's own timeout rejects only it and ignores its late reply", async
     /timed out/,
   );
   assert.equal(connection.abandoned.size, 1);
+  await until(() => held.length === 1);
+  held[0]();
   // The late reply arrives and is consumed; the connection stays usable.
   await until(() => connection.abandoned.size === 0);
   assert.equal(connection.closed, false);
@@ -345,16 +350,18 @@ test("a request's own timeout rejects only it and ignores its late reply", async
 });
 
 test("a reply after an abandoned request's slot was released is still ignored", async (t) => {
-  const { descriptor } = await fixture(t, "late-read");
-  // The slot is released 10 ms after the local timeout; the reply comes at 300 ms.
-  const connection = await Connection.open(descriptor, { requestTimeoutMs: 60 });
+  const { descriptor, held } = await fixture(t, "late-read");
+  // The slot is released 10 ms after the local timeout, and the reply comes later.
+  const connection = await Connection.open(descriptor, { requestTimeoutMs: 2000 });
   t.after(() => connection.close());
   await assert.rejects(
-    connection.call("process/read", { processId: "p" }, { timeoutMs: 50 }),
+    connection.call("process/read", { processId: "p" }, { timeoutMs: 1990 }),
     /timed out/,
   );
   await until(() => connection.abandoned.size === 0);
   assert.equal(connection.retired.size, 1);
+  await until(() => held.length === 1);
+  held[0]();
   await until(() => connection.retired.size === 0);
   assert.equal(connection.closed, false);
 });

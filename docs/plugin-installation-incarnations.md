@@ -3,7 +3,7 @@
 Status: sixth spatiotemporal slice, 2026-09-10. Protocol 11 adds an independent
 installation revision to inventory, the approved uninstall intent and its
 durable Machine step. This is core lifecycle state, not a Plugin or a new
-installer. The reader bridge is accepted for both components and Hawk's cold
+installer. The reader bridge is accepted for both components and Workshop's cold
 bootstrap. This descendant enables schema-two Service admission and installation
 adoption on explicitly admitted Machines; it does not enable compensation.
 
@@ -103,7 +103,7 @@ fences, not an untracked legacy mutation fallback.
 No SQL migration, Plugin SDK version, Catalog release, native bridge or public
 Plugin package changes in this slice.
 
-### Accepted Hawk recovery floor
+### Accepted Workshop recovery floor
 
 Reader commit `6a420ff5888c1d983de12f6af539a2fb7405d8e7` was accepted as Controller
 at `2026-09-09T23:57:15Z` and Machine at `2026-09-09T23:58:59Z`, with the new
@@ -115,7 +115,7 @@ bootstrap readers to that same clean Matrix revision. Its host transaction was
 accepted at `2026-09-10T00:16:33Z`; Controller, Machine, both DeepSeek gateways
 and all 15 worker PIDs remained unchanged. Installation state was still absent
 at acceptance. The host checks validate both immutable reader manifests, not
-just flags an older binary also supports. Falcon's pin and admission are
+just flags an older binary also supports. Attic's pin and admission are
 unchanged. Subsequent writers use Matrix component transactions, not another
 host switch. The separate component receipts are the live activation evidence.
 

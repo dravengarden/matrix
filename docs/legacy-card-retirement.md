@@ -172,7 +172,7 @@ keys) replace every card.
   contradicts an acknowledgement (the projection failed, or an older
   generation) forgets it, so a Machine reporting the same failure keeps its
   backoff.
-  On 2026-11-21 Pika's root wipe on Hawk failed with `ENOTEMPTY` because a
+  On 2026-11-21 Pika's root wipe on Workshop failed with `ENOTEMPTY` because a
   resumed `default` Codex session kept writing into its generation home, and
   nothing retried it until a later sign-out.
 
@@ -226,7 +226,7 @@ The refusals name the Providers, Machines and sessions:
 
 ```text
 legacy default card wipes are not acknowledged by every enrolled Machine
-(codex: falcon): connect those Machines to the previous Controller until the
+(codex: attic): connect those Machines to the previous Controller until the
 wipes are delivered, or revoke an unreachable Machine, before installing this
 release
 
@@ -248,7 +248,7 @@ Machine's worker or deliver a wipe: only a running Controller does either,
 and every release since the retirement carries this gate, so no previous
 Controller could do it instead. On 2026-11-28 two sessions that the
 enrolled-Machine External Intake path had registered before its account gate
-rejected them kept Hawk's Controller down for 85 minutes that way, through
+rejected them kept Workshop's Controller down for 85 minutes that way, through
 the rollback and every restart. Instead:
 
 - Rejected intake registrations, which never launched, are settled. Other
@@ -355,7 +355,7 @@ the cutover only verifies them before releasing:
      exit "$status"
      ```
 
-     On a macOS Machine (such as macbook-air), `ps` cannot show where one
+     On a macOS Machine (such as laptop), `ps` cannot show where one
      argument ends; the same check reads each worker's argument vector from
      the kernel (`sysctl` `KERN_PROCARGS2`) with the system Perl, and fails
      when `ps` fails or prints a line it cannot parse, or when a live

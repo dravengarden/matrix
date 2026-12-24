@@ -261,6 +261,7 @@ export function controlReasonText(reason: string | null | undefined): string | u
     unknown_login_rejected: "Claude rejected this sign-in · Sign in again, then clear this hold",
     signed_in_again: "Resumed after a new sign-in",
     account_on_hold: "Anthropic put this account on hold",
+    restored_from_backup: "Matrix was restored from a backup · Check this account, then clear this hold",
     owner_block: "Blocked by the owner",
     owner_unblock: "Unblocked by the owner",
     owner_clear: "Cleared by the owner",

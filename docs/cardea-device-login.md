@@ -8,7 +8,7 @@ Browser OIDC login remains available through the same provider.
 
 ```bash
 cardea --help
-matrix login https://matrix.example --cardea-profile cowboy --device-name hawk
+matrix login https://matrix.example --cardea-profile cowboy --device-name workshop
 ```
 
 Matrix obtains the trusted Cardea issuer and client ID from its own Service,

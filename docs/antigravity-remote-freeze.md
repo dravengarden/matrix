@@ -2,7 +2,7 @@
 
 Owner decision, 2026-12-05.
 
-Antigravity remote sessions (`antigravity:remote`, with the runtime on OVH)
+Antigravity remote sessions (`antigravity:remote`, with the runtime on Studio)
 keep Matrix background commands and subagents. Remote mode receives bug
 and security fixes only. Keep Swarm and Workflows off and add no new
 compensating capabilities.

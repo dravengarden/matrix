@@ -165,13 +165,12 @@ impl Hub {
                 && has(self.cleared_workers(session_id), epoch))
     }
 
-    /// Whether the worker of a moved session has to be replaced before the next
-    /// prompt, because a Clear discarded it. The Clear does that itself, unless
+    /// Whether this worker has to be replaced before the next prompt, because a
+    /// Clear discarded it or its conversation. The Clear does that itself, unless
     /// the Controller stops in between.
     pub(crate) fn needs_new_worker(&self, worker: &crate::runtime_wire::WorkerSnapshot) -> bool {
         let native = worker.agent_session_id.as_deref();
-        self.output_is_in_ledger(&worker.session_id)
-            && worker.has_connected_owner()
+        worker.has_connected_owner()
             && self.is_discarded(&worker.session_id, &worker.worker_epoch, native)
     }
 }

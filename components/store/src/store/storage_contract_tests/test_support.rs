@@ -17,6 +17,13 @@ pub(super) async fn sqlite() -> TestStore {
     open("sqlite::memory:").await
 }
 
+/// A SQLite store in a file, as a Service has it.
+pub(super) async fn sqlite_file() -> TestStore {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("main.sqlite3");
+    open_in(root, &format!("sqlite://{}?mode=rwc", file.display())).await
+}
+
 /// The isolated PostgreSQL database `just test-postgres` provisions for this
 /// test. Panics instead of passing when the fixture is absent.
 pub(super) async fn postgres() -> TestStore {
@@ -26,7 +33,10 @@ pub(super) async fn postgres() -> TestStore {
 }
 
 async fn open(url: &str) -> TestStore {
-    let root = tempfile::tempdir().unwrap();
+    open_in(tempfile::tempdir().unwrap(), url).await
+}
+
+async fn open_in(root: tempfile::TempDir, url: &str) -> TestStore {
     let store = Store::connect(url, root.path().join("artifacts"))
         .await
         .unwrap();

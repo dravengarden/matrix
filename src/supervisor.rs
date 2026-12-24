@@ -760,11 +760,15 @@ impl Supervisor {
                 .runtime_for_session(session_id)?
                 .btw(session_id, command);
         }
-        let _admission = self.delivery_admission(session_id, &command, recovery.is_some())?;
+        let recovering = recovery.is_some();
+        let _admission = self.delivery_admission(session_id, &command, recovering)?;
         if let Some(handoff) = recovery {
             self.recover_execution_session_inner(session_id, handoff.intent)?;
         }
-        self.prepare_session_inner(session_id)?;
+        let prompt = matches!(command, AgentCommand::Prompt(..));
+        if !prompt || recovering || !self.replace_cleared_worker(session_id)? {
+            self.prepare_session_inner(session_id)?;
+        }
         self.refuse_unprepared_workspace(session_id)?;
         let runtime = self.runtime_for_session(session_id)?;
         match command {
@@ -878,7 +882,9 @@ impl Supervisor {
             .clone()
             .map(|admit| admit(session_id))
             .transpose()?;
-        self.prepare_session_inner(session_id)?;
+        if !self.replace_cleared_worker(session_id)? {
+            self.prepare_session_inner(session_id)?;
+        }
         self.refuse_unprepared_workspace(session_id)?;
         let session = self.start_session(session_id)?;
         if self.is_dormant(&runtime, session_id) {
@@ -1993,7 +1999,7 @@ mod tests {
         );
         hub.load_settings(vec![(
             key.clone(),
-            serde_json::json!({"bindings":[{"name":"suger"}]}),
+            serde_json::json!({"bindings":[{"name":"acme"}]}),
         )]);
         let error = supervisor.start_session("s").unwrap_err();
         assert!(error.contains("MCP"), "{error}");

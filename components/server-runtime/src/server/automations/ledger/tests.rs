@@ -294,6 +294,7 @@ async fn a_revision_is_staged_approved_and_runs_on_its_schedule() {
             .await
             .unwrap()
     );
+    fixture.add("session", "codex", false).await;
     let bind = BindRunLaunchInput {
         run_id: &run.id,
         expected_pause_epoch: active.pause_epoch,

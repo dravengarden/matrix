@@ -1,7 +1,7 @@
 # Antigravity Direct-Native Parity Plan (2026-12-06)
 
 Decision-complete implementation plan for closing the remaining Antigravity
-colocated `direct-native` gaps on Linux Machines (`hawk`, `falcon`).
+colocated `direct-native` gaps on Linux Machines (`workshop`, `attic`).
 
 ## Scope and Non-Goals
 
@@ -23,8 +23,8 @@ colocated `direct-native` gaps on Linux Machines (`hawk`, `falcon`).
     (blocking only headless browser tools and invalid `read_url_content` URLs in
     writable mode while preserving the strict read-only allowlist in plan mode).
   - Wave 3 (planner-owned): Bump `provider-runtime` and the 7 pinning plugins,
-    publish to catalog, deploy Hawk Controller/Machine, converge Hawk, enable
-    Falcon `direct-native`, and configure Stormbird OVH egress routing.
+    publish to catalog, deploy Workshop Controller/Machine, converge Workshop, enable
+    Attic `direct-native`, and configure Studio egress routing in the overlay network.
 - **Explicit non-goals**:
   - `session/fork`: `agy 1.5.22` ACP `initialize` advertises
     `sessionCapabilities: { resume, close, load, list, additionalDirectories }`
@@ -330,9 +330,9 @@ colocated `direct-native` gaps on Linux Machines (`hawk`, `falcon`).
    to `0.2.77` + closure via `bun tools/check-plugin-components.ts --print-closure`),
    regenerate `worker-registry-input.ts`, build and publish to `/var/lib/cowboy/plugins/catalog`,
    verify `just provider-release-coverage /var/lib/cowboy/plugins/catalog`.
-3. Batch-deploy Hawk Cowboy Controller (and Hawk Cowboy Machine for `t3`'s
+3. Batch-deploy Workshop Cowboy Controller (and Workshop Cowboy Machine for `t3`'s
    colocated MCP binding support) once after all delegated sessions finish;
-   converge Hawk `antigravity 0.2.77` and run live E2E smoke test.
-4. Enable Falcon `direct-native` (`--provider-runtime-machine antigravity=falcon`
-   in Columbus + `"antigravity"` & `"matrix"` on Falcon) and configure Stormbird
-   OVH egress routing for `daily-cloudcode-pa.googleapis.com`.
+   converge Workshop `antigravity 0.2.77` and run live E2E smoke test.
+4. Enable Attic `direct-native` (`--provider-runtime-machine antigravity=attic`
+   in Columbus + `"antigravity"` & `"matrix"` on Attic) and configure the overlay network
+   Studio egress routing for `daily-cloudcode-pa.googleapis.com`.

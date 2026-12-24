@@ -52,7 +52,7 @@ The installation slot is `(machine_id, plugin_id)`. A Plugin release is the
 immutable `(plugin_id, plugin_version, artifact_digest)` identified by that
 slot. `package_digest` covers the canonical data-only `.cowboy-plugin` file;
 `artifact_digest` is the composite identity of that package and every declared
-platform runtime artifact. The same release may be installed on Hawk, Falcon,
+platform runtime artifact. The same release may be installed on Workshop, Attic,
 both, or neither.
 
 Matrix's ordinary UI exposes the Provider name, artwork, Provider version,
@@ -839,7 +839,7 @@ and its accepted policy, not this legacy reader. Keep the bridge backport
 separate from the full Plugin migration branch.
 
 Determine the rollback target from the installed activator, not a historical
-Nix generation number. Hawk's Columbus activator at `a872284` snapshots the
+Nix generation number. Workshop's Columbus activator at `a872284` snapshots the
 then-active profile as `previousRelease` under the machine lock. Failure before
 successful commit restores that transaction's snapshot. After success is
 Git-pinned and receipted and the journal is removed, the next transaction
@@ -865,7 +865,7 @@ Repair the owning complete host configuration through its separate maintenance
 boundary, then rebind and rerun the journal, dataset and policy reader gates on
 the actual activated outputs. Do not delete Catalog history, downgrade an Agent
 or relax decoding to make an old reader pass. The
-[2026-09-19 cold-floor acceptance](releases/plugin-cold-reader-floor-2026-09-19.md)
+2026-09-19 cold-floor acceptance
 records this distinction; it is not future-publication or native-resume authority.
 
 Inspect the actual service unit and configuration generator, not a stale source

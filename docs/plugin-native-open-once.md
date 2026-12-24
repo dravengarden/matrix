@@ -5,7 +5,7 @@ upstream revision and all third-party pins. This candidate fixes ordinary native
 Open ownership; it does not enable production navigation or introduce a new
 Plugin lifecycle, recovery grant or Machine maintenance operation.
 
-The [candidate acceptance](releases/native-open-once-candidate-2026-09-18.md)
+The candidate acceptance
 identifies the exact static pair, clean source and complete gate evidence.
 
 ## One acquisition, no implicit replacement
@@ -94,14 +94,14 @@ or replay. The final immutable adapter/server pair, signed installation/drain,
 actual active/recovery Controller Catalog readers, independent signature and
 all public artifact URL hashes passed.
 
-Hawk installation `hawk-zed-1-36-0-open-journal` completed/applied with revision
+Workshop installation `workshop-zed-1-36-0-open-journal` completed/applied with revision
 `installation-66249a3562aeb8f4cba568799e744b7eecc5a85b3d5609cab9335e45efbe7aa6`.
 Inventory confirmed 1.36.0 active, composite digest
 `sha256:4371ab163f3f4237d39327ab2b3faf12923525a54c627bdfb9b312662ea988e4`.
 A production Go probe returned `document_current` / `matching`, exact SHA
 `12f14ff6dc26178131dc7b8707daa2efca96532f8186e943abc922b86bd9c0ed` and
 `UndeclaredName`. It was removed after verifying its bytes. Health remained
-HTTP 200 and the two existing Hawk workers retained their PIDs, executables
+HTTP 200 and the two existing Workshop workers retained their PIDs, executables
 and arguments; no Controller or Machine restart was required.
 
 ## Reservations confined to the open target (Zed 1.24.0)

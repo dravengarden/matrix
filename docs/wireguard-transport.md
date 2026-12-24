@@ -48,7 +48,7 @@ namespaces inside a private unprivileged user/mount/network namespace. GotaTun
 other. Keys, certificates, hosts entries, UAPI sockets and interfaces are
 disposable. No production credentials are used.
 
-The [receipt](experiments/wireguard-transport-2026-10-03.json) records eight
+The receipt records eight
 passing checks: IP and hostname endpoints, HTTPS with certificate verification,
 rejection of a wrong TLS hostname, rejection of an unauthorized inner source
 address, rejection of an incorrect server public key at the correct endpoint,

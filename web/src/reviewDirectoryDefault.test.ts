@@ -161,17 +161,17 @@ test("automatic Zed browsing uses real files Machine, with explicit project and 
 });
 
 test("a worktree context round-trips its path and needs its project", () => {
-  const id = worktreeContextId("hawk", "suger", "/tasks/é/feature");
+  const id = worktreeContextId("hawk", "acme", "/tasks/é/feature");
   const machine = {
     id: "hawk",
     display_name: "Hawk",
     local: true,
-    workspaces: [{ id: "suger", display_name: "Suger", canonical_path: "/p" }],
+    workspaces: [{ id: "acme", display_name: "Acme", canonical_path: "/p" }],
   } as unknown as MachineSummary;
   const owner = { id: "s", cwd: "/x", title: "s", provider: "codex", status: "exited" } as SessionMeta;
   const { context } = resolveReviewDirectory(id, owner, [owner], [machine]);
   assertEquals(context?.cwd, "/tasks/é/feature");
-  assertEquals(context?.title, "Suger · feature");
+  assertEquals(context?.title, "Acme · feature");
   assertEquals(context?.kind, "Worktree");
   assertEquals(context?.sessionId, id);
   assertEquals(resolveReviewDirectory(id, owner, [owner], []).context, undefined);

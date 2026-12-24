@@ -26,7 +26,7 @@ use journal::Progress;
 pub use journal::api_machine_plugin_install_operations;
 
 // The 2026-09-14 reader floor is active in both lanes, next recovery and cold
-// bootstrap (docs/releases/plugin-install-receipt-readers-2026-09-14.md).
+// bootstrap.
 // Fresh execution still needs the original Operator confirmation, protocol-19
 // connection, exact observed target and independently enabled Machine writer.
 // Release acceptance also requires the connected writer/recovery matrix.

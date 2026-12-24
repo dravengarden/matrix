@@ -364,10 +364,10 @@ fn witness_lifetime_and_monitor_fence_dispatch() {
 #[cfg(test)]
 #[test]
 fn monitor_event_ignores_noop_ra_churn_but_fails_closed_on_drift_or_eof() {
-    let base: RouteSnapshot = ("192.168.0.96".parse().unwrap(), true, "boot-1".into());
-    let same: RouteSnapshot = ("192.168.0.96".parse().unwrap(), true, "boot-1".into());
-    let new_ip: RouteSnapshot = ("192.168.0.97".parse().unwrap(), true, "boot-1".into());
-    let v6_change: RouteSnapshot = ("192.168.0.96".parse().unwrap(), false, "boot-1".into());
+    let base: RouteSnapshot = ("192.168.1.10".parse().unwrap(), true, "boot-1".into());
+    let same: RouteSnapshot = ("192.168.1.10".parse().unwrap(), true, "boot-1".into());
+    let new_ip: RouteSnapshot = ("192.168.1.12".parse().unwrap(), true, "boot-1".into());
+    let v6_change: RouteSnapshot = ("192.168.1.10".parse().unwrap(), false, "boot-1".into());
 
     // Live monitor with identical route/floor snapshot (e.g. IPv6 RA valid_lft renewal).
     assert_eq!(

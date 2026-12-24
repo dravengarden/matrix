@@ -42,6 +42,8 @@ test("the account card names every state, its reason and the rate-limit end", ()
     "Sign in again to resume");
   assertStringIncludes(accountStateBadge(control({ state: "verification_required", reason: "unknown_login_rejected" }), undefined).detail ?? "",
     "Sign in again, then clear");
+  assertStringIncludes(accountStateBadge(control({ state: "verification_required", reason: "restored_from_backup" }), undefined).detail ?? "",
+    "then clear this hold");
   assertEquals(signInObservation({ reason: "native_login_required" }), "not_signed_in");
   assertEquals(signInObservation({ available: true }), "signed_in");
   assertEquals(signInObservation(undefined), undefined);
