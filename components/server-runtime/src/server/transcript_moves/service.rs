@@ -136,6 +136,7 @@ impl TranscriptMoves {
             machines: Arc::clone(&state.runtime_router),
             ledger,
             gate: Gate::new(floor.clone().unwrap_or_default()),
+            decide: super::DECIDE,
         };
         Some(Self::with(mover, floor))
     }

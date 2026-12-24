@@ -8,7 +8,7 @@ use super::Controller as _;
 use super::moved_session::{FAILS, MOVED, OTHER, Scene, WORKS, until};
 use crate::server::transcript_moves::{Mover, Outcome, TranscriptMoves};
 use crate::store::fixtures::SqliteWriteLatch;
-use crate::transcript::import::Pace;
+use crate::transcript::import::{Pace, Unsealed};
 
 impl Scene {
     fn mover(&self) -> Mover {
@@ -19,6 +19,7 @@ impl Scene {
             machines: Arc::clone(&state.runtime_router),
             ledger: self.home.ledger.clone(),
             gate: self.home.gate(),
+            decide: Duration::from_secs(60),
         }
     }
 
@@ -107,7 +108,6 @@ async fn during_the_decision(moves: bool) {
         tokio::spawn(async move { latch.scope(mover.to_ledger(MOVED, &Pace::default())).await })
     };
     soon(latch.reached()).await;
-    scene.machine.say(MOVED, "during", "said meanwhile");
     scene
         .controller
         .submit(OTHER, "beside", "for the other one")
@@ -115,6 +115,8 @@ async fn during_the_decision(moves: bool) {
     assert!(scene.machine.wait_for(3).await, "the other session goes on");
     scene.machine.finish(OTHER);
     scene.taken(OTHER).await;
+    // From here on the connection waits too, until the ledger has decided.
+    scene.machine.say(MOVED, "during", "said meanwhile");
     assert_eq!(scene.machine.unread(MOVED), 1);
     let submitted = scene.controller.submit(MOVED, "owner", "from the owner");
     tokio::join!(submitted, async {
@@ -140,7 +142,8 @@ async fn during_the_decision(moves: bool) {
         let scene = scene.crash().await;
         assert!(!scene.controller.hub().output_is_in_ledger(MOVED));
         scene.taken(MOVED).await;
-        assert_eq!(scene.messages().await, ["hello", "said meanwhile"]);
+        let stored = async || scene.messages().await == ["hello", "said meanwhile"];
+        until("it is stored", stored).await;
         assert!(scene.machine.settled().await.len() <= 4);
     }
 }
@@ -153,6 +156,40 @@ async fn what_happens_during_the_decision_waits_for_it() {
 #[tokio::test]
 async fn an_unknown_decision_holds_the_session_until_a_start() {
     during_the_decision(false).await;
+}
+
+/// A ledger that never answers stops the other sessions of the Machine only for
+/// a moment, and holds the one that it was asked about.
+#[tokio::test]
+async fn a_ledger_that_does_not_answer_lets_the_machine_go_on() {
+    let scene = Scene::ready().await;
+    let latch = SqliteWriteLatch::new("transcript::marked");
+    let mover = Mover {
+        decide: Duration::from_secs(1),
+        ..scene.mover()
+    };
+    let task = {
+        let latch = latch.clone();
+        tokio::spawn(async move { latch.scope(mover.to_ledger(MOVED, &Pace::default())).await })
+    };
+    soon(latch.reached()).await;
+    scene.machine.say(MOVED, "during", "said meanwhile");
+    let unknown = task.await.unwrap().unwrap_err();
+    assert!(matches!(unknown.downcast_ref(), Some(Unsealed::Unknown(_))));
+    let hub = scene.controller.hub();
+    assert!(hub.output_is_held(MOVED));
+    scene.controller.submit(OTHER, "beside", "beside").await;
+    assert!(scene.machine.wait_for(3).await, "the other session goes on");
+    scene.machine.finish(OTHER);
+    scene.taken(OTHER).await;
+    assert_eq!(scene.machine.unread(MOVED), 1);
+
+    let scene = scene.crash().await;
+    let hub = scene.controller.hub();
+    assert!(!hub.output_is_in_ledger(MOVED) && !hub.output_is_held(MOVED));
+    scene.taken(MOVED).await;
+    let stored = async || scene.messages().await == ["hello", "said meanwhile"];
+    until("it is stored", stored).await;
 }
 
 /// The commit is there, and the Controller stops before it says so.
@@ -276,7 +313,8 @@ async fn a_return_that_stops_half_way_is_decided_at_the_next_start() {
         let scene = scene.crash().await;
         assert_eq!(scene.controller.hub().output_is_in_ledger(MOVED), !back);
         scene.taken(MOVED).await;
-        assert_eq!(scene.messages().await, ["said meanwhile"], "{cut}");
+        let stored = async || scene.messages().await == ["said meanwhile"];
+        until("it is stored", stored).await;
         scene.turn("second", 3).await;
         assert_eq!(scene.machine.settled().await.len(), 3);
         assert_eq!(scene.machine.launches(), 2);

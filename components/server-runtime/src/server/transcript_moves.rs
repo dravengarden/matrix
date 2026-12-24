@@ -25,8 +25,13 @@ pub use service::{Request, TranscriptMoves};
 
 /// How long a move waits for an event that is being projected.
 const GATE: Duration = Duration::from_secs(2);
-/// How long the session waits for its rows in the store queue.
-const ROWS: Duration = Duration::from_secs(2);
+/// How long the gate may be held to store and copy the last rows.
+const PREPARE: Duration = Duration::from_secs(2);
+/// How long it may be held while the ledger decides. After that nobody waits any
+/// more, and the session is held until the next start finds out. If its worker
+/// says something meanwhile, the connection of its Machine stands still, with
+/// all other sessions there.
+pub(in crate::server) const DECIDE: Duration = Duration::from_secs(3);
 /// What may be left to copy under the gate, in bytes.
 const AT_GATE: usize = 256 * 1024;
 /// What the Machine has and the Hub has projected: each worker's last event.
@@ -66,6 +71,17 @@ pub struct Mover {
     pub machines: Arc<RuntimeRouter>,
     pub ledger: Ledger,
     pub gate: Gate,
+    /// [`DECIDE`], but for tests that stop in the middle.
+    pub(in crate::server) decide: Duration,
+}
+
+/// Ended here, a decision is as open as after a crash.
+async fn in_time<T>(
+    limit: Duration,
+    decision: impl Future<Output = Result<T, Unsealed>>,
+) -> Result<T, Unsealed> {
+    let answer = timeout(limit, decision).await;
+    answer.unwrap_or_else(|late| Err(Unsealed::Unknown(late.into())))
 }
 
 impl Mover {
@@ -148,7 +164,7 @@ impl Mover {
             Err(reason) => return Ok(Err(reason)),
         };
         let mut aside = self.hub.set_output_aside(id).context("no store queue")?;
-        let Ok(Some(open_rows)) = timeout(ROWS, aside.stored()).await else {
+        let Some(open_rows) = aside.stored().await else {
             return Ok(Err("rows_not_stored"));
         };
         Ok(Ok(Quiet {
@@ -168,15 +184,24 @@ impl Mover {
             return Ok(waits("busy"));
         };
         let started = Instant::now();
+        let ready = async {
+            let quiet = self.quiet(id, self.positions(id)).await?;
+            let all = quiet.is_ok() && moving.catch_up(Some(AT_GATE)).await?;
+            anyhow::Ok((quiet, all))
+        };
+        let Ok(ready) = timeout(PREPARE, ready).await else {
+            return Ok(waits("too_slow"));
+        };
+        let (quiet, all) = ready?;
         let Quiet {
             mut aside,
             positions,
             open_rows,
-        } = match self.quiet(id, self.positions(id)).await? {
+        } = match quiet {
             Ok(quiet) => quiet,
             Err(reason) => return Ok(waits(reason)),
         };
-        if !moving.catch_up(Some(AT_GATE)).await? {
+        if !all {
             return Ok(Round::Behind(moving));
         }
         let handover = Handover {
@@ -184,7 +209,7 @@ impl Mover {
             open_rows,
         };
         aside.deciding();
-        match moving.seal(handover, now_ms()).await {
+        match in_time(self.decide, moving.seal(handover, now_ms())).await {
             Ok(copied) => {
                 aside.to_ledger(positions);
                 Ok(Round::Over(Outcome::Moved {
@@ -214,18 +239,27 @@ impl Mover {
         };
         let started = Instant::now();
         // The ledger has the rows then, and the main Store their effects.
-        let mut aside = match self.quiet(id, self.positions_of_moved(id)).await? {
+        let ready = async {
+            let quiet = self.quiet(id, self.positions_of_moved(id)).await?;
+            let all = quiet.is_ok() && returning.catch_up(Some(AT_GATE)).await?;
+            anyhow::Ok((quiet, all))
+        };
+        let Ok(ready) = timeout(PREPARE, ready).await else {
+            return Ok(waits("too_slow"));
+        };
+        let (quiet, all) = ready?;
+        let mut aside = match quiet {
             Ok(quiet) => quiet.aside,
             Err(reason) => return Ok(waits(reason)),
         };
         let machine = self.hub.session_machine_id(id);
         let machine = machine.and_then(|id| self.machines.runtime(&id));
         let machine = machine.context("the Machine is gone")?;
-        if !returning.catch_up(Some(AT_GATE)).await? {
+        if !all {
             return Ok(Round::Behind(returning));
         }
         aside.deciding();
-        match returning.settle().await {
+        match in_time(self.decide, returning.settle()).await {
             Ok(returned) => {
                 machine.adopt_positions(id, self.hub.durable_outputs(id));
                 aside.to_main(returned.freeze_floor);
