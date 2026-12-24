@@ -5,6 +5,8 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result, bail};
 use tokio::sync::Mutex;
 
+#[cfg(test)]
+use crate::store::preferences::faults;
 use crate::{
     actor_ledger::Ledger,
     store::{
@@ -81,7 +83,11 @@ impl AgentFolders {
                 Answer::Conflict => bail!("agent_conflict"),
                 other => bail!("the library gave another answer: {other:?}"),
             };
+            #[cfg(test)]
+            faults::hit("after the hold")?;
             let decided = decide(folders).await;
+            #[cfg(test)]
+            faults::hit("after the decision")?;
             let ended = this.finish(&change.owner, &change.operation).await;
             drop(live);
             match (decided, ended) {
@@ -150,6 +156,8 @@ impl AgentFolders {
             operation: operation.into(),
             receipt: receipt.map(|(digest, agent)| Receipt { digest, agent }),
         };
+        #[cfg(test)]
+        faults::hit("after the receipt")?;
         match self.step(step).await? {
             Answer::Applied(_) | Answer::Released => Ok(()),
             Answer::Conflict => {
