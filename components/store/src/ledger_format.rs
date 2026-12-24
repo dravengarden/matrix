@@ -48,6 +48,9 @@ pub const PINS: u32 = 10;
 /// Agents, what they may use, and routes are in the ledger. Its reader starts
 /// sessions from there.
 pub const CATALOG: u32 = 11;
+/// The incidents are in the ledger. Its reader stores those of a moved session in
+/// the commit of their rows.
+pub const INCIDENTS: u32 = 12;
 /// Formats from here on have no reader in any release, so their numbers mean
 /// nothing outside this source and may change. A release that reads one of
 /// these kinds completely gives it the number `READER + 1`, and raises `READER`
@@ -55,8 +58,6 @@ pub const CATALOG: u32 = 11;
 pub const PROVISIONAL: u32 = 1001;
 /// What users have seen of their sessions' tasks is in the ledger.
 pub const ACKNOWLEDGEMENTS: u32 = 1001;
-/// The incidents are in the ledger.
-pub const INCIDENTS: u32 = 1004;
 /// Sessions are actors.
 pub const SESSIONS: u32 = 1008;
 /// The notices of calls, commands, workflows, watches and approvals are in the
@@ -89,8 +90,8 @@ const KINDS: &[u32] = &[
     NOTIFICATIONS,
     PINS,
     CATALOG,
-    ACKNOWLEDGEMENTS,
     INCIDENTS,
+    ACKNOWLEDGEMENTS,
     SESSIONS,
     NOTICES,
     WATCHES,
@@ -100,7 +101,7 @@ const KINDS: &[u32] = &[
 ];
 
 /// The newest format this release reads.
-pub const READER: u32 = CATALOG;
+pub const READER: u32 = INCIDENTS;
 /// The formats this release puts in use. A newer one does not imply an older.
 pub const WRITES: &[u32] = &[
     PREFERENCES,

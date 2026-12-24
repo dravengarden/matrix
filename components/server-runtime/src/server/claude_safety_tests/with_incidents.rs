@@ -11,7 +11,7 @@ use super::moved_session::{MOVED, OTHER, PROVIDER, until};
 use super::real_start::{gone, process, serve, shift, turn};
 use super::{Controller as _, End};
 use crate::actor_ledger::Connection;
-use crate::ledger_format::{INCIDENTS, READER};
+use crate::ledger_format::INCIDENTS;
 use crate::server::principal::tests::state;
 use crate::store::DomainPlace;
 
@@ -102,12 +102,6 @@ async fn move_incidents(controller: &HubController, dir: &Path) -> anyhow::Resul
         .await
 }
 
-/// A start refuses a format without a reader. Give the ledger one of this release.
-fn admit(dir: &Path) {
-    let lower = "UPDATE ledger_use SET reader=min(reader,?)";
-    assert_eq!(ledger(dir).execute(lower, [READER]).unwrap(), 1);
-}
-
 /// Both sessions have ended a turn.
 fn seeded(dir: &Path, machine: &Machine) {
     process(async {
@@ -173,7 +167,6 @@ fn loses_nothing(broken: &str, transcript_first: bool) {
     gone(dir);
     assert!(!is_applied(dir));
     main(dir).execute_batch("DROP TRIGGER broken").unwrap();
-    admit(dir);
     let sent = machine.delivered().len();
     process(async {
         let controller = serve(dir, &machine, true).await;

@@ -406,8 +406,8 @@ another release writes it. The numbers are in `components/store/src/ledger_forma
 | 9 | `NOTIFICATIONS` | Notification deliveries | 10 |
 | 10 | `PINS` | Pinned documents and their snapshots | 7 |
 | 11 | `CATALOG` | Catalog | 10 |
+| 12 | `INCIDENTS` | Incidents | 10 |
 | Provisional | `ACKNOWLEDGEMENTS` | Task acknowledgements | 9 |
-| Provisional | `INCIDENTS` | Incidents | 10 |
 | Provisional | `SESSIONS` | Sessions are actors | 7 |
 | Provisional | `NOTICES` | Notices of calls, commands, workflows, watches and approvals | 9 |
 | Provisional | `WATCHES` | Watches | 9 |
@@ -2494,10 +2494,10 @@ overview, the digest, the performance query, the diagnostic log and Evals, and
 none of them acts. The push about a crash comes from the event itself, not from
 the row. The triage is in the digest's own file.
 
-- **Format** `INCIDENTS`. An older release would show old incidents as if they
-  were all. Built, and neither read nor written by a release yet. It gets its number
-  only in a release with the common commit below: a rollback may select every release
-  that reads the format, and without that commit a start would lose incidents.
+- **Format** `INCIDENTS`, 12. An older release would show old incidents as if they
+  were all. A release that reads 12 has the common commit below: a rollback may select
+  each of them, and without that commit a start would lose incidents. No release writes
+  it yet, so the move answers `rollback_release_unverified`.
 - **The move** is a command, `matrix operator home-domains --domain incidents --to home`,
   with the steps of [the placement](domains.md#switching-the-placement). `--to main` is
   the way back at any time, with every incident since. It takes 7,700 rows with 2.5 MB
