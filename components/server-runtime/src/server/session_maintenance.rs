@@ -629,7 +629,7 @@ pub fn start(state: &Arc<AppState>) {
             if *state.shutdown.borrow() {
                 return;
             }
-            let sessions = state.hub.session_list();
+            let mut sessions = state.hub.session_list();
             let mut projection = std::collections::BTreeMap::<String, usize>::new();
             for session in &sessions {
                 if holds_worker_slot(&state.runtime_router, session) {
@@ -640,6 +640,8 @@ pub fn start(state: &Arc<AppState>) {
                 state.machine_snapshots.publish().await;
                 last_projection = projection;
             }
+            // Their waits stay in the main Store too, for whoever has them later.
+            sessions.retain(|session| !state.hub.is_left_out(&session.id));
             retry_sessions(&state, &sessions).await;
             let capacities = state.session_maintenance.capacities.read().clone();
             for (machine, capacity) in capacities {

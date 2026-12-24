@@ -381,6 +381,18 @@ pub fn set_prompt(
 /// # Errors
 /// When the ledger cannot be read.
 pub fn ended(db: &Connection, key: PromptKey<'_>) -> Result<bool> {
+    is_at(db, key, Stage::Ended)
+}
+
+/// Whether the prompt has still to leave, as far as the actor knows.
+///
+/// # Errors
+/// When the ledger cannot be read.
+pub fn leaves(db: &Connection, key: PromptKey<'_>) -> Result<bool> {
+    is_at(db, key, Stage::Leaving)
+}
+
+fn is_at(db: &Connection, key: PromptKey<'_>, at: Stage) -> Result<bool> {
     let stage: Option<String> = db
         .query_row(
             "SELECT stage FROM core_session_prompts
@@ -389,7 +401,7 @@ pub fn ended(db: &Connection, key: PromptKey<'_>) -> Result<bool> {
             |row| row.get(0),
         )
         .optional()?;
-    Ok(stage.as_deref() == Some(Stage::Ended.code()))
+    Ok(stage.as_deref() == Some(at.code()))
 }
 
 /// Which prompts count as a use of their message ID. One that returned never

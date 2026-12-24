@@ -673,6 +673,12 @@ pub(in crate::server) async fn invoke(
     if let Err(reason) = super::authorize_tool(state, meta, action).await {
         return action_error(action, reason.into());
     }
+    if action != "receipts.get"
+        && let Some(reason) = state.hub.left_out_reason(&meta.id)
+    {
+        let error = super::errors::ActionError::with_detail("session_unavailable", reason);
+        return action_error(action, error);
+    }
     // Active safety fence check (C3): fail closed on safety-fenced Cowboy MCP experiments
     // while still permitting `receipts.get` for reconciling in-flight uncertain writes.
     let mut active_assignment: Option<

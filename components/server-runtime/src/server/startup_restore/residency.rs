@@ -164,6 +164,9 @@ pub(super) async fn load_restored_sessions(
                 row.tail = None;
             }
             let mut ls = row.index;
+            if hub.every_session_held().is_some() {
+                hub.show_held(&ls.meta.id);
+            }
             if hub.is_actor_session(&ls.meta.id) {
                 // The actor has the current ones.
                 ls.queue.clear();

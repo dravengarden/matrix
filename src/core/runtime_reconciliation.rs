@@ -208,8 +208,8 @@ impl Hub {
             .collect();
         let mut interrupted = Vec::new();
         for id in pending {
-            if self.session_is_cold(&id) {
-                // Its history decides whether the turn ended.
+            if self.session_is_cold(&id) || self.is_left_out(&id) {
+                // Its history decides whether the turn ended, or its actor.
                 continue;
             }
             let placement = self.inner.sessions.lock().get(&id).map(|session| {
