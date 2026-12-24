@@ -1174,7 +1174,12 @@ that were never with an actor. The run is not stored, so a restart ends it.
 
 **Upgrades.** A session with an actor takes a new Provider release as before, by a
 reload of its idle worker or by a new binding while it has none. The wish "when idle"
-is a setting of the Hub, which a move does not touch, and the offer shows it. An
+is a setting of the Hub, which a move does not touch, and the offer shows it. Nothing
+leaves for the worker that is replaced: once the reload has begun, the Hub refuses
+what the actor offers (`begin_actor_prompt`). Tests for both kinds of session:
+`a_live_worker_is_replaced_after_its_turn_and_the_queue_goes_to_the_new_one`,
+`an_update_waits_for_the_prompts_that_wait` and
+`a_session_without_a_worker_only_gets_a_new_binding`. An
 advance to another agent is refused for such a session. No release starts one yet; it
 needs a way (back to the Hub first, or in the actor) before one does.
 
@@ -1786,6 +1791,13 @@ Conditions for the tests and for the lane, decided on 2026-12-23:
       `an_interrupt_that_nobody_confirms_holds_the_queue_until_a_person_releases_it`;
       and `nothing_reaches_the_turn_if_the_ledger_does_not_take_it`.
     - `the_rows_of_an_actors_session_read_like_those_of_the_hub` for the Agent API.
+    - For both kinds of session, over HTTP:
+      `a_copy_over_http_is_the_same_for_both_kinds_of_sessions` (with the new
+      session) and `a_native_fork_over_http_is_the_same_for_both_kinds_of_sessions`
+      (from the point where that session exists).
+    - For both kinds of session, with a fake worker that can end its turn early:
+      `the_agent_is_asked_once_and_only_for_a_stored_message` and
+      `the_agent_is_not_asked_for_another_turn`.
 
 What the drains of an actor do not cover yet, each to be closed before the first
 move:
