@@ -26,13 +26,13 @@ pub enum HandoffPoint {
 
 macro_rules! query_core {
     ($store:expr, $query:expr, execute) => {
-        match &$store.backend {
+        match $store.auth_rows()? {
             StorageBackend::Postgres(db) => $query.execute(&db.pool).await?.rows_affected(),
             StorageBackend::Sqlite(db) => $query.execute(&db.pool).await?.rows_affected(),
         }
     };
     ($store:expr, $query:expr, $method:ident) => {
-        match &$store.backend {
+        match $store.auth_rows()? {
             StorageBackend::Postgres(db) => $query.$method(&db.pool).await?,
             StorageBackend::Sqlite(db) => $query.$method(&db.pool).await?,
         }
@@ -83,6 +83,11 @@ impl Store {
         config: Option<&Config>,
         dir: &PluginDir,
     ) -> Result<()> {
+        if self.sign_ins_lost() {
+            // The start goes on, so that health and logs can be read. A passkey
+            // is refused like every other sign-in.
+            return Ok(());
+        }
         if let Some(config) = config {
             self.passkey_storage.attach_core(self, config, dir).await
         } else {

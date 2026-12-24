@@ -190,12 +190,22 @@ async fn a_domain_is_shown_and_moved_only_with_a_grant() {
             .ask(path, &format!("{path}/{domain}/move"), body)
             .await
     };
+    // Old copies of deleted drafts are counted and erased under the same rule.
+    let drafts = async || {
+        let body = serde_json::json!({"drafts": 0});
+        operator
+            .ask("deleted-drafts", "deleted-drafts/erase", body)
+            .await
+    };
     let refused = (StatusCode::FORBIDDEN, StatusCode::FORBIDDEN);
     assert_eq!(ask("placement", "main").await, refused);
+    assert_eq!(drafts().await, refused);
     operator.grant();
     // This fixture has no Home, so both say so.
     let no_home = StatusCode::CONFLICT;
     assert_eq!(ask("placement", "main").await, (no_home, no_home));
+    // Its library has not moved, so there is nothing to count.
+    assert_eq!(drafts().await, (no_home, no_home));
     let unknown = (no_home, StatusCode::BAD_REQUEST);
     assert_eq!(ask("transcripts", "home").await, unknown);
     let unknown = (no_home, StatusCode::UNPROCESSABLE_ENTITY);

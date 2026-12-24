@@ -257,6 +257,15 @@ enum OperatorCommand {
         #[arg(long, requires = "domain")]
         accept: Option<String>,
     },
+    /// Count the old copies that the main Store still has of drafts deleted for
+    /// ever since the library moved. Prints counts only and changes nothing.
+    DeletedDrafts,
+    /// Erase those old copies. This cannot be undone.
+    EraseDeletedDrafts {
+        /// The `drafts` that `deleted-drafts` has shown. Any other number erases nothing.
+        #[arg(long)]
+        drafts: usize,
+    },
     /// Show how the move of transcripts goes, begin one with --to, or --stop it.
     TranscriptMoves {
         /// `home`, or `main` for the way back.
@@ -643,6 +652,8 @@ pub async fn run(args: OperatorArgs) -> Result<()> {
             None,
         ),
         OperatorCommand::HomeDomains { domain, to, accept } => home_domains(domain, to, accept),
+        OperatorCommand::DeletedDrafts => deleted_drafts(None),
+        OperatorCommand::EraseDeletedDrafts { drafts } => deleted_drafts(Some(drafts)),
         OperatorCommand::TranscriptMoves {
             to,
             sessions,
@@ -664,9 +675,7 @@ pub async fn run(args: OperatorArgs) -> Result<()> {
             Some(json!({"lose_unstored_output": lose_unstored_output})),
             None,
         ),
-        OperatorCommand::HeldSession { session, keep } => {
-            shown_or_kept(vec!["sessions".into(), session, "held".into()], keep)
-        }
+        OperatorCommand::HeldSession { session, keep } => held_session(session, keep),
         OperatorCommand::SessionHold { keep } => shown_or_kept(vec!["session-hold".into()], keep),
         OperatorCommand::ProjectPolicies => (
             reqwest::Method::GET,
@@ -908,6 +917,10 @@ fn home_domains(domain: Option<String>, to: Option<String>, accept: Option<Strin
     (reqwest::Method::POST, path, Some(body), None)
 }
 
+fn held_session(session: String, keep: Option<String>) -> Request {
+    shown_or_kept(vec!["sessions".into(), session, "held".into()], keep)
+}
+
 /// Without a side nothing is settled.
 fn shown_or_kept(path: Vec<String>, keep: Option<String>) -> Request {
     match keep {
@@ -919,6 +932,17 @@ fn shown_or_kept(path: Vec<String>, keep: Option<String>) -> Request {
         ),
         None => (reqwest::Method::GET, path, None, None),
     }
+}
+
+/// Without a number the old copies are only counted.
+fn deleted_drafts(erase: Option<usize>) -> Request {
+    let mut path = vec!["deleted-drafts".into()];
+    let Some(drafts) = erase else {
+        return (reqwest::Method::GET, path, None, None);
+    };
+    path.push("erase".into());
+    let body = json!({"drafts": drafts});
+    (reqwest::Method::POST, path, Some(body), None)
 }
 
 /// Without a place nothing begins to move.
