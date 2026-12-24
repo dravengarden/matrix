@@ -971,6 +971,28 @@
     "call:retire_lost_handoff": 2,
     "call:settle_actor_prompt": 1
   },
+  "components/server-runtime/src/server/session_actor/import/back.rs": {
+    "setting:SESSION_AUTOMATIC_RESTART_PREFIX": 1,
+    "setting:SESSION_FAILURE_HOLD_PREFIX": 1,
+    "setting:SESSION_HELD_SENDS_PREFIX": 1,
+    "setting:SESSION_HIBERNATED_PREFIX": 1,
+    "setting:SESSION_QUEUE_PAUSED_PREFIX": 1,
+    "setting:SESSION_RESOURCE_WAIT_PREFIX": 2,
+    "setting:SESSION_STOP_ASKED_PREFIX": 1
+  },
+  "components/server-runtime/src/server/session_actor/import/build.rs": {
+    "setting:SESSION_AUTOMATIC_RESTART_PREFIX": 1,
+    "setting:SESSION_FAILURE_HOLD_PREFIX": 1,
+    "setting:SESSION_HELD_SENDS_PREFIX": 1,
+    "setting:SESSION_HIBERNATED_PREFIX": 1,
+    "setting:SESSION_QUEUE_PAUSED_PREFIX": 1,
+    "setting:SESSION_RESOURCE_WAIT_PREFIX": 1,
+    "setting:SESSION_STOP_ASKED_PREFIX": 1
+  },
+  "components/server-runtime/src/server/session_actor/import/moves.rs": {
+    "call:mark_session": 3,
+    "call:move_session": 1
+  },
   "components/server-runtime/src/server/session_actor/reports.rs": {
     "call:release_actor_edit": 1,
     "call:release_edit": 1
@@ -1460,6 +1482,15 @@
     "setting:SESSION_UNCERTAIN_EFFECT_ACK_PREFIX": 1,
     "setting:SESSION_WORKFLOW_AGENT_IDENTITY_PREFIX": 1,
     "setting:SESSION_WORKFLOW_AGENT_POLICY_PREFIX": 1
+  },
+  "components/store/src/session_import/back.rs": {
+    "setting:SESSION_CANCELLED_PROMPTS_PREFIX": 1,
+    "setting:SESSION_DELIVERY_HOLD_PREFIX": 1,
+    "setting:SESSION_HELD_SENDS_PREFIX": 1,
+    "setting:SESSION_IN_FLIGHT_PROMPTS_PREFIX": 1,
+    "setting:SESSION_PENDING_UNDELIVERED_NOTICES_PREFIX": 1,
+    "setting:SESSION_REMOVED_PROMPTS_PREFIX": 1,
+    "setting:SESSION_STEER_RESERVATIONS_PREFIX": 1
   },
   "components/store/src/store.rs": {
     "call:clear_conversation": 1,
@@ -2101,6 +2132,12 @@
     "sql:update:session_agent_advances": 2,
     "sql:update:session_agents": 2,
     "sql:update:sessions": 2
+  },
+  "components/store/src/store/session_export/give_back.rs": {
+    "sql:insert_into:prompt_dispatches": 1,
+    "sql:insert_into:session_draft_transfers": 1,
+    "sql:insert_into:settings": 1,
+    "sql:update:sessions": 1
   },
   "components/store/src/store/session_fence.rs": {
     "sql:delete_from:settings": 1,
@@ -3025,7 +3062,19 @@
     "ordering:sessions": 1
   },
   "src/core/session_leaving.rs": {
-    "ordering:sessions": 1
+    "call:arm_draft_timer": 1,
+    "call:cancel_draft_timer": 1,
+    "call:publish_pending_snapshot": 2,
+    "call:set_setting": 1,
+    "ordering:sessions": 3,
+    "setting:SESSION_AUTOMATIC_RESTART_PREFIX": 1,
+    "setting:SESSION_FAILURE_HOLD_PREFIX": 1,
+    "setting:SESSION_HELD_SENDS_PREFIX": 1,
+    "setting:SESSION_HIBERNATED_PREFIX": 1,
+    "setting:SESSION_QUEUE_PAUSED_PREFIX": 1,
+    "setting:SESSION_REMOVED_PROMPTS_PREFIX": 1,
+    "setting:SESSION_RESOURCE_WAIT_PREFIX": 1,
+    "setting:SESSION_STOP_ASKED_PREFIX": 1
   },
   "src/core/session_lineage.rs": {
     "call:release_lineage": 2,

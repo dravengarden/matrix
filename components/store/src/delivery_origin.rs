@@ -70,9 +70,7 @@ impl DeliveryOrigin {
             RequestCaller::Agent { session_id } => Self::Peer {
                 from_session: session_id.clone(),
             },
-            RequestCaller::Cowboy { source } => Self::Cowboy {
-                source: source.clone(),
-            },
+            RequestCaller::Cowboy { source } => Self::matrix(source),
         }
     }
 
@@ -85,8 +83,23 @@ impl DeliveryOrigin {
 
     #[must_use]
     pub fn cowboy(source: impl Into<String>) -> Self {
+        Self::matrix(source)
+    }
+
+    /// Something inside Matrix that nobody asked for just now.
+    #[must_use]
+    pub fn matrix(source: impl Into<String>) -> Self {
         Self::Cowboy {
             source: source.into(),
+        }
+    }
+
+    /// What inside Matrix it was.
+    #[must_use]
+    pub fn matrix_source(&self) -> Option<&str> {
+        match self {
+            Self::Cowboy { source } => Some(source),
+            _ => None,
         }
     }
 

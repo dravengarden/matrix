@@ -121,7 +121,9 @@ impl Desk {
         ));
         let (tx, left) = mpsc::channel(8);
         hub.set_dispatch_tx(tx);
-        let host = open(&dir.path().join("home")).await.unwrap();
+        let home = dir.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        let host = open(&home).await.unwrap();
         let actor = SessionActor::new(host.cas().clone()).shown_in(hub.clone());
         let host = host.with_rust_actor(actor);
         host.ledger().install_core::<SessionTables>().unwrap();
@@ -362,7 +364,7 @@ pub(super) fn full() -> Seed {
     head["explicit"] = json!({"command": "send-now"});
     let mut peer = row("q2", Some("from-a-peer"));
     peer["origin"] = json!({"kind": "peer", "from_session": "sess-2"});
-    peer["initiator"] = json!({"kind": "cowboy", "source": "wakeup"});
+    peer["initiator"] = json!(DeliveryOrigin::matrix("wakeup"));
     let mut later = draft("d1", Some("later"));
     later["schedule"] = json!({
         "fire_at_ms": DUE, "delivery": "front", "scheduled_by": {"kind": "owner"},

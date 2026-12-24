@@ -10,7 +10,7 @@ use anyhow::{Context as _, Result};
 
 mod leases;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// `sessions` alias-correlated guard: no session-owned work blocks purge.
 pub(in crate::store) const NO_PURGE_BLOCKING_WORK: &str = " AND NOT EXISTS (SELECT 1 FROM session_work AS work \

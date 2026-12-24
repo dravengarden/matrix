@@ -7,6 +7,8 @@ use crate::store::Store;
 use crate::store::fixtures::{TestPool, session};
 use crate::store::session_export::{TABLES, schema};
 
+mod work;
+
 const S: &str = "sess-1";
 
 struct Main {
@@ -408,12 +410,7 @@ async fn used() -> (StoredSession, Vec<Echo>, BTreeSet<String>) {
         ),
         ("unsure", json!({"kind": "automation"}), 1, 5),
         ("again", json!({"kind": "owner"}), 0, 3),
-        (
-            "back",
-            json!({"kind": "cowboy", "source": "schedule"}),
-            0,
-            2,
-        ),
+        ("back", json!(DeliveryOrigin::matrix("schedule")), 0, 2),
     ] {
         main.sql(&format!(
             "INSERT INTO prompt_dispatches VALUES('{S}','{cmid}','{origin}','{origin}',{seq},{retired},{seq})"

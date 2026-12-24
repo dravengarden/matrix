@@ -12,6 +12,8 @@ use super::{SqliteStorage, StorageBackend, Store, sql};
 use crate::delivery_origin::DeliveryOrigin;
 use crate::model::QueuedMessage;
 
+#[cfg(any(test, feature = "test-support"))]
+mod fixtures;
 pub mod give_back;
 
 /// Why a session stays where it is.
@@ -141,11 +143,20 @@ pub const TABLES: &[(&str, &str, Rows)] = {
     use Rows::{Moves, Open, Other, Stays, Work};
     const RUN: &str = "state NOT IN ('completed','quiet','needs_attention','failed','cancelled',\
          'skipped','deferred_expired')";
+    // The same as for the notices in `session_work`.
+    const NOTICE: &str = "(state IN ('enqueued','accepted') OR (state='unknown' AND \
+         (reason='dispatch_unconfirmed' OR (echo_seq IS NOT NULL AND \
+         reason IN ('worker_stopped','turn_unconfirmed')))))";
     const ADVANCE: &str = "phase NOT IN ('committed','aborted')";
     &[
         ("active_client_leases", "session_id", Other),
         ("agent_api_operations", "parent_session_id", Stays),
-        ("approval_notices", "parent_session_id", Work),
+        // `session_work` does not know these.
+        (
+            "approval_notices",
+            "parent_session_id",
+            Open(Refusal::Notice, NOTICE),
+        ),
         ("archived_lineage_segments", "source_session_id", Stays),
         ("auth_audit_events", "target_session_id", Other),
         (
@@ -250,6 +261,8 @@ pub const TABLES: &[(&str, &str, Rows)] = {
         ("session_native_conversations", "session_id", Stays),
         ("session_pinned_docs", "session_id", Stays),
         ("session_policy_intents", "session_id", Stays),
+        // Says that an earlier session with this ID was purged.
+        ("session_purges", "session_id", Stays),
         (
             "session_reservations",
             "session_id",
@@ -389,20 +402,6 @@ impl Store {
         let found = read(&mut tx, session).await?;
         sql::rollback(tx).await?;
         Ok(found)
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-impl Store {
-    /// The message IDs in the transcript of the main Store, oldest first.
-    pub async fn message_ids_for_test(&self, session: &str) -> Result<Vec<(String, i64)>> {
-        let db = self.session_source()?;
-        let ids = sql::query_as(
-            "SELECT json_extract(payload,'$.cmid'), min(created_at_ms) FROM events
-             WHERE session_id=$1 AND json_extract(payload,'$.cmid') IS NOT NULL
-             GROUP BY 1 ORDER BY min(seq)",
-        );
-        Ok(ids.bind(session).fetch_all(&db.pool).await?)
     }
 }
 

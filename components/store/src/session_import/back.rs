@@ -108,9 +108,9 @@ fn origin(from: &Value) -> Result<Option<DeliveryOrigin>> {
         Some("peer") => DeliveryOrigin::Peer {
             from_session: text("from_session").context("a peer without its session")?,
         },
-        Some("controller") => DeliveryOrigin::Cowboy {
-            source: text("source").context("a source without its name")?,
-        },
+        Some("controller") => {
+            DeliveryOrigin::matrix(text("source").context("a source without its name")?)
+        }
         _ => anyhow::bail!("an unknown origin of a prompt"),
     }))
 }
@@ -161,9 +161,7 @@ pub fn dispatches(
         .chain(rows.iter().filter_map(|row| row.cmid.as_deref()))
         .chain(removed.filter_map(Value::as_str))
         .collect();
-    let unrecorded = DeliveryOrigin::Cowboy {
-        source: "unrecorded".to_owned(),
-    };
+    let unrecorded = DeliveryOrigin::matrix("unrecorded");
     for (id, at_ms) in &records.messages {
         if found.contains_key(id.as_str()) || elsewhere.contains(id.as_str()) {
             continue;

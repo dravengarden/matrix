@@ -468,9 +468,7 @@ pub fn ids(stored: &StoredSession, echoes: &[Echo], memory: &BTreeSet<String>) -
     let unrecorded = echoes
         .iter()
         .filter(|echo| !dispatched.contains(echo.cmid.as_str()));
-    let unknown = DeliveryOrigin::Cowboy {
-        source: "unrecorded".to_owned(),
-    };
+    let unknown = DeliveryOrigin::matrix("unrecorded");
     ids.left.extend(unrecorded.map(|echo| Left {
         cmid: echo.cmid.clone(),
         origin: unknown.clone(),
@@ -546,7 +544,7 @@ pub fn origin(from: &DeliveryOrigin) -> Value {
         DeliveryOrigin::Peer { from_session } => {
             json!({"actor": "peer", "from_session": from_session})
         }
-        DeliveryOrigin::Cowboy { source } => json!({"actor": "controller", "source": source}),
+        inside => json!({"actor": "controller", "source": inside.matrix_source()}),
     }
 }
 
