@@ -2043,6 +2043,20 @@
     "ordering:order_session_clear": 1,
     "ordering:order_widget_write": 1
   },
+  "components/store/src/store/session_widgets/sequence.rs": {
+    "call:admit_widget_write": 1,
+    "call:clear_events": 1,
+    "call:delete_session": 1,
+    "call:insert_session": 1,
+    "call:publish_session_widget": 2,
+    "call:purge_deleted": 1,
+    "call:record_widget_interaction": 1,
+    "call:retire_widget_interactions": 1,
+    "call:update_session_widget": 1,
+    "call:upsert_event_batch": 1,
+    "ordering:order_widget_write": 2,
+    "sql:update:session_widget_interactions": 1
+  },
   "components/store/src/store/session_work/leases.rs": {
     "sql:delete_from:session_work_leases": 2,
     "sql:insert_into:session_work_leases": 1

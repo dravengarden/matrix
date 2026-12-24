@@ -1790,7 +1790,7 @@ the row. The triage is in the digest's own file.
 ### Moving widgets and pinned documents
 
 They look alike and are not: a widget belongs to a transcript, a pinned document
-to a user. Slices 1 to 4 are built and not in use; the rest is design.
+to a user. Slices 1 to 5 are built and not in use; the rest is design.
 
 **Widgets go with their session.** Rows of 2026-12-23: 12 widgets with 18 kB, 4
 clears, no interactions and no HTML versions.
@@ -1875,6 +1875,13 @@ Moving only the folder to the Trash clears after its commit, as today.
 
 - Verified-by: `test:components/server-runtime/src/server/principal/tests/pins.rs::a_purge_that_the_ledger_has_not_heard_of_is_finished_by_the_next_start`
 - Verified-by: `test:components/server-runtime/src/server/principal/tests/pins.rs::a_folder_removal_that_ends_between_its_two_commits_can_be_repeated`
+
+**Widgets, slice 5.** Three random runs record every answer about widgets: what a
+publish, an update and a click get back, also when they were admitted before a
+Clear and arrive after it, the limits, whether a prompt may still be queued, and
+what a start would deliver. The session actor has to give the same answers.
+
+- Verified-by: `test:components/store/src/store/session_widgets/sequence.rs::the_answers_about_widgets_are_unchanged`
 
 Slice 6 waits for the
 session actor. Agents present documents and widgets by tools, and a click sends
