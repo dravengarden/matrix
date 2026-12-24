@@ -7,8 +7,9 @@ use std::time::Duration;
 use super::Controller as _;
 use super::moved_session::{FAILS, MOVED, OTHER, Scene, WORKS, until};
 use crate::core::ActorView;
+use crate::server::client_commands;
 use crate::server::transcript_moves::{Mover, Outcome, TranscriptMoves};
-use crate::store::fixtures::SqliteWriteLatch;
+use crate::store::fixtures::{SqliteWriteLatch, leave_one_connection};
 use crate::store::transcript_source::ANTHROPIC;
 use crate::transcript::import::{Pace, Unsealed};
 
@@ -334,6 +335,36 @@ async fn a_session_comes_back_between_two_turns_of_its_worker() {
     assert_eq!(scene.machine.settled().await.len(), 7);
     assert_eq!(scene.machine.launches(), launches);
     assert_eq!(scene.machine.connections(), connections + 1, "the crash");
+}
+
+/// Whatever holds one connection of the main Store and waits for a second one
+/// would wait here until it fails.
+#[tokio::test]
+async fn a_move_the_changes_after_it_and_the_way_back_need_one_connection() {
+    let scene = Scene::ready().await;
+    let (hub, store) = (scene.controller.hub(), scene.controller.store());
+    let taken = leave_one_connection(&store).await;
+    let (mover, pace) = (scene.mover(), Pace::default());
+    assert!(moved(&soon(mover.to_ledger(MOVED, &pace)).await));
+    soon(scene.turn("second", 3)).await;
+    assert!(moved(&soon(mover.to_main(MOVED, &pace)).await));
+    assert!(moved(&soon(mover.to_ledger(MOVED, &pace)).await));
+
+    let state = scene.controller.state();
+    let clear = client_commands::reset_session_command(state, MOVED.to_owned());
+    assert!(clear.is_break());
+    until("the ledger has cleared it", async || {
+        !hub.clear_pending(MOVED) && store.pending_clear(MOVED).await.unwrap().is_none()
+    })
+    .await;
+    soon(scene.turn("third", 4)).await;
+    assert!(moved(&soon(mover.to_main(MOVED, &pace)).await));
+    until("the rest is stored", async || {
+        scene.messages().await == ["answer to third"]
+    })
+    .await;
+    drop(taken);
+    assert!(!hub.output_is_in_ledger(MOVED) && !hub.output_is_held(MOVED));
 }
 
 /// The way back does not touch a running turn. It leaves the session behind, names

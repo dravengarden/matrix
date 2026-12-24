@@ -820,13 +820,19 @@ impl Store {
         if asked && marks.is_empty() && !home.in_use.load(Ordering::Acquire) {
             return Ok(());
         }
-        let mut ledger = sql::begin(&home.pool).await.context("open the ledger")?;
-        let moved: Vec<String> = if has_transcripts(&mut ledger).await? {
-            sql::query_scalar("SELECT session_id FROM core_transcript_sessions WHERE NOT importing")
+        // Readers take a connection of the main Store first and one of the ledger
+        // then, so nothing here may wait for the main Store with one of the ledger.
+        let moved: Vec<String> = {
+            let mut ledger = sql::begin(&home.pool).await.context("open the ledger")?;
+            if has_transcripts(&mut ledger).await? {
+                sql::query_scalar(
+                    "SELECT session_id FROM core_transcript_sessions WHERE NOT importing",
+                )
                 .fetch_all(&mut *ledger)
                 .await?
-        } else {
-            Vec::new()
+            } else {
+                Vec::new()
+            }
         };
         let mut unsettled: std::collections::HashSet<String> = moved.into_iter().collect();
         for (id, value) in marks {

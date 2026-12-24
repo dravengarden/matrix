@@ -83,7 +83,7 @@ impl Store {
     /// Outside SQLite, or when the Store cannot be read.
     pub async fn transcript_providers(&self, session_id: &str) -> Result<Vec<String>> {
         let head = self.transcript_head(session_id).await?;
-        Ok(head.map(|head| head.providers).unwrap_or_default())
+        Ok(head.map_or_default(|head| head.providers))
     }
 
     pub(super) fn transcript_source(&self) -> Result<&SqliteStorage> {

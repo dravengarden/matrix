@@ -338,6 +338,35 @@ async fn a_start_learns_the_same_about_a_moved_session() {
 
 /// Neither a damaged row nor a lost ledger stops the start, or shows a moved
 /// session with the old rows.
+/// It waits for the main Store without a connection to the ledger, which has four.
+#[tokio::test(flavor = "multi_thread")]
+async fn settling_the_marks_keeps_nobody_from_the_ledger() {
+    let old = Old::new().await;
+    let home = directory();
+    let ledger = Ledger::start(open_home(home.path()));
+    small(&old, "s").await;
+    let moved = finish(&old.gate, &old.store, &ledger, "s", Handover::default(), 5).await;
+    assert!(moved.unwrap().is_some());
+    old.store.mark_transcript("s", false).await.unwrap();
+    let located = old.store.locate_transcripts(home.path().to_owned());
+    located.await.unwrap();
+    // The main Store takes no write now.
+    old.db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let store = old.store.clone();
+    let settles = tokio::spawn(async move { store.settle_transcript_marks().await });
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(!settles.is_finished());
+    let mut readers = Vec::new();
+    for _ in 0..4 {
+        readers.push(old.store.transcript("s").await.unwrap());
+    }
+    old.db.execute_batch("COMMIT").unwrap();
+    settles.await.unwrap().unwrap();
+    for mut reader in readers {
+        assert_eq!(reader.bounds(0..u64::MAX).await.unwrap().count, ROWS);
+    }
+}
+
 /// Escaped text is longer in the row than in memory, so the size of the rows
 /// decides where the tail begins, and not the one that is counted later.
 #[tokio::test]
