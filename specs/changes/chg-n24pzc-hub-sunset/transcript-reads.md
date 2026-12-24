@@ -162,7 +162,7 @@ Their second timeline in the ledger follows as a step of its own.
 
 ## The first moves
 
-Codex only, on Workshop only, and each step on the owner's word. Read
+On Workshop only, Codex first, and each step on the owner's word. Read
 "Raising the floor" in [domains.md](domains.md#raising-the-floor) first: the same holds
 here with 6 in place of 3, and no release that reads less can run on the host again.
 
@@ -203,6 +203,30 @@ After each run read `transcript-moves`: `ended` is `done`, `failed` is 0, and
 `matrix model-audit cache-facts` with `--since-ms` before the first of them. It leaves
 out the last five minutes, so its `until_ms` has to be later than that last turn. Open one moved session, page back to its beginning, open a
 fork of one, and search for a word in it.
+
+### The Antigravity transcripts
+
+The second Provider on the list, with the same commands and the same reasons to stop.
+Before it: the release that lists it is live, a full rehearsal with
+`MATRIX_REHEARSAL_PROVIDER=antigravity` found no difference and no failure, and
+`transcript-check --rows --provider antigravity` refuses none.
+
+Only sessions named with `--session` move. `--count` takes any session of a listed
+Provider, crashed ones and those of every Machine too. Left out are sessions that
+crashed, that wait with a queued prompt, that were used in the last day, and all on the Machine that
+runs the Claude workers.
+
+| | Move | Then |
+| --- | --- | --- |
+| 1 | The 5 smallest that ended, without a fork | Compare rows and pages, one restart of the Controller, compare again, 1 hour |
+| 2 | The others that ended, by Machine, 25 at a time | Compare after each run |
+| 3 | The Trash without the parents of living Claude forks | Compare. Restore one, read it, and put it back |
+| 4 | One parent of a living Claude fork | Its owner opens the beginning of the fork. Nothing is sent to it, 1 hour |
+| 5 | The other parents | Compare |
+
+Almost every parent with a living fork is in the Trash, and those forks are Claude
+sessions. They stay in the main Store and only read their beginning from the ledger, so
+they come last.
 
 ### Stop
 

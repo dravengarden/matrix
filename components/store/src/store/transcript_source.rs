@@ -13,7 +13,7 @@ use super::{SqliteStorage, StorageBackend, Store, sql};
 /// Everything on Anthropic accounts, and everything that runs the same agent,
 /// comes last and only on the owner's word: `claude-code`,
 /// `matrix-pi-anthropic`, `claude-deepseek`.
-pub const MOVABLE: &[&str] = &["codex"];
+pub const MOVABLE: &[&str] = &["codex", "antigravity"];
 
 /// Providers with an Anthropic account. Their sessions stay whatever else may
 /// move, until a release takes them out of this list.
