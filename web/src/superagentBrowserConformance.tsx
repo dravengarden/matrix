@@ -27,7 +27,7 @@ export function superagentBrowserFixture() {
         profile: "project.cowboy",
         coordinator: "coordinator",
         mode: "observe",
-        preset: "astra-max",
+        preset: "astra-6-3-medium",
         max_followups: 2,
         learning: false,
       },

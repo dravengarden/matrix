@@ -165,6 +165,8 @@ All retire with Stages 7 and 8. The code is deleted in Stage 11.
 | `tx`, `session_fanout_seq`, `broadcast_last_bytes`, `full_settings_snapshots`, `full_session_list_snapshots`, `sync`, `sync_apply_gate`, `boot_epoch` | Edge fan-out from committed state; ledger position as version | 7 |
 | `store_tx`, `store_acks` | End; the ledger commit is the acknowledgement | 7 |
 | `dispatch_tx`, `scheduler_tx` | Effect scheduler and wake driver | 7 |
+| `actor_prompts` | Ends with the dispatcher: the handler of the session lane sends itself | 8 |
+| `actor_sessions` | Ends with the Hub: what it shows of a session whose actor decides, and the way its reports take to that actor | 8 |
 | `dispatch_places` | Limit of the session lane alone, when the dispatcher is gone | 8 |
 | `notice_claims` | Delivery state in `session` | 9 |
 | `stored_queues` | Not needed in `session`: one commit has the rows and the effect that sends | 7 |

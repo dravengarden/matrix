@@ -790,6 +790,41 @@ async fn output_lost_with_its_worker_is_told_once_and_the_queue_waits() {
     assert_eq!(scene.lost_lines().await, 1);
 }
 
+/// The Controller restarts during the pause. The Machine has the echo of a prompt
+/// whose agent ended, so nobody may take that prompt for lost before the output is
+/// here, or the worker is gone with it.
+#[tokio::test]
+async fn a_prompt_whose_echo_the_machine_keeps_is_not_taken_for_lost() {
+    for arrives in [true, false] {
+        let mut scene = Scene::new().await;
+        let machine = scene.machine.clone();
+        scene.controller.submit(MOVED, "second", "second").await;
+        assert!(machine.wait_for(3).await);
+        scene.taken(MOVED).await;
+        scene.mode(FAILS);
+        say_many(&machine, 0..1_500);
+        until("it is paused", async || scene.reason().is_some()).await;
+        machine.echo(MOVED, "second", "second");
+        machine.end_agent(MOVED);
+        scene = scene.crash().await;
+
+        assert!(scene.controller.settle_handoffs(true).await, "too early");
+        assert_eq!(scene.controller.drafts(MOVED), 0);
+        assert!(scene.reason().is_some(), "a person sees why");
+        if !arrives {
+            machine.lose_worker(MOVED);
+        }
+        scene.mode(WORKS);
+        until("the pause is over", async || scene.reason().is_none()).await;
+        assert!(!scene.controller.settle_handoffs(true).await);
+        let (said, drafts) = if arrives { (1, 0) } else { (0, 1) };
+        assert_eq!(scene.said("second").await, said, "{arrives}");
+        assert_eq!(scene.controller.drafts(MOVED), drafts, "{arrives}");
+        assert_eq!(scene.lost_lines().await, drafts, "{arrives}");
+        assert_eq!(machine.settled().await.len(), 3, "nothing by itself");
+    }
+}
+
 /// The Machine leaves time between two replays of a session and drops a request
 /// that comes too early. The Controller asks again by itself.
 #[tokio::test]

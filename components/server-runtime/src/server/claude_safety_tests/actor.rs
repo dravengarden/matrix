@@ -1,0 +1,907 @@
+//! The handler that sends the prompts of session actors, over the real gates,
+//! the real Hub, a real ledger and the Machine of these tests. Sessions of
+//! Claude do not leave through the lane, so their cases ask the handler itself.
+mod evidence;
+mod refusals;
+mod renamed;
+mod supervised;
+
+use std::{
+    collections::VecDeque,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+
+use futures::future::BoxFuture;
+use parking_lot::Mutex;
+use serde_json::{Value, json};
+use tokio::{
+    sync::{OwnedSemaphorePermit, Semaphore, watch},
+    task::JoinHandle,
+};
+
+use super::{
+    Controller, End,
+    hub::{HubController, hold_account},
+    login::MACHINE,
+    machine::Machine,
+};
+use crate::{
+    actor_ledger::EffectOutcome,
+    actor_runtime::{
+        ACCOUNT_REFUSED, EffectHandler as _, EffectHandlers, EffectReply, EffectRequest, Turn,
+        tests::{Backend, Executor, Host, open, request},
+    },
+    machine_protocol::MachineCapacity,
+    matrix_session_rules::{
+        Status,
+        queue::Drain,
+        session::{
+            Command as Rule, Context, Identity, Kind, New, Origin, Session, Stage, State,
+            Text as Given,
+        },
+        snapshot, stop,
+    },
+    server::session_actor::{
+        Command, SessionActor, Text,
+        dispatch::{KEEPS_REQUEST, KIND, Prompts},
+        queue::Queues,
+    },
+    server::session_maintenance::actor_queues::{ActorDrain, ActorQueues, Heads},
+    session_rows::SessionTables,
+    store::admission_ledger::P10FreezeRequest,
+    supervisor::p10::{P10_CAP_DELIVER, P10_SCOPE_GLOBAL},
+};
+
+const PROVIDER: &str = "matrix-pi-openai";
+
+/// A Controller whose sessions are actors. Their prompts leave through the lane.
+struct Actors {
+    hub: HubController,
+    host: Arc<Host>,
+    stop: watch::Sender<bool>,
+    tasks: Vec<JoinHandle<()>>,
+}
+
+async fn home(directory: &Path) -> Arc<Host> {
+    home_of(directory, None).await
+}
+
+/// With a Hub, its readers see what the actors commit.
+async fn home_of(directory: &Path, hub: Option<crate::core::Hub>) -> Arc<Host> {
+    let directory = directory.join("actors");
+    std::fs::create_dir_all(&directory).unwrap();
+    // The last process may still let go of the lock.
+    let mut host = open(&directory).await;
+    for _ in 0..100 {
+        if host.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        host = open(&directory).await;
+    }
+    let host = host.unwrap();
+    let mut actor = SessionActor::new(host.cas().clone());
+    if let Some(hub) = hub {
+        actor = actor.shown_in(hub);
+    }
+    let host = host.with_rust_actor(actor);
+    host.ledger().install_core::<SessionTables>().unwrap();
+    Arc::new(host)
+}
+
+fn handler(hub: &HubController, host: &Host) -> Prompts {
+    let state = Arc::clone(hub.state());
+    Prompts::new(state, host.ledger().clone(), host.cas().clone())
+}
+
+async fn give(host: &Host, session: &str, op: &str, command: &Command) {
+    try_give(host, session, op, command).await.unwrap();
+}
+
+async fn try_give(host: &Host, session: &str, op: &str, command: &Command) -> anyhow::Result<()> {
+    let (actor, op) = (
+        format!("session:{session}"),
+        format!("session/{session}/{op}"),
+    );
+    let turn = Turn {
+        component: Some("session"),
+        input: serde_json::to_value(command).unwrap(),
+        ..request(host.ledger().epoch(), &actor, &op, 0)
+    };
+    host.turn_reply(&turn, None).await.map(drop)
+}
+
+async fn begin(host: &Host, session: &str) {
+    let command = Command::Begin {
+        identity: Identity::default(),
+        status: Status::Exited,
+    };
+    give(host, session, "begin", &command).await;
+}
+
+fn decide(rule: Rule, text: Option<&str>) -> Command {
+    Command::Decide {
+        rule,
+        open: true,
+        unread: false,
+        context: Context::Open,
+        text: text.map(|text| Text {
+            text: text.into(),
+            content: Vec::new(),
+        }),
+        request: None,
+        again: false,
+    }
+}
+
+fn submit(id: &str) -> Command {
+    let new = New {
+        id: id.into(),
+        cmid: Some(id.into()),
+        kind: Kind::Prompt,
+        text: Given::Given,
+    };
+    let rule = Rule::Submit {
+        new,
+        origin: Some(Origin::Owner),
+        by: Origin::Owner,
+        front: false,
+        managed: false,
+    };
+    decide(rule, Some(id))
+}
+
+fn drain() -> Command {
+    let by = Drain::Retry;
+    let rule = Rule::Drain {
+        by,
+        row: None,
+        revive: true,
+    };
+    decide(rule, None)
+}
+
+fn state(host: &Host, session: &str) -> State {
+    let actor = format!("session:{session}");
+    let state = host.actor_state(&actor, "owner/session").unwrap().unwrap();
+    snapshot::decode::<Session>(state.to_string().as_bytes()).unwrap()
+}
+
+impl Actors {
+    async fn start(directory: &Path, machine: &Machine) -> Self {
+        let hub = HubController::start(directory, machine).await;
+        let mut actors = Self {
+            host: home(directory).await,
+            hub,
+            stop: watch::channel(false).0,
+            tasks: Vec::new(),
+        };
+        actors.run();
+        // Prompts of the process before go back first.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        actors
+    }
+
+    /// Whatever begins to leave from now on is for the next process.
+    async fn stop_effects(&mut self) {
+        self.stop.send_replace(true);
+        for task in std::mem::take(&mut self.tasks) {
+            task.await.unwrap();
+        }
+    }
+
+    fn run(&mut self) {
+        let prompts = handler(&self.hub, &self.host);
+        let handlers = EffectHandlers::default().with("session", KIND, prompts);
+        let stopped = self.stop.subscribe();
+        let effects = self.host.clone().run_effects(handlers, stopped.clone());
+        self.tasks = vec![
+            tokio::spawn(effects),
+            tokio::spawn(self.host.clone().run_driver(stopped)),
+        ];
+    }
+
+    async fn add_session(&self, session: &str) {
+        self.hub.add_session_of(PROVIDER, session).await;
+        begin(&self.host, session).await;
+    }
+
+    async fn stage(&self, session: &str, expected: Option<Stage>) {
+        for _ in 0..500 {
+            let sent = state(&self.host, session).sent;
+            if sent.map(|sent| sent.stage) == expected {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!(
+            "{session} is not {expected:?}: {:?}\n{}",
+            state(&self.host, session),
+            self.hub.explain().await
+        );
+    }
+
+    async fn end(self, how: End) {
+        match how {
+            End::Crash => self.tasks.iter().for_each(JoinHandle::abort),
+            End::Release | End::Cut => {
+                self.stop.send_replace(true);
+                self.hub.begin_stop();
+            }
+        }
+        for task in self.tasks {
+            let _ = task.await;
+        }
+        if !matches!(how, End::Crash) {
+            self.host.shutdown().await.unwrap();
+        }
+        drop(self.host);
+        self.hub.end(how).await;
+    }
+}
+
+/// The Hub keeps no copy: not in its queue, nor as a draft.
+fn assert_not_in_the_hub(actors: &Actors, session: &str, id: &str) {
+    let (queued, drafts, _) = actors.hub.seen(session, id);
+    assert_eq!((queued, drafts), (0, 0), "{session}");
+}
+
+#[tokio::test]
+async fn a_prompt_of_the_actor_leaves_once_by_the_dispatchers_way() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let actors = Actors::start(directory.path(), &machine).await;
+    actors.add_session("s").await;
+    give(&actors.host, "s", "client/a", &submit("a")).await;
+    assert!(machine.wait_for(1).await, "{}", actors.hub.explain().await);
+    actors.stage("s", Some(Stage::Delivered)).await;
+    assert_not_in_the_hub(&actors, "s", "a");
+    let places = actors.hub.hub().dispatch_places();
+    assert_eq!(places.available_permits(), 32);
+    let sent = machine.settled().await;
+    assert_eq!(sent.len(), 1);
+    assert_eq!((sent[0].id.as_str(), sent[0].text.as_str()), ("a", "a"));
+    actors.end(End::Release).await;
+}
+
+/// Maintenance lets the queues of this Controller's actors go on.
+fn maintain(actors: &Actors) {
+    let queues = Queues::new(
+        Arc::clone(&actors.host),
+        "owner/session".into(),
+        actors.hub.hub().clone(),
+    );
+    let source = &actors.hub.state().session_maintenance.actors;
+    assert!(source.install(Arc::new(queues)));
+}
+
+fn draining(actors: &Actors, draining: bool) {
+    let capacity = MachineCapacity {
+        draining,
+        max_sessions: 100,
+    };
+    (actors.hub.state().session_maintenance).observe_capacity(MACHINE, capacity);
+}
+
+/// Nobody gives a command after the first one.
+#[tokio::test]
+async fn the_queue_goes_on_only_when_the_controller_sees_a_way() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let actors = Actors::start(directory.path(), &machine).await;
+    actors.add_session("s").await;
+    draining(&actors, true);
+    maintain(&actors);
+    give(&actors.host, "s", "client/a", &submit("a")).await;
+    actors.stage("s", None).await;
+    let epoch = state(&actors.host, "s").flight.epoch;
+    // Some rounds of maintenance.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let waits = state(&actors.host, "s");
+    assert_eq!(
+        (waits.queue.len(), waits.flight.epoch),
+        (1, epoch),
+        "offered again"
+    );
+    assert!(machine.settled().await.is_empty());
+
+    draining(&actors, false);
+    assert!(machine.wait_for(1).await, "{}", actors.hub.explain().await);
+    actors.stage("s", Some(Stage::Delivered)).await;
+    assert_not_in_the_hub(&actors, "s", "a");
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(machine.settled().await.len(), 1);
+    actors.end(End::Release).await;
+}
+
+/// The notice waits for the session that took over, and may leave
+/// when the owner continues here.
+#[tokio::test]
+async fn a_notice_of_a_session_that_was_taken_over_waits() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let actors = Actors::start(directory.path(), &machine).await;
+    actors.add_session("s").await;
+    actors.add_session("next").await;
+    let hub = actors.hub.hub();
+    let receipt = serde_json::json!({
+        "revision": 1, "applied_revision": 1, "delivery": {
+            "operation": "op", "fingerprint": "fp",
+            "session_id": "next", "state": "accepted",
+        },
+    });
+    hub.set_setting(crate::session_context::key("next"), receipt);
+    hub.set_continued_from("next", Some("s".into()));
+    assert_eq!(hub.handoff_successor("s").as_deref(), Some("next"));
+    // Only a session that runs lets its automatic prompts go on by itself.
+    hub.set_status("s", crate::core::Status::Running, None);
+    let runs = Rule::StatusChanged {
+        to: Status::Running,
+        reason: stop::Reason::Other,
+        by_restart: false,
+    };
+    give(&actors.host, "s", "runs", &decide(runs, None)).await;
+    let by = Origin::controller("managed_call");
+    let notice = Rule::Submit {
+        new: New {
+            id: "n".into(),
+            cmid: Some("call-notice:n".into()),
+            kind: Kind::Notice,
+            text: Given::Given,
+        },
+        origin: Some(by.clone()),
+        by,
+        front: false,
+        managed: false,
+    };
+    // It was queued before the handoff.
+    let queued = match decide(notice, Some("n")) {
+        Command::Decide {
+            rule,
+            unread,
+            context,
+            text,
+            request,
+            again,
+            ..
+        } => Command::Decide {
+            rule,
+            open: false,
+            unread,
+            context,
+            text,
+            request,
+            again,
+        },
+        other => other,
+    };
+    give(&actors.host, "s", "client/n", &queued).await;
+    maintain(&actors);
+    // Some rounds of maintenance.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let held = state(&actors.host, "s");
+    assert_eq!((held.queue.len(), held.flight.epoch), (1, 0), "offered");
+    assert!(machine.settled().await.is_empty());
+
+    hub.set_handoff_resumed("s", true);
+    // Now it is offered. The handler refuses notices for good until
+    // the actor has their leases.
+    for _ in 0..500 {
+        if state(&actors.host, "s").came_back.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let offered = state(&actors.host, "s");
+    let Some(back) = offered.came_back.clone() else {
+        panic!("not offered: {offered:?}\n{}", actors.hub.explain().await);
+    };
+    assert!(!back.passes && offered.flight.epoch == 1, "{offered:?}");
+    assert!(machine.settled().await.is_empty());
+    actors.end(End::Release).await;
+}
+
+/// Prompts that certainly never left go out after a start, one Machine start
+/// for each round, and each of them once.
+#[tokio::test]
+async fn unsent_prompts_of_an_earlier_process_leave_one_after_another() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let mut actors = Actors::start(directory.path(), &machine).await;
+    let sessions = ["s0", "s1", "s2"];
+    actors.stop_effects().await;
+    for session in sessions {
+        actors.add_session(session).await;
+        give(&actors.host, session, "client/a", &submit("a")).await;
+    }
+    actors.end(End::Crash).await;
+    let actors = Actors::start(directory.path(), &machine).await;
+    assert!(
+        machine.settled().await.is_empty(),
+        "sent by the start itself"
+    );
+    maintain(&actors);
+    let begun = std::time::Instant::now();
+    assert!(machine.wait_for(3).await, "{}", actors.hub.explain().await);
+    assert!(
+        begun.elapsed() > Duration::from_secs(3),
+        "started as a burst"
+    );
+    for session in sessions {
+        actors.stage(session, Some(Stage::Delivered)).await;
+    }
+    assert_eq!(machine.settled().await.len(), 3);
+    actors.end(End::Release).await;
+}
+
+/// Refuse every prompt for a reason that no wait explains.
+async fn freeze(hub: &HubController) {
+    let freeze = P10FreezeRequest {
+        scope: P10_SCOPE_GLOBAL.into(),
+        capability: P10_CAP_DELIVER.into(),
+        reason: "test".into(),
+        in_flight_drained: true,
+        min_reader_schema: 1,
+        now_ms: 1,
+    };
+    hub.store().p10_freeze_admission(&freeze).await.unwrap();
+}
+
+/// The Hub leaves a prompt with a lasting refusal in the queue until a person
+/// acts, instead of failing every two seconds. No restart changes that.
+#[tokio::test]
+async fn a_lasting_refusal_is_not_offered_again_by_itself() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let mut actors = Actors::start(directory.path(), &machine).await;
+    freeze(&actors.hub).await;
+    maintain(&actors);
+    actors.add_session("s").await;
+    give(&actors.host, "s", "client/a", &submit("a")).await;
+    actors.stage("s", None).await;
+    for how in [None, Some(End::Crash), Some(End::Release)] {
+        if let Some(how) = how {
+            actors.end(how).await;
+            actors = Actors::start(directory.path(), &machine).await;
+            maintain(&actors);
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let kept = state(&actors.host, "s");
+        let offers = kept.flight.epoch;
+        assert_eq!((kept.queue.len(), offers), (1, 1), "{how:?}: {kept:?}");
+        assert!(!kept.came_back.unwrap().passes, "{how:?}");
+    }
+    // A person's send is offered once more, and refused as before.
+    let send = Rule::SendNow {
+        id: "a".into(),
+        by: Origin::Owner,
+        command: None,
+    };
+    give(&actors.host, "s", "send", &decide(send, None)).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let kept = state(&actors.host, "s");
+    assert_eq!((kept.queue.len(), kept.flight.epoch), (1, 2), "{kept:?}");
+    assert!(machine.settled().await.is_empty());
+    actors.end(End::Release).await;
+}
+
+/// What the ledger does with one drain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fails {
+    /// Nothing is stored.
+    Before,
+    /// The turn is stored, but its answer is lost.
+    After,
+}
+
+/// The queues of the actors, over a ledger that fails for the first drains.
+struct Failing {
+    queues: Queues<Backend, Executor>,
+    fails: Mutex<VecDeque<Fails>>,
+    round: AtomicUsize,
+    asked: Mutex<Vec<(usize, String)>>,
+}
+
+impl ActorQueues for Failing {
+    fn heads(&self) -> BoxFuture<'_, anyhow::Result<Heads>> {
+        self.round.fetch_add(1, Ordering::SeqCst);
+        self.queues.heads()
+    }
+
+    fn go_on(&self, drain: ActorDrain) -> BoxFuture<'_, anyhow::Result<()>> {
+        Box::pin(async move {
+            let round = self.round.load(Ordering::SeqCst);
+            self.asked.lock().push((round, drain.session.clone()));
+            let fails = self.fails.lock().pop_front();
+            if fails != Some(Fails::Before) {
+                self.queues.go_on(drain).await?;
+            }
+            anyhow::ensure!(fails.is_none(), "the ledger failed: {fails:?}");
+            Ok(())
+        })
+    }
+}
+
+/// Two sleeping sessions of one Machine, which starts one worker for each round.
+#[tokio::test]
+async fn a_drain_that_the_ledger_fails_neither_repeats_a_prompt_nor_gives_its_turn_away() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let mut actors = Actors::start(directory.path(), &machine).await;
+    actors.stop_effects().await;
+    for session in ["s0", "s1"] {
+        actors.add_session(session).await;
+        give(&actors.host, session, "client/a", &submit("a")).await;
+    }
+    actors.end(End::Crash).await;
+    let actors = Actors::start(directory.path(), &machine).await;
+    let queues = Arc::new(Failing {
+        queues: Queues::new(
+            Arc::clone(&actors.host),
+            "owner/session".into(),
+            actors.hub.hub().clone(),
+        ),
+        fails: Mutex::new([Fails::Before, Fails::Before, Fails::After].into()),
+        round: AtomicUsize::new(0),
+        asked: Mutex::default(),
+    });
+    let source = &actors.hub.state().session_maintenance.actors;
+    assert!(source.install(queues.clone()));
+    assert!(machine.wait_for(2).await, "{}", actors.hub.explain().await);
+    for session in ["s0", "s1"] {
+        actors.stage(session, Some(Stage::Delivered)).await;
+    }
+    // Some more rounds, in which nothing is left to send.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let sent = machine.settled().await;
+    let mut to: Vec<_> = sent.iter().map(|sent| sent.session.as_str()).collect();
+    to.sort_unstable();
+    assert_eq!(to, ["s0", "s1"]);
+    let asked = queues.asked.lock().clone();
+    let first = &asked[0].1;
+    let firsts: Vec<_> = asked.iter().take(3).map(|(_, session)| session).collect();
+    assert_eq!(firsts, [first, first, first], "{asked:?}");
+    assert_eq!(asked.len(), 4, "{asked:?}");
+    let mut rounds: Vec<_> = asked.iter().map(|(round, _)| *round).collect();
+    rounds.dedup();
+    assert_eq!(rounds.len(), 4, "two of one round: {asked:?}");
+    actors.end(End::Release).await;
+}
+
+/// H45: a wakeup comes back, and then the session is interrupted.
+#[tokio::test]
+async fn an_interrupted_session_retries_as_in_the_hub() {
+    use crate::core::{RESTART_DETAIL, wait_reason};
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let actors = Actors::start(directory.path(), &machine).await;
+    draining(&actors, true);
+    // By a restart alone, by one after a stop, and for another reason.
+    let cases = [
+        ("cut", true, false),
+        ("stopped", true, true),
+        ("other", false, false),
+    ];
+    for (session, by_restart, stopped) in cases {
+        actors.add_session(session).await;
+        let mut wakeup = submit(session);
+        if let Command::Decide {
+            rule: Rule::Submit { origin, by, .. },
+            ..
+        } = &mut wakeup
+        {
+            *origin = Some(Origin::Automation);
+            *by = Origin::controller("wakeup");
+        }
+        give(&actors.host, session, "wakeup", &wakeup).await;
+        give(&actors.host, session, "drain", &drain()).await;
+        actors.stage(session, None).await;
+        let back = state(&actors.host, session);
+        assert!(back.came_back.is_some() && back.queue[0].request.is_none());
+        let detail = by_restart.then(|| RESTART_DETAIL.to_owned());
+        let hub = actors.hub.hub();
+        hub.set_status(session, crate::core::Status::Interrupted, detail);
+        let interrupted = Rule::StatusChanged {
+            to: Status::Interrupted,
+            reason: stop::Reason::Other,
+            by_restart,
+        };
+        give(
+            &actors.host,
+            session,
+            "interrupted",
+            &decide(interrupted, None),
+        )
+        .await;
+        if stopped {
+            give(
+                &actors.host,
+                session,
+                "stop",
+                &decide(
+                    Rule::AskStop {
+                        by: Origin::Automation,
+                    },
+                    None,
+                ),
+            )
+            .await;
+        }
+    }
+    draining(&actors, false);
+    maintain(&actors);
+    actors.stage("cut", Some(Stage::Delivered)).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let sent = machine.settled().await;
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].session, "cut");
+    for session in ["stopped", "other"] {
+        let info = actors.hub.hub().session_info(session).unwrap();
+        let shown = info.meta.resource_wait.as_deref();
+        assert_eq!(shown, Some(wait_reason::STOPPED), "{session}");
+        // A person sends it.
+        let send = Rule::SendNow {
+            id: session.into(),
+            by: Origin::Owner,
+            command: None,
+        };
+        give(&actors.host, session, "send", &decide(send, None)).await;
+        actors.stage(session, Some(Stage::Delivered)).await;
+    }
+    assert_eq!(machine.settled().await.len(), 3);
+    actors.end(End::Release).await;
+}
+
+/// Where the process was when it ended.
+#[derive(Clone, Copy, Debug)]
+enum At {
+    /// The effect is stored and nobody claimed it.
+    Stored,
+    /// Claimed, and the command waits for its worker.
+    Waiting,
+    /// The Machine has it and did not answer.
+    Written,
+    /// The Machine accepted it.
+    Accepted,
+}
+
+/// `taken`: the message ID of the prompt belongs to something else.
+async fn ended_at(directory: &Path, machine: &Machine, at: At, how: End, taken: bool) -> Actors {
+    let actors = Actors::start(directory, machine).await;
+    actors.add_session("s").await;
+    if taken {
+        renamed::take(&actors.hub, "s", "a").await;
+    }
+    cut(actors, machine, at, how).await;
+    Actors::start(directory, machine).await
+}
+
+/// End the process while a prompt of "s" is at this step.
+async fn cut(mut actors: Actors, machine: &Machine, at: At, how: End) {
+    if matches!(at, At::Stored) {
+        actors.stop.send_replace(true);
+        for task in std::mem::take(&mut actors.tasks) {
+            task.await.unwrap();
+        }
+    }
+    machine.lose_launches(matches!(at, At::Waiting));
+    machine.set_silent(matches!(at, At::Written));
+    give(&actors.host, "s", "client/a", &submit("a")).await;
+    match at {
+        At::Stored => {}
+        At::Waiting => {
+            let asked = async {
+                while machine.asked_to_start().is_empty() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(60), asked)
+                .await
+                .unwrap();
+        }
+        At::Written => assert!(machine.wait_for(1).await),
+        At::Accepted => {
+            assert!(machine.wait_for(1).await);
+            actors.stage("s", Some(Stage::Delivered)).await;
+        }
+    }
+    actors.end(how).await;
+    machine.lose_launches(false);
+    machine.set_silent(false);
+}
+
+/// A process ends at each step. The next one sends nothing by itself, and
+/// what may have left never leaves again.
+#[tokio::test]
+async fn a_prompt_cut_at_any_step_is_never_sent_twice() {
+    for (at, how, left, stage) in [
+        (At::Stored, End::Crash, 0, None),
+        (At::Stored, End::Release, 0, None),
+        // Nobody can tell after a crash; a stop takes the command back.
+        (At::Waiting, End::Crash, 0, Some(Stage::Unconfirmed)),
+        (At::Waiting, End::Release, 0, None),
+        (At::Written, End::Crash, 1, Some(Stage::Unconfirmed)),
+        (At::Written, End::Release, 1, Some(Stage::Unconfirmed)),
+        (At::Accepted, End::Crash, 1, Some(Stage::Delivered)),
+        (At::Accepted, End::Release, 1, Some(Stage::Delivered)),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let machine = Machine::default();
+        let actors = ended_at(directory.path(), &machine, at, how, false).await;
+        actors.stage("s", stage).await;
+        let sent = machine.settled().await.len();
+        assert_eq!(sent, left, "{at:?} {how:?}: sent by a restart");
+        // The owner asks again. Only a prompt that never left does so now.
+        give(&actors.host, "s", "client/again", &drain()).await;
+        give(&actors.host, "s", "client/repeat", &submit("a")).await;
+        let again = machine.settled().await;
+        assert_eq!(
+            again.len(),
+            1.min(left + usize::from(stage.is_none())),
+            "{at:?} {how:?}"
+        );
+        actors.end(End::Release).await;
+    }
+}
+
+/// One prompt of `session` that the actor decided to send, for the handler.
+async fn decided(host: &Host, session: &str, id: &str) -> EffectRequest {
+    give(host, session, &format!("client/{id}"), &submit(id)).await;
+    let state = state(host, session);
+    let sent = state.sent.expect("the prompt leaves");
+    let payload = json!({
+        "kind": KIND, "session": session, "generation": 1, "epoch": sent.epoch,
+        "item": sent.item.id, "cmid": sent.item.cmid, "requested": sent.requested,
+        "origin": sent.item.origin, "by": Origin::Owner,
+    });
+    EffectRequest {
+        effect_id: format!("session/{session}/prompt/1/{}", sent.epoch),
+        actor: format!("session:{session}"),
+        owner_scope: "owner/session".into(),
+        attempt_generation: 1,
+        payload,
+    }
+}
+
+fn copy(request: &EffectRequest) -> EffectRequest {
+    EffectRequest {
+        effect_id: request.effect_id.clone(),
+        actor: request.actor.clone(),
+        owner_scope: request.owner_scope.clone(),
+        attempt_generation: request.attempt_generation,
+        payload: request.payload.clone(),
+    }
+}
+
+async fn ask(prompts: &Prompts, request: EffectRequest) -> EffectReply {
+    let place = Arc::new(Semaphore::new(1)).try_acquire_owned();
+    let place: OwnedSemaphorePermit = place.unwrap();
+    let asked = prompts.dispatch_from(request, place);
+    let asked = tokio::time::timeout(Duration::from_secs(60), asked).await;
+    asked.expect("the handler answers").unwrap()
+}
+
+/// Sessions of the Hub and of actors, all of one Claude account after an
+/// outage, start in one common turn: never two side by side.
+#[tokio::test]
+async fn many_sessions_of_one_account_leave_as_through_the_hub() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let hub = HubController::start(directory.path(), &machine).await;
+    let host = home(directory.path()).await;
+    let mut requests = Vec::new();
+    for n in 0..3 {
+        let (ours, theirs) = (format!("actor-{n}"), format!("hub-{n}"));
+        hub.add_session(&ours).await;
+        hub.add_session(&theirs).await;
+        begin(&host, &ours).await;
+        requests.push(decided(&host, &ours, &ours).await);
+    }
+    let gap = Duration::from_millis(1_500);
+    hub.pace_starts(gap);
+    let prompts = Arc::new(handler(&hub, &host));
+    let mut asking = tokio::task::JoinSet::new();
+    for request in requests {
+        let prompts = Arc::clone(&prompts);
+        asking.spawn(async move {
+            let mut refused = 0;
+            while refused < 600 {
+                let reply = ask(&prompts, copy(&request)).await;
+                if reply.outcome == EffectOutcome::Applied {
+                    return refused;
+                }
+                assert_eq!(reply.outcome, EffectOutcome::NotApplied);
+                assert_eq!(reply.result[KEEPS_REQUEST], json!(true));
+                refused += 1;
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            panic!("never sent");
+        });
+    }
+    for n in 0..3 {
+        hub.submit(&format!("hub-{n}"), "x", "x").await;
+    }
+    let refused: usize = asking.join_all().await.into_iter().sum();
+    assert!(refused > 0, "nobody waited for a turn");
+    assert!(machine.wait_for(6).await, "{}", hub.explain().await);
+    let asked = machine.asked_to_start();
+    assert_eq!(asked.len(), 6);
+    for pair in asked.windows(2) {
+        let apart = pair[1].1 - pair[0].1;
+        assert!(apart >= gap - Duration::from_millis(200), "{asked:?}");
+    }
+    assert_eq!(machine.settled().await.len(), 6);
+}
+
+/// The owner's hold on the account stops the handler, and the lane learns that
+/// the account refused.
+#[tokio::test]
+async fn a_held_account_refuses_the_prompt_of_an_actor() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let hub = HubController::start(directory.path(), &machine).await;
+    let host = home(directory.path()).await;
+    hub.add_session("held").await;
+    begin(&host, "held").await;
+    let request = decided(&host, "held", "a").await;
+    hold_account(hub.state(), "held").await;
+    let reply = ask(&handler(&hub, &host), request).await;
+    assert_eq!(reply.outcome, EffectOutcome::NotApplied);
+    assert_eq!(reply.result[ACCOUNT_REFUSED], Value::Bool(true));
+    assert_eq!(hub.seen("held", "a"), (0, 0, 0));
+    assert!(machine.settled().await.is_empty());
+}
+
+/// The command waits in the Machine's connection when the account closes. It
+/// is not written then, and not by the next process either.
+#[tokio::test]
+async fn a_command_that_waits_while_the_account_closes_is_never_written() {
+    for how in [End::Crash, End::Release] {
+        let directory = tempfile::tempdir().unwrap();
+        let machine = Machine::default();
+        let hub = HubController::start(directory.path(), &machine).await;
+        let host = home(directory.path()).await;
+        hub.add_session("held").await;
+        begin(&host, "held").await;
+        machine.lose_launches(true);
+        let request = decided(&host, "held", "a").await;
+        let prompts = handler(&hub, &host);
+        let asking = tokio::spawn(async move { ask(&prompts, request).await });
+        let waits = async {
+            while machine.asked_to_start().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        let waits = tokio::time::timeout(Duration::from_secs(60), waits);
+        waits.await.expect("the worker is asked for");
+        hold_account(hub.state(), "held").await;
+        machine.lose_launches(false);
+        assert!(machine.settled().await.is_empty(), "written while held");
+        if matches!(how, End::Release) {
+            hub.begin_stop();
+            // Nothing of it was written, so the actor gets it back.
+            let reply = asking.await.unwrap();
+            assert_eq!(reply.outcome, EffectOutcome::NotApplied);
+        } else {
+            asking.abort();
+            let _ = asking.await;
+        }
+        hub.end(how).await;
+        let next = HubController::start(directory.path(), &machine).await;
+        assert!(
+            machine.settled().await.is_empty(),
+            "{how:?}: written while held"
+        );
+        next.release_account().await;
+        assert!(
+            machine.settled().await.is_empty(),
+            "{how:?}: sent by the release"
+        );
+        next.end(End::Release).await;
+    }
+}

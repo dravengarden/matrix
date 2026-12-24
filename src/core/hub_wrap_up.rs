@@ -438,7 +438,7 @@ impl Hub {
             .is_some_and(|s| s.active_turn_compacting)
     }
 
-    fn wrap_up_hint_blocked_locked(s: &Session) -> bool {
+    fn wrap_up_hint_blocked_locked(&self, s: &Session) -> bool {
         s.meta.execution_binding.as_ref().is_some_and(|binding| {
             binding.managed().is_some() || binding.automation_run().is_some()
         }) || s.meta.is_orchestrated_child()
@@ -447,7 +447,7 @@ impl Hub {
             || s.editing.is_some()
             || s.active_turn_compacting
             || s.compaction_usage.in_progress()
-            || s.meta.paused
+            || self.waiting(s).paused
             || s.meta.system
             || s.meta.closing
             || s.meta.trashed_at_ms.is_some()
@@ -464,7 +464,7 @@ impl Hub {
         let Some(s) = sessions.get(session_id) else {
             return true;
         };
-        Self::wrap_up_hint_blocked_locked(s)
+        self.wrap_up_hint_blocked_locked(s)
     }
 
     /// Re-verify all wrap-up fences AND (when `follow_up` names a promoted
@@ -482,7 +482,7 @@ impl Hub {
         let Some(s) = sessions.get(session_id) else {
             return false;
         };
-        if Self::wrap_up_hint_blocked_locked(s) {
+        if self.wrap_up_hint_blocked_locked(s) {
             return false;
         }
         if let Some(expected) = follow_up {

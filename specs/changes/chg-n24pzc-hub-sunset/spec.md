@@ -897,6 +897,29 @@ waiting costs nothing. The handler then:
 4. Settles on the worker's `CommandAck`: accepted is applied, refused is not
    applied and withdraws the echo. No answer is unknown.
 
+**The lane** (`actor_runtime/session_lane.rs`) stands between the ledger and the
+handler:
+
+- One prompt at a time for each session. Hub and actor sessions together have
+  the 32 places of today. The pause between the prompts of Packs does not apply.
+- It offers a prompt to the handler once. What it does not offer, or what the
+  handler refuses, is "not applied", and only a new `Drain` proposes it again.
+  This includes every unsent prompt from before a start of the Controller, so a
+  start sends nothing by itself.
+- After a refusal it does not ask the handler again for two seconds, for that
+  session. If the account refused, this holds for all sessions of the account.
+  Two seconds is the tick of session maintenance, which retries today. Only one
+  thing is slower than today: somebody who presses "send now" within two seconds
+  after a refusal waits for the next tick.
+- It refuses every provider of the vendor Anthropic, and a session that the
+  handler does not know.
+- At a stop it offers nothing more. A prompt that waits for a place is not
+  claimed and stays unsent. One that is claimed but not yet with the handler is
+  "not applied". What the handler already has gets five seconds to end with its
+  real outcome, the time after which the Hub's stop reports its dispatcher as
+  late. The rest is cut and stays uncertain. The Home's stop waits for this
+  before its ledger closes, while the Machines are still connected.
+
 **An unconfirmed prompt** holds the queue. Three things end that: its echo or
 turn in the transcript (it was sent), the worker's `PromptUndelivered` (it was
 not, and goes back to the queue as today), or a full report of the Machine
@@ -964,6 +987,25 @@ back as a draft with its dispatch row, so the Hub refuses its `cmid` as a
 repeat. The actor stays behind as "returned" and refuses every command; a later
 import replaces its state under a higher generation.
 
+**The first moves.** Decided by the coordinator on 2026-12-24, for the time in which
+Slice 4 exists and Slice 5 does not:
+
+- Only Codex, by an allow list. Every Provider that uses Claude is refused in the
+  code of the import itself, not only by its caller.
+- The import also refuses a session with a queue row that is not stored yet or a
+  prompt that waits for that (`stored_queue.rs`), with a record of a prompt in
+  flight or a command in the transport of its Machine, or with output that is paused
+  or missing. The checks run again in the transaction that sets the fence.
+- A command of Slice 5 given to a moved session first brings the session back to the
+  Hub and then runs there. It is stored before it is accepted, so a restart does not
+  lose it. While a turn runs it waits, and the owner sees that.
+- The return never sends, wakes or retries a prompt. An unconfirmed prompt becomes a
+  draft and stays one.
+- A session that came back does not move again by itself. Only an explicit command
+  moves sessions, one or a counted number at a time, and it can be stopped.
+- The way back is proven before the first move: a crash at every step, and every
+  eligible session in and out again on a private copy of the live database.
+
 **Rollback of a release:** ledger format `SESSIONS` means "sessions are actors". A
 release reads it before another one writes it, and the floor excludes older ones.
 
@@ -1020,6 +1062,33 @@ the first proposal:
   round as never started, or the notice as withdrawn, and a later `Round` or
   `Tell` queues nothing. A lease that such a `Tell` ends still ends. The Trash
   and a reservation refuse neither command.
+- **After a handoff** (Slice 5, decided by the coordinator on 2026-12-24). The turn
+  that records an accepted handoff sends `Replaced {by, revision}` to
+  `notices:<old>`. `by` is the direct successor only, with the revision of that
+  handoff. "Continue here" sends it with no successor and a higher revision. Each
+  hop passes its notices on by itself, because one hop in the middle can be taken
+  back, and nobody could correct a name from the end of the chain.
+  - The old session starts no turn for a notice, neither for one that waits nor for
+    a new `Tell`. It still answers `Untell`.
+  - Only a notice that is `withdrawn` is passed on. That includes one whose
+    `Untell` came while it was being sent, if it certainly did not leave. An
+    uncertain one is never passed on.
+  - It keeps its notice ID through all hops, so the last session takes it once.
+  - A cycle ends in "held": the notice stays where it is and the owner sees it.
+    This is decided before the notice is withdrawn, because a session that gave a
+    notice away answers a second `Tell` of it with `withdrawn`. The Hub has no
+    limit for the length of a chain today, only this check for a cycle.
+  - Test: random chains of handoffs, with hops taken back in between, end at the
+    session that the Hub derives today (`Continuations::taken_over_by`).
+    A cycle is the only difference it may have, named and with its own count: there
+    the Hub names the last session before the repeat.
+  - A purge of a session in the middle, with A replaced by B and B by C, goes in
+    this order: A is told its new direct successor C, with a higher revision, and
+    has answered, so nothing new reaches B; B passes on what it still holds, and C
+    has taken it; only then B is purged. A crash at any point repeats the step and loses or doubles nothing.
+    While a step cannot finish, the purge waits; it never drops a notice.
+    Uncertain notices are recorded as uncertain and not passed on. Without a
+    successor, the notices of B end as today.
 - A notice names its origin (one of the seven of today), and its ID is the `cmid`
   of its prompt and echo. A client's `cmid` may not start like a notice's, as
   today. The actor writes nothing to `prompt_dispatches`; the calls side takes
@@ -1096,7 +1165,7 @@ Where the actor checks it:
 | --- | --- | --- | --- | --- | --- |
 | H1 | The worker is starting, crashed or in a turn; it stopped, and nobody may revive it | `hub_queue::gate`, `drain_head_inner` | Rules | `Gate::status`, `revive` | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, `random_commands_decide_the_same_as_in_the_hub` |
 | H2 | Another prompt is in flight or on its way | `gate` | Rules | `Gate::free`; an unconfirmed prompt counts as well | `random_commands_decide_the_same_as_in_the_hub`, `an_unconfirmed_prompt_holds_the_queue_until_there_is_evidence` |
-| H3 | In the Trash, or on its way there | `gate`, `refuse_trashed` | Rules | `Gate::trashed`; the handler asks again | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, Slice 3 `a_session_reserved_for_the_trash_sends_nothing` |
+| H3 | In the Trash, or on its way there | `gate`, `refuse_trashed` | Rules | `Gate::trashed`; the handler asks again | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, `a_session_reserved_for_the_trash_sends_nothing` |
 | H4 | An interrupting message owns the next turn | `gate`, `dispatch_interrupt_once` | Rules | `Gate::delivery_hold` | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, `random_commands_decide_the_same_as_in_the_hub` |
 | H5 | A Clear runs | `gate` | Rules | `Gate::clearing` | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, Slice 5 `a_clear_holds_the_queue_until_the_transcript_is_empty` |
 | H6 | The conversation moves to another session | `gate` | Rules | `Gate::moving` | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, Slice 5 `a_handoff_holds_the_queue_until_it_ends` |
@@ -1104,41 +1173,41 @@ Where the actor checks it:
 | H8 | The stored history cannot be read | `gate` | Rules | `Facts::unread` | `nothing_leaves_while_the_history_cannot_be_read`, `random_commands_decide_the_same_as_in_the_hub` |
 | H9 | Paused | `queue::drain` | Rules | The same rule | `random_commands_decide_the_same_as_in_the_hub` |
 | H10 | Somebody edits the head or a row | `queue::drain` | Rules | The same rule | `random_commands_decide_the_same_as_in_the_hub` |
-| H11 | The head was requested and waits for its retry, or for its Machine | `queue::drain` | Rules | The same rule. `awaits_target` is set by nothing yet | `random_commands_decide_the_same_as_in_the_hub`, Slice 2 `a_prompt_that_waits_for_its_machine_leaves_by_a_retry_only` |
-| H12 | The row is being withdrawn or steered | `drain_decision` | Rules | Not there yet: the call to `drain` passes "not reserved" | Slice 2 `a_row_that_is_steered_or_withdrawn_does_not_leave` |
-| H13 | A completion notice that belongs to the session that took over | `holds_notice` in `drain_decision` | Rules | Not there yet: `Context::Held` for notices | Slice 5 `notices_of_a_session_that_was_taken_over_stay` |
+| H11 | The head was requested and waits for its retry, or for its Machine | `queue::drain` | Rules | The same rule. The reason that sent the prompt back sets `awaits_target`; an arrival, a lasting refusal or an empty queue ends it | `random_commands_decide_the_same_as_in_the_hub`, `a_prompt_that_waits_for_its_machine_leaves_by_a_retry_only`, `the_wait_for_the_machine_lasts_until_an_arrival`, `an_actor_shows_what_it_waits_for` |
+| H12 | The row is being withdrawn or steered | `drain_decision` | Rules | `State::steered` holds the row for its operation. A withdrawal is one turn, so no row is held for it. A cancel of a steered prompt, or of one on its way, is remembered: it is dropped if it was certainly not delivered | `random_commands_decide_the_same_as_in_the_hub`, `a_row_that_is_steered_or_withdrawn_does_not_leave`, `a_cancelled_prompt_that_was_not_delivered_does_not_leave_again` |
+| H13 | A completion notice that belongs to the session that took over | `holds_notice` in `drain_decision` | Rules | `Context::TakenOver`: a notice that waits stays, everything else leaves. Moving it to the other session is Slice 5 (condition 5) | `notices_of_a_session_that_was_taken_over_stay`, `a_session_that_was_taken_over_keeps_its_notices_as_in_the_hub`, `a_notice_of_a_session_that_was_taken_over_waits` |
 | H14 | A context change is not applied, or its delivery is preparing or unknown | `session_context::allows_dispatch` | Rules | `Facts::context` | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, Slice 5 `an_open_context_change_lets_only_its_own_message_leave` |
 | H15 | Somebody edits the context, or the agent is being advanced | `context_allows_dispatch` | Rules | `Facts::context`; both become operations of the actor | `every_hold_of_the_gate_keeps_the_prompt_even_from_its_owner`, Slice 5 `an_open_context_change_lets_only_its_own_message_leave` |
 | H16 | A second automatic restart after a failure (`claude-code`) | `automatic_restart::start_unasked` | Rules | The same rule | `random_commands_hold_automatic_restarts_as_in_the_hub` |
-| H17 | The session closes | `wake_queued_call_notice`, `dispatch_superagent_once` | Rules | Not there yet: "reserved" of the Trash covers it | Slice 3 `a_session_reserved_for_the_trash_sends_nothing` |
-| H18 | A scheduled draft is edited, steered or came due in the Trash | `fire_scheduled_draft_at` | Rules | The same rule for the editor. Trash and steering follow | `random_commands_decide_the_same_as_in_the_hub`, Slice 5 `a_timer_missed_in_the_trash_sends_nothing` |
+| H17 | The session closes | `wake_queued_call_notice`, `dispatch_superagent_once` | Rules | `Gate::trashed` is true from `Reserve` on, in the Trash, and while the session is deleted (`Close`) | `a_session_reserved_for_the_trash_sends_nothing`, `a_session_that_works_cannot_be_reserved` |
+| H18 | A scheduled draft is edited, steered or came due in the Trash | `fire_scheduled_draft_at` | Rules | The same rules. A timer that comes due in the Trash is refused; a restore makes it an ordinary draft, and a move that was given up wakes it | `random_commands_decide_the_same_as_in_the_hub`, `a_timer_missed_in_the_trash_sends_nothing` |
 | H19 | A draft of a transfer that has not ended | Being built for the Hub | Rules | `transfer::touch_held` | Slice 5 `a_restored_draft_waits_for_the_end_of_its_transfer` |
-| H20 | A super-agent prompt: the two sessions must be idle, unpaused and of one owner | `dispatch_superagent_once` | Rules | Not there yet: a command that is refused and never queued | Slice 3 `a_supervised_prompt_is_refused_unless_both_sessions_are_idle` |
-| H21 | The dispatcher is not running yet, or stops | `drain_head_inner`, `dispatch_preflight` | Controller | `Facts::open` | `nothing_leaves_while_the_controller_sees_no_way`, Slice 2 `the_queue_goes_on_only_when_the_controller_sees_a_way` |
-| H22 | 32 prompts are being prepared | `run_dispatcher` | Controller | The lane has a limit of its own, not above 32 | Slice 2 `many_sessions_of_one_account_leave_as_through_the_hub` |
-| H23 | The Machine is not connected, or was not heard yet | `resource_block`, `cut_off` | Controller | The same functions decide `Facts::open` | Slice 2 `the_queue_goes_on_only_when_the_controller_sees_a_way` |
-| H24 | No capacity known, draining, all slots taken, or too little memory | `resource_block`, `memory_wait`, `admit` | Controller | The same functions, again in the handler | Slice 2 `the_queue_goes_on_only_when_the_controller_sees_a_way`, Slice 2 `a_refusal_before_the_frame_brings_the_prompt_back` |
-| H25 | One start for each Machine and tick; maintenance decides on it now | `retry_waiting_sessions`, `admit`, `reload_lease` | Controller | The same loop gives the drains of both kinds of sessions | Slice 2 `hub_and_actor_sessions_share_one_start_per_tick` |
-| H26 | The workspace is being prepared | `retry_blocked`, `workspace_preparation::resume`, `refuse_unprepared_workspace`, also before `replace_cleared_worker` | Controller | The same functions, again in the handler | Slice 2 `the_queue_goes_on_only_when_the_controller_sees_a_way`, Slice 2 `a_refusal_before_the_frame_brings_the_prompt_back` |
-| H27 | The Provider is removed or repaired on the Machine | `retry_blocked`, `check_sync_dispatch_gates_locked` | Controller | The same functions, again in the handler | Slice 2 `the_queue_goes_on_only_when_the_controller_sees_a_way`, Slice 2 `a_refusal_before_the_frame_brings_the_prompt_back` |
-| H28 | Sessions of a released account, or after an outage, start in turn | `start_waits`, `start_wait` | Controller | The same pace for both kinds of sessions. The handler takes the turn | Slice 2 `many_sessions_of_one_account_leave_as_through_the_hub` |
-| H29 | The colocated workspace is not ready or not admitted | `dispatch_one`, `refuse_colocated_launch` | Handler | The same functions | Slice 2 `a_refusal_before_the_frame_brings_the_prompt_back` |
-| H30 | The policy of the session refuses, or waits for evidence | `admit_dispatch`, `verify_required` | Handler | The same functions | Slice 2 `a_refusal_before_the_frame_brings_the_prompt_back` |
-| H31 | The account is retired, held, limited, not admitted, still loading, or a signal is being stored; with `accounts.hold_after_restore`, a restore is not dealt with yet | `before_dispatch`, `handoff_refusal`, `revival_gate` | Handler | The same functions, in this order, the last one next to the frame | Slice 2 `a_refusal_before_the_frame_brings_the_prompt_back`, Slice 2 `a_hold_that_comes_during_the_preflight_stops_the_prompt` |
-| H32 | The execution environment is lost, being recovered or not permitted | `recovery::preflight`, `start_session`, `try_queue` | Handler | The same functions | Slice 2 `a_refusal_before_the_frame_brings_the_prompt_back` |
-| H33 | The linked context cannot be recorded | `claim_carrier_in` | Handler | The same function until Slice 5; then part of the turn | Slice 2 `a_refusal_before_the_frame_brings_the_prompt_back`, Slice 5 `an_open_context_change_lets_only_its_own_message_leave` |
+| H20 | A super-agent prompt: the two sessions must be idle, unpaused and of one owner | `dispatch_superagent_once` | Rules | `Supervise` leaves in its own turn or is refused. The Hub says whether the other session takes part, and asks both again next to the frame. A prompt that comes back is gone | `a_supervised_prompt_is_refused_unless_both_sessions_are_idle`, `a_supervised_prompt_leaves_only_while_its_peer_takes_part`, `a_supervised_prompt_that_is_refused_on_its_way_is_gone` |
+| H21 | The dispatcher is not running yet, or stops | `drain_head_inner`, `dispatch_preflight` | Controller | `Facts::open` | `nothing_leaves_while_the_controller_sees_no_way`, `the_queue_goes_on_only_when_the_controller_sees_a_way` |
+| H22 | 32 prompts are being prepared | `run_dispatcher` | Controller | `Hub::dispatch_places`: the dispatcher and the lane take their places from the same 32 | `sessions_share_the_places_and_each_sends_one_prompt_at_a_time`, `the_dispatcher_waits_while_others_have_every_place`, `many_sessions_of_one_account_leave_as_through_the_hub` |
+| H23 | The Machine is not connected, or was not heard yet | `resource_block`, `cut_off` | Controller | The same functions decide `Facts::open` | `the_queue_goes_on_only_when_the_controller_sees_a_way`, `an_actor_waits_for_its_machine_its_workspace_and_its_provider` |
+| H24 | No capacity known, draining, all slots taken, or too little memory | `resource_block`, `memory_wait`, `admit` | Controller | The same functions, again in the handler | `the_queue_goes_on_only_when_the_controller_sees_a_way`, `an_actor_is_asked_only_when_its_way_is_free`, `a_refusal_before_the_frame_brings_the_prompt_back` |
+| H25 | One start for each Machine and tick; maintenance decides on it now | `retry_waiting_sessions`, `admit`, `reload_lease` | Controller | The same loop gives the drains of both kinds of sessions: one order by the time they wait, one set of started Machines | `sessions_of_the_hub_go_on_as_before_there_were_actors`, `hub_and_actor_sessions_share_one_start_per_tick` |
+| H26 | The workspace is being prepared | `retry_blocked`, `workspace_preparation::resume`, `refuse_unprepared_workspace`, also before `replace_cleared_worker` | Controller | The same functions, again in the handler | `the_queue_goes_on_only_when_the_controller_sees_a_way`, `an_actor_waits_for_its_machine_its_workspace_and_its_provider`, `a_refusal_before_the_frame_brings_the_prompt_back` |
+| H27 | The Provider is removed or repaired on the Machine | `retry_blocked`, `check_sync_dispatch_gates_locked` | Controller | The same functions, again in the handler | `the_queue_goes_on_only_when_the_controller_sees_a_way`, `an_actor_waits_for_its_machine_its_workspace_and_its_provider`, `a_refusal_before_the_frame_brings_the_prompt_back` |
+| H28 | Sessions of a released account, or after an outage, start in turn | `start_waits`, `start_wait` | Controller | The same pace for both kinds of sessions. The handler takes the turn | `many_sessions_of_one_account_leave_as_through_the_hub` |
+| H29 | The colocated workspace is not ready or not admitted | `dispatch_one`, `refuse_colocated_launch` | Handler | The same functions | `a_refusal_before_the_frame_brings_the_prompt_back` |
+| H30 | The policy of the session refuses, or waits for evidence | `admit_dispatch`, `verify_required` | Handler | The same functions | `a_refusal_before_the_frame_brings_the_prompt_back` |
+| H31 | The account is retired, held, limited, not admitted, still loading, or a signal is being stored; with `accounts.hold_after_restore`, a restore is not dealt with yet | `before_dispatch`, `handoff_refusal`, `revival_gate` | Handler | The same functions, in this order, the last one next to the frame | `a_refusal_before_the_frame_brings_the_prompt_back`, `a_hold_that_comes_during_the_preflight_stops_the_prompt` |
+| H32 | The execution environment is lost, being recovered or not permitted | `recovery::preflight`, `start_session`, `try_queue` | Handler | The same functions | `a_refusal_before_the_frame_brings_the_prompt_back` |
+| H33 | The linked context cannot be recorded | `claim_carrier_in` | Handler | The same function until Slice 5; then part of the turn | `a_refusal_before_the_frame_brings_the_prompt_back`, Slice 5 `an_open_context_change_lets_only_its_own_message_leave` |
 | H34 | A notice is being settled, was read, or its claim is not clear | `before_notice_dispatch_in` | Rules | A notice is taken by its row. `Drop`, `Untell` and `sent` replace the claim | Slice 3 `a_notice_that_was_read_or_withdrawn_does_not_leave` |
 | H35 | The message ID was used, is reserved or belongs to somebody else | `record_dispatch_provenance_in` | Rules | `core_session_prompts` and `core_session_commands` | `a_very_old_repeat_is_seen_and_a_returned_prompt_is_not_a_repeat`, `an_id_the_controller_makes_again_is_refused_only_while_it_is_open` |
 | H36 | The old delegation setting is not settled | `sol_delegation::delivery::reconcile` | None | Import refuses a session with that setting | Slice 4 `a_session_with_an_unknown_setting_is_refused` |
-| H37 | The P10 admission refuses, or an earlier attempt is uncertain | `dispatch_with_p10_guard` | Handler | The same functions; the attempt is named by the effect | Slice 2 `a_refusal_before_the_frame_brings_the_prompt_back`, Slice 2 `an_uncertain_attempt_of_the_admission_is_not_sent_again` |
-| H38 | The first message of a continued session has no live worker | `waits_for_agent` | Handler | The same function: start the worker and give the prompt back | Slice 2 `a_refusal_before_the_frame_brings_the_prompt_back` |
-| H39 | Restoring the native conversation timed out | `check_delivery_readiness` | Handler | The same function; only a Reload ends it | Slice 2 `a_refusal_before_the_frame_brings_the_prompt_back` |
-| H40 | The worker is going to sleep | `check_delivery_readiness` | Handler | The same function | Slice 2 `a_refusal_before_the_frame_brings_the_prompt_back` |
-| H41 | The placement is not permitted, or the session is controlled by a call or run | `authorize_prompt_delivery` | Handler | The same function | Slice 2 `a_refusal_before_the_frame_brings_the_prompt_back` |
-| H42 | The configuration of the worker is not applied yet | `reserve_for_write` | Handler | The same function | Slice 2 `a_hold_that_comes_during_the_preflight_stops_the_prompt` |
-| H43 | The account closes, or its turn is not there, when the frame is written | `account_gate::admits` | Handler | The same function. The command waits in the transport as today | Slice 2 `the_claude_safety_suite_passes_on_the_actor` |
+| H37 | The P10 admission refuses, or an earlier attempt is uncertain | `dispatch_with_p10_guard` | Handler | The same functions; the attempt is named by the effect | `a_refusal_before_the_frame_brings_the_prompt_back`, `an_uncertain_attempt_of_the_admission_is_not_sent_again` |
+| H38 | The first message of a continued session has no live worker | `waits_for_agent` | Handler | The same function: start the worker and give the prompt back | `a_refusal_before_the_frame_brings_the_prompt_back` |
+| H39 | Restoring the native conversation timed out | `check_delivery_readiness` | Handler | The same function; only a Reload ends it | `a_refusal_before_the_frame_brings_the_prompt_back` |
+| H40 | The worker is going to sleep | `check_delivery_readiness` | Handler | The same function | `a_refusal_before_the_frame_brings_the_prompt_back` |
+| H41 | The placement is not permitted, or the session is controlled by a call or run | `authorize_prompt_delivery` | Handler | The same function | `a_refusal_before_the_frame_brings_the_prompt_back` |
+| H42 | The configuration of the worker is not applied yet | `reserve_for_write` | Handler | The same function | `a_hold_that_comes_during_the_preflight_stops_the_prompt` |
+| H43 | The account closes, or its turn is not there, when the frame is written | `account_gate::admits` | Handler | The same function. The command waits in the transport as today | `a_command_that_waits_while_the_account_closes_is_never_written` |
 | H44 | The prompt cannot be stored before it is sent | `admit_and_track_prompt` | Handler | The effect is stored in the turn, before the handler runs | `a_prompt_its_text_and_its_effect_are_one_commit` |
-| H45 | The session was interrupted by more than a restart, and an automatic prompt came back | `retry_waiting_sessions`, `returned_dispatch_head`, `cut_off_by_restart` | Rules | Not there yet: see "After an interruption" | `a_session_that_was_stopped_waits_for_a_person`, Slice 2 `an_interrupted_session_retries_as_in_the_hub` |
+| H45 | The session was interrupted by more than a restart, and an automatic prompt came back | `retry_waiting_sessions`, `returned_dispatch_head`, `cut_off_by_restart` | Rules | `State::waits_for_a_person`; maintenance shows the reason. See "After an interruption" | `a_session_that_was_stopped_waits_for_a_person`, `a_stop_is_over_when_its_turn_ends_or_the_session_starts_anew`, `an_interrupted_actor_goes_on_only_after_a_restart`, `an_interrupted_session_retries_as_in_the_hub`, `random_commands_decide_the_same_as_in_the_hub` |
 
 **After an interruption** (H45). An automatic prompt that certainly did not
 leave starts an interrupted session again only when nothing but a restart ended
@@ -1168,6 +1237,104 @@ The actor copies these parts:
 5. A stop also ends the right to the retry of the execution Machine
    (`awaits_target`) for an automatic prompt.
 
+The actor hears of an interruption, a stop and a resume from the Hub, as the next
+part says. Test, on an actor: `a_stop_that_the_restart_overtook_still_holds`.
+
+**What the Hub tells an actor.** The Hub keeps on projecting the worker. At each
+place where it decides something about it, it also gives the decision to the
+actor (`Hub::tell_actor`), under the same lock, so the actor hears everything in
+the order in which the Hub decided it. The report is a command of the rules:
+
+| Report | Given by |
+| --- | --- |
+| `StatusChanged` | `set_status_if_revision`, with the reason the Hub gives to its own rule. A repeated `Busy`, or a repeated `Running` while nothing waits, is left out |
+| `Reloading` | `begin_provider_auth_recovery`: only the status changes |
+| `TurnStarted`, `TurnObserved`, `TurnEnded` | `note_turn_started`, `sync_active_turn_id`, `end_turn` |
+| `Over` | Each place where the Hub's slot comes free after a prompt was handed over. It names the actor's own epoch |
+| `WorkerHoldsPrompt` | `adopt_worker_pending_prompt` |
+| `AskStop`, `LiftHold`, `StopOver` | `note_stop_asked`, `lift_automatic_hold`, `end_stop` |
+
+`session_actor::reports::Reports` brings them to the actors, one after another for
+each session. A report that the ledger does not take is given again every two
+seconds under the same operation ID. It holds back its own session and no other.
+A stop does not wait for any of this: the worker is told at once, as today. A
+report that is lost with the process is made up for after the next start, as
+"After a start" says.
+
+`Over` can come before the Machine's word that the prompt arrived. Then the actor
+remembers it, and `Delivered` frees the session. It never confirms an uncertain
+prompt. Tests: `an_actor_that_hears_of_its_worker_decides_the_same_as_the_hub`
+(the random comparison, with nothing but these reports),
+`the_next_prompt_leaves_when_the_hub_sees_the_turn_end`,
+`a_report_that_fails_is_brought_again_and_holds_only_its_session`.
+
+For its own readers the Hub keeps a copy of what an actor committed last
+(`ActorView`: the message IDs of its prompts and drafts, when its timers are due,
+paused, and the prompt that leaves). A session that is deleted for good takes its
+copy, its slot and its waiting reports with it
+(`a_deleted_session_leaves_nothing_behind`). The copy changes after the commit and
+before the actor's next turn. A new process shows the state of every actor
+(`Reports::show_all`) before one takes a command. An actor that nobody could read
+yet counts as paused and busy.
+
+**After a start.** Reports that the ledger did not take are gone with the
+process. The next one brings each actor to the real state of its worker
+(`session_actor::evidence`), once per session, after the Machine of the session
+reported everything it has. It sends nothing. In this order:
+
+1. *The open prompt.* An uncertain prompt, or one that arrived and whose turn the
+   Hub does not see any more, is searched under every message ID it may have had:
+   in the transcript, in the transport and in what the worker holds. If it is
+   found, the actor hears `Delivered`, and then `Over` when its turn is over. If
+   everything could be read and there is no trace, it hears `NoTrace`, and the
+   text becomes a draft that only a person sends. While something cannot be read
+   or the worker may still have it, nothing is decided and the queue waits.
+2. *The rest.* The actor hears the status, a stop that the Hub has stored, the
+   prompt or turn that the worker is in, or, if the worker is in none, that the
+   turn is over. So a missed turn end cannot hold the queue for ever. None of
+   these confirms an uncertain prompt; only step 1 does, by evidence.
+3. *Records of prompts that the actor has forgotten.* The turn seemed over, but
+   the worker never confirmed the prompt. If the transcript shows it, the record
+   is retired. Otherwise the text becomes a draft that only a person sends.
+
+While the Machine keeps output that is not stored yet, none of the three decides
+anything: the echo may be in it
+(`an_open_prompt_waits_for_the_output_that_the_machine_keeps`).
+
+A record is retired only after the actor has stored the result, so a crash at any
+point repeats the comparison. One limit stays: if the report of a normal turn end
+or of `LiftHold` is lost, automatic prompts stay held until a person writes or the
+next turn ends normally. That is too strict, never too loose. The queue shows why:
+`wait_reason::FAILED_AGAIN`, or `STOPPED` for an interrupted session
+(`an_actor_whose_session_failed_again_shows_why_its_prompt_waits`). It is only
+shown and changes nothing about what leaves. Still missing: the line in the
+transcript that the Hub writes once for the first prompt it holds
+(`Event::AutomaticPromptsWait` has no reader yet). A stop that was lost
+comes from the Hub's stored note.
+
+At the live start `Reports::show_all` runs before a Machine connects and before an
+actor takes a command. Tests: `reports_lost_with_the_process_are_made_up_for_after_the_start`,
+`the_next_process_finds_that_a_prompt_arrived`,
+`a_prompt_of_an_earlier_process_stays_with_the_actor`.
+
+**The readers of the Hub's queue.** The Hub's own queue of an actor's session is
+empty, and nobody may take that for idle. `Hub::waiting` answers for both kinds of
+session: paused, how many prompts wait, and whether one is on its way. A prompt
+that left the actor's queue counts as in flight before the Hub has its slot, as in
+the Hub, where both happen at once. Fork, rollover, hibernation, wrap-up,
+triggers, superagent, intake, re-pin, reclaim, Trash, the change of an agent,
+session lists and the Agent API ask it, most of them through `session_info`.
+
+- `every_reader_of_the_hubs_queue_knows_of_the_actors` finds each function of the
+  Hub that looks at its own queue, drafts, pause or slot. A new one asks, or is
+  listed with its reason. `every_reader_of_the_stored_queue_is_known` does the same
+  for the main Store.
+- `nobody_takes_the_session_of_an_actor_for_idle` compares the readers for a
+  session of the Hub and one of an actor in the same state.
+- The rows themselves are not in the view. The Agent API refuses to read them, and
+  a client gets no queue instead of an empty one (condition 11).
+- A child that failed to start is not retired by itself while an actor has it.
+
 The retry has no path of its own: it takes one turn of H25 and H28 and passes
 H23 to H44. A refusal before the worker starts is tried again at each tick of
 2 seconds at most, without a start. A start that fails makes the session
@@ -1186,11 +1353,98 @@ Conditions for the tests and for the lane, decided on 2026-12-23:
    and does not go through its other sessions. Tested with the Claude fake.
 4. A command that waits in the transport while its account closes (H43) is not
    written after a restart of the Controller either.
-5. H11 (`awaits_target`), H12, H13, H17 and H20 have no complete counterpart yet.
-   Each of them prevents the first move. H12 comes with Slice 2.
+5. H12, H13, H17 and H20 have a counterpart. For H13 it only holds: the
+   settlement of a handoff (`session_context::settlement`) moves the notices of
+   the Hub's queue and does not see those of an actor. Until Slice 5 moves them,
+   a session that was taken over must not have its original retired while its
+   actor has a notice, so this prevents the first move. The calls that steer, the Trash of `library` and the superagent do not
+   give it their commands yet; `session_actor::reports::supervise` is the way for
+   the superagent.
+6. A prompt that the worker returns after the Machine accepted it goes back to
+   the actor, not into the Hub's queue. The worker's report is acknowledged only
+   after the actor's turn is stored. If that takes longer than a moment (250 ms,
+   once for each return), the output of this session stays with the Machine and
+   the session is paused, as when the ledger takes nothing. The connection stays,
+   and so do the other sessions on it. The Machine is asked for the return again
+   until the actor has stored it. Test:
+   `an_actor_that_cannot_be_read_stops_no_other_session_of_its_machine`. A pause
+   needs a session whose transcript is in the ledger, which the import asks for.
+   If the turn had already ended for the actor, `CameBack` takes the text once.
+   Test: `a_prompt_returned_after_its_acceptance_goes_back_to_the_actor`.
+7. A prompt of an earlier process belongs to the actor as well. The Hub makes no
+   draft of its own from it; the actor keeps it as unconfirmed until there is
+   evidence ("After a start"). The record of a prompt in flight names the actor's
+   attempt, which identifies it exactly, also in the next process. Tests:
+   `a_prompt_of_an_earlier_process_stays_with_the_actor`,
+   `the_next_process_finds_that_a_prompt_arrived`.
+   A prompt that the Hub sent before the actor had the session has a record
+   without an attempt. When it comes back or leaves no trace, `Inherited` makes it
+   a draft of the actor, once, and never a prompt in the queue. Test:
+   `a_prompt_the_hub_sent_before_the_actor_had_the_session_becomes_a_draft`. The
+   import still refuses a session with such a record, and one with a command in
+   the transport of its Machine (Slice 4): the Hub's ways for a command that was
+   refused or not written before a disconnect do not know the actor.
+
+8. A turn that ends before its acceptance is heard frees the session. Test:
+   `a_turn_that_ends_before_its_acceptance_is_heard_frees_the_session`.
+
+9. Maintenance asks for the heads of all sessions every two seconds. It loads
+   only sessions that have an item; one without has an empty queue. On
+   2026-12-23 that was 14 of 1,318. Test, with 1,500 owned sessions:
+   `the_heads_of_many_sessions_are_read_quickly`.
+
+10. A drain that the ledger fails waits for the next round. It sends nothing
+    twice, and no other session of the Machine starts in its place in that round.
+    Test: `a_drain_that_the_ledger_fails_neither_repeats_a_prompt_nor_gives_its_turn_away`.
+
+11. The functions that `readers_tests.rs` lists as `Command` change or read rows of
+    the Hub. Before the first move each one goes to the actor or refuses its
+    session, and none can send a prompt past the actor. The client and the Agent API
+    then show the actor's rows with their texts.
+
+What the drains of an actor do not cover yet, each to be closed before the first
+move:
+
+- Other code still takes the Hub's queue for the queue of the session, which is
+  empty for an actor: a fork, a context rollover, a wrap-up, a trigger, the
+  superagent, the external intake, the re-pin of a missing Provider and the
+  Agent API. Some of them start work when a session looks idle. **No session moves before
+  this is closed.** Slice 3 gives
+  each of them the actor's queue, with a list that a test keeps complete.
+- While the ledger cannot be read, sessions of actors are left alone. If it could
+  never be read since the start, the Hub's own waiting sessions stay as well,
+  because nobody can tell which are its own.
+
+`has_waiters` and the Machine page count an actor's prompt as it was last read, at
+most one round ago. Test: `a_waiting_actor_counts_for_its_machine`. The normal
+end of a turn, and a person's stop or retry, lift the hold on automatic starts
+(H16) as `lift_automatic_hold` does, and wake the drafts that waited. Test:
+`a_normal_turn_a_stop_or_a_retry_of_a_person_lifts_the_hold`.
+
+**A message ID that is taken.** The dispatcher sends a prompt under a new message
+ID when its own belongs to a prompt of another origin. For a prompt of an actor
+that ID is not random but `attempt_cmid(session, generation, epoch)`, so a search
+after a crash can compute it. The epoch is new for each send. No client can give
+a message an ID of this form. If the ID of the attempt is on record already, that
+attempt was made before: the prompt does not leave and gets no third ID, it is
+uncertain and waits for a person. "No trace" is accepted only from somebody who
+looked for every ID in `sought`. The Hub's own prompts keep random IDs. Tests:
+`a_taken_message_id_gives_way_to_that_of_the_attempt`,
+`a_renamed_claude_prompt_is_not_sent_again_after_a_crash`,
+`a_search_for_a_renamed_prompt_needs_both_message_ids`,
+`a_client_cannot_give_the_id_of_an_attempt`.
 
 What a refusal means does not change: some are shown as a wait and tried again,
-others stay until a person acts (`retain_failed_dispatch`). The actor's handler
+others stay until a person acts (`retain_failed_dispatch`). The actor learns
+which it was from the same function, as `passes`, and stores that with the prompt
+that came back. Maintenance offers only one that `passes`, or that nothing
+refused: after a start above all. A lasting refusal, or one of an unknown kind,
+stays one after a restart. A person's send, the end of a turn or a change of the
+queue offers it again, as in the Hub. Until 2026-12-23 the drains did not match
+the Hub here: they offered every prompt that came back once in two seconds.
+Tests: `a_lasting_refusal_is_not_offered_again_by_itself`,
+`a_lasting_refusal_is_not_retried_but_a_person_can_send`, and both random
+comparisons. The actor's handler
 calls the same functions as `dispatch_one`, in the same order, so a new condition
 inside one of them holds for both. A new condition beside them does not, and
 that is what the fingerprints are for.
@@ -1201,8 +1455,12 @@ Each is dark: nothing outside tests calls it.
 
 1. State, rows and transitions of queue, drafts, turn and holds. The same random
    commands go to the Hub and to the actor, and both must show the same queue,
-   drafts, flight and dispatches. One difference is intended: a prompt that
-   comes back keeps its item ID, so an open editor stays with it.
+   drafts, flight and dispatches. Two differences are intended. A prompt that
+   comes back keeps its item ID, so an open editor stays with it. A client's
+   cancel of the row that is open in the editor closes that editor; the Hub
+   leaves it, and the queue then waits for an edit of a row that is gone. An
+   editor of any other row still holds the queue. Test:
+   `cancelling_the_edited_row_closes_only_its_own_editor`.
 2. Dispatch with its handler and a fake Machine. Crash tests before and after
    each step, and the `claude_safety` suite on the actor.
 3. Leases, notices, rounds, reservation; the fence with its triggers.

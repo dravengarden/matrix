@@ -724,6 +724,8 @@ impl Hub {
                 .iter()
                 .chain(&s.drafts)
                 .any(|m| m.cmid.as_deref() == Some(cmid))
+            || self.actor_queues(s, cmid)
+            || self.actor_parks(s, cmid)
             || s.dispatched_cmids
                 .iter()
                 .any(|seen| seen.cmid == cmid && seen.echoed)

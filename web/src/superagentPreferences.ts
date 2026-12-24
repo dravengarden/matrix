@@ -8,7 +8,7 @@ export interface PatternSource {
 export interface SuperagentProject {
   profile: string;
   coordinator: string;
-  preset: "astra-max" | "fable-max";
+  preset: "astra-6-3-medium" | "fable-max";
   mode: SuperagentMode;
   max_followups: number;
   learning: boolean;
