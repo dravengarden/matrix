@@ -1244,15 +1244,28 @@ Conditions for the tests and for the lane, decided on 2026-12-23:
    the superagent.
 6. A prompt that the worker returns after the Machine accepted it goes back to
    the actor, not into the Hub's queue. The worker's report is acknowledged only
-   after the actor's turn is stored, or not at all: then the worker gives it
-   again. If the turn had already ended for the actor, `CameBack` takes the text
-   once. Test: `a_prompt_returned_after_its_acceptance_goes_back_to_the_actor`.
+   after the actor's turn is stored. If that takes longer than a moment (250 ms,
+   once for each return), the output of this session stays with the Machine and
+   the session is paused, as when the ledger takes nothing. The connection stays,
+   and so do the other sessions on it. The Machine is asked for the return again
+   until the actor has stored it. Test:
+   `an_actor_that_cannot_be_read_stops_no_other_session_of_its_machine`. A pause
+   needs a session whose transcript is in the ledger, which the import asks for.
+   If the turn had already ended for the actor, `CameBack` takes the text once.
+   Test: `a_prompt_returned_after_its_acceptance_goes_back_to_the_actor`.
 7. A prompt of an earlier process belongs to the actor as well. The Hub makes no
    draft of its own from it; the actor keeps it as unconfirmed until there is
    evidence ("After a start"). The record of a prompt in flight names the actor's
    attempt, which identifies it exactly, also in the next process. Tests:
    `a_prompt_of_an_earlier_process_stays_with_the_actor`,
    `the_next_process_finds_that_a_prompt_arrived`.
+   A prompt that the Hub sent before the actor had the session has a record
+   without an attempt. When it comes back or leaves no trace, `Inherited` makes it
+   a draft of the actor, once, and never a prompt in the queue. Test:
+   `a_prompt_the_hub_sent_before_the_actor_had_the_session_becomes_a_draft`. The
+   import still refuses a session with such a record, and one with a command in
+   the transport of its Machine (Slice 4): the Hub's ways for a command that was
+   refused or not written before a disconnect do not know the actor.
 
 8. A turn that ends before its acceptance is heard frees the session. Test:
    `a_turn_that_ends_before_its_acceptance_is_heard_frees_the_session`.

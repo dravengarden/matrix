@@ -4,21 +4,26 @@
 use super::*;
 use crate::{
     actor_runtime::tests::{Backend, Executor},
+    server::claude_safety_tests::hub::{Gate, Transcripts},
     server::session_actor::{
         evidence::{Evidence, Sources},
         reports::Reports,
     },
     server::startup_tasks::lost_handoffs::LostHandoffs,
     session_rows as rows,
-    store::{parse_persisted_in_flight_state, persisted_in_flight_key},
+    store::{fixtures::TranscriptHome, parse_persisted_in_flight_state, persisted_in_flight_key},
 };
 
 type Told = Reports<Backend, Executor>;
 
-/// Nothing of the Machine is heard before the Hub knows its actors.
 async fn shown(directory: &Path, machine: &Machine) -> (Actors, Told) {
+    shown_with(directory, machine, &Gate::default()).await
+}
+
+/// Nothing of the Machine is heard before the Hub knows its actors.
+async fn shown_with(directory: &Path, machine: &Machine, gate: &Gate) -> (Actors, Told) {
     machine.hold_events(true);
-    let hub = HubController::start(directory, machine).await;
+    let hub = HubController::start_held(directory, machine, None, gate).await;
     let mut actors = Actors {
         host: home_of(directory, Some(hub.hub())).await,
         hub,
@@ -35,13 +40,41 @@ async fn shown(directory: &Path, machine: &Machine) -> (Actors, Told) {
     (actors, told)
 }
 
+/// Sessions whose transcript is in the ledger, as that of every actor will be.
+struct InLedger {
+    gate: Gate,
+    _home: TranscriptHome,
+}
+
+async fn in_ledger(directory: &Path, machine: &Machine, sessions: &[&str]) -> InLedger {
+    let hub = HubController::start(directory, machine).await;
+    for session in sessions {
+        hub.add_session_of(PROVIDER, session).await;
+    }
+    hub.end(End::Release).await;
+    let url = format!("sqlite://{}", directory.join("matrix.sqlite").display());
+    let store = crate::store::Store::connect(&url, directory.join("artifacts"));
+    let store = store.await.unwrap();
+    let home = TranscriptHome::new(&store).await;
+    for session in sessions {
+        home.take(&store, session, &[]).await;
+    }
+    let mut gate = Gate::default();
+    gate.transcripts = Some(Transcripts {
+        home: home.path(),
+        record: Arc::new(home.ledger.clone()),
+    });
+    InLedger { gate, _home: home }
+}
+
 fn listen(actors: &mut Actors, told: Told) {
     let stopped = actors.stop.subscribe();
     actors.tasks.push(tokio::spawn(told.run(stopped)));
 }
 
 async fn until(what: &str, mut done: impl FnMut() -> bool) {
-    for _ in 0..1_500 {
+    // The Machine is asked for events again after up to 30 s.
+    for _ in 0..3_000 {
         if done() {
             return;
         }
@@ -96,8 +129,9 @@ async fn a_prompt_returned_after_its_acceptance_goes_back_to_the_actor() {
     ] {
         let directory = tempfile::tempdir().unwrap();
         let machine = Machine::default();
-        let (mut actors, mut told) = shown(directory.path(), &machine).await;
-        actors.add_session("s").await;
+        let kept = in_ledger(directory.path(), &machine, &["s"]).await;
+        let (mut actors, mut told) = shown_with(directory.path(), &machine, &kept.gate).await;
+        begin(&actors.host, "s").await;
         give(&actors.host, "s", "client/a", &submit("a")).await;
         assert!(machine.wait_for(1).await, "{}", actors.hub.explain().await);
         actors.stage("s", Some(Stage::Delivered)).await;
@@ -119,7 +153,7 @@ async fn a_prompt_returned_after_its_acceptance_goes_back_to_the_actor() {
         if case == Return::Crash {
             drop(told);
             actors.end(End::Crash).await;
-            (actors, told) = shown(directory.path(), &machine).await;
+            (actors, told) = shown_with(directory.path(), &machine, &kept.gate).await;
             assert_eq!(records(&actors), [command.as_str()], "{case:?}");
         }
 
@@ -146,6 +180,10 @@ async fn a_prompt_returned_after_its_acceptance_goes_back_to_the_actor() {
         assert_eq!(text(&actors, &item.id).as_deref(), Some("a"));
         nothing_in_the_hub(&actors).await;
 
+        until("the session takes output again", || {
+            actors.hub.hub().history_unavailable("s").is_none()
+        })
+        .await;
         // It leaves once more, because it certainly did not arrive.
         machine.finish("s");
         let mut n = 0;
@@ -160,6 +198,171 @@ async fn a_prompt_returned_after_its_acceptance_goes_back_to_the_actor() {
         assert!(state(&actors.host, "s").queue.is_empty(), "{case:?}");
         actors.end(End::Release).await;
     }
+}
+
+/// Replace the state of the session's actor. Answers what was there.
+fn overwrite(directory: &Path, session: &str, state: &[u8]) -> Vec<u8> {
+    let db = crate::actor_ledger::Connection::open(directory.join("actors/home.sqlite3")).unwrap();
+    db.busy_timeout(Duration::from_secs(5)).unwrap();
+    let actor = format!("session:{session}");
+    let old = "SELECT state FROM actors WHERE actor=?1";
+    let old = db.query_row(old, [&actor], |row| row.get(0)).unwrap();
+    let new = "UPDATE actors SET state=?2 WHERE actor=?1";
+    assert_eq!(db.execute(new, (&actor, state)).unwrap(), 1);
+    old
+}
+
+/// Its worker repeats the return again and again. The other sessions of the
+/// Machine hear nothing of it, and their connection stays.
+#[tokio::test]
+async fn an_actor_that_cannot_be_read_stops_no_other_session_of_its_machine() {
+    for from_the_start in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let machine = Machine::default();
+        let kept = in_ledger(directory.path(), &machine, &["s", "other"]).await;
+        let (mut actors, told) = shown_with(directory.path(), &machine, &kept.gate).await;
+        listen(&mut actors, told);
+        begin(&actors.host, "s").await;
+        give(&actors.host, "s", "client/a", &submit("a")).await;
+        actors.stage("s", Some(Stage::Delivered)).await;
+        actors.hub.submit("other", "x", "x").await;
+        assert!(machine.wait_for(2).await, "{}", actors.hub.explain().await);
+        until("everything is heard", || {
+            machine.unread("s") + machine.unread("other") == 0
+        })
+        .await;
+        let command = records(&actors).pop().expect("the prompt has a record");
+
+        let good = overwrite(directory.path(), "s", b"no state");
+        if from_the_start {
+            actors.end(End::Crash).await;
+            let told;
+            (actors, told) = shown_with(directory.path(), &machine, &kept.gate).await;
+            listen(&mut actors, told);
+        }
+        let connections = machine.connections();
+        let asked = |session: &str| machine.replays().iter().filter(|id| *id == session).count();
+        machine.return_prompt("s", &command, "a", "a");
+        machine.say("s", "later", "after the return");
+        for round in 0..3 {
+            until("the return is asked for again", || asked("s") >= round).await;
+            let began = tokio::time::Instant::now();
+            machine.say("other", &format!("m{round}"), "from the other one");
+            until("the other one is heard", || machine.unread("other") == 0).await;
+            assert!(began.elapsed() < Duration::from_secs(5), "{round}");
+        }
+        assert_eq!(machine.unread("s"), 2, "acknowledged too early");
+        assert_eq!(records(&actors), [command.as_str()]);
+        assert!(actors.hub.hub().history_unavailable("s").is_some());
+        assert_eq!(asked("other"), 0);
+
+        overwrite(directory.path(), "s", &good);
+        until("the return is settled", || machine.unread("s") == 0).await;
+        assert_eq!(machine.connections(), connections, "{from_the_start}");
+        assert_eq!(records(&actors), [""; 0]);
+        let after = state(&actors.host, "s");
+        assert_eq!((after.queue.len(), after.drafts.len()), (1, 0));
+        assert_eq!(text(&actors, &after.queue[0].id).as_deref(), Some("a"));
+        nothing_in_the_hub(&actors).await;
+        assert_eq!(machine.settled().await.len(), 2, "sent again");
+        actors.end(End::Release).await;
+    }
+}
+
+/// How the Controller learns that a prompt of the Hub did not arrive.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Before {
+    /// The worker returns it, and once more because nobody hears that the
+    /// return was taken.
+    Returned,
+    /// The next process finds no trace.
+    Lost,
+}
+
+/// The Hub sent it, and then the session moved, although its record was open.
+#[tokio::test]
+async fn a_prompt_the_hub_sent_before_the_actor_had_the_session_becomes_a_draft() {
+    for case in [Before::Returned, Before::Lost] {
+        let directory = tempfile::tempdir().unwrap();
+        let machine = Machine::default();
+        let kept = in_ledger(directory.path(), &machine, &["s"]).await;
+        let (mut actors, told) = shown_with(directory.path(), &machine, &kept.gate).await;
+        listen(&mut actors, told);
+        actors.hub.submit("s", "a", "a").await;
+        assert!(machine.wait_for(1).await, "{}", actors.hub.explain().await);
+        until("everything is heard", || machine.unread("s") == 0).await;
+        let command = records(&actors).pop().expect("the prompt has a record");
+        begin(&actors.host, "s").await;
+        assert!(actors.hub.hub().is_actor_session("s"));
+        match case {
+            Before::Returned => {
+                machine.lose_acks(true);
+                machine.return_prompt("s", &command, "a", "a");
+                until("the return is acknowledged in vain", || {
+                    machine.lost_acks("s") > 0
+                })
+                .await;
+                machine.lose_acks(false);
+                actors.hub.reconnect(&machine).await;
+                until("the return is settled", || machine.unread("s") == 0).await;
+                assert!(!actors.hub.hub().session_has_in_flight_prompt("s"));
+            }
+            Before::Lost => {
+                actors.end(End::Crash).await;
+                machine.lose_workers();
+                let told;
+                (actors, told) = shown_with(directory.path(), &machine, &kept.gate).await;
+                listen(&mut actors, told);
+                settle(&actors).await;
+            }
+        }
+        let after = state(&actors.host, "s");
+        assert_eq!((after.queue.len(), after.drafts.len()), (0, 1), "{case:?}");
+        let draft = &after.drafts[0];
+        assert_eq!(
+            (draft.cmid.as_deref(), draft.kind),
+            (Some("a"), Kind::Recovery)
+        );
+        assert_eq!(text(&actors, &draft.id).as_deref(), Some("a"));
+        assert_eq!(records(&actors), [""; 0], "{case:?}");
+        nothing_in_the_hub(&actors).await;
+        give(&actors.host, "s", "client/again", &drain()).await;
+        settle(&actors).await;
+        assert_eq!(machine.settled().await.len(), 1, "{case:?}: sent again");
+        assert_eq!(state(&actors.host, "s").drafts.len(), 1, "{case:?}");
+        actors.end(End::Release).await;
+    }
+}
+
+/// The echo of the prompt may be in the output that the Machine still has.
+#[tokio::test]
+async fn an_open_prompt_waits_for_the_output_that_the_machine_keeps() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let kept = in_ledger(directory.path(), &machine, &["s"]).await;
+    let (mut actors, told) = shown_with(directory.path(), &machine, &kept.gate).await;
+    listen(&mut actors, told);
+    begin(&actors.host, "s").await;
+    give(&actors.host, "s", "client/a", &submit("a")).await;
+    actors.stage("s", Some(Stage::Delivered)).await;
+    until("everything is heard", || machine.unread("s") == 0).await;
+    actors.end(End::Crash).await;
+    machine.lose_workers();
+    let (mut actors, told) = shown_with(directory.path(), &machine, &kept.gate).await;
+    listen(&mut actors, told);
+    let hub = actors.hub.hub();
+    let prefix = crate::model::settings_keys::SESSION_OUTPUT_PAUSE_PREFIX;
+    hub.set_setting(format!("{prefix}s"), json!({"worker-0": 99}));
+    hub.restore_pause("s");
+    assert!(hub.output_is_paused("s"));
+    let before = (state(&actors.host, "s"), records(&actors));
+    let mut evidence = Evidence::default();
+    for _ in 0..20 {
+        assert!(look(&actors, &mut evidence).await, "nothing is decided");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!((state(&actors.host, "s"), records(&actors)), before);
+    actors.end(End::Release).await;
 }
 
 /// Whether anything is left to decide, for the Hub's prompts and the actors'.

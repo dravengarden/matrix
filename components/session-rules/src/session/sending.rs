@@ -655,6 +655,33 @@ impl Turn<'_> {
         Ok(())
     }
 
+    /// See [`super::Command::Inherited`].
+    pub(super) fn inherited(&mut self, new: New, origin: Option<Origin>) {
+        let held = |items: &[Item]| position(items, &new.id).is_some();
+        let known = (new.cmid.as_ref()).is_some_and(|cmid| self.accepted(cmid));
+        if known || held(&self.s.drafts) || held(&self.s.queue) {
+            let cmid = new.cmid.unwrap_or(new.id);
+            self.events.push(Event::Duplicate { cmid });
+            return;
+        }
+        // The superagent never repeats one.
+        if new.kind == Kind::Supervised {
+            return;
+        }
+        self.put(&new.id);
+        let id = new.id.clone();
+        self.s.drafts.push(Item {
+            id: new.id,
+            cmid: new.cmid,
+            kind: Kind::Recovery,
+            origin,
+            by: None,
+            schedule: None,
+            request: None,
+        });
+        self.events.push(Event::Parked { id });
+    }
+
     /// The turn is over, so its prompt needs no copy any more.
     fn forget_sent(&mut self) {
         // An unconfirmed prompt stays: an end may be that of an earlier turn.

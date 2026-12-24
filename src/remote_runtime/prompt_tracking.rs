@@ -29,8 +29,6 @@ use crate::store::{
 use super::Shared;
 
 const MAX_IN_FLIGHT_PROMPTS: usize = 2048;
-/// For the ledger of the session actors. The worker repeats a return.
-const ACTOR_PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct InFlightPrompt {
@@ -648,7 +646,7 @@ pub(super) async fn settle_undelivered_prompt(
             return Ok(());
         }
         let expected_in_flight_epoch = tracked.matching_dispatch_epoch(shared.hub.boot_id());
-        if tracked.actor_attempt.is_some() {
+        if tracked.actor_attempt.is_some() || shared.hub.is_actor_session(&pending.session_id) {
             return settle_return_of_actor(shared, pending, tracked, expected_in_flight_epoch)
                 .await;
         }
@@ -672,7 +670,8 @@ pub(super) async fn settle_undelivered_prompt(
 }
 
 /// The same for a prompt that the session's actor sent: it goes back there, and
-/// nothing of it into the Hub's queue. Until the actor has stored the return,
+/// nothing of it into the Hub's queue. One that the Hub sent before the actor had
+/// the session becomes a draft of the actor. Until the actor has stored the return,
 /// the record stays and the worker hears no acknowledgement, so it repeats the
 /// return, also to the next process. The actor knows one that it has.
 async fn settle_return_of_actor(
@@ -682,6 +681,8 @@ async fn settle_return_of_actor(
     epoch: Option<u64>,
 ) -> Result<()> {
     let session = pending.session_id;
+    let (hub, command) = (&shared.hub, &pending.command_id);
+    let sent_by_hub = tracked.actor_attempt.is_none();
     let returned = crate::core::ActorEvidence {
         attempt: tracked.actor_attempt.unwrap_or_default(),
         cmid: tracked.cmid,
@@ -689,10 +690,15 @@ async fn settle_return_of_actor(
         origin: tracked.origin,
         initiator: tracked.initiator,
     };
-    let stored = (shared.hub).return_to_actor(&session, returned, epoch, &pending.error);
-    let stored = tokio::time::timeout(ACTOR_PATIENCE, stored).await;
+    let give = || {
+        if sent_by_hub {
+            hub.leave_to_actor(&session, command, &returned, epoch)
+        } else {
+            hub.return_to_actor(&session, returned, epoch, &pending.error)
+        }
+    };
     anyhow::ensure!(
-        matches!(stored, Ok(Ok(()))),
+        hub.is_return_stored(&session, command, give).await,
         "the actor of {session} has not stored a returned prompt"
     );
     retire_command(shared, &session, &pending.command_id);

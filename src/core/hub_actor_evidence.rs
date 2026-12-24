@@ -3,6 +3,8 @@
 //! of an uncertain one, and what a process that ended has left open. All of it
 //! is a report to the actor. None makes a row or a draft of the Hub, and none
 //! sends a prompt by itself.
+use std::time::Duration;
+
 use tokio::sync::oneshot;
 
 use super::{
@@ -13,6 +15,9 @@ use crate::{
     matrix_session_rules::session::{Command, Kind, New, Origin, Stage, Text},
     prompt_origin::DeliveryOrigin,
 };
+
+/// For the ledger to store a returned prompt.
+const RETURN_PATIENCE: Duration = Duration::from_millis(250);
 
 /// An attempt that ended for the Hub, as far as a late word needs it.
 pub(super) struct Attempt {
@@ -252,6 +257,71 @@ impl Hub {
             },
         );
         heard
+    }
+
+    /// A prompt that the Hub sent before the actor had the session came back, or
+    /// left no trace. Its text becomes a draft of the actor and is not sent. The
+    /// receiver hears when the actor has stored it, or has it already.
+    pub(crate) fn leave_to_actor(
+        &self,
+        session_id: &str,
+        command_id: &str,
+        prompt: &ActorEvidence,
+        epoch: Option<u64>,
+    ) -> oneshot::Receiver<()> {
+        let (stored, heard) = oneshot::channel();
+        let mut late = self.late(session_id, prompt, 0, true);
+        if let Command::CameBack {
+            mut new, origin, ..
+        } = late.rule.clone()
+        {
+            new.id = format!("hub/{command_id}");
+            late.rule = Command::Inherited { new, origin };
+        }
+        let mut sessions = self.inner.sessions.lock();
+        if let (Some(s), Some(epoch), Some(cmid)) =
+            (sessions.get_mut(session_id), epoch, &prompt.cmid)
+        {
+            self.free_after_return(s, epoch, cmid);
+        }
+        self.report_to_actor(ActorReport {
+            session: session_id.to_owned(),
+            rule: late.rule.clone(),
+            generation: None,
+            quiet: true,
+            late: Some(Box::new(late)),
+            stored: Some(stored),
+        });
+        heard
+    }
+
+    /// Whether the actor has stored what `give` tells it about a returned
+    /// prompt. The Machine's connection waits for the answer, with every session
+    /// on it, so it waits for a moment only, and not at all when the worker
+    /// repeats a return that the actor still has to store.
+    pub(crate) async fn is_return_stored(
+        &self,
+        session_id: &str,
+        command_id: &str,
+        give: impl FnOnce() -> oneshot::Receiver<()>,
+    ) -> bool {
+        let key = (session_id.to_owned(), command_id.to_owned());
+        let open = self.inner.actor_sessions.lock().returns.remove(&key);
+        let (mut heard, patience) = match open {
+            Some(heard) => (heard, Duration::ZERO),
+            None => (give(), RETURN_PATIENCE),
+        };
+        match tokio::time::timeout(patience, &mut heard).await {
+            // Without an answer nobody will store it, so it is given again.
+            Ok(answer) => answer.is_ok(),
+            Err(_) => {
+                let mut actors = self.inner.actor_sessions.lock();
+                if actors.views.contains_key(session_id) {
+                    actors.returns.insert(key, heard);
+                }
+                false
+            }
+        }
     }
 
     fn late(&self, session_id: &str, prompt: &ActorEvidence, epoch: u64, parked: bool) -> Late {

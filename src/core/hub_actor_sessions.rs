@@ -90,6 +90,9 @@ pub(super) struct ActorSessions {
     pub(super) slots: HashMap<String, (u64, Option<u64>)>,
     /// The last prompt that each actor sent through this process.
     pub(super) last: HashMap<String, hub_actor_evidence::Attempt>,
+    /// Returned prompts that their actors have not stored yet, by session and
+    /// command.
+    pub(super) returns: HashMap<(String, String), oneshot::Receiver<()>>,
 }
 
 /// What the Controller sees when an actor decides.
@@ -152,6 +155,9 @@ impl Hub {
         actors.views.remove(session_id);
         actors.slots.remove(session_id);
         actors.last.remove(session_id);
+        actors
+            .returns
+            .retain(|(session, _), _| session != session_id);
     }
 
     #[must_use]

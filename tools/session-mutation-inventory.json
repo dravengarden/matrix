@@ -2295,7 +2295,7 @@
   "src/core/hub_actor_evidence.rs": {
     "call:remove_pending_echo": 1,
     "call:settle_flight": 1,
-    "ordering:sessions": 2
+    "ordering:sessions": 3
   },
   "src/core/hub_actor_prompt.rs": {
     "call:note_attempt": 1,

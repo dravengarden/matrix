@@ -363,6 +363,12 @@ pub enum Command {
         /// Nobody can tell whether the agent has it: only a person sends it.
         parked: bool,
     },
+    /// A prompt that the Hub sent before the actor had the session, and that
+    /// came back or left no trace. It becomes a draft that only a person sends.
+    Inherited {
+        new: New,
+        origin: Option<Origin>,
+    },
     TurnStarted {
         turn: String,
     },
@@ -639,6 +645,10 @@ impl Turn<'_> {
                 by,
                 parked,
             } => self.came_back(epoch, new, origin, by, parked),
+            Command::Inherited { new, origin } => {
+                self.inherited(new, origin);
+                Ok(())
+            }
             Command::TurnStarted { turn } => self.turn_started(turn),
             Command::TurnEnded { turn, normal } => self.turn_ended(turn, normal),
             Command::StatusChanged {

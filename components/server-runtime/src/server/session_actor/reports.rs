@@ -155,7 +155,7 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Reports<B, E> {
             stored,
             command: None,
         };
-        if matches!(report.rule, Rule::CameBack { .. }) {
+        if matches!(report.rule, Rule::CameBack { .. } | Rule::Inherited { .. }) {
             report.fall_back();
         }
         let backlog = self.waiting.entry(session).or_default();

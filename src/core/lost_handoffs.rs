@@ -123,9 +123,11 @@ impl Hub {
     }
 
     /// The transcript has nothing of this prompt of an actor. The receiver
-    /// hears when the actor has stored it as a draft, or knows better.
+    /// hears when the actor has stored it as a draft, or knows better. It may
+    /// also be one that the Hub sent before the actor had the session.
     pub fn park_actor_handoff(&self, lost: &LostHandoff) -> tokio::sync::oneshot::Receiver<()> {
         let handoff = &lost.handoff;
+        let sent_by_hub = handoff.actor_attempt.is_none();
         let prompt = super::ActorEvidence {
             attempt: handoff.actor_attempt.clone().unwrap_or_default(),
             cmid: Some(handoff.cmid.clone()),
@@ -133,6 +135,9 @@ impl Hub {
             origin: handoff.origin.clone(),
             initiator: handoff.initiator.clone(),
         };
+        if sent_by_hub {
+            return self.leave_to_actor(&lost.session.id, &lost.command_id, &prompt, None);
+        }
         self.park_with_actor(&lost.session.id, &prompt)
     }
 

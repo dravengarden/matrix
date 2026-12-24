@@ -1005,3 +1005,31 @@ fn a_delivered_prompt_without_a_trace_becomes_a_draft() {
     let draft = &parked.state.drafts[0];
     assert_eq!((draft.id.as_str(), draft.kind), ("a", Kind::Recovery));
 }
+
+/// Nobody knows any more whether it arrived.
+#[test]
+fn a_prompt_that_the_hub_sent_before_becomes_a_draft_once() {
+    let take = |id: &str, kind: Kind| Command::Inherited {
+        new: New { kind, ..new(id) },
+        origin: Some(Origin::Owner),
+    };
+    let state = after([submit("a"), submit("b")]);
+    let out = decide(&state, take("hub/1", Kind::Timer)).unwrap();
+    assert_eq!((sends(&out), out.state.queue.len()), (0, 1));
+    assert_eq!(out.state.sent, state.sent, "the open prompt stays");
+    let draft = &out.state.drafts[0];
+    assert_eq!((draft.id.as_str(), draft.kind), ("hub/1", Kind::Recovery));
+    let again = decide(&out.state, take("hub/1", Kind::Timer)).unwrap();
+    assert_eq!((again.state, again.effects.len()), (out.state, 0));
+    let without_id = |id: &str| Command::Inherited {
+        new: New {
+            cmid: None,
+            ..new(id)
+        },
+        origin: None,
+    };
+    let twice = after([without_id("hub/2"), without_id("hub/2")]);
+    assert_eq!(twice.drafts.len(), 1);
+    let supervised = decide(&state, take("hub/3", Kind::Supervised)).unwrap();
+    assert!(supervised.state.drafts.is_empty());
+}

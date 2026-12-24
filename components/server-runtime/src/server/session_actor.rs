@@ -288,6 +288,13 @@ impl RustActor for SessionActor {
                     known.messages.extend(taken.then(|| cmid.clone()));
                 }
             }
+            Rule::Inherited { new, .. } => {
+                if let Some(cmid) = &new.cmid {
+                    let taken = rows::command(db, id, ClientId::Message(cmid))?.is_some()
+                        || rows::used(db, id, cmid, Use::Ever)?;
+                    known.messages.extend(taken.then(|| cmid.clone()));
+                }
+            }
             // The draft's own ID is in the state, which is not at hand here.
             Rule::SendDraft { .. } | Rule::SendAllDrafts { .. } => {
                 known.messages = rows::all_used(db, id)?;
@@ -363,6 +370,8 @@ impl RustActor for SessionActor {
                 ensure!(!old, Refused(Refusal::NotCurrent));
                 let message = match &rule {
                     Rule::Submit { new, .. } if !again => new.cmid.clone(),
+                    // So that its record, if it is still there, is a repeat.
+                    Rule::Inherited { new, .. } => new.cmid.clone(),
                     Rule::SendDraft { cmid, .. } => cmid.clone(),
                     _ => None,
                 };
@@ -616,6 +625,7 @@ impl Turn<'_> {
             Rule::NoTrace { .. } => rows::Stage::Parked,
             _ => rows::Stage::Ended,
         };
+        let inherited = matches!(input.command, Rule::Inherited { .. });
         // One that came back late has its text with it.
         let late = match &input.command {
             Rule::CameBack { epoch, parked, .. } => Some((
@@ -640,7 +650,9 @@ impl Turn<'_> {
             match effect {
                 Effect::Put { id } => {
                     ensure!(
-                        late.is_some() || encoded.len() <= snapshot::MAX_BYTES - RESERVED_BYTES,
+                        late.is_some()
+                            || inherited
+                            || encoded.len() <= snapshot::MAX_BYTES - RESERVED_BYTES,
                         "the session has too many prompts and drafts"
                     );
                     let json = text.take().context("the command has no text")?;
