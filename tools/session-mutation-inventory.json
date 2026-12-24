@@ -160,7 +160,8 @@
   },
   "components/server-agent-api/src/server/agent_api/actions.rs": {
     "call:mutate_draft_document_with_options": 1,
-    "call:sync_value": 1
+    "call:sync_value": 1,
+    "ordering:folders": 1
   },
   "components/server-agent-api/src/server/agent_api/code_reads/diagnostics.rs": {
     "call:observe_language_server_trust": 1
@@ -617,7 +618,8 @@
   "components/server-runtime/src/server/draft_documents.rs": {
     "call:mutate_draft_document_with_options": 1,
     "call:remove_draft_if_unchanged": 1,
-    "call:sync_value": 1
+    "call:sync_value": 1,
+    "ordering:folders": 1
   },
   "components/server-runtime/src/server/draft_documents/folder_trash_routes.rs": {
     "call:begin_folder_tx": 2,
@@ -691,7 +693,11 @@
     "call:delete_drafts": 1,
     "call:set_order": 1,
     "call:settle_library": 1,
-    "ordering:folders": 7
+    "ordering:folders": 10
+  },
+  "components/server-runtime/src/server/library/moves.rs": {
+    "call:commit_durable_draft_transfer": 1,
+    "call:update_pending": 1
   },
   "components/server-runtime/src/server/library/removals.rs": {
     "ordering:folders": 2
@@ -1381,6 +1387,7 @@
     "setting:SESSION_SWARM_POLICY_PREFIX": 3,
     "setting:SESSION_TOOLS_PREFIX": 3,
     "setting:SESSION_TRASHED_WITH_PREFIX": 3,
+    "setting:SESSION_TRASH_KEPT_PREFIX": 3,
     "setting:SESSION_TRIGGER_PREFIX": 3,
     "setting:SESSION_TURN_BUDGET_PREFIX": 3,
     "setting:SESSION_TURN_GRANTS_PREFIX": 3,
@@ -1473,7 +1480,7 @@
   "components/store/src/store/agents/replacement.rs": {
     "call:commit_catalog_owing": 1,
     "call:insert_private_tx": 1,
-    "call:replace_agent_noted": 1,
+    "call:replace_agent_noted": 2,
     "sql:update:provider_account_registries": 2,
     "sql:update:session_folders": 1
   },
@@ -1576,6 +1583,11 @@
   "components/store/src/store/draft_documents/atomic_transfers/answers.rs": {
     "sql:insert_into:session_draft_transfers": 1
   },
+  "components/store/src/store/draft_documents/sides.rs": {
+    "call:mutate_draft": 1,
+    "call:purge_trashed_drafts_with_restore_receipt": 1,
+    "ordering:folders": 1
+  },
   "components/store/src/store/draft_documents/trash.rs": {
     "call:purge_trashed_drafts_with_restore_receipt": 1,
     "sql:delete_from:draft_document_history": 2,
@@ -1667,14 +1679,21 @@
   },
   "components/store/src/store/ledger_place.rs": {
     "call:move_together": 1,
+    "call:set_mark": 4,
     "call:set_moved_mark": 6,
     "call:write_main": 1
+  },
+  "components/store/src/store/library/agent_folders.rs": {
+    "call:finish_agent_change": 2
   },
   "components/store/src/store/library/agents.rs": {
     "ordering:folders": 1
   },
   "components/store/src/store/library/documents.rs": {
     "ordering:folders": 5
+  },
+  "components/store/src/store/library/documents/draft_folders.rs": {
+    "ordering:folders": 4
   },
   "components/store/src/store/library/documents/transfers.rs": {
     "ordering:folders": 1
@@ -1704,6 +1723,16 @@
   "components/store/src/store/library/import.rs": {
     "ordering:folders": 2
   },
+  "components/store/src/store/library/marks.rs": {
+    "call:settle_trash_moves": 1
+  },
+  "components/store/src/store/library/moves.rs": {
+    "call:release_move": 3,
+    "call:release_sessions": 1,
+    "call:reserve_sessions": 1,
+    "call:settle_reserved_sessions": 1,
+    "ordering:folders": 1
+  },
   "components/store/src/store/library/place.rs": {
     "call:clear_orders_mark": 2,
     "call:move_library_as": 2,
@@ -1720,6 +1749,14 @@
   "components/store/src/store/library/rows.rs": {
     "ordering:folders": 1,
     "ordering:sessions": 1
+  },
+  "components/store/src/store/library/side.rs": {
+    "call:move_contents_as": 2,
+    "call:remove_fence": 2,
+    "call:replace_session_folders": 1,
+    "call:set_mark": 5,
+    "call:update_session_placement": 1,
+    "ordering:folders": 2
   },
   "components/store/src/store/library/trash.rs": {
     "call:release_sessions": 1,
@@ -2131,15 +2168,24 @@
   },
   "components/store/src/store/session_trash.rs": {
     "call:set_sessions_trashed": 2,
+    "call:trash_beside_library": 1,
     "call:trash_idle_sessions": 2,
     "call:trash_idle_sessions_checked": 1,
     "call:trash_idle_sessions_with_cascade": 1,
     "call:write_trash_state": 2,
     "setting:SESSION_TRASHED_WITH_PREFIX": 1,
-    "sql:delete_from:settings": 1,
+    "setting:SESSION_TRASH_KEPT_PREFIX": 1,
+    "sql:delete_from:settings": 2,
     "sql:insert_into:settings": 1,
     "sql:update:session_folders": 1,
     "sql:update:sessions": 2
+  },
+  "components/store/src/store/session_trash/marks.rs": {
+    "call:write_trash_state": 1,
+    "setting:SESSION_TRASHED_WITH_PREFIX": 1,
+    "setting:SESSION_TRASH_KEPT_PREFIX": 1,
+    "sql:delete_from:settings": 1,
+    "sql:insert_into:settings": 1
   },
   "components/store/src/store/session_trash/reservations.rs": {
     "call:release_sessions": 2,
@@ -2840,6 +2886,7 @@
     "setting:SESSION_SPAWNED_FROM_PREFIX": 1,
     "setting:SESSION_SUBAGENT_PARENT_PREFIX": 1,
     "setting:SESSION_TRASHED_WITH_PREFIX": 1,
+    "setting:SESSION_TRASH_KEPT_PREFIX": 1,
     "store_write:AppendEvent": 3,
     "store_write:Barrier": 1,
     "store_write:ClearAgentSession": 1,
@@ -2963,7 +3010,8 @@
     "setting:SESSION_CREATED_BY_PREFIX": 1,
     "setting:SESSION_SIDEBAR_DETACHED_PREFIX": 2,
     "setting:SESSION_SPAWNED_FROM_PREFIX": 1,
-    "setting:SESSION_TRASHED_WITH_PREFIX": 1
+    "setting:SESSION_TRASHED_WITH_PREFIX": 1,
+    "setting:SESSION_TRASH_KEPT_PREFIX": 1
   },
   "src/core/session_residency.rs": {
     "call:arm_restored_dispatches": 1,
@@ -2988,12 +3036,14 @@
     "call:settle_trash": 4,
     "call:sync_broadcast": 3,
     "call:sync_emit": 2,
+    "call:trash_deletion_allowed": 2,
     "call:trash_standing": 1,
     "call:trash_state": 6,
     "ordering:folders": 15,
-    "ordering:sessions": 11,
+    "ordering:sessions": 12,
     "ordering:settings": 2,
     "setting:SESSION_TRASHED_WITH_PREFIX": 2,
+    "setting:SESSION_TRASH_KEPT_PREFIX": 1,
     "store_write:ReplaceSessionFolders": 1,
     "store_write:SetSessionsTrashed": 1,
     "store_write:UpdateSessionPlacement": 1
@@ -3060,6 +3110,9 @@
   "src/portolan/mirror/operations.rs": {
     "call:trash_retention_days": 1,
     "call:update_preferences_as": 1
+  },
+  "src/project_placement/home.rs": {
+    "call:set_mark": 5
   },
   "src/remote_runtime.rs": {
     "call:clear_recoverable_live_workers_for_machine": 1,

@@ -157,3 +157,49 @@ async fn a_session_that_can_be_read_again_is_not_given_up() {
     .await;
     assert_eq!(scene.notes().await, ["transcript_ledger:session:moved"]);
 }
+
+/// Only one of two backups had it in the Trash. That it is broken as well, and
+/// that its owner confirms the loss, does not lead to a deletion.
+#[tokio::test]
+async fn a_broken_session_that_is_kept_stays_until_it_is_restored() {
+    let mut scene = Scene::new().await;
+    let (owner, moved) = (owner(), [MOVED.to_owned()]);
+    let trash = session_trash::trash(scene.controller.state(), &owner, &[], &moved);
+    trash.await.unwrap();
+    let hub = scene.controller.hub();
+    let at_ms = hub.session_info(MOVED).unwrap().meta.trashed_at_ms;
+    let kept = "session_trash_kept:moved";
+    hub.set_setting(kept.into(), serde_json::json!({"trashed_at_ms": at_ms}));
+    until("the mark is stored", async || {
+        let marks = "SELECT key FROM settings WHERE key LIKE 'session_trash_kept:%'";
+        scene.controller.store().texts(marks).await == [kept]
+    })
+    .await;
+    let before = scene.sent().await;
+    scene.ledger("DELETE FROM core_transcript_sessions WHERE session_id='moved'");
+    scene = scene.crash().await;
+    let (hub, state) = (scene.controller.hub(), scene.controller.state());
+    assert!(hub.history_unavailable(MOVED).is_some());
+    assert!(hub.session_info(MOVED).unwrap().meta.trash_kept);
+
+    let marks = ["transcript_ledger:session:moved"];
+    for _ in 0..2 {
+        let refused = scene.delete().await.unwrap_err();
+        assert!(
+            refused.ends_with("Restore it first, then delete it."),
+            "{refused}"
+        );
+        // The confirmation is taken back, so that no later deletion uses it.
+        assert_eq!(scene.notes().await, marks);
+    }
+    let years = chrono::Utc::now().timestamp_millis() + 100_000_000_000;
+    session_trash::retention_pass(state, years).await;
+    assert!(hub.session_is_trashed(MOVED));
+    assert_eq!(scene.deleted().await, Vec::<String>::new());
+
+    let folders = crate::session_folders::FolderActor::local();
+    hub.restore_items(&folders, &[], &moved).unwrap();
+    assert!(!hub.session_info(MOVED).unwrap().meta.trash_kept);
+    scene.delete().await.unwrap();
+    scene.goes_for_good(before).await;
+}

@@ -1,7 +1,6 @@
 //! Drafts that the library moves between the Trash and a session that is still
 //! in the Hub. The Session actor follows the same rule
-//! ([`transfer`](crate::matrix_session_rules::transfer)). Nothing starts a
-//! transfer yet.
+//! ([`transfer`](crate::matrix_session_rules::transfer)).
 //!
 //! The session answers in one transaction of the main Store, under the ID of the
 //! transfer. A draft that came back stays held until the library has ended the
@@ -12,7 +11,7 @@ use anyhow::{Context as _, Result, bail};
 
 use super::{super::draft_documents::schedule_exact_eq, HomeAdmissionHttpService, commands};
 use crate::{
-    core::Hub,
+    core::{Hub, PendingDraftTransferCommit},
     matrix_session_rules::{
         Now, Rules as _,
         transfer::{Answer, Command, Direction, Effect, Move, Record, Row, Transfer},
@@ -22,12 +21,12 @@ use crate::{
     store::{
         Store,
         draft_documents::{Answered, Known},
-        library::{documents, rows},
+        library::{documents, rows, side::HomeLibrary},
     },
 };
 
 /// The queue and the drafts of a session.
-type Lists = (Vec<QueuedMessage>, Vec<QueuedMessage>);
+pub(super) type Lists = (Vec<QueuedMessage>, Vec<QueuedMessage>);
 
 /// A draft on its way back into its session.
 pub struct Restored {
@@ -184,6 +183,28 @@ async fn to_the_end<T: Send + 'static>(
         .context("a draft transfer broke off")?
 }
 
+/// Let the session answer a move that the Hub has staged, and do the same in the
+/// Hub. A draft that comes back is held.
+pub(super) async fn decided(
+    (hub, store, session): (&Hub, &Store, &str),
+    transfer: &str,
+    command: Command,
+    lists: Lists,
+    commit: &mut PendingDraftTransferCommit,
+) -> Record {
+    let answered = answer(store, session, transfer, command, Some(lists)).await;
+    let record = certain(store, session, transfer, answered).await;
+    if record.answer == Answer::Moved {
+        if record.holds().is_some() {
+            commit.hold();
+        }
+        hub.commit_durable_draft_transfer(commit);
+    } else {
+        hub.abort_durable_draft_transfer(commit);
+    }
+    record
+}
+
 /// Put a draft of the Trash back into its session, and hold it there. A repeat
 /// gives the first answer.
 ///
@@ -224,16 +245,8 @@ pub async fn take(
         let there = |row: &QueuedMessage| row.id != id && key(row) == it.draft;
         let there = lists.0.iter().chain(&lists.1).any(there);
         let row = if there { Row::Present } else { Row::Absent };
-        let command = moving(it, row);
-        let answered = answer(&store, &session, &transfer, command, Some(lists)).await;
-        let record = certain(&store, &session, &transfer, answered).await;
-        if record.answer == Answer::Moved {
-            commit.hold();
-            hub.commit_durable_draft_transfer(&mut commit);
-        } else {
-            hub.abort_durable_draft_transfer(&mut commit);
-        }
-        Ok(record)
+        let place = (&hub, &store, session.as_str());
+        Ok(decided(place, &transfer, moving(it, row), lists, &mut commit).await)
     })
     .await
 }
@@ -302,15 +315,8 @@ pub async fn give(
         flushed(&hub).await?;
         let lists = hub.snapshot_for_staged_transfer(&commit);
         let lists = lists.map_err(anyhow::Error::msg)?;
-        let command = moving(it, row);
-        let answered = answer(&store, &session, &transfer, command, Some(lists)).await;
-        let record = certain(&store, &session, &transfer, answered).await;
-        if record.answer == Answer::Moved {
-            hub.commit_durable_draft_transfer(&mut commit);
-        } else {
-            hub.abort_durable_draft_transfer(&mut commit);
-        }
-        Ok(record)
+        let place = (&hub, &store, session.as_str());
+        Ok(decided(place, &transfer, moving(it, row), lists, &mut commit).await)
     })
     .await
 }
@@ -404,7 +410,28 @@ pub async fn hold_open(store: &Store, hub: &Hub) -> Result<()> {
 pub async fn settle(hub: &Hub, store: &Store, home: &Arc<HomeAdmissionHttpService>) -> Result<()> {
     let ledger = home.ledger().await.context("the Home has no ledger")?;
     let library = commands(home);
-    for left in ledger.read(documents::transfers)? {
+    let left = ledger.read(documents::transfers)?;
+    settle_these(hub, store, left, None, |end| library.command(end)).await
+}
+
+/// The same for one session. The caller has its lock, so none of its moves runs.
+pub(super) async fn settle_session(
+    (hub, store, session): (&Hub, &Store, &str),
+    home: &Arc<HomeLibrary>,
+) -> Result<()> {
+    let mut left = home.read(documents::transfers).await?;
+    left.retain(|transfer| transfer.session == session);
+    settle_these(hub, store, left, Some(session), |end| home.command(end)).await
+}
+
+async fn settle_these<F: Future<Output = Result<rows::Reply>>>(
+    hub: &Hub,
+    store: &Store,
+    left: Vec<documents::Transfer>,
+    only: Option<&str>,
+    library: impl Fn(rows::Command) -> F,
+) -> Result<()> {
+    for left in left {
         let answered = async {
             held(store, &left.session).await?;
             ask(store, &left.session, &left.id).await
@@ -418,9 +445,14 @@ pub async fn settle(hub: &Hub, store: &Store, home: &Arc<HomeAdmissionHttpServic
             operation: left.operation,
             commit: record.answer == Answer::Moved,
         };
-        library.command(end).await?;
+        library(end).await?;
+        #[cfg(test)]
+        crate::store::preferences::faults::hit("after the library ended")?;
     }
     for (session, transfer, _) in open(store).await? {
+        if only.is_some_and(|only| only != session) {
+            continue;
+        }
         readable(&session, end(hub, store, &session, &transfer).await)?;
     }
     Ok(())

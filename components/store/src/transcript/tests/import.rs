@@ -26,13 +26,12 @@ use crate::transcript_anchors::anchor_key;
 
 type Rows = BTreeMap<u64, String>;
 
-/// The gate of a release that moves transcripts, on a host that refuses every
-/// release below `reader`.
+/// The gate of this release on a host that refuses every release below `reader`.
 pub(super) fn gate(dir: &Path, reader: u32) -> Gate {
     let floor = dir.join(format!("floor-{reader}.json"));
     let text = format!(r#"{{"schema":1,"readerSchema":{reader}}}"#);
     std::fs::write(&floor, text).unwrap();
-    Gate::switched(floor)
+    Gate::new(floor)
 }
 
 /// The Hub's Store, with a second connection that plays the Hub.
@@ -378,17 +377,15 @@ async fn no_session_moves_before_older_releases_are_refused() {
     let required = || ledger.read(ledger_format::required_reader).unwrap();
     // The host would still activate a release that knows the preferences only.
     let early = gate(home.path(), PREFERENCES);
-    // This release does not put the format in use, whatever the host allows.
-    let floor = home.path().join("floor-transcripts.json");
-    gate(home.path(), TRANSCRIPTS);
-    let unswitched = Gate::new(floor);
-    assert!(!ledger_format::WRITES.contains(&TRANSCRIPTS));
+    // One that records no floor refuses nothing.
+    let unknown = Gate::new(home.path().join("missing.json"));
+    assert!(ledger_format::WRITES.contains(&TRANSCRIPTS));
     let noted = || {
         let sql = "SELECT count(*) FROM settings WHERE key='transcript_ledger:in_use'";
         let count = old.db.query_row(sql, [], |row| row.get::<_, i64>(0));
         count.unwrap()
     };
-    for refused in [&early, &unswitched] {
+    for refused in [&early, &unknown] {
         assert!(copy(refused, &old.store, &ledger, "s").await.is_err());
         let moved = finish(refused, &old.store, &ledger, "s", Handover::default(), 5).await;
         assert!(moved.is_err());
@@ -400,7 +397,6 @@ async fn no_session_moves_before_older_releases_are_refused() {
     let moved = finish(&old.gate, &old.store, &ledger, "s", Handover::default(), 5).await;
     assert!(moved.unwrap().is_some());
     assert_eq!(required(), Some(TRANSCRIPTS));
-    // This release starts on it, although it moves nothing itself.
     let state = ledger_format::inspect(home.path());
     assert_eq!(state, LedgerState::InUse(TRANSCRIPTS));
 }

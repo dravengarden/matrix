@@ -19,14 +19,14 @@ use crate::session_folders::SessionFolders;
 use crate::store::Store;
 use crate::store::library::{
     LibraryCommands, agents,
-    documents::{self, Began, Beside, Draft, Transfer},
+    documents::{self, Began, Beside, Draft, Transfer, draft_folders},
     folder_only::{self, Moved, Receipt},
-    folders, purge, removal,
+    folders, marks, purge, removal,
     rows::{self, Command, LibraryTables, Reply},
     trash::{self, Operation, Phase},
 };
 
-pub mod agent_folders;
+pub mod moves;
 pub mod removals;
 pub mod transfers;
 
@@ -44,6 +44,8 @@ pub enum Facts {
     None,
     /// The list that the command replaces.
     Order(Option<String>),
+    /// Only the operation that holds the folders.
+    Open(Option<Box<Operation>>),
     Folders {
         tree: SessionFolders,
         /// The operation that the command names.
@@ -68,6 +70,10 @@ pub enum Facts {
     Draft {
         draft: Arc<Draft>,
         facts: Box<documents::Facts>,
+        open: Option<Box<Operation>>,
+    },
+    DraftFolders {
+        import: Box<draft_folders::Import>,
         open: Option<Box<Operation>>,
     },
     /// The answer, and what to store for it.
@@ -153,6 +159,15 @@ fn single_commit(command: Command, facts: Facts, now: i64) -> Result<(Reply, Opt
             },
             Facts::PurgeDrafts { found, .. },
         ) => delete(owner, purge::expired(&found, &document, trashed_at_ms)),
+        (Command::ImportDraftFolders, Facts::DraftFolders { import, open }) => {
+            let reply = Reply::DraftFolders(import.folders());
+            if import.is_empty() {
+                return Ok((reply, None));
+            }
+            trash::refuse_while_open(open.as_deref())?;
+            let rows = write(move |tx| draft_folders::write(tx, &import, now));
+            (reply, Some(rows))
+        }
         (Command::Removal(step), Facts::Removal(facts)) => {
             let (answer, change) = removal::decide(*facts, &step, now)?;
             let rows = change
@@ -189,6 +204,7 @@ impl RustActor for LibraryActor {
         // A move of folders waits for the end of a change of an Agent.
         if let ActorInput::Command(
             Command::Folders(_)
+            | Command::Put { .. }
             | Command::Record { .. }
             | Command::TrashFolderOnly(_)
             | Command::UndoFolderOnly(_),
@@ -253,6 +269,10 @@ impl RustActor for LibraryActor {
                 stored: folder_only::receipt(db, receipt)?.map(Box::new),
                 open: trash::open_operation(db)?.map(Box::new),
             },
+            ActorInput::Command(Command::ImportDraftFolders) => Facts::DraftFolders {
+                import: Box::new(draft_folders::plan(db)?),
+                open: trash::open_operation(db)?.map(Box::new),
+            },
             ActorInput::Command(Command::PurgeDrafts { owner, targets }) => Facts::PurgeDrafts {
                 tree: folders::read(db)?.tree()?,
                 found: purge::find(db, owner, targets.iter().map(|target| target.id.as_str()))?,
@@ -270,6 +290,9 @@ impl RustActor for LibraryActor {
             }
             ActorInput::Command(Command::Agent(step)) => {
                 Facts::Agent(Box::new(agents::Facts::read(db, step)?))
+            }
+            ActorInput::Command(Command::Mark { .. } | Command::Forget { .. }) => {
+                Facts::Open(trash::open_operation(db)?.map(Box::new))
             }
             ActorInput::Command(command) => Facts::Folders {
                 tree: folders::read(db)?.tree()?,
@@ -319,12 +342,24 @@ impl RustActor for LibraryActor {
                 let written = folders::decide(tree, &change)?;
                 write(move |tx| folders::write(tx, &written, now))
             }
-            (Command::Forget { sessions }, Facts::Folders { open, .. }) => {
+            (Command::Put { owners, places }, Facts::Folders { open, .. }) => {
+                trash::refuse_while_open(open.as_deref())?;
+                let written = folders::Written::decided(owners, places);
+                write(move |tx| folders::write(tx, &written, now))
+            }
+            (Command::Mark { marks }, Facts::Open(open)) => {
+                let sessions: Vec<_> = marks.iter().map(|(id, _)| id.clone()).collect();
+                trash::refuse_held(open.as_deref(), &sessions)?;
+                write(move |tx| marks::write(tx, &marks))
+            }
+            (Command::Forget { sessions }, Facts::Open(open)) => {
                 trash::refuse_held(open.as_deref(), &sessions)?;
                 write(move |tx| {
-                    sessions
-                        .iter()
-                        .try_for_each(|session| folders::forget(tx, session).map(drop))
+                    for session in &sessions {
+                        folders::forget(tx, session)?;
+                    }
+                    let gone = sessions.into_iter().map(|session| (session, None));
+                    marks::write(tx, &gone.collect())
                 })
             }
             (Command::Record { operation, request }, Facts::Folders { tree, named, open }) => {
@@ -334,7 +369,11 @@ impl RustActor for LibraryActor {
                 write(move |tx| trash::insert(tx, &operation, &request, now))
             }
             (Command::Decide { operation, commit }, Facts::Folders { tree, named, .. }) => {
-                let named = named.context("unknown library operation")?;
+                let Some(named) = named else {
+                    // Its record failed: there is nothing to give up.
+                    ensure!(!commit, "unknown library operation");
+                    return Ok(Decision::keep(Reply::Aborted));
+                };
                 match named.phase {
                     Phase::Open => {}
                     Phase::Final => return Ok(Decision::keep(Reply::Final)),
@@ -345,9 +384,11 @@ impl RustActor for LibraryActor {
                     .transpose()?;
                 let phase = if commit { Phase::Final } else { Phase::Aborted };
                 decision.reply = if commit { Reply::Final } else { Reply::Aborted };
+                let request = named.request;
                 write(move |tx| {
                     if let Some(written) = &written {
                         folders::write(tx, written, now)?;
+                        marks::write(tx, &request.marks())?;
                     }
                     trash::end(tx, &operation, phase, now)
                 })
@@ -357,6 +398,7 @@ impl RustActor for LibraryActor {
                 | Command::UndoFolderOnly(_)
                 | Command::PurgeDrafts { .. }
                 | Command::PurgeExpiredDraft { .. }
+                | Command::ImportDraftFolders
                 | Command::Removal(_)
                 | Command::Agent(_)),
                 facts,
@@ -434,6 +476,10 @@ impl LibraryCommands for Commands {
         })
     }
 
+    fn drafts(&self) -> Option<documents::Beside> {
+        self.0.upgrade().map(|home| home.drafts.clone())
+    }
+
     fn closed(&self) -> bool {
         self.0.strong_count() == 0
     }
@@ -445,7 +491,7 @@ pub fn commands(home: &Arc<HomeAdmissionHttpService>) -> Arc<dyn LibraryCommands
 
 /// Connect the Store to the library. After a failure, orders are written where
 /// they are, or stay pending; nothing is guessed.
-pub async fn start(store: Option<&Store>, home: &Arc<HomeAdmissionHttpService>) {
+pub async fn start(store: Option<&Store>, home: &Arc<HomeAdmissionHttpService>, hub: &Hub) {
     let (Some(store), Some(ledger)) = (store, home.ledger().await) else {
         return;
     };
@@ -455,15 +501,57 @@ pub async fn start(store: Option<&Store>, home: &Arc<HomeAdmissionHttpService>) 
             "the sidebar orders are not connected to the Home"
         );
     }
+    if let Err(error) = store.resume_agent_changes().await {
+        tracing::error!(
+            error = format!("{error:#}"),
+            "a change of an Agent still holds the folders"
+        );
+    }
+    if let Err(error) = store.give_up_trash_move().await {
+        tracing::error!(
+            error = format!("{error:#}"),
+            "a move into the Trash still holds the folders"
+        );
+    }
+    if let Err(error) = store.store_corrected_marks().await {
+        tracing::error!(
+            error = format!("{error:#}"),
+            "the library gets the corrected Trash marks at the next start"
+        );
+    }
+    if !matches!(store.library_writer().await, Ok(Some(_))) {
+        return;
+    }
+    // Before anybody deletes a draft for ever: the library follows the answers
+    // that sessions gave to an earlier process.
+    if let Err(error) = transfers::settle(hub, store, home).await {
+        tracing::error!(
+            error = format!("{error:#}"),
+            "drafts stay on their way until the next start"
+        );
+    }
+    match commands(home).command(Command::ImportDraftFolders).await {
+        Ok(Reply::DraftFolders(folders)) => {
+            for folder in folders {
+                hub.adopt_imported_draft_folder(folder);
+            }
+        }
+        Ok(_) => tracing::error!("the library answered something else"),
+        Err(error) => tracing::error!(
+            error = format!("{error:#}"),
+            "old draft folders wait for the next start"
+        ),
+    }
 }
 
-/// Before the Home closes: hand it the orders that still wait in the write
-/// queue. The queue itself is emptied only afterwards.
+/// Before the Home closes: hand it the orders, folders and places that still
+/// wait in the write queue. The queue itself is emptied only afterwards.
 pub async fn settle(store: Option<&Store>, hub: &Hub) {
     let Some(store) = store else {
         return;
     };
-    if !store.library_is_home().await {
+    let contents = matches!(store.library_home().await, Ok(Some(_)));
+    if !contents && !store.library_is_home().await {
         return;
     }
     if let Some(barrier) = hub.store_barrier_for::<&str>(&[]) {

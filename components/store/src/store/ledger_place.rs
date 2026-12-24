@@ -386,6 +386,10 @@ pub(in crate::store) use receipts_here;
 
 impl Store {
     pub(in crate::store) async fn moved_mark<D: Domain>(&self) -> Result<Option<String>> {
+        self.mark(D::NAME).await
+    }
+
+    pub(in crate::store) async fn mark(&self, name: &str) -> Result<Option<String>> {
         Ok(main!(
             self,
             db,
@@ -394,7 +398,7 @@ impl Store {
                  WHERE owner_user_id=$1 AND parent_session_id='' AND operation_id=$2"
             )
             .bind(MARKS)
-            .bind(D::NAME)
+            .bind(name)
             .fetch_optional(&db.pool)
             .await?
         ))
@@ -404,10 +408,10 @@ impl Store {
         &self,
         mark: Option<&str>,
     ) -> Result<()> {
-        self.mark(D::NAME, mark).await
+        self.set_mark(D::NAME, mark).await
     }
 
-    async fn mark(&self, domain: &str, mark: Option<&str>) -> Result<()> {
+    pub(in crate::store) async fn set_mark(&self, name: &str, mark: Option<&str>) -> Result<()> {
         main!(self, db, {
             if let Some(mark) = mark {
                 sql::query(
@@ -418,7 +422,7 @@ impl Store {
                      DO UPDATE SET request_hash=excluded.request_hash",
                 )
                 .bind(MARKS)
-                .bind(domain)
+                .bind(name)
                 .bind(mark)
                 .execute(&db.pool)
                 .await?;
@@ -428,7 +432,7 @@ impl Store {
                      WHERE owner_user_id=$1 AND parent_session_id='' AND operation_id=$2",
                 )
                 .bind(MARKS)
-                .bind(domain)
+                .bind(name)
                 .execute(&db.pool)
                 .await?;
             }
@@ -746,13 +750,13 @@ impl Store {
                     }));
                 }
                 for one in &all {
-                    self.mark(one.name, Some(MOVED)).await?;
+                    self.set_mark(one.name, Some(MOVED)).await?;
                 }
                 Ok(())
             }
             (Ok(false), failure) => {
                 for one in &all {
-                    self.mark(one.name, None).await?;
+                    self.set_mark(one.name, None).await?;
                 }
                 Err(failure.context("the move left no trace")?)
             }
@@ -778,7 +782,7 @@ impl Store {
         // All of them before the first row is read, so that no change of one
         // that is read later says something about one that was read before.
         for one in all {
-            self.mark(one.name, Some(MOVING)).await?;
+            self.set_mark(one.name, Some(MOVING)).await?;
         }
         #[cfg(any(test, feature = "test-support"))]
         faults::hit("after the mark")?;
