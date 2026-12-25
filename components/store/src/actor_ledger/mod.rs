@@ -1,6 +1,7 @@
 //! Per-Home persistence. The trusted host authenticates device proofs, supplies
 //! the current Machine journal and serializes commands through one HomeWriter.
 //! Timestamps are UTC milliseconds and costs are integer host accounting units.
+mod alarms;
 mod checkpoint;
 mod core_rows;
 mod delivery;
@@ -12,6 +13,7 @@ mod local_cas;
 mod resources;
 mod writer;
 
+pub use alarms::{OwedAlarm, owed_alarms};
 pub use checkpoint::{BackgroundWritesPaused, BackupReader, Checkpoint, CheckpointController};
 pub use core_rows::{CoreMessage, CoreSent, CoreTables, CoreTx, is_reserved};
 pub use delivery::{

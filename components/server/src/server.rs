@@ -4,6 +4,7 @@
 //! live in `cowboy-server-runtime` and are re-exported here so `routes.rs`,
 //! `serve()`, and `agent_api` compile in parallel via Cargo pipelining.
 
+use matrix_server_runtime::actor_runtime::guard;
 pub use matrix_server_runtime::server::*;
 mod blueprints;
 use cowboy::portolan::mirror::Mirror;
@@ -1103,6 +1104,7 @@ async fn serve_axum(
     )
     .await?;
     lifetime.connect_ledger(home.as_deref(), &state).await;
+    let alarms = guard::start(&state.store, home.as_deref().map(|it| &it.service)).await;
     let home_domains = start_home_actors(home.as_deref(), &state, home_work).await;
     let transcript_moves = home_domains.as_ref().and_then(|domains| {
         let (ledger, floor) = domains.ledger();
@@ -1215,6 +1217,7 @@ async fn serve_axum(
     if let Some(moves) = &session_moves {
         moves.shutdown().await;
     }
+    guard::stop(alarms).await;
     if let Some(home) = home
         && let Err(error) = home.shutdown().await
     {
@@ -1232,8 +1235,7 @@ async fn serve_axum(
         task.abort();
     }
     code_buffers.shutdown().await;
-    result?;
-    Ok(())
+    result
 }
 
 /// None without the actors of the sessions.
