@@ -170,10 +170,14 @@ to the evidence each of them has. Neither adds a store, a timer or capture.
 
 ### req-qqtn73: Zero hot-path cost and bounded local aggregate evidence
 
-Capture uses in-memory bounds (MAX_ACTIVE=32, MAX_PENDING_PER_OPERATION=32),
-no DOM/storage reads in the interaction path. Drain at five-minute cadence
-in idle slices <=16 samples and <=4 callbacks, or one sample per quiet
-on-time timer turn on WebKit without native idle scheduling. Yield to
+Capture uses in-memory bounds (MAX_ACTIVE=32; per operation 16 end and 96
+total label sets when the Controller admits `performance_aggregation_v1`,
+otherwise 32 queued samples), no DOM/storage reads in the interaction path.
+Aggregating collectors check every two minutes, or after 30 seconds when
+busy or retrying; queued collectors check every 30 seconds. Each check
+allows <=4 idle turns per collector, each with one request of <=24 label
+sets (<=16 on a WebKit quiet turn), or <=8 (<=4) queued samples. Every
+aggregated turn delivers all completed ends. Yield to
 scroll, composition, hidden/offline state. Same-build paired A/B before
 enabling or widening `telemetry.frontend_performance_pilot/scope`: zero
 added long tasks and latency within the agreed paired-median bounds,

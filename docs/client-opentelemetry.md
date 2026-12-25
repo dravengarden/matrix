@@ -13,10 +13,10 @@ instrumenting it. Use the same semantics on Desktop and Mobile.
 | --- | --- | --- |
 | `main_thread_stall` | Observed Blink long task or WebKit visible heartbeat/frame gap; duration in `boot` (first 10s since navigation) or `active`, and `end`. WebKit adds closed `context` and >=500 ms `observed` histogram rows. Uses the local-only pilot only with the live `main_thread_stall_v1` capability. | `desktop-viewport` |
 | `ui.response` | Trusted key/pointer/touch timestamp to a presented UI response; paint opportunity after the committed result (two rAF callbacks), optional ready when the primitive confirms target focus. Closed kind (overlay/view/action) and trigger (key/pointer/touch). | `desktop-performance-ab` |
-| `session.switch` | Accepted selection through transcript shell and first usable history commit. Records `shell`, `first_screen` when rows commit, `history` and `end`. | `desktop-viewport`, `mobile-session-switch` |
+| `session.switch` | Accepted selection through transcript shell and first usable history commit. Records `shell`, `first_screen` when rows commit, `history` and `end`. `paint` is the second animation frame after the completing commit, recorded after `end` and only with `performance_aggregation_v1`. | `desktop-viewport`, `mobile-session-switch` |
 | `transcript.scrollback` | Accepted older-page load through existing DOM-progress wait. Records fetch/decode/apply as `page`, DOM progress after application as `mount_wait`, and total as `end`. | `desktop-viewport`, `mobile-session-switch` |
 | `prompt.input` | A sampled trusted edit until the next animation-frame callback. Marks `typing_frame` or `ime_frame` and retains total `end`. | `desktop-performance-ab` |
-| `prompt.long_input` | Browser Event Timing keydown events of at least 50 ms inside the Prompt. Records `event_timing` and `end`, plus `input_delay` (processingStart minus startTime) when available with the new capability. | `desktop-performance-ab` |
+| `prompt.long_input` | Browser Event Timing keydown events of at least 50 ms inside the Prompt. Records `event_timing` and `end`, plus `input_delay` (processingStart minus startTime) when available with the new capability. With `performance_aggregation_v1`: `handlers`, `presentation`, `input_delay_blocked` or `input_delay_unblocked` (observed stalls of at least 50 ms cover at least half of the delay, or not), and `keydown`, whose count is all trusted Prompt keydowns. iPhone software keyboards dispatch almost no keydown, so their typing is not covered. | `desktop-performance-ab` |
 | `transcript.stream` | Four-second windows opened by active live text chunks. Records Blink `peak_long_animation_frame` and `peak_attributed_script`, or `peak_webkit_frame_gap` on admitted WebKit, and window duration `end`. | `desktop-performance-ab` |
 
 Session switches distinguish history already in memory at selection, the
@@ -100,6 +100,14 @@ reauthentication lock is intentionally not a UI response: it is not triggered
 by trusted input, so attributing it to a recent unrelated event would be wrong.
 
 ### Capture, retention and authorized aggregates
+
+With `performance_aggregation_v1`, completed samples with the same labels
+share one in-memory histogram: at most 16 end and 96 total label sets per
+operation, beyond which a sample is dropped whole and counted. Collectors
+check every two minutes, or after 30 seconds when busy or retrying, and each
+turn delivers all completed ends in one request of at most 24 label sets (16
+on a WebKit quiet turn). Without the capability the queue below applies; the
+idle, yielding, retry and request-size rules hold for both forms.
 
 The stall and interaction collectors each use a memory-only buffer
 (32 active operations, 32 completed samples per operation). While admitted,
