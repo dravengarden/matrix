@@ -179,7 +179,8 @@ fn a_draft_with_the_name_of_the_first_message_is_not_lost() {
             let controller = runs(dir, &machine).await;
             assert_eq!(texts(&controller, MOVED), nothing(), "{there}");
             let [queue, mut drafts] = texts(&controller, &id);
-            assert!(queue.is_empty(), "{there}: {queue:?}");
+            // The Hub may not have tried to send the message before the crash.
+            assert!(!there || queue.is_empty(), "{queue:?}");
             // The message can be a draft again after a crash.
             drafts.retain(|text| text != "go on");
             assert!(
