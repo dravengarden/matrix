@@ -136,18 +136,34 @@ fn a_sent_notice_keeps_the_session_only_for_its_turn(repeated: bool) {
         assert!(!stays(&controller, dir, "main").await.is_empty());
         let store = controller.store();
         assert_eq!(store.waiting_notices(MOVED).await.unwrap(), [&*notice]);
+        let settled = async || {
+            until("the notice has its end", async || {
+                leased::follow_all(state).await;
+                store.waiting_notices(MOVED).await.unwrap().is_empty()
+            })
+            .await;
+        };
 
         if repeated {
             machine.echo(MOVED, &notice, "the notice");
+            // The notice has its end in the Store before the turn is over.
+            settled().await;
+            let why = stays(&controller, dir, "main").await;
+            assert!(why.contains(&"turn".to_owned()), "{why:?}");
         }
         machine.say(MOVED, "answer", "answer");
         machine.finish(MOVED);
-        until("the notice has its end", async || {
-            leased::follow_all(state).await;
-            store.waiting_notices(MOVED).await.unwrap().is_empty()
+        settled().await;
+        until("it goes home when the turn is over", async || {
+            let moves = moves(&controller, dir);
+            let done = run(&moves, json!({"to": "main", "sessions": [MOVED]})).await;
+            moves.shutdown().await;
+            let mut why = done["stays"].as_object().unwrap().keys();
+            let of_the_turn = ["notice", "prompt_in_flight", "turn"];
+            assert!(why.all(|one| of_the_turn.contains(&one.as_str())), "{done}");
+            done["moved"] == json!([MOVED])
         })
         .await;
-        shifts(&controller, dir, "main").await;
         assert!(recover_unsettled_notices(state).await.is_empty());
         nothing_leaves(&machine, 1).await;
         controller.end(End::Crash).await;
