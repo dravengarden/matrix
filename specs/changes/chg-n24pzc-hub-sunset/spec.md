@@ -153,9 +153,19 @@ implements `RustActor` for it, and `with_rust_actor` adds it to the Home:
   returns its receipt without a reply, and the caller reads the state.
 - A state that cannot be read is an error, never an empty state. A panic counts
   as the input's own failure, so a bad message is parked and does not repeat.
-- Only the Controller gives commands. The HTTP turn endpoint reaches Packs only.
+- Only the Controller gives commands, to Rust actors and Packs. No HTTP route
+  takes a turn.
 - Effects run through the same handlers and rules as those of a Pack. A prompt
   is Class 3, goes out once and spaced, and passes the account gates.
+- Delivery never waits for a Pack. Sessions, the other Rust actors and Packs have
+  16 places each, and a place is free again as soon as its own turn is over.
+  A free place goes to the actor whose first due entry was queued first, so new
+  messages to others keep no wake and no retry out.
+- Packs keep to their own names. A proposal of a Pack with a message to a Rust
+  actor, or with an effect ID that Core builds, is refused before the commit
+  (`actor_runtime/names.rs`).
+- A session takes a message about work from the actor of that work only. The
+  notices of a session speak for it, and for its watches of other sessions.
 - Rust slots do not appear among the Pack components in the diagnostics, because
   they have no generations. They work while no Pack is deployed.
 
@@ -171,6 +181,13 @@ Source: `components/server-runtime/src/actor_runtime/rust_actor.rs`.
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/rust_actor.rs::a_message_that_panics_counts_as_failed_and_is_parked`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/rust_actor.rs::an_effect_of_a_rust_actor_runs_once_and_reports_back`
 - Verified-by: `test:components/server-runtime/src/actor_runtime/tests/rust_actor.rs::a_rust_actor_needs_no_pack`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/driver/apart.rs::packs_that_hang_delay_no_rust_actor`
+- Verified-by: `test:components/store/src/actor_ledger/tests/delivery.rs::constant_messages_keep_no_wake_and_no_retry_out`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/driver/apart.rs::a_crash_while_delivering_loses_and_repeats_nothing`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/rust_actor.rs::a_pack_cannot_take_the_effect_id_of_a_rust_actor`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/rust_actor.rs::a_pack_sends_nothing_to_a_rust_actor`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/session_actor/leases.rs::only_the_work_itself_changes_its_lease`
+- Verified-by: `test:components/server/src/server.rs::no_route_takes_a_turn`
 
 Sessions therefore do not depend on workerd. Stop works in Core: it fences the
 worker generation, stops the process and then tells the actor.
@@ -1266,6 +1283,21 @@ Slice 4 exists and Slice 5 does not:
   that the owner can read them and decide. That code can wait.
 - The way back is proven before the first move: a crash at every step, and every
   eligible session in and out again on a private copy of the live database.
+- On the live data of 2026-12-25 the moves were clean: 751 of 816 Codex sessions went to
+  their actors and back without a difference. The start was over its limit: 3,826 ms
+  longer with all actors than without, and 3,000 ms are allowed. The first session may
+  still move. Every further one waits until a start on live data keeps the limit.
+  The two starts were three minutes apart, and whether that matters is not known. So
+  the rule for the next run was fixed before it: after all sessions went out and in, the
+  same process starts on the same copy without actors, with all, without and with all.
+  The limit of 3,000 ms counts for the worse of the two pairs of neighbours. The time
+  for the actors alone is reported beside it. If the worse pair is over the limit, the
+  run has failed, and the rule does not change again.
+  That run passed on the same day with the live release e58cdfa34: 750 of 818 Codex
+  sessions went out and in without a difference, and no prompt was sent. The two pairs
+  were 223 ms longer and 175 ms shorter with all actors; the actors alone took 148 ms.
+  Why the first run took so much longer is not proved. All these starts read a copy that
+  was just used, so none shows a start after the machine itself was restarted.
 - Before the first move, one slow Pack must also not hold back the messages of the other
   actors. Today `deliver_due` in `actor_runtime/driver.rs` waits for its whole batch, so
   the wakeups and prompt results of a session could wait for a Pack.

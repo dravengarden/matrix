@@ -16,9 +16,16 @@ use crate::{
             Command as Rule, Context, Event, Facts, Input, LeaseAsk, NoticeRow, Refusal, Sent,
             Stage, State,
         },
-        work::{Answer, Command as ToSession, LeaseState, NoticeState, Refusal as NoWork, Work},
+        work::{
+            Answer, Command as ToSession, LeaseState, NoticeState, Refusal as NoWork, Work,
+            WorkKind,
+        },
     },
-    server::notice_actor::{self, Message, Report},
+    server::{
+        call_actor,
+        notice_actor::{self, Message, Report},
+        task_actor, workflow_actor,
+    },
     session_rows::{self as rows, SessionTables},
 };
 
@@ -211,6 +218,32 @@ pub(super) fn asked(input: &ActorInput<Command>) -> Result<Option<ToSession>> {
         }
         _ => None,
     })
+}
+
+/// Whether the actor `from` may ask this of `session`: about its own work only.
+fn may_say(from: &str, session: &str, command: &ToSession) -> bool {
+    let notices = from.strip_prefix(notice_actor::PREFIX);
+    let work = match command {
+        ToSession::Tell { .. } | ToSession::Untell { .. } => return notices == Some(session),
+        // They end the lease of any work whose notice they kept.
+        ToSession::End { .. } if notices == Some(session) => return true,
+        ToSession::Lease { work, .. }
+        | ToSession::Keep { work }
+        | ToSession::Cleanup { work }
+        | ToSession::End { work } => work,
+        ToSession::Round { .. } | ToSession::Drop { .. } => return false,
+    };
+    let is = |prefix| from.strip_prefix(prefix) == Some(work.id.as_str());
+    match work.kind {
+        WorkKind::Call => is(call_actor::PREFIX),
+        WorkKind::Command => is(task_actor::PREFIX),
+        WorkKind::Workflow => is(workflow_actor::PREFIX),
+        // The notices of the session that watches keep the watch. Its target has
+        // the same lease, and the ID is a digest.
+        WorkKind::Watch => notices.is_some(),
+        // The Controller asks for these itself.
+        WorkKind::Subagent | WorkKind::Swarm | WorkKind::Automation => false,
+    }
 }
 
 /// The message ID of a wakeup whose time has come.
@@ -477,10 +510,7 @@ impl SessionActor {
             }
             Delivered::Message { from, payload } => {
                 let command = Message::deserialize(&payload)?.command;
-                if matches!(command, ToSession::Tell { .. } | ToSession::Untell { .. }) {
-                    let its = from.strip_prefix(notice_actor::PREFIX) == Some(id);
-                    ensure!(its, "only the notices of this session speak of them");
-                }
+                ensure!(may_say(&from, id, &command), "{from} speaks of other work");
                 // The Hub has it now, and whoever moves it takes care of them.
                 let Some(generation) = known.generation else {
                     return match command {

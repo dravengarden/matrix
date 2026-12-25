@@ -4,9 +4,10 @@ use tokio::sync::{mpsc, watch};
 use super::*;
 use crate::{
     core::{
-        DispatchReq, Hub, RESTART_DETAIL, SessionMark, SessionOrigin, SessionRegistration,
-        Status as Seen,
+        ActorWay, DispatchReq, Hub, RESTART_DETAIL, SessionMark, SessionOrigin,
+        SessionRegistration, Status as Seen,
     },
+    matrix_session_rules::session::Stage,
     provider_account::ProviderAccountId,
     runtime_router::RuntimeRouter,
     server::session_actor::{
@@ -398,14 +399,32 @@ async fn reports_lost_with_the_process_are_made_up_for_after_the_start() -> Resu
             router: &router,
         };
         let mut evidence = Evidence::default();
+        // Hears when the actor has taken every report before it. This one is for
+        // no generation of the session, so it changes nothing itself.
+        let taken = async || {
+            let nobodys = ActorWay {
+                generation: u64::MAX,
+                epoch: 0,
+                sought: Vec::new(),
+                origin: crate::prompt_origin::DeliveryOrigin::Owner,
+                stage: Stage::Unconfirmed,
+            };
+            let heard = second.settle_actor_prompt(S, &nobodys, false);
+            let patience = std::time::Duration::from_secs(60);
+            tokio::time::timeout(patience, heard)
+                .await
+                .expect("the reports are never taken")
+                .expect("nobody takes the reports");
+        };
         // A Machine that has not said everything yet decides nothing.
         let before = state(&host);
         assert!(!evidence.settle(&sources, |_| false).await);
+        taken().await;
         assert_eq!(state(&host), before, "{case:?}");
         let look = async |evidence: &mut Evidence| {
             for _ in 0..10 {
                 evidence.settle(&sources, |_| true).await;
-                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                taken().await;
             }
         };
         look(&mut evidence).await;
@@ -422,10 +441,7 @@ async fn reports_lost_with_the_process_are_made_up_for_after_the_start() -> Resu
         match heard {
             None => {
                 let stage = seen.sent.as_ref().map(|sent| sent.stage);
-                assert_eq!(
-                    stage,
-                    Some(crate::matrix_session_rules::session::Stage::Leaving)
-                );
+                assert_eq!(stage, Some(Stage::Leaving));
                 assert_eq!(seen.drafts.len(), 0, "{case:?}");
             }
             // The Hub saw the end of an accepted prompt's turn itself.

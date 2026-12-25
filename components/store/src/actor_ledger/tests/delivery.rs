@@ -111,7 +111,7 @@ fn deliveries_wait_park_and_resolve() -> Result<()> {
     assert_eq!(first.len(), 1, "one entry per actor");
     home.delivery_failed(first[0].id, 1, 100, false, "busy")?;
     assert_eq!(home.due_deliveries(5, 10)?[0].payload, b"2");
-    assert_eq!(home.next_delivery_at()?, Some(0));
+    assert_eq!(home.next_delivery_after(Recipients::All, -1)?, Some(0));
     home.delivery_failed(first[0].id, 2, 0, true, &"x".repeat(900))?;
     let parked = home.parked_deliveries(10)?;
     assert_eq!((parked.len(), parked[0].attempts), (1, 2));
@@ -134,6 +134,64 @@ fn deliveries_wait_park_and_resolve() -> Result<()> {
     assert_eq!(scalar(&home, answers), 2);
     let counts = home.delivery_counts()?;
     assert_eq!((counts.pending, counts.parked), (2, 0));
+    Ok(())
+}
+
+/// More actors than places always have a new message. A wake and a retry of others
+/// still get their turn, and nobody's messages change their order.
+#[test]
+fn constant_messages_keep_no_wake_and_no_retry_out() -> Result<()> {
+    const PLACES: usize = 16;
+    let dir = tempdir()?;
+    let mut home = open(dir.path())?;
+    let epoch = home.epoch()?;
+    let busy: Vec<_> = (0..PLACES + 4).map(|n| format!("busy-{n}")).collect();
+    let mut sent = 0;
+    let mut send = |home: &mut HomeWriter, to: &[String], wakes: &[Wake<'_>]| -> Result<()> {
+        let payload = format!("{sent:04}");
+        let messages: Vec<_> = to
+            .iter()
+            .map(|recipient| Message {
+                recipient,
+                payload: payload.as_bytes(),
+            })
+            .collect();
+        home.commit(&Transition {
+            op_id: &format!("send/{sent}"),
+            messages: &messages,
+            wakes,
+            ..plain(epoch, "", sent)
+        })?;
+        sent += 1;
+        Ok(())
+    };
+    send(&mut home, &busy, &[])?;
+    send(&mut home, &busy, &[])?;
+    let wake = Wake {
+        at_ms: 1,
+        payload: b"run",
+    };
+    send(&mut home, &["again".into()], &[wake])?;
+    let retry = scalar(&home, "SELECT id FROM deliveries WHERE recipient='again'");
+    home.delivery_failed(retry, 1, 2, false, "busy")?;
+
+    let now = now_ms();
+    let mut heard = std::collections::BTreeMap::<String, Vec<Vec<u8>>>::new();
+    for _ in 0..10 {
+        let due = home.due_deliveries(now, PLACES)?;
+        assert_eq!(due.len(), PLACES, "no place stays free");
+        for one in due {
+            home.delivery_done(one.id)?;
+            heard.entry(one.actor).or_default().push(one.payload);
+        }
+        send(&mut home, &busy, &[])?;
+    }
+    assert_eq!(heard.get("user"), Some(&vec![b"run".to_vec()]));
+    assert_eq!(heard.get("again"), Some(&vec![b"0002".to_vec()]));
+    for actor in &busy {
+        assert!(heard[actor].len() > 1, "{actor}");
+        assert!(heard[actor].is_sorted(), "{actor}");
+    }
     Ok(())
 }
 

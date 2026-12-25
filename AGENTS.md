@@ -63,6 +63,9 @@ Frontend specifics live in `web/AGENTS.md`; this is the cross-cutting layer.
   while you work, so the first `check-compact` starts warm.
 - Iterate on Rust tests with `nix develop -c just test-rust-filter <filter>`
   (nextest name filters or `-E` expressions) and on lints with `just clippy`.
+  When the tests are all in one or a few packages, use
+  `just test-rust-focus <package,…> <filter>`: it builds only those test
+  programs, from the same compiled crates.
   Do not run ad-hoc `cargo test -p …`, `cargo nextest run -p …` or
   `cargo clippy -p …` selections: each compiles the workspace again in another
   configuration, for minutes and then again on every edit, and leaves another

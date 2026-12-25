@@ -290,12 +290,44 @@ pub(super) fn report(tx: &Connection, effect_id: &str, payload: &[u8]) -> Result
     Ok(())
 }
 
+/// The actors a query is about, by how their names start.
+#[derive(Clone, Copy)]
+pub enum Recipients<'a> {
+    All,
+    Of(&'a [&'a str]),
+    NotOf(&'a [&'a str]),
+}
+
+impl Recipients<'_> {
+    /// The prefixes as JSON, and whether a name must have one of them.
+    fn parameters(self) -> Result<(String, bool)> {
+        let (prefixes, wanted): (&[&str], bool) = match self {
+            Self::All => (&[], false),
+            Self::Of(prefixes) => (prefixes, true),
+            Self::NotOf(prefixes) => (prefixes, false),
+        };
+        Ok((serde_json::to_string(prefixes)?, wanted))
+    }
+}
+
 /// Queries over committed work, on a reader or inside an open write.
 pub trait LedgerReads {
     fn db(&self) -> &Connection;
 
-    /// At most one due entry per actor, oldest first.
+    /// At most one due entry per actor: its first. The actors come in the order in
+    /// which these were queued. What waits, a wake or a retry too, is then behind
+    /// fewer and fewer, however many new messages others get. Their due times say
+    /// nothing here, as a message has none.
     fn due_deliveries(&self, now: i64, limit: usize) -> Result<Vec<Delivery>> {
+        self.due_deliveries_to(Recipients::All, now, limit)
+    }
+
+    fn due_deliveries_to(
+        &self,
+        to: Recipients<'_>,
+        now: i64,
+        limit: usize,
+    ) -> Result<Vec<Delivery>> {
         let mut query = self.db().prepare_cached(
             "SELECT d.id,d.epoch,d.kind,d.recipient,l.actor,sender.owner_scope,
                 coalesce(rc.component,CASE WHEN recipient.actor IS NULL THEN sc.component END),
@@ -305,15 +337,19 @@ pub trait LedgerReads {
                 LEFT JOIN actor_components rc ON rc.actor=d.recipient
                 LEFT JOIN actor_components sc ON sc.actor=l.actor
              WHERE d.parked=0 AND d.due_at_ms<=?1
+                AND EXISTS(SELECT 1 FROM json_each(?3) p
+                    WHERE substr(d.recipient,1,length(p.value))=p.value)=?4
                 AND d.recipient NOT IN (SELECT actor FROM deleted)
                 AND d.id=(SELECT id FROM deliveries first
                 WHERE first.recipient=d.recipient AND first.parked=0 AND first.due_at_ms<=?1
                     AND NOT EXISTS(SELECT 1 FROM log s JOIN deleted USING(actor)
                         WHERE s.receipt=first.receipt)
                 ORDER BY first.due_at_ms,first.id LIMIT 1)
-             ORDER BY d.due_at_ms,d.id LIMIT ?2",
+             ORDER BY d.id LIMIT ?2",
         )?;
-        let rows = query.query_map(params![now, i64::try_from(limit)?], |row| {
+        let (prefixes, wanted) = to.parameters()?;
+        let limit = i64::try_from(limit)?;
+        let rows = query.query_map(params![now, limit, prefixes, wanted], |row| {
             let id: i64 = row.get(0)?;
             let epoch: i64 = row.get(1)?;
             let kind = match row.get::<_, String>(2)?.as_str() {
@@ -338,13 +374,17 @@ pub trait LedgerReads {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// When the queue next has something to do.
-    fn next_delivery_at(&self) -> Result<Option<i64>> {
+    /// When the next entry comes due that is not yet due at `now`.
+    fn next_delivery_after(&self, to: Recipients<'_>, now: i64) -> Result<Option<i64>> {
         let sql = format!(
-            "SELECT due_at_ms FROM deliveries d WHERE parked=0 AND NOT {FENCED}
-             ORDER BY due_at_ms,id LIMIT 1"
+            "SELECT due_at_ms FROM deliveries d WHERE parked=0 AND due_at_ms>?1
+                AND EXISTS(SELECT 1 FROM json_each(?2) p
+                    WHERE substr(d.recipient,1,length(p.value))=p.value)=?3
+                AND NOT {FENCED} ORDER BY due_at_ms,id LIMIT 1"
         );
-        let next = self.db().query_row(&sql, [], |row| row.get(0));
+        let (prefixes, wanted) = to.parameters()?;
+        let mut query = self.db().prepare_cached(&sql)?;
+        let next = query.query_row(params![now, prefixes, wanted], |row| row.get(0));
         Ok(next.optional()?)
     }
 
