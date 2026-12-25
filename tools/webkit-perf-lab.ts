@@ -15,6 +15,7 @@
  *
  *   --rounds N    alternations of the bundles (default 3)
  *   --clicks N    measured clicks and keys per round (default 20)
+ *   --wait MIN    how long each run may wait for a quiet host (default 10)
  *   --out FILE    write the receipt
  *   --allow-noise do not wait for a quiet host; the receipt still says invalid
  */
@@ -28,7 +29,6 @@ import { commitProbeScript } from "./webkit-perf-lab-probe.ts";
 
 const MAX_LOAD = 8;
 const MAX_CPU_PRESSURE = 10;
-const QUIET_WAIT_MS = 10 * 60_000;
 const WARM_ROWS = 5;
 const WARMUP = 10;
 const ATTRIBUTED = 5;
@@ -50,6 +50,7 @@ const count = (name: string, fallback: number): number => {
 };
 const rounds = count("--rounds", 3);
 const clicks = count("--clicks", 20);
+const quietWaitMs = count("--wait", 10) * 60_000;
 const out = option("--out");
 const allowNoise = flag("--allow-noise");
 
@@ -99,7 +100,7 @@ async function noise() {
 async function waitForQuietHost(): Promise<void> {
   const began = Date.now();
   while (!allowNoise && !(await noise()).quiet) {
-    if (Date.now() - began > QUIET_WAIT_MS) {
+    if (Date.now() - began > quietWaitMs) {
       console.error("webkit-perf-lab: the host stayed busy; measuring anyway, marked invalid");
       return;
     }

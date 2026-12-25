@@ -14,6 +14,7 @@ import { receiveTaskAcknowledgements, useAcknowledgements } from "./backgroundTa
 import { ProviderQuotaStatus } from "./ProviderQuotaStatus";
 import { useSettledState } from "./settledState";
 import { Transcript } from "./Transcript";
+import { useSortable } from "./useSortable";
 import { KeyScope, Keycap } from "./ui";
 import { KeyClaim } from "./ui/primitives/KeyClaim";
 
@@ -266,6 +267,49 @@ test("[PERF-CI-20] an arriving session's unchanged answers are not published aga
     assertEquals([renders, acknowledged("task-1", "done")], [3, false]);
   } finally {
     act(() => root.unmount());
+    restore();
+  }
+});
+
+test("[PERF-CI-20] pressing a sidebar row adds no blocking pointermove listener to the window", () => {
+  const { host, restore } = fakeBrowser();
+  const element = Object.getOwnPropertyDescriptor(globalThis, "Element");
+  Object.defineProperty(globalThis, "Element", { configurable: true, value: class {} });
+  const added: string[] = [];
+  const spy = spyOn(window, "addEventListener").mockImplementation(((
+    type: string,
+    _listener: unknown,
+    options?: boolean | AddEventListenerOptions,
+  ) => {
+    added.push(type);
+    if (type === "pointermove")
+      assert(typeof options === "object" && options.passive === true, "blocking pointermove");
+  }) as never);
+  let sortable: ReturnType<typeof useSortable> | undefined;
+  function List() {
+    sortable = useSortable({ ids: ["a", "b"], onReorder: noop });
+    return null;
+  }
+  const root = createRoot(host);
+  try {
+    act(() => root.render(createElement(List)));
+    added.length = 0;
+    sortable!.rowDragProps("a").onPointerDown({
+      pointerType: "mouse",
+      button: 0,
+      isPrimary: true,
+      pointerId: 1,
+      clientX: 0,
+      clientY: 0,
+      target: {},
+      currentTarget: { parentElement: null },
+    } as never);
+    assert(added.includes("pointermove"));
+  } finally {
+    act(() => root.unmount());
+    spy.mockRestore();
+    if (element) Object.defineProperty(globalThis, "Element", element);
+    else Reflect.deleteProperty(globalThis, "Element");
     restore();
   }
 });

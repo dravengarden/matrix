@@ -214,15 +214,19 @@ the value it has, a store that receives an equal answer, and a key claim that
 does not concern a keycap start no further render. React runs the updates of
 a click's effects synchronously, so each such render would delay the first
 frame. Work that needs the committed tree may still commit once more (the
-composer publishes its prompt binding this way).
+composer publishes its prompt binding this way). Pressing or releasing a row
+adds and removes only passive `pointermove` listeners on the window, because
+WebKit restyles the whole document for a blocking one.
 
 Source: `web/src/settledState.ts`, `web/src/app/useAppDesktopTabs.tsx`,
-`web/src/ui/primitives/KeyClaim.tsx`, `web/src/ui/primitives/KeyScope.tsx`.
+`web/src/ui/primitives/KeyClaim.tsx`, `web/src/ui/primitives/KeyScope.tsx`,
+`web/src/useSortable.ts`.
 
 - Verified-by: `test:web/src/sessionSwitchCommits.test.ts::[PERF-CI-20] one session switch renders the transcript, quota notice and keycaps once`
 - Verified-by: `test:web/src/sessionSwitchCommits.test.ts::[PERF-CI-20] a picked session, its tab and its visit arrive in one render of the shell`
 - Verified-by: `test:web/src/sessionSwitchCommits.test.ts::[PERF-CI-20] settled state renders for a new value and never for the last one set`
 - Verified-by: `test:web/src/sessionSwitchCommits.test.ts::[PERF-CI-20] an arriving session's unchanged answers are not published again`
+- Verified-by: `test:web/src/sessionSwitchCommits.test.ts::[PERF-CI-20] pressing a sidebar row adds no blocking pointermove listener to the window`
 
 ### req-30a54c: Telemetry callbacks are explicitly bounded
 
