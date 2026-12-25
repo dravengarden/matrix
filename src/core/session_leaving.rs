@@ -347,7 +347,7 @@ mod tests {
         ),
         (
             "goes to the actor from the Store, where each change is written with its rows",
-            "explicit",
+            "explicit pause_needs_person",
         ),
         (
             "belongs to a prompt on its way, and there is none",
