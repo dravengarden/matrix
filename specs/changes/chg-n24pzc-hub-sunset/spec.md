@@ -1797,6 +1797,15 @@ Conditions for the tests and for the lane, decided on 2026-12-23:
     lost. The prompt route answers 503 then and keeps no result, so the same
     request can be made again.
 
+    **The maintenance of an operator.** `execution::recovery` replaces the
+    execution environment of a session. It pauses the queue at the actor before
+    it writes anything. If the pause is not certain, the operation fails with the
+    reason, the session goes on working in its environment, and the same request
+    can be made again. Each attempt is a pause of its own, so a repeat also
+    pauses a queue that the owner let go on. If a later step fails, the queue
+    stays paused. Automatic recovery does not pause, as in the Hub. Tests:
+    `client_commands/maintenance_tests.rs`.
+
     **A message for the running turn.** The actor remembers what the Controller
     does with the worker, so that no message goes two ways:
 
