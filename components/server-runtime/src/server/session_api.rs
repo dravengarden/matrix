@@ -510,6 +510,12 @@ pub async fn api_session_prompt(
     let Some(info) = state.hub.session_info(&session_id) else {
         return (StatusCode::NOT_FOUND, "unknown session").into_response();
     };
+    // Both go past a pause.
+    if (delivery == SendDelivery::Interrupt || req.front)
+        && state.hub.needs_person(&session_id, &caller)
+    {
+        return (StatusCode::CONFLICT, crate::core::PAUSE_NEEDS_A_PERSON).into_response();
+    }
     let mut req = req;
     let p10_op = req
         .operation

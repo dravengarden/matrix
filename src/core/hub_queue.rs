@@ -22,6 +22,8 @@ pub use retry::Retry;
 mod returned_cancels;
 pub(in crate::core) use returned_cancels::LateCancel;
 pub use returned_cancels::{PROMPT_CANCEL_UNCERTAIN, PROMPT_CANCELLED};
+mod settled_pause;
+pub use settled_pause::PAUSE_NEEDS_A_PERSON;
 mod submit;
 pub use submit::{AutomationDispatchToken, PromptAdmission};
 mod turn_lifecycle;
@@ -229,6 +231,9 @@ impl Hub {
                 fork_staging: self.native_fork_staging(session_id),
                 ..Self::gate(s)
             };
+            if s.pause_needs_person && !caller.is_person() {
+                return false;
+            }
             let owns = s.delivery_hold.as_deref() == Some(operation);
             if !queue::interrupts(gate, owns, || {
                 self.context_allows_dispatch(session_id, Some(operation))
@@ -299,6 +304,7 @@ impl Hub {
         };
         queue::Queue {
             paused: s.meta.paused,
+            held: s.pause_needs_person,
             empty: head.is_none(),
             editing,
             awaits_target: s.explicit.awaits_target(),
@@ -312,14 +318,16 @@ impl Hub {
         s: &Session,
         by: queue::Drain,
         revive: bool,
+        person: bool,
     ) -> queue::Decision {
-        self.head_decision(session_id, s, s.queue.first(), by, revive)
+        self.head_decision(session_id, s, s.queue.first(), by, revive, person)
     }
 
     /// Whether `row` would go to a worker if it were first and asked for.
     fn leaves_if_asked(&self, session_id: &str, s: &Session, row: &QueuedMessage) -> bool {
         let asked = queue::Drain::Requested;
-        self.head_decision(session_id, s, Some(row), asked, true) == queue::Decision::Dispatch
+        self.head_decision(session_id, s, Some(row), asked, true, false)
+            == queue::Decision::Dispatch
     }
 
     fn head_decision(
@@ -329,11 +337,14 @@ impl Hub {
         head: Option<&QueuedMessage>,
         by: queue::Drain,
         revive: bool,
+        person: bool,
     ) -> queue::Decision {
         let cmid = head.and_then(|head| head.cmid.as_deref());
+        let mut facts = Self::queue_facts(s);
+        facts.held &= !person;
         queue::drain(
             Self::gate(s),
-            Self::queue_facts(s),
+            facts,
             by,
             revive,
             || {
@@ -365,7 +376,7 @@ impl Hub {
         };
         let sessions = self.inner.sessions.lock();
         let s = sessions.get(session_id)?;
-        Some(self.drain_decision(session_id, s, by, allow_revive))
+        Some(self.drain_decision(session_id, s, by, allow_revive, manual))
     }
 
     /// Dispatch the head of a session's queue if it can take a turn and the head
@@ -418,9 +429,6 @@ impl Hub {
             };
             let revive =
                 allow_revive || (s.exit_flags.may_revive() && s.meta.status == Status::Exited);
-            if self.drain_decision(session_id, s, by, revive) != queue::Decision::Dispatch {
-                return;
-            }
             let head = s.queue.first();
             // A repeated request is still the one of whoever asked.
             let by_owner = match trigger {
@@ -429,6 +437,10 @@ impl Hub {
                     .is_some_and(crate::prompt_origin::DeliveryOrigin::is_owner),
                 None => false,
             };
+            let decided = self.drain_decision(session_id, s, by, revive, by_owner);
+            if decided != queue::Decision::Dispatch {
+                return;
+            }
             let cmid = head.and_then(|head| head.cmid.as_deref());
             if !by_owner && let Start::Waits { tell } = self.start_unasked(s, cmid, true) {
                 drop(sessions);

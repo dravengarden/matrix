@@ -77,20 +77,29 @@ fn asleep(dir: &Path) {
 }
 
 /// What a person does in the app, whoever has the session.
-async fn person(controller: &HubController, mut command: Value) {
-    command["session_id"] = json!(MOVED);
-    let (caller, who, mut held) = (RequestCaller::Person, owner(), HashMap::new());
-    let (state, text) = (controller.state(), command.to_string());
-    let done = client_ws::handle_command(state, &who, &caller, &text, &mut held, None);
-    assert!(done.await, "{command}");
+async fn person(controller: &HubController, command: Value) {
+    let done = asked(controller, &RequestCaller::Person, command.clone()).await;
+    assert!(done, "{command}");
 }
 
-async fn resume(controller: &HubController) {
+/// Whether the command was taken.
+pub(super) async fn asked(
+    controller: &HubController,
+    caller: &RequestCaller,
+    mut command: Value,
+) -> bool {
+    command["session_id"] = json!(MOVED);
+    let (who, mut held) = (owner(), HashMap::new());
+    let (state, text) = (controller.state(), command.to_string());
+    client_ws::handle_command(state, &who, caller, &text, &mut held, None).await
+}
+
+pub(super) async fn resume(controller: &HubController) {
     person(controller, json!({"type": "set_paused", "paused": false})).await;
 }
 
 /// The first prompt that waits, now.
-async fn send_now(controller: &HubController) {
+pub(super) async fn send_now(controller: &HubController) {
     let (queue, _) = controller.hub().queue_and_drafts(MOVED, |_| true).unwrap();
     let id = queue[0].id.clone();
     let send = json!({"type": "request_send_queued", "id": id, "cmid": "now"});

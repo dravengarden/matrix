@@ -5,6 +5,11 @@
 //! `cowboy-model` crate exists).
 
 pub mod settings_keys;
+
+/// The reason of the pause of a session that a person settled: its prompts may
+/// already have been sent. See `settings_keys::SESSION_PAUSE_REASON_PREFIX`.
+pub const PAUSE_MAY_HAVE_BEEN_SENT: &str = "may_have_been_sent";
+
 pub mod short_id;
 
 use std::collections::HashSet;

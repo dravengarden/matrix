@@ -15,3 +15,14 @@ pub(in crate::server) fn end_stop_on_resume(
         state.hub.end_stop(session_id);
     }
 }
+
+/// Only a person ends the pause of a session whose prompts may already have been
+/// sent.
+pub(super) fn set_paused(state: &AppState, caller: &RequestCaller, session: &str, paused: bool) {
+    end_stop_on_resume(state, caller, session, paused);
+    if !paused && caller.is_person() {
+        state.hub.resume_for_person(session);
+    } else {
+        state.hub.set_paused(session, paused);
+    }
+}

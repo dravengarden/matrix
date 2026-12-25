@@ -50,6 +50,9 @@ pub const SESSION_WAITING_MOVES_PREFIX: &str = "session_waiting_moves:";
 pub const SESSION_WAITING_DELETION_PREFIX: &str = "session_waiting_deletion:";
 /// Explicit queue pause must survive a Controller restart.
 pub const SESSION_QUEUE_PAUSED_PREFIX: &str = "session_queue_paused:";
+/// Why only a person may end that pause or send past it. Any value that is not null
+/// says so, also one that this release does not know. The session id follows.
+pub const SESSION_PAUSE_REASON_PREFIX: &str = "session_pause_reason:";
 /// Durable hibernation marker surviving Clear and Controller restarts; the session id follows.
 pub const SESSION_HIBERNATED_PREFIX: &str = "session_hibernated:";
 /// Revision of a staged `NextAgent` authored by an interactive Person (paid keepalive consent).
@@ -211,6 +214,7 @@ pub const SESSION_STATE_PREFIXES: &[&str] = &[
     SESSION_RESOURCE_WAIT_PREFIX,
     SESSION_HELD_SENDS_PREFIX,
     SESSION_QUEUE_PAUSED_PREFIX,
+    SESSION_PAUSE_REASON_PREFIX,
     SESSION_HIBERNATED_PREFIX,
     SESSION_CONTEXT_PAID_CONSENT_PREFIX,
     SESSION_DELIVERY_POLICY_PREFIX,
@@ -275,6 +279,7 @@ pub fn is_persisted_setting_key(key: &str) -> bool {
             SESSION_RESOURCE_WAIT_PREFIX,
             SESSION_HELD_SENDS_PREFIX,
             SESSION_QUEUE_PAUSED_PREFIX,
+            SESSION_PAUSE_REASON_PREFIX,
             SESSION_HIBERNATED_PREFIX,
             SESSION_CONTEXT_PAID_CONSENT_PREFIX,
             SESSION_DELIVERY_POLICY_PREFIX,
@@ -356,6 +361,7 @@ pub fn examples() -> Vec<String> {
         format!("{SESSION_RESOURCE_WAIT_PREFIX}sess-1"),
         format!("{SESSION_HELD_SENDS_PREFIX}sess-1"),
         format!("{SESSION_QUEUE_PAUSED_PREFIX}sess-1"),
+        format!("{SESSION_PAUSE_REASON_PREFIX}sess-1"),
         format!("{SESSION_DELIVERY_POLICY_PREFIX}sess-1"),
         format!("{SESSION_CAPABILITIES_PREFIX}sess-1"),
         format!("{SESSION_SOL_DELEGATION_PREFIX}sess-1"),

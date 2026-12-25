@@ -947,6 +947,9 @@ async fn run_command(
         return Ok(json!({"status":"rejected","error":"subagent_or_managed_child_protected"}));
     }
     let value = command_value(name, input, operation)?;
+    if web::settled_pause::refuses_value(state, &auth.caller, &value) {
+        return Ok(json!({"status":"rejected","error":crate::core::PAUSE_NEEDS_A_PERSON}));
+    }
     let mut principal = auth.principal.clone();
     principal.role = AdminRole::Operator;
     let accepted = web::handle_command(
