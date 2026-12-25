@@ -57,6 +57,7 @@ The [frontend measurement and acceptance budgets](../specs/ui/web/performance-bu
 | `PERF-CI-16` | [req-fmj463](../specs/ui/web/shell-continuity-and-perf.md#req-fmj463-scroll-and-streaming-avoid-speculative-work) | `web/src/sharedEditorThemes.test.ts` |
 | `PERF-CI-17` | [req-fmj463](../specs/ui/web/shell-continuity-and-perf.md#req-fmj463-scroll-and-streaming-avoid-speculative-work) | `web/src/appendOnlyStyles.test.tsx`, `web/src/desktop/desktopLayerFocusStore.test.ts` |
 | `PERF-CI-19` | [req-wb8a11](../specs/ui/web/shell-continuity-and-perf.md#req-wb8a11-sidebar-selection-and-row-memoization-isolate-updates) | `web/src/sessionRowReconnect.test.ts` |
+| `PERF-CI-20` | [req-7n4c2k](../specs/ui/web/shell-continuity-and-perf.md#req-7n4c2k-one-session-switch-commits-its-result-once) | `web/src/sessionSwitchCommits.test.ts` |
 
 ### 2.3 Static anti-pattern ratchet (`ci-static` — Phase 2)
 
@@ -78,6 +79,27 @@ The [frontend measurement and acceptance budgets](../specs/ui/web/performance-bu
 ### 3.2 Lab scenario matrix (10 scenarios: 6 existing + 4 Phase 2 additions)
 
 `PERF-LAB-01`–`PERF-LAB-10`: [req-msws1v](../specs/ui/web/performance-budgets.md#req-msws1v-quiet-unprofiled-lab-verdicts-measure-the-required-scenarios).
+
+### 3.3 Desktop WebKit interaction lab
+
+`nix develop -c just webkit-perf-lab` drives the desktop-perf fixture (500
+sessions) in the pinned Playwright WebKit with trusted clicks and keys. For
+each click it reports the time from pointerup to the first commit, the last
+commit before the first frame, and the first two frames, with the commit
+count. A separate, untimed pass names the components that started each commit;
+a second commit before the first frame is what `PERF-CI-20` guards against.
+
+To compare a change, build both bundles and let them alternate:
+
+```sh
+node tools/idb-browser-bundle.mjs "$dir" desktop-perf   # in each checkout
+just webkit-perf-lab base=/base/fixture.js new=/new/fixture.js --out receipt.json
+```
+
+The receipt records load and CPU pressure around every run. A run on a busy
+host is marked invalid and the command fails; do not quote its numbers. This
+is Linux WebKit without a display, so it ranks changes and does not predict
+the field percentiles of section 4.
 
 ## 4. Physical device (`device`) and production (`prod`) budgets
 

@@ -205,6 +205,25 @@ an inherited property on the document root.
 - Verified-by: `test:web/src/appendOnlyStyles.test.tsx::[PERF-CI-17] the product root applies it before any styled element`
 - Verified-by: `test:web/src/desktop/desktopLayerFocusStore.test.ts::[PERF-CI-17] opening ordinary layers leaves the root z-index property alone`
 
+### req-7n4c2k: One session switch commits its result once
+
+PERF-CI-20: on a Desktop session switch the arriving transcript, the quota
+notice and each keycap render once. The picked session, its tab and its
+recent visit reach the shell in one render. An effect that resets state to
+the value it has, a store that receives an equal answer, and a key claim that
+does not concern a keycap start no further render. React runs the updates of
+a click's effects synchronously, so each such render would delay the first
+frame. Work that needs the committed tree may still commit once more (the
+composer publishes its prompt binding this way).
+
+Source: `web/src/settledState.ts`, `web/src/app/useAppDesktopTabs.tsx`,
+`web/src/ui/primitives/KeyClaim.tsx`, `web/src/ui/primitives/KeyScope.tsx`.
+
+- Verified-by: `test:web/src/sessionSwitchCommits.test.ts::[PERF-CI-20] one session switch renders the transcript, quota notice and keycaps once`
+- Verified-by: `test:web/src/sessionSwitchCommits.test.ts::[PERF-CI-20] a picked session, its tab and its visit arrive in one render of the shell`
+- Verified-by: `test:web/src/sessionSwitchCommits.test.ts::[PERF-CI-20] settled state renders for a new value and never for the last one set`
+- Verified-by: `test:web/src/sessionSwitchCommits.test.ts::[PERF-CI-20] an arriving session's unchanged answers are not published again`
+
 ### req-30a54c: Telemetry callbacks are explicitly bounded
 
 PERF-CI-14: WebKit stall capture has one 100 ms visible heartbeat, no idle

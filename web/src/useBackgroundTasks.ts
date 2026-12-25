@@ -5,7 +5,7 @@
 import { jsonValueEqual } from "./sessionIdentity";
 import { stopSessionTask } from "./api/sessionTasks";
 import { mergeUnifiedTasks, refreshUnifiedTasks, useUnifiedTasks } from "./tasks/unifiedTasks";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import {
   applySubagentAuthority,
   authoritativeSubagent,
@@ -34,6 +34,7 @@ import {
 import type { Envelope } from "./protocol";
 import { useProviderLabels } from "./providerDisplayName";
 import type { Subagent } from "./subagents";
+import { useSettledState } from "./settledState";
 import { cancelSubagent, useStoreSelector } from "./store";
 import { streamingTimelineIdentity } from "./store/inbound";
 import { usePeerWatches } from "./usePeerWatches";
@@ -236,7 +237,7 @@ function useAnchoredCalls(
   listed: readonly ManagedCallSummary[],
   observedAt: number | null,
 ): { calls: ManagedCallSummary[]; unresolved: ReadonlySet<string> } {
-  const [known, setKnown] = useState<ReadonlyMap<string, ManagedCallSummary | null>>(new Map());
+  const [known, setKnown] = useSettledState<ReadonlyMap<string, ManagedCallSummary | null>>(() => new Map());
   const reading = useRef(new Set<string>());
   const attempted = useRef(new CallReadEpoch());
   const lastPoll = useRef(0);
@@ -275,7 +276,7 @@ function useAnchoredCalls(
   }, [sessionId, missing, known, observedAt]);
   useEffect(() => {
     lastPoll.current = 0;
-    setKnown(new Map());
+    setKnown((previous) => previous.size === 0 ? previous : new Map());
   }, [sessionId]);
   useEffect(() => {
     const onInvalidate = (parent: string, ids?: readonly string[]): void => {
@@ -336,7 +337,8 @@ export function useBackgroundTasks(
     void reconcileLoadedSubagents(sessionId, subagents);
   }, [derived, sessionId, authority]);
   const pending = useMemo(() => pendingPermissions(timeline.permissions), [timeline.permissions]);
-  const { calls: listedCalls, observedAt, error, refresh } = useManagedCalls(sessionId);
+  const anchors = useMemo(() => callAnchorsOf(items), [items]);
+  const { calls: listedCalls, observedAt, error, refresh } = useManagedCalls(sessionId, anchors.size > 0);
   // Task subtitles name a Provider from the Catalog; re-derive them when it loads.
   const catalog = useProviderLabels();
   const anchored = useAnchoredCalls(sessionId, items, listedCalls, observedAt);
@@ -377,7 +379,6 @@ export function useBackgroundTasks(
         reconciledAt: entry?.reconciledAt ?? null,
       });
     }
-    const anchors = callAnchorsOf(items);
     const stopping = new Set(
       [...stopStates].filter(([, stop]) => stop.outcome === "stopping").map(([key]) => key),
     );
@@ -395,7 +396,7 @@ export function useBackgroundTasks(
       callsStale: error !== null && observedAt !== null,
       acknowledged,
     }), unified, items, acknowledged);
-  }, [items, authority, unified, calls, approval, pending, stopStates, unreachableMachines, error, observedAt, acknowledged, catalog, watches, watchTargets, watchTargetConfigs]);
+  }, [items, anchors, authority, unified, calls, approval, pending, stopStates, unreachableMachines, error, observedAt, acknowledged, catalog, watches, watchTargets, watchTargetConfigs]);
   const backgroundActivity = useMemo(() => {
     if (!unified) return reportedActivity;
     const admitted = new Set(tasks.flatMap((task) => task.unified ? [task.unified.task_id] : []));

@@ -99,6 +99,7 @@ export function App({
         settleMobileDrawerRef: layout.settleMobileDrawerRef,
         setDrawerOpen: layout.setDrawerOpen,
         setActiveId: layout.setActiveId,
+        arriveAtSession: nav.arriveAtSession,
         setExploreComposeIntent: ui.setExploreComposeIntent,
     });
     const { startResize, startColResize } = createAppSplitterHandlers({

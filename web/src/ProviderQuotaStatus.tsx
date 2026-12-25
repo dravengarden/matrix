@@ -54,7 +54,6 @@ export function ProviderQuotaStatus({
   );
   const { data: accounts } = useSubscriptionAccounts();
   const native = useNativeAccountUsage(accounts?.registry.revision);
-  const [clock, setClock] = useState(() => Date.now());
   const snapshotLoaded = snapshot !== null;
 
   useEffect(() => {
@@ -73,10 +72,9 @@ export function ProviderQuotaStatus({
       document.removeEventListener("visibilitychange", load);
     };
   }, [provider, providerDigest, providerVersion, serviceAccount, snapshotLoaded]);
-  useEffect(() => setClock(Date.now()), [snapshot]);
-
+  const [tick, setTick] = useState(0);
   useEffect(() => {
-    const timer = globalThis.setInterval(() => setClock(Date.now()), 30_000);
+    const timer = globalThis.setInterval(() => setTick((value) => value + 1), 30_000);
     return (): void => globalThis.clearInterval(timer);
   }, []);
 
@@ -84,6 +82,8 @@ export function ProviderQuotaStatus({
     () => sessionAccountQuota(snapshot, accounts, sessions, session, native.accounts),
     [catalog, accounts, session, sessions, snapshot, native.accounts],
   );
+  // Read the clock with each reading and each tick, not in a later commit.
+  const clock = useMemo(() => Date.now(), [snapshot, tick]);
   const exhausted = useMemo(() => exhaustedAccountUsageLimits(usage, clock), [clock, usage]);
   const account = serviceAccount
     ? providerUsageAccount(provider, providerVersion, providerDigest)

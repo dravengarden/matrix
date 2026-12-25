@@ -1,5 +1,6 @@
-import { type RefObject, useLayoutEffect, useState } from "react";
+import { type RefObject, useLayoutEffect } from "react";
 import { flushSync } from "react-dom";
+import { useSettledState } from "../../settledState";
 import { UI_DEFAULT_ROOT_PX } from "../../ui";
 
 export type DockDensity = "full" | "compact" | "narrow";
@@ -53,17 +54,22 @@ export function observeDockDensity(
   return () => observer.disconnect();
 }
 
+// A reader mounts per session in the pane the last one left, so its measured
+// density is the first answer; the first observation still corrects it.
+let lastMeasured: DockDensity = "full";
+
 export function useDockDensity(
   hostRef: RefObject<HTMLDivElement | null>,
   override?: DockDensity | undefined,
 ): DockDensity {
-  const [measured, setMeasured] = useState<DockDensity>("full");
+  const [measured, setMeasured] = useSettledState(lastMeasured);
   useLayoutEffect(() => {
     if (override) return;
     const host = hostRef.current;
     if (!host) return;
     return observeDockDensity(host, (next, initial) => {
-      const publish = () => setMeasured((prev) => (prev === next ? prev : next));
+      lastMeasured = next;
+      const publish = () => setMeasured(next);
       // Observations arrive before paint; committing the first one there keeps
       // a narrow pane from flashing the full row.
       if (initial) flushSync(publish);
