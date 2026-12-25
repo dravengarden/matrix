@@ -224,14 +224,21 @@ fn a_controller_start_finds_the_work_where_it_is() {
     let dir = dir.path();
     let unmoved = process(dir, last_release(dir));
 
-    // The first release that can write it changes nothing about it by itself.
-    let floor = json!({"schema": 1, "readerSchema": ledger_format::WORK});
-    std::fs::write(dir.join("floor.json"), floor.to_string()).unwrap();
-    process(dir, async {
-        let first = Controller::start(dir, &unmoved).await;
-        assert!(first.hub.queued_row_id_by_cmid("a", NOTICE).is_some());
-        first.stop().await;
-    });
+    // Before the move, a start changes nothing about it. Neither does the first release
+    // that can write it, on a host that allows it: nobody has asked.
+    for allowed in [false, true] {
+        if allowed {
+            let floor = json!({"schema": 1, "readerSchema": ledger_format::WORK});
+            std::fs::write(dir.join("floor.json"), floor.to_string()).unwrap();
+        }
+        process(dir, async {
+            let first = Controller::start(dir, &unmoved).await;
+            let held = first.store.every_session_held();
+            assert_eq!(held, None, "allowed: {allowed}");
+            assert!(first.hub.queued_row_id_by_cmid("a", NOTICE).is_some());
+            first.stop().await;
+        });
+    }
 
     let mut before = process(dir, async {
         let moved = start(dir).await;
