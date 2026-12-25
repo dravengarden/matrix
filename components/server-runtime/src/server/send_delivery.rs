@@ -385,7 +385,7 @@ pub async fn release(
         )
             .into_response();
     }
-    if holds::release(&state, &session, &request.operation).await {
+    if holds::release_by(&state, &session, &request.operation, true).await {
         StatusCode::NO_CONTENT.into_response()
     } else {
         StatusCode::SERVICE_UNAVAILABLE.into_response()

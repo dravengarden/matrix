@@ -874,6 +874,7 @@
 ["W2-test","components/store/src/provider_service/tests/grant_commits/admission.rs",{"COWBOY_TEST_POSTGRES_URL":1}]
 ["W2-test","components/store/src/provider_service/tests/signal_decode.rs",{"CowboyProviderVaultFailed.as_str":1}]
 ["W2-core","components/store/src/provider_service/vault_encoding.rs",{"CowboyProviderVaultFailed":2}]
+["W2-core","components/store/src/restored_queue.rs",{"cowboy":1,"cowboy-retry":2}]
 ["W2-core","components/store/src/session_folders.rs",{"Cowboy":8,"cowboy":13}]
 ["W2-core","components/store/src/session_folders/defaults.rs",{"cowboy":3,"cowboy_plugin_sdk":1}]
 ["W2-core","components/store/src/session_workspace.rs",{"COWBOY_TEST_CLEANUP_MOUNT_NAMESPACE":3,"Cowboy":10,"cowboy":3,"cowboy-session-workspace-":1,"nonexistent-cowboy-test-remote":1}]

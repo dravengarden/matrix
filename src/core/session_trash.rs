@@ -687,7 +687,7 @@ impl Hub {
             for id in &targets {
                 let session = sessions.get_mut(id).expect("locked session");
                 self.suppress_restored_startup_cleanup(session);
-                timers.push((id.clone(), self.keep_missed_timers(session)));
+                timers.push((id.clone(), self.settle_restored(session)));
             }
             *folders = candidate;
             self.reproject_sidebar_parents(&mut sessions, before, None);

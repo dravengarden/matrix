@@ -74,6 +74,14 @@ fn is_clean_structured_review(record: &Record) -> bool {
     })
 }
 
+/// What a request is before anything is stored.
+#[allow(clippy::large_enum_variant)]
+pub enum NewCall {
+    /// An earlier request with this ID has this call.
+    Known(Record),
+    New(Record),
+}
+
 /// The parent's policy decision recorded with an admitted call.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Choice {
@@ -250,6 +258,27 @@ impl Ledger {
         fresh_child_id: &str,
         choice: &Choice,
     ) -> Result<Record> {
+        let new = self.new_call(provider, request, call_id, fresh_child_id, choice);
+        match new.await? {
+            NewCall::Known(original) => Ok(original),
+            NewCall::New(record) => {
+                self.store
+                    .admit_managed_call_in_turn(&record, request, choice.owner_turn)
+                    .await
+            }
+        }
+    }
+
+    /// The record that [`Self::admit`] stores, or the call that has this request ID
+    /// already. Nothing is stored.
+    pub async fn new_call(
+        &self,
+        provider: &str,
+        request: &Request,
+        call_id: &str,
+        fresh_child_id: &str,
+        choice: &Choice,
+    ) -> Result<NewCall> {
         request.validate()?;
         if let Some(original) = self.observe(&request.request_id).await? {
             ensure!(
@@ -258,7 +287,7 @@ impl Ledger {
                     && original.placement == self.placement,
                 "managed call request conflict"
             );
-            return Ok(original);
+            return Ok(NewCall::Known(original));
         }
         let (child, preset, selection, generation) = match &request.conversation {
             Conversation::Fresh {} => (
@@ -298,7 +327,7 @@ impl Ledger {
             }
         };
         let now = chrono::Utc::now().timestamp_millis();
-        let record = Record {
+        Ok(NewCall::New(Record {
             schema: 1,
             call_id: call_id.into(),
             request_id: request.request_id.clone(),
@@ -330,10 +359,7 @@ impl Ledger {
             error: None,
             preset,
             selection,
-        };
-        self.store
-            .admit_managed_call_in_turn(&record, request, choice.owner_turn)
-            .await
+        }))
     }
 
     /// Only one claimant receives the original request. Losing a response after

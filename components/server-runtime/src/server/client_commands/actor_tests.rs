@@ -230,6 +230,12 @@ impl Desk {
         })
     }
 
+    /// An actor has this session too, which runs.
+    pub(in crate::server) async fn move_in(&self, session: &str, provider: &str) {
+        let begin = begin(self.hub(), session, provider);
+        tell_to(&self.host, session, "begin", &begin).await;
+    }
+
     /// The queue goes on if it can.
     pub(in crate::server) async fn drain(&mut self) {
         let by = crate::matrix_session_rules::queue::Drain::Automatic;
@@ -368,6 +374,17 @@ impl Desk {
 
     pub(in crate::server) fn fail(&self, faults: &[Fault]) {
         self.commands.faults.lock().extend(faults);
+    }
+
+    /// The sender of the message that holds the queue is gone, as an import says it.
+    pub(in crate::server) fn never_resolved(&self) {
+        let write = "UPDATE actors SET state=CAST(json_set(CAST(state AS TEXT),
+             '$.state.state.unresolved', json('{}')) AS BLOB) WHERE actor=?";
+        let actor = format!("session:{ACTOR}");
+        let path = self._ledger.path().join("home.sqlite3");
+        let db = crate::actor_ledger::Connection::open(path).unwrap();
+        assert_eq!(db.execute(write, [&actor]).unwrap(), 1);
+        assert!(state_of(&self.host, ACTOR).unresolved.is_some());
     }
 
     pub(in crate::server) fn scalar(&self, sql: &str) -> i64 {
@@ -1101,7 +1118,7 @@ mod clears;
 #[path = "context_tests.rs"]
 mod contexts;
 #[path = "fork_tests.rs"]
-mod forks;
+pub(in crate::server) mod forks;
 #[path = "held_prompt_tests.rs"]
 mod held_prompts;
 #[path = "intake_tests.rs"]

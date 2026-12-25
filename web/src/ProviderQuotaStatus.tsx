@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { sessionAccountIdentity } from "./accountIdentity";
+import { MissingResultStatus } from "./MissingResultStatus";
 import { useNativeAccountUsage } from "./nativeAccountUsage";
 import { lowPriorityInterval } from "./network/bandwidth";
 import type { Status } from "./protocol";
@@ -108,6 +109,7 @@ export function ProviderQuotaStatus({
     <>
       <AccountParkedStatus sessionId={sessionId} desktop={desktop} />
       <HeldPromptsStatus sessionId={sessionId} desktop={desktop} />
+      <MissingResultStatus sessionId={sessionId} status={status} desktop={desktop} />
     </>
   );
   if (exhausted.length === 0) return parked;

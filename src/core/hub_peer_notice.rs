@@ -22,7 +22,10 @@ pub enum PromptProgress {
     /// The prompt ran but its turn never ended: the worker stopped (the
     /// status) or a later prompt started without a turn end.
     Stopped(Status),
-    /// Neither queued nor provably run: removed, moved to drafts, a dispatch
+    /// A draft of the target: a person moved it there, or the target came back from
+    /// the Trash. Only a person sends it.
+    Drafted,
+    /// Neither queued nor provably run: removed, a dispatch
     /// that never reached the worker, or evidence that left the bounded hot
     /// window. Only an observer that saw it queued can call it withdrawn.
     Unknown,
@@ -45,6 +48,7 @@ impl PromptProgress {
             Self::Running => "running",
             Self::Finished { .. } => "finished",
             Self::Stopped(_) => "stopped",
+            Self::Drafted => "held_as_draft",
             Self::Unknown => "unknown",
         }
     }
@@ -171,6 +175,12 @@ impl Hub {
         )
     }
 
+    fn keeps_as_draft(&self, s: &super::Session, cmid: &str) -> bool {
+        self.actor_drafts(s, cmid)
+            || (s.drafts.iter())
+                .any(|draft| draft.cmid.as_deref() == Some(cmid) && draft.schedule.is_none())
+    }
+
     /// Observe the prompt `cmid` queued into `session_id`. Reads only the
     /// in-memory queue, dispatch window and hot transcript; never wakes a worker.
     /// A closing session stays observable: a failed close keeps it.
@@ -212,6 +222,8 @@ impl Hub {
                     .any(|p| p.cmid == cmid && p.epoch == s.in_flight_epoch && !p.echoed);
             return if dispatched && busy && echo_absent {
                 PromptProgress::Running
+            } else if self.keeps_as_draft(s, cmid) {
+                PromptProgress::Drafted
             } else {
                 PromptProgress::Unknown
             };

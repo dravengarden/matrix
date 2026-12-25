@@ -843,7 +843,7 @@ impl Pair {
         assert!(settle(&self.hub, trash::Command::Restore));
         let timers = {
             let mut sessions = self.hub.inner.sessions.lock();
-            self.hub.keep_missed_timers(sessions.get_mut(S).unwrap())
+            self.hub.settle_restored(sessions.get_mut(S).unwrap())
         };
         self.hub.settle_timers(S, timers);
         self.actor(reserve("restore"), None);
@@ -1114,7 +1114,13 @@ impl Pair {
             _ => {
                 self.hub.publish_delivery_hold(S, None);
                 let operation = "interrupt".to_owned();
-                self.actor(Command::ReleaseDelivery { operation }, None)
+                self.actor(
+                    Command::ReleaseDelivery {
+                        operation,
+                        by_person: true,
+                    },
+                    None,
+                )
             }
         }
     }

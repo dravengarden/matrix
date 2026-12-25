@@ -331,6 +331,10 @@ pub(crate) fn view(session: &str, generation: Option<u64>, state: &State) -> Act
         queue: cmids(&state.queue),
         drafts: cmids(&state.drafts),
         schedules: state.drafts.iter().filter_map(due).collect(),
+        scheduled: (state.drafts.iter())
+            .filter(|draft| draft.schedule.is_some())
+            .filter_map(|draft| draft.cmid.clone())
+            .collect(),
         paused: state.is_paused(),
         needs_person: state.pause_reason.is_some(),
         leaving: state.flight.pending.is_some(),

@@ -55,6 +55,8 @@ export interface ManagedCallSummary {
   input_revision: string | null;
   has_result: boolean;
   notice_delivery?: { state: string; reason?: string };
+  /** The agent may not have received the result, and no person has written since. */
+  result_may_be_missing?: boolean;
   usage?: CallUsage | null;
   reused_from?: string | null;
   reused_child_session_id?: string | null;

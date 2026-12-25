@@ -106,6 +106,29 @@ async fn the_journal_is_the_same_for_a_file_as_for_the_main_store() {
     assert_eq!(journals[0], journals[1]);
 }
 
+/// Another writer is at work between the read for the journal and the change.
+#[tokio::test]
+async fn a_change_waits_for_another_writer() {
+    use crate::store::fixtures::behind_writer;
+    let host = Host::new().await;
+    let store = &host.store;
+    capture(store).await.unwrap();
+    for browser in ["phone", "laptop", "tablet"] {
+        subscribe(store, browser).await;
+        choose(store, browser, true).await.unwrap();
+    }
+    let row = subscription("phone");
+    let again = store.upsert_web_push_subscription(&row, Some("made-up-sign-in-one"), 2);
+    behind_writer(store, again).await.unwrap();
+    let ends = store.remove_web_push_subscription("phone");
+    behind_writer(store, ends).await.unwrap();
+    let ends = store.remove_web_push_subscription_if_generation("laptop", 1);
+    assert!(behind_writer(store, ends).await.unwrap());
+    let ends = store.remove_web_push_subscriptions_of_session("made-up-sign-in-one");
+    behind_writer(store, ends).await.unwrap();
+    assert!(store.web_push_subscriptions(ANN).await.unwrap().is_empty());
+}
+
 /// The same process again, which kills itself at `point`.
 fn dies(host: &Host, point: &str) {
     use std::os::unix::process::ExitStatusExt as _;
