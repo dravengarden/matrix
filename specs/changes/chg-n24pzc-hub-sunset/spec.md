@@ -442,7 +442,21 @@ its Objects. MCP uses the same functions. No read decides anything.
 ### Falcon as a second Home
 
 Each Home has its own ledger, and a session belongs to the Home that created it.
-Actor IDs carry the Home. An account belongs to one Home. Another Home may use it
+Actor IDs do not carry the Home: the actor of a session is `session:<id>` in every
+ledger, and its row names the Home only as its owner scope. A session ID is random and
+checked against its own Home only, so two Homes can make the same one, although rarely.
+Therefore:
+
+- Whoever looks at more than one Home, such as a control plane or a list, names a
+  session by its Home and its ID, never by the ID alone.
+- A Home that takes a session from another one refuses an ID that it knows, also one
+  whose session has gone back to the Hub or was deleted.
+- No session moves between Homes yet. Before one does, the source keeps a lasting note
+  of the Home that has it now, and the target goes on with the source's generation plus
+  one, because the IDs of prompts and effects contain it. An uncertain prompt is settled
+  first. That needs a new table and a format number of its own, and nothing in format 13.
+
+An account belongs to one Home. Another Home may use it
 only with a lease that carries the account generation and ends after ten
 minutes without renewal. A stop is complete when the other Home has confirmed it
 or its lease has ended. Without a lease the other Home parks work on that
