@@ -10,27 +10,28 @@ without reviews.
 | When | Pitfall | Recommendation |
 | --- | --- | --- |
 | **Before the first live move** | [1 Storms](#1-storms-and-livelocks) | General: slices 0 to 2 of the design |
+| | [4 A held entry blocks a person](#4-a-held-entry-blocks-a-person) | For the storm's own hold now; owner decides about the other holds |
 | | [5 Effects with unknown outcome](#5-effects-whose-outcome-is-unknown) | Local rules are right; add one crash matrix |
-| | [6 Retries without delay or end](#6-retries-without-delay-or-end) | Count in the design's ceilings now; one retry function later |
+| | [6 Retries without delay or end](#6-retries-without-delay-or-end) | Count attempts now (slice 1); one retry function later |
 | | [7 Two owners during the move](#7-two-owners-during-the-migration) | General: one checked list of all reports |
 | | [11 Two databases restored apart](#11-two-databases-restored-apart) | Local fix is enough |
 | | [13 Parked work that nobody sees](#13-parked-work-that-nobody-sees) | General: the alarm of the design |
 | **Before the mass move** | [3 Starvation](#3-new-messages-starve-wakes-and-retries) | General: order by the time an entry became ready |
-| | [4 A held entry blocks a person](#4-a-held-entry-blocks-a-person) | Owner decides the order; then change it |
-| | [8 Authority of messages](#8-who-may-send-what) | General: declared connections |
 | | [9 Clock jumps](#9-jumps-of-the-wall-clock) | Small general rule |
 | | [10 Racing tests](#10-tests-that-race) | General: "wait until taken" helper, simulation |
 | | [12 Messages before their cause](#12-messages-that-come-before-their-cause) | Local fix is enough; add to the simulation |
 | | [14 Start cost of all actors](#14-every-start-reads-all-actors) | Load on demand, if the limit is missed again |
-| **Later** | [2 Slow recipient](#2-a-slow-recipient-holds-the-others) | Local fix is enough |
+| **Later** | [8 Authority of messages](#8-who-may-send-what) | General: declared connections, before the first business actor |
+| | [2 Slow recipient](#2-a-slow-recipient-holds-the-others) | Local fix is enough |
 
 ## 1. Storms and livelocks
 
 **What happened.** Two actors answered each other for ever, each turn a success.
 **Now.** Nothing stops it. **Others, option, cost.** See [spec.md](spec.md): a
-budget on added work, a cut of only that connection, ceilings for prompts, an
-alarm; about two days in all. **Recommendation.** Accept slices 0 to 2 before the
-first live move, slice 3 before the mass move.
+durable balance for each pair of actor and source, a hold of only that pair before its
+next turn, limits on automatic prompts, and an alarm of its own.
+**Recommendation.** Accept slices 0 to 2 before the first live move, slice 3 before
+the mass move.
 
 ## 2. A slow recipient holds the others
 
@@ -59,14 +60,15 @@ messages never gets to its own wakes, effect results with a retry, or retries.
 only, and a receiver can pick. Pekko has
 [priority and control-aware mailboxes](https://pekko.apache.org/docs/pekko/current/mailboxes.html),
 which can starve the low priority in turn. Both are choices for the receiver, not
-a fairness rule. **Option.** Give each entry the time it became ready: a message
-its commit, a wake its due time, a retry its next try. Serve the lowest first.
-This needs no new column if the trigger writes the commit time into `due_at_ms`
-for messages. An older release reads that correctly. It also keeps the
-order of one sender, except after a clock jump (9), so ties and jumps fall back to
-the entry number. **Cost.** Half a day with tests. **Recommendation.** Do it before
-the mass move. The bound to test: a due wake waits for no message that was
-committed after it was due.
+a fairness rule. **Option.** Keep `due_at_ms` as the only test of whether an
+entry **may** run, with 0 for a message, so that a jump of the clock never delays one.
+Choose the **order** apart from it: in turn, one due wake or retry, then one message,
+each by entry number. That is a change of one query, without a new column or
+trigger. Writing the commit time into `due_at_ms` instead was considered and
+rejected: after a jump back of the clock new messages would wait, also in an older
+release after a rollback. **Cost.** Half a day with tests. **Recommendation.** Do it
+before the mass move. The bound to test: at most one message of the same actor goes
+before a wake that is due.
 
 ## 4. A held entry blocks a person
 
@@ -87,8 +89,10 @@ aside: the next entry of a person may pass, automatic entries never pass a
 person's, and a person's entries keep their order. **Option B.** Two queues, person
 and automatic. It changes what the client shows. **Cost.** A: one day in the pure
 rules, with the Hub changed the same way or a named difference in the comparison.
-B: three days. **Recommendation.** A, before the mass move. It is a change of
-behaviour that people see, so the owner decides. It sends nothing more: the held
+B: three days. **Recommendation.** A. The storm design needs it at once for its own
+hold: a person's prompt passes automatic ones that wait for that reason. For all
+other holds, before the mass move. It is a change of behaviour that people see, so
+the owner decides. It sends nothing more: the held
 entry stays held, and the person's prompt still passes every gate.
 
 ## 5. Effects whose outcome is unknown
@@ -116,7 +120,9 @@ expected is at most one frame at a fake Machine. **Cost.** Half a day.
 
 **What happened.** Refused prompts were offered every 2 s for ever; a program could
 start a failed session again and again; refused notices ask every 2 s without an end,
-which is the loop of pitfall 1. **Now.** Each is fixed or being fixed by itself: only
+which is the loop of pitfall 1. Two retries have no end and add no entry, so a limit on
+entries does not see them: effects that are "not ready" or fail, and deliveries that
+fail as "unavailable". **Now.** The others are fixed or being fixed by themselves: only
 a refusal that can pass is offered again, one automatic start after a failure, a
 delivery parks after ten failures. A **refusal** is no failure, so that last limit
 does not see it.
@@ -130,9 +136,9 @@ for retries. Erlang supervisors
 function `retry(key, attempt, policy)` of the storm design, and a check that no other
 code makes a wake from its own refusal. Better still, no polling: who refuses "not
 yet" remembers the asker and tells it once. That adds state and a new way to lose a
-message, so the slow retry stays as a net. **Cost.** One day, in slice 3.
-**Recommendation.** General. Fix the known loop now; the ceilings of slice 2 cover
-prompts until then.
+message, so the slow retry stays as a net. **Cost.** One day, in slice 4.
+**Recommendation.** General. Fix the known loop now; slice 1 counts all attempts and
+holds a row after 300, with its outcome still unknown.
 
 ## 7. Two owners during the migration
 
@@ -171,7 +177,8 @@ design also name the message types; the ledger refuses the rest in the sender's
 commit. The sender's name is set by the host, never by the payload. Each lease carries
 a generation that every later message must repeat; the holder's deletion is an "end"
 by the host. **Cost.** One day beyond the declaration itself. **Recommendation.**
-General, before the mass move. Whether today's leases already have what the generation
+General, before the first business actor in TypeScript; until then the local checks hold.
+Whether today's leases already have what the generation
 gives was not checked in code.
 
 ## 9. Jumps of the wall clock
@@ -186,10 +193,10 @@ one time per turn.
 [monotonic time for intervals, system time for display and unique integers for order](https://www.erlang.org/doc/apps/erts/time_correction.html).
 Kleppmann shows a lock that two hold
 [after a jump](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html).
-**Option.** One host clock for actors: it follows the wall clock, never goes back
-within a process, and starts at no less than the newest stored time, unless that is
-more than a minute ahead. A jump forward of more than a minute raises a signal
-and spreads the overdue wakes. Order never uses time alone. **Cost.** Half a day.
+**Option.** One host clock for actors: it follows the wall clock and never goes back
+within a process. A jump of more than a minute raises a signal, and overdue wakes are
+spread. Order uses entry numbers, never time. After a restart with a clock that went
+back, wakes and leases wait longer; messages do not (3). **Cost.** Half a day.
 **Recommendation.** Small general rule before the mass move, together with 3. Prompts
 are protected by their spacing in any case.
 
@@ -206,7 +213,8 @@ Pekko's tests use
 [probes and a clock moved by hand](https://pekko.apache.org/docs/pekko/current/typed/testing-async.html).
 **Option.** (a) One helper "wait until entry N is taken and shown", and a check
 against new fixed waits in actor tests. (b) The seeded search with a virtual clock of
-slice 3. **Cost.** (a) half a day, (b) in slice 3. **Recommendation.** Both. A complete
+slice 3. **Cost.** (a) half a day, (b) in slice 3, with the storm guard only reporting, so that it cannot hide a loop.
+**Recommendation.** Both. A complete
 simulation of the process is not worth it: SQLite and Tokio stay real.
 
 ## Found in the migration's specification
@@ -242,7 +250,9 @@ without a dead letter queue, and deletes from that queue after four days if nobo
 reads it. Lambda
 [tells the owner](https://docs.aws.amazon.com/lambda/latest/dg/invocation-recursion.html)
 of a stopped loop. **Recommendation.** General and cheap: the signal, incident and
-push of the storm design with the reason `failed_turns`, in slice 1.
+push of the storm design with the reason `failed_turns`, in slice 1. That push goes out
+directly. The present notifications are themselves an actor with effects, so they
+cannot report their own failure.
 
 ### 14. Every start reads all actors
 
@@ -264,11 +274,11 @@ the measured start is over its limit again.
 3. **Rules lived in the code of each pair** (7, 8, 12). The declared connections put
    them in one checked place. This is the one general mechanism with the widest use.
 
-Order of work, if the owner agrees: storm slices 0 to 2 with 13; the tables of 5 and 7;
-the first live move; then 3 with 9, 4, slice 3 with 6, 8 and 10; the mass move.
+Order of work, if the owner agrees: storm slices 0 to 2 with 13 and the first part of 4;
+the tables of 5 and 7; the first live move; then 3 with 9, the rest of 4, slice 3 with
+10; the mass move; then slice 4 with 6 and 8.
 
-## Questions for the owner
+## Question for the owner
 
-1. Pitfall 4: may a person's prompt pass a held automatic one?
-2. Pitfall 3: is a new order of messages and wakes before the mass move right?
-3. Pitfalls 7 and 8: one checked list of reports now, declared connections later?
+Only one: may a person's prompt pass an automatic one that is held for **any** reason
+(pitfall 4)? The rest follows the recommendations unless the owner objects.

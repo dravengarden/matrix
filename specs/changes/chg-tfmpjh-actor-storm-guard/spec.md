@@ -1,251 +1,245 @@
 # Limits, alarms and tests against actor storms
 
-Status: draft for review. It changes no code. Code references are to the driver
-that serves sessions, other Rust actors and Packs with 16 places each.
+Status: draft for the owner's decision, revised after two reviews. It changes no code.
 
 ## Context
 
 The other pitfalls of the actor model met so far are in [pitfalls.md](pitfalls.md).
 
-In a test, two actors kept each other busy for ever. Every turn succeeded, so
-the limit of ten failed attempts and the daily budget for effects never applied.
-The log grew and nobody was told.
+In a test, two actors kept each other busy for ever. `notices:X` told `session:X`
+something; the session answered "refused, not mine yet"; `notices:X` set a wake and told
+it again. Every turn succeeded, so the limit of ten failed attempts and the daily budget
+for effects never applied, and nobody was told. The wake waits 2 s. The test made it due
+at once, so the test was fast. **In production the same loop is slow**: 90 turns a
+minute, about 130,000 turns and 93 MB a day for each notice.
 
-One round was: `notices:X` tells `session:X`; the session answers "refused, not
-mine yet"; `notices:X` sets a wake and tells it again. That is three turns, two
-messages and one wake.
-
-| Measured in the two copies of that ledger | Value |
-| --- | --- |
-| Turns in 956 s | 129,554; mean 136/s, highest second 151 |
-| By actor, highest minute | `notices:X` 5,573; `session:X` 2,787 |
-| Failed attempts, parked entries | 0, 0 |
-| Entries waiting at any time | 1 |
-| Growth of the file | 93 MB, about 720 bytes a turn with almost empty state |
-
-**The same loop is slow in production.** The wake waits 2 s. The test helper sets
-it due at once, which made the loop fast. Outside the test, one notice makes
-90 turns a minute for as long as the condition holds: 130,000 turns and 93 MB a
-day. A limit of 600 turns a minute would never see it.
-
-| Measured on one live installation | Value | What it cannot show |
+| Measured | Value | What it cannot show |
 | --- | --- | --- |
-| Actor ledger, 3.6 days | 362 turns; at most 4 in a second, 5 a minute and 39 an hour for one actor; no message, wake or effect at all | Sessions are not actors yet, so this says nothing about normal message rates |
-| Agent turns, 30 days (15,211), clock windows | Per session at most 12 in 10 min, 33 an hour, 120 a day. Whole Home 9 a minute | How many actor turns one agent turn makes. This design assumes at most 20 |
-| Prompts sent, 28 days (7,548 rows), highest sliding window of 10 min / 1 h / 24 h | Per session 13 / 38 / 146. Per account 21 / 72 / 577. Per Claude account 18 / 55 / 446 | Rows of deleted sessions are missing |
-| Worker starts | Not measured | No table was found that counts them |
+| The storm in the test, 956 s | 129,554 turns, at most 151 in a second; one entry waiting at any time | |
+| Live ledger, 3.6 days | 362 turns; at most 39 an hour for one actor; no message, wake or effect | Sessions are not actors yet |
+| Agent turns, 30 days | One session at most 12 in 10 min, 33 an hour, 120 a day | How many ledger entries one agent turn makes. This design assumes at most 20 |
+| Prompts, 28 days, highest 10 min / 1 h / 24 h | Session 13 / 38 / 146. Account 21 / 72 / 577. Claude account 18 / 55 / 446 | Deleted sessions are missing; the owner's prompts are included |
+| Worker starts | Not measured | No table counts them |
 
 ## Options & Trade-offs
 
-### Why the starting idea is not enough
-
 | Idea | Verdict |
 | --- | --- |
-| Depth limit of 64 on each message, wakes included | **Not a limit here.** It would stop each honest timer after 64 rounds. If a timer resets it, it misses the loop above. It does not see fan-out (depth 6 with ten recipients each is a million turns), and it is lost through effects and the outside world. It also needs a new column. The budget below stops the same loops without it |
-| 600 turns a minute per actor | Misses the production form of the very loop that started this work |
-| Rate per pair | Kept, but only to choose **what** to cut, not as a second limit |
-| First slow down, then pause | No slow stage. A slowed loop can stay just under the limit for ever. A budget of 600 is used up in 7 s, which is cheap enough |
-| Pause the actor | **Rejected.** A person who waits for that session would wait too. Cut the looping connection instead |
-| 500 a second for the Home | Too high: the whole storm made 151 |
-| Separate ceilings for prompts and starts | Kept. They do not trust anything above them |
-| No automatic restart loop | Kept |
+| Depth counter on each message | No. It stops honest timers or misses this loop, does not see fan-out, and is lost through effects |
+| Turns per minute | No. A slow loop stays under any such limit |
+| Let the turn commit and cut its output | **No.** It leaves protocols half done: a prompt that is "leaving" for ever blocks its session, and a lease is given away but never arrives |
+| Pause the whole actor | No. A person, and all others who use that actor, would wait too |
+| Refuse the turn, park its input | Better, but later inputs of the same sender would overtake the parked one |
+| **Stop serving one lane before its next turn** | Chosen. Nothing runs, so nothing is half done, and the inputs keep their place and order |
 
-### What mature systems do
+What mature systems teach, from a wider comparison:
 
-| System | What it does | Here |
-| --- | --- | --- |
-| AWS Lambda | Counts invocations of one chain in a trace header; stops the next after [about 16](https://docs.aws.amazon.com/lambda/latest/dg/invocation-recursion.html); on by default; drops that event, not the function; tells the owner, mail at most once a day and up to 3.5 h late. Loops through services that do not pass the header are not seen | Take: on by default, stop the event and not the function, one message per problem. Reject the counter: it has the same blind spots. Reject the late alarm |
-| Erlang/OTP | A supervisor that sees more than [1 restart in 5 s](https://www.erlang.org/doc/system/sup_princ.html) by default stops its children and itself. [`max_heap_size`](https://www.erlang.org/doc/apps/erts/erlang.html#process_flag/2) kills a process, checked only at garbage collection; the docs advise to log first. [`long_message_queue`](https://www.erlang.org/doc/apps/kernel/trace.html) reports once at a high mark and again below a low mark. `message_queue_data` only says where messages are stored. Reductions share time fairly and stop no loop | Take: measure first, report once, and give up instead of restarting for ever. The queue length is no signal here: it was 1 |
-| Akka/Pekko | Mailboxes are [unbounded by default](https://pekko.apache.org/docs/pekko/current/typed/mailboxes.html); full bounded ones drop to dead letters or block the sender. `throughput` is [only fairness](https://pekko.apache.org/docs/pekko/current/typed/dispatchers.html). Restarts can be [limited in a time](https://pekko.apache.org/docs/pekko/current/typed/fault-tolerance.html). Sharding [passivates](https://pekko.apache.org/docs/pekko/current/typed/cluster-sharding.html) idle actors after 2 min | Take: dead letters as a place to look. Reject dropping and blocking; two actors that block each other never go on |
-| Orleans | [Call cycles](https://learn.microsoft.com/en-us/dotnet/orleans/grains/request-scheduling) dead-lock until a timeout unless the chain is allowed back in. The per-grain [queue limits](https://github.com/dotnet/orleans/blob/main/src/Orleans.Runtime/Configuration/Options/SiloMessagingOptions.cs) are 0, which means off, and a message is forwarded at most twice. [Load shedding](https://learn.microsoft.com/en-us/dotnet/api/orleans.configuration.loadsheddingoptions) is off by default | A lesson: limits that are off by default protect nobody |
-| Cloudflare | One request may cause [32 Worker invocations](https://developers.cloudflare.com/workers/runtime-apis/bindings/service-bindings/). A Durable Object has [one alarm](https://developers.cloudflare.com/durable-objects/api/alarms/), a new one replaces it, with 6 retries from 2 s doubling. A single object has a soft limit of [1,000 requests a second](https://developers.cloudflare.com/durable-objects/platform/limits/). Queues retry [3 times](https://developers.cloudflare.com/queues/configuration/dead-letter-queues/), then delete the message unless there is a dead letter queue | Take: a named wake replaces the earlier one. Reject deleting |
-| Temporal | A history warns at 10,240 events or 10 MB and [ends at 51,200 or 50 MB](https://docs.temporal.io/cloud/limits); [continue-as-new](https://docs.temporal.io/workflow-execution/continue-as-new) starts a fresh one | Take: a limit on the total, which is what catches slow storms. A budget that refills replaces continue-as-new |
-| Dapr | Re-entrant calls into one actor stop at depth [32](https://docs.dapr.io/developing-applications/building-blocks/actors/actor-reentrancy/); off unless enabled | Synchronous calls only. Actors here have none |
-| Ray | Advises the caller to [bound its open tasks](https://docs.ray.io/en/latest/ray-core/patterns/limit-pending-tasks.html) | Advice is not a limit |
-| IPv6, mail | A packet is [discarded at hop limit 0](https://www.rfc-editor.org/rfc/rfc8200.html#section-3). Mail servers should refuse only at [100 or more `Received` lines](https://www.rfc-editor.org/rfc/rfc5321.html#section-6.3) | Fits copies of one message. A turn makes new messages, so the count is only as good as the code that passes it on |
+| System | Lesson taken |
+| --- | --- |
+| [AWS Lambda](https://docs.aws.amazon.com/lambda/latest/dg/invocation-recursion.html) | Loop protection is on by default, stops the event and not the function, and tells the owner. Its counter misses paths that do not pass it on |
+| [Erlang supervisors](https://www.erlang.org/doc/system/sup_princ.html) | Give up after a limit instead of trying for ever |
+| [Temporal](https://docs.temporal.io/cloud/limits) | A limit on the total catches slow storms. Here the slow refill does that |
+| [Orleans](https://github.com/dotnet/orleans/blob/main/src/Orleans.Runtime/Configuration/Options/SiloMessagingOptions.cs) | Its queue limits are off by default. Such limits protect nobody |
+| [Pekko](https://pekko.apache.org/docs/pekko/current/typed/mailboxes.html) | Mailboxes that drop or block solve a full queue, not a loop. Here one entry was waiting |
 
-Nobody offers the whole: a limit for turns that succeed, durable across a
-restart, that spares the rest of the actor.
+No system was found that has the whole: a durable limit on turns that succeed, which
+spares the rest of the actor.
 
 ## Decision & Invariants
 
-### Why a budget on new work is complete
+### One mechanism: lanes with a durable balance
 
-A turn takes one entry from the queue. If it adds none, the queue gets shorter,
-so a backlog of any size ends by itself. An endless storm must add entries, from
-turns or from outside. So the budget counts **what is added**, not what is
-taken: a session that works off 5,000 messages after an outage pays nothing.
+A **lane** is one actor together with one source of its input: another actor, its own
+wakes, reports of its effects, a domain of Core, the host, an agent, or a person. So
+`session:X` has one lane for `notices:X` and another for its owner.
 
-Finitely many actors with bounded additions make finitely many turns in any time.
-If a storm creates new actors without end, the Home's pace bounds it.
+Each lane has a balance. A turn pays for what it **adds**: 1 point for each message,
+wake and effect, plus 1 for each full 16 KiB of payload. A turn that takes an entry and
+adds nothing is free, because the queue got shorter. A turn that came by a direct call
+and not from the queue pays 1 more, since no queue bounds such calls. An endless storm
+must add entries or call directly, so it must pay.
 
-### Four layers
-
-| Layer | Limit | At the limit |
-| --- | --- | --- |
-| 1. Actor budget | Ordinary actor: 600 points, +20 a minute. Actors that serve many (`principal:`, `library`, `catalog:`, `quota:`) and each Core domain as a sender: 3,000, +60 a minute | Cut the busiest connections of this actor |
-| 2. Home pace | 6,000 points, +10 a second | Background turns run at 10 a second, oldest first. Nothing is cut |
-| 3. Prompts and worker starts | Table below | Hold the automatic prompts of that session or account |
-| 4. One turn | At most 1,000 new entries | The turn fails like any other bad turn |
-
-**Price.** Each message, wake and effect that a turn adds costs 1 point, plus 1
-for each full 16 KiB of its payload. A turn started by the host or an agent, and
-not from the queue, costs 1 more, since such turns can form a storm from outside
-without adding anything. The report of an effect is free; the effect was paid.
-
-**The owner.** A turn that a signed-in person asked for is not charged to the
-background budget and never cut. It has its own budget of 3,000, +60 a minute,
-so that a broken client is bounded too; beyond it the client gets the existing
-"busy, retry". Today `Foreground` means "someone waits". Slice 1 lists each call
-site; requests of agents and of the host's own loops count as background.
-
-**Reach.** Any time W holds at most 600 + W/3 s additions of an ordinary actor.
-The loop above would have ended after 7 s and about 900 turns. In production
-form it ends after 15 minutes instead of never; with ten notices, after one
-minute. An endless storm below 20 a minute stays possible: at most 28,800 turns
-and about 20 MB a day per actor. The daily list below finds it.
-The Home adds at most 864,000 entries a day, about 0.6 GB at the measured size.
-
-The number 600 rests on an assumption: 12 agent turns in 10 minutes with 20
-additions each make 240. Slice 1 records the lowest balance of each kind of actor
-before the mass move. A legitimate minimum under 200 stops the move until the
-cause is known.
-
-### The cut
-
-The ledger's writer thread decides inside the commit, so there is no race and no
-half state.
-
-1. A background turn whose cost exceeds the balance still commits its state. The
-   actor's additions since the budget was last full are counted per connection: recipient,
-   own wake, or kind of effect. Each connection with a quarter or more of them is
-   cut. If none has that much, all background connections of this actor are cut.
-2. A message or wake on a cut connection is stored as **parked**, with the error
-   `storm:1:<build>`. That is the state that already exists after ten failed
-   attempts. An effect is stored unsent, with a due time that never comes and the
-   same error in `effect_schedule`.
-3. All else goes on: owner commands, other connections, results of effects, and
-   everything that others send to this actor. It has a floor of 20 points after
-   a cut, so that a cut does not starve its other work.
-4. A cut connection keeps at most 100 parked entries. A turn that would add
-   more is not committed. Its input waits 5 minutes, without counting as a failure.
-
-In the loop above, the message and the wake each make half of the additions of
-`notices:X`, so both are cut. The session actor is not touched.
-
-Nothing is dropped. A cut can leave the other side waiting, just as a parked entry
-does today; the alarm says so. A person can still send, stop and read, because
-those turns are never cut. A prompt that such a turn asks for passes layer 3 only.
-
-**Release.** Time or a restart never releases a cut. Two things do:
-
-- The owner chooses "Try again" or "Discard" in the notice.
-- A Controller or Pack of another build starts. It releases **one** entry per
-  cut connection, once per build, because the usual cure is a fix. If the
-  connection adds fewer than 60 entries in the next 10 minutes, the rest follows
-  at 20 a minute. Otherwise it is cut again and the same incident is updated,
-  without a new push.
-
-An effect that can prompt or start a worker never leaves through a release. It
-settles as certainly not sent, and the session decides anew, as after any refusal.
-
-### Prompts, worker starts and provider requests
-
-These counters sit at the last common gate, where the command for a Machine is
-written. They serve the Hub and the actors alike and read nothing from layers 1
-and 2. All prompts count; only automatic ones (from notices, calls, agents,
-timers) are held.
-
-| Automatic, sliding window | 10 min | 1 h | 24 h |
+| Balance | Size | Refill | At zero |
 | --- | --- | --- | --- |
-| Prompts per session | 25 | 75 | 300 |
-| Prompts per account | 40 | 140 | 1,100 |
-| Prompts per Claude account | 36 | 110 | 900 |
-| Worker starts per session, provisional | 6 | 24 | 60 |
-| Worker starts per account, provisional | 20 | 60 | 240 |
+| Lane of an actor, own wakes, Core or an agent | 600 | 5 a minute | **Held** until the owner releases it |
+| Lane of effect reports or the host | 3,000 | 10 a minute | Held |
+| Lane of a person | 3,000 | 60 a minute | "Busy, retry". Never held |
+| New actors made without a person, whole Home | 500 | 10 a minute | Inputs for actors that do not exist yet are held |
+| Whole Home, without persons | 10,000 | 5 a second | Lanes wait for points; those with the most left go first. The last 2,000 are for effect reports and the host |
 
-- The prompt numbers are about twice the highest sliding window measured, owner
-  included. All present gates,
-  spacing and account holds stay and are asked first. So a Claude account can
-  only ever get less than today.
-- An owner's message passes the table, once per client message ID, up to twice
-  the numbers. An actor cannot set that mark; only the signed-in request does.
-- At a ceiling the session's queue is paused with a reason, through the existing
-  pause. For an account the existing account hold is used. Neither ends by
-  time. The owner's next message or "Continue" ends it.
-- A refused prompt makes no retry timer.
-- After a restart the counts come from the stored dispatches. Where none are
-  stored (starts), each window begins half used.
-- Requests that a native agent makes inside one prompt are not visible to Matrix
-  in advance. This design bounds prompts and starts, and says so. Requests that
-  Matrix itself makes (usage, catalogue) keep their own rate limits; slice 2 adds
-  a test that no actor can start one outside them.
+Rules:
 
-### Storage, restart and rollback
+1. **Before a turn**, the lane must have a balance above zero and no hold. The driver
+   looks before it starts the turn, and the writer looks again in the commit. If it says
+   no, the commit is undone, and the input stays in the queue as it was.
+2. **In the same savepoint** the writer counts all entries added since it began, also
+   those that Core sends, and takes the points. No path can add an entry without being
+   counted. A replay of a known operation adds nothing and is free.
+3. The last turn may bring the balance below zero. One turn may add at most 1,000
+   points; more is an error of that turn. So any lane adds at most its size + 1,000 +
+   refill.
+4. At zero the same commit stores the hold. A held lane is not served. Its entries stay
+   unchanged and in order. Other lanes of the same actor go on.
+5. A direct call on a held lane is refused before anything is written, with a stable
+   error. Its caller still has its input. Each caller of the host is listed with what it
+   does then.
+6. Core's own rows never fail because of a hold. Their message is stored and waits in
+   its lane.
+7. Only the owner releases, by an operator command first and a button later. "Release"
+   fills the balance. "Discard" gives waiting messages back to their senders as
+   undelivered, as for a deleted actor, so a lease or a call gets an end. Wakes and
+   effect reports cannot be discarded, because nobody else would end what waits for
+   them. No time, restart or new build releases anything.
 
-- No new table, column or format number. The parked flag, the error text and
-  the due time exist, and the present release already obeys them. So a rolled
-  back release leaves every cut entry alone, but it does not count.
-- Therefore **the first live session moves only when the rollback target
-  contains slice 1 as well**, enforced like the present floors.
-- Balances use the monotonic clock, so a jump of the wall clock neither refills
-  nor empties them. Only the rebuild below reads stored times; a time in the
-  future counts as now.
-- Balances live in the writer's memory. They change only when a commit
-  succeeds. On an actor's first background turn after a start, the balance is
-  rebuilt from its last turns (`log` by actor and revision, `seen_ops` for time
-  and origin), at most 600 rows. This counts turns, not additions, so it is an
-  estimate; it gives at least 100 and at most the full budget. The Home begins
-  with 1,000.
-- Cuts are read from the parked rows before the driver starts. A crash in a
-  storm therefore keeps every cut, and each restart adds at most 100 turns per
-  actor. The host's limit on failed starts bounds the restarts.
-- Discarding a storm's entries lets the usual pruning remove its rows. Receipts
-  stay for their 30 days.
+Today `Foreground` means "someone waits" and is also used by agents and the host. The
+source is therefore a new, explicit value that defaults to the host. Only a signed-in
+request can say "person".
 
-### Cost
+**The loop above** adds one entry in each of its three lanes per round, so the first of
+them is held after about 600 rounds: some 15 s in the test's form, about 25 minutes with
+the 2 s wake, sooner with several notices. The slow form costs some 1,900 turns until
+then instead of 130,000 a day. The session, its owner and the notices of other sessions
+go on. The worst endless loop that is never held stays under 5 additions a minute: 7,200
+a day in one lane, about 5 MB. The report by age below finds it.
 
-Normal case per turn: one lookup in a map and some integer arithmetic on the
-writer thread, no extra SQL. Memory: about 200 bytes and at most 16 counted
-connections per actor; actors with a full budget are forgotten. Target, to be
-measured: under 2% more time per turn and under 5 microseconds.
+**A named weakness.** A lease request that waits in a held lane can pass its 60 s
+deadline. When it is served, it is answered "ended", so the work does not start and its
+owner is told. That is what happens today after a long delay.
 
-### Limits cannot be weakened by configuration
+### Exact balances, restart and rollback
 
-The numbers are constants in Rust Core. A setting or a Pack may lower them, never
-raise them or switch them off. Raising one needs a commit that changes the
-constant and the test that pins it, with the measurement in its message. There is
-no exception per actor. An actor that needs more has the wrong design, or belongs
-in the short list of shared kinds in the same file.
+Balances and holds are one small table in the ledger: lane, points, time, hold, reason,
+told. A row is removed when its balance is full again and nothing is held. A crash or
+restart gives no credit, because points and turns are one commit. Refill uses the wall
+clock but never exceeds the size, so a jump forward gives at most one full balance.
+After a jump back the stored time is set to now, without credit.
 
-### Reporting
+`user_version` stays at 1, because the table only adds. That alone is **not** safe for a
+rollback: an older release would ignore the holds and go on with the loop. So the guard
+is a kind of ledger data with a **format number**. `READER` is 13 today, so the next
+free released number is **14**. The provisional numbers (1001 to 1003 in main, others on
+branches) do not take it. The planned kind `WORK` then gets 15, unless it is released
+first; numbers follow the release order.
 
-The writer hands each cut to a small task outside the actor runtime. That task
-uses no actor, place or background queue. It
+| Step | Release | Rollback then |
+| --- | --- | --- |
+| 1 | R1 reads 14 and does not write it. The guard already works in it, with its table | To a release without the guard. No session has moved, so nothing depends on it |
+| 2 | After R1 is accepted, activation of R2, which may write 14. Running release and rollback target both read 14, so the host sets its floor to 14 | To R1, with the same guard and the same holds |
+| 3 | The first session move marks 14 in the ledger, together with 13. It answers `rollback_release_unverified` before step 2 | Releases without the guard are refused by the host and by the ledger |
 
-1. logs the signal at once, which works even if the ledger is stuck;
-2. writes one runtime incident, with the ledger's urgent class;
-3. creates one `failure` occurrence for the push that exists today. That loop
-   looks every second and collects for 3 s.
+That is two activations. R1 can travel with the next planned batch, so it costs **one
+extra activation**, two if it travels alone. Without the number it costs none beyond R1,
+but only a rule for people then prevents a rollback to a release without the guard.
 
-Target: push handed over within 10 s of the cut, limit 30 s. A cut happens at
-most 7 s into a storm like the one above.
+### Attempts that add nothing
 
-One problem is one incident: key = the two actors in sorted order. More cuts of
-the same pair update it. At most five storm pushes go out per hour, then one that
-gives the number. The incident ends when no parked entry of it is left.
+- An effect that may have been sent and cannot be verified is never repeated. That
+  stays.
+- Other effects, reconciliations and deliveries that fail use the counter that their row
+  already has. Delays double up to 5 minutes. After 300 attempts, about a day, the row
+  is held and the owner is told. Its outcome stays "unknown". It never becomes "not
+  sent" by a limit.
+- Failures that are not counted today (`unavailable` in `driver.rs`: 1 s or 30 s for
+  ever) count too, with the same delays.
+- Waiting for a known hold, or for a Machine that is not connected, is no attempt if
+  nothing was offered. It is looked at each 5 minutes at most, or when the event comes.
+- A delivery that is itself wrong still parks after ten attempts, and now raises the
+  same alarm.
 
-Text of the push: "Matrix stopped a loop between `notices:X` and `session:X`.
-The session still works. Automatic notices to it wait." The incident shows:
-actor, partner, connection, additions and rate, start, build, how many entries
-are held, whether prompts are held, and the buttons Try again and Discard. It
-shows no payload and no message text.
+### Prompts
 
-An occurrence needs a session. It is the session that owns or is named by the
-actor; else the configured triage session; else only the incident and the signal.
+The same table has balances for **automatic** prompts. A prompt is a person's only if
+both its content and its trigger are the owner's (`compute_dispatch_origin`). Unknown
+counts as automatic.
 
-**New signal code, needs the owner's approval.** It also covers entries parked after
-ten failures, which today only reach the log:
+| Automatic prompts | Size | Refill | Most in 10 min / 1 h / 24 h |
+| --- | --- | --- | --- |
+| Per session | 40 | 12 an hour | 42 / 52 / 328 |
+| Per account, any Provider | 60 | 45 an hour | 67 / 105 / 1,140 |
+| Per Claude account | 50 | 35 an hour | 55 / 85 / 890 |
+
+- The point is taken in the commit that marks the prompt as leaving, keyed by its stored
+  command. Sending the same command again is free. If the ledger cannot store it, the
+  automatic prompt waits.
+- At zero only **automatic** prompts of that session or account wait, with a reason that
+  people see, until the owner releases them. This hold is its own. It never touches an
+  account hold or a manual pause, and it ends neither.
+- A person's prompt passes the automatic ones that wait, and pays nothing. All present
+  gates and account holds still apply to it. They are asked first and are not loosened.
+- A prompt that waits here sets no timer.
+
+Every path that can carry a prompt, and when the limit covers it:
+
+| Path | Before the first move | Before the mass move |
+| --- | --- | --- |
+| Queue of a session actor, with its notices, wakeups and calls | **Yes** | Yes |
+| Prompts of Packs (own lane, one at a time with a pause) | **Yes** | Yes |
+| Queue of a Hub session (`dispatch_one`): notices, wakeups, scheduled drafts, call rounds | No, as today | Yes |
+| Direct prompts: automations, workflows, external intake, local session API, start of a call | No, as today | Yes |
+| Superagent follow-ups | No, as today | Yes |
+| Steers (`send_delivery.rs`), also those of agents | No, as today | Yes, an automatic one pays |
+| Side questions (`BtwAsk`) | No, as today; only a signed-in client can ask | Yes: needs the mark of a person, else it pays |
+| Recovery or restart that sends a stored prompt again | Same command: free | Same |
+| Requests that a native agent or its subagents make inside a prompt | **Never**. Matrix does not see them in advance | Never |
+
+For the last column, sending needs a permit value that only the balance or a signed-in
+request can make. `RemoteRuntime::reserve_for_write`, the last common step before a
+Machine, refuses a prompt, steer or side question without one. It cannot take the point
+itself, because it runs under transport locks, and the command does not say who asked.
+The permit is therefore taken before the command enters the transport.
+
+**Claude.** Session actors send no prompt to Anthropic at all; `session_lane.rs` refuses
+it until Stage 8. So an actor storm cannot reach a Claude account through a session
+actor. The first session is chosen idle and without open calls or watches between it and
+other sessions. Its agent can still start calls and write to Hub sessions, exactly as
+today and through the Hub's gates; those get this limit with the last column. Stage 8
+must not begin without it.
+
+### Worker starts: what the Controller can promise
+
+The Machine is frozen for this migration. The Controller can bound the **start
+commands** that it gives out. One such command can cause up to six launches inside the
+Machine (three tries for changed credentials, in two generations). The Machine does not
+restart a worker on its own (`Restart=no`), but a cutover of worker generations, a roll
+of a Provider or a reset starts declared workers again. Those follow a command of the
+Controller, with one command for many sessions.
+
+So the promise is only: start commands are counted durably per session and account from
+the first release, and an alarm is raised at 20 in 10 minutes for one account. **Nothing
+is held**, because no normal value was ever measured, and a deploy or a Machine that
+comes back legitimately starts many workers. A limit is decided on the measured numbers
+before the mass move. The brake for a Controller that crashes in a loop is separate work
+and stays separate.
+
+### The alarm
+
+The hold row is the alarm's own outbox: a hold without the mark "told" is owed. A task
+outside the actor runtime reads it each 5 s. It
+
+1. logs the signal;
+2. sends the push **directly** with `src/web_push.rs`, to the owner's subscriptions,
+   which it keeps in memory. It uses no actor, no effect, no notification place, and
+   does not care whether a client is open;
+3. writes the incident as a best effort with a 2 s limit, so it cannot delay the push.
+
+It marks "told" when a push service has accepted one push, else it tries again with
+delays up to 5 minutes. Target 30 s from the hold. Without a subscription there is no
+push; the client shows the hold, and the signal says that nobody was told. At most five
+pushes an hour, then one with the number.
+
+The same task sends a push without the ledger if the writer has had waiting work and no
+commit for 30 s. If the whole process is dead, only a monitor outside it can tell; that
+is the host's task, not this design's.
+
+Text: "Matrix stopped a loop between `notices:X` and `session:X`. The session still
+works. Its automatic notices wait." No message text.
+
+**Slow storms.** Once an hour the same task lists each open item (notice, lease, call,
+effect) that is older than 24 h and has been tried in the last hour, and each lane that
+used more than half its size. This reads the ledger. It is new code, not part of the
+present digest.
+
+**New signal code, needs the owner's approval.** All fields already have a projection:
 
 ```toml
 [codes."actor.work_held"]
@@ -253,71 +247,63 @@ level = "error"
 channel = "tracing"
 owner = "components/server-runtime/src/actor_runtime/guard.rs"
 disposition = "fix"
-description = "work of an actor was stopped and waits"
-fingerprint = ["reason", "actor_kind", "partner_kind"]
-fields = { "reason" = "scalar", "actor" = "scalar", "actor_kind" = "scalar", "partner" = "scalar", "partner_kind" = "scalar", "connection" = "scalar", "additions" = "scalar", "window_ms" = "scalar", "since_ms" = "scalar", "held" = "scalar" }
+description = "work of an actor was stopped and waits for the owner"
+fingerprint = ["reason", "operation"]
+fields = { "reason" = "scalar", "operation" = "scalar", "session_id" = "scalar", "count" = "scalar", "pending" = "scalar", "age_ms" = "scalar" }
 ```
 
-`reason` is `actor_budget`, `home_pace`, `prompt_ceiling`, `start_ceiling` or
-`failed_turns`. `actor` can contain a session ID, as other codes do.
+`reason`: `lane`, `new_actors`, `home`, `prompts`, `attempts`, `failed_turns`, `starts`,
+`writer_stuck` or `slow`. `operation`: the two kinds, such as `notices>session`.
+`count`: points used. `pending`: entries that wait.
 
-The existing daily digest gets one list: actors with more than 3,000 additions
-in a day. It finds slow storms and needs no new code.
+### Limits cannot be weakened by configuration
+
+The numbers are constants in Rust Core, each with a test that pins it. A setting or a
+Pack may lower them, never raise them. Business actors in TypeScript get the same
+limits, because the writer applies them.
 
 ### Prevention
 
-1. **Wakes have a floor.** A wake made by a background turn is due at least 1 s
-   after the commit. The requested time stays as it is; only the due time moves.
-2. **Trying again is one function.** `retry(key, attempt, policy)` replaces a hand
-   made "wake me again". It doubles from the first delay to 5 minutes, and
-   the next wake with the same key replaces the last. The attempt number travels in
-   the wake. A policy names its end: a count, a deadline, or "until this event",
-   and an event policy keeps the 5 minute pace.
-3. **An answer needs no answer.** Messages are `tell` or `answer`. The handler of an
-   `answer` gets an outbox that cannot address the sender. TypeScript and Rust use
-   the same two types.
-4. **Declared connections.** Each kind of actor lists what it sends to which kind.
-   A check builds the graph. Each cycle must name its stop condition on one
-   edge, from a closed list (`once_per_command`, `counted`, `deadline`,
-   `backoff_until_event`), and a test that proves it. An undeclared connection
-   fails tests and, for a Pack, the deployment. In production it is a signal,
-   not a refusal, so that a gap in the list stops no session.
-5. **Every test harness is bounded.** Helpers that run "until nothing is left" stop
-   after 2,000 turns and print the busiest connections. No test may use its own
-   endless loop; a check looks for calls of `deliver_due` outside the helpers.
-6. **Search for livelocks.** A seeded test runs real actors with a virtual clock,
-   random order, crashes and refusals. Then it stops all input, leaves each outside
-   condition as it is (for example, a session that never becomes free), and lets
-   24 hours pass. Each open item (a notice, a lease, a task) may then add at most 300
-   entries, about one in 5 minutes. The loop above makes 130,000. The seed is printed, and seeds
-   that failed are kept.
-7. **The gate** runs 5 and 200 seeds of 6. A nightly run takes more seeds.
+1. **Bounded test helpers.** Those that run "until nothing is left" stop after 2,000
+   turns and print the busiest lanes.
+2. **Search for livelocks.** A seeded test runs real actors with a virtual clock, random
+   order, crashes and refusals. It then stops all input, leaves each outside condition
+   as it is, and lets 24 hours pass. No lane may use more than half its size. The guard
+   only reports here, so that it cannot hide a loop. First for sessions, notices,
+   watches and calls.
+3. **One retry function**, `retry(key, attempt, policy)`: doubling delays up to 5
+   minutes, and one waiting wake for each key. Actors with many waiting items use one
+   wake for all.
+4. **Declared connections.** Each kind of actor lists what it sends to which kind. Each
+   cycle names its stop condition and its test. An undeclared connection fails the tests
+   and the deployment of a Pack.
 
 ## Migration / Compatibility
 
-| Slice | Content | Must be live before | Size, estimate |
-| --- | --- | --- | --- |
-| 0 | Fix of the loop found; bounded test helpers | Merge of the current batch | 100 lines |
-| 1 | Budget, cut, Home pace, turn limit, wake floor, incident, push, signal, operator commands to release | **First live session**, in the running release and in its rollback target | 900 lines with tests |
-| 2 | Ceilings for prompts and starts at the common gate | **First live session** | 500 lines with tests |
-| 3 | Livelock search; declared connections; `retry` and `answer`; buttons; daily list | **Mass move** | 1,200 lines with tests |
-| 4 | The same types in the TypeScript SDK | First business actor as a Pack | 300 lines |
+| Slice | Content | Before |
+| --- | --- | --- |
+| 0 | The fix of the known loop, which exists on a branch; bounded test helpers | The first move |
+| 1 | Lanes, Home and new actors; attempts; automatic prompts of actors, with a person's prompt passing them; alarm; operator command; tests below | The first move |
+| 2 | Format 14: R1, R2 and the floor | The first move, if the owner takes the recommended option |
+| 3 | Permits on every prompt path; count of start commands with its alarm; hourly report; search for livelocks of the four kinds | The mass move |
+| 4 | Declared connections, retry function, button, limit on start commands | Later, or before the first business actor in TypeScript |
 
-Work, estimate and not a fact: about half a day of agent work each for slices 1,
-2 and 3 including their gates, one hour each for 0 and 4. Reviews, and at
-least one week of balances from live sessions between slice 1 and the mass move,
-come on top.
+**Before the first move of one idle Codex session** these must be shown, not waited for:
 
-Slices 1 and 2 are on from their first release. Only a few low-rate actors are
-live now, so an early mistake costs little. Before they ship, both run against a
-copy of the present ledger and the stored prompts; no cut and no hold may result.
+- the present ledger copy and the recorded busiest hours of prompts, at double load,
+  cause no hold;
+- the loop of this document, in its fast and slow form, is held, with one push;
+- a Machine away for an hour with 40 overdue timers, and 100 waiting notices for one
+  session, cause no hold.
 
-**Rollback** is the previous release. Cut entries stay parked there and can be
-released with the existing operator command. No data has to be converted.
+**Before the mass move**, instead of a week: at least 100 finished agent turns on at
+least three moved sessions, among them a call, a watch, a notice while the session
+works, one restart of the Controller and one lost connection of the Machine. No hold,
+and no lane above half its size. Events that do not come by themselves are caused on a
+test session. It is a condition on what was seen and can be met in one or two days. If a
+lane is above half, its cause is found first; the number is not simply raised.
 
-**Order with other work.** The loop with a fixed 2 s wake must be fixed first.
-Otherwise slice 1 cuts the notices of each session that the Hub holds for more
-than 15 minutes.
+**Rollback.** See the three steps above. Holds need no conversion.
 
 ### Proof by removal
 
@@ -325,81 +311,76 @@ Each protection has a test that fails when only that protection is taken out:
 
 | Remove | Test that must fail |
 | --- | --- |
-| Actor budget | Two actors that answer each other for ever stop within 1,000 turns |
-| Counting additions, not turns | 5,000 waiting messages that add nothing are all served without a cut |
-| Cut of a connection only | A person sends to a session whose notices are cut, and its turn ends |
-| Reading the cuts at the start | A storm, a kill, a restart: the loop does not go on |
-| Home pace | A chain that creates a new actor each turn stays at 10 a second, and an owner command commits as fast as without it |
-| Ceiling | The budgets switched off in the test, a storm that asks for prompts: the fake Machine gets 25 and no more |
-| Restore of the counts | The same with a restart after each prompt |
-| Alarm outside the runtime | All 48 places busy and the storm running: the push is handed over within 30 s, once |
-| Release per build | Same build started ten times: nothing is released |
+| Balance of a lane | Two actors that answer each other are held after 600 answers each |
+| Check before the turn | At zero, a turn that would send a prompt or give a lease changes no row; after release it runs once |
+| Counting in the savepoint | Core sends in a loop: held. A replay: free. A failed commit: no points lost |
+| Free turns without additions | 5,000 waiting messages that add nothing are all served |
+| Lanes instead of actors | A person sends to `session:X` while its lane for `notices:X` is held, and the turn ends |
+| Stored balances | A kill after each commit of the storm: the total stays the same as without kills |
+| Limit on new actors | A chain that makes a new actor in each turn is held; an existing session is served as before |
+| Attempts | An effect whose answer is always "try again" is held after 300, outcome unknown |
+| Limit on prompts | Lanes switched off, a storm that asks for prompts: the fake Machine gets 41 in the first 5 minutes at most, also with a restart after each. A person's prompt still leaves |
+| Direct push | All places busy, `principal:` held: one push within 30 s |
+| Format 14 | A release that reads 13 refuses a ledger in which a session has moved |
 
 ### Not covered
 
-- Loops inside an agent, a worker or a provider's own client.
-- A single turn that never ends. The Pack deadline covers Packs; a Rust turn has none.
-- The free space of the disk as such. Growth is bounded, not the space left.
-
-### Open questions for the owner
-
-1. Approve the signal code `actor.work_held` and its fields?
-2. Approve the ceilings for prompts and starts, and that a hold ends only by the
-   owner's action, not by time?
-3. May a new build try one entry of each cut connection by itself, or should
-   that need the owner too?
-4. Which session gets the push for actors that belong to no session?
+- Loops inside an agent, a worker, a Machine or a provider's client.
+- One turn that never ends. Packs have a deadline, Rust turns have none.
+- Free space on the disk. Growth is bounded, not the space left.
 
 ### Not verified
 
-- The assumption of at most 20 additions per agent turn, and the shared kinds.
-- Worker starts: the numbers are a guess until they are counted from the logs.
-- The time per turn. No benchmark was run.
-- Cloudflare's depth limit for calls between Durable Objects: reports name 16,
-  but no official page was found that says so.
+- At most 20 additions per agent turn. That the wave after an outage fits 600 points is
+  a test above, not a fact.
+- Normal numbers of new actors and of worker starts.
+- The time per turn. The guard adds one small row write to a turn that adds something.
+  Target: under 5% more.
+- Whether every caller of the host can keep its input after a refusal. Slice 1 lists
+  them.
 
 ## Delta
 
-### ADDED req-st0rm1: Background additions of an actor are bounded and the loop alone is cut
+### ADDED req-st0rm1: What background work adds is bounded in every lane
 
-Each background addition of an actor MUST be charged to a budget that no
-configuration can raise. When it is spent, the busiest connections of that actor
-are parked in the same commit. Owner commands, other connections and other
-actors go on. No entry is dropped. The Home paces background turns as a whole.
+Every entry added to the ledger without a person MUST be paid from the balance of its
+lane, in the same commit. A lane at zero MUST be held before its next turn. Its inputs
+stay unchanged and in order, and other lanes, persons and other actors go on. No
+configuration can raise a limit.
 
-- Verified-by: manual:Slice 1 names the tests of "Proof by removal" for budget, cut and pace here.
+- Verified-by: manual:Slice 1 names the tests of "Proof by removal" here.
 
-### ADDED req-st0rm2: A cut survives restarts and is never released by time
+### ADDED req-st0rm2: Balances and holds survive restart and rollback
 
-A cut MUST hold across a crash, a restart and a rollback. Only the owner or, once
-per build and with one entry, another build releases it. An effect that can prompt
-or start a worker is never sent by a release.
+A restart MUST NOT give credit or release a hold. Only the owner releases. A session
+MUST NOT move before every release that a rollback can select has the guard.
 
-- Verified-by: manual:Slice 1 names the restart, rollback and release tests here.
+- Verified-by: manual:Slices 1 and 2 name the restart and format tests here.
 
-### ADDED req-st0rm3: Prompts and worker starts have ceilings of their own
+### ADDED req-st0rm3: Automatic prompts have limits of their own
 
-The last common gate before a Machine MUST count prompts and worker starts per
-session and per account, for the Hub and for actors, and hold automatic ones at
-the ceiling until the owner acts. It MUST NOT depend on the actor budgets.
+Automatic prompts MUST be counted durably per session and account, apart from the lanes.
+At the limit only automatic prompts wait. A person's prompt passes, and account holds
+and manual pauses are never changed.
 
-- Verified-by: manual:Slice 2 names the ceiling and restart tests here.
+- Verified-by: manual:Slices 1 and 3 name the tests for each path of the table here.
 
-### ADDED req-st0rm4: The owner hears of a storm within 30 seconds, once
+### ADDED req-st0rm4: The owner hears of a hold
 
-A cut or a ceiling MUST be recorded as a signal and an incident and be handed to
-push within 30 s, once per problem, without use of an actor and without message text.
+Every hold MUST be handed to a push service within 30 s, once, without an actor, an
+effect or the notification domain, if the owner has a subscription. It contains no
+message text.
 
 - Verified-by: manual:Slice 1 names the alarm test here.
 
 ### ADDED req-st0rm5: Loops are searched for before production
 
-Each harness MUST bound its turns. The gate MUST run the livelock search, and each
-cycle in the declared connections MUST name its stop condition and its test.
+Each test helper MUST bound its turns. The gate MUST run the search for livelocks with
+the guard only reporting.
 
-- Verified-by: manual:Slice 3 names the search, the graph check and the harness test here.
+- Verified-by: manual:Slices 0 and 3 name the helper test and the search here.
 
 ## Verification
 
-- Verified-by: manual:Replay the live ledger copy and the stored prompts against slices 1 and 2; no cut and no hold may result.
-- Verified-by: manual:Run the loop of this document in its fast and its 2 s form against the release candidate and check cut, incident and push.
+- Verified-by: manual:Run the three proofs named before the first move, and the
+  condition before the mass move.
