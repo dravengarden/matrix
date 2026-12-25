@@ -1267,6 +1267,9 @@ Slice 4 exists and Slice 5 does not:
   that the owner can read them and decide. That code can wait.
 - The way back is proven before the first move: a crash at every step, and every
   eligible session in and out again on a private copy of the live database.
+- Before the first move, one slow Pack must also not hold back the messages of the other
+  actors. Today `deliver_due` in `actor_runtime/driver.rs` waits for its whole batch, so
+  the wakeups and prompt results of a session could wait for a Pack.
 
 **How a start goes** (`session_actor/service.rs`). Only a release with the switch
 `PersistenceLifetime.runs_session_actors` does this. One without it leaves every
