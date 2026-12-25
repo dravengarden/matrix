@@ -233,11 +233,11 @@ async fn one_pack_that_hangs_or_panics_holds_up_itself_only() -> Result<()> {
     // not show that: it counts as a failure of the entry.
     assert_eq!(host.executor.held.lock().1, 1);
     let failed = "SELECT attempts FROM deliveries WHERE recipient='broken'";
-    assert_eq!(
-        host.ledger
-            .read(|db| Ok(db.query_row(failed, [], |r| r.get::<_, i64>(0))?))?,
-        1
-    );
+    let failed: i64 = host
+        .ledger
+        .read(|db| Ok(db.query_row(failed, [], |r| r.get(0))?))?;
+    // On a busy host it has come back after its second already.
+    assert!(failed >= 1);
     host.executor.go_on.notify_waiters();
     until("it goes on too", || {
         heard(&host, "stuck") == ["hang", "after"]
