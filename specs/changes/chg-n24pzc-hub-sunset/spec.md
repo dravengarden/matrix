@@ -2032,6 +2032,20 @@ looked for every ID in `sought`. The Hub's own prompts keep random IDs. Tests:
 `a_search_for_a_renamed_prompt_needs_both_message_ids`,
 `a_client_cannot_give_the_id_of_an_attempt`.
 
+**A prompt that is offered twice.** The lane offers one attempt once, and the handler
+does not rely on that. Before a send it looks for an earlier one: the ID of the attempt
+on record; another attempt under the same message ID in the ledger that neither came
+back nor became a draft; or a send of the same author that the dispatcher noted since
+the actor decided this prompt. That note is written before the send and outlives the
+process. Each of them makes the prompt uncertain, and nothing is written. After a proven
+refusal the actor decides anew, and that attempt leaves under the same message ID. A
+clock that was set back can make a new attempt uncertain. If it was set back between the
+decision and the send, only the lane stops a second offer. Tests:
+`a_prompt_that_may_have_left_is_not_written_for_a_second_offer`,
+`another_attempt_that_may_have_left_holds_the_same_message_id`,
+`a_new_attempt_after_a_proven_refusal_leaves`,
+`an_attempt_on_its_way_is_not_taken_twice`.
+
 What a refusal means does not change: some are shown as a wait and tried again,
 others stay until a person acts (`retain_failed_dispatch`). The actor learns
 which it was from the same function, as `passes`, and stores that with the prompt

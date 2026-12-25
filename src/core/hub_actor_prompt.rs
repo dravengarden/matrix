@@ -166,6 +166,7 @@ impl Hub {
     ///
     /// # Errors
     /// When the Hub sees a reason to send nothing now. Nothing has changed then.
+    /// [`ATTEMPT_TAKEN`] when this very attempt is on its way already.
     pub fn begin_actor_prompt(
         &self,
         session_id: &str,
@@ -188,6 +189,16 @@ impl Hub {
             crate::prompt_origin::compute_dispatch_origin(origin.as_ref(), Some(&trigger));
         let mut sessions = self.inner.sessions.lock();
         let s = (sessions.get_mut(session_id)).ok_or("the session is not known")?;
+        let on_its_way = |prompt: &Travelling| prompt.attempt == attempt;
+        let travelling = self
+            .inner
+            .actor_prompts
+            .lock()
+            .get(session_id)
+            .is_some_and(on_its_way);
+        if travelling {
+            return Err(ATTEMPT_TAKEN);
+        }
         // The superagent starts no worker.
         let runs = supervision.is_none() || Self::ready(s, false);
         if !runs || !self.ready_for_actor(s, Some(&cmid)) {

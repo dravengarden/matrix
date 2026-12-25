@@ -35,19 +35,7 @@ fn world() -> World {
     hub.show_actor("s", Some(ActorView::default()));
     let runtime = RemoteRuntime::for_test(hub.clone(), vec![snapshot("s")]);
     hub.set_status("s", Status::Running, None);
-    let by = DeliveryOrigin::controller(text("managed_call"));
-    let prompt = ActorPrompt {
-        text: text("done"),
-        content: Vec::new(),
-        cmid: Some(text(NOTICE)),
-        attempt: crate::core::attempt_cmid("s", 1, 1),
-        epoch: 1,
-        supervision: None,
-        requested: false,
-        origin: Some(by.clone()),
-        trigger: by,
-    };
-    let (_, wait) = hub.begin_actor_prompt("s", prompt).unwrap();
+    let (_, wait) = hub.begin_actor_prompt("s", prompt()).unwrap();
     let content = vec![serde_json::json!({"type": "text", "text": "done"})];
     let command = runtime.prompt("s", content, Some(text(NOTICE)));
     assert_eq!(wait.command().as_ref(), Some(&command));
@@ -57,6 +45,22 @@ fn world() -> World {
         wait,
         command,
         _writes: writes,
+    }
+}
+
+fn prompt() -> ActorPrompt {
+    let text = |text: &str| text.to_owned();
+    let by = DeliveryOrigin::controller(text("managed_call"));
+    ActorPrompt {
+        text: text("done"),
+        content: Vec::new(),
+        cmid: Some(text(NOTICE)),
+        attempt: crate::core::attempt_cmid("s", 1, 1),
+        epoch: 1,
+        supervision: None,
+        requested: false,
+        origin: Some(by.clone()),
+        trigger: by,
     }
 }
 
@@ -110,4 +114,14 @@ async fn an_aborted_recovery_gives_a_notice_back_to_its_actor() {
         assert_eq!((uncertain, stays), (written, !written), "{end:?}");
         world.nothing_in_the_hub();
     }
+}
+
+/// Offered again while it is on its way, it is not "not sent": it may leave any moment.
+#[tokio::test]
+async fn an_attempt_on_its_way_is_not_taken_twice() {
+    let mut world = world();
+    let again = world.hub.begin_actor_prompt("s", prompt());
+    assert_eq!(again.err(), Some(crate::core::ATTEMPT_TAKEN));
+    assert!(world.wait.end.try_recv().is_err(), "the first one goes on");
+    assert_eq!(world.wait.command().as_ref(), Some(&world.command));
 }

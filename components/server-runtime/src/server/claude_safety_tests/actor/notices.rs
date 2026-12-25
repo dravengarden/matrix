@@ -42,7 +42,7 @@ fn row(host: &Host, session: &str, notice: &str) -> rows::Notice {
 }
 
 /// The actor decided to send this notice; what the handler gets.
-async fn told(host: &Host, session: &str, notice: &str) -> EffectRequest {
+pub(super) async fn told(host: &Host, session: &str, notice: &str) -> EffectRequest {
     give(host, session, &format!("tell/{notice}"), &tell(notice)).await;
     give(host, session, &format!("drain/{notice}"), &drain()).await;
     let request = leaving(host, session, Origin::controller("managed_call"));

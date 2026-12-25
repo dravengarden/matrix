@@ -6,6 +6,7 @@ mod lost_connections;
 mod notices;
 mod refusals;
 mod renamed;
+mod repeated;
 mod supervised;
 
 use std::{
@@ -782,6 +783,20 @@ fn leaving(host: &Host, session: &str, by: Origin) -> EffectRequest {
     }
 }
 
+/// The prompt came back for a reason that passes, and the actor decides to send it again.
+async fn again(host: &Host, session: &str, by: Origin) -> EffectRequest {
+    let epoch = state(host, session).sent.unwrap().epoch;
+    let back = Rule::Returned {
+        epoch,
+        keeps_request: true,
+        passes: true,
+        reason: None,
+    };
+    give(host, session, &format!("back/{epoch}"), &decide(back, None)).await;
+    give(host, session, &format!("again/{epoch}"), &drain()).await;
+    leaving(host, session, by)
+}
+
 fn copy(request: &EffectRequest) -> EffectRequest {
     EffectRequest {
         effect_id: request.effect_id.clone(),
@@ -818,18 +833,18 @@ async fn many_sessions_of_one_account_leave_as_through_the_hub() {
         hub.add_session(&ours).await;
         hub.add_session(&theirs).await;
         begin(&host, &ours).await;
-        requests.push(decided(&host, &ours, &ours).await);
+        requests.push((ours.clone(), decided(&host, &ours, &ours).await));
     }
     let gap = Duration::from_millis(1_500);
     hub.pace_starts(gap);
     let prompts = Arc::new(handler(&hub, &host));
     let mut asking = tokio::task::JoinSet::new();
-    for request in requests {
-        let prompts = Arc::clone(&prompts);
+    for (session, mut request) in requests {
+        let (prompts, host) = (Arc::clone(&prompts), Arc::clone(&host));
         asking.spawn(async move {
             let mut refused = 0;
             while refused < 600 {
-                let reply = ask(&prompts, copy(&request)).await;
+                let reply = ask(&prompts, request).await;
                 if reply.outcome == EffectOutcome::Applied {
                     return refused;
                 }
@@ -837,6 +852,7 @@ async fn many_sessions_of_one_account_leave_as_through_the_hub() {
                 assert_eq!(reply.result[KEEPS_REQUEST], json!(true));
                 refused += 1;
                 tokio::time::sleep(Duration::from_millis(100)).await;
+                request = again(&host, &session, Origin::Owner).await;
             }
             panic!("never sent");
         });

@@ -404,6 +404,38 @@ fn is_at(db: &Connection, key: PromptKey<'_>, at: Stage) -> Result<bool> {
     Ok(stage.as_deref() == Some(at.code()))
 }
 
+/// A prompt of this session that the actor has decided to send.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Decided {
+    pub at_ms: i64,
+    /// Another attempt under the same message ID left, or may have.
+    pub used: bool,
+}
+
+/// None when there is no such prompt.
+///
+/// # Errors
+/// When the ledger cannot be read.
+pub fn decided(db: &Connection, key: PromptKey<'_>) -> Result<Option<Decided>> {
+    Ok(db
+        .query_row(
+            "SELECT left_at_ms, EXISTS(SELECT 1 FROM core_session_prompts other
+                 WHERE other.session_id=this.session_id AND other.cmid=this.cmid
+                 AND (other.generation<>this.generation OR other.epoch<>this.epoch)
+                 AND other.stage NOT IN ('returned','parked'))
+             FROM core_session_prompts this
+             WHERE session_id=? AND generation=? AND epoch=?",
+            params![key.session, key.generation, key.epoch],
+            |row| {
+                Ok(Decided {
+                    at_ms: row.get(0)?,
+                    used: row.get(1)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
 /// Which prompts count as a use of their message ID. One that returned never
 /// does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
