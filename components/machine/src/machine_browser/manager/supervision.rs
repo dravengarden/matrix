@@ -352,7 +352,11 @@ impl BrowserManager {
         let cgroup_dir = instance.cgroup_dir.clone();
         let runtime_dir = instance.runtime_dir.clone();
         let instance_id = instance.instance_id.clone();
+        let floor_label_check = self.floor_confinement_snapshot(instance);
         let scan = tokio::task::spawn_blocking(move || {
+            if let Some(check) = floor_label_check {
+                verify_floor_confinement(&instance_id, &cgroup_dir, &check)?;
+            }
             let denied = match verify::scan_sockets_periodic(&cgroup_dir) {
                 Ok(()) => false,
                 Err(verify::ScanFailure::Violation(violation)) => {
@@ -465,6 +469,63 @@ pub(super) fn require_live_floor(instance: &Instance) -> Result<(), Reason> {
     if !browser_floor_permits(instance.policy_variant, instance.network) {
         latch_forced(instance, Reason::ConfinementUnverified);
         return Err(Reason::ConfinementUnverified);
+    }
+    Ok(())
+}
+
+struct FloorConfinementCheck {
+    verified: verify::Verified,
+    plan: Arc<MachineBrowserRuntimePlan>,
+    bootstrap: String,
+    sealed: String,
+}
+
+impl BrowserManager {
+    fn floor_confinement_snapshot(&self, instance: &Instance) -> Option<FloorConfinementCheck> {
+        #[cfg(test)]
+        let trusted = self
+            .trust_confinement
+            .load(std::sync::atomic::Ordering::SeqCst);
+        #[cfg(not(test))]
+        let trusted = false;
+        if !crate::machine_floor::configured()
+            || instance.policy_variant.unwrap_or(PolicyVariant::Default) == PolicyVariant::Guarded
+            || trusted
+        {
+            return None;
+        }
+        let (bootstrap, sealed) = confinement_labels(instance.network);
+        Some(FloorConfinementCheck {
+            verified: instance.live.lock().verified.clone(),
+            plan: Arc::clone(&instance.plan),
+            bootstrap,
+            sealed,
+        })
+    }
+}
+
+fn verify_floor_confinement(
+    instance_id: &str,
+    cgroup_dir: &Path,
+    check: &FloorConfinementCheck,
+) -> Result<(), Recheck> {
+    if let Err(unmet) = host::check(&check.plan.contract.host_requirements, true) {
+        tracing::warn!(
+            browser_instance = %instance_id,
+            detail = %unmet.0,
+            "browser host confinement requirements no longer hold"
+        );
+        return Err(Recheck::Stop(Reason::ConfinementUnverified));
+    }
+    if let Err(violation) =
+        verify::verify_live_labels(cgroup_dir, &check.verified, &check.bootstrap, &check.sealed)
+    {
+        tracing::warn!(
+            browser_instance = %instance_id,
+            detail = %violation,
+            "browser live AppArmor label verification failed"
+        );
+        return Err(Recheck::Stop(Reason::ConfinementUnverified));
     }
     Ok(())
 }

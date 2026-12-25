@@ -12,18 +12,26 @@ pub(super) enum StopMode {
     Replacement,
 }
 
-fn p10_browser_open_allowed(
+fn p10_browser_fresh_launch_allowed(
     instance_id: &str,
     variant: PolicyVariant,
     network: Option<BrowserNetwork>,
 ) -> bool {
-    browser_floor_permits(Some(variant), network)
+    let allowed = browser_floor_permits(Some(variant), network)
         && crate::machine_floor::p10_runtime::check_browser_admission(
             instance_id,
             crate::machine_floor::configured() && variant != PolicyVariant::Guarded,
             false,
         )
-        .is_ok()
+        .is_ok();
+    if !allowed {
+        tracing::warn!(
+            ?variant,
+            ?network,
+            "browser open denied by Machine admission policy"
+        );
+    }
+    allowed
 }
 
 fn p10_browser_register(instance: &Instance, variant: PolicyVariant) {
@@ -125,7 +133,7 @@ impl BrowserManager {
         // runs this one with it whatever the open names; an existing unit
         // was started (or kept at adoption) only with it.
         let network = self.enforced_network.or(network);
-        if !p10_browser_open_allowed(&instance_id, variant, network) {
+        if !browser_floor_permits(Some(variant), network) {
             tracing::warn!(
                 ?variant,
                 ?network,
@@ -162,6 +170,9 @@ impl BrowserManager {
         // start could be killed by its termination retry or run beside it.
         if self.fence_blocked(&account_id) || self.unit_retained(&unit::unit_name(&instance_id)) {
             return hibernated(Reason::Busy);
+        }
+        if !p10_browser_fresh_launch_allowed(&instance_id, variant, network) {
+            return hibernated(Reason::ConfinementUnverified);
         }
         // Held until this open returns, so an uninstall drain waits for the
         // start to settle (and see the instance) instead of missing it.

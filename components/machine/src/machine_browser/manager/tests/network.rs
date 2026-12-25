@@ -100,6 +100,55 @@ async fn authorized_anthropic_floor_permits_ipv4_default_and_refuses_dual_stack_
 }
 
 #[tokio::test]
+async fn active_p10_open_reuse_preserves_registered_browser_lease() {
+    use crate::machine_floor::p10_runtime::{
+        TEST_P10_MACHINE_MODE, check_browser_admission, register_browser_lease,
+        remove_browser_lease,
+    };
+    use crate::matrix_policy_floor::EnforcementMode;
+
+    let f = survivor(IPV4).await;
+    let instance_id = f.instance.instance_id.clone();
+    remove_browser_lease(&instance_id);
+
+    TEST_P10_MACHINE_MODE
+        .scope(
+            EnforcementMode::Active,
+            crate::machine_floor::TEST_ADMITTED_VENDOR.scope("claude-code", async {
+                register_browser_lease(&instance_id, &f.instance.unit, true);
+                assert!(check_browser_admission(&instance_id, true, true).is_ok());
+
+                // An Open for the matching running instance must not clear the
+                // active P10 lease before `reopen` validates reuse (even when
+                // the synthetic test host lacks real AppArmor profiles at `/`).
+                let event = f
+                    .manager
+                    .open(
+                        "open-reuse",
+                        f.account.clone(),
+                        instance_id.clone(),
+                        Purpose::Tab,
+                        VIEW,
+                        (IPV4, PolicyVariant::Default),
+                    )
+                    .await;
+                assert_ne!(
+                    event.reason,
+                    Some(Reason::ConfinementUnverified),
+                    "open reuse must not clear the active P10 lease before reopen"
+                );
+                assert!(
+                    check_browser_admission(&instance_id, true, true).is_ok(),
+                    "active P10 lease must remain intact after reuse check"
+                );
+            }),
+        )
+        .await;
+
+    remove_browser_lease(&instance_id);
+}
+
+#[tokio::test]
 async fn per_unit_support_requires_enforcement_without_disabling_regular_browsing() {
     let f = survivor(None).await;
     let restricted = survivor(IPV4).await;
