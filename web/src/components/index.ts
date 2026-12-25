@@ -178,6 +178,8 @@ export {
   SessionStatusBarView,
   type SessionStatusBarViewProps,
 } from "../SessionStatusBarView";
+export { OutgoingDeliveryLineView } from "../transcript/OutgoingDeliveryLine";
+export { outgoingWait } from "../outgoingDelivery";
 export { TrashItemDetails } from "../TrashItemDetails";
 
 // Managed Calls Primitives

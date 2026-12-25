@@ -226,6 +226,7 @@ pub(super) fn restored_busy(id: &str) -> RestoredSession {
             provider_update_available: None,
             resource_wait: None,
             resource_wait_kind: None,
+            resource_wait_action: None,
             next_schedule_ms: None,
             owner_user_id: None,
             owner_username: None,

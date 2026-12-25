@@ -96,6 +96,9 @@ requires a newer stable release and must not interrupt active work.
 - A settled workerless exited session can be repinned without waking it, but
   only after its Machine has reported, on this connection, that it has no
   worker for it.
+- A start that the Machine refuses for an earlier worker is not retried. Its
+  prompt stays queued, and the session's last status keeps the true reason,
+  also after a restart of the Controller, until a person reloads.
 - A failed unattended update holds that release on its Machine for 24 hours;
   explicit one-shot requests are not subject to that hold.
 - Read the individual session's opt-in setting without cloning unrelated
@@ -110,6 +113,7 @@ Source: `components/server-runtime/src/server/session_provider_updates.rs`,
 - Verified-by: `test:components/server-runtime/src/server/session_provider_updates.rs::fleet_idle_threshold_preserves_provider_cache_windows`
 - Verified-by: `test:components/server-runtime/src/server/session_provider_updates.rs::a_worker_nobody_uses_waits_for_its_next_open`
 - Verified-by: `test:components/server-runtime/src/server/client_commands/upgrade_tests.rs::a_binding_changes_only_after_the_machine_said_there_is_no_worker`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/refused_start.rs::a_refused_start_says_why_and_starts_only_when_a_person_reloads`
 - Verified-by: `test:components/server-runtime/src/server/session_provider_updates.rs::automatic_updates_never_downgrade_or_guess_a_version`
 - Verified-by: `test:components/server-runtime/src/server/session_provider_updates.rs::provider_update_poll_avoids_full_snapshot_materialization`
 - Verified-by: `test:src/core/session_broadcast.rs::provider_update_poll_preserves_offer_and_worker_admission`

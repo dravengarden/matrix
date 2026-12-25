@@ -5,7 +5,6 @@ import {
   Close,
   CloudUpload,
   ExpandLess,
-  HourglassEmpty,
   ExpandMore,
   Refresh,
   Undo,
@@ -22,7 +21,7 @@ import {
   Typography,
   useTheme,
 } from "@mui/material";
-import { useContext, useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { attachmentDisplayParts, isLoadablePreviewUrl } from "../attachments";
 import {
   COMPACTING_NOTICE,
@@ -30,9 +29,7 @@ import {
   isCompactionCommandText,
   isCompactionCompletionText,
 } from "../derive";
-import type { OutgoingWaitTone } from "../outgoingDelivery";
 import { homeForOrigin, pendingSyncAppearance, returnLabelForHome } from "../localFirstDelivery";
-import { useNetworkActionState } from "../NetworkActionFeedback";
 import { TranscriptMarkdown, transcriptUserBubbleInlineSx } from "./TranscriptMarkdown";
 import {
   MESSAGE_PREVIEW_MAX_WIDTH_PX,
@@ -43,16 +40,15 @@ import {
 import { ProtectedImage } from "../ProtectedImage";
 import type { ImagePreviewHandoff } from "../imageSources";
 import { ProtectedImageLightbox as ImageLightbox } from "../ProtectedImageLightbox";
+import { OutgoingDeliveryLine } from "./OutgoingDeliveryLine";
 import type { PendingTranscriptMessage } from "./pendingTranscriptMessage";
 import {
   discardMessage,
-  queuedToDraft,
   retryMessage,
   returnFailedMessage,
   useConnected,
 } from "./useTranscriptStoreActions";
 import { desktopSize, glyphSize } from "../surface/desktopSize";
-import { SurfaceContext } from "../surface/SurfaceProfile";
 import { bottomEdgeLoadingSx, compactingCardSurfaceSx } from "../thoughtSurface";
 import { TranscriptFileChip } from "../TranscriptFileChip";
 import {
@@ -438,13 +434,7 @@ export function OptimisticUserBubble({
         </Stack>
       )}
       {outgoing && (
-        <OutgoingDeliveryLine
-          sessionId={sessionId}
-          queuedId={message.id}
-          label={outgoing.label}
-          tone={outgoing.tone}
-          cancellable={!outgoing.departed}
-        />
+        <OutgoingDeliveryLine sessionId={sessionId} queuedId={message.id} outgoing={outgoing} />
       )}
       {syncing && (
         <Stack
@@ -501,71 +491,6 @@ export function OptimisticUserBubble({
             </IconButton>
           </Tooltip>
         </Stack>
-      )}
-    </Stack>
-  );
-}
-
-// The queue head's only home while the Hub sends it next. Say what delivery waits for
-// (Machine, resources, agent start) and, while still queued, can be cancelled
-// back to drafts with its text and attachments. Once the Hub took it, only
-// its echo is awaited and there is nothing left to cancel.
-function OutgoingDeliveryLine({
-  sessionId,
-  queuedId,
-  label,
-  tone,
-  cancellable,
-}: {
-  sessionId: string;
-  queuedId: string;
-  label: string;
-  tone: OutgoingWaitTone;
-  cancellable: boolean;
-}): React.JSX.Element {
-  const color = tone === "waiting" ? "warning.main" : "text.secondary";
-  const desktop = useContext(SurfaceContext)?.kind === "desktop";
-  const cancel = useNetworkActionState();
-  return (
-    <Stack direction="row" spacing={0.5} alignItems="center" sx={{ pr: 0.25, maxWidth: "100%" }}>
-      <Stack
-        role="status"
-        aria-live="polite"
-        direction="row"
-        spacing={0.5}
-        alignItems="center"
-        sx={{ minWidth: 0, "& > svg, & > .MuiCircularProgress-root": { flexShrink: 0 } }}
-      >
-        {tone !== "progress" ? (
-          <HourglassEmpty sx={{ fontSize: glyphSize(13), color }} />
-        ) : (
-          <CircularProgress size={desktopSize(11)} thickness={5} sx={{ color }} />
-        )}
-        <Typography variant="caption" sx={{ color, overflowWrap: "anywhere" }}>
-          {label}
-        </Typography>
-      </Stack>
-      {cancellable && (
-        <Tooltip title="Cancel and keep it in Drafts">
-          <Box component="span" sx={{ flexShrink: 0 }}>
-            <IconButton
-              size="small"
-              data-desktop-transcript-stop="action"
-              aria-label="Cancel and keep it in Drafts"
-              aria-busy={cancel.pending || undefined}
-              disabled={cancel.pending}
-              onClick={(): void => {
-                void cancel.run(() => queuedToDraft(sessionId, queuedId));
-              }}
-              sx={{
-                width: desktop ? desktopSize(28) : 44,
-                height: desktop ? desktopSize(28) : 44,
-              }}
-            >
-              <Undo sx={{ fontSize: glyphSize(18) }} />
-            </IconButton>
-          </Box>
-        </Tooltip>
       )}
     </Stack>
   );
