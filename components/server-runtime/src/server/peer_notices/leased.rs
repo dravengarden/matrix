@@ -87,6 +87,20 @@ pub(super) async fn until_nobody_waits(state: &AppState, record: &PeerWatch) {
     }
 }
 
+/// Whether nobody waits for the outcome any more. Says so only when somebody has both
+/// sessions.
+pub(super) async fn is_over(state: &AppState, record: &PeerWatch) -> bool {
+    until_nobody_waits(state, record).await;
+    is_given_up(state, record) || state.hub.status(&record.sender).is_none()
+}
+
+/// They reach a session wherever it is.
+pub(super) fn reminders(state: &AppState, saved: &[SavedReminder]) -> Reminders {
+    let mut reminders = Reminders::from_saved(saved);
+    reminders.actors = Some(desk(state));
+    reminders
+}
+
 /// Whether nobody looks at the target of this watch any more.
 pub(super) fn is_given_up(state: &AppState, record: &PeerWatch) -> bool {
     let given_up = state.peer_watches.leased.given_up.lock();
@@ -356,6 +370,7 @@ pub(in crate::server) async fn give_up(state: &AppState, session: &str) -> anyho
             end(&desk(state), &work(&record), &[session]).await?;
         }
     }
+    relay::finish(state, store, session).await?;
     follow(state, session).await
 }
 

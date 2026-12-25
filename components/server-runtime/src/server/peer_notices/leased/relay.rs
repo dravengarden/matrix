@@ -61,6 +61,16 @@ fn queued(hub: &Hub, source: &str) -> Vec<(String, String)> {
     queue.into_iter().filter_map(notice).collect()
 }
 
+/// Before the session is deleted.
+pub(super) async fn finish(state: &AppState, store: &Store, source: &str) -> anyhow::Result<()> {
+    for one in store.leaving_notices().await? {
+        if one.session == source {
+            pass_on(state, store, source, &one.notice).await?;
+        }
+    }
+    Ok(())
+}
+
 /// Whatever a crash or an error broke off, whoever owns the work by now.
 pub(super) async fn go_on(state: &AppState) {
     let Some(store) = &state.store else { return };
@@ -87,9 +97,12 @@ pub(super) async fn go_on(state: &AppState) {
 /// has it.
 async fn pass_on(state: &AppState, store: &Store, source: &str, id: &str) -> anyhow::Result<()> {
     let _alone = state.peer_watches.leased.relaying.lock().await;
-    let all = store.leaving_notices().await?.into_iter();
-    let mut its = all.filter(|one| one.session == source && one.notice == id);
-    let Some(Leaving { mut over, .. }) = its.next() else {
+    let noted = async || {
+        let all = store.leaving_notices().await?.into_iter();
+        let mut its = all.filter(|one| one.session == source && one.notice == id);
+        anyhow::Ok(its.next().map(|one| one.over))
+    };
+    let Some(mut over) = noted().await? else {
         return Ok(());
     };
     if state.hub.work_owner(source) != WorkOwner::Actor {
@@ -100,6 +113,10 @@ async fn pass_on(state: &AppState, store: &Store, source: &str, id: &str) -> any
     let because = (NoticeDeliveryState::Unknown, "handed_off");
     if !take_back(&desk, store, source, id, because).await? {
         return stays(state, store, source, id, over.text).await;
+    }
+    if noted().await?.is_none() {
+        // The agent has read the result meanwhile.
+        return Ok(());
     }
     let owner = state.hub.session_info(source);
     let owner = owner.and_then(|info| info.meta.owner_user_id);

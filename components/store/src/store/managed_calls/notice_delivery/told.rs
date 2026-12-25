@@ -128,8 +128,9 @@ impl Store {
     }
 
     /// End a notice as its session said. Only one without an echo: what the
-    /// transcript shows counts more, and so does another session that gets it
-    /// ([`handing_over`]). Repeating it changes nothing.
+    /// transcript shows counts more. One that another session gets ([`handing_over`])
+    /// ends only as `consumed`, because nobody needs it then. Repeating it changes
+    /// nothing.
     pub async fn settle_told_notice(
         &self,
         session: &str,
@@ -150,11 +151,16 @@ impl Store {
         let _here = self
             .change_notice_in_main(notice_kind_or_call(completion_id))
             .await?;
+        let stays = if state == "consumed" {
+            ""
+        } else {
+            " AND reason IS NULL"
+        };
         let update = format!(
             "UPDATE {} SET state = $3, reason = $4, \
                  updated_at_ms = CASE WHEN updated_at_ms >= $5 THEN updated_at_ms + 1 ELSE $5 END \
              WHERE parent_session_id = $1 AND completion_id = $2 \
-               AND state = 'enqueued' AND echo_seq IS NULL AND reason IS NULL",
+               AND state = 'enqueued' AND echo_seq IS NULL{stays}",
             notice_table(completion_id)
         );
         let changed = on_pool!(self, db => sql::query(&update)

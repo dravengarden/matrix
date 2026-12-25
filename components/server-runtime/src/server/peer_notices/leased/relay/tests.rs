@@ -2,6 +2,7 @@
 //! whatever happens between two steps.
 use super::{super::tests::Case, *};
 use crate::server::{
+    background_commands,
     client_commands::actor::tests::{ACTOR, Desk, HUB, forks::with_a_store},
     session_actor::commands::Fault,
 };
@@ -213,6 +214,48 @@ async fn a_notice_that_nobody_else_can_get_comes_back() {
             replaced.end().await,
             (NoticeDeliveryState::Unknown, "handed_off")
         );
+    }
+}
+
+/// The agent reads the result between the first look and the second step.
+#[tokio::test]
+async fn a_notice_that_was_read_meanwhile_goes_nowhere() {
+    let replaced = Box::pin(Replaced::by_an_actor()).await;
+    replaced.mark().await;
+    let because = (NoticeDeliveryState::Consumed, "withdrawn");
+    let desk = desk(replaced.case.state());
+    let read = take_back(&desk, replaced.case.store(), ACTOR, NOTICE, because);
+    assert!(read.await.unwrap());
+    for _ in 0..2 {
+        replaced.case.next_process().await;
+        assert!(replaced.relay().await.unwrap());
+        assert_eq!(replaced.case.queued_in(NEXT), [""; 0]);
+        assert_eq!(
+            replaced.end().await,
+            (NoticeDeliveryState::Consumed, "withdrawn")
+        );
+    }
+}
+
+/// The replaced session is deleted for good while its notice is on its way.
+#[tokio::test]
+async fn a_deletion_first_ends_what_is_on_its_way() {
+    for next in [NEXT, "nobody"] {
+        let mut replaced = Box::pin(Replaced::by_an_actor()).await;
+        replaced.next = next;
+        replaced.mark().await;
+        let (state, store) = (replaced.case.state(), replaced.case.store());
+        give_up(state, ACTOR).await.unwrap();
+        background_commands::leased::give_up(state, ACTOR)
+            .await
+            .unwrap();
+        assert!(store.waiting_notices(ACTOR).await.unwrap().is_empty());
+        assert!(store.leaving_notices().await.unwrap().is_empty());
+        replaced.case.next_process().await;
+        assert_eq!(replaced.case.queued_in(ACTOR), [""; 0], "{next}");
+        let over = replaced.case.queued_in(NEXT);
+        assert_eq!(over.len(), usize::from(next == NEXT));
+        assert!(replaced.case.0.state().flight.pending.is_none());
     }
 }
 

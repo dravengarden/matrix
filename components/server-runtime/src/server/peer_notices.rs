@@ -668,15 +668,11 @@ async fn watch_prompt(
     let mut crashed_since: Option<Instant> = None;
     let mut saved: Vec<SavedReminder> =
         serde_json::from_str(&watch.record.reminders).unwrap_or_default();
-    let mut reminders = Reminders::from_saved(&saved);
-    reminders.actors = Some(leased::desk(state));
+    let mut reminders = leased::reminders(state, &saved);
     let mut offline = advisories::Offline::default();
     let mut goal = pending::GoalWatch::new(state, &watch.record);
     while handoff::poll(state, deadline, inline).await {
-        leased::until_nobody_waits(state, &watch.record).await;
-        if leased::is_given_up(state, &watch.record)
-            || state.hub.status(&watch.record.sender).is_none()
-        {
+        if leased::is_over(state, &watch.record).await {
             return Terminal::Discard.into();
         }
         // An inline reply still belongs to the call that is waiting for it.
