@@ -7,6 +7,7 @@ use axum::body::Body;
 use axum::extract::{Json, Path as AtPath, State};
 use axum::http::{Request, StatusCode};
 use axum::routing::post;
+use tokio::sync::Semaphore;
 use tower::ServiceExt as _;
 
 use super::*;
@@ -28,6 +29,16 @@ const FAILS: &str = "MATRIX_TEST_WORKSPACE_FAILS";
 
 /// The Machine has Codex and one project. With `prepares` it makes the workspace.
 pub(super) async fn can_create(controller: &HubController, prepares: bool) {
+    let at_once = Arc::new(Semaphore::new(Semaphore::MAX_PERMITS));
+    can_create_when(controller, prepares, at_once).await;
+}
+
+/// The same, but each answer about a workspace waits for `ready`.
+pub(super) async fn can_create_when(
+    controller: &HubController,
+    prepares: bool,
+    ready: Arc<Semaphore>,
+) {
     let (state, store) = (controller.state(), controller.store());
     allow_named_accounts(state);
     let known = account(controller).await;
@@ -83,6 +94,7 @@ pub(super) async fn can_create(controller: &HubController, prepares: bool) {
             };
             assert_eq!(adapter, "workspace");
             let id = payload["session_id"].as_str().unwrap();
+            ready.acquire().await.unwrap().forget();
             let event = MachineEvent::AdapterResponse {
                 request_id,
                 accepted: prepares,
