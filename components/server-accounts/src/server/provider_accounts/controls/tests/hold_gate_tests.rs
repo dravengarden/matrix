@@ -2,6 +2,8 @@
 //! about its hold. Recorded before the holds got a source of their own; a
 //! changed line is a changed decision. Record on purpose with `RECORD_HOLDS=1`.
 use super::*;
+use crate::store::{DomainPlace, account_controls::test_home};
+use std::path::Path;
 
 const FILE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -41,8 +43,19 @@ const CASES: [&str; 25] = [
     "not admitted",
 ];
 
-async fn store(controls: &Controls, sql: &str) {
-    controls.store.execute_for_test(sql).await.unwrap();
+/// Run a statement where the holds are.
+async fn store(controls: &Controls, root: &Path, sql: &str) {
+    if controls.store.holds_place().await == DomainPlace::Home {
+        test_home::execute(root, sql);
+    } else {
+        controls.store.execute_for_test(sql).await.unwrap();
+    }
+}
+
+async fn move_holds(controls: &Controls, root: &Path) {
+    let ledger = test_home::open(root);
+    let moved = test_home::move_out(&controls.store, &ledger, root);
+    moved.await.unwrap();
 }
 
 async fn put(controls: &Controls, provider: &str, state: AccountState, until: Option<i64>) {
@@ -52,8 +65,15 @@ async fn put(controls: &Controls, provider: &str, state: AccountState, until: Op
 }
 
 /// The controls of one account after `case`.
-async fn after(case: &str, provider: &str) -> (Arc<Fake>, Controls, tempfile::TempDir) {
+async fn after(
+    case: &str,
+    provider: &str,
+    moved: bool,
+) -> (Arc<Fake>, Controls, tempfile::TempDir) {
     let (fake, mut controls, root) = fixture().await;
+    if moved {
+        move_holds(&controls, root.path()).await;
+    }
     *fake.clock.lock() = Some(NOW);
     for (meta, _) in fake.sessions.lock().values_mut() {
         meta.provider = provider.into();
@@ -98,17 +118,17 @@ async fn after(case: &str, provider: &str) -> (Arc<Fake>, Controls, tempfile::Te
             if case.ends_with("blocked") {
                 put(&controls, provider, blocked, None).await;
             }
-            store(&controls, UNREADABLE).await;
+            store(&controls, root.path(), UNREADABLE).await;
             controls.refresh().await.unwrap_err();
             if case == "readable again" {
                 let back = "ALTER TABLE gone RENAME TO provider_account_controls";
-                store(&controls, back).await;
+                store(&controls, root.path(), back).await;
                 controls.refresh().await.unwrap();
             }
         }
         "unknown state" => {
             put(&controls, provider, AccountState::Ok, None).await;
-            store(&controls, UNKNOWN).await;
+            store(&controls, root.path(), UNKNOWN).await;
             controls.refresh().await.unwrap_err();
         }
         "ok lost" | "blocked lost" => {
@@ -118,7 +138,12 @@ async fn after(case: &str, provider: &str) -> (Arc<Fake>, Controls, tempfile::Te
                 blocked
             };
             put(&controls, provider, state, None).await;
-            store(&controls, "DELETE FROM provider_account_controls").await;
+            store(
+                &controls,
+                root.path(),
+                "DELETE FROM provider_account_controls",
+            )
+            .await;
             controls.refresh().await.unwrap();
         }
         "signal pending" => controls.begin_signal(&meta(&fake, "s1")),
@@ -151,8 +176,8 @@ fn gates(controls: &Controls, meta: &SessionMeta) -> Value {
     })
 }
 
-async fn answers(case: &str, provider: &str) -> Value {
-    let (fake, controls, _root) = after(case, provider).await;
+async fn answers(case: &str, provider: &str, moved: bool) -> Value {
+    let (fake, controls, _root) = after(case, provider, moved).await;
     let meta = meta(&fake, "s1");
     let first = gates(&controls, &meta);
     let blocked = controls.cache.blocked(&controls.store, ACCOUNT).await;
@@ -169,8 +194,11 @@ async fn answers(case: &str, provider: &str) -> Value {
 }
 
 /// The commands the account's Machine gets when `state` starts and ends.
-async fn stops(state: AccountState) -> Value {
-    let (fake, controls, _root) = fixture().await;
+async fn stops(state: AccountState, moved: bool) -> Value {
+    let (fake, controls, root) = fixture().await;
+    if moved {
+        move_holds(&controls, root.path()).await;
+    }
     fake.connected.lock().insert("ovh".into());
     put(&controls, "claude-code", state, None).await;
     settle(&controls).await;
@@ -182,7 +210,7 @@ async fn stops(state: AccountState) -> Value {
         "stop confirmed after the release": controls.stop_confirmed(ACCOUNT)})
 }
 
-async fn all() -> Value {
+async fn all(moved: bool) -> Value {
     let mut all = serde_json::Map::new();
     for provider in ["claude-code", "antigravity", "codex"] {
         let mut cases = serde_json::Map::new();
@@ -190,13 +218,13 @@ async fn all() -> Value {
             if case == "unknown sign-in" && provider != "claude-code" {
                 continue;
             }
-            cases.insert(case.into(), answers(case, provider).await);
+            cases.insert(case.into(), answers(case, provider, moved).await);
         }
         all.insert(provider.into(), Value::Object(cases));
     }
     let mut machines = serde_json::Map::new();
     for state in AccountState::ALL {
-        machines.insert(state.as_str().into(), stops(state).await);
+        machines.insert(state.as_str().into(), stops(state, moved).await);
     }
     all.insert("machine".into(), Value::Object(machines));
     Value::Object(all)
@@ -204,18 +232,27 @@ async fn all() -> Value {
 
 #[tokio::test]
 async fn every_gate_answers_as_recorded() {
-    let now = all().await;
+    let now = all(false).await;
     if std::env::var_os("RECORD_HOLDS").is_some() {
         std::fs::write(FILE, serde_json::to_string_pretty(&now).unwrap() + "\n").unwrap();
         return;
     }
+    compare(&now);
+}
+
+#[tokio::test]
+async fn every_gate_answers_the_same_from_the_ledger() {
+    compare(&all(true).await);
+}
+
+fn compare(now: &Value) {
     let before: Value = serde_json::from_str(include_str!("hold_gate_tests.json")).unwrap();
     for (part, cases) in before.as_object().unwrap() {
         for (case, answers) in cases.as_object().unwrap() {
             assert_eq!(&now[part][case], answers, "{part}, {case}");
         }
     }
-    assert_eq!(now, before);
+    assert_eq!(now, &before);
 }
 
 /// Whatever is not known for certain is closed at every gate.
@@ -231,10 +268,12 @@ async fn an_uncertain_hold_closes_every_gate() {
             "blocked lost",
             "signal pending",
         ] {
-            let (fake, controls, _root) = after(case, provider).await;
-            let answers = gates(&controls, &meta(&fake, "s1"));
-            for (gate, refusal) in answers.as_object().unwrap() {
-                assert!(refusal.is_string(), "{provider}, {case}: {gate} is open");
+            for moved in [false, true] {
+                let (fake, controls, _root) = after(case, provider, moved).await;
+                let answers = gates(&controls, &meta(&fake, "s1"));
+                for (gate, refusal) in answers.as_object().unwrap() {
+                    assert!(refusal.is_string(), "{provider}, {case}: {gate} is open");
+                }
             }
         }
     }

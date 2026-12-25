@@ -227,6 +227,8 @@ fn the_statements_on_receipts_are_in_known_files() {
     assert_eq!(
         found,
         [
+            // Asks for the mark of the holds in its own statements.
+            "account_controls.rs",
             // A test in which the receipt of an open interrupt is gone.
             "actor_tests.rs",
             // The mark of the sign-ins, which a move of the receipts leaves alone.
