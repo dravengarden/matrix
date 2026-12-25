@@ -336,8 +336,6 @@ async fn a_start_learns_the_same_about_a_moved_session() {
     }
 }
 
-/// Neither a damaged row nor a lost ledger stops the start, or shows a moved
-/// session with the old rows.
 /// It waits for the main Store without a connection to the ledger, which has four.
 #[tokio::test(flavor = "multi_thread")]
 async fn settling_the_marks_keeps_nobody_from_the_ledger() {
@@ -350,21 +348,14 @@ async fn settling_the_marks_keeps_nobody_from_the_ledger() {
     old.store.mark_transcript("s", false).await.unwrap();
     let located = old.store.locate_transcripts(home.path().to_owned());
     located.await.unwrap();
-    // Opening a connection could wait for the writer below, so open them now.
-    drop(leave_one_connection(&old.store).await);
-    // They return in tasks of their own. Before that a caller would open the
-    // last connection of the pool, and that one would wait for the writer.
+    // A new main connection can wait for the writer below before the
+    // first ledger read. Fill every slot now. Even if the last connection
+    // returns late, settlement must reuse it instead of opening another.
+    let held = leave_one_connection(&old.store).await;
     let TestPool::Sqlite(main) = old.store.test_pool() else {
         panic!("needs SQLite");
     };
-    let returned = async {
-        while main.num_idle() < main.size() as usize {
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
-    };
-    tokio::time::timeout(std::time::Duration::from_secs(10), returned)
-        .await
-        .expect("the connections return to the pool");
+    drop(main.acquire().await.unwrap());
     // The main Store takes no write now.
     old.db.execute_batch("BEGIN IMMEDIATE").unwrap();
     assert_eq!(old.store.ledger_connections(), (0, 0));
@@ -381,6 +372,7 @@ async fn settling_the_marks_keeps_nobody_from_the_ledger() {
         .await
         .expect("it keeps a connection to the ledger while it waits");
     assert!(!settles.is_finished());
+    drop(held);
     let mut readers = Vec::new();
     for _ in 0..4 {
         readers.push(old.store.transcript("s").await.unwrap());
@@ -421,6 +413,8 @@ async fn the_tail_of_a_long_session_begins_at_the_same_row() {
     assert!(!after.reached_start);
 }
 
+/// Neither a damaged row nor a lost ledger stops the start, or shows a moved
+/// session with the old rows.
 #[tokio::test]
 async fn a_session_that_cannot_be_read_is_named_and_the_others_start() {
     let old = Old::new().await;

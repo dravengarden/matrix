@@ -1107,6 +1107,24 @@ divider (superseded by dropping an unjoinable prefix). The New Session
 picker already lists workspaces from the replicated Machine registry, so a
 separate `service:workspaces` cache is not needed.
 
+## Joining live events and snapshots
+
+`web/src/streamFold.ts` folds raw streamed text into the same rows as the
+Controller (`components/store/src/persistence/blocks.rs`): one row per message
+under the sequence of its first chunk. A subagent, Call or widget row never
+interrupts a message; every other event does. Change both sides together.
+
+- The bootstrap reads `subagent_state.watermark_seq` before the rows, so the
+  rows contain every event up to it. A text row of this device in that range
+  is part of a Controller row and is not kept beside it. An event in that range
+  that arrives later is dropped.
+- The rows can contain a few later chunks. Their place in the message decides
+  when this device received the message from its start on one connection.
+  Otherwise they are kept, and one more read after the message settles it.
+- Texts are never compared to find a repetition.
+- Nothing is carried across a new socket: events can be missing, and a
+  restarted Controller can use an unstored sequence again.
+
 ## Open decisions
 
 - **Cached identity offline.** Decided 2026-10-13: the app opens on the last
