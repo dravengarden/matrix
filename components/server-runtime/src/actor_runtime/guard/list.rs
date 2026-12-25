@@ -15,7 +15,7 @@ use futures::future::BoxFuture;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
-use super::{Alarm, Answer, Receiver};
+use super::{Alarm, Answer, Look, Receiver};
 use crate::actor_runtime::now_ms;
 
 /// More than one report can carry.
@@ -36,6 +36,8 @@ struct State {
     stored: BTreeSet<(String, String)>,
     /// When the ledger was last read.
     read_at_ms: Option<i64>,
+    /// As of the last [`Look::Writer`].
+    writer_works: bool,
     /// The last look failed, and that is in the log.
     failed: bool,
 }
@@ -47,6 +49,8 @@ struct Owed<'a> {
     /// Older than `written_at_ms` if the ledger does not answer: then alarms may be
     /// missing here.
     read_at_ms: Option<i64>,
+    /// See [`Look::Writer`]. False also says that nothing is known.
+    writer_works: bool,
     /// Alarms that are not in `alarms`.
     more: usize,
     alarms: &'a [Alarm],
@@ -79,6 +83,7 @@ impl List {
             v: 1,
             written_at_ms: now_ms(),
             read_at_ms: state.read_at_ms,
+            writer_works: state.writer_works,
             more: state.owed.len() - shown,
             alarms: &state.owed[..shown],
         };
@@ -124,10 +129,11 @@ impl Receiver for List {
         Box::pin(std::future::ready(answer))
     }
 
-    fn looked(&self, ledger: bool) {
+    fn looked(&self, look: Look) {
         let mut state = self.state.lock();
-        if ledger {
-            state.read_at_ms = Some(now_ms());
+        match look {
+            Look::Ledger => state.read_at_ms = Some(now_ms()),
+            Look::Writer { works } => state.writer_works = works,
         }
         state
             .owed

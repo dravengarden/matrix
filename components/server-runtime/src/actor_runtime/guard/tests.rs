@@ -558,22 +558,45 @@ async fn a_stuck_writer_is_in_the_list_while_the_ledger_is_not_read() {
     let owed = files.owed();
     assert_eq!(owed["read_at_ms"], Value::Null);
     assert_eq!(owed["alarms"][0]["kind"], "writer_stuck");
+    assert_eq!(owed["writer_works"], false);
     files.store(&files.incidents());
     watchdog.pass(Instant::now()).await;
     watchdog.pass(Instant::now()).await;
     assert!(files.incidents().is_empty());
+    // It goes on, but its own alarm is open for an hour more.
     drop(go);
+    home.raise(&row());
+    watchdog.pass(Instant::now()).await;
+    assert_eq!(files.owed()["writer_works"], false);
 }
 
+/// The alarm of the process before may still be open outside.
 #[tokio::test]
-async fn the_thread_ends_when_it_is_told_to() {
-    let (home, fake) = (Home::new(), Fake::new([]));
+async fn a_new_process_says_that_the_writer_works_only_after_a_write() {
+    let (home, files) = (Home::new(), Files::new());
+    let receiver: Arc<dyn Receiver> = files.list.clone();
+    let mut watchdog = Watchdog::new(home.ledger.clone(), Some(receiver), "home-1", nowhere());
+    let mut works = async || {
+        watchdog.pass(Instant::now()).await;
+        files.owed()["writer_works"].as_bool().unwrap()
+    };
+    assert!(!works().await, "it has only started");
+    // What is refused, and what changes nothing.
+    let refused = home
+        .ledger
+        .write::<()>(WriteClass::Control, |_| anyhow::bail!("refused"));
+    assert!(refused.is_err());
+    home.ledger
+        .write(WriteClass::Control, |home| {
+            home.alarms_told(&[(1, false)], 1)
+        })
+        .unwrap();
+    assert!(!works().await);
     home.raise(&row());
-    let receiver: Arc<dyn Receiver> = fake.clone();
-    let thread = AlarmThread::start(home.ledger.clone(), None, Some(receiver), "home-1").unwrap();
-    while !home.owed().is_empty() {
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-    thread.stop().await;
-    assert_eq!(fake.got().len(), 1);
+    let written = async {
+        while !works().await {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    };
+    tokio::time::timeout(LIMIT, written).await.unwrap();
 }

@@ -26,7 +26,7 @@ mod list;
 #[cfg(test)]
 pub(super) mod tests;
 
-pub use alarm::{Alarm, Answer, Never, NotNow, Priority, Receiver};
+pub use alarm::{Alarm, Answer, Look, Never, NotNow, Priority, Receiver};
 
 const POLL: Duration = Duration::from_secs(5);
 /// No read and no incident is waited for longer.
@@ -242,7 +242,7 @@ impl Teller {
             self.note(&owed, now);
             self.tell(&owed, now).await;
             if let Some(receiver) = &self.receiver {
-                receiver.looked(true);
+                receiver.looked(Look::Ledger);
             }
         }
         self.mark(now).await;
@@ -455,7 +455,12 @@ impl Watchdog {
         self.tell(now).await;
         // Also while the ledger cannot be read.
         if let Some(receiver) = &self.receiver {
-            receiver.looked(false);
+            receiver.looked(Look::Writer {
+                works: stalled < self.stuck
+                    && self.owed.is_none()
+                    && self.open.is_none()
+                    && self.ledger.has_written(),
+            });
         }
     }
 
@@ -483,7 +488,7 @@ impl Watchdog {
     }
 
     /// It ends only after an hour without another stop, so a writer that stops again and
-    /// again is one alarm. A restart forgets it; then a person has to end it.
+    /// again is one alarm. After a restart, [`Look::Writer`] ends it.
     fn goes_on(&mut self, now: Instant) {
         let quiet = self
             .stood_still

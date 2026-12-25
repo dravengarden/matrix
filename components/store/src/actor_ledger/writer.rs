@@ -93,10 +93,13 @@ struct Progress {
     owed_since: Option<Instant>,
     /// The first and the last commit that failed since one that did not.
     failing: Option<(Instant, Instant)>,
+    /// This process has changed the ledger and committed that.
+    wrote: bool,
 }
 
 impl Progress {
-    fn committed(&mut self, ok: bool, more: bool) {
+    fn committed(&mut self, Committed { ok, wrote }: Committed, more: bool) {
+        self.wrote |= wrote;
         let now = Instant::now();
         self.owed_since = more.then_some(now);
         self.failing = (!ok).then(|| (self.failing.map_or(now, |(first, _)| first), now));
@@ -107,6 +110,15 @@ impl Progress {
         let failing = self.failing.map(|(first, last)| last - first);
         owed.max(failing).unwrap_or_default()
     }
+}
+
+/// What became of some jobs.
+#[derive(Clone, Copy)]
+struct Committed {
+    /// The last commit.
+    ok: bool,
+    /// One of them changed something, so it proves more than that nothing failed.
+    wrote: bool,
 }
 
 #[derive(Default)]
@@ -159,10 +171,10 @@ impl Queue {
     }
 
     /// The jobs of the last [`Next::Commit`] have their answer.
-    fn committed(&self, ok: bool) {
+    fn committed(&self, jobs: Committed) {
         let mut waiting = self.waiting.lock();
         let more = !waiting.urgent.is_empty() || !waiting.background.is_empty();
-        waiting.progress.committed(ok, more);
+        waiting.progress.committed(jobs, more);
     }
 
     /// Wait for work. What was accepted before closing is still written.
@@ -215,21 +227,23 @@ impl Waiting {
     }
 }
 
-/// Run `jobs` in as few transactions as possible, usually one. Whether the last of
-/// them was committed.
-fn commit(writer: &mut HomeWriter, jobs: Vec<Job>) -> bool {
-    let mut ok = true;
+/// Run `jobs` in as few transactions as possible, usually one.
+fn commit(writer: &mut HomeWriter, jobs: Vec<Job>) -> Committed {
+    let (mut ok, mut wrote) = (true, false);
     let mut jobs = jobs.into_iter().peekable();
     while jobs.peek().is_some() {
         if let Err(error) = writer.db.execute_batch("BEGIN IMMEDIATE") {
             // Dropping a job tells its caller that nothing was written.
             tracing::error!(%error, "could not start a ledger commit");
-            return false;
+            return Committed { ok: false, wrote };
         }
         let mut answers = Vec::new();
+        let mut changed = false;
         let mut lost = None;
         for job in jobs.by_ref() {
-            answers.push(run(writer, job));
+            let (kept, answer) = run(writer, job);
+            changed |= kept;
+            answers.push(answer);
             // A full disk or an I/O error ends the whole transaction.
             if writer.db.is_autocommit() {
                 lost = Some("the shared transaction was rolled back".to_owned());
@@ -243,6 +257,7 @@ fn commit(writer: &mut HomeWriter, jobs: Vec<Job>) -> bool {
         }
         writer.end_batch();
         ok = lost.is_none();
+        wrote |= ok && changed;
         if let Some(error) = &lost {
             tracing::error!(%error, jobs = answers.len(), "a ledger commit failed");
         }
@@ -250,12 +265,12 @@ fn commit(writer: &mut HomeWriter, jobs: Vec<Job>) -> bool {
             answer(lost.as_deref());
         }
     }
-    ok
+    Committed { ok, wrote }
 }
 
 /// Each job is a savepoint, so a refused one leaves no trace in the commit it
-/// shares with others.
-fn run(writer: &mut HomeWriter, job: Job) -> Answer {
+/// shares with others. Whether it left a change, and what its caller hears.
+fn run(writer: &mut HomeWriter, job: Job) -> (bool, Answer) {
     // Without a savepoint, or with one in an unknown state, give up the
     // transaction. The caller sees that and tells everyone in it.
     let give_up = |writer: &mut HomeWriter, error: rusqlite::Error| {
@@ -264,9 +279,11 @@ fn run(writer: &mut HomeWriter, job: Job) -> Answer {
     };
     if let Err(error) = writer.db.execute_batch("SAVEPOINT job") {
         give_up(writer, error);
-        return Box::new(move |_| drop(job));
+        return (false, Box::new(move |_| drop(job)));
     }
+    let before = writer.db.total_changes();
     let (keep, answer) = (job.work)(writer);
+    let changed = keep && writer.db.total_changes() > before;
     if !writer.db.is_autocommit() {
         let end = if keep {
             "RELEASE job"
@@ -277,7 +294,7 @@ fn run(writer: &mut HomeWriter, job: Job) -> Answer {
             give_up(writer, error);
         }
     }
-    answer
+    (changed, answer)
 }
 
 fn work<T: Send + 'static>(
@@ -393,6 +410,13 @@ impl Ledger {
     #[must_use]
     pub fn stalled_for(&self) -> Duration {
         self.0.queue.waiting.lock().progress.stalled_for()
+    }
+
+    /// Whether this process has changed the ledger and committed that. A job that was
+    /// refused or found nothing to do does not count.
+    #[must_use]
+    pub fn has_written(&self) -> bool {
+        self.0.queue.waiting.lock().progress.wrote
     }
 
     #[cfg(test)]

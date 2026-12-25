@@ -230,12 +230,21 @@ pub enum Never {
     Unauthorized,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Look {
+    /// The ledger was read.
+    Ledger,
+    /// `works`: this process has written to the ledger, and none of its alarms about the
+    /// writer is open. So one of an earlier process is over.
+    Writer { works: bool },
+}
+
 /// Takes alarms out of Matrix. It must use no actor, no effect and no ledger, and may
 /// be asked for the same alarm again after it has accepted it.
 pub trait Receiver: Send + Sync + 'static {
     fn deliver<'a>(&'a self, alarm: &'a Alarm) -> BoxFuture<'a, Answer>;
 
-    /// After each look for alarms, also when there are none. `ledger` is true if it was
-    /// a look into the ledger that worked. For a receiver that others read.
-    fn looked(&self, _ledger: bool) {}
+    /// After each look for alarms, also when there are none. For a receiver that others
+    /// read.
+    fn looked(&self, _look: Look) {}
 }
