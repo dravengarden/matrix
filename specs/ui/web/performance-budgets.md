@@ -170,14 +170,10 @@ to the evidence each of them has. Neither adds a store, a timer or capture.
 
 ### req-qqtn73: Zero hot-path cost and bounded local aggregate evidence
 
-Capture uses in-memory bounds (MAX_ACTIVE=32; per operation 16 end and 96
-total label sets when the Controller admits `performance_aggregation_v1`,
-otherwise 32 queued samples), no DOM/storage reads in the interaction path.
-Aggregating collectors check every two minutes, or after 30 seconds when
-busy or retrying; queued collectors check every 30 seconds. Each check
-allows <=4 idle turns per collector, each with one request of <=24 label
-sets (<=16 on a WebKit quiet turn), or <=8 (<=4) queued samples. Every
-aggregated turn delivers all completed ends. Yield to
+Capture uses in-memory bounds (MAX_ACTIVE=32, MAX_PENDING_PER_OPERATION=32),
+no DOM/storage reads in the interaction path. Drain at five-minute cadence
+in idle slices <=16 samples and <=4 callbacks, or one sample per quiet
+on-time timer turn on WebKit without native idle scheduling. Yield to
 scroll, composition, hidden/offline state. Same-build paired A/B before
 enabling or widening `telemetry.frontend_performance_pilot/scope`: zero
 added long tasks and latency within the agreed paired-median bounds,
@@ -206,6 +202,25 @@ Source: `web/src/services/performanceMonitor.ts`,
 - Verified-by: `test:tools/frontend-performance-contract_test.ts::each frontend operation is documented, admitted, reported and exercised by a browser fixture`
 - Verified-by: `test:tools/frontend-performance-contract_test.ts::the optional stall capability is live and principal-bound, and observed durations keep their phase`
 - Verified-by: `manual:Inspect aggregate retention and A/B receipts for the exact admitted host/build before expanding field scope.`
+
+### req-z419ae: In-memory aggregation of performance evidence
+
+When the Controller admits `performance_aggregation_v1`, a collector merges
+its samples in memory. This replaces the queue and drain figures of
+req-qqtn73 for that collector; its other rules still apply.
+
+- Per operation it holds 16 end and 96 total label sets. A sample over a
+  bound is dropped whole and counted.
+- It checks every two minutes, or after 30 seconds when busy or retrying.
+  Each check allows <=4 idle turns, each with one request of <=24 label sets
+  (<=16 on a WebKit quiet turn). Every turn delivers all completed ends.
+- Without the capability, or after a Controller withdraws it, the collector
+  queues samples as before and sends no new milestone.
+
+- Verified-by: `test:web/src/performanceAggregation.test.ts::the hard label-set bounds drop whole samples and count each one`
+- Verified-by: `test:web/src/performanceAggregation.test.ts::aggregated checks wait four periods, but a busy page is asked again after one`
+- Verified-by: `test:web/src/performanceAggregation.test.ts::an older Controller receives every operation without a new milestone or a larger point`
+- Verified-by: `test:web/src/performanceAggregation.test.ts::a refused aggregated interaction request withdraws the capability from its owner`
 
 ### req-cwqqab: Performance policy separates deterministic gates, release evidence and triage
 
