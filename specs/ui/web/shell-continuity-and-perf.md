@@ -213,10 +213,19 @@ or hidden frame loop, deduplicates overlapping signals and holds at most
 schedules zero response work; a claimed response uses at most two frame
 callbacks and one timeout, without DOM reads. Supersession, hidden state
 and cancellation release the outstanding observation; synthetic input
-cannot establish trusted response latency.
+cannot establish trusted response latency. PERF-CI-21: continuity signals
+read no geometry and cause no React commit while typing, scrolling or
+streaming; at most one timer waits, renewed at most once a second while the
+reader acts. PERF-CI-22: an idle or hidden page keeps no timer, frame or
+poll from them, and a region that keeps moving by itself stops being
+followed after 8 checks.
 
 - Verified-by: `test:web/src/webkitStallProbe.test.ts::PERF-CI-14: one heartbeat per 100ms, no idle frames, no hidden work`
 - Verified-by: `test:web/src/webkitStallProbe.test.ts::PERF-CI-14: overlapping frame and heartbeat count once with bounded context`
 - Verified-by: `test:web/src/webkitStallProbe.test.ts::PERF-CI-14: stall buffer and worst-case attributed batch fit transport cap`
 - Verified-by: `test:web/src/uiResponseCapture.test.ts::PERF-CI-15: unclaimed input uses no timer/frame; one response uses two frames and one timeout`
 - Verified-by: `test:web/src/uiResponseCapture.test.ts::PERF-CI-15: superseded, synthetic and hidden/cancelled response lifecycle stays bounded`
+- Verified-by: `test:web/src/uiContinuity/cost.test.ts::[PERF-CI-21] typing, scrolling and streaming read no geometry and commit nothing`
+- Verified-by: `test:web/src/uiContinuity/cost.test.ts::[PERF-CI-21] no continuity module can force a layout or hold React state`
+- Verified-by: `test:web/src/uiContinuity/cost.test.ts::[PERF-CI-22] an idle or hidden page keeps no timer, frame or poll`
+- Verified-by: `test:web/src/uiContinuity/cost.test.ts::[PERF-CI-22] something that keeps moving by itself stops being followed`

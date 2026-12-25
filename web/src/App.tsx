@@ -1,3 +1,4 @@
+import { BootSkeleton } from "./BootSkeleton";
 import { MobileBtwSheet } from "./btw/MobileBtwSheet";
 import { Box, Stack } from "@mui/material";
 import type React from "react";
@@ -232,7 +233,7 @@ export function App({
             }}
         >
             {surface === "desktop" ? (
-                <Suspense fallback={null}>
+                <Suspense fallback={<BootSkeleton />}>
                     <DesktopCockpitShell
                         layout={layout}
                         ui={ui}
