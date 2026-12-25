@@ -24,7 +24,7 @@ use crate::{
         session::{Item, Origin},
         work::NoticeState,
     },
-    prompt_origin::{DeliveryOrigin, compute_dispatch_origin},
+    prompt_origin::{DeliveryOrigin, PromptDispatchRecord, compute_dispatch_origin},
     server::{AppState, background_jobs, provider_accounts},
     session_rows as rows,
     superagent::DispatchContext,
@@ -152,15 +152,51 @@ impl Prompts {
         Ok(json.map(|json| serde_json::from_str(&json)).transpose()?)
     }
 
-    /// Whether this very attempt was made before, under its own message ID.
-    async fn attempted(&self, session: &str, attempt: &str) -> Result<bool> {
-        if (self.state.hub.prompt_dispatch_record(session, attempt)).is_some() {
+    /// What the dispatcher noted before it sent under this message ID, the latest
+    /// time first in the Hub and then in the Store, which outlives the process.
+    async fn noted(&self, session: &str, id: &str) -> Result<Vec<PromptDispatchRecord>> {
+        let hub = self.state.hub.prompt_dispatch_record(session, id);
+        let stored = match &self.state.store {
+            Some(store) => store.prompt_dispatch(session, id).await?,
+            None => None,
+        };
+        Ok(hub.into_iter().chain(stored).collect())
+    }
+
+    /// Whether this prompt may have left already. The lane offers it once, and this
+    /// does not rely on that. Three records say so: the attempt has its own message ID,
+    /// another attempt of the actor under the same ID did not come back, or the
+    /// dispatcher noted a send of the same author since the actor decided this one. A
+    /// new attempt after one that came back is decided later than that one was noted.
+    async fn attempted(&self, prompt: &Prompt, attempt: &str) -> Result<bool> {
+        let session = prompt.session.as_str();
+        if !self.noted(session, attempt).await?.is_empty() {
             return Ok(true);
         }
-        match &self.state.store {
-            Some(store) => Ok(store.prompt_dispatch(session, attempt).await?.is_some()),
-            None => Ok(false),
-        }
+        let Some(cmid) = prompt.cmid.as_deref() else {
+            return Ok(false);
+        };
+        let (ledger, id) = (self.ledger.clone(), prompt.session.clone());
+        let (generation, epoch) = (prompt.generation, prompt.epoch);
+        let decided = tokio::task::spawn_blocking(move || {
+            ledger.read(|db| {
+                let key = rows::PromptKey {
+                    session: &id,
+                    generation,
+                    epoch,
+                };
+                rows::decided(db, key)
+            })
+        });
+        let Some(decided) = decided.await?? else {
+            return Ok(false);
+        };
+        let (author, by) = (prompt.origin.clone().map(origin), origin(prompt.by.clone()));
+        let author = compute_dispatch_origin(author.as_ref(), Some(&by));
+        let since = |noted: &PromptDispatchRecord| {
+            noted.origin == author && noted.dispatched_at_ms >= decided.at_ms
+        };
+        Ok(decided.used || self.noted(session, cmid).await?.iter().any(since))
     }
 
     /// Whether the account itself refuses, and not only the turn of a session.
@@ -259,16 +295,20 @@ impl Prompts {
             bail!("the session is unavailable: {reason}");
         }
         let text = match self.text(&prompt).await {
-            Ok(Some(text)) => text,
             Ok(None) => bail!("the actor does not know whether this prompt left before"),
-            Err(error) => return Ok(refused(&error.to_string())),
+            text => text,
         };
         let attempt = attempt_cmid(&session, prompt.generation, prompt.epoch);
-        match timeout_at(until, self.attempted(&session, &attempt)).await {
+        match timeout_at(until, self.attempted(&prompt, &attempt)).await {
             Ok(Ok(false)) => {}
             Ok(Ok(true)) => bail!(ATTEMPT_TAKEN),
             Ok(Err(_)) | Err(_) => return Ok(not_offered("earlier attempts cannot be read")),
         }
+        // Only now: it may be the reason that an earlier attempt left.
+        let text = match text {
+            Ok(text) => text.context("the prompt has no text")?,
+            Err(error) => return Ok(refused(&error.to_string())),
+        };
         let begun = self.state.hub.begin_actor_prompt(
             &session,
             ActorPrompt {
@@ -285,6 +325,7 @@ impl Prompts {
         );
         let (request, mut wait) = match begun {
             Ok(begun) => begun,
+            Err(ATTEMPT_TAKEN) => bail!(ATTEMPT_TAKEN),
             Err(reason) => return Ok(not_offered(reason)),
         };
         // The session takes no other prompt now, and the turn before it is over.

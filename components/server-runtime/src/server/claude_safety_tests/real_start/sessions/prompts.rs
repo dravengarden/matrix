@@ -400,6 +400,37 @@ fn a_prompt_whose_outcome_was_not_stored_becomes_a_draft_and_never_leaves_by_its
     becomes_a_draft(dir, &machine);
 }
 
+/// The ledger lost the effect of the prompt, or nobody can read its outcome. Only a
+/// stored "not applied" lets it go again, so nothing leaves.
+#[test]
+fn a_prompt_whose_outcome_is_missing_or_unreadable_never_leaves_by_itself() {
+    for change in [
+        "DELETE FROM effects WHERE class=3",
+        "UPDATE effects SET outcome='torn' WHERE class=3",
+        "UPDATE effects SET execution='Stopped', outcome='torn' WHERE class=3",
+        "UPDATE effects SET execution='Stopped', outcome='Unknown' WHERE class=3",
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let (dir, machine) = (directory.path(), Machine::default());
+        signed_in(dir, &machine, false);
+        let status = ends_at(dir, KILL_AT, "after the record");
+        assert_eq!(status.signal(), Some(9), "{status}");
+        let db = Connection::open(state(dir).join("home.sqlite3")).unwrap();
+        db.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
+        assert_eq!(db.execute(change, []).unwrap(), 1, "{change}");
+        drop(db);
+        process(async {
+            let controller = runs(dir, &machine).await;
+            // Some rounds of maintenance.
+            tokio::time::sleep(Duration::from_secs(8)).await;
+            let sent = machine.settled().await.len();
+            assert_eq!(sent, 0, "{change}: {}", controller.explain().await);
+            controller.end(End::Release).await;
+        });
+        gone(dir);
+    }
+}
+
 /// The process before ended without an outcome for the prompt.
 fn becomes_a_draft(dir: &Path, machine: &Machine) {
     let ended = in_ledger(dir);
@@ -442,40 +473,56 @@ fn becomes_a_draft(dir: &Path, machine: &Machine) {
     gone(dir);
 }
 
+/// The main Store has why the session waits.
+fn waits_in_store(dir: &Path) -> bool {
+    let db = Connection::open(dir.join("matrix.sqlite")).unwrap();
+    let key = format!("{}{MOVED}", settings_keys::SESSION_RESOURCE_WAIT_PREFIX);
+    let query =
+        "SELECT EXISTS(SELECT 1 FROM settings WHERE key=? AND value LIKE '%Machine connection%')";
+    db.query_row(query, [key], |row| row.get(0)).unwrap()
+}
+
 /// The connection to the Machine is lost instead, before any frame had the prompt, and
-/// the process still stores that. The prompt certainly did not leave, so it waits in the
-/// queue. A start alone wakes no worker for it.
+/// the process still stores that. The prompt certainly did not leave, so it waits for the
+/// Machine, and the next process sends it, once. An actor does this as the Hub does.
 #[test]
-fn a_prompt_that_no_frame_had_waits_in_the_queue_after_a_lost_connection() {
-    let directory = tempfile::tempdir().unwrap();
-    let (dir, machine) = (directory.path(), Machine::default());
-    signed_in(dir, &machine, false);
-    process(async {
-        let controller = runs(dir, &machine).await;
-        shifts(&controller, dir, "home").await;
-        record_without_a_worker(&controller, &machine).await;
-        controller.disconnect();
-        // A crash does not wait for this: the case above is the other order.
-        until("the outcome is stored", async || {
-            in_ledger(dir).outcome == "NotApplied"
-        })
-        .await;
-        controller.end(End::Crash).await;
-    });
-    gone(dir);
-    let lost = in_ledger(dir);
-    assert_eq!(lost.outcome, "NotApplied");
-    let commands = machine.commands();
-    let prompts = commands.iter().filter(|one| one.starts_with("prompt"));
-    assert_eq!(prompts.count(), 0, "{commands:?}");
-    machine.lose_launches(false);
-    process(async {
-        let controller = runs(dir, &machine).await;
-        nothing_leaves(&machine, 0).await;
-        assert_eq!(items(&controller)[0], ["go"]);
-        controller.end(End::Release).await;
-    });
-    gone(dir);
+fn a_prompt_that_no_frame_had_leaves_once_after_a_lost_connection_alike_in_the_hub() {
+    for home in [false, true] {
+        let case = format!("actor={home}");
+        let directory = tempfile::tempdir().unwrap();
+        let (dir, machine) = (directory.path(), Machine::default());
+        signed_in(dir, &machine, false);
+        process(async {
+            let controller = runs(dir, &machine).await;
+            if home {
+                shifts(&controller, dir, "home").await;
+            }
+            record_without_a_worker(&controller, &machine).await;
+            controller.disconnect();
+            // A crash does not wait for this: the case above is the other order.
+            until("the end is stored", async || match home {
+                true => in_ledger(dir).outcome == "NotApplied",
+                // The row, and then why it waits. Without that nothing sends it.
+                false => stored(dir).0.contains("\"go\"") && waits_in_store(dir),
+            })
+            .await;
+            controller.end(End::Crash).await;
+        });
+        gone(dir);
+        let commands = machine.commands();
+        let prompts = commands.iter().filter(|one| one.starts_with("prompt"));
+        assert_eq!(prompts.count(), 0, "{case}: {commands:?}");
+        machine.lose_launches(false);
+        process(async {
+            let controller = runs(dir, &machine).await;
+            let left = machine.wait_for(1).await;
+            assert!(left, "{case}: {}", controller.explain().await);
+            assert_eq!(machine.settled().await.len(), 1, "{case}");
+            assert!(items(&controller)[0].is_empty(), "{case}");
+            controller.end(End::Release).await;
+        });
+        gone(dir);
+    }
 }
 
 /// The same loss while the Controller goes on, and then a stop. A worker runs when the

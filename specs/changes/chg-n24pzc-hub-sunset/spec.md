@@ -1414,7 +1414,10 @@ back at once.
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/prompts.rs::prompts_leave_once_from_a_session_that_moved_with_a_draft`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/prompts.rs::prompts_leave_once_from_a_session_that_moved_with_a_queued_prompt`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/prompts.rs::a_prompt_with_a_record_never_leaves_by_a_start_after_a_kill`
-- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/prompts.rs::a_prompt_that_no_frame_had_waits_in_the_queue_after_a_lost_connection`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/prompts.rs::a_prompt_that_no_frame_had_leaves_once_after_a_lost_connection_alike_in_the_hub`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/prompts.rs::a_prompt_whose_outcome_is_missing_or_unreadable_never_leaves_by_itself`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/actor/after_restarts.rs::prompts_that_never_left_start_in_turn_after_a_restart`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/actor/after_restarts.rs::prompts_that_never_left_wait_for_the_hold_after_a_restart`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/prompts.rs::a_prompt_whose_record_is_refused_leaves_once_after_a_restart_alike_in_the_hub`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/prompts.rs::a_prompt_returned_by_a_lost_connection_meets_a_live_worker_alike_in_the_hub`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/prompts.rs::a_resume_wakes_only_a_sleeping_worker_alike_in_the_hub_and_with_an_actor`
@@ -1694,7 +1697,7 @@ Where the actor checks it:
 | H31 | The account is retired, held, limited, not admitted, still loading, or a signal is being stored; with `accounts.hold_after_restore`, a restore is not dealt with yet | `before_dispatch`, `handoff_refusal`, `revival_gate` | Handler | The same functions, in this order, the last one next to the frame | `a_refusal_before_the_frame_brings_the_prompt_back`, `a_hold_that_comes_during_the_preflight_stops_the_prompt` |
 | H32 | The execution environment is lost, being recovered or not permitted | `recovery::preflight`, `start_session`, `try_queue` | Handler | The same functions | `a_refusal_before_the_frame_brings_the_prompt_back` |
 | H33 | The linked context cannot be recorded | `claim_carrier_in` | Handler | The same function until Slice 5; then part of the turn | `a_refusal_before_the_frame_brings_the_prompt_back`, `an_open_context_change_lets_only_its_own_message_leave` |
-| H34 | A notice is being settled, was read, or its claim is not clear | `before_notice_dispatch_in` | Rules | A notice is taken by its row. `Drop`, `Untell` and `sent` replace the claim. While a start moves the notices into the Home, all of them wait. A copy in the Hub's queue waits until the recovery has decided about its notice, and then goes unsent | Slice 3 `a_notice_that_was_read_or_withdrawn_does_not_leave` |
+| H34 | A notice is being settled, was read, or its claim is not clear | `before_notice_dispatch_in` | Rules | A notice is taken by its row. `Drop`, `Untell` and `sent` replace the claim. While a start moves the notices into the Home, all of them wait. A copy in the Hub's queue waits until the recovery has decided about its notice, and then goes unsent. A notice that the Machine refuses with proof that no agent has it, or that never left a connection that ends, comes back to the actor's queue. After the lost connection it leaves once when the Machine is back. After an unclear refusal it is unconfirmed, and nothing sends it again by itself. A report that comes twice or late changes nothing | Slice 3 `a_notice_that_was_read_or_withdrawn_does_not_leave`, `a_notice_that_never_left_a_lost_connection_waits_again`, `a_refused_notice_waits_again_and_leaves_once`, `an_unclear_refusal_never_sends_a_notice_again`, `an_unclear_refusal_never_sends_a_notice_to_claude_again`, `a_late_refusal_changes_nothing_about_an_uncertain_notice` |
 | H35 | The message ID was used, is reserved or belongs to somebody else | `record_dispatch_provenance_in` | Rules | `core_session_prompts` and `core_session_commands` | `a_very_old_repeat_is_seen_and_a_returned_prompt_is_not_a_repeat`, `an_id_the_controller_makes_again_is_refused_only_while_it_is_open` |
 | H36 | The old delegation setting is not settled | `sol_delegation::delivery::reconcile` | None | Import refuses a session with that setting | Slice 4 `a_session_with_an_unknown_setting_is_refused` |
 | H37 | The P10 admission refuses, or an earlier attempt is uncertain | `dispatch_with_p10_guard` | Handler | The same functions; the attempt is named by the effect | `a_refusal_before_the_frame_brings_the_prompt_back`, `an_uncertain_attempt_of_the_admission_is_not_sent_again` |
@@ -2092,6 +2095,20 @@ looked for every ID in `sought`. The Hub's own prompts keep random IDs. Tests:
 `a_renamed_claude_prompt_is_not_sent_again_after_a_crash`,
 `a_search_for_a_renamed_prompt_needs_both_message_ids`,
 `a_client_cannot_give_the_id_of_an_attempt`.
+
+**A prompt that is offered twice.** The lane offers one attempt once, and the handler
+does not rely on that. Before a send it looks for an earlier one: the ID of the attempt
+on record; another attempt under the same message ID in the ledger that neither came
+back nor became a draft; or a send of the same author that the dispatcher noted since
+the actor decided this prompt. That note is written before the send and outlives the
+process. Each of them makes the prompt uncertain, and nothing is written. After a proven
+refusal the actor decides anew, and that attempt leaves under the same message ID. A
+clock that was set back can make a new attempt uncertain. If it was set back between the
+decision and the send, only the lane stops a second offer. Tests:
+`a_prompt_that_may_have_left_is_not_written_for_a_second_offer`,
+`another_attempt_that_may_have_left_holds_the_same_message_id`,
+`a_new_attempt_after_a_proven_refusal_leaves`,
+`an_attempt_on_its_way_is_not_taken_twice`.
 
 What a refusal means does not change: some are shown as a wait and tried again,
 others stay until a person acts (`retain_failed_dispatch`). The actor learns
@@ -3831,6 +3848,18 @@ work before the first session that uses calls moves:
 | 7 | The fence refuses every write to `sessions.queue`: `notice_delivery.rs:1220`, `peer_approval_notices.rs:616`, `684` | The notice row stays in the main Store as an outbox. It becomes a command to the session with the completion ID as operation ID. The session's answer settles the row |
 | 7 | Admission locks the parent's old row (`managed_calls.rs:486`, `queries.rs:144`, `peer_watches.rs:83`), which no longer knows about Trash | First take the lease from the session, then insert. A lease without a call ends at its deadline |
 | 7 | `submit_managed_prompt`, `managed_turn`, `discard_managed_prompt` reach into the Hub | The same three as commands of the session, with `round` as above |
+
+Places that still tell the end of something only to the Hub, found by reading. For a
+session with an actor each of them is safe: nothing is sent twice. But the actor learns
+the end late or never. They are decided in Stage 9, each with a test that has the Hub
+and an actor side by side:
+
+| Where | What happens for a session with an actor | Effect |
+| --- | --- | --- |
+| `recover_pending_prompts_on_disconnect` in `src/remote_runtime/notice_recovery/teardown.rs` | It skips a notice that was already written | The actor calls the notice unconfirmed only when its effect gives up, after 240 seconds |
+| `settle_event_undelivered` in `src/remote_runtime/notice_recovery.rs` | A worker that was replaced returns a notice it did not deliver. The report is dropped | The actor never learns it. The notice stays unconfirmed and needs a person |
+| `server/subagents.rs`, `server/background_commands.rs` and `managed_calls/runner/outcome.rs`, where a result was read | They end the claim and the queued copy in the Hub only | The actor may still send the notice once, though its result was read. It has to be told to drop it, as part of the commands and calls of such sessions |
+| `graceful_shutdown` in `src/remote_runtime.rs` | It may call a written prompt "returned" when the Machine is away. Only tests run it | Nobody in production. It goes with the Hub's path |
 
 The inbox has no entry for the echo of a prompt. The Hub therefore settles
 notices from the rows themselves: `project_moved_notices(session, next_seq)`

@@ -1,7 +1,11 @@
 //! H34: a notice that the actor of a session was told leaves once, under its own
 //! ID, by the way and at the pace of every other prompt of its account.
-use super::*;
+use super::{
+    evidence::{nothing_in_the_hub, shown},
+    *,
+};
 use crate::{
+    core::{ActorPromptEnd, Of},
     matrix_session_rules::work::{Command as ToSession, NoticeSource, NoticeState},
     session_rows as rows,
 };
@@ -38,7 +42,7 @@ fn row(host: &Host, session: &str, notice: &str) -> rows::Notice {
 }
 
 /// The actor decided to send this notice; what the handler gets.
-async fn told(host: &Host, session: &str, notice: &str) -> EffectRequest {
+pub(super) async fn told(host: &Host, session: &str, notice: &str) -> EffectRequest {
     give(host, session, &format!("tell/{notice}"), &tell(notice)).await;
     give(host, session, &format!("drain/{notice}"), &drain()).await;
     let request = leaving(host, session, Origin::controller("managed_call"));
@@ -200,6 +204,195 @@ async fn an_unknown_end_of_an_old_prompt_holds_nothing() {
     actors.end(End::Release).await;
 }
 
+fn waits(host: &Host) -> Vec<Option<String>> {
+    let queue = state(host, "s").queue;
+    queue.into_iter().map(|item| item.cmid).collect()
+}
+
+fn is(host: &Host, expected: NoticeState) -> bool {
+    Some(row(host, "s", NOTICE).state.as_str()) == expected.name()
+}
+
+/// The connection ends while a notice waits in it for the worker. It certainly did not
+/// leave, so it is the head of the actor's queue again at once. When the Machine is back,
+/// it leaves once.
+#[tokio::test]
+async fn a_notice_that_never_left_a_lost_connection_waits_again() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let mut actors = Actors::start(directory.path(), &machine).await;
+    actors.add_session("s").await;
+    maintain(&actors);
+    machine.lose_launches(true);
+    give(&actors.host, "s", "tell", &tell(NOTICE)).await;
+    give(&actors.host, "s", "drain", &drain()).await;
+    let asked = async {
+        while machine.asked_to_start().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let limit = Duration::from_secs(60);
+    tokio::time::timeout(limit, asked).await.unwrap();
+    actors.hub.disconnect();
+    actors.stage("s", None).await;
+    assert_eq!(waits(&actors.host), [Some(NOTICE.to_owned())]);
+    assert!(is(&actors.host, NoticeState::Waiting));
+    assert!(machine.settled().await.is_empty());
+    assert_not_in_the_hub(&actors, "s", &format!("text of {NOTICE}"));
+    machine.lose_launches(false);
+    actors.hub.reconnect(&machine).await;
+    assert!(machine.wait_for(1).await, "{}", actors.hub.explain().await);
+    actors.stage("s", Some(Stage::Delivered)).await;
+    assert_eq!(machine.settled().await.len(), 1);
+    actors.end(End::Release).await;
+}
+
+/// The Machine refuses a notice, twice, and no worker had it. It waits at the head of the
+/// actor's queue, also over a crash, until somebody lets the queue go on. Then it leaves
+/// once.
+#[tokio::test]
+async fn a_refused_notice_waits_again_and_leaves_once() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let actors = Actors::start(directory.path(), &machine).await;
+    actors.add_session("s").await;
+    machine.refuse_prompts(Some("the worker takes no prompt"));
+    give(&actors.host, "s", "tell", &tell(NOTICE)).await;
+    give(&actors.host, "s", "drain", &drain()).await;
+    let refused = async {
+        while state(&actors.host, "s").came_back.is_none() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let limit = Duration::from_secs(60);
+    tokio::time::timeout(limit, refused).await.unwrap();
+    machine.refuse_prompts(None);
+    assert_eq!(waits(&actors.host), [Some(NOTICE.to_owned())]);
+    assert!(is(&actors.host, NoticeState::Waiting));
+    assert!(machine.settled().await.is_empty());
+    assert_not_in_the_hub(&actors, "s", &format!("text of {NOTICE}"));
+    actors.end(End::Crash).await;
+    let actors = Actors::start(directory.path(), &machine).await;
+    assert!(machine.settled().await.is_empty(), "sent by a restart");
+    assert_eq!(waits(&actors.host), [Some(NOTICE.to_owned())]);
+    // Maintenance does not try a refusal again that says nothing about waiting.
+    give(&actors.host, "s", "retry", &drain()).await;
+    assert!(machine.settled().await.is_empty(), "sent by maintenance");
+    // As when its worker is there again, or the queue changes.
+    let rule = Rule::Drain {
+        by: Drain::Automatic,
+        row: None,
+        revive: true,
+    };
+    give(&actors.host, "s", "go on", &decide(rule, None)).await;
+    let left = machine.wait_for(1).await;
+    let now = state(&actors.host, "s");
+    assert!(left, "{now:?}\n{}", actors.hub.explain().await);
+    actors.stage("s", Some(Stage::Delivered)).await;
+    give(&actors.host, "s", "tell again", &tell(NOTICE)).await;
+    give(&actors.host, "s", "once more", &drain()).await;
+    assert_eq!(machine.settled().await.len(), 1);
+    actors.end(End::Release).await;
+}
+
+/// The Machine cannot say whether the agent has the notice. It is unconfirmed at once and
+/// never sent again by itself: not when the refusal comes twice, when the queue goes on,
+/// when the same work reports it again, or after a crash.
+#[tokio::test]
+async fn an_unclear_refusal_never_sends_a_notice_again() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let actors = Actors::start(directory.path(), &machine).await;
+    actors.add_session("s").await;
+    machine.refuse_prompts(Some("delivery_ambiguous: the worker changed"));
+    give(&actors.host, "s", "tell", &tell(NOTICE)).await;
+    give(&actors.host, "s", "drain", &drain()).await;
+    actors.stage("s", Some(Stage::Unconfirmed)).await;
+    machine.refuse_prompts(None);
+    assert!(is(&actors.host, NoticeState::Unconfirmed));
+    give(&actors.host, "s", "again", &drain()).await;
+    give(&actors.host, "s", "tell again", &tell(NOTICE)).await;
+    assert_eq!(machine.settled().await.len(), 1);
+    assert!(waits(&actors.host).is_empty());
+    assert_not_in_the_hub(&actors, "s", &format!("text of {NOTICE}"));
+    actors.end(End::Crash).await;
+    let actors = Actors::start(directory.path(), &machine).await;
+    give(&actors.host, "s", "after", &drain()).await;
+    assert_eq!(machine.settled().await.len(), 1, "sent again");
+    assert!(waits(&actors.host).is_empty());
+    actors.end(End::Release).await;
+}
+
+/// The same for a Claude session, whose actor sends nothing through the lane yet.
+#[tokio::test]
+async fn an_unclear_refusal_never_sends_a_notice_to_claude_again() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let hub = HubController::start(directory.path(), &machine).await;
+    let host = home(directory.path()).await;
+    hub.add_session("s").await;
+    begin(&host, "s").await;
+    let request = told(&host, "s", NOTICE).await;
+    machine.refuse_prompts(Some("delivery_ambiguous: the worker changed"));
+    let prompts = handler(&hub, &host);
+    assert!(try_ask(&prompts, copy(&request)).await.is_err());
+    machine.refuse_prompts(None);
+    // What the lane tells the actor then.
+    let epoch = state(&host, "s").sent.unwrap().epoch;
+    give(
+        &host,
+        "s",
+        "end",
+        &decide(Rule::Unconfirmed { epoch }, None),
+    )
+    .await;
+    let again = try_ask(&prompts, request).await;
+    assert!(again.is_err(), "offered again: {again:?}");
+    assert_eq!(machine.settled().await.len(), 1);
+    assert_eq!(hub.seen("s", &format!("text of {NOTICE}")).0, 0);
+}
+
+/// The Machine proves only after the wait was given up that no agent has the notice. By
+/// then it counts as uncertain, and that stays: no copy waits anywhere, and nothing sends
+/// it again.
+#[tokio::test]
+async fn a_late_refusal_changes_nothing_about_an_uncertain_notice() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let (actors, _told) = shown(directory.path(), &machine).await;
+    actors.add_session("s").await;
+    let hub = actors.hub.hub();
+    hub.mark_session("s", crate::core::SessionMark::Moved);
+    assert!(hub.is_actor_session("s"));
+    machine.lose_prompts(true);
+    give(&actors.host, "s", "tell", &tell(NOTICE)).await;
+    give(&actors.host, "s", "drain", &drain()).await;
+    let sent = async {
+        while machine.lost_prompt().is_none() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let limit = Duration::from_secs(60);
+    tokio::time::timeout(limit, sent).await.unwrap();
+    machine.lose_prompts(false);
+    let command = machine.lost_prompt().unwrap();
+    // As when the wait is over.
+    let reason = "the Machine did not answer".to_owned();
+    let end = ActorPromptEnd::Unconfirmed { reason };
+    assert!(hub.end_actor_prompt("s", Of::Command(&command), end));
+    actors.stage("s", Some(Stage::Unconfirmed)).await;
+    for _ in 0..2 {
+        machine.refuse_late("s", &command);
+        assert!(machine.settled().await.is_empty());
+    }
+    give(&actors.host, "s", "again", &drain()).await;
+    assert!(machine.settled().await.is_empty(), "sent again");
+    assert!(is(&actors.host, NoticeState::Unconfirmed));
+    assert!(waits(&actors.host).is_empty());
+    nothing_in_the_hub(&actors).await;
+    actors.end(End::Release).await;
+}
+
 /// A start that moves the notices into the ledger holds those of actors too.
 #[tokio::test]
 async fn a_notice_waits_while_the_notices_move() {
@@ -226,7 +419,7 @@ async fn a_notice_waits_while_the_notices_move() {
 }
 
 /// The prompt that leaves came back, for a reason that passes.
-fn returned(host: &Host) -> Command {
+pub(super) fn returned(host: &Host) -> Command {
     let epoch = state(host, "s").sent.unwrap().epoch;
     let rule = Rule::Returned {
         epoch,
