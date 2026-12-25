@@ -144,8 +144,9 @@ Rules:
 6. The settlement of an effect is never refused. Rows of Core never fail because of a
    hold: a message to a held receiver is not stored, and the caller learns that and
    still owes it. No caller in production sends such messages today.
-7. Only the owner releases a held lane, by an operator command. Held automatic prompts have
-   a button in the session as well.
+7. Only the owner releases a held lane, by an operator command. Held automatic prompts are
+   released by a button in the session and nowhere else: the operator command lists that
+   hold and refuses to end it (`owner_releases`).
    That fills its balance. **There is no "discard"**: a message can be the end of a
    lease, which nobody would send again.
 
@@ -178,7 +179,10 @@ Balances and holds are one small table in the ledger: lane, points, time, hold, 
 told. A row is removed when its balance is full again and nothing is held. A crash or
 restart gives no credit, because points and turns are one commit. Refill uses the wall
 clock but never exceeds the size, so a jump forward gives at most one full balance.
-After a jump back the stored time is set to now, without credit.
+The guard has one stored time for the refill, the holds and the spacing. It never goes
+back, so a jump back and forth gives nothing, however often. Its cost: after a jump
+forward that is corrected, nothing comes back and slowed lanes wait until the wall clock
+has caught up. Persons are not held, and a release by the owner fills a balance as always.
 
 `user_version` stays at 1, because the tables only add. That alone is **not** safe for a
 rollback: an older release would ignore the holds and go on with the loop. So the guard
@@ -228,33 +232,43 @@ counts as automatic.
 | Per Claude account | 50 | 35 an hour | 55 / 85 / 890 |
 
 - For a session actor the point is taken in the commit that marks the prompt as leaving.
-  If the prompt comes back as certainly not sent **and no worker was asked to start for
-  it**, the same commit gives the point back, once. In every other case it stays paid,
-  also if nobody knows. Otherwise a worker that fails at each start would be
-  free. Sending the same frame again in the transport is no new prompt. If the ledger cannot store it, the automatic prompt waits.
+  Only a prompt that was refused **before it got to the dispatcher** gives its point back,
+  once and in the same commit. From there on a Machine may have been asked for a worker,
+  also over a connection that came and went, so it stays paid; otherwise a worker that
+  fails at each start would be free. A point goes back only into the balance it came from:
+  one that was full since, or that the owner released, gets nothing. Sending the same frame again in the transport is no new prompt. If the ledger cannot store it, the automatic prompt waits.
 - At zero only **automatic** prompts of that session or account wait, with a reason that
   people see, until the owner releases them. This hold is its own. It never touches an
   account hold or a manual pause, and it ends neither.
-- A person's prompt passes the automatic ones that wait, and pays nothing. All present
+- A person's prompt passes the automatic ones that wait, and pays nothing. It passes them
+  when it leaves; the stored order and requests stay as they are. Persons do not pass each
+  other. A program that asks to send something now is refused (`prompts_held`), and nothing
+  changes. All present
   gates and account holds still apply to it. They are asked first and are not loosened.
 - A prompt that waits here sets no timer.
 - **The button.** The session shows held automatic prompts at its composer while something
   is queued, and names a Claude account as one. The button asks the present route
-  `delivery-hold/release` for exactly the holds that were shown, and that route ends them
-  with the release of the operator. It takes only a person who is signed in to the app and
+  `delivery-hold/release` for exactly the holds that were shown. The session itself says
+  since when its prompts wait, so every open client hears of a hold of the account and of
+  its release. The route takes only a person who is signed in to the app and
   owns the session: no agent, automation, queue or device credential. A second press, also a
   late one, changes nothing.
-- **After a release** the automatic prompts of an account leave at least 30 s apart, for an
-  hour and across restarts. Without this, all its sessions that waited would send at the same
+- **After a release**, also of one session only, the automatic prompts of the whole account
+  leave at least 30 s apart, for an hour and across restarts. Without this, all its sessions that waited would send at the same
   moment. The pace of Claude accounts is older, stays as it is and applies too. A prompt that
   may have arrived is not sent again.
+- **A change of the agent** takes the queue to a new session with a balance of its own. If
+  the prompts were held, the new session gets a hold in the commit that takes them over,
+  and they wait there for the same button.
+- **The slow retry** of a refused notice (once an hour, ten times) goes on after a hold as
+  before: other prompts that pass do not end its wait, and only a try that was sent counts.
 
 Every path that can carry a prompt, and when the limit covers it:
 
 | Path | Before the first move | Before the mass move |
 | --- | --- | --- |
 | Queue of a session actor, with its notices, wakeups and calls | **Yes** | Yes |
-| The same session after it went back to the Hub | **It does not go back while its prompts are held**, with the reason `automatic_prompts_held`. After the release: no, as today | Yes |
+| The same session after it went back to the Hub | **It does not go back while its prompts are held**, with the reason `automatic_prompts_held`; the commit that decides looks again. After the release: no, as today | Yes |
 | Queue of any other Hub session (`dispatch_one`): notices, wakeups, scheduled drafts, call rounds | No, as today | Yes |
 | Prompts that a Pack asks for (`automation.start_run`, swarms) | No, as today: one at a time with a pause | Yes |
 | Direct prompts: automations, workflows, external intake, local session API, start of a call | No, as today | Yes |
@@ -375,7 +389,8 @@ A second, independent task watches the writer in memory only: work that waits or
 the last successful commit. After 30 s without one its alarm is in the same file, also while
 the ledger cannot be read. It ends after an hour without another stop. After a restart of
 Matrix the control plane ends it, as soon as the file says that the new process has changed
-the ledger and committed that. A restart alone ends nothing. If the whole process is dead, the
+the ledger and committed that. A restart alone ends nothing: if nobody had taken the alarm yet, the new process reads it
+from its own last list and goes on offering it, with the same incident. If the whole process is dead, the
 missing health check is the alarm of the control plane.
 
 An alarm has closed words, numbers and times only: no session, account, title or message.
@@ -541,7 +556,13 @@ Each protection has a test that fails when only that protection is taken out:
 | Attempts | An effect whose answer is always "try again" is held after 300, outcome unknown |
 | Limit on prompts | Lanes switched off, a storm that asks for prompts: the fake Machine gets 41 in the first 5 minutes at most, also with a restart after each. A person's prompt still leaves |
 | Release by the owner only | An agent, an automation, the queue, a token of a person and another person are refused, and the hold stays. MCP refuses before it asks |
-| Spacing after a release | Three sessions of one released account: one prompt leaves, the next after 30 s, also after a restart |
+| Spacing after a release | Three sessions of one released account: one prompt leaves, the next after 30 s, also after a restart. One released session: another of its account waits as well |
+| Time that never goes back | An hour that was paid out is not paid out again when the clock goes back and returns; the spacing holds too |
+| Generation of a balance | Ten late refunds after a release leave the new balance as it is |
+| Second look at the way back to the Hub | A hold that comes between the look and the commit keeps the session |
+| Hold that goes along | The agent changes while prompts are held: the message of the person leaves, the held prompt waits in the new session |
+| Tries of a refused notice | Twelve hours with a hold use up no try; after the release it leaves once |
+| Last list of alarms | The process ends before anybody has the alarm of the writer: the next one offers it with the same incident |
 | Alarm outside the actors | All places busy, `principal:` held: the receiver has it. Nobody confirms: the hold stays, the row stays untold, and it is told once when somebody does. The control plane ends right after it stored the alarm: Hermes still gets it, once |
 | Format 14 | A release that reads 13 refuses a ledger in which a session has moved |
 
