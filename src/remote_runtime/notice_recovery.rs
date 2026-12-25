@@ -16,6 +16,8 @@ use crate::core::{NoticeRequeueRequest, UndeliveredRequeue};
 use crate::store::NoticeDeliveryState;
 
 mod epoch;
+#[cfg(test)]
+mod of_actors_tests;
 mod teardown;
 use teardown::strip_prompt_preamble_and_text;
 pub(super) use teardown::{
@@ -997,7 +999,9 @@ pub(super) fn recover_execution_durable(
         + 1;
     let (pre_recovery_keys, notice_prompts, other_prompts) =
         snapshot_pre_recovery_pending(shared, &id);
-    if !notice_prompts.is_empty() && shared.hub.has_store_writer() {
+    // The Hub parks no notice of an actor, which hears below that it is uncertain.
+    let parks = shared.hub.has_store_writer() && !shared.hub.is_actor_session(&id);
+    if !notice_prompts.is_empty() && parks {
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
             let msg = "Execution recovery aborted: async runtime unavailable to park pending completion notice";
             shared.hub.broadcast_error(Some(id), msg.into());

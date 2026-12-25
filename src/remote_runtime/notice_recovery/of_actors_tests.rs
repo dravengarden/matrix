@@ -1,0 +1,81 @@
+//! What an execution recovery does with a notice that the actor of a session sent. The
+//! Hub's store writer is there and never answers: an actor waits for none of its commits.
+use super::*;
+use crate::core::{
+    ActorPrompt, ActorPromptEnd, ActorPromptWait, ActorView, Hub, PersistenceHealth, StoreReceiver,
+    StoreSink,
+};
+use crate::prompt_origin::DeliveryOrigin;
+use crate::remote_runtime::{RemoteRuntime, tests::snapshot};
+
+const NOTICE: &str = "call-notice:n";
+
+struct World {
+    hub: Hub,
+    runtime: Arc<RemoteRuntime>,
+    wait: ActorPromptWait,
+    _writes: StoreReceiver,
+}
+
+/// The notice waits in the connection of the Machine.
+fn world() -> World {
+    let (sink, writes) = StoreSink::channel(256, Arc::new(PersistenceHealth::default()));
+    let hub = Hub::with_store(Some(sink));
+    let text = |text: &str| text.to_owned();
+    let origin = crate::model::SessionOrigin::Web;
+    hub.create_local_session(
+        text("s"),
+        text("codex"),
+        text("/tmp"),
+        text("t"),
+        origin,
+        false,
+    );
+    hub.show_actor("s", Some(ActorView::default()));
+    let runtime = RemoteRuntime::for_test(hub.clone(), vec![snapshot("s")]);
+    hub.set_status("s", Status::Running, None);
+    let by = DeliveryOrigin::controller(text("managed_call"));
+    let prompt = ActorPrompt {
+        text: text("done"),
+        content: Vec::new(),
+        cmid: Some(text(NOTICE)),
+        attempt: crate::core::attempt_cmid("s", 1, 1),
+        epoch: 1,
+        supervision: None,
+        requested: false,
+        origin: Some(by.clone()),
+        trigger: by,
+    };
+    let (_, wait) = hub.begin_actor_prompt("s", prompt).unwrap();
+    let content = vec![serde_json::json!({"type": "text", "text": "done"})];
+    let command = runtime.prompt("s", content, Some(text(NOTICE)));
+    assert_eq!(wait.command().as_ref(), Some(&command));
+    World {
+        hub,
+        runtime,
+        wait,
+        _writes: writes,
+    }
+}
+
+impl World {
+    fn nothing_in_the_hub(&self) {
+        let (queue, drafts) = self.hub.own_rows("s");
+        assert!(queue.is_empty() && drafts.is_empty());
+        let pending = self.runtime.pending_for_test();
+        let prompt = |command: &CoreCommand| matches!(command, CoreCommand::Prompt { .. });
+        assert!(!pending.iter().any(prompt), "it can still leave");
+    }
+}
+
+/// As for its other prompts, and as the Hub makes a draft of its own: nobody sends it
+/// again by itself.
+#[tokio::test]
+async fn a_recovery_leaves_a_notice_uncertain_for_its_actor() {
+    let mut world = world();
+    let session = snapshot("s").launch.unwrap();
+    world.runtime.retry_execution_recovery(session).unwrap();
+    let end = world.wait.end.try_recv().expect("the actor hears it");
+    assert!(matches!(end, ActorPromptEnd::Unconfirmed { .. }), "{end:?}");
+    world.nothing_in_the_hub();
+}
