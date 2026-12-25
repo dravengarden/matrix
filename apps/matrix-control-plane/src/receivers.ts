@@ -66,7 +66,12 @@ const HOME_TEXTS = {
 } as const satisfies Record<HomeAlarmReason, string>;
 
 const WORK_TEXTS = {
-  waits: { title: "Automatic work waits", body: "It waits until you release it." },
+  waits: {
+    title: "Automatic work waits",
+    body:
+      "It waits until you release it on the host of this Home; there is no button for that yet. " +
+      "Your own prompts still go through.",
+  },
   slowed: { title: "Automatic work is slowed", body: "It goes on slowly by itself." },
   counted: { title: "Automatic work is over its limit", body: "Nothing was stopped." },
   unknown: { title: "Alarm of Matrix", body: "" },

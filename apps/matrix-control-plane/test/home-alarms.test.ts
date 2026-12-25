@@ -216,9 +216,11 @@ test("Hermes says what became of the work, and when a person has to close the ep
   expect(events[1]).toMatchObject({
     severity: "error",
     title: "Automatic work waits: home-1",
-    body: "One actor used up what it may do by itself. It waits until you release it.",
     labels: { target: "session 1", work: "waits", pending: "14" },
   });
+  expect(events[1]?.body).toStartWith(
+    "One actor used up what it may do by itself. It waits until you release it on the host",
+  );
   expect(events[2]?.body).toContain("close this episode yourself");
   expect(events[3]).toMatchObject({ severity: "warning" });
   expect(events[3]?.body).toEndWith("Nothing was stopped.");
