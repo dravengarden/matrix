@@ -1,6 +1,14 @@
 # Limits, alarms and tests against actor storms
 
-Status: draft for the owner's decision, revised after two reviews. It changes no code.
+Status: approved by the owner on 2026-12-25, in the form with format 14 before the first
+move. A second review round is running; slice 1 is being built.
+
+| Decided by the owner | |
+| --- | --- |
+| Scope | Slices 0 to 2 before the first move, slice 3 before the mass move |
+| Signal code | `actor.work_held`, exactly as below |
+| Release | Only by the owner. No time, restart or build releases a hold |
+| A person's prompt | Passes automatic prompts held by **this** limit only. Behind any other hold the order stays as it is |
 
 ## Context
 
@@ -239,7 +247,7 @@ effect) that is older than 24 h and has been tried in the last hour, and each la
 used more than half its size. This reads the ledger. It is new code, not part of the
 present digest.
 
-**New signal code, needs the owner's approval.** All fields already have a projection:
+**New signal code, approved.** All fields already have a projection:
 
 ```toml
 [codes."actor.work_held"]
@@ -284,7 +292,7 @@ limits, because the writer applies them.
 | --- | --- | --- |
 | 0 | The fix of the known loop, which exists on a branch; bounded test helpers | The first move |
 | 1 | Lanes, Home and new actors; attempts; automatic prompts of actors, with a person's prompt passing them; alarm; operator command; tests below | The first move |
-| 2 | Format 14: R1, R2 and the floor | The first move, if the owner takes the recommended option |
+| 2 | Format 14: R1, R2 and the floor | The first move |
 | 3 | Permits on every prompt path; count of start commands with its alarm; hourly report; search for livelocks of the four kinds | The mass move |
 | 4 | Declared connections, retry function, button, limit on start commands | Later, or before the first business actor in TypeScript |
 

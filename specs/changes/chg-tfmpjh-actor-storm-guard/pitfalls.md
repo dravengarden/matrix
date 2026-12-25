@@ -10,7 +10,7 @@ without reviews.
 | When | Pitfall | Recommendation |
 | --- | --- | --- |
 | **Before the first live move** | [1 Storms](#1-storms-and-livelocks) | General: slices 0 to 2 of the design |
-| | [4 A held entry blocks a person](#4-a-held-entry-blocks-a-person) | For the storm's own hold now; owner decides about the other holds |
+| | [4 A held entry blocks a person](#4-a-held-entry-blocks-a-person) | For the storm's own hold only, as decided |
 | | [5 Effects with unknown outcome](#5-effects-whose-outcome-is-unknown) | Local rules are right; add one crash matrix |
 | | [6 Retries without delay or end](#6-retries-without-delay-or-end) | Count attempts now (slice 1); one retry function later |
 | | [7 Two owners during the move](#7-two-owners-during-the-migration) | General: one checked list of all reports |
@@ -89,10 +89,8 @@ aside: the next entry of a person may pass, automatic entries never pass a
 person's, and a person's entries keep their order. **Option B.** Two queues, person
 and automatic. It changes what the client shows. **Cost.** A: one day in the pure
 rules, with the Hub changed the same way or a named difference in the comparison.
-B: three days. **Recommendation.** A. The storm design needs it at once for its own
-hold: a person's prompt passes automatic ones that wait for that reason. For all
-other holds, before the mass move. It is a change of behaviour that people see, so
-the owner decides. It sends nothing more: the held
+B: three days. **Decided.** A, but only for the storm design's own hold. For all
+other holds the order stays. It sends nothing more: the held
 entry stays held, and the person's prompt still passes every gate.
 
 ## 5. Effects whose outcome is unknown
@@ -278,7 +276,7 @@ Order of work, if the owner agrees: storm slices 0 to 2 with 13 and the first pa
 the tables of 5 and 7; the first live move; then 3 with 9, the rest of 4, slice 3 with
 10; the mass move; then slice 4 with 6 and 8.
 
-## Question for the owner
+## Decided by the owner
 
-Only one: may a person's prompt pass an automatic one that is held for **any** reason
-(pitfall 4)? The rest follows the recommendations unless the owner objects.
+On 2026-12-25: a person's prompt passes automatic ones that the limit of the storm design
+holds, and no others (pitfall 4). The storm design is approved up to slice 3.
