@@ -4466,8 +4466,8 @@ for the call.
 
 **The format `WORK` after that.** Decided by the coordinator on 2026-12-24: notices,
 watches, tasks, calls and workflows are one format, because the end of a work and its
-notice are one commit, so no ledger may have only some of them. Until the constants
-are changed, the code has five names for it, `NOTICES` to `WORKFLOWS`.
+notice are one commit, so no ledger may have only some of them. The code has one
+constant for it, `ledger_format::WORK`.
 
 - The move at a start by itself goes away. One explicit command moves all five.
 - The command refuses while any session is in the Hub. It has to check that itself:
@@ -4481,10 +4481,37 @@ are changed, the code has five names for it, `NOTICES` to `WORKFLOWS`.
 - **The way back is not built.** It is one for all five, an export into the main Store,
   and has to be decided before this format is written.
 
+**Proposed on 2026-12-25, not decided: both ways only without open work.** The start
+moves as today, but only when a person has asked for it, as for the library
+(`library.asked`).
+
+1. `matrix operator home-domains --domain work --to home` or `--to main` only stores
+   the request. It refuses at once what it can already see: a session in the Hub, only
+   some of the five in the ledger, a floor below `WORK`.
+2. The next start tries it once, before the first runner. It looks at all of this
+   again, and moves only when nothing is open: no row of the five kinds in
+   `session_work`, no lease of them, and no notice that is not settled, on either side.
+   Otherwise nothing moves, the start goes on, and the request shows what was open. It
+   is not tried again until a person asks again.
+3. The way back writes all five into the main Store, compares them, and then clears
+   them in one ledger commit (`Return` in `store/ledger_place.rs`). The sessions stay
+   with their actors, and new work uses the rows of the main Store with a lease again.
+   So that path stays until Stage 11, which also ends this way back.
+
+- **Why without open work.** The import of open notices was built for sessions of the
+  Hub: it tells an `enqueued` one to its session. Now every session is an actor and may
+  have that notice already. With nothing open the move carries only what is over, so no
+  notice, lease or start can be repeated by it, in either direction.
+- **What it costs.** In the 14 days before, no call, command or workflow was open for
+  83 % of the time, and the longest call took 55 minutes. A watch can last a day, and
+  the past ones are not recorded, so their share is not known. An approval that waits
+  for a person also refuses the move.
+- **What goes away.** The import of open rows, and `Resume` and the recovery that only
+  such an import needs.
+
 ##### The actor `notices:<session>`
 
-Built, and not in use: no Home has it, and no release reads or writes `NOTICES`
-and `WATCHES` yet. The code is `components/server-runtime/src/server/notice_actor.rs`
+Built, and not in use: no Home has it, and no release reads or writes `WORK` yet. The code is `components/server-runtime/src/server/notice_actor.rs`
 with `notice_actor/`, and the rows are `components/store/src/store/notices/`.
 
 It is an actor of its own and not a part of `session:<id>`. The session decides
@@ -4512,18 +4539,18 @@ So the rules of the session stay as they are, and this one can move first.
 
 What moves:
 
-| Format | Moves | Refused while | Afterwards the main Store |
+| Kind | Moves | Refused while | Afterwards the main Store |
 | --- | --- | --- | --- |
-| `NOTICES` | All notices of the five kinds, with every column, each as it is | One cannot be taken over as it is | Takes no new row and no change |
-| `WATCHES` | All watches, open ones and results that wait for others | One has a state that the ledger has no place for | Takes no new row and no change |
+| Notices | All notices of the five kinds, with every column, each as it is | One cannot be taken over as it is | Takes no new row and no change |
+| Watches | All watches, open ones and results that wait for others | One has a state that the ledger has no place for | Takes no new row and no change |
 
-**One commit for all.** The formats of `ledger_format::NOTICE_WRITERS` move together, in one ledger commit
+**One commit for all.** They move together with the tasks, calls and workflows, in one ledger commit
 (`components/store/src/store/notices/moving.rs`). Either all of them move, or none
 does and the old tables stay in charge. Once the notices are gone, no row of the main
 Store could commit its end any more, because its notice is written in the same commit.
-Nothing is handed over from the main Store to an actor later. Each kind keeps its own
-format number, and one release writes all five. If one of them is not ready, the switch
-waits. No release writes the five formats yet, so the move is always refused today.
+Nothing is handed over from the main Store to an actor later. All have the one format
+`WORK`. If one kind is not ready, the switch waits. No release writes `WORK` yet, so the
+move is always refused today.
 
 The move happens while a Controller starts, before `Coordinator::start`. From then on
 this process may have a call, a command or a watch in hand, and the move is refused.
@@ -4684,7 +4711,7 @@ Before either is switched on:
    `notices:<old>`, and repeat it until the answer is `Done`. This is built, see "When
    the session is replaced". `peer_notices/handoff.rs::relay_notices` still moves the
    notices of the main Store.
-6. For `NOTICES`, a private read-only proof on the live Store that no ID occurs
+6. For the notices, a private read-only proof on the live Store that no ID occurs
    twice in one session, with counts only. In the ledger one key spans the five old
    tables: the notice ID and the delivery ID, each within a session. A duplicate would
    fail the import, which leaves the notices in the main Store.
@@ -4896,7 +4923,7 @@ handoff than the withdrawal. Every other `Tell` stays a repeat.
 
 ##### The actor `task:<id>`
 
-Built, and not in use: no Home has it, and no release reads or writes `TASKS`
+Built, and not in use: no Home has it, and no release reads or writes `WORK`
 yet. The code is `components/server-runtime/src/server/task_actor.rs` with
 `task_actor/`, and the rows are `components/store/src/store/tasks.rs` with `tasks/`.
 The ID is that of a background command or of a standalone browser.
@@ -4935,7 +4962,7 @@ The ID is that of a background command or of a standalone browser.
   Machine has confirmed them. The host drives them under the lifecycle lock, as
   today. The start page is claimed once.
 
-What moves with `TASKS`, in the one commit with the notices: all commands, browsers
+What moves of the tasks, in the one commit with the notices: all commands, browsers
 and receipts, open ones too, each as it is. Nothing is started, stopped or asked by
 the move. Afterwards the main Store takes no new row and no change. Rows are still
 deleted with their session.
@@ -4952,7 +4979,7 @@ deleted with their session.
 
 Before it is switched on:
 
-1. Formats `SESSIONS` and `NOTICES`. The session takes `Cleanup` and `End` as
+1. Formats `SESSIONS` and `WORK`. The session takes `Cleanup` and `End` as
    messages. This needs Slice 3 of the session actor.
 2. The handler of `command.start`. It checks the account again right before it
    sends. The account registry stays in the main Store, so a revocation that began
@@ -4977,7 +5004,7 @@ Before it is switched on:
 
 ##### The actor `call:<id>`
 
-Built, and not in use: no Home has it, and no release reads or writes `CALLS`
+Built, and not in use: no Home has it, and no release reads or writes `WORK`
 yet. The code is `components/server-runtime/src/server/call_actor.rs`, the rows are
 `components/store/src/store/managed_calls/ledger.rs`, and the decisions that today's
 code shares are in `managed_calls/rules.rs`.
@@ -5006,7 +5033,7 @@ code shares are in `managed_calls/rules.rs`.
   the revision, readers need no second lookup, and all calls together have about
   13 MB. A result of 1 MiB was tested.
 
-What moves with `CALLS`, in the one commit with the notices: calls, review inputs
+What moves of the calls, in the one commit with the notices: calls, review inputs
 and their sources, with the bytes of their documents, and all approvals with the prompt
 revision of each parent. Afterwards the main Store takes no new row and no change.
 
@@ -5032,7 +5059,7 @@ question goes to the one place that has the calls.
 
 Before it is switched on:
 
-1. `SESSIONS` and `NOTICES`, and the leases of both sessions (Slice 3).
+1. `SESSIONS` and `WORK`, and the leases of both sessions (Slice 3).
    The import of the sessions has to give parent and child of every open call their
    lease, because the import of the calls sends nothing. It leaves out the queued copy
    of a notice only if the ledger has that notice. Otherwise it refuses the session.
@@ -5059,7 +5086,7 @@ Before it is switched on:
 
 ##### The actor `workflow:<id>`
 
-Built, and not in use: no Home has it, and no release reads or writes `WORKFLOWS`
+Built, and not in use: no Home has it, and no release reads or writes `WORK`
 yet. The code is `components/server-runtime/src/server/workflow_actor.rs`, the rows
 are `components/store/src/store/workflows/ledger.rs`, and the decisions of today's SQL
 are in `workflows/rules.rs`. It is a Rust slot and not a Pack, because the rules
@@ -5084,7 +5111,7 @@ already work in Rust and a test can compare them with the statements of today.
 - **Large bodies stay in rows,** not in Objects. The trajectory and the definitions
   have columns of their own that a change does not write again.
 
-What moves with `WORKFLOWS`, in the one commit with the notices: workflows, agents,
+What moves of the workflows, in the one commit with the notices: workflows, agents,
 receipts of requests, and events. Open ones move in the state that they have, and the
 import sends and starts nothing. Whether the last Controller had asked the Machine to
 start one is not known, so each counts as asked. The move is refused if a caller may
@@ -5144,7 +5171,7 @@ and new ones start all the time. So its owner is decided **when it is created an
 never changes**:
 
 1. One release can read and write calls, tasks and watches in the ledger. The
-   floor is set. The format `CALLS` gets its number with that reader.
+   floor is set. The format `WORK` gets its number with that reader.
 2. One ledger commit records "new calls are actors". Before it, a mark in the
    main Store closes the old tables for inserts. The mark is taken under the
    admission lock, so no old admission is under way.
