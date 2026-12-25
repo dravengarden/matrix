@@ -287,6 +287,10 @@ fn a_change_that_fails_leaves_the_session_as_it_was() {
             let receipt = sends(&controller, "again", json!({})).await;
             assert_eq!(receipt["state"], "accepted", "{point}: {receipt}");
             assert_eq!(items(&controller), [Vec::<String>::new(), Vec::new()]);
+            until("the message arrives", async || {
+                machine.delivered().len() == 1
+            })
+            .await;
             nothing_leaves(&machine, 1).await;
             controller.end(End::Release).await;
         });
