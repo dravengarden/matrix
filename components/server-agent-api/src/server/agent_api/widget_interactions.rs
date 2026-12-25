@@ -922,6 +922,10 @@ mod tests {
             unreachable!()
         }
 
+        fn open_leases(&self, _: work::WorkKind) -> anyhow::Result<Vec<actor_commands::OpenLease>> {
+            unreachable!()
+        }
+
         fn open_transfers(&self) -> anyhow::Result<Vec<(String, String)>> {
             unreachable!()
         }

@@ -13,6 +13,7 @@ mod items;
 mod leases;
 mod lists;
 mod notices;
+mod pausing;
 mod sending;
 mod transfers;
 mod trashing;
@@ -31,6 +32,7 @@ pub use configuring::{Correction, Settings, corrections};
 pub use items::{CameBack, Delivery, Editor, Item, Kind, Origin, Schedule, Steered, Text};
 pub use leases::{Ask as LeaseAsk, Lease, Stage as LeaseStage};
 pub use notices::{Row as NoticeRow, Told};
+pub use pausing::PauseReason;
 pub use transfers::{Ask, HeldDraft};
 pub use wakeups::Wakeup;
 pub use wrapping::Refusal as WrapUpRefusal;
@@ -102,6 +104,13 @@ pub struct State {
     pub restart: Option<stop::Restart>,
     pub requests: request::State,
     pub paused: bool,
+    /// Why only a person may resume, or send anything past the pause.
+    #[serde(
+        default,
+        deserialize_with = "pausing::read",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub pause_reason: Option<PauseReason>,
     pub trash: trash::State,
     /// It left the Trash, and what came due there is not settled yet. See
     /// [`Command::KeepMissed`].
@@ -178,6 +187,7 @@ impl State {
             restart: None,
             requests: request::State::default(),
             paused: false,
+            pause_reason: None,
             trash: trash::State::default(),
             restored: false,
             reserved_by: None,
@@ -380,6 +390,9 @@ pub enum Command {
     Pause {
         on: bool,
     },
+    /// A person lets the queue go on, whatever paused it. See
+    /// [`State::pause_reason`].
+    PersonResumes,
     /// The Hub and the ledger disagreed about this session, and a person left it
     /// to its actor. What the actor knows may be old, so nothing of it leaves
     /// before a person resumes.
@@ -796,6 +809,8 @@ pub enum Refusal {
     /// After a failure a program starts the session once, and only a person after
     /// that.
     StartsFail,
+    /// Prompts may already have been sent, so only a person goes on.
+    NeedsPerson,
     /// The prompt is still on its way.
     NotUnconfirmed,
     /// The prompt may have left under a message ID that nobody looked for.
@@ -918,8 +933,9 @@ impl Turn<'_> {
             command @ Command::WrapUp { .. } => self.wraps_up(command),
             Command::Edit { id, token } => self.edit(id, token),
             Command::AbandonEdit { id, epoch } => self.abandon_edit(&id, epoch),
-            Command::Pause { on } => {
-                self.pause(on);
+            Command::Pause { on } => self.pause(on),
+            Command::PersonResumes => {
+                self.resume();
                 Ok(())
             }
             Command::AfterHold => {

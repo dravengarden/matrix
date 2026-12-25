@@ -51,7 +51,7 @@ use Why::{
 #[rustfmt::skip]
 const OWN: &[(&str, Why, &str)] = &[
     ("src/core.rs", Asks, "session_info"),
-    ("src/core.rs", Refuses, "set_paused"),
+    ("src/core.rs", Refuses, "pause_or_resume"),
     ("src/core.rs", Restore, "rearm_scheduled_drafts restore_impl"),
     ("src/core.rs", Slot, "in_flight_prompt_epoch set_status_if_revision"),
     ("src/core/dispatch_wait.rs", Maintenance, "returned_row_at_head"),

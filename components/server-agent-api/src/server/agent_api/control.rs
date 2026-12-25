@@ -485,7 +485,10 @@ fn write_gate(
     is_delegation: bool,
 ) -> Result<(), ActionError> {
     match name {
-        "accounts.browser_reset" => return Err("owner_only_preference".into()),
+        // The message behind the hold may have arrived: only a person decides.
+        "accounts.browser_reset" | "queue.release_hold" => {
+            return Err("owner_only_preference".into());
+        }
         "accounts.control" => {
             let request: web::provider_accounts::controls::http::ControlRequest =
                 serde_json::from_value(input["body"].clone()).map_err(ActionError::from)?;
@@ -944,6 +947,9 @@ async fn run_command(
         return Ok(json!({"status":"rejected","error":"subagent_or_managed_child_protected"}));
     }
     let value = command_value(name, input, operation)?;
+    if web::settled_pause::refuses_value(state, &auth.caller, &value) {
+        return Ok(json!({"status":"rejected","error":crate::core::PAUSE_NEEDS_A_PERSON}));
+    }
     let mut principal = auth.principal.clone();
     principal.role = AdminRole::Operator;
     let accepted = web::handle_command(

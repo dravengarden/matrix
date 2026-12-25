@@ -15,6 +15,7 @@ use crate::prompt_origin::RequestCaller;
 use crate::server::actor_commands::{ActorCommand, Answer};
 use crate::server::claude_safety_tests::moved_session::owner;
 use crate::server::client_commands::actor::{Admission, Place, submit};
+use crate::server::library::tests::move_all_to;
 use crate::server::session_actor::deleting;
 use crate::server::session_actor::import::rehearsal::rehearse_copy;
 use crate::server::session_actor::returning::Draft;
@@ -26,24 +27,26 @@ use crate::store::preferences::faults::{KILL_AT, failing_at};
 
 mod beginnings;
 mod births;
+mod held;
 mod prompts;
+mod settled;
 mod widgets;
 
 mod cancelling;
 mod changes;
 
 /// The only Provider whose sessions may move.
-const CODEX: &str = "codex";
+pub(super) const CODEX: &str = "codex";
 const ACCOUNT: &str = "00000000-0000-4000-8000-000000000001";
 const DIR: &str = "MATRIX_TEST_SESSION_MOVES_DIR";
 const TO: &str = "MATRIX_TEST_SESSION_MOVES_TO";
 
 /// A release that runs the actors of sessions.
-async fn runs(dir: &Path, machine: &Machine) -> HubController {
+pub(super) async fn runs(dir: &Path, machine: &Machine) -> HubController {
     serve_as(dir, machine, true, true).await
 }
 
-/// The host refuses the releases that do not know the sessions of actors.
+/// The host refuses every release that cannot read the format.
 fn let_sessions_move(dir: &Path) -> PathBuf {
     let floor = dir.join(SESSIONS_FLOOR);
     let reader = crate::ledger_format::SESSIONS;
@@ -53,16 +56,16 @@ fn let_sessions_move(dir: &Path) -> PathBuf {
 }
 
 /// The operator's endpoint, in a release and on a host that move sessions.
-fn moves(controller: &HubController, dir: &Path) -> Arc<SessionMoves> {
+pub(super) fn moves(controller: &HubController, dir: &Path) -> Arc<SessionMoves> {
     let floor = let_sessions_move(dir);
     let home = &controller.served.as_ref().unwrap().home;
     let actors = Arc::clone(home.service.sessions.as_ref().unwrap());
-    let gate = SessionGate::switched(floor);
+    let gate = SessionGate::new(floor);
     SessionMoves::new(Arc::clone(controller.state()), actors, gate)
 }
 
 /// What the run did.
-async fn run(moves: &Arc<SessionMoves>, request: Value) -> Value {
+pub(super) async fn run(moves: &Arc<SessionMoves>, request: Value) -> Value {
     let request = serde_json::from_value(request).unwrap();
     moves.start(request).await.unwrap();
     until("the run ends", async || {
@@ -72,7 +75,7 @@ async fn run(moves: &Arc<SessionMoves>, request: Value) -> Value {
     moves.status()["run"].clone()
 }
 
-async fn shifts(controller: &HubController, dir: &Path, to: &str) {
+pub(super) async fn shifts(controller: &HubController, dir: &Path, to: &str) {
     let moves = moves(controller, dir);
     let done = run(&moves, json!({"to": to, "sessions": [MOVED]})).await;
     assert_eq!(done["moved"], json!([MOVED]), "{done}");
@@ -81,7 +84,7 @@ async fn shifts(controller: &HubController, dir: &Path, to: &str) {
 }
 
 /// The message IDs of what waits, for a client.
-fn items(controller: &HubController) -> [Vec<String>; 2] {
+pub(super) fn items(controller: &HubController) -> [Vec<String>; 2] {
     items_of(controller, MOVED)
 }
 
@@ -94,7 +97,7 @@ fn items_of(controller: &HubController, session: &str) -> [Vec<String>; 2] {
 
 /// Two sessions with a transcript in the ledger, whose queues are paused. Nobody has
 /// signed in to their account, so no prompt of theirs can leave.
-async fn seeded(dir: &Path, machine: &Machine) {
+pub(super) async fn seeded(dir: &Path, machine: &Machine) {
     seeded_with(dir, machine, &[MOVED, OTHER]).await;
 }
 
@@ -113,7 +116,7 @@ async fn seeded_with(dir: &Path, machine: &Machine, sessions: &[&str]) {
 
 /// The transcript is in the ledger, a draft is there, and with `paused` also a
 /// prompt that waits.
-async fn prepared(dir: &Path, machine: &Machine, paused: bool) {
+pub(super) async fn prepared(dir: &Path, machine: &Machine, paused: bool) {
     let controller = serve(dir, machine, true).await;
     shift(&controller, dir, "home").await;
     let hub = controller.hub();
@@ -151,7 +154,7 @@ fn stored(dir: &Path) -> (String, String, Option<String>) {
 }
 
 /// Nothing leaves in this time, also from the timers of a start.
-async fn nothing_leaves(machine: &Machine, before: usize) {
+pub(super) async fn nothing_leaves(machine: &Machine, before: usize) {
     assert_eq!(machine.settled().await.len(), before, "something was sent");
 }
 
@@ -511,6 +514,8 @@ fn a_draft_waits_for_the_end_of_an_operation_and_then_moves_in_the_hub() {
         shifts(&controller, dir, "home").await;
         assert!(move_draft(&controller, OTHER, MOVED).await);
         assert!(!controller.hub().is_actor_session(MOVED));
+        // It is stored now. The Hub shows it when it has heard so.
+        until("the draft is shown", async || items(&controller) == here).await;
         assert_eq!(items(&controller), here);
         assert_eq!(items_of(&controller, OTHER), nothing);
         nothing_leaves(&machine, 0).await;
@@ -869,7 +874,7 @@ fn an_actor_pauses_before_anything_else_and_once_for_each_request() {
     // main Store had the answer.
     process(async {
         let controller = runs(dir, &machine).await;
-        give(&controller, Rule::Pause { on: false }).await;
+        give(&controller, Rule::PersonResumes).await;
         controller.end(End::Crash).await;
     });
     gone(dir);
@@ -978,6 +983,7 @@ const MADE_UP: &str = "MATRIX_REHEARSAL_MADE_UP";
 
 /// One session has its transcript in the ledger and the other one in the main
 /// Store. Both go out and in on a copy, and a start finds both at their actors.
+/// The folders are in the ledger, as on every host now.
 #[test]
 fn the_rehearsal_reads_a_transcript_from_the_copied_ledger() {
     let directory = tempfile::tempdir().unwrap();
@@ -985,13 +991,33 @@ fn the_rehearsal_reads_a_transcript_from_the_copied_ledger() {
     let dir = kept.as_deref().unwrap_or(directory.path());
     let machine = Machine::default();
     process(seeded(dir, &machine));
+    let filed = "INSERT INTO session_folders(id,name,position,created_at_ms,updated_at_ms)
+            VALUES('folder-1','a folder',1,1,1);
+        UPDATE sessions SET folder_id='folder-1';";
+    let main = Connection::open(dir.join("matrix.sqlite")).unwrap();
+    main.execute_batch(filed).unwrap();
+    drop(main);
     process(prepared(dir, &machine, true));
+    gone(dir);
+    process(async {
+        let controller = serve(dir, &machine, true).await;
+        let home = &controller.served.as_ref().unwrap().home;
+        let moved = move_all_to(&controller.store(), home, dir).await;
+        moved.unwrap();
+        controller.end(End::Release).await;
+    });
     gone(dir);
     if kept.is_some() {
         return;
     }
     let copy = tempfile::tempdir().unwrap();
     let ledger = copy.path().join("ledger");
+    // A file that is no Store: the report still says so.
+    std::fs::write(copy.path().join("main.sqlite"), "no Store").unwrap();
+    let refused = process(rehearse_copy(copy.path()));
+    let refused = serde_json::to_value(&refused).unwrap();
+    assert_eq!(refused["failed"], json!({"open_copy": 1}));
+    std::fs::remove_file(copy.path().join("main.sqlite")).unwrap();
     std::fs::create_dir(&ledger).unwrap();
     let copied = |from: &Path, to: &Path| {
         let db = Connection::open(from).unwrap();

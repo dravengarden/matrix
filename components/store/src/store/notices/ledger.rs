@@ -288,6 +288,17 @@ pub fn update(tx: &Tx<'_>, session: &str, entry: &Entry, at_ms: i64) -> Result<(
     Ok(())
 }
 
+/// When the row last changed.
+///
+/// # Errors
+/// When the ledger cannot be read.
+pub fn changed_at(db: &Connection, session: &str, notice: &str) -> Result<Option<i64>> {
+    let sql = "SELECT updated_at_ms FROM core_notices_rows WHERE notice=? AND session=?";
+    Ok(db
+        .query_row(sql, [notice, session], |row| row.get(0))
+        .optional()?)
+}
+
 /// The session was purged, and its notices go with it.
 ///
 /// # Errors

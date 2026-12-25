@@ -1,7 +1,7 @@
 //! Brings what clients ask of a session's queue to its actor.
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use futures::future::BoxFuture;
 use matrix_codeact_runtime::bluegreen_pool::PoolBackend;
 
@@ -14,7 +14,9 @@ use crate::{
         work,
     },
     server::{
-        actor_commands::{ActorCommand, ActorCommands, Answer, Changes, Moved, Transfer},
+        actor_commands::{
+            ActorCommand, ActorCommands, Answer, Changes, Moved, OpenLease, Transfer,
+        },
         managed_calls::moved_session::Desk,
     },
 };
@@ -224,6 +226,19 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> ActorCommands for
         items: work::Look,
     ) -> BoxFuture<'a, Result<work::Seen>> {
         Box::pin(Desk::look(self, session, items))
+    }
+
+    fn open_leases(&self, kind: work::WorkKind) -> Result<Vec<OpenLease>> {
+        let ledger = self.host.ledger();
+        let open = ledger.read(|db| crate::session_rows::open_leases(db, kind.name()))?;
+        let lease = |(session, work, state): (String, String, String)| {
+            Ok(OpenLease {
+                session,
+                work,
+                state: work::LeaseState::of_row(Some(&state)).context("an unknown lease")?,
+            })
+        };
+        open.into_iter().map(lease).collect()
     }
 
     fn open_transfers(&self) -> Result<Vec<(String, String)>> {

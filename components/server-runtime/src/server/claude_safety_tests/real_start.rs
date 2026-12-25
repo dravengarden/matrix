@@ -32,6 +32,7 @@ use crate::server::transcript_moves::{Mover, TranscriptMoves};
 use crate::server::{RuntimeHealth, open_persistence, peer_notices, provider_accounts};
 use crate::store::fixtures::transcript_gate;
 
+mod commands;
 mod sessions;
 mod unmoved;
 
@@ -127,7 +128,7 @@ async fn serve_as(dir: &Path, machine: &Machine, moves: bool, actors: bool) -> H
         let absent = crate::server::startup_tasks::RUNTIME_RECONCILIATION_MACHINE_ABSENCE_LIMIT;
         let returns = Returns::begin_after(state, Arc::clone(sessions), gate, absent).await;
         returns.unwrap();
-        let gate = crate::session_rows::Gate::switched(dir.join(SESSIONS_FLOOR));
+        let gate = crate::session_rows::Gate::new(dir.join(SESSIONS_FLOOR));
         let births = &state.session_maintenance.births;
         births.install(Arc::clone(sessions), gate, transcript_gate(dir));
     }

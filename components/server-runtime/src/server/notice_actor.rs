@@ -34,6 +34,8 @@ const SESSION: &str = "session:";
 /// The library decides about a session it holds after 10 s at most.
 const HELD_MS: i64 = 2_000;
 const REFUSED_MS: i64 = 60_000;
+/// Between two questions about one notice.
+const LONGEST_WAIT_MS: i64 = 300_000;
 
 /// Why a notice is taken back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -255,6 +257,8 @@ pub struct NoticeActor;
 /// The rows that the input is about.
 pub enum Facts {
     One(Option<Box<Entry>>),
+    /// Its session did not take the command. The row has not changed since then.
+    Refused(Option<Box<Entry>>, i64),
     Following(Vec<Entry>),
     Watches(watches::Facts),
     None,
@@ -315,6 +319,11 @@ impl RustActor for NoticeActor {
             ActorInput::Command(Command::Forget) => Ok(Facts::Watches(watches::all(db, session)?)),
             ActorInput::Command(Command::Watch(_)) => bail!("a watch command is a watch event"),
             ActorInput::Delivered(delivered) => match concerns(delivered)? {
+                Some(notice) if is_refusal(delivered)? => {
+                    let entry = rows::one(db, session, &notice)?.map(Box::new);
+                    let since = rows::changed_at(db, session, &notice)?;
+                    Ok(Facts::Refused(entry, since.unwrap_or(call.now_ms)))
+                }
                 Some(notice) => one(&notice),
                 None if is_owed(delivered) => Ok(Facts::Following(rows::following(db, session)?)),
                 None => Ok(Facts::None),
@@ -387,6 +396,10 @@ impl RustActor for NoticeActor {
             }
             (ActorInput::Delivered(_), Facts::Following(entries)) => turn.pay(&entries)?,
             (ActorInput::Delivered(delivered), Facts::One(entry)) => {
+                turn.delivered(delivered, entry.map(|entry| *entry))?;
+            }
+            (ActorInput::Delivered(delivered), Facts::Refused(entry, since_ms)) => {
+                turn.waits_since = since_ms;
                 turn.delivered(delivered, entry.map(|entry| *entry))?;
             }
             // A session that is gone needs no lease ended.
@@ -466,6 +479,22 @@ fn concerns(delivered: &Delivered) -> Result<Option<String>> {
     })
 }
 
+fn is_refusal(delivered: &Delivered) -> Result<bool> {
+    let Delivered::Message { payload, .. } = delivered else {
+        return Ok(false);
+    };
+    Ok(matches!(
+        Report::deserialize(payload)?,
+        Report::Told {
+            answer: Answer::Refused { .. },
+            ..
+        } | Report::Untold {
+            answer: Answer::Refused { .. },
+            ..
+        }
+    ))
+}
+
 fn is_owed(delivered: &Delivered) -> bool {
     matches!(delivered, Delivered::Wake { payload, .. }
         if matches!(Wake::deserialize(payload), Ok(Wake::Owed)))
@@ -475,6 +504,8 @@ fn is_owed(delivered: &Delivered) -> bool {
 struct Turn<'a> {
     call: ActorCall<'a>,
     session: &'a str,
+    /// Of a notice that its session refuses.
+    waits_since: i64,
     before: Notices,
     state: Notices,
     changes: Vec<Change>,
@@ -486,6 +517,7 @@ impl<'a> Turn<'a> {
         Ok(Self {
             call,
             session: session(call)?,
+            waits_since: call.now_ms,
             before: state.clone(),
             state,
             changes: Vec::new(),
@@ -497,6 +529,7 @@ impl<'a> Turn<'a> {
         let Self {
             call,
             session,
+            waits_since: _,
             before,
             state,
             changes,
@@ -888,12 +921,15 @@ impl<'a> Turn<'a> {
         self.changed_to(&before, entry, state)
     }
 
-    /// A refusal is not stored, so the same command is decided anew.
+    /// A refusal is not stored, so the same command is decided anew. It may last for
+    /// ever: each time it waits as long again as it did already.
     fn ask_again(&mut self, notice: String, reason: Refusal) -> Result<()> {
-        let after = match reason {
+        let first = match reason {
             Refusal::Reserved => HELD_MS,
             _ => REFUSED_MS,
         };
+        let waited = self.call.now_ms.saturating_sub(self.waits_since);
+        let after = waited.clamp(first, LONGEST_WAIT_MS);
         let at_ms = self.call.now_ms.saturating_add(after);
         self.wake(at_ms, &Wake::Again { notice })
     }

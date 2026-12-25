@@ -42,10 +42,11 @@ connected with protocol 45 or newer and an available browser capability.
 Creation and every open also require the Machine's reported
 `max_instances` to be positive. It runs under the same launcher, namespaces,
 sealed confinement and capacity rules as every Machine browser. Its own
-key holds its published snapshots. A standalone Open omits the network
-restriction and uses the ordinary dual-stack profile even when the Machine
-advertises per-unit IPv4 support. A Device forcing all units to IPv4 still
-overrides that request. Reopening after the override is lifted follows the
+key holds its published snapshots. On a Machine authorized for Claude,
+standalone Open requires verified IPv4-only confinement under the
+[remote browser contract](../architecture/platform-topology.md#req-b7m4rx-owner-operated-remote-browsers).
+All other Machines block Claude and Anthropic destinations and default to
+dual-stack unless the Device enforces IPv4. Reopening after the override is lifted follows the
 same snapshot and replacement rules as an account browser.
 The start URL is limited to the intersection of the Machine's
 and the launcher's URL rules (HTTPS only). After the first open answers

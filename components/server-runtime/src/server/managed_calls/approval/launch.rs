@@ -113,11 +113,17 @@ pub(super) async fn enqueue_notice(
     outcome: ApprovalNoticeOutcome,
     text: &str,
 ) {
-    if let Some(store) = &state.store
-        && !matches!(store.notices_tell_themselves().await, Ok(false))
-    {
-        // The parent hears of it from its notices, or after the next start.
-        return;
+    if let Some(store) = &state.store {
+        match store.notices_tell_themselves().await {
+            Ok(false) => {}
+            // The parent hears of it from its notices.
+            Ok(true) => return,
+            Err(error) => {
+                let error = format!("{error:#}");
+                tracing::warn!(error, "nobody knows where the notices are; trying again");
+                return retry_notices(state);
+            }
+        }
     }
     let parent = &row.parent_session_id;
     let Some(owner) = state
@@ -149,14 +155,18 @@ pub(super) async fn enqueue_notice(
                 %error,
                 "approval outcome notice queue write failed; scheduling retry"
             );
-            if let Some(store) = state.store.clone() {
-                let hub = state.hub.clone();
-                tokio::spawn(async move {
-                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-                    super::super::notice_delivery::recover_approval_notices(&hub, &store).await;
-                });
-            }
+            retry_notices(state);
         }
+    }
+}
+
+fn retry_notices(state: &AppState) {
+    if let Some(store) = state.store.clone() {
+        let hub = state.hub.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            super::super::notice_delivery::recover_approval_notices(&hub, &store).await;
+        });
     }
 }
 

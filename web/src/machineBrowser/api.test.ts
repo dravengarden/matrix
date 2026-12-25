@@ -97,6 +97,11 @@ test("lifecycle reasons have text and absent reasons have none", () => {
     assertEquals(text.includes("_"), false, reason);
     assertNotEquals(text, unknown, reason);
   }
+  assertStringIncludes(browserReasonText("confinement_unverified") ?? "", "browser policy");
+  assertNotEquals(
+    browserReasonText("confinement_unverified"),
+    browserReasonText("host_requirements"),
+  );
   assertEquals(browserReasonText(undefined), undefined);
   assertEquals(browserReasonText(null), undefined);
   assertEquals(browserStateLabel("detached"), "Running, not attached");

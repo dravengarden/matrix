@@ -38,7 +38,7 @@ use crate::{
 };
 
 /// Far longer than it takes to record something. A lease that nobody kept ends then.
-const LEASE_MS: i64 = 60_000;
+pub(in crate::server) const LEASE_MS: i64 = 60_000;
 
 /// The sessions that belong to actors.
 #[derive(Clone)]
@@ -74,7 +74,7 @@ const fn work(kind: WorkKind, id: String) -> Work {
 }
 
 /// Why a command is not started, as today's codes say it.
-fn unavailable(reason: Refusal) -> Outcome {
+pub(in crate::server) fn unavailable(reason: Refusal) -> Outcome {
     let message = match reason {
         Refusal::Full | Refusal::Reserved => "session is busy with another operation; try again",
         Refusal::Trashed | Refusal::Deleted | Refusal::Closing | Refusal::NoLease => {

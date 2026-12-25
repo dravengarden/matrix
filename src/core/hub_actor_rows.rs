@@ -247,6 +247,13 @@ impl Hub {
         actors.rows.get(session_id).is_some_and(ActorRows::complete)
     }
 
+    /// The Hub's own queue and drafts, also in the session of an actor.
+    #[cfg(test)]
+    pub(crate) fn own_rows(&self, session_id: &str) -> (Vec<QueuedMessage>, Vec<QueuedMessage>) {
+        let sessions = self.inner.sessions.lock();
+        self.stored_queue_and_drafts(session_id, &sessions[session_id])
+    }
+
     /// Queue and drafts of an actor's session, with their texts.
     pub(in crate::core) fn actor_rows(
         &self,

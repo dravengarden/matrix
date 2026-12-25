@@ -463,7 +463,7 @@ async fn a_prompt_replaces_no_cleared_worker_before_the_workspace_is_there() {
         hub_.set_status(S, crate::agent_model::Status::Starting, None);
     });
     let prompts = handler(&hub, &host);
-    let reply = ask(&prompts, copy(&request)).await;
+    let reply = ask(&prompts, request).await;
     assert_eq!(
         reply.outcome,
         EffectOutcome::NotApplied,
@@ -492,6 +492,7 @@ async fn a_prompt_replaces_no_cleared_worker_before_the_workspace_is_there() {
     let publish = |hub: &Hub| hub.update_session_cwd(S, prepared);
     let supervisor = &hub.state().supervisor;
     supervisor.finish_session_preparation(S, publish).unwrap();
+    let request = again(&host, S, Origin::Owner).await;
     let reply = ask(&prompts, request).await;
     assert_eq!(reply.outcome, EffectOutcome::Applied, "{:?}", reply.result);
     assert_eq!(machine.settled().await.len(), 2, "{}", hub.explain().await);
@@ -610,10 +611,10 @@ async fn an_uncertain_attempt_of_the_admission_is_not_sent_again() {
     let sent = P10ReservationTransition::MarkDispatched;
     (store.p10_transition_reservation(&key, &sent, 2).await).unwrap();
     begin(&host, S).await;
-    let request = decided(&host, S, "a").await;
+    let mut request = decided(&host, S, "a").await;
     let prompts = handler(&hub, &host);
     for _ in 0..2 {
-        let reply = ask(&prompts, copy(&request)).await;
+        let reply = ask(&prompts, request).await;
         assert_eq!(
             reply.outcome,
             EffectOutcome::NotApplied,
@@ -622,6 +623,7 @@ async fn an_uncertain_attempt_of_the_admission_is_not_sent_again() {
         );
         assert_eq!(reply.result[KEEPS_REQUEST], json!(false));
         assert!(machine.asked_to_start().is_empty());
+        request = again(&host, S, Origin::Owner).await;
     }
     assert!(machine.settled().await.is_empty());
     hub.end(End::Release).await;

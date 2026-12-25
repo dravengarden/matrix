@@ -1060,7 +1060,9 @@ async fn a_person_gives_a_held_session_to_the_hub() {
     running.left_out(OTHERS[0]).await;
     running.stop().await;
     let kept = |row: &String| {
-        !row.contains("session_ledger:decision") && !row.contains("session_queue_paused")
+        !row.contains("session_ledger:decision")
+            && !row.contains("session_queue_paused")
+            && !row.contains("session_pause_reason")
     };
     let now: Vec<_> = rows_of(dir).into_iter().filter(kept).collect();
     assert_eq!(now, old);
@@ -1070,6 +1072,11 @@ async fn a_person_gives_a_held_session_to_the_hub() {
     assert_eq!(queue(&running, dir)[0], PERSON);
     assert!(running.hub.session_info(S).unwrap().meta.paused);
     assert!(running.hub.ensure_resident(S, "test").await.unwrap());
+    let program = crate::prompt_origin::RequestCaller::Automation;
+    assert!(running.hub.needs_person(S, &program));
+    running.hub.set_paused(S, false);
+    running.hub.drain_now(S, &program);
+    assert!(running.hub.session_info(S).unwrap().meta.paused);
     running.sends_nothing().await;
     running.sends(OTHERS[1]).await;
     running.stop().await;

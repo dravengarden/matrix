@@ -2355,7 +2355,11 @@ or an operation belongs to an explicit host/native/identity boundary.
 ## Send delivery
 
 `queue.submit` uses `delivery: "next_turn"` by default: idle sessions dispatch,
-busy sessions queue, and a manually paused queue remains held. `front: true`
+busy sessions queue, and a manually paused queue remains held. When a person
+settled a session whose prompts may already have been sent, only a person resumes it or
+sends past its pause: `sessions.pause`, `sessions.retry`, `queue.send`,
+`queue.force_send` and forced or steering `queue.submit` are rejected, and an
+ordinary `queue.submit` waits. `front: true`
 changes queue position without interrupting. `delivery: "interrupt"` explicitly
 cancels current work and places this message first. Legacy `force: true` remains
 supported; contradictory choices are rejected.
@@ -2416,12 +2420,15 @@ For target-bound Interrupt, supply `target:{worker_epoch,turn_id}` from
 `queue.options`. The captured turn is cancelled and one replacement is admitted;
 Pause and other rows are preserved. `submitted` means dispatch admission, not
 completion. Uncertain cancellation or settlement leaves a durable queue hold.
-After inspecting the transcript and original receipt, `queue.release_hold`
-accepts the matching operation on an idle worker. It never resends the message.
+Only a person ends that hold, in the app or with their own CLI login, after looking at
+the transcript and the original receipt: the message may have arrived, and the queue
+goes on afterwards. It takes the matching operation and an idle worker, and never
+resends the message. `queue.release_hold` stays listed, and refuses an agent with
+`owner_only_preference`; an automation credential gets HTTP 403.
 Legacy `force` keeps its old semantics. CLI captures the exact target for native
 delivery; `matrix session queue-policy SESSION` reads options and accepts
 `--mode MODE --revision N` to update them. `release-delivery-hold` is the same
-explicit recovery action.
+recovery action, for a person.
 
 Web persists identity and payload in the local outbox before clearing only the
 matching draft revision. The Current turn Queue lane owns pending/unknown

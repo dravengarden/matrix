@@ -91,6 +91,7 @@ impl Turn<'_> {
             return Err(Refusal::NotCurrent);
         }
         self.refuse_trashed()?;
+        self.passes_pause(&by)?;
         let gate = self.s.gate(self.facts.unread);
         let context = || self.facts.context.allows(new.cmid.as_deref());
         if !queue::interrupts(gate, owns, context) {

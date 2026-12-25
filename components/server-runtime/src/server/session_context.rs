@@ -962,6 +962,10 @@ pub(in crate::server) async fn deliver(
     }
     let mut at_actors = false;
     if context.next_agent.is_some() {
+        // The rows would be drafts of a session that nothing pauses.
+        if state.hub.needs_person(&id, &auth.caller) {
+            return Err(crate::core::PAUSE_NEEDS_A_PERSON.into());
+        }
         if continuation_blocked(
             state.hub.session_has_in_flight_prompt(&id),
             info.meta.status,
@@ -2531,6 +2535,35 @@ mod tests {
                 err.contains("Wait for this agent to finish"),
                 "status={status:?}: {err}"
             );
+        }
+
+        // 3. The rows may already have been sent, and nothing would pause the
+        // session that gets them.
+        let view = crate::core::ActorView {
+            needs_person: true,
+            ..Default::default()
+        };
+        state.hub.show_actor("deliver-guard", Some(view));
+        let person = crate::prompt_origin::RequestCaller::Person;
+        let program = crate::prompt_origin::RequestCaller::agent("other");
+        for (caller, refused) in [
+            (program, crate::core::PAUSE_NEEDS_A_PERSON),
+            (person, "Wait for this agent to finish"),
+        ] {
+            let auth = AuthenticatedProductRequest {
+                caller,
+                ..auth.clone()
+            };
+            let request = Send {
+                revision: 2,
+                operation: "op-settled".into(),
+                text: "start".into(),
+                content: vec![],
+                consume_queued_id: None,
+            };
+            let sent = deliver(state.clone(), auth, "deliver-guard".into(), request);
+            let err = sent.await.unwrap_err();
+            assert!(err.contains(refused), "{err}");
         }
     }
 
