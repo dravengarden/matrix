@@ -64,7 +64,7 @@ impl Turn<'_> {
             return Err(Refusal::Controlled);
         }
         match &self.s.delivery_hold {
-            Some(held) if *held == operation => return Ok(()),
+            Some(held) if *held == operation && self.s.unresolved.is_none() => return Ok(()),
             Some(_) => return Err(Refusal::Steered),
             None => self.unused(&operation)?,
         }
@@ -78,6 +78,9 @@ impl Turn<'_> {
             return Err(Refusal::NotCurrent);
         }
         self.s.delivery_hold = None;
+        if let Some(row) = self.s.unresolved.take().and_then(|of| of.row) {
+            self.park(&row);
+        }
         self.drain_automatic();
         Ok(())
     }
@@ -87,7 +90,7 @@ impl Turn<'_> {
     /// has heard that the turn ended.
     fn replace_turn(&mut self, new: New, by: Origin) -> Done {
         let owns = self.s.delivery_hold.is_some() && self.s.delivery_hold == new.cmid;
-        if !owns {
+        if !owns || self.s.unresolved.is_some() {
             return Err(Refusal::NotCurrent);
         }
         self.refuse_trashed()?;

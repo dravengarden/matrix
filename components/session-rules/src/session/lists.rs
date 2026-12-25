@@ -75,7 +75,8 @@ impl Turn<'_> {
     }
 
     pub(super) fn steer_ended(&mut self, operation: &str, delivered: bool) -> Done {
-        let found = |held: &Steered| held.operation == operation;
+        let kept = self.s.unresolved.as_ref().and_then(|of| of.row.as_ref());
+        let found = |held: &Steered| held.operation == operation && Some(&held.id) != kept;
         let at = self.s.steered.iter().position(found);
         let Steered { id, cancelled, .. } = self.s.steered.remove(at.ok_or(Refusal::NotCurrent)?);
         let queued = position(&self.s.queue, &id);
@@ -100,6 +101,30 @@ impl Turn<'_> {
             self.fire_deferred();
         }
         Ok(())
+    }
+
+    /// The text of this item may have reached the agent: only a person sends it now.
+    pub(super) fn park(&mut self, id: &str) {
+        let item = if let Some(at) = position(&self.s.queue, id) {
+            let item = self.s.queue.remove(at);
+            self.settle_notice(&item);
+            self.stop_editing(id);
+            self.s.steered.retain(|held| held.id != id);
+            item
+        } else if let Some(at) = position(&self.s.drafts, id) {
+            self.take_draft(at)
+        } else {
+            return;
+        };
+        self.s.drafts.push(Item {
+            kind: Kind::Recovery,
+            by: None,
+            schedule: None,
+            request: None,
+            ..item
+        });
+        self.events.push(Event::Parked { id: id.to_owned() });
+        self.settle_requests();
     }
 
     fn settle_notice(&mut self, item: &Item) -> bool {
