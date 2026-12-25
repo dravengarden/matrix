@@ -379,3 +379,25 @@ fn a_cancel_from_before_is_answered_when_the_row_becomes_a_draft() {
     assert!(free.events.contains(&uncertain));
     assert!(free.state.drafts.iter().any(|draft| draft.id == "i-a"));
 }
+
+/// Only the person who releases the hold decides what becomes of that message, so
+/// it goes to no other session before. Then it goes as a draft.
+#[test]
+fn an_unresolved_message_goes_to_no_other_session() {
+    let change = || Command::HandOver {
+        change: "change/op/new".to_owned(),
+        back: None,
+    };
+    let held = unresolved("i-a");
+    assert_eq!(decide(&held, change()).unwrap_err(), Refusal::Steered);
+    let mut free = decide(&held, release("stop")).unwrap().state;
+    free.status = Status::Running;
+    let load =
+        decide(&free, change())
+            .unwrap()
+            .state
+            .load("change/op/new", &Origin::Owner, false, None);
+    assert!(load.queue.iter().all(|item| item.id != "i-a"));
+    let draft = load.drafts.iter().find(|item| item.id == "i-a");
+    assert_eq!(draft.unwrap().kind, Kind::Recovery);
+}
