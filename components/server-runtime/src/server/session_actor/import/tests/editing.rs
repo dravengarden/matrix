@@ -200,6 +200,26 @@ async fn an_editor_from_before_a_restart_holds_no_row_after_the_return() {
     desk.end().await;
 }
 
+/// The same, but somebody opens the row in the Hub before that time is over.
+#[tokio::test]
+async fn a_late_release_from_before_a_restart_leaves_a_newer_editor_alone() {
+    let mut desk = Desk::new(full()).await;
+    let old = desk.edit(ROW);
+    desk.moves().to_actor(S).await.unwrap();
+    let reports = Reports::new(Arc::clone(&desk.host), SCOPE.to_owned(), desk.hub.clone());
+    reports.show_all().unwrap();
+    desk.moves().to_hub(S).await.unwrap();
+    let newer = desk.edit(ROW);
+    assert!(newer > old);
+    let late = crate::server::QUEUE_EDIT_RECONNECT_GRACE + Duration::from_secs(1);
+    tokio::time::sleep(late).await;
+    assert_eq!(desk.open_row(), open());
+    // It is still the newer one's to close.
+    assert!(desk.hub.release_queue_editing_if_epoch(S, ROW, newer));
+    desk.nothing_left();
+    desk.end().await;
+}
+
 /// The person goes on with the open draft, wherever the session is by then.
 #[tokio::test]
 async fn an_open_draft_is_saved_wherever_the_session_is() {
