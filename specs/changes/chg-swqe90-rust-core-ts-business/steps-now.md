@@ -1,153 +1,119 @@
 # Briefs for the first steps
 
-Part of [the plan](spec.md), "Now, beside the migration". Three tasks for Astra sessions.
-Each has its own paths and a proof. The coordinator reviews and merges them.
+Part of [the plan](spec.md), "Now, beside the migration". Two tasks for Astra sessions,
+reviewed by Neon.
 
-**Rules for all three**
-
-- Start from the tip of `matrix/batch49` in a worktree of your own. For task 3, wait until
-  the storm guard is merged. Use only `nix develop -c`.
-- Change only the paths listed as yours. If you need another file, stop and ask.
-- Product code, `Cargo.toml` and `Cargo.lock` at the root, `flake.nix`, the approved Claude
-  groups and `claude_safety_tests` stay as they are.
-- No live system, no agent account, no push. Commit locally in small commits.
-- Report: commit, commands with their times, what is not tested. The author is Astra, so
-  the review comes from Neon.
+**Rules for both.** Start from the tip of `matrix/batch49` in a worktree of your own. Use
+only `nix develop -c`. Change only your paths; if you need another file, stop and ask.
+Product code, the root `Cargo.toml` and `Cargo.lock`, `flake.nix`, the approved Claude
+groups and `claude_safety_tests` stay as they are. No live system, no agent account, no
+push. Commit locally in small commits. Report the commit, the commands with their times,
+and what is not tested.
 
 ## Task 1: `risk`, a tool that reports
 
-**Goal.** An agent sees, before it starts and before it commits, which parts a change
-touches, their level, why, and what they need. It never fails a build yet.
+**Goal.** Before the work and before the commit, an agent sees which parts a change
+touches, whether they are `high` or `ordinary`, why, and what they need. It only reports: it
+never fails a build and records nothing.
 
-**Read:** [risk.md](risk.md), section 14; `tools/check-module-layers.ts` (import graph of
-the crates, use its exported functions); `tools/check-structure.ts` (Rust lexer);
+**Read:** [risk.md](risk.md), section 14; `tools/check-module-layers.ts` (import graph, use
+its exported functions); `tools/check-structure.ts` (Rust lexer);
 `tools/claude-boundary-baseline.json`.
 
-**Your paths**
-
-| Path | Content |
+| Your paths | Content |
 | --- | --- |
-| `tools/risk.ts`, `tools/risk_test.ts` | Command and tests |
-| `tools/risk/*.ts` | Manifests, levels, imports, packet. No file over 400 lines |
-| `contracts/capabilities.toml` | Closed list: name, level, reason, handler, proof |
-| `contracts/components/*.toml` | One manifest for each component of the first table, with `paths = [...]`, because the directories do not exist yet |
+| `tools/risk.ts`, `tools/risk_test.ts`, `tools/risk/*.ts` | Command, tests, parts. No file over 400 lines |
+| `contracts/capabilities.toml` | Closed list: name, level, reason, handler, test, limits |
+| `contracts/components/*.toml` | One manifest for each row of the first table, with `paths = [...]`, because the directories do not exist yet |
 
-**Command:** `bun tools/risk.ts [--base <commit>] [--json] [--packet <file>] [<path>...]`.
-Without paths: the changes since the merge base with `origin/main`, also files that are not
-committed or not tracked. Exit 0 with a report, 2 for wrong use, 3 if a manifest or the
-list cannot be read.
+**Command:** `bun tools/risk.ts [--base <commit>] [--candidate <commit>] [--json] [--packet
+<file>] [<path>...]`. Default base: the merge base with `origin/main`. Default candidate:
+the worktree, with files that are not committed or not tracked. Exit 0 with a report, 2 for
+wrong use, 3 if the base or the candidate cannot be read.
 
-**Output of `--json`** (task 2 depends on it, so do not change it without asking):
+**`--json`** (task 2 depends on it):
 
 ```ts
+type Level = "high" | "ordinary";
 type Report = {
   schema: 1;
   base: string;
-  digest: string; // SHA-256 over sorted path and content of all high files that changed
-  level: "high" | "medium" | "low";
+  candidate: string | null; // null: the worktree
+  digest: string; // SHA-256, see rule 8
+  level: Level;
   touched: {
     component: string | null; // null: no manifest
-    level: "high" | "medium" | "low";
-    because: string; // one sentence that names the capability or the rule
-    files: { path: string; from: string | null; lines: number }[];
+    level: Level;
+    because: string; // one sentence that names the capability or rule
+    files: { path: string; from: string | null; added: number; removed: number }[];
   }[];
-  added_capabilities: string[];
-  lowered: string[]; // components whose level fell, or that lost a proof
+  unresolved: { path: string; reason: string }[]; // each makes the change high
+  owner: string[]; // changes that need the owner: lower level, removed test, new capability
   needs: string[];
-  lane: "pack" | "web" | "rust" | "none" | "full"; // none: docs only
-  packages: string[]; // Cargo packages of the changed Rust files
+  docs_only: boolean;
 };
 ```
 
-**Rules, in this order.** (1) A file of the approved Claude groups is high. (2) The three
-core parts, the capability list, manifests, this tool, `flake.nix`, lock files, `justfile`,
-migrations and `claude_safety_tests` are high. (3) The longest matching path of a manifest
-decides. Two manifests with an equally long match are an error. (4) A moved file has the
-higher level of its old and its new place. (5) A file that a high component imports
-directly is high; report the chain. Leave out imports that go through a whole crate root,
-and count them in the report. (6) No match: high. (7) A deleted or changed line in a test
-of a high part is high, a new test is not. The level of a component is computed; a manifest
-can only raise it. All components of the first table keep their "level now".
+**Rules.** Read manifests, capability list and imports from **both** trees, and take the
+higher level.
 
-**The packet** (`--packet`) is one Markdown file with parts 1, 5 and 7 of "What the
-reviewer gets". The others need the new layout. Say so at its top.
+1. High by name: the list in "Two levels" of risk.md, all manifests, and this tool.
+2. The longest matching path of a manifest decides. Two equally long matches are an error,
+   which counts as unresolved. The `level` of a manifest can only raise.
+3. A manifest inside the paths of another one cannot be lower than the outer one, unless
+   the base has the same manifest with the same capabilities.
+4. A capability that the base does not have is high, whatever the candidate's list says.
+   The same for one whose level or handler changed.
+5. A moved file has the higher level of both places. A deleted file counts by its old one.
+6. A file that a high component imports directly is high; name the importer. An import that
+   cannot be resolved, or goes through a crate root to an unknown file, is unresolved.
+   Do not try to follow authority any further.
+7. No match is high. A changed or removed line in a test of a high part is high; a new test
+   there is not.
+8. The digest covers path and content of all high files of the change, and of all normative
+   documents it touches: everything under `specs/`, `docs/`, and each `AGENTS.md` and
+   `SKILL.md`. Sorted; a deleted file counts with an empty mark.
+9. `docs_only`: all files are under `specs/` or `docs/` or end with `.md`, and none is high.
 
-**Proof.** `risk_test.ts` builds small Git repositories and covers: a moved file; a new
-directory; a renamed component; an added and a removed capability; a helper that a high part
-imports; a file changed after the report (the digest differs); an uncommitted and an
-untracked file; a path with spaces; an unreadable manifest; a manifest that claims a lower
-level. Then run it for the last 100 commits of `matrix/batch49` and hand over the table of
-levels. Time for one report: under 5 s.
+**Packet** (`--packet`): one Markdown file with the diff of the high files, the removed or
+changed test lines, and names and levels of all other files. Say at its top that contracts
+and handlers are missing until the directories exist.
 
-**Not part of it:** refusing anything in the gate, records of reviews, changes of
-`justfile` or `AGENTS.md`.
+**Proof.** Tests on small Git repositories: a moved, deleted, new and uncommitted file; a
+path with spaces; a renamed component; an added and a removed capability; a list that
+lowers a capability; a nested manifest that claims less; a helper that a high part imports;
+an import that cannot be resolved; a broken manifest in the base only and in the candidate
+only; a spec edited after the report (the digest differs). None of them may give
+`ordinary` where a rule says high. Then run it over the last 500 commits of
+`matrix/batch49` and hand over the table: high, ordinary, unresolved, docs only. Those
+commits have no manifests, so a test script, not the command, passes today's manifests for
+both trees. By a coarse sort by path, 73 of the 500 have no Rust and no SQL, and 42 of those
+are only documents. A report takes under 5 s.
 
-## Task 2: the light lane
+**Not part of it:** the gate, `justfile`, `AGENTS.md`, records of reviews, any other level.
 
-**Goal.** A change without a high part is checked in 3 to 5 minutes instead of 10. In doubt
-the full gate runs.
+## Task 2: the docs lane
 
-**Can start at once** with a fixed example of the report above. It is finished when it runs
-with task 1.
+**Goal.** A change of documents only is checked in about 2 minutes instead of 10. That is
+42 of the last 500 commits, if they come alone. In doubt the full gate runs.
 
-**Your paths:** `tools/gate-light.ts`, `tools/gate-light_test.ts`, and one new recipe
-`check-light BASE` at the end of `justfile`. No other line of `justfile`.
+**Your paths:** `tools/gate-docs.ts`, `tools/gate-docs_test.ts`, and one new recipe
+`check-docs BASE` at the end of `justfile`.
 
-**What it does**
+1. Refuse a tree with uncommitted changes. Run task 1's tool with `--json`. If
+   `docs_only` is false, `level` is high, or the report is broken or has another schema:
+   print the reason and `needs the full gate`, exit 3.
+2. Run the static group: `fmt`, `structure-check`, `namespace-check`, `public-names-check`,
+   `failure-signals-check`, `failure-signals-approval-check`, `docs-index-check`,
+   `protocol-contract-check`, `typecheck`, `retained-worker-interface-check`, and the spec
+   check. List each test that reads a document, and run those too.
+3. Print one JSON line: commit, base, digest, seconds of each step, `"release": false`. Do
+   not write it where the full gate keeps its receipts.
 
-1. Refuse a tree with changes that are not committed. Run `tools/risk.ts --json --base`.
-   Level `high`, an error, an unknown field or another schema: print the reason and end
-   with exit 3 and the line `needs the full gate`. Never run less instead.
-2. Always run the static group: `fmt`, `structure-check`, `namespace-check`,
-   `public-names-check`, `failure-signals-check`, `failure-signals-approval-check`,
-   `docs-index-check`, `protocol-contract-check`, `typecheck`, `retained-worker-interface-check`.
-   `structure-check` contains the check of the Claude groups.
-3. `web`: also `test-web`, `build-web`, `design-check`. `pack`: also the Bun tests named in
-   `composition-check`, and `plugin-check`. `rust`: also `clippy`, `just test-rust-focus`
-   with the packages of the report and those that depend on them directly, and
-   `test-rust-sources`. Several kinds: all of them.
-4. At the end print one JSON line: commit, base, digest of the report, lanes, seconds of
-   each step, and `"release": false`. A light receipt is never good for a release. Do not
-   write it where the full gate keeps its own.
+**Proof.** With fake commands: high, unresolved, a broken report, a code file and a changed
+tree each end with exit 3 and run no step; a failing step makes the lane red; a commit that
+changes during the run makes it red. Then three real commits, with times.
 
-Steps run beside each other only if they do not share a build directory.
-
-**Proof.** Tests with fake commands: high, unknown, a broken report and a changed tree each
-end with exit 3 and start no lane; a failing step makes the lane red and is named; the
-commit changes while it runs: red. Then three real runs, one for each lane, on commits of
-the last weeks, with times. For the same three commits the full gate must have been green;
-name the gate.
-
-**Not part of it:** the full gate, release scripts, any test that is skipped inside a step.
-
-## Task 3: the ledger tests alone
-
-**Goal.** Edit the ledger, and see its tests in 1 to 2 s instead of building the store.
-
-**Start when** the storm guard is merged. First check that
-`components/store/src/actor_ledger` uses from its crate only `digest`, `file_origin` and
-the format numbers. If it uses anything else, such as a provider name of the store, stop and
-report the lines. The owner of the storm guard changes them, not you.
-
-**Your paths:** `components/ledger-check/` (new: `Cargo.toml`, `Cargo.lock`, `src/lib.rs`,
-`README.md` of at most 20 lines), one line in `.gitignore` for its `target`, and one recipe
-`ledger-check` at the end of `justfile`. Start after task 2 is merged, or agree on the
-place in `justfile`.
-
-**How.** `components/session-rules` is the example: a workspace of its own, outside the
-root one, so that the pinned root manifest and lock file do not change. `src/lib.rs`
-includes the existing files with `#[path]` under the names they have in the store, so their
-`crate::` paths still fit. No file is moved or copied. Versions of all dependencies equal
-those of the root lock file, `rusqlite` needs the feature `fallible_uint`. The recipe runs
-format, clippy with warnings as errors, and the tests. If a test needs a module of the store
-that the shell does not have, leave the module `file_origin` without its own tests; never
-leave out a test of the ledger.
-
-**Proof.** The number of ledger tests equals that in the store crate (51 before the storm
-guard). Take one check out of the ledger: the shell and the store tests fail in the same
-place. Times for three edits in a row. `git diff` shows no change under
-`components/store`, in the root manifest or the root lock file.
-`retained-worker-interface-check` is green.
-
-**Not part of it:** a crate for the product, a step in the full gate. The store crate keeps
-running the same tests there.
+**Not part of it:** lanes for code. They wait for the release tool, which first has to
+refuse a host or Web release without a full-gate receipt for that commit. The times of the
+static group and of the main tests belong to the agent for build speed.
