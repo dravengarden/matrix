@@ -1236,9 +1236,8 @@ Slice 4 exists and Slice 5 does not:
   | The same, with an SQLite error | `home.sqlite3` is damaged | Move it away with its `-wal` and `-shm` files, keep them, and put the ledger back |
   | The same, with `restored Home has no epoch record` | A backup was put back without its record | Put the `home-epoch.json` of this Home back. Do not write one by hand |
 
-  To put the ledger back, use the host's restore tool and never a copy by hand. On Hawk
-  it is `home-backup.py restore`, with the exact commands in Columbus,
-  `infra/machines/hawk/nixos/docs/services/matrix-home-backup.md`. It needs the
+  To put the ledger back, use the host's restore tool and never a copy by hand. The
+  exact commands are in the host's own backup runbook. It needs the
   Controller stopped, checks the backup, keeps the damaged ledger in `replaced-<time>/`
   and leaves `home-epoch.json`, `netmap-floors.json`, `file-witness.json`, `packs` and
   the floor files as they are. Restore only the ledger: the main Store, if it is whole,
