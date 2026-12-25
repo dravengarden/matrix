@@ -13,10 +13,7 @@
 const BASELINE = "ops/namespace-baseline.jsonl";
 // The list of signals and the table generated from it name the client file that
 // owns each signal. That is text for people, and nothing opens the file by it.
-const NAMES_OWNERS = [
-  "components/signal-codes/src/codes.rs",
-  "observability/signal-codes.toml",
-];
+const NAMES_OWNERS = ["components/signal-codes/src/codes.rs", "observability/signal-codes.toml"];
 // The one Rust file that compiles a client file in, and the file it takes.
 const KNOWN_READER = "src/protocol_contract.rs";
 const KNOWN_READ = "../web/src/protocol.ts";
@@ -75,9 +72,7 @@ export function receiptProblem(text: string, commit: string): string | null {
     return "the receipt is no JSON";
   }
   const receipt = value as Record<string, unknown> | null;
-  return receipt?.gate === "full" &&
-    receipt.result === "passed" &&
-    receipt.commit === commit
+  return receipt?.gate === "full" && receipt.result === "passed" && receipt.commit === commit
     ? null
     : `no passed full gate of ${commit}`;
 }
@@ -111,11 +106,7 @@ export function changedPaths(raw: string): string[] | string {
   return paths;
 }
 
-async function decide(
-  cwd: string,
-  commit: string,
-  receipt: string,
-): Promise<string> {
+async function decide(cwd: string, commit: string, receipt: string): Promise<string> {
   if (!/^[0-9a-f]{40}$/.test(commit)) return "full: the commit is no full hash";
   const proof = receiptProblem(await Bun.file(receipt).text(), commit);
   if (proof) return `full: ${proof}`;
@@ -163,11 +154,7 @@ async function decide(
 }
 
 /** `web-only`, or `full: <reason>`; an error is a reason as well. */
-export async function gateScope(
-  cwd: string,
-  commit: string,
-  receipt: string,
-): Promise<string> {
+export async function gateScope(cwd: string, commit: string, receipt: string): Promise<string> {
   try {
     return await decide(cwd, commit, receipt);
   } catch (error) {
