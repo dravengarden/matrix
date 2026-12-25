@@ -30,7 +30,7 @@ fn change(
     }
 }
 
-async fn state_contract(store: &Store) {
+pub(in crate::store) async fn state_contract(store: &Store) {
     let machines = vec!["ovh".to_owned(), "hawk".to_owned()];
     // The kill switch: the state and its fences commit together.
     let blocked = store
@@ -122,7 +122,7 @@ fn raise<'a>(
 
 /// An automatic raise is one transaction: a more severe state (above all the
 /// owner's block) is kept, and the stop fences commit with the state.
-async fn raise_contract(store: &Store) {
+pub(in crate::store) async fn raise_contract(store: &Store) {
     let machines = vec!["ovh".to_owned()];
     let before = store.account_control(ACCOUNT).await.unwrap().unwrap();
     assert_eq!((before.state, before.revision), (AccountState::Ok, 2));
@@ -296,12 +296,10 @@ async fn random_transitions(store: &Store, seed: u64) -> String {
 
 /// Written down before the decision left the SQL code. A different digest
 /// means that an account is held, released or fenced differently than before.
-#[tokio::test]
-async fn random_transitions_store_what_they_always_stored() {
+pub(in crate::store) async fn transitions_as_always(stores: &[&Store]) {
     let mut log = String::new();
-    for seed in 0..4 {
-        let fixture = test_support::sqlite().await;
-        log += &random_transitions(&fixture.store, seed).await;
+    for (seed, store) in (0..).zip(stores) {
+        log += &random_transitions(store, seed).await;
     }
     for answer in ["raise true", "raise false", "set None", "set Some"] {
         assert!(log.matches(answer).count() > 100, "{answer}");
@@ -310,6 +308,16 @@ async fn random_transitions_store_what_they_always_stored() {
         crate::digest::hex_sha256(log.as_bytes()),
         "ec1ba2cadf7ad260d2158e5b45cf3519657996084e87937933f75a03c623a173"
     );
+}
+
+#[tokio::test]
+async fn random_transitions_store_what_they_always_stored() {
+    let mut fixtures = Vec::new();
+    for _ in 0..4 {
+        fixtures.push(test_support::sqlite().await);
+    }
+    let stores: Vec<_> = fixtures.iter().map(|fixture| &fixture.store).collect();
+    transitions_as_always(&stores).await;
 }
 
 #[tokio::test]

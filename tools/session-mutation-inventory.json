@@ -1576,6 +1576,10 @@
     "sql:insert_into:provider_account_unobserved_files": 1,
     "sql:update:provider_account_fences": 1
   },
+  "components/store/src/store/account_controls/ledger.rs": {
+    "call:move_domain": 1,
+    "call:set_moved_mark": 1
+  },
   "components/store/src/store/account_reset_schedules.rs": {
     "sql:delete_from:provider_account_reset_schedules": 2,
     "sql:insert_into:provider_account_reset_schedules": 1,

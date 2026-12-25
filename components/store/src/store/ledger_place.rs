@@ -31,7 +31,7 @@ use crate::{
 /// domain. No user has such an ID.
 pub(in crate::store) const MARKS: &str = "matrix.moved";
 /// The ledger tells whether the move, or the way back, has happened.
-const MOVING: &str = "moving";
+pub(in crate::store) const MOVING: &str = "moving";
 const MOVED: &str = "moved";
 
 /// Checked in the ledger. An error refuses the move.
@@ -286,6 +286,7 @@ impl<D: Domain> Place<D> {
 pub(in crate::store) struct Places {
     pub(super) receipts: Place<ReceiptTables>,
     pub(super) experiments: Place<ExperimentTables>,
+    pub(super) holds: Place<super::account_controls::ledger::HoldTables>,
     pub(super) catalog: super::agents::home::place::Catalog,
     pub(super) pins: super::session_pinned_docs::home::PinPlace,
     pub(super) notices: super::notices::start::Notices,

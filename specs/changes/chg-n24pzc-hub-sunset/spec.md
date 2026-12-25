@@ -4964,6 +4964,40 @@ usage reading, neither by the poller nor by a person's Refresh, and no due reset
   which is what a reset is for. An account has at most one schedule, so its release
   sends at most one, under the usual spacing of the Provider.
 
+#### Holds in the ledger
+
+`store/account_controls/ledger.rs` serves the holds, the fences owed to Machines and
+the restores dealt with from `core_holds_*`. Nothing can move them there: the format is
+provisional, only tests move them, and no start looks for them yet. The registry of the
+accounts is not a part of this.
+
+- The recorded answers of the main Store (`hold_gate_tests.json`,
+  `hold_reader_tests.json`) and its contracts are the same from the ledger, except for
+  the readers of point 2 below, which are closed.
+- A move holds the place of the holds alone. A refusal that arrives waits, and is
+  stored where the move left the others. Another process gets an error from the mark
+  on, so its Machine keeps the event.
+- The ledger decides where they are. If it is missing, older, damaged or not
+  readable, every read and write fails, and each gate takes that for a hold. Unlike
+  for other new domains, a host without the floor is no exception.
+- A transaction of another domain that reads the old rows reads the mark first. From
+  the mark on it finds every account held.
+
+Before a release can move them:
+
+1. A start looks for them before the controls load, and gives them the open Home before
+   the check after a restore.
+2. Four readers ask the ledger instead of being closed: `child_capacity.rs` (child
+   agents and workflows), `background_commands/queries.rs`, and the promotion of a
+   native sign-in in `portable/sign_in.rs`, which reads twice. They take the place
+   before their transaction, as the usage reading does with `hold_on`. The first two
+   decide and commit in the main Store, so a hold may not be stored between the two:
+   its writer has to wait for them.
+3. `accounts.hold_after_restore` is on. If the main Store is put back to before the move
+   and the ledger is gone as well, no mark is left, and only this holds the accounts.
+4. The lease of a running workflow (`workflows/reconcile.rs`) is renewed when the hold
+   cannot be read. That is so today, sends nothing by itself, and is not changed here.
+
 #### Moving auth
 
 Agreed by the owner on 2026-12-24, see the answers below. There is no switch yet. The rows go
