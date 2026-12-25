@@ -24,6 +24,7 @@ use crate::session_rows::Gate as SessionGate;
 use crate::store::fixtures::leave_one_connection;
 use crate::store::preferences::faults::{KILL_AT, failing_at};
 
+mod held;
 mod prompts;
 mod widgets;
 
