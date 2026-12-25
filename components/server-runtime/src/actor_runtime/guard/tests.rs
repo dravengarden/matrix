@@ -485,7 +485,7 @@ async fn an_alarm_lies_ready_until_the_host_says_that_it_is_stored() {
     teller.pass(now).await;
     assert_eq!(home.owed().len(), 1);
 
-    files.store(&[begun.clone()]);
+    files.store(std::slice::from_ref(&begun));
     teller.pass(now).await;
     teller.pass(now).await;
     marked(&mut teller, now).await;
@@ -500,7 +500,7 @@ async fn an_alarm_lies_ready_until_the_host_says_that_it_is_stored() {
     // A restart: the end comes with the same incident.
     let mut teller = files.teller(&home);
     teller.pass(now).await;
-    assert_eq!(files.incidents(), [resolved.clone()]);
+    assert_eq!(files.incidents(), std::slice::from_ref(&resolved));
     files.store(&[resolved]);
     teller.pass(now).await;
     teller.pass(now).await;
