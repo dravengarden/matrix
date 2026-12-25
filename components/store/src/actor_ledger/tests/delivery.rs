@@ -111,7 +111,7 @@ fn deliveries_wait_park_and_resolve() -> Result<()> {
     assert_eq!(first.len(), 1, "one entry per actor");
     home.delivery_failed(first[0].id, 1, 100, false, "busy")?;
     assert_eq!(home.due_deliveries(5, 10)?[0].payload, b"2");
-    assert_eq!(home.next_delivery_at()?, Some(0));
+    assert_eq!(home.next_delivery_after(Recipients::All, -1)?, Some(0));
     home.delivery_failed(first[0].id, 2, 0, true, &"x".repeat(900))?;
     let parked = home.parked_deliveries(10)?;
     assert_eq!((parked.len(), parked[0].attempts), (1, 2));

@@ -32,7 +32,7 @@ use super::{
     machine::Machine,
 };
 use crate::{
-    actor_ledger::EffectOutcome,
+    actor_ledger::{CoreMessage, CoreTx, EffectOutcome, WriteClass},
     actor_runtime::{
         ACCOUNT_REFUSED, EffectHandler, EffectHandlers, EffectReply, EffectRequest, PASSES, Turn,
         tests::{Backend, Executor, Host, open, request},
@@ -275,6 +275,48 @@ async fn a_prompt_of_the_actor_leaves_once_by_the_dispatchers_way() {
     assert_eq!(sent.len(), 1);
     assert_eq!((sent[0].id.as_str(), sent[0].text.as_str()), ("a", "a"));
     actors.end(End::Release).await;
+}
+
+/// Every place of the Packs waits for an answer that never comes. The prompt
+/// leaves once and its receipt arrives, before a crash and after it.
+#[tokio::test]
+async fn packs_that_hang_neither_hold_nor_repeat_a_prompt() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = Machine::default();
+    let mut actors = Actors::start(directory.path(), &machine).await;
+    let hang = |tx: &CoreTx<'_, SessionTables>| {
+        for n in 0..40 {
+            tx.send(&CoreMessage {
+                owner_scope: "owner/session",
+                component: "default",
+                recipient: &format!("pack-{n}"),
+                payload: b"\"pause\"",
+            })?;
+        }
+        Ok(())
+    };
+    let ledger = actors.host.ledger();
+    ledger.core(WriteClass::Control, hang).await.unwrap();
+    for (nth, prompt) in ["a", "b"].into_iter().enumerate() {
+        actors.add_session(prompt).await;
+        let op = format!("client/{prompt}");
+        give(&actors.host, prompt, &op, &submit(prompt)).await;
+        assert!(
+            machine.wait_for(nth + 1).await,
+            "{}",
+            actors.hub.explain().await
+        );
+        actors.stage(prompt, Some(Stage::Delivered)).await;
+        actors.end(End::Crash).await;
+        actors = Actors::start(directory.path(), &machine).await;
+        // Neither the drain nor the client's repeat sends it again.
+        give(&actors.host, prompt, "client/again", &drain()).await;
+        give(&actors.host, prompt, "client/repeat", &submit(prompt)).await;
+    }
+    let sent = machine.settled().await;
+    let sent: Vec<_> = sent.iter().map(|prompt| prompt.id.as_str()).collect();
+    assert_eq!(sent, ["a", "b"]);
+    actors.end(End::Crash).await;
 }
 
 /// Maintenance lets the queues of this Controller's actors go on.

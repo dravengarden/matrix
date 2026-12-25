@@ -377,7 +377,7 @@ fn a_deleted_actor_is_fenced_at_once_and_cleared_in_steps() -> Result<()> {
     assert_eq!((due[0].actor.as_str(), due[0].undelivered), ("user", true));
     home.db
         .execute("DELETE FROM deliveries WHERE recipient='user'", [])?;
-    assert_eq!(home.next_delivery_at()?, None);
+    assert_eq!(home.next_delivery_after(Recipients::All, -1)?, None);
     assert!(home.due_deliveries(now_ms(), 10)?.is_empty());
 
     home.prune()?;
