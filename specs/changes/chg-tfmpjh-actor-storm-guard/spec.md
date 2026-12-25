@@ -144,7 +144,8 @@ Rules:
 6. The settlement of an effect is never refused. Rows of Core never fail because of a
    hold: a message to a held receiver is not stored, and the caller learns that and
    still owes it. No caller in production sends such messages today.
-7. Only the owner releases a held lane, by an operator command first and a button later.
+7. Only the owner releases a held lane, by an operator command. Held automatic prompts have
+   a button in the session as well.
    That fills its balance. **There is no "discard"**: a message can be the end of a
    lease, which nobody would send again.
 
@@ -237,6 +238,16 @@ counts as automatic.
 - A person's prompt passes the automatic ones that wait, and pays nothing. All present
   gates and account holds still apply to it. They are asked first and are not loosened.
 - A prompt that waits here sets no timer.
+- **The button.** The session shows held automatic prompts at its composer while something
+  is queued, and names a Claude account as one. The button asks the present route
+  `delivery-hold/release` for exactly the holds that were shown, and that route ends them
+  with the release of the operator. It takes only a person who is signed in to the app and
+  owns the session: no agent, automation, queue or device credential. A second press, also a
+  late one, changes nothing.
+- **After a release** the automatic prompts of an account leave at least 30 s apart, for an
+  hour and across restarts. Without this, all its sessions that waited would send at the same
+  moment. The pace of Claude accounts is older, stays as it is and applies too. A prompt that
+  may have arrived is not sent again.
 
 Every path that can carry a prompt, and when the limit covers it:
 
@@ -327,8 +338,9 @@ Matrix ── owed/list.json ──▶ reporter, each minute ──▶ control p
        ◀── stored/list.json ──┘         (its signed report)   (its outbox)
 ```
 
-Matrix marks the row told when the control plane says that it has **stored** the alarm. From
-then on the control plane owes it to Hermes and tries until Hermes accepts it. So Hermes has
+Matrix marks the row told when the control plane says that it has **stored** the alarm: it
+has committed it to its durable storage before it answers. From then on the control plane
+owes it to Hermes and tries until Hermes accepts it. An alarm that is owed is never dropped. So Hermes has
 it at most 90 s after the hold, while the cloud is reachable: 5 s to the file, 60 s to the
 next report, the rest for the requests. After a start of the host it is one minute more.
 Each step may be repeated, and `(incident, state)` keeps it one message. A confirmation
@@ -357,7 +369,7 @@ incident, and closes the episode in Hermes. Alarms without a hold (`attempts`,
 While nobody confirms an alarm, the hold stays in force and the row stays untold, also after
 a release. An untold row is never removed, nor one whose end is still to come. The operator
 command lists the holds and, apart from them, every alarm that is still untold. Nobody is
-reached in that time; the log says so. A display in the client is not part of this change.
+reached in that time; the log says so. In the client, only held automatic prompts are shown, see "Prompts".
 
 A second, independent task watches the writer in memory only: work that waits or runs, and
 the last successful commit. After 30 s without one its alarm is in the same file, also while
@@ -367,8 +379,15 @@ the ledger and committed that. A restart alone ends nothing. If the whole proces
 missing health check is the alarm of the control plane.
 
 An alarm has closed words, numbers and times only: no session, account, title or message.
-The control plane has the sentences. They say that the work waits until the owner releases it
-on the host of the Home, that there is no button yet, and that his own prompts still go through.
+The control plane has the sentences, one for each kind of hold:
+
+- **Automatic prompts** (`prompts`): "Open the session in Matrix and press *Let automatic
+  prompts go on*."
+- **Any other hold that waits**: it waits until the owner releases it on the host of the
+  Home.
+
+Both say that the owner's own prompts still go through. The first sentence is released
+after the button, never before it.
 
 **Slow storms.** Once an hour the same task lists each open item (notice, lease, call,
 effect) that is older than 24 h and has been tried in the last hour, and each lane that
@@ -419,10 +438,10 @@ limits, because the writer applies them.
 | Slice | Content | Before |
 | --- | --- | --- |
 | 0 | The fix of the known loop, which exists on a branch; bounded test helpers | The first move |
-| 1 | Lanes, Home and new actors; attempts; automatic prompts of session actors, with a person's prompt passing them, and no way back to the Hub while they are held; one wake for all overdue timers of a session; alarm; operator command; tests below | The first move |
+| 1 | Lanes, Home and new actors; attempts; automatic prompts of session actors, with a person's prompt passing them, and no way back to the Hub while they are held; one wake for all overdue timers of a session; alarm; operator command; button for held automatic prompts; tests below | The first move |
 | 2 | Format 14: R1, R2 and the floor | The first move |
 | 3 | Permits on every prompt path; count of start commands with its alarm; hourly report; search for livelocks of the four kinds | The mass move |
-| 4 | Declared connections, retry function, button, limit on start commands | Later, or before the first business actor in TypeScript |
+| 4 | Declared connections, retry function, an overview of all holds, limit on start commands | Later, or before the first business actor in TypeScript |
 
 **Before the first move of one idle Codex session** these must be shown, not waited for:
 
@@ -485,12 +504,11 @@ Highest use in percent of the limit:
   of them make 101 automatic prompts in an hour. In random draws, 15 such sessions never
   reach it, 20 in 1% and 25 in 74% of the draws. The limit
   stays: so many at once on one account are what it is there to stop.
-- **What the owner sees and does.** One alarm says that automatic prompts of a session or
-  an account wait, while the session still takes the owner's own prompts. An operator
-  lists the holds on the host of the Home (`GET /api/home-admission/v1/deliveries`) and
-  releases one there (`POST` with its `id` and `"action": "release"`), which fills that
-  balance again. There is no button before slice 4, and the client does not say yet why
-  the prompts wait.
+- **What the owner sees and does.** One alarm says that automatic prompts wait, and the
+  session says it too, with the reason and since when. The session still takes the owner's
+  own prompts. The owner presses *Let automatic prompts go on* there and confirms once, which
+  fills that balance again. An operator can do the same on the host of the Home (`GET` and
+  `POST /api/home-admission/v1/deliveries`), and has to for every other hold.
 - **Not in the data**: edits of drafts, inserts into the queue, repeated sends of one
   message, retries, wakes, and sessions that were purged. The load has no wakes at all.
 
@@ -522,7 +540,9 @@ Each protection has a test that fails when only that protection is taken out:
 | Limit on new actors | A chain that makes a new actor in each turn is held; an existing session is served as before |
 | Attempts | An effect whose answer is always "try again" is held after 300, outcome unknown |
 | Limit on prompts | Lanes switched off, a storm that asks for prompts: the fake Machine gets 41 in the first 5 minutes at most, also with a restart after each. A person's prompt still leaves |
-| Alarm outside the actors | All places busy, `principal:` held: the receiver has it. Nobody confirms: the hold stays, the row stays untold, and it is told once when somebody does |
+| Release by the owner only | An agent, an automation, the queue, a token of a person and another person are refused, and the hold stays. MCP refuses before it asks |
+| Spacing after a release | Three sessions of one released account: one prompt leaves, the next after 30 s, also after a restart |
+| Alarm outside the actors | All places busy, `principal:` held: the receiver has it. Nobody confirms: the hold stays, the row stays untold, and it is told once when somebody does. The control plane ends right after it stored the alarm: Hermes still gets it, once |
 | Format 14 | A release that reads 13 refuses a ledger in which a session has moved |
 
 ### Not covered
@@ -580,15 +600,18 @@ are counted too, or before every lane that can cause them waits for the owner.
 
 ### ADDED req-st0rm4: The owner hears of a hold
 
-Every hold MUST be handed to Hermes in at most 90 s while the cloud is reachable, without
-an actor, an effect or the notification domain. It MUST count as told only when the control
-plane has stored it, which then owes it to Hermes until Hermes accepts it. While neither
+Hermes MUST have every hold in at most 90 s while the cloud is reachable, without
+an actor, an effect or the notification domain. It MUST count as told only when the control plane has
+stored it, that is, has committed it to its durable storage before it answers. The control
+plane then owes it to Hermes until Hermes accepts it, and an alarm that is owed MUST never be
+dropped, also not by a crash after it was stored. Hermes then has it once. While neither
 can be reached, the hold MUST stay in force, and the alarm MUST be kept, tried again with
 delays until it is accepted, and listed by the operator command. The end
 of a hold MUST be told too, and only a release or a balance that recovered ends one. The alarm
 contains no message text.
 
-- Verified-by: manual:Slice 1 names the alarm test here.
+- Verified-by: manual:Slice 1 names the alarm test here, and the test of the control plane
+  that a crash after "stored" still delivers the alarm, once.
 
 ### ADDED req-st0rm5: Loops are searched for before production
 
