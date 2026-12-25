@@ -20,7 +20,7 @@ use crate::{
     actor_runtime::ActorPackExecutor,
     core::ActorFacts,
     matrix_session_rules::{
-        session::{Ask, HeldDraft, New, Text as Given},
+        session::{Ask, CHANGE, HeldDraft, New, Text as Given},
         transfer::{Answer as Said, Reason, Record},
     },
     server::{
@@ -39,7 +39,7 @@ const TRIES: u32 = 60;
 /// What the rows say before the session answers.
 #[derive(Default)]
 pub struct Known {
-    record: Option<String>,
+    pub(super) record: Option<String>,
     same_text: bool,
 }
 
@@ -116,7 +116,7 @@ struct Way<'a> {
 }
 
 impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Commands<B, E> {
-    fn decides(&self, session: &str, rule: Rule, text: Option<Text>) -> Command {
+    pub(super) fn decides(&self, session: &str, rule: Rule, text: Option<Text>) -> Command {
         let ActorFacts {
             open,
             unread,
@@ -133,12 +133,12 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Commands<B, E> {
         }
     }
 
-    fn state(&self, session: &str) -> Result<State> {
+    pub(super) fn state(&self, session: &str) -> Result<State> {
         let actor = format!("{PREFIX}{session}");
         load(self.host.actor_state(&actor, &self.scope)?)
     }
 
-    fn has(&self, session: &str) -> Result<bool> {
+    pub(super) fn has(&self, session: &str) -> Result<bool> {
         let read = |db: &_| rows::generation(db, session);
         Ok(self.host.ledger().read(read)?.is_some())
     }
@@ -170,7 +170,12 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Commands<B, E> {
         record.transpose().context(Unreadable)
     }
 
-    async fn asks(&self, session: &str, transfer: &str, ask: Ask) -> Result<Option<Record>> {
+    pub(super) async fn asks(
+        &self,
+        session: &str,
+        transfer: &str,
+        ask: Ask,
+    ) -> Result<Option<Record>> {
         self.transferred(Transfer {
             session: session.to_owned(),
             id: transfer.to_owned(),
@@ -318,7 +323,7 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Commands<B, E> {
         Ok(())
     }
 
-    fn open_in(&self, session: &str) -> Result<Vec<String>> {
+    pub(super) fn open_in(&self, session: &str) -> Result<Vec<String>> {
         let read = |db: &_| rows::open_transfers(db, session);
         let open = self.host.ledger().read(read)?;
         Ok(open.into_iter().map(|(transfer, _)| transfer).collect())
@@ -326,10 +331,13 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Commands<B, E> {
 
     /// The open transfers of the library, by session.
     pub(super) fn open(&self) -> Result<Vec<(String, String)>> {
+        self.open_of(|transfer| !transfer.starts_with(MOVE) && !transfer.starts_with(CHANGE))
+    }
+
+    pub(super) fn open_of(&self, of: impl Fn(&str) -> bool) -> Result<Vec<(String, String)>> {
         let mut open = Vec::new();
         for (session, _) in self.host.ledger().read(rows::owned)? {
-            let of_library = |transfer: &String| !transfer.starts_with(MOVE);
-            let transfers = self.open_in(&session)?.into_iter().filter(of_library);
+            let transfers = self.open_in(&session)?.into_iter().filter(|it| of(it));
             open.extend(transfers.map(|transfer| (session.clone(), transfer)));
         }
         Ok(open)

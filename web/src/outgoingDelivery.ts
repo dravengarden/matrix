@@ -22,6 +22,7 @@ export type OutgoingSession = Pick<
   | "machine_id"
   | "resource_wait"
   | "resource_wait_kind"
+  | "resource_wait_action"
   | "history_unavailable"
 >;
 
@@ -114,6 +115,8 @@ export type OutgoingWaitTone = "progress" | "waiting" | "turn";
 export interface OutgoingWait {
   label: string;
   tone: OutgoingWaitTone;
+  /** Nothing but a reload of the session helps, and only a person starts it. */
+  reload?: boolean;
 }
 
 /** Why an outgoing prompt has not reached the agent yet, most specific first.
@@ -130,6 +133,7 @@ export function outgoingWait(
     return {
       label: reason,
       tone: session.resource_wait_kind === "start_turn" ? "turn" : "waiting",
+      ...(session.resource_wait_action === "reload" && { reload: true }),
     };
   return session?.status === "starting"
     ? { label: "Starting the agent…", tone: "progress" }

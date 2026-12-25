@@ -14,7 +14,9 @@ use crate::{
         work,
     },
     server::{
-        actor_commands::{ActorCommand, ActorCommands, Answer, Moved, OpenLease, Transfer},
+        actor_commands::{
+            ActorCommand, ActorCommands, Answer, Changes, Moved, OpenLease, Transfer,
+        },
         managed_calls::moved_session::Desk,
     },
 };
@@ -72,6 +74,10 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Commands<B, E> {
         #[cfg(test)]
         let fault = fault.filter(|fault| *fault != Fault::Nothing);
         #[cfg(test)]
+        let step = op.rsplit('/').next().unwrap_or_default();
+        #[cfg(test)]
+        crate::store::preferences::faults::hit(&format!("before {step}"))?;
+        #[cfg(test)]
         if fault == Some(Fault::DiesBefore) {
             self.died.notify_one();
             std::future::pending::<()>().await;
@@ -82,6 +88,8 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Commands<B, E> {
             "the ledger failed"
         );
         let reply = asked(&self.host, &self.scope, session, (op, now_ms()), command).await;
+        #[cfg(test)]
+        crate::store::preferences::faults::hit(&format!("after {step}"))?;
         #[cfg(test)]
         if fault == Some(Fault::DiesAfter) {
             self.died.notify_one();
@@ -184,6 +192,10 @@ impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> Commands<B, E> {
 }
 
 impl<B: PoolBackend + 'static, E: ActorPackExecutor + 'static> ActorCommands for Commands<B, E> {
+    fn changes(self: Arc<Self>) -> Arc<dyn Changes> {
+        self
+    }
+
     fn give(&self, command: ActorCommand) -> BoxFuture<'_, Answer> {
         Box::pin(self.ask(command))
     }

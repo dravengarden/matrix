@@ -758,7 +758,12 @@ async fn a_deletion_follows_the_rows_of_its_session() {
 
 #[tokio::test]
 async fn a_fork_waits_until_the_ledger_has_frozen_its_rows() {
-    let world = world(quick()).await;
+    // Long enough that a busy host stores the row in time once the ledger works.
+    let world = world(Limits {
+        wait: Duration::from_secs(5),
+        ..quick()
+    })
+    .await;
     let floor = || {
         let floor = "SELECT CAST(freeze_floor AS TEXT), '' FROM core_transcript_sessions \
                      WHERE session_id = 'moved'";

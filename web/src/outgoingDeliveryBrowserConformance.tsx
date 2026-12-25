@@ -25,6 +25,7 @@ import { openSession, setQueueEditing, useStore } from "./store";
 import { classifySurface } from "./surface/profile";
 import { SurfaceScope } from "./surface/SurfaceProfile";
 import { Transcript } from "./Transcript";
+import { OutgoingDeliveryLineView } from "./transcript/OutgoingDeliveryLine";
 
 const PNG =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
@@ -552,6 +553,40 @@ export async function runOutgoingDeliveryBrowserConformance(): Promise<string[]>
       rows(surface, "queued")[0] === follower,
       `${surface}: the follower never remounted during wait changes`,
     );
+    const reloadButton = (): HTMLElement | undefined =>
+      [...container.querySelectorAll("button")].find(
+        (button) => button.textContent === "Reload session runtime",
+      );
+    check(!reloadButton(), `${surface}: an ordinary wait offers no reload`);
+    const sentBefore = commands.length;
+    publishSession({
+      ...session,
+      status: "exited",
+      resource_wait: "an earlier worker still runs",
+      resource_wait_action: "reload",
+    });
+    await until(() => reloadButton() !== undefined, `${surface}: refused start offers a reload`);
+    check(
+      container.textContent?.includes(
+        "An earlier worker still runs. Reload the session runtime to go on",
+      ) === true,
+      `${surface}: the row says why it waits`,
+    );
+    await homes(surface, [a], [b], "a refused start keeps its row");
+    reloadButton()!.click();
+    await until(
+      () => document.querySelector('[role="dialog"]') !== null,
+      `${surface}: the reload asks first`,
+    );
+    check(commands.length === sentBefore, `${surface}: nothing is sent before the person confirms`);
+    // Whatever made the reload unnecessary takes its question away too.
+    publishSession({ ...session, status: "running" });
+    await until(
+      () => !reloadButton() && document.querySelector('[role="dialog"]') === null,
+      `${surface}: the offer ends with the wait`,
+    );
+    results.push("A refused start says why on its row and asks before a reload");
+
     results.push("Machine, resource and Sending waits leave the follower in place");
 
     publishSession({ ...meta, paused: true });
@@ -730,6 +765,29 @@ export async function runOutgoingDeliveryBrowserConformance(): Promise<string[]>
       );
     }, "mobile: the otherwise-outgoing head recovers its pending edit and hold");
     check(editing === recovered.id, "recovered edit renewed the Hub's hold");
+    // A cancel that cannot be done is said, and can be tried again.
+    flushSync(() =>
+      root.render(
+        <BrowserProductTheme>
+          <OutgoingDeliveryLineView
+            label="Sending…"
+            tone="progress"
+            desktop={false}
+            onCancel={() => Promise.reject(new Error("The cancel was refused"))}
+          />
+          <FocusOpenNotice desktop={false} />
+        </BrowserProductTheme>,
+      ),
+    );
+    container.querySelector<HTMLButtonElement>(CANCEL)!.click();
+    await until(
+      () => document.querySelector("[role='alert']")?.textContent?.includes("refused") === true,
+      "a failed cancel reaches the person",
+    );
+    await until(
+      () => container.querySelector<HTMLButtonElement>(CANCEL)?.disabled === false,
+      "a failed cancel can be tried again",
+    );
     check(mobile.length === desktop.length, "both product surfaces exercised the same contract");
     return mobile.map((description, i) => {
       check(description === desktop[i], "surface check descriptions agree");

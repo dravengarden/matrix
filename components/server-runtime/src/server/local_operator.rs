@@ -1,7 +1,7 @@
 //! Private host transport. This router is never merged into the TCP router.
 
 use super::home_domains::{Domain, HomeDomains, Target};
-use super::session_actor::service::runs::{Request as SessionRequest, SessionMoves};
+use super::session_actor::service::runs::{Begin, Request as SessionRequest, SessionMoves};
 use super::transcript_moves::{Request as TranscriptRequest, TranscriptMoves};
 use super::*;
 use crate::local_operator::{Grant, SOCKET_NAME, directory, private_file, uid};
@@ -525,9 +525,33 @@ const NO_ACTORS: (StatusCode, &str) = (
 );
 
 async fn session_moves(Extension(moves): Extension<Sessions>) -> Response {
-    match moves {
-        Some(moves) => no_store_json(StatusCode::OK, moves.status()),
-        None => NO_ACTORS.into_response(),
+    let Some(moves) = moves else {
+        return NO_ACTORS.into_response();
+    };
+    let mut status = moves.status();
+    status["births"] = match moves.births().await {
+        Ok(births) => births,
+        Err(error) => serde_json::json!({"error": format!("{error:#}")}),
+    };
+    no_store_json(StatusCode::OK, status)
+}
+
+/// Say where new sessions of a Provider begin. Nothing else does.
+async fn begin_at_actors(
+    Extension(moves): Extension<Sessions>,
+    Extension(grant): Extension<Arc<Grant>>,
+    Json(request): Json<Begin>,
+) -> Response {
+    if !grant.current() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(of) = &moves else {
+        return NO_ACTORS.into_response();
+    };
+    tracing::info!(actor = ?grant.actor(), ?request, "local Operator says where sessions begin");
+    match of.begin_at_actors(&request).await {
+        Ok(()) => session_moves(Extension(moves)).await,
+        Err(error) => (StatusCode::CONFLICT, format!("{error:#}")).into_response(),
     }
 }
 
@@ -779,6 +803,7 @@ fn router(
         .route("/v1/session-moves", get(session_moves))
         .route("/v1/session-moves/start", post(start_session_moves))
         .route("/v1/session-moves/stop", post(stop_session_moves))
+        .route("/v1/session-moves/begin", post(begin_at_actors))
         .route("/v1/project-policies", get(projects::policies))
         .route("/v1/project-placements", get(projects::placements))
         .route(

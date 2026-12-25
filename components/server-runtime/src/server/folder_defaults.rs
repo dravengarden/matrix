@@ -292,6 +292,25 @@ pub fn preset_values(
         .ok_or_else(|| "Directory preset is unavailable in the installed agent version".into())
 }
 
+/// Save the values of the preset. `hub` has the session.
+pub(super) fn configure(
+    state: &AppState,
+    hub: &Hub,
+    session: &str,
+    configuration: BTreeMap<String, String>,
+) -> Result<(), String> {
+    let meta = hub.session_info(session).map(|info| info.meta);
+    for (key, value) in configuration {
+        if key == "model"
+            && let Some(meta) = meta.as_ref()
+        {
+            super::session_configuration::check_orchestrator_model_allowed(state, meta, &value)?;
+        }
+        hub.set_config_preference(session, key, serde_json::Value::String(value))?;
+    }
+    Ok(())
+}
+
 pub async fn apply_created(
     state: &AppState,
     principal: &ProductPrincipal,
@@ -299,16 +318,9 @@ pub async fn apply_created(
     folder: Option<&str>,
     configuration: BTreeMap<String, String>,
 ) -> Result<(), String> {
-    let meta = state.hub.session_info(session).map(|info| info.meta);
-    for (key, value) in configuration {
-        if key == "model"
-            && let Some(meta) = meta.as_ref()
-        {
-            super::session_configuration::check_orchestrator_model_allowed(state, meta, &value)?;
-        }
-        state
-            .hub
-            .set_config_preference(session, key, serde_json::Value::String(value))?;
+    // An actor began with them.
+    if !state.hub.is_actor_session(session) {
+        configure(state, &state.hub, session, configuration)?;
     }
     if let Some(folder) = folder {
         let actor = folder_actor(state, principal);

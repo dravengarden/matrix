@@ -22,6 +22,9 @@ const QUIET: Duration = Duration::from_secs(5);
 const CRASHED_REFUSAL: &str =
     "unhanded: crashed worker is draining for rollout; retry on replacement";
 
+/// The same, for a worker that is still there on another release.
+const RELEASE_REFUSAL: &str = "session subscription cannot change through worker adoption";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Delivered {
     pub(super) session: String,
@@ -112,6 +115,8 @@ struct State {
     overlapping: usize,
     /// Workers started or replaced.
     launches: usize,
+    /// Starts refused because the session still had a worker of another release.
+    refused_for_release: usize,
     /// Messages for a turn that was running.
     steered: usize,
     /// Turns the Controller asked to cancel.
@@ -549,6 +554,17 @@ impl Machine {
         self.0.lock().launches
     }
 
+    /// The worker of `session` was started on another release than the session's.
+    pub(super) fn started_on(&self, session: &str, version: &str) {
+        let mut state = self.0.lock();
+        let worker = state.workers.get_mut(session).unwrap();
+        worker.launch.as_mut().unwrap().provider_version = version.into();
+    }
+
+    pub(super) fn refused_for_release(&self) -> usize {
+        self.0.lock().refused_for_release
+    }
+
     pub(super) fn steered(&self) -> usize {
         self.0.lock().steered
     }
@@ -829,6 +845,19 @@ fn command_received(state: &mut State, command: CoreCommand) {
                     return;
                 }
                 let gone = |worker: &Worker| worker.crashed || worker.asleep;
+                let other =
+                    |launch: &StartSession| launch.provider_version != session.provider_version;
+                let old = state.workers.get(&id).filter(|worker| !gone(worker));
+                if old.is_some_and(|old| old.launch.as_ref().is_some_and(other)) {
+                    state.refused_for_release += 1;
+                    return state.send(Frame::CommandAck {
+                        busy: None,
+                        session_id: id.clone(),
+                        command_id: format!("ensure:{id}"),
+                        accepted: false,
+                        reason: Some(RELEASE_REFUSAL.into()),
+                    });
+                }
                 if state.workers.get(&id).is_none_or(gone) {
                     state.start(&id, session);
                     if fails_to_start(state, &id, format!("ensure:{id}")) {

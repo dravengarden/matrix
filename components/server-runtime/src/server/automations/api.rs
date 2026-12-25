@@ -19,7 +19,7 @@ pub use approval::{
     create_intent, get_intent, reject, resume,
 };
 
-use super::super::{AppState, AuthenticatedProductRequest};
+use super::super::{AppState, AuthenticatedProductRequest, session_births};
 use super::{
     ServicePolicy, auth, broadcast_run_seen, is_colocated_placement, now_ms,
     resolve_authoritative_placement,
@@ -953,6 +953,22 @@ pub async fn continue_run(
         .then(|| rev.runtime_machine_id.clone());
     let cwd =
         (!rev.workspace_canonical_path.is_empty()).then(|| rev.workspace_canonical_path.clone());
+    let title = format!("Continue: {}", auto.title);
+    let seed_text = format!(
+        "Continuing from Automation `{}` (run `{}` · state: `{}`)\n\nHeadline: {}\n\n{}",
+        auto.slug,
+        run.id,
+        run.state.as_str(),
+        run.headline.as_deref().unwrap_or("(none)"),
+        run.summary_md.as_deref().unwrap_or("")
+    );
+    let caller = auth_req.caller.clone();
+    // Of a session that begins at its actor. The other one gets both below.
+    let seed = session_births::Seed {
+        title: Some(title.clone()),
+        drafts: vec![session_births::draft(&session_id, &seed_text, &caller)],
+        ..Default::default()
+    };
     let new_req = super::super::NewSessionRequest {
         agent_id: None,
         agent_revision: None,
@@ -961,6 +977,7 @@ pub async fn continue_run(
         context_sources: Vec::new(),
         reserved_id: Some(session_id.clone()),
         retained_auth_generation: None,
+        seed,
         provider: rev.provider_id.clone(),
         provider_account_id: account_id,
         folder_id: None,
@@ -974,7 +991,6 @@ pub async fn continue_run(
         system: false,
         initial_prompt: None,
     };
-    let caller = auth_req.caller.clone();
     let create_res = super::super::session_api::api_new_session(
         State(Arc::clone(&state)),
         Extension(auth_req),
@@ -989,20 +1005,13 @@ pub async fn continue_run(
             .unwrap_or_else(|_| "Failed to create continuation session".to_owned());
         return json_error(status, "continue_session_failed", detail);
     }
-    state
-        .hub
-        .rename_session(&session_id, format!("Continue: {}", auto.title));
-    let seed_text = format!(
-        "Continuing from Automation `{}` (run `{}` · state: `{}`)\n\nHeadline: {}\n\n{}",
-        auto.slug,
-        run.id,
-        run.state.as_str(),
-        run.headline.as_deref().unwrap_or("(none)"),
-        run.summary_md.as_deref().unwrap_or("")
-    );
-    state
-        .hub
-        .add_draft(&session_id, seed_text, Vec::new(), None, &caller);
+    if let Err(error) = session_births::begun(&state.hub, &session_id).await {
+        return json_error(StatusCode::CONFLICT, "continue_session_failed", error);
+    }
+    if !state.hub.is_actor_session(&session_id) {
+        state.hub.rename_session(&session_id, title);
+        (state.hub).add_draft(&session_id, seed_text, Vec::new(), None, &caller);
+    }
     Json(json!({
         "session_id": session_id,
         "url": format!("/?session={session_id}"),

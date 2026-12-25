@@ -1432,3 +1432,86 @@ fn a_prompt_that_the_hub_sent_before_becomes_a_draft_once() {
     let supervised = decide(&state, take("hub/3", Kind::Supervised)).unwrap();
     assert!(supervised.state.drafts.is_empty());
 }
+
+/// A session that failed, with a due draft of a timer whose one start is used.
+fn one_start_is_used(status: Command) -> State {
+    let identity = Identity {
+        counts_restarts: true,
+        timer_prefix: "__sched__".into(),
+        ..Identity::default()
+    };
+    let mut state = State::new(identity, Status::Running);
+    let crashed = Command::StatusChanged {
+        to: Status::Crashed,
+        reason: stop::Reason::Other,
+        by_restart: false,
+    };
+    let scheduled = Command::ScheduleDraft {
+        id: None,
+        new: new("timer"),
+        at_ms: 500,
+        delivery: Delivery::Queue,
+        by: Origin::Owner,
+    };
+    let due = Command::DraftDue {
+        id: "timer".into(),
+        at_ms: Some(500),
+    };
+    for command in [scheduled, crashed, status, due] {
+        state = decide(&state, command).unwrap().state;
+    }
+    assert!(state.restart.is_some() && state.sent.is_some());
+    state
+}
+
+fn failed() -> Command {
+    Command::Pause { on: false }
+}
+
+/// All of the owner's drafts go ahead of the automatic prompt, not only the first.
+#[test]
+fn drafts_that_are_sent_together_stay_together_before_an_automatic_prompt() {
+    let mut state = one_start_is_used(failed());
+    let draft = |id: &str| Command::AddDraft {
+        new: new(id),
+        by: Origin::Owner,
+    };
+    let returned = Command::Returned {
+        epoch: 1,
+        keeps_request: false,
+        passes: false,
+        reason: None,
+    };
+    let pause = Command::Pause { on: true };
+    let all = Command::SendAllDrafts { by: Origin::Owner };
+    for command in [draft("a"), draft("b"), returned, pause, all] {
+        state = decide(&state, command).unwrap().state;
+    }
+    let queue: Vec<_> = state.queue.iter().map(|item| item.id.as_str()).collect();
+    assert_eq!(queue, ["a", "b", "timer"]);
+    assert_eq!(state.restart, None);
+}
+
+/// From then on a person decides, as if more than a restart had interrupted it.
+#[test]
+fn a_session_whose_automatic_prompts_wait_was_not_only_cut_off() {
+    let state = one_start_is_used(Command::StatusChanged {
+        to: Status::Interrupted,
+        reason: stop::Reason::Other,
+        by_restart: true,
+    });
+    assert!(state.cut_off());
+    let arm = Command::ArmWakeup {
+        id: "wakeup".into(),
+        at_ms: 900,
+    };
+    let due = Command::WakeupDue {
+        id: "wakeup".into(),
+        at_ms: 900,
+        cmid: "__wake__s-900".into(),
+    };
+    let state = decide(&state, arm).unwrap().state;
+    let waits = decide(&state, due).unwrap();
+    assert!(waits.events.contains(&Event::AutomaticPromptsWait));
+    assert!(!waits.state.cut_off());
+}
