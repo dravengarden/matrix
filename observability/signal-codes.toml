@@ -134,6 +134,15 @@ ui_domains = ["transcript", "richtext", "draft", "queue", "delivery", "network",
 "uncached_input_tokens" = "cowboy.usage.uncached_input_tokens"
 "unsaved" = "cowboy.unsaved"
 
+[codes."actor.work_held"]
+level = "error"
+channel = "tracing"
+owner = "components/server-runtime/src/actor_runtime/guard.rs"
+disposition = "fix"
+description = "work of an actor was stopped and waits for the owner"
+fingerprint = ["reason", "operation"]
+fields = { "reason" = "scalar", "operation" = "scalar", "session_id" = "scalar", "count" = "scalar", "pending" = "scalar", "age_ms" = "scalar" }
+
 [codes."browser.adopt.network_replaced"]
 level = "warning"
 channel = "tracing"
