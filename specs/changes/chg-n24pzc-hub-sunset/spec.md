@@ -4379,6 +4379,91 @@ Built for commands:
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/commands.rs::a_deletion_leaves_the_commands_of_a_restored_session`
 - Verified-by: `test:components/server-runtime/src/server/background_commands/leased/tests.rs::nobody_starts_or_tells_anything_while_every_session_is_held`
 
+**Calls.** The order was decided by the coordinator on 2026-12-25. The steps are those
+of the table above, with these differences.
+
+- **Who holds.** The parent has the lease as owner. A new child belongs to the Hub, and
+  its open call keeps it there. Afterwards it is an ordinary session, and may move. If it
+  has moved and the parent continues it, it has a lease as participant, also when the
+  parent is in the Hub.
+- **Start.** The lease, the row `queued`, `Keep`. The runner gives `Keep` again before it
+  claims the call, so a crash between two steps is found there. If a lease is over, the
+  call ends with `parent_unavailable`, and no child starts. While nobody has one of the
+  two sessions, or it does not answer, the call waits. It can be cancelled then.
+- **End.** The call and the row of its notice are one commit, as today. Then the session
+  gets `Tell`, which ends the lease. Without a notice it gets `End`. The child's lease
+  ends too. The recovery of the Hub skips such a session.
+- **A result that was read** takes the notice back, as for commands.
+- **A deletion for good** cancels the calls that the session began, and takes their
+  notices back. A call that has started ends first, and the next round does the rest.
+
+| An approval | Where | A crash after it |
+| --- | --- | --- |
+| 1. The row `waiting`, without a lease. The mark must say `moved` | Main Store | The start shows it again |
+| 2. A person decides | Main Store, one commit | As today. A refusal and the row of its notice are one commit |
+| 3. The launch: every check of a new call, then the lease | Ledger | There is no call. The launch is tried again under the same request ID |
+| 4. The row of the call. The same transaction asks whether the approval still stands, for this request | Main Store | The next try finds the call, and settles the approval |
+| 5. The approval is `dispatched` | Main Store | Repeated |
+| 6. `Tell` of a refusal or a failed launch, without a lease | Ledger | Repeated under its ID |
+
+- **An approval blocks a move**, both ways, while it waits or its launch does. The reason
+  that `session-moves` shows is `pending_approval`, so a person can answer or cancel it.
+  Nobody cancels one, or lets it run out, so that a session can move. The way back looks
+  once more after the mark says `moving`, because no approval gets in after that.
+- **An approval alone starts nothing.** The launch goes the way of every new call: the
+  account and its state, the agent policy, the limits of the turn and of the account, the
+  readiness of the target. What refuses a call there ends the launch with that reason, and
+  the agent is told. What makes it wait there, makes the launch wait. The prompt of the
+  child then waits for holds and for the spacing of starts like every prompt of the Hub.
+- **A waiting launch** is a row, so it survives a restart. Its owner sees it in the place
+  of the question, and can cancel it. Cancelling and the row of the call are two
+  transactions of one database, so only one of them happens. A session that is held or
+  moves makes the launch wait. It is neither lost nor failed.
+- **At most one start.** The request ID admits one call, and only one runner claims it. A
+  call whose child may have its prompt already never gets a second one.
+- **A deletion for good** goes as in the Hub, which refuses the Trash while an approval is
+  open, and deletes the session for good all the same when somebody asks for that. The
+  approvals are taken back first, in a step of their own. From then on none of them starts
+  a call: an answer comes too late, and a launch finds that its approval does not stand
+  any more. A call that was faster has its lease and is cancelled next. After a crash
+  between this step and the deletion, the session is still there without those approvals,
+  and the deletion can be asked for again. So a notice in the transcript comes before that
+  step, stored, which a person then finds. The agent is not told, and nothing is sent to
+  it: it can ask again. No move, and no way into the Trash, takes an
+  approval back.
+- **Who may approve:** a person, through the request that the approval prompt sends. No
+  message of an actor, a Pack or an agent decides one.
+
+Built for calls, with the approvals in the main Store and in the ledger. In the ledger the
+commit of the call looks at the approval, and the commit of a withdrawal by a person looks
+for the call.
+
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/leased/tests.rs::a_call_starts_with_a_lease_and_its_end_is_told_once`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/leased/tests.rs::a_crash_at_any_step_of_an_admission_starts_a_call_at_most_once`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/leased/tests.rs::a_crash_while_the_end_of_a_call_is_told_tells_it_once`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/leased/tests.rs::a_call_waits_while_its_session_is_held_or_moves`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/leased/tests.rs::no_call_starts_while_every_session_is_held`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/leased/tests.rs::a_queued_call_without_its_lease_fails_and_does_not_start`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/leased/tests.rs::a_result_that_was_read_takes_the_notice_of_the_call_back`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/leased/tests.rs::a_child_with_an_actor_grants_a_lease_of_its_own`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/leased/tests.rs::a_call_of_the_hub_has_no_lease_and_takes_the_ordinary_way`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/leased/tests.rs::a_deletion_cancels_the_calls_and_drops_their_notices`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/approval/waiting_launch/tests.rs::an_approved_launch_waits_for_its_session_and_starts_once`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/approval/waiting_launch/tests.rs::a_launch_that_was_recorded_is_not_repeated`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/approval/waiting_launch/tests.rs::a_person_can_take_a_waiting_launch_back_and_nothing_else`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/approval/waiting_launch/tests.rs::a_declined_call_is_told_once_by_the_actor`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/approval/waiting_launch/tests.rs::only_a_person_approves`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/approval/waiting_launch/tests.rs::nothing_but_the_answer_of_a_person_decides`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/approval/waiting_launch/tests.rs::a_deletion_takes_the_approvals_back_first`
+- Verified-by: `test:components/server-runtime/src/server/managed_calls/approval/waiting_launch/tests.rs::a_crash_after_the_approvals_were_taken_back_starts_no_call`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/calls.rs::a_deletion_for_good_takes_the_approvals_of_the_session_with_it`
+- Verified-by: `test:components/store/src/store/managed_calls/approvals/launch_tests.rs::a_launch_and_its_withdrawal_exclude_each_other`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/calls/approvals.rs::a_launch_in_the_ledger_and_its_withdrawal_exclude_each_other`
+- Verified-by: `test:components/server-runtime/src/actor_runtime/tests/notices/calls/approvals.rs::moved_approvals_answer_as_they_did`
+- Verified-by: `test:components/server-runtime/src/server/session_actor/import/tests.rs::a_session_with_a_pending_approval_stays_on_either_side`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/actor/approved_calls.rs::approved_calls_start_one_by_one_after_a_hold`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/calls.rs::a_session_goes_home_and_back_between_two_calls`
+
 **The format `WORK` after that.** Decided by the coordinator on 2026-12-24: notices,
 watches, tasks, calls and workflows are one format, because the end of a work and its
 notice are one commit, so no ledger may have only some of them. Until the constants
@@ -4389,6 +4474,10 @@ are changed, the code has five names for it, `NOTICES` to `WORKFLOWS`.
   new work asks the actor of its session for a lease, so a session of the Hub could
   begin nothing any more.
 - It refuses when only some of the five are in the ledger.
+- **Condition of this writer: with approvals in the ledger a waiting launch can be
+  cancelled, and a deletion for good takes the approvals back.** Built, as two steps of
+  the actor of the approvals. Each step and the row of the call exclude each other, and
+  the agent hears once of what a person took back.
 - **The way back is not built.** It is one for all five, an export into the main Store,
   and has to be decided before this format is written.
 

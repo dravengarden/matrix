@@ -32,7 +32,8 @@ export interface CallApprovalItem {
 export interface CallApproval {
   schema: 1;
   caller: string;
-  reason: "calls_disabled" | "policy_denied" | "preset_approval_required";
+  /** `launch_waiting`: approved already, and the call waits for its session. */
+  reason: "calls_disabled" | "policy_denied" | "preset_approval_required" | "launch_waiting";
   requests: number;
   agents: string[];
   items: CallApprovalItem[];
@@ -43,8 +44,10 @@ export interface CallApproval {
   ttl_ms: number;
 }
 
-/** Decisions offered for this prompt: restricted presets are one-shot only. */
+/** Decisions offered for this prompt: restricted presets are one-shot only, and an
+ * approved call that waits can only be taken back. */
 export function callApprovalDecisions(approval: CallApproval): readonly CallApprovalDecision[] {
+  if (approval.reason === "launch_waiting") return ["decline"];
   return approval.reason === "preset_approval_required"
     ? ["once", "decline"]
     : ["once", "session", "decline"];
@@ -192,6 +195,10 @@ export function useCallApproval(sessionId: string): CallApproval | null {
 export function callApprovalTitle(approval: CallApproval): string {
   const caller = agentLabel(approval.caller);
   const agents = approval.agents.map(agentLabel);
+  if (approval.reason === "launch_waiting") {
+    const calls = approval.requests === 1 ? "approved call" : "approved calls";
+    return `${approval.requests} ${calls} of ${caller} waiting to start`;
+  }
   if (approval.requests === 1) {
     const preset =
       approval.reason === "preset_approval_required"
@@ -206,6 +213,9 @@ export function callApprovalTitle(approval: CallApproval): string {
 }
 
 export function callApprovalReason(approval: CallApproval): string {
+  if (approval.reason === "launch_waiting") {
+    return "The session is busy or on its way. The call starts by itself once it can.";
+  }
   if (approval.reason === "calls_disabled") {
     return "Agent calls are off for this session.";
   }
