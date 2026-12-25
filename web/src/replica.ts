@@ -6,6 +6,7 @@
 import { isUiTelemetryBusy } from "./uiTelemetry";
 import { lastContextClearSeq } from "./canonicalTimeline.ts";
 import { projectConfigOptions } from "./configOptionProjection";
+import { splitsMessage } from "./streamFold.ts";
 import type { NativeDeliveryReceipt } from "./nativeDeliveryState";
 import type {
   ConfigOption,
@@ -114,6 +115,7 @@ export function decodeReplicaTail(value: unknown): ReplicaTail | null {
     previous = row.seq;
     events.push(row as unknown as Envelope);
   }
+  if (splitsMessage(events)) return null;
   const configOptions = Array.isArray(value.configOptions)
     ? projectConfigOptions(value.configOptions)
     : undefined;

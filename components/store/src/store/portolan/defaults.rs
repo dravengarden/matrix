@@ -15,6 +15,22 @@ pub struct Defaults<'a> {
     pub expected: [i64; 3],
     pub values: [Value; 3],
 }
+impl Defaults<'_> {
+    fn check_writer(&self, guard: &super::Admission, legacy: bool) -> Result<()> {
+        ensure!(
+            (guard.enabled || (legacy && self.commit.is_none()))
+                && !self.owner.is_empty()
+                && !self.agent.is_empty(),
+            "inactive defaults writer"
+        );
+        ensure!(
+            !guard.enabled || guard.defaults_owner.as_deref() == Some(self.owner),
+            "defaults owner mismatch"
+        );
+        Ok(())
+    }
+}
+
 pub fn keys(agent: &str) -> [String; 3] {
     [
         AGENT_TOOLS_PREFIX,
@@ -103,16 +119,7 @@ impl Store {
         if let Some(reader) = legacy {
             RESOLVER.get_or_init(|| reader);
         }
-        ensure!(
-            (guard.enabled || (legacy.is_some() && edit.commit.is_none()))
-                && !edit.owner.is_empty()
-                && !edit.agent.is_empty(),
-            "inactive defaults writer"
-        );
-        ensure!(
-            !guard.enabled || guard.defaults_owner.as_deref() == Some(edit.owner),
-            "defaults owner mismatch"
-        );
+        edit.check_writer(&guard, legacy.is_some())?;
         let after = resolve(
             effective(edit.agent, std::array::from_fn(|_| Value::Null))?,
             edit.values.clone(),
@@ -124,7 +131,13 @@ impl Store {
         let shadow = catalog.home().is_none();
         macro_rules! persist {
             ($db:expr,$sql:literal,$timestamp:expr) => {{
-                let mut tx = sql::begin(&$db.pool).await?;
+                // Only a separate sign-in file can make the three keyed reads
+                // precede a wait for another database.
+                let confirmed = edit.commit.and_then(|c| c.confirmation).is_some();
+                let reserve = !confirmed || self.confirmation_reads_main();
+                let mut tx = $db
+                    .portolan_tx("portolan::persist_defaults", reserve)
+                    .await?;
                 let mut previous = [Value::Null, Value::Null, Value::Null];
                 for (slot, key) in previous.iter_mut().zip(&keys) {
                     *slot = sql::query_scalar("SELECT value FROM settings WHERE key=$1")
