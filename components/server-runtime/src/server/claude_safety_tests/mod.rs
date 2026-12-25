@@ -11,6 +11,7 @@ mod automation;
 mod broken;
 mod cases;
 mod cleared;
+mod crash_loop;
 mod hub;
 mod interrupt;
 mod interrupted;

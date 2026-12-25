@@ -873,10 +873,10 @@ fn check_sync_dispatch_gates_locked(
     {
         return SyncSendOutcome::WakeForAgent(state.supervisor.wake_for_queued_prompt(session_id));
     }
-    // The account gate ran before the asynchronous recovery above; an
-    // uncertain effect, signal or block that arrived meanwhile parks the
-    // prompt here, with nothing awaited between this check and the send.
-    if let Some(wait) = provider_accounts::controls::handoff_refusal(&state.accounts, session_id) {
+    // The account gate ran before the asynchronous recovery above; what arrived
+    // meanwhile parks the prompt here. Nothing is awaited from here to the send.
+    let refusal = provider_accounts::controls::handoff_refusal;
+    if let Some(wait) = refusal(&state.accounts, session_id, cmid) {
         return SyncSendOutcome::HandoffRefusal(wait);
     }
     SyncSendOutcome::Ready

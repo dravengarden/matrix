@@ -757,9 +757,11 @@ fn reserve_for_write(
         // already be with the worker and is only settled, never withheld.
         if let Some(meta) = &subject
             && !shared.attempted_sends.lock().contains(key)
-            && !super::account_gate::admits(shared, meta, command, true)
         {
-            return false;
+            if !super::account_gate::admits(shared, meta, command, true) {
+                return false;
+            }
+            super::account_gate::goes(shared, meta, command);
         }
         if matches!(
             command,

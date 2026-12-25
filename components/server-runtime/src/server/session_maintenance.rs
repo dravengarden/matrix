@@ -376,10 +376,18 @@ fn cut_off(state: &AppState, meta: &crate::core::SessionMeta) -> bool {
 /// The sessions of a released or recovering Claude account start one after
 /// another: show that this one waits for its turn and skip it. `take` takes
 /// the turn.
-fn start_waits(state: &Arc<AppState>, meta: &crate::core::SessionMeta, take: bool) -> bool {
-    let reason = provider_accounts::controls::start_wait(&state.accounts, meta, take);
+fn start_waits(
+    state: &Arc<AppState>,
+    meta: &crate::core::SessionMeta,
+    take: bool,
+    asked: &crate::core::Asked,
+) -> bool {
+    let reason = provider_accounts::controls::start_wait(&state.accounts, meta, take, asked);
     if let Some(reason) = reason {
         wait(&state.hub, &meta.id, reason);
+        if reason == wait_reason::CRASH_LOOP && state.supervisor.has_live_worker(&meta.id) {
+            state.hub.pass_unasked(&meta.id);
+        }
     }
     reason.is_some()
 }
@@ -432,17 +440,28 @@ pub fn memory_wait(state: &AppState, machine: &str) -> Option<&'static str> {
         .then_some(wait_reason::MEMORY)
 }
 
+/// The runner of a call or a workflow waits to start its child, which has no
+/// prompt yet. It shows why.
+fn child_waits(state: &Arc<AppState>, meta: &crate::core::SessionMeta, queued: usize) -> bool {
+    queued == 0
+        && (state.hub.is_managed_child(&meta.id) || state.hub.is_orchestrated_child(&meta.id))
+        && provider_accounts::controls::start_held(&state.accounts, &meta.id, false).is_some()
+}
+
 fn admit(state: &Arc<AppState>, session: &str) -> Result<Box<dyn Send>, String> {
     let info = state
         .hub
         .session_info(session)
         .ok_or("Session no longer exists")?;
     provider_accounts::controls::revival_gate(&state.accounts, &info.meta)?;
+    let blocked = |reason: &str| format!("{WAIT_PREFIX}{reason}");
+    if provider_accounts::controls::braked(&state.accounts, &info.meta) {
+        return Err(blocked(wait_reason::CRASH_LOOP));
+    }
     let machine = &info.meta.machine_id;
     if machine == "local" {
         return Ok(Box::new(()));
     }
-    let blocked = |reason: &str| format!("{WAIT_PREFIX}{reason}");
     let guard = session_reclaim::decisions(machine)
         .try_lock_owned()
         .map_err(|_| blocked(wait_reason::MAINTENANCE))?;
@@ -464,6 +483,10 @@ pub fn reload_lease(state: &Arc<AppState>, session: &str) -> Result<Box<dyn Send
         return admit(state, session);
     }
     provider_accounts::controls::revival_gate(&state.accounts, &info.meta)?;
+    // The worker that runs goes on meanwhile.
+    if provider_accounts::controls::braked(&state.accounts, &info.meta) {
+        return Err(format!("{WAIT_PREFIX}{}", wait_reason::CRASH_LOOP));
+    }
     session_reclaim::decisions(&info.meta.machine_id)
         .try_lock_owned()
         .map(|guard| Box::new(guard) as Box<dyn Send>)
@@ -527,13 +550,18 @@ fn retry_waiting_sessions(
             wait(&state.hub, &meta.id, wait_reason::STOPPED);
             continue;
         }
-        if wait_ended(&state.hub, meta, queued, retry, explicit) {
+        if child_waits(state, meta, queued) || wait_ended(&state.hub, meta, queued, retry, explicit)
+        {
             continue;
         }
         if retries_wait(meta, retry, explicit) {
             if cut_off(state, meta) {
                 provider_accounts::controls::cut_off(&state.accounts, meta);
             }
+            let asked = match actor {
+                None => state.hub.asked_head(&meta.id),
+                Some(_) => head.map_or(crate::core::Asked::Other, ActorHead::asked),
+            };
             let stays = |head: &ActorHead| {
                 !head.goes(waits)
                     || colocated_preparation::pending(&state.hub, &meta.id).is_some()
@@ -541,7 +569,7 @@ fn retry_waiting_sessions(
             };
             if retry_blocked(state, meta, explicit)
                 || head.is_some_and(stays)
-                || start_waits(state, meta, false)
+                || start_waits(state, meta, false, &asked)
             {
                 continue;
             }
@@ -562,7 +590,7 @@ fn retry_waiting_sessions(
                     continue;
                 }
             }
-            if start_waits(state, meta, true) {
+            if start_waits(state, meta, true, &asked) {
                 continue;
             }
             if let Some(head) = head {

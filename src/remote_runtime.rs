@@ -831,18 +831,6 @@ impl RemoteRuntime {
         (pending.values()).any(|command| command.session_id() == Some(session_id))
     }
 
-    #[must_use]
-    pub fn has_worker(&self, session_id: &str) -> bool {
-        self.shared
-            .workers
-            .lock()
-            .get(session_id)
-            .is_some_and(|worker| {
-                worker.has_connected_owner()
-                    && !matches!(worker.state, WorkerState::Exited | WorkerState::Crashed)
-            })
-    }
-
     /// The connected worker's actual options, never the Hub's optimistic UI
     /// projection. A selected preset is not evidence that the native runtime
     /// applied it, and retained snapshots cannot admit a new managed prompt.
@@ -2278,7 +2266,8 @@ async fn account_admits(
         return Ok(true);
     };
     if shared.attempted_sends.lock().contains(key)
-        || account_gate::admits(shared, &meta, command, false)
+        || (!account_gate::brakes(shared, &meta, command)
+            && account_gate::admits(shared, &meta, command, false))
     {
         return Ok(true);
     }

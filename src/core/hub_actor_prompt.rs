@@ -241,6 +241,12 @@ impl Hub {
         Ok((request, wait))
     }
 
+    /// Whether an actor sends the prompt `cmid`, which is on its way.
+    pub(in crate::core) fn actor_carries(&self, session_id: &str, cmid: &str) -> bool {
+        let travelling = self.inner.actor_prompts.lock();
+        (travelling.get(session_id)).is_some_and(|prompt| prompt.cmid == cmid)
+    }
+
     /// The Machine is back. As [`Self::wake_queued_call_notice`] for the Hub's own: a
     /// notice at the head of an actor's queue may start the worker again that ended as it
     /// should, also when it was refused before. The actor decides.
