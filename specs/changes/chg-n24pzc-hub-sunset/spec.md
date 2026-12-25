@@ -1490,6 +1490,14 @@ which that release does not read, and its start ignores newer migrations. The ne
 release that knows plans finishes the session. Step 0 keeps out every release that does
 not know the marks.
 
+Rehearsed on 2026-12-25 with batch 46 (`9b0d020f0`) as the older release, over a real
+start with a fake Machine, for a birth that stopped after step 1a, 1b and 4. It started
+three times on each, with actors, without them, and with them again. The session was
+held with the reason, and visible if it was registered. Trash, delete, purge and
+retention left the plan, the mark and the row as they were, nothing was sent for it,
+and another session worked. The new release then finished the two registered births and removed
+the third.
+
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/births.rs::an_interrupted_creation_ends_at_the_actor_and_sends_nothing`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/births.rs::a_session_that_was_never_registered_leaves_nothing`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/births.rs::a_creation_that_cannot_be_finished_stays_held_and_visible`
