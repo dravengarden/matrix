@@ -12,7 +12,8 @@ use tokio::{sync::RwLockWriteGuard, task::spawn_blocking};
 #[cfg(any(test, feature = "test-support"))]
 use super::faults;
 use super::{
-    Condition, Domain, MARKS, MOVED, MOVING, Source, StorageBackend, Store, Together, has, sql,
+    Condition, DROP_MARK, Domain, MARKS, MOVED, MOVING, PUT_MARK, Source, StorageBackend, Store,
+    Together, has, sql,
 };
 use crate::{
     actor_ledger::{CoreTx, Ledger, WriteClass},
@@ -173,14 +174,11 @@ impl Store {
             .execute(&mut *tx)
             .await?;
         for name in names {
-            sql::query(
-                "DELETE FROM agent_api_operations \
-                 WHERE owner_user_id=$1 AND parent_session_id='' AND operation_id=$2",
-            )
-            .bind(MARKS)
-            .bind(name)
-            .execute(&mut *tx)
-            .await?;
+            sql::query(DROP_MARK)
+                .bind(MARKS)
+                .bind(name)
+                .execute(&mut *tx)
+                .await?;
         }
         for table in tables.iter().rev() {
             remove(&mut tx, table).await?;
@@ -189,16 +187,12 @@ impl Store {
             put(&mut tx, table).await?;
         }
         for name in names {
-            sql::query(
-                "INSERT INTO agent_api_operations \
-                 (owner_user_id,parent_session_id,operation_id,request_hash,created_at_ms) \
-                 VALUES ($1,'',$2,$3,0)",
-            )
-            .bind(MARKS)
-            .bind(name)
-            .bind(MOVING)
-            .execute(&mut *tx)
-            .await?;
+            sql::query(PUT_MARK)
+                .bind(MARKS)
+                .bind(name)
+                .bind(MOVING)
+                .execute(&mut *tx)
+                .await?;
         }
         for (key, value) in sessions {
             sql::query("INSERT INTO settings (key, value) VALUES ($1, $2)")

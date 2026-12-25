@@ -33,6 +33,13 @@ pub(in crate::store) use together_back::{Back, Table, with};
 /// The reserved owner of the marks in `agent_api_operations`, one row for each
 /// domain. No user has such an ID.
 pub(in crate::store) const MARKS: &str = "matrix.moved";
+/// The owner is always `MARKS`: no receipt of an operation is written here.
+const PUT_MARK: &str = "INSERT INTO agent_api_operations \
+    (owner_user_id,parent_session_id,operation_id,request_hash,created_at_ms) \
+    VALUES ($1,'',$2,$3,0) ON CONFLICT (owner_user_id,parent_session_id,operation_id) \
+    DO UPDATE SET request_hash=excluded.request_hash";
+const DROP_MARK: &str = "DELETE FROM agent_api_operations \
+    WHERE owner_user_id=$1 AND parent_session_id='' AND operation_id=$2";
 /// The ledger tells whether the move, or the way back, has happened.
 const MOVING: &str = "moving";
 const MOVED: &str = "moved";
@@ -515,27 +522,18 @@ impl Store {
     pub(in crate::store) async fn set_mark(&self, name: &str, mark: Option<&str>) -> Result<()> {
         main!(self, db, {
             if let Some(mark) = mark {
-                sql::query(
-                    "INSERT INTO agent_api_operations \
-                     (owner_user_id,parent_session_id,operation_id,request_hash,created_at_ms) \
-                     VALUES ($1,'',$2,$3,0) ON CONFLICT \
-                     (owner_user_id,parent_session_id,operation_id) \
-                     DO UPDATE SET request_hash=excluded.request_hash",
-                )
-                .bind(MARKS)
-                .bind(name)
-                .bind(mark)
-                .execute(&db.pool)
-                .await?;
+                sql::query(PUT_MARK)
+                    .bind(MARKS)
+                    .bind(name)
+                    .bind(mark)
+                    .execute(&db.pool)
+                    .await?;
             } else {
-                sql::query(
-                    "DELETE FROM agent_api_operations \
-                     WHERE owner_user_id=$1 AND parent_session_id='' AND operation_id=$2",
-                )
-                .bind(MARKS)
-                .bind(name)
-                .execute(&db.pool)
-                .await?;
+                sql::query(DROP_MARK)
+                    .bind(MARKS)
+                    .bind(name)
+                    .execute(&db.pool)
+                    .await?;
             }
         });
         Ok(())
