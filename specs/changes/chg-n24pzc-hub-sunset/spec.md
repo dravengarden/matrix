@@ -1325,6 +1325,7 @@ back at once.
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/prompts.rs::a_prompt_with_a_record_never_leaves_by_a_start_after_a_kill`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/prompts.rs::a_prompt_that_no_frame_had_waits_in_the_queue_after_a_lost_connection`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/prompts.rs::a_prompt_whose_record_is_refused_leaves_once_after_a_restart_alike_in_the_hub`
+- Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/prompts.rs::a_prompt_returned_by_a_lost_connection_meets_a_live_worker_alike_in_the_hub`
 - Verified-by: `test:components/server-runtime/src/server/claude_safety_tests/real_start/sessions/prompts.rs::a_resume_wakes_only_a_sleeping_worker_alike_in_the_hub_and_with_an_actor`
 - Verified-by: `test:components/server-runtime/src/server/durable_dispatch_tests.rs::a_handoff_stores_its_record_and_the_queue_together_or_neither`
 - Verified-by: `test:components/store/src/store/session_fence_tests.rs::everything_that_moves_is_fenced`

@@ -456,18 +456,17 @@ fn a_prompt_returned_by_a_lost_connection_meets_a_live_worker_alike_in_the_hub()
         });
         gone(dir);
         machine.lose_launches(false);
-        machine.run_idle(MOVED, Vec::new());
+        machine.launch_late();
         let sent = process(async {
             let controller = runs(dir, &machine).await;
             let hub = controller.hub();
-            until("the worker is seen", async || {
+            until(&format!("{case}: the worker is seen"), async || {
                 let info = hub.session_info(MOVED).unwrap();
                 !matches!(info.meta.status, Status::Exited | Status::Starting)
             })
             .await;
             let sent = machine.settled().await.len();
             let waits = items(&controller)[0].len();
-            eprintln!("LIVE {case}: {sent} sent, {waits} in the queue");
             assert_eq!(sent + waits, 1, "{case} {}", controller.explain().await);
             controller.end(End::Release).await;
             sent

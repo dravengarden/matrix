@@ -96,6 +96,8 @@ struct State {
     replays: Vec<String>,
     /// Receive a launch and do nothing, as a Machine that dies over it.
     loses_launches: bool,
+    /// The last one that it lost.
+    lost_launch: Option<StartSession>,
     /// The same for the replacement of a worker.
     loses_resets: bool,
     /// When each session was asked to start a worker, also a lost one.
@@ -403,6 +405,14 @@ impl Machine {
     /// Lose (or stop losing) every launch: no worker, and no answer.
     pub(super) fn lose_launches(&self, lose: bool) {
         self.0.lock().loses_launches = lose;
+    }
+
+    /// The launch that was lost starts its worker after all, and nobody hears of it
+    /// before the next connection.
+    pub(super) fn launch_late(&self) {
+        let mut state = self.0.lock();
+        let launch = state.lost_launch.take().expect("a launch was lost");
+        state.start(&launch.session_id.clone(), launch);
     }
 
     /// Lose (or stop losing) every request to replace a worker.
@@ -723,6 +733,7 @@ fn command_received(state: &mut State, command: CoreCommand) {
                     state.asked_to_start.push((id.clone(), Instant::now()));
                 }
                 if state.loses_launches {
+                    state.lost_launch = Some(session);
                     return;
                 }
                 let gone = |worker: &Worker| worker.crashed || worker.asleep;
