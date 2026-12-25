@@ -11,7 +11,7 @@ use super::{directory, open_home, text};
 use crate::actor_ledger::Ledger;
 use crate::ledger_format::TRANSCRIPTS;
 use crate::model::Envelope;
-use crate::store::fixtures::session;
+use crate::store::fixtures::{TestPool, leave_one_connection, session};
 use crate::store::transcript_source::{ANTHROPIC, MOVABLE};
 use crate::store::transcripts::{Find, Kind, Order, Outline, Row, Transcript, Within};
 use crate::store::{RestoreTail, Store};
@@ -351,7 +351,20 @@ async fn settling_the_marks_keeps_nobody_from_the_ledger() {
     let located = old.store.locate_transcripts(home.path().to_owned());
     located.await.unwrap();
     // Opening a connection could wait for the writer below, so open them now.
-    drop(crate::store::fixtures::leave_one_connection(&old.store).await);
+    drop(leave_one_connection(&old.store).await);
+    // They return in tasks of their own. Before that a caller would open the
+    // last connection of the pool, and that one would wait for the writer.
+    let TestPool::Sqlite(main) = old.store.test_pool() else {
+        panic!("needs SQLite");
+    };
+    let returned = async {
+        while main.num_idle() < main.size() as usize {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), returned)
+        .await
+        .expect("the connections return to the pool");
     // The main Store takes no write now.
     old.db.execute_batch("BEGIN IMMEDIATE").unwrap();
     assert_eq!(old.store.ledger_connections(), (0, 0));
