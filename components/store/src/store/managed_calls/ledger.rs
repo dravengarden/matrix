@@ -105,7 +105,9 @@ impl CoreTables for CallTables {
         -- Present once this ledger, and not the main Store, has the calls.
         CREATE TABLE core_calls_moved(
             singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-            at_ms INTEGER NOT NULL
+            at_ms INTEGER NOT NULL,
+            -- Of the move that brought them, as in the mark of the main Store.
+            generation TEXT NOT NULL DEFAULT ''
         ) STRICT;
     "];
 }
@@ -553,6 +555,7 @@ fn all_approvals(db: &Connection) -> Result<Vec<Approval>> {
 
 impl Domain for CallTables {
     const FORMAT: u32 = ledger_format::WORK;
+    const REPEATS: bool = true;
     type Rows = Rows;
 
     fn place(store: &Store) -> &Place<Self> {
@@ -616,7 +619,10 @@ impl Domain for CallTables {
             let sql = "INSERT INTO core_calls_prompts VALUES(?,?)";
             tx.execute(sql, params![parent, revision])?;
         }
-        tx.execute("INSERT INTO core_calls_moved VALUES(1,?)", params![at_ms])?;
+        tx.execute(
+            "INSERT INTO core_calls_moved(singleton,at_ms) VALUES(1,?)",
+            params![at_ms],
+        )?;
         Ok(())
     }
 }

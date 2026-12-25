@@ -187,6 +187,7 @@ impl Store {
         WorkflowTables::read_main(self).await?;
         WatchTables::read_main(self).await?;
         NoticeTables::read_main(self).await?;
+        self.fence_all_deletions().await?;
         let changes = ["INSERT", "UPDATE"];
         self.fence_moved::<CallTables>(&calls::FENCED, &changes)
             .await?;
@@ -213,6 +214,18 @@ impl Store {
             .await
     }
 
+    /// See `fence_deletions`. Every table that has a row on either way.
+    async fn fence_all_deletions(&self) -> Result<()> {
+        self.fence_deletions::<CallTables>(&calls::FENCED).await?;
+        self.fence_deletions::<TaskTables>(&tasks::FENCED).await?;
+        self.fence_deletions::<WorkflowTables>(&workflows::FENCED)
+            .await?;
+        self.fence_deletions::<WatchTables>(&["peer_watches"])
+            .await?;
+        let notices = MOVES.map(|(kind, _)| kind_table(kind));
+        self.fence_deletions::<NoticeTables>(&notices).await
+    }
+
     /// Move all of it back into the main Store, while `hold` keeps this process from any
     /// work. Only if all of it is over, like the way there. The sessions stay with their
     /// actors. Nothing is sent, started or asked.
@@ -237,6 +250,8 @@ impl Store {
         ];
         let look = ledger.clone();
         tokio::task::spawn_blocking(move || look.read(super::open::nothing_in_ledger)).await??;
+        // The main Store may be one that another release prepared for the way there.
+        self.fence_all_deletions().await?;
         let last = Box::new(super::open::nothing_in_ledger);
         self.return_together(all, ledger, last).await
     }

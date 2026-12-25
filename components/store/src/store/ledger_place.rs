@@ -51,6 +51,10 @@ pub(in crate::store) type Condition = Box<dyn FnOnce(&Connection) -> Result<()> 
 /// row exactly while the ledger has it.
 pub(in crate::store) trait Domain: CoreTables + Sized {
     const FORMAT: u32;
+    /// It can go there and back again and again, so each move there has a generation.
+    /// `core_<NAME>_moved` has it as `generation`, and the mark behind a colon. A
+    /// ledger with another one than the mark is not the one of the last move.
+    const REPEATS: bool = false;
     /// All rows that move.
     type Rows: Clone + PartialEq + Send + 'static;
 
@@ -187,6 +191,7 @@ pub(in crate::store) struct Leaving<'a> {
     name: &'static str,
     place: RwLockWriteGuard<'a, Source>,
     opened: Opened,
+    repeats: bool,
     has: fn(&Connection) -> Result<bool>,
     rows: fn(&Store) -> Read<'_>,
 }
@@ -368,14 +373,39 @@ pub(in crate::store) fn open_read_only(home: &Path) -> Result<Option<Connection>
     Ok(Some(db))
 }
 
+/// What a ledger says of a domain, if a move ever prepared it.
+enum Found {
+    Empty,
+    /// With the generation of the move, if the domain has them.
+    Here(Option<String>),
+}
+
 /// What the ledger under `home` says of the domain, through the open one if there is
 /// one. `None` without a file, and like `says`.
-fn look<D: Domain>(home: &Path, ledger: Option<&Ledger>) -> Result<Option<bool>> {
-    let table = moved_table::<D>();
+fn look<D: Domain>(home: &Path, ledger: Option<&Ledger>) -> Result<Option<Found>> {
+    let found = |db: &Connection| {
+        Ok(match says(db, &moved_table(D::NAME))? {
+            None => None,
+            Some(false) => Some(Found::Empty),
+            Some(true) if D::REPEATS => Some(Found::Here(Some(generation(db, D::NAME)?))),
+            Some(true) => Some(Found::Here(None)),
+        })
+    };
     match ledger {
-        Some(ledger) => ledger.read(|db| says(db, &table)),
-        None => open_read_only(home)?.map_or(Ok(None), |db| says(&db, &table)),
+        Some(ledger) => ledger.read(found),
+        None => open_read_only(home)?.map_or(Ok(None), |db| found(&db)),
     }
+}
+
+/// The generation of the move that brought the domain here.
+fn generation(db: &Connection, name: &str) -> Result<String> {
+    let query = format!("SELECT generation FROM {}", moved_table(name));
+    Ok(db.query_row(&query, [], |row| row.get(0))?)
+}
+
+/// A mark with the generation of its move.
+fn mark_of(step: &str, generation: &str) -> String {
+    format!("{step}:{generation}")
 }
 
 /// Whether `table`, in which a move leaves its row, has one. `None` if this ledger
@@ -398,13 +428,18 @@ pub(in crate::store) fn says(db: &Connection, table: &str) -> Result<Option<bool
 pub(in crate::store) const NO_WITNESS: &str =
     "the Home ledger is gone, or another one is in its place";
 
-fn moved_table<D: Domain>() -> String {
-    format!("core_{}_moved", D::NAME)
+/// Why the rows of a domain with generations are lost, although a ledger has some.
+const ANOTHER_MOVE: &str = "the Home ledger is not the one of the last move";
+/// Why they are unavailable until the next start, which finds out where they are.
+const NOT_NOTED: &str = "a move has ended and could not be noted; the next start does that";
+
+fn moved_table(name: &str) -> String {
+    format!("core_{name}_moved")
 }
 
 /// Whether this ledger has the domain. False too if the tables are missing.
 pub(in crate::store) fn has<D: Domain>(db: &Connection) -> Result<bool> {
-    Ok(says(db, &moved_table::<D>())? == Some(true))
+    Ok(says(db, &moved_table(D::NAME))? == Some(true))
 }
 
 impl Home {
@@ -539,6 +574,63 @@ impl Store {
         Ok(())
     }
 
+    /// Mark all of them in one commit, or none.
+    async fn set_marks(&self, names: &[&str], mark: Option<&str>) -> Result<()> {
+        let StorageBackend::Sqlite(db) = &self.backend else {
+            bail!("only a SQLite Store has a ledger")
+        };
+        let mut tx = sql::immediate(&db.pool, "ledger_place::set_marks").await?;
+        for name in names {
+            let query = sql::query(if mark.is_some() { PUT_MARK } else { DROP_MARK });
+            let query = query.bind(MARKS).bind(*name);
+            match mark {
+                Some(mark) => query.bind(mark).execute(&mut *tx).await?,
+                None => query.execute(&mut *tx).await?,
+            };
+            #[cfg(any(test, feature = "test-support"))]
+            faults::hit(if mark.is_some_and(|mark| mark.starts_with(MOVING)) {
+                "between the first marks"
+            } else {
+                "between the last marks"
+            })?;
+        }
+        sql::commit(tx).await?;
+        Ok(())
+    }
+
+    /// Note how a move of them ended. If that fails, this process may use none of them:
+    /// their place here is still the one from before the move.
+    async fn note_end(&self, names: &[&str], mark: Option<&str>) -> Result<()> {
+        #[cfg(any(test, feature = "test-support"))]
+        faults::hit("before the end is noted")?;
+        self.set_marks(names, mark).await.context(NOT_NOTED)?;
+        #[cfg(any(test, feature = "test-support"))]
+        faults::hit("after the end is noted")?;
+        Ok(())
+    }
+
+    /// Refuse each deletion of a row while its domain is on its way, for as long as
+    /// both stores have the rows. The deletion of what a row belongs to is refused with
+    /// it. Once a move has ended, deletions work as always.
+    pub(in crate::store) async fn fence_deletions<D: Domain>(&self, tables: &[&str]) -> Result<()> {
+        let StorageBackend::Sqlite(db) = &self.backend else {
+            bail!("only a SQLite Store has a ledger")
+        };
+        for table in tables {
+            sql::query(&format!(
+                "CREATE TRIGGER IF NOT EXISTS {table}_moving_delete BEFORE DELETE ON {table} \
+                 WHEN EXISTS(SELECT 1 FROM agent_api_operations \
+                     WHERE owner_user_id='{MARKS}' AND parent_session_id='' \
+                     AND operation_id='{name}' AND request_hash LIKE '{MOVING}%') \
+                 BEGIN SELECT RAISE(ABORT,'{name} are moving, try again'); END",
+                name = D::NAME
+            ))
+            .execute(&db.pool)
+            .await?;
+        }
+        Ok(())
+    }
+
     /// Make the main Store refuse these changes (`INSERT`, `UPDATE`) of `tables`
     /// for as long as the mark of the domain is there. Without a mark this changes nothing.
     /// A deleted session still takes its old rows with it.
@@ -639,17 +731,27 @@ impl Store {
             }
             None => Ok(None),
         };
-        Ok(match (found, mark.as_deref(), home) {
-            (Ok(Some(true)), mark, Some(path)) => {
-                if mark != Some(MOVED) {
-                    self.set_moved_mark::<D>(Some(MOVED)).await?;
+        let known = mark.as_deref().and_then(|mark| mark.split_once(':'));
+        let step = known.map_or(mark.as_deref(), |(step, _)| Some(step));
+        Ok(match (found, step, home) {
+            // An older copy of either store. Neither has all the rows.
+            (Ok(Some(Found::Here(Some(there)))), _, Some(_))
+                if known.is_none_or(|(_, here)| here != there) =>
+            {
+                Source::Lost(ANOTHER_MOVE.into())
+            }
+            (Ok(Some(Found::Here(there))), step, Some(path)) => {
+                if step != Some(MOVED) {
+                    let mark = there.map(|there| mark_of(MOVED, &there));
+                    let mark = mark.as_deref().unwrap_or(MOVED);
+                    self.set_moved_mark::<D>(Some(mark)).await?;
                 }
                 let ledger = Arc::clone(ledger);
                 Source::Home(Arc::new(Home { path, ledger }))
             }
             // Also a new installation, which has no ledger yet.
             (Ok(_), None, _) => Source::Main,
-            (Ok(Some(false)), Some(MOVING), Some(_)) => {
+            (Ok(Some(Found::Empty)), Some(MOVING), Some(_)) => {
                 // The move ended before its commit, or the way back after it. Only
                 // the ledger of that move can say so.
                 self.set_moved_mark::<D>(None).await?;
@@ -859,6 +961,7 @@ impl Store {
             name: D::NAME,
             place,
             opened,
+            repeats: D::REPEATS,
             has: has::<D>,
             rows: rows_of::<D>,
         }))
@@ -875,7 +978,11 @@ impl Store {
         writes: &'static [u32],
         last: Option<LastLook<'_>>,
     ) -> Result<()> {
-        let failure = self.import(&all, ledger, floor, writes, last).await.err();
+        let repeats = all.iter().all(|one| one.repeats);
+        let names: Vec<_> = all.iter().map(|one| one.name).collect();
+        let generation = repeats.then(|| uuid::Uuid::new_v4().simple().to_string());
+        let import = self.import(&all, ledger, (floor, writes), last, generation.clone());
+        let failure = import.await.err();
         let looks: Vec<_> = all.iter().map(|one| one.has).collect();
         let look = ledger.clone();
         let there = spawn_blocking(move || {
@@ -886,7 +993,17 @@ impl Store {
                 Ok(there[0])
             })
         });
-        match (there.await?, failure) {
+        let there = there.await?;
+        if let (Some(generation), Ok(there)) = (&generation, &there) {
+            let mark = there.then(|| mark_of(MOVED, generation));
+            if let Err(error) = self.note_end(&names, mark.as_deref()).await {
+                for one in &mut all {
+                    *one.place = Source::Lost(NOT_NOTED.into());
+                }
+                return Err(error);
+            }
+        }
+        match (there, failure) {
             (Ok(true), failure) => {
                 if let Some(error) = failure {
                     tracing::warn!(%error, "the domains moved, but the answer was lost");
@@ -897,14 +1014,18 @@ impl Store {
                         ledger: Arc::clone(&one.opened),
                     }));
                 }
-                for one in &all {
-                    self.set_mark(one.name, Some(MOVED)).await?;
+                if !repeats {
+                    for one in &all {
+                        self.set_mark(one.name, Some(MOVED)).await?;
+                    }
                 }
                 Ok(())
             }
             (Ok(false), failure) => {
-                for one in &all {
-                    self.set_mark(one.name, None).await?;
+                if !repeats {
+                    for one in &all {
+                        self.set_mark(one.name, None).await?;
+                    }
                 }
                 Err(failure.context("the move left no trace")?)
             }
@@ -924,16 +1045,22 @@ impl Store {
         &self,
         all: &[Leaving<'_>],
         ledger: &Ledger,
-        floor: &Path,
-        writes: &'static [u32],
+        (floor, writes): (&Path, &'static [u32]),
         last: Option<LastLook<'_>>,
+        generation: Option<String>,
     ) -> Result<()> {
         #[cfg(any(test, feature = "test-support"))]
         faults::hit("before the mark")?;
+        let names: Vec<_> = all.iter().map(|one| one.name).collect();
         // All of them before the first row is read, so that no change of one
         // that is read later says something about one that was read before.
-        for one in all {
-            self.set_mark(one.name, Some(MOVING)).await?;
+        if let Some(generation) = &generation {
+            self.set_marks(&names, Some(&mark_of(MOVING, generation)))
+                .await?;
+        } else {
+            for name in &names {
+                self.set_mark(name, Some(MOVING)).await?;
+            }
         }
         #[cfg(any(test, feature = "test-support"))]
         faults::hit("after the mark")?;
@@ -953,6 +1080,12 @@ impl Store {
             .core::<Together, _>(WriteClass::Control, move |tx| {
                 rows.into_iter()
                     .try_for_each(|write| write(tx, now, &floor, writes))?;
+                if let Some(generation) = generation {
+                    for name in names {
+                        let query = format!("UPDATE {} SET generation=?", moved_table(name));
+                        tx.execute(&query, [&generation])?;
+                    }
+                }
                 condition.map_or(Ok(()), |condition| condition(tx))
             })
             .await?;

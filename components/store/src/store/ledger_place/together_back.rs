@@ -12,8 +12,8 @@ use tokio::{sync::RwLockWriteGuard, task::spawn_blocking};
 #[cfg(any(test, feature = "test-support"))]
 use super::faults;
 use super::{
-    Condition, DROP_MARK, Domain, MARKS, MOVED, MOVING, PUT_MARK, Source, StorageBackend, Store,
-    Together, has, sql,
+    Condition, DROP_MARK, Domain, MARKS, MOVED, MOVING, NOT_NOTED, PUT_MARK, Source,
+    StorageBackend, Store, Together, generation, has, mark_of, sql,
 };
 use crate::{
     actor_ledger::{CoreTx, Ledger, WriteClass},
@@ -159,7 +159,7 @@ impl Store {
     /// Write all rows into the main Store, in one commit. It has two fences around
     /// them, one for the domains and one for each session with an actor. Both are away
     /// inside this transaction only.
-    async fn write_back(&self, tables: &[Table], names: &[&str]) -> Result<()> {
+    async fn write_back(&self, tables: &[Table], names: &[&str], moving: &str) -> Result<()> {
         let StorageBackend::Sqlite(db) = &self.backend else {
             bail!("only a SQLite Store has a ledger")
         };
@@ -190,7 +190,7 @@ impl Store {
             sql::query(PUT_MARK)
                 .bind(MARKS)
                 .bind(name)
-                .bind(MOVING)
+                .bind(moving)
                 .execute(&mut *tx)
                 .await?;
         }
@@ -205,8 +205,15 @@ impl Store {
         Ok(())
     }
 
-    /// Everything until the ledger has decided. `last` is asked in its commit.
-    async fn export(&self, all: &[Returning<'_>], ledger: &Ledger, last: Condition) -> Result<()> {
+    /// Everything until the ledger has decided. `last` is asked in its commit, and
+    /// `moving` is the mark until then.
+    async fn export(
+        &self,
+        all: &[Returning<'_>],
+        ledger: &Ledger,
+        last: Condition,
+        moving: &str,
+    ) -> Result<()> {
         let reads: Vec<Read> = all.iter().map(|one| one.read).collect();
         let look = ledger.clone();
         let read = spawn_blocking(move || {
@@ -226,7 +233,7 @@ impl Store {
         let names: Vec<_> = all.iter().map(|one| one.name).collect();
         #[cfg(any(test, feature = "test-support"))]
         faults::hit("before the main commit")?;
-        self.write_back(&tables, &names).await?;
+        self.write_back(&tables, &names, moving).await?;
         #[cfg(any(test, feature = "test-support"))]
         faults::hit("after the main commit")?;
         for compare in compares {
@@ -245,14 +252,28 @@ impl Store {
         Ok(())
     }
 
-    /// Move all of them back, or none. A failure leaves every one in the ledger.
+    /// Move all of them back, or none. A failure leaves every one in the ledger. If the
+    /// main Store cannot note how it ended, nobody can use them until the next start.
     pub(in crate::store) async fn return_together(
         &self,
         mut all: Vec<Returning<'_>>,
         ledger: &Ledger,
         last: Condition,
     ) -> Result<()> {
-        let failure = self.export(&all, ledger, last).await.err();
+        let names: Vec<_> = all.iter().map(|one| one.name).collect();
+        let (look, asked) = (ledger.clone(), names.clone());
+        // The one that they came with, so that only this ledger answers for them.
+        let came = spawn_blocking(move || {
+            look.read(|db| {
+                let all = asked.iter().map(|name| generation(db, name));
+                let all = all.collect::<Result<Vec<_>>>()?;
+                ensure!(all.windows(2).all(|two| two[0] == two[1]), "half a move");
+                all.into_iter().next().context("nothing goes back")
+            })
+        });
+        let came = came.await??;
+        let moving = mark_of(MOVING, &came);
+        let failure = self.export(&all, ledger, last, &moving).await.err();
         let looks: Vec<_> = all.iter().map(|one| one.has).collect();
         let look = ledger.clone();
         let there = spawn_blocking(move || {
@@ -263,25 +284,28 @@ impl Store {
                 Ok(there[0])
             })
         });
-        match (there.await?, failure) {
+        // If the look itself breaks off, nobody knows, as with an error of the ledger.
+        let there = there.await.map_err(anyhow::Error::from).flatten();
+        if let Ok(there) = &there {
+            let mark = there.then(|| mark_of(MOVED, &came));
+            if let Err(error) = self.note_end(&names, mark.as_deref()).await {
+                for one in &mut all {
+                    *one.place = Source::Lost(NOT_NOTED.into());
+                }
+                return Err(error);
+            }
+        }
+        match (there, failure) {
             (Ok(false), failure) => {
                 if let Some(error) = failure {
                     tracing::warn!(%error, "the domains went back, but the answer was lost");
-                }
-                for one in &all {
-                    self.set_mark(one.name, None).await?;
                 }
                 for one in &mut all {
                     *one.place = Source::Main;
                 }
                 Ok(())
             }
-            (Ok(true), failure) => {
-                for one in &all {
-                    self.set_mark(one.name, Some(MOVED)).await?;
-                }
-                Err(failure.context("the domains did not leave the ledger")?)
-            }
+            (Ok(true), failure) => Err(failure.context("the domains did not leave the ledger")?),
             (Err(error), _) => {
                 for one in &mut all {
                     let home = match &*one.place {

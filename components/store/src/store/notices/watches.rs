@@ -50,7 +50,9 @@ impl CoreTables for WatchTables {
         ) STRICT;
         CREATE TABLE core_watches_moved(
             singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-            at_ms INTEGER NOT NULL
+            at_ms INTEGER NOT NULL,
+            -- Of the move that brought them, as in the mark of the main Store.
+            generation TEXT NOT NULL DEFAULT ''
         ) STRICT;
     "];
 }
@@ -330,6 +332,7 @@ impl Store {
 
 impl Domain for WatchTables {
     const FORMAT: u32 = ledger_format::WORK;
+    const REPEATS: bool = true;
     /// Each with the session that waits.
     type Rows = Vec<(String, Watch)>;
 
@@ -367,7 +370,10 @@ impl Domain for WatchTables {
         for (sender, watch) in rows {
             put(tx, sender, watch)?;
         }
-        tx.execute("INSERT INTO core_watches_moved VALUES(1,?)", [at_ms])?;
+        tx.execute(
+            "INSERT INTO core_watches_moved(singleton,at_ms) VALUES(1,?)",
+            [at_ms],
+        )?;
         Ok(())
     }
 }

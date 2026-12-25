@@ -80,7 +80,7 @@ const OVER: &str = r#"
 "#;
 
 /// Every column of every row in the main Store.
-fn dump(db: &Connection) -> Vec<(&'static str, Vec<String>)> {
+pub(super) fn dump(db: &Connection) -> Vec<(&'static str, Vec<String>)> {
     TABLES
         .into_iter()
         .map(|table| {
@@ -101,7 +101,7 @@ fn dump(db: &Connection) -> Vec<(&'static str, Vec<String>)> {
 
 impl Host {
     /// Finished work of every kind, which has just gone to the ledger.
-    async fn moved(dir: &Path) -> (Self, Vec<(&'static str, Vec<String>)>) {
+    pub(super) async fn moved(dir: &Path) -> (Self, Vec<(&'static str, Vec<String>)>) {
         let host = Self::new(dir).await;
         host.main("DELETE FROM settings WHERE key LIKE 'session_ledger:session:%'");
         let (mut now, request) = managed_call(["a", "d", "b", "r2"], "again", false, 3);
@@ -128,7 +128,7 @@ impl Host {
         (host, before)
     }
 
-    async fn goes(&self, to: DomainPlace) {
+    pub(super) async fn goes(&self, to: DomainPlace) {
         self.ask(to).await.unwrap();
         let asked = self.start().await.unwrap();
         assert_eq!((asked.step, asked.reason), (Step::Done, None));
@@ -140,7 +140,7 @@ impl Host {
         Connection::open(self.dir.join("home/home.sqlite3")).unwrap()
     }
 
-    fn takes(&self, change: &str) -> bool {
+    pub(super) fn takes(&self, change: &str) -> bool {
         let probe = self.db.unchecked_transaction().unwrap();
         probe.execute(change, []).is_ok()
     }
@@ -427,7 +427,12 @@ async fn a_killed_way_back_leaves_the_work_on_one_side() {
     let all = [("after the note", false)]
         .into_iter()
         .chain(POINTS)
-        .chain([("before the answer is noted", true)]);
+        .chain([
+            ("before the end is noted", true),
+            ("between the last marks", true),
+            ("after the end is noted", true),
+            ("before the answer is noted", true),
+        ]);
     for (point, back) in all {
         let dir = tempfile::tempdir().unwrap();
         let (host, before) = Host::moved(dir.path()).await;

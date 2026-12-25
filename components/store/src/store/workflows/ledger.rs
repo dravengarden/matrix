@@ -86,7 +86,9 @@ impl CoreTables for WorkflowTables {
         -- Present once this ledger, and not the main Store, has the workflows.
         CREATE TABLE core_workflows_moved(
             singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-            at_ms INTEGER NOT NULL
+            at_ms INTEGER NOT NULL,
+            -- Of the move that brought them, as in the mark of the main Store.
+            generation TEXT NOT NULL DEFAULT ''
         ) STRICT;
     "];
 }
@@ -568,6 +570,7 @@ fn fits(whole: &Whole) -> Result<()> {
 
 impl Domain for WorkflowTables {
     const FORMAT: u32 = ledger_format::WORK;
+    const REPEATS: bool = true;
     type Rows = Vec<Whole>;
 
     fn place(store: &Store) -> &Place<Self> {
@@ -655,7 +658,7 @@ impl Domain for WorkflowTables {
             }
         }
         tx.execute(
-            "INSERT INTO core_workflows_moved VALUES(1,?)",
+            "INSERT INTO core_workflows_moved(singleton,at_ms) VALUES(1,?)",
             params![at_ms],
         )?;
         Ok(())

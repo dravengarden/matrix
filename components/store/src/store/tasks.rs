@@ -70,7 +70,9 @@ impl CoreTables for TaskTables {
         -- Present once this ledger, and not the main Store, has the tasks.
         CREATE TABLE core_tasks_moved(
             singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-            at_ms INTEGER NOT NULL
+            at_ms INTEGER NOT NULL,
+            -- Of the move that brought them, as in the mark of the main Store.
+            generation TEXT NOT NULL DEFAULT ''
         ) STRICT;
     "];
 }
@@ -95,6 +97,7 @@ pub struct Rows {
 
 impl Domain for TaskTables {
     const FORMAT: u32 = ledger_format::WORK;
+    const REPEATS: bool = true;
     type Rows = Rows;
 
     fn place(store: &Store) -> &Place<Self> {
@@ -163,7 +166,10 @@ impl Domain for TaskTables {
         for receipt in &rows.receipts {
             browsers::keep(tx, receipt)?;
         }
-        tx.execute("INSERT INTO core_tasks_moved VALUES(1,?)", params![at_ms])?;
+        tx.execute(
+            "INSERT INTO core_tasks_moved(singleton,at_ms) VALUES(1,?)",
+            params![at_ms],
+        )?;
         Ok(())
     }
 }

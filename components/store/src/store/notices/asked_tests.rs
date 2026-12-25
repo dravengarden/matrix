@@ -14,6 +14,8 @@ use crate::{
 
 #[path = "back_tests.rs"]
 mod back;
+#[path = "orders_tests.rs"]
+mod orders;
 
 const DIR: &str = "MATRIX_TEST_WORK_ASKED";
 const MARKED: &str = "INSERT INTO settings(key,value)
@@ -369,9 +371,13 @@ async fn a_killed_start_leaves_the_work_on_one_side() {
     for (point, there) in [
         ("after the note", false),
         ("before the mark", false),
+        ("between the first marks", false),
         ("after the mark", false),
         ("before the ledger commit", false),
         ("after the ledger commit", true),
+        ("before the end is noted", true),
+        ("between the last marks", true),
+        ("after the end is noted", true),
         ("before the answer is noted", true),
     ] {
         let dir = tempfile::tempdir().unwrap();

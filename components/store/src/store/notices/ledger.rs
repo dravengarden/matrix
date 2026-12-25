@@ -63,7 +63,9 @@ impl CoreTables for NoticeTables {
         CREATE TABLE core_notices_moved(
             singleton INTEGER PRIMARY KEY CHECK(singleton=1),
             notices INTEGER NOT NULL,
-            at_ms INTEGER NOT NULL
+            at_ms INTEGER NOT NULL,
+            -- Of the move that brought them, as in the mark of the main Store.
+            generation TEXT NOT NULL DEFAULT ''
         ) STRICT;
     "];
 }
@@ -340,6 +342,7 @@ impl Imported {
 
 impl Domain for NoticeTables {
     const FORMAT: u32 = ledger_format::WORK;
+    const REPEATS: bool = true;
     type Rows = Vec<Imported>;
 
     fn place(store: &Store) -> &Place<Self> {
@@ -424,7 +427,7 @@ impl Domain for NoticeTables {
             ])?;
         }
         tx.execute(
-            "INSERT INTO core_notices_moved VALUES(1,?,?)",
+            "INSERT INTO core_notices_moved(singleton,notices,at_ms) VALUES(1,?,?)",
             params![rows.len(), at_ms],
         )?;
         Ok(())
