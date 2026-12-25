@@ -14,7 +14,7 @@ mod writer;
 pub use checkpoint::{BackgroundWritesPaused, BackupReader, Checkpoint, CheckpointController};
 pub use core_rows::{CoreMessage, CoreTables, CoreTx, is_reserved};
 pub use delivery::{
-    Delivery, DeliveryCounts, DeliveryKind, LedgerReads, ParkedDelivery, Recipients,
+    Delivery, DeliveryCounts, DeliveryKind, LedgerReads, MOST_TRIES, ParkedDelivery, Recipients,
     ScheduledEffect, TurnMeta, component_of,
 };
 pub use effects::{

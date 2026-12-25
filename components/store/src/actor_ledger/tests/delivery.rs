@@ -246,6 +246,48 @@ fn an_actor_keeps_its_component_and_only_handled_effects_are_due() -> Result<()>
     Ok(())
 }
 
+/// About a day of failures ends the tries, and proves nothing about the outcome.
+/// Waiting for something known is no try.
+#[test]
+fn an_effect_that_fails_for_a_day_is_held_with_an_unknown_outcome() -> Result<()> {
+    let dir = tempdir()?;
+    let mut home = open(dir.path())?;
+    let epoch = home.epoch()?;
+    let start = Transition {
+        effects: &[START],
+        ..plain(epoch, "op", 0)
+    };
+    home.commit_turn(&start, in_pack(None))?;
+    let now = now_ms();
+    for _ in 0..2 * MOST_TRIES {
+        home.effect_waits("start", now, "not ready")?;
+    }
+    assert_eq!(home.due_effects(HANDLED, now, 9)?[0].attempts, 0);
+    assert!(!home.release_effect("start")?, "nothing holds it");
+
+    let attempt = home.due_effects(HANDLED, now, 9)?[0].attempt.clone();
+    let attempt = home.start_attempt(&attempt)?;
+    home.mark_may_have_sent(&attempt)?;
+    home.worker_lost(&attempt)?;
+    let before = home.effect(AUTH, "start")?;
+    for tried in 0..MOST_TRIES {
+        assert_eq!(home.due_effects(HANDLED, now, 9)?[0].attempts, tried);
+        home.effect_failed("start", now, "no answer")?;
+    }
+    drop(home);
+    let mut home = open(dir.path())?;
+    assert!(home.due_effects(HANDLED, i64::MAX, 9)?.is_empty());
+    let held = home.effect(AUTH, "start")?;
+    assert_eq!(held.outcome, EffectOutcome::Unknown);
+    assert_eq!(held.execution, before.execution);
+
+    assert!(home.release_effect("start")?);
+    assert!(!home.release_effect("start")?, "once");
+    let again = home.due_effects(HANDLED, now, 9)?;
+    assert_eq!((again[0].attempts, again[0].sent), (0, true));
+    Ok(())
+}
+
 /// What the Controller at debd10a42 runs against a ledger: its schema
 /// version gate, its startup writes and its positional inserts. Frozen, so
 /// that a change to this ledger which would break a rollback fails here.

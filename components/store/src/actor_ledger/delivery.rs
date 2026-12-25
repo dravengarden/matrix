@@ -96,6 +96,10 @@ pub struct ScheduledEffect {
     pub attempts: i64,
 }
 
+/// What brings no result this often is held, after about a day. Then only the operator
+/// starts it again.
+pub const MOST_TRIES: i64 = 300;
+
 /// `error` text is for the operator. Bound what a failing Pack can store.
 fn bounded(error: &str) -> String {
     error.chars().take(500).collect()
@@ -439,28 +443,32 @@ pub trait LedgerReads {
              FROM pending p JOIN actors a USING(actor) JOIN actor_components c USING(actor)
                 CROSS JOIN home h LEFT JOIN effect_schedule s USING(effect_id)
              WHERE coalesce(s.reported,0)=0 AND coalesce(s.due_at_ms,0)<=?1
+                AND coalesce(s.attempts,0)<?4
                 AND EXISTS(SELECT 1 FROM json_each(?2) k
                     WHERE k.value->>0=c.component AND k.value->>1=p.kind)
              ORDER BY p.receipt,p.effect_id LIMIT ?3",
         )?;
         let handled = serde_json::to_string(handled)?;
-        let rows = query.query_map(params![now, handled, i64::try_from(limit)?], |row| {
-            Ok(ScheduledEffect {
-                attempt: Attempt {
-                    effect_id: row.get(0)?,
-                    home_epoch: row.get(1)?,
-                    attempt_generation: row.get(2)?,
-                },
-                class: effects::class(row.get(3)?)?,
-                execution: effects::execution(&row.get::<_, String>(4)?)?,
-                sent: row.get(5)?,
-                kind: row.get(6)?,
-                actor: row.get(7)?,
-                owner_scope: row.get(8)?,
-                attempts: row.get(9)?,
-                component: row.get(10)?,
-            })
-        })?;
+        let rows = query.query_map(
+            params![now, handled, i64::try_from(limit)?, MOST_TRIES],
+            |row| {
+                Ok(ScheduledEffect {
+                    attempt: Attempt {
+                        effect_id: row.get(0)?,
+                        home_epoch: row.get(1)?,
+                        attempt_generation: row.get(2)?,
+                    },
+                    class: effects::class(row.get(3)?)?,
+                    execution: effects::execution(&row.get::<_, String>(4)?)?,
+                    sent: row.get(5)?,
+                    kind: row.get(6)?,
+                    actor: row.get(7)?,
+                    owner_scope: row.get(8)?,
+                    attempts: row.get(9)?,
+                    component: row.get(10)?,
+                })
+            },
+        )?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
@@ -523,6 +531,8 @@ impl HomeWriter {
         Ok(resolved)
     }
 
+    /// After [`MOST_TRIES`] nobody looks at it again until [`Self::release_effect`].
+    /// Its outcome stays what it was: a limit proves nothing.
     pub fn effect_failed(&mut self, id: &str, due_at_ms: i64, error: &str) -> Result<()> {
         self.db.execute(
             "INSERT INTO effect_schedule(effect_id,attempts,due_at_ms,error) VALUES(?1,1,?2,?3)
@@ -530,6 +540,28 @@ impl HomeWriter {
             params![id, due_at_ms, bounded(error)],
         )?;
         Ok(())
+    }
+
+    /// Nothing was offered, for a reason that is known. That is no attempt.
+    pub fn effect_waits(&mut self, id: &str, due_at_ms: i64, reason: &str) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO effect_schedule(effect_id,due_at_ms,error) VALUES(?1,?2,?3)
+             ON CONFLICT(effect_id) DO UPDATE SET due_at_ms=?2,error=?3",
+            params![id, due_at_ms, bounded(reason)],
+        )?;
+        Ok(())
+    }
+
+    /// Try an effect again that is held after [`MOST_TRIES`]. False if it is not.
+    pub fn release_effect(&mut self, id: &str) -> Result<bool> {
+        let released = self.db.execute(
+            "UPDATE effect_schedule SET attempts=0,due_at_ms=0 WHERE effect_id=? AND attempts>=?
+                AND EXISTS(SELECT 1 FROM effects e
+                    WHERE e.effect_id=effect_schedule.effect_id AND e.charged IS NULL)",
+            params![id, MOST_TRIES],
+        )?;
+        self.work_queued |= released == 1;
+        Ok(released == 1)
     }
 
     /// Tell the actor once that an abandoned effect's outcome is unknown.
