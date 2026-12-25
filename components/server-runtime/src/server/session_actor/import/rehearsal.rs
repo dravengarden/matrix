@@ -11,6 +11,7 @@ use crate::{
     actor_ledger::{Connection, CoreTx, WriteClass},
     model::{QueuedMessage, settings_keys as keys},
     remote_runtime::RemoteRuntime,
+    server::peer_notices::tests::worker,
     session_folders::FolderActor,
     session_import::StoredSession,
     transcript::sqlite::TranscriptTables,
@@ -476,6 +477,9 @@ async fn every_session_of_a_store_goes_out_and_in_again() {
         let staging = serde_json::json!({"state": "staging"});
         desk.setting_of("sess-3", keys::SESSION_FORK_PREFIX, &staging)
             .await;
+        let workers = ["sess-1", TRASHED].map(|id| worker(id, "running"));
+        let runtime = RemoteRuntime::for_test(desk.hub.clone(), workers.into());
+        desk.router.install("local".into(), runtime);
         let gone = [TRASHED.to_owned()];
         (desk.hub)
             .trash_items(&FolderActor::local(), &[], &gone, 7)
