@@ -48,7 +48,8 @@ fn a_long_queue_that_adds_nothing_is_served_to_its_end() -> Result<()> {
 struct Turned {
     at: i64,
     actor: String,
-    source: Source,
+    /// `None`: an automatic prompt that leaves. `actor` is its session or account.
+    source: Option<Source>,
     points: i64,
     /// A message made this actor.
     new: bool,
@@ -70,20 +71,33 @@ fn replay(turns: &[Turned], load: i64) -> Result<Replayed> {
     let tx = home.db.unchecked_transaction()?;
     let (mut seen, mut last) = (Replayed::default(), 0);
     for turn in turns {
-        let lane = guard::Lane {
-            actor: turn.actor.clone(),
-            source: turn.source.clone(),
-        };
-        guard::pay(&tx, &lane, turn.points * load, turn.at)?;
-        if turn.new {
-            guard::made_actor(&tx, turn.at)?;
+        let to = turn.actor.split(':').next().unwrap_or_default();
+        let mut used = Vec::new();
+        if let Some(source) = turn.source.clone() {
+            let (limit, key) = (source.limit(), source.key());
+            let actor = turn.actor.clone();
+            let lane = guard::Lane { actor, source };
+            guard::pay(&tx, &lane, turn.points * load, turn.at)?;
+            if turn.new {
+                guard::made_actor(&tx, turn.at)?;
+            }
+            let left = guard::left(&tx, (&turn.actor, &key), limit, turn.at)?;
+            let percent = (limit.points - left) * 100 / limit.points;
+            used.push((format!("{}>{to}", lane.source.kind()), percent));
+            used.push(("home".into(), guard::home_percent(&tx, turn.at)?));
+        } else {
+            for _ in 0..load {
+                guard::prompts::charge(&tx, &turn.actor, turn.at)?;
+            }
+            let whose = turn.actor.split('/').next().unwrap_or_default();
+            let whose = whose.strip_prefix("account:").unwrap_or(to);
+            let percent = guard::prompts::percent(&tx, &turn.actor, turn.at)?;
+            used.push((format!("prompts of {whose}"), percent));
         }
-        let (limit, key) = (turn.source.limit(), turn.source.key());
-        let left = guard::left(&tx, (&turn.actor, &key), limit, turn.at)?;
-        let kind = key.split(':').next().unwrap_or_default().to_owned();
-        let used = (limit.points - left) * 100 / limit.points;
-        let most = seen.most.entry(kind).or_default();
-        *most = used.max(*most);
+        for (kind, percent) in used {
+            let most = seen.most.entry(kind).or_default();
+            *most = percent.max(*most);
+        }
         for hold in holds(&tx)? {
             if hold.id <= last {
                 continue;
@@ -101,7 +115,7 @@ fn found_loop(every: i64, rounds: i64) -> Vec<Turned> {
     let turned = |at, actor: &str, source| Turned {
         at,
         actor: actor.to_owned(),
-        source,
+        source: Some(source),
         points: 1,
         new: false,
     };
@@ -184,7 +198,8 @@ fn a_slowed_lane_adds_no_more_than_its_refill() -> Result<()> {
 }
 
 /// The recorded load of a real Home at `GUARD_REPLAY_LOAD` times its size causes no hold.
-/// The file has numbers only: `tools/guard-replay.py` makes it from a copy of a ledger.
+/// The file has numbers only: `tools/guard-replay.py` makes it from a copy of a ledger,
+/// and `tools/guard-load.py` from the sessions of a main Store.
 #[test]
 #[ignore = "needs a recorded load in GUARD_REPLAY"]
 fn a_recorded_load_causes_no_hold() -> Result<()> {
@@ -198,7 +213,11 @@ fn a_recorded_load_causes_no_hold() -> Result<()> {
         Ok(Turned {
             at: at.parse()?,
             actor: actor.to_owned(),
-            source: Source::parse(source).context("an unknown source")?,
+            source: if source == "prompts" {
+                None
+            } else {
+                Some(Source::parse(source).context("an unknown source")?)
+            },
             points: points.parse()?,
             new: new == "1",
         })

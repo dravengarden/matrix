@@ -503,6 +503,22 @@ fn decode_event_row(row: EventRow, session_id: &str, operation: &str) -> Option<
     }
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    /// For a test that writes every answer down: on a busy host a wait can take longer
+    /// than [`patience`], and that error would be an answer too.
+    pub(super) static PATIENCE: Duration;
+}
+
+/// How long a statement waits for a connection.
+fn patience() -> Duration {
+    #[cfg(test)]
+    if let Ok(patience) = PATIENCE.try_with(|patience| *patience) {
+        return patience;
+    }
+    Duration::from_secs(15)
+}
+
 impl SqliteStorage {
     pub(super) async fn execution_binding_matches(
         &self,
@@ -585,7 +601,7 @@ impl SqliteStorage {
                 })
             })
             .max_connections(max_connections)
-            .acquire_timeout(Duration::from_secs(15))
+            .acquire_timeout(patience())
             .connect_with(options)
             .await
             .with_context(|| format!("connecting to SQLite {url}"))?;
