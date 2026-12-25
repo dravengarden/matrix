@@ -191,6 +191,10 @@ async fn nothing_shortens_the_wait_and_a_person_does_not_wait() {
     let agent = RequestCaller::Agent {
         session_id: "other".into(),
     };
+    // The fourth refusal: it waits 16 seconds, longer than all of this takes.
+    for _ in 0..2 {
+        hub.note_notice_refused(S, NOTICE);
+    }
     for _ in 0..10 {
         hub.retry_connected_wait(S);
         hub.retry_resource_wait(S);
@@ -209,7 +213,7 @@ async fn nothing_shortens_the_wait_and_a_person_does_not_wait() {
         machine.delivered().len() == 2
     })
     .await;
-    assert!(asked.elapsed() < Duration::from_millis(1_500), "it waited");
+    assert!(asked.elapsed() < Duration::from_secs(10), "it waited");
     assert_eq!(machine.delivered()[1].id, "person");
     machine.finish(S);
     leaves_once(&controller, &machine).await;

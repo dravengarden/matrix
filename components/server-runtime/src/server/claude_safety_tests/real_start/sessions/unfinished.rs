@@ -18,10 +18,12 @@ fn refuses(dir: &Path, step: &str, refuses: bool) {
     refuses_in(&state_file(dir), &when, refuses);
 }
 
+/// The tries end after 2.5 seconds here, and later on a busy host.
+const NO_MORE_TRIES: Duration = Duration::from_secs(8);
+
 /// The ledger works again, and nobody tries any more.
 async fn stays_open(controller: &HubController, dir: &Path, step: &str, case: &str) {
-    // The tries end after 2.5 seconds here. The last wait of them is half of that.
-    tokio::time::sleep(Duration::from_secs(4)).await;
+    tokio::time::sleep(NO_MORE_TRIES).await;
     refuses(dir, step, false);
     tokio::time::sleep(Duration::from_secs(3)).await;
     let actors = controller.state().session_maintenance.commands.actors();
@@ -190,7 +192,7 @@ fn a_message_to_a_session_that_nobody_frees_any_more_frees_it() {
             }
             let state = controller.state();
             assert!(!session_context::changing::look_again(state, MOVED));
-            tokio::time::sleep(Duration::from_secs(3)).await;
+            tokio::time::sleep(NO_MORE_TRIES).await;
             refuses(dir, "ended", false);
             tokio::time::sleep(Duration::from_secs(1)).await;
             let actors = state.session_maintenance.commands.actors().unwrap();

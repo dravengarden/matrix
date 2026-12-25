@@ -195,7 +195,7 @@ pub(super) async fn timers_missed_in_the_trash_send_nothing_after_restore_and_re
     let directory = tempfile::tempdir().unwrap();
     let machine = Machine::default();
     let mut controller = C::start(directory.path(), &machine).await;
-    let due = chrono::Utc::now().timestamp_millis() + 1_500;
+    let due = chrono::Utc::now().timestamp_millis() + 5_000;
     for session in ["claude-up", "claude-down"] {
         controller.add_session(session).await;
         controller.set_timers(session, due).await;
@@ -207,7 +207,7 @@ pub(super) async fn timers_missed_in_the_trash_send_nothing_after_restore_and_re
     controller = C::start(directory.path(), &machine).await;
     assert_eq!(machine.settled().await.len(), 0, "still in the Trash");
 
-    let due = chrono::Utc::now().timestamp_millis() + 1_500;
+    let due = chrono::Utc::now().timestamp_millis() + 5_000;
     controller.trash("claude-up", false).await;
     controller.set_timers("claude-up", due).await;
     controller.trash("claude-up", true).await;

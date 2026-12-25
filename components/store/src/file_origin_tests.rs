@@ -92,9 +92,10 @@ impl World {
     async fn serve(&self, origins: Option<&Origins>) {
         let main = self.path(DataFile::Main);
         let url = format!("sqlite://{}", main.display());
-        let store = crate::store::Store::connect(&url, self.root.path().join("artifacts"))
-            .await
-            .unwrap();
+        let store =
+            crate::store::Store::connect_without_template(&url, self.root.path().join("artifacts"))
+                .await
+                .unwrap();
         if let Some(origins) = origins {
             origins.locate(self.home());
             origins.observe_main(&main);

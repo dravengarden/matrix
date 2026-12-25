@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+#[cfg(any(test, feature = "test-support"))]
+use crate::store::fixtures::template::{self, Database};
 use anyhow::{Context as _, Result, ensure};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 use sqlx::{SqliteConnection, SqlitePool};
@@ -62,6 +64,8 @@ impl SqliteLedger {
                 )
                 .await
                 .context("opening in-memory evals ledger")?;
+            #[cfg(any(test, feature = "test-support"))]
+            template::seed_memory(&writer, Database::Evals).await?;
             return Ok(Self {
                 writer,
                 readers: None,
@@ -79,6 +83,8 @@ impl SqliteLedger {
             .canonicalize()
             .context("resolving evals.sqlite directory")?
             .join(EVALS_FILE);
+        #[cfg(any(test, feature = "test-support"))]
+        template::seed_file(Some(&path), Database::Evals).await?;
         prepare_file(&path)?;
         ensure!(
             !same_file(durable_path, &path)?,

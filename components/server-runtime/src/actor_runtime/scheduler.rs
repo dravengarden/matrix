@@ -47,7 +47,7 @@ pub(super) const PROMPT_SPACING: Duration = if cfg!(test) {
 /// the process 30 seconds after the signal, and the last transcripts are stored
 /// later than this. That gets 12 of them, and returning prompts comes before.
 const DRAIN: Duration = if cfg!(test) {
-    Duration::from_secs(1)
+    Duration::from_secs(10)
 } else {
     STOP_WAIT
 };

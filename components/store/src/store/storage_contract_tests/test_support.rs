@@ -37,7 +37,7 @@ async fn open(url: &str) -> TestStore {
 }
 
 async fn open_in(root: tempfile::TempDir, url: &str) -> TestStore {
-    let store = Store::connect(url, root.path().join("artifacts"))
+    let store = Store::connect_without_template(url, root.path().join("artifacts"))
         .await
         .unwrap();
     store.migrate().await.unwrap();
