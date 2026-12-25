@@ -91,7 +91,29 @@ as hard: size + 1,000 + refill.
 | Agent, Core | Their calls get a stable error or an answer "held" and can be repeated | The same |
 
 The test for this table puts **every** lane of a session at zero and lets a person send.
-The prompt must leave, and its end must free the place.
+The prompt leaves, and its end frees the place, 8 to 12 s after the turn is over.
+
+**What a slowed lane can still do.** Per session, at most:
+
+| Lane at zero | Entries an hour | In the first hour, with what it held | Prompts or worker starts it can cause |
+| --- | --- | --- | --- |
+| Own wakes | 600 | 1,200 | Only paid ones, see below |
+| Effect reports | 1,800 | 4,800 | The same |
+| Host | 1,800 | 4,800 | The same |
+
+These entries are turns inside the Controller. They reach no Provider. A session actor has
+one kind of effect only, the one that sends a prompt, and the commit that creates it takes
+the point from the **limit on prompts**. That limit is held and not slowed: after 40
+automatic prompts of a session, or 60 of an account (50 for Claude), the rate is **zero**
+until the owner releases it, however many wakes, reports and calls come. So the choice
+between "slowed" and "held" for these lanes changes no number of prompts or starts.
+
+Automations and swarms have actors too, whose effects start a run or a worker. They do
+not have this limit before slice 3. What bounds them is older than this change and does
+not depend on a lane: one such effect at a time in the whole Home, 30 s after the end of
+the last, so 120 an hour at most, below the 600 that a slowed lane lets through. Holding
+their lanes would end such a storm after 600 entries; slowing them does not. Slice 3
+gives them the limit on prompts.
 
 Rules:
 
@@ -197,9 +219,10 @@ counts as automatic.
 | Per Claude account | 50 | 35 an hour | 55 / 85 / 890 |
 
 - For a session actor the point is taken in the commit that marks the prompt as leaving.
-  If the prompt comes back as certainly not sent, the same commit gives the point back,
-  once. In every other case it stays paid. Sending the same frame again in the transport
-  is no new prompt. If the ledger cannot store it, the automatic prompt waits.
+  If the prompt comes back as certainly not sent **and no worker was asked to start for
+  it**, the same commit gives the point back, once. In every other case it stays paid,
+  also if nobody knows. Otherwise a worker that fails at each start would be
+  free. Sending the same frame again in the transport is no new prompt. If the ledger cannot store it, the automatic prompt waits.
 - At zero only **automatic** prompts of that session or account wait, with a reason that
   people see, until the owner releases them. This hold is its own. It never touches an
   account hold or a manual pause, and it ends neither.
@@ -247,7 +270,10 @@ restart a worker on its own (`Restart=no`), but a cutover of worker generations,
 of a Provider or a reset starts declared workers again. Those follow a command of the
 Controller, with one command for many sessions.
 
-So the promise is only: before the mass move (slice 3), start commands are counted
+A session actor asks for a worker only to send a prompt, and that prompt is paid whether
+the worker comes or not. So its automatic starts are bounded by the limit on prompts.
+
+For all other paths the promise is only: before the mass move (slice 3), start commands are counted
 durably per session and account, and an alarm is raised at 20 in 10 minutes for one
 account. **Nothing is held**, because no normal value was ever measured, and a deploy or
 a Machine that comes back legitimately starts many workers. A limit follows later on the
@@ -298,9 +324,11 @@ what waits for the morning, and what is told as one.
 | Only counted, because the format is not marked | Low |
 
 The names and fields follow the contract of Hermes. While Hermes cannot be reached, the
-hold stays in force and its row stays untold, so it is handed over later. The client
-shows each hold at once, from the ledger, with or without Hermes. Nobody is reached
-outside the client in that time; the signal says so.
+hold stays in force and its row stays untold. It is offered again, with the delays above,
+until Hermes accepts it, also after the owner has released the hold. An untold row is
+never removed. The operator command lists the holds and, apart from them, every alarm
+that is still untold. Nobody is reached in that time; the signal says so. A display in
+the client is not part of this change.
 
 A second, independent task watches the writer in memory only: work that waits or runs,
 and the last successful commit. After 30 s without one it tells Hermes without the
@@ -370,7 +398,20 @@ limits, because the writer applies them.
   cause no hold;
 - the loop of this document, in its fast and slow form, is held, with one alarm;
 - a Machine away for an hour with 40 overdue timers, and 100 waiting notices for one
-  session, cause no hold.
+  session, hold no lane.
+
+An earlier version said that 100 waiting notices cause no hold at all. That is wrong. Each
+notice is a prompt of its own, so 40 leave by themselves, then the limit on prompts holds
+the rest and the owner is told. That is what the limit is for, and the owner releases it.
+
+| Proof | State |
+| --- | --- |
+| Known loop, 40 rounds a second | Recorded: 112,822 turns of the test in which it was found. Both lanes are held after 13 s |
+| Known loop with its 2 s wake | Held in under 30 minutes, with a clock of the test |
+| The same loop asking each 5 minutes, at double load, for a week | Not held and not slowed. 12 rounds an hour are no storm. Only the hourly report of slice 3 tells |
+| Machine away, 100 notices | Waiting costs nothing: the balances stay the same. No lane is held |
+| 40 overdue timers | With the separate fix of the timers. Without it they make 780 wakes, which can slow the lane of own wakes and never holds it |
+| Present ledger at double load | **Open.** `tools/guard-replay.py` makes a file with numbers only from a copy of the ledger; the test `a_recorded_load_causes_no_hold` replays it. No copy that a test may read exists yet |
 
 **Before the mass move**, instead of a week: at least 100 finished agent turns on at
 least three moved sessions, among them a call, a watch, a notice while the session
@@ -430,8 +471,8 @@ and in order. A person can always send, and a finished prompt always frees its p
 configuration can raise a limit.
 
 - Verified-by: manual:The tests in `actor_ledger/tests/guard.rs`. Each protection was
-  taken out in turn, and a test failed. Open: 5,000 waiting messages, every lane of a
-  session at zero, and attempts of effects.
+  taken out in turn, and a test failed. With them `actor_ledger/tests/guard/storms.rs` and
+  `claude_safety_tests/actor/storms.rs`. Open: attempts of effects.
 
 ### ADDED req-st0rm2: Balances and holds survive restart and rollback
 
@@ -448,15 +489,18 @@ At the limit only automatic prompts wait. A person's prompt passes, and account 
 and manual pauses are never changed.
 
 - Verified-by: manual:`held_prompts.rs`, `held_prompt_tests.rs` and
-  `automatic_prompts_wait_for_the_owner_by_session_and_account`. Open: the storm against
-  the fake Machine with restarts. Slice 3 names the tests of the other paths.
+  `automatic_prompts_wait_for_the_owner_by_session_and_account`,
+  `a_storm_of_prompts_ends_at_its_limit_whatever_restarts` and
+  `a_worker_that_never_comes_is_not_started_without_end`. Slice 3 names the tests of the
+  other paths.
 
 ### ADDED req-st0rm4: The owner hears of a hold
 
 Every hold MUST be handed to Hermes within 30 s, without an actor, an effect or the
 notification domain, and MUST count as told only when Hermes accepted it. While Hermes
-cannot be reached, the hold MUST stay in force and be handed over later, and the client
-MUST show it. The alarm contains no message text.
+cannot be reached, the hold MUST stay in force, and the alarm MUST be kept, tried again with
+growing delays until it is accepted, and listed by the operator command. The alarm
+contains no message text.
 
 - Verified-by: manual:Slice 1 names the alarm test here.
 
