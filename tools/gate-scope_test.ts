@@ -326,7 +326,7 @@ async function gate(r: Repository, env: Record<string, string>) {
   mkdirSync(scratch, { recursive: true });
   writeFileSync(calls, "");
   const programs: Record<string, string> = {
-    just: `echo "just $*" >>"${calls}"; for name; do [ "$name" != "\${FAIL:-}" ] || exit 1; done; [ -z "\${TOUCH:-}" ] || echo x >"$TOUCH"`,
+    just: `echo "just $*" >>"${calls}"; for name; do [ "$name" != "\${FAIL:-}" ] || { printf '%s\\n' "\${SAYS:-}"; exit 1; }; done; [ -z "\${TOUCH:-}" ] || echo x >"$TOUCH"`,
     cargo: `echo "cargo $*" >>"${calls}"`,
     // "-" is the memory monitor of a small slice, which stops with the gate.
     python3: `[ "$1" != - ] || exec sleep 600; echo "python3 $*" >>"${calls}"`,
@@ -441,6 +441,43 @@ test("a gate on a small slice keeps its form, shows its lanes and stops its moni
   assert.match(failed.out, /^\d+s test-rust-main \(exit 1\)$/m);
   assert.match(failed.end, /^GATE END: full gate failed \(1\), /);
 }, 60_000);
+
+test("a failed gate ends with the tests that failed, each once", async () => {
+  const r = repository();
+  const at = (log: string) =>
+    log.slice(log.indexOf("GATE FAILED:")).trimEnd().split("\n").slice(0, -1);
+  const SAYS = [
+    "        PASS [   0.1s] (1/3) pkg a::passes",
+    "\u001b[31m        FAIL\u001b[0m [   1.824s] ( 2/3) pkg a::fails",
+    "test a::fails ... FAILED",
+    "     SIGKILL [   2.000s] ( 3/3) pkg a::killed",
+    "        FAIL [   1.824s] ( 2/3) pkg a::fails",
+  ].join("\n");
+  for (const env of [{}, { MEMORY_GIB: "20" }]) {
+    const rust = await gate(r, { ...env, SAYS, FAIL: "test-rust-clock" });
+    assert.deepEqual(at(rust.out), [
+      "GATE FAILED:",
+      "  lane test-rust-clock (exit 1)",
+      "  test-rust-clock: pkg a::fails",
+      "  test-rust-clock: pkg a::killed",
+    ]);
+  }
+  const FEW =
+    "(fail) a page > opens [81.39ms]\ntest b::fails ... FAILED\nFAIL: test_c (m.C.test_c)";
+  const post = await gate(r, { SAYS: FEW, FAIL: "test-postgres" });
+  assert.deepEqual(at(post.out), [
+    "GATE FAILED:",
+    "  lane test-postgres (exit 1)",
+    "  test-postgres: a page > opens",
+    "  test-postgres: b::fails",
+    "  test-postgres: test_c (m.C.test_c)",
+  ]);
+  const many = Array.from({ length: 45 }, (_, i) => `(fail) t${i}`).join("\n");
+  const web = at((await gate(r, { SAYS: many, FAIL: "test-web" })).out);
+  assert.equal(web.length, 43);
+  assert.equal(web.at(-1), "  test-web: and 5 more");
+  assert.ok(!(await gate(r, {})).out.includes("GATE FAILED"));
+}, 120_000);
 
 test("a gate that failed or whose checkout changed is not recorded", async () => {
   const r = repository();

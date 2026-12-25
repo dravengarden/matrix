@@ -1404,6 +1404,23 @@ check-gate: toolchain-check
       echo "GATE START: web-only gate of $began; $about"
     fi
     monitor=""
+    # The end of a failed gate: each lane that failed and each test it names, once,
+    # as nextest, bun, cargo test and unittest print them.
+    failed_tests() {
+      local log
+      echo "GATE FAILED:"
+      { grep -v '(exit 0)$' "$logs/times" || true; } 2>/dev/null | sed 's/^[0-9]*s /  lane /'
+      for log in "$logs"/*.log; do
+        [[ -f "$log" ]] || continue
+        sed 's/\x1b\[[0-9;]*m//g' "$log" | awk -v lane="$(basename "${log/post-/}" .log)" '
+          function add(name) { if (!(name in seen)) { seen[name]; if (++n <= 40) print "  " lane ": " substr(name, 1, 240) } }
+          /^ *(FAIL|LEAK-FAIL|TIMEOUT|ABORT|SIG[A-Z0-9]+) +\[[^]]*\]/ { nextest = 1; sub(/^[^]]*\] *(\([^)]*\) *)?/, ""); add($0) }
+          /^\(fail\) / { sub(/ \[[0-9.]+m?s\]$/, ""); add(substr($0, 8)) }
+          !nextest && /^test .* \.\.\. FAILED$/ { add($2) }
+          /^(FAIL|ERROR): / { add($2 " " $3) }
+          END { if (n > 40) print "  " lane ": and " n - 40 " more" }'
+      done
+    }
     cleanup() {
       local status=$? job result=passed
       if ((status != 0)); then result="failed ($status)"; fi
@@ -1421,6 +1438,7 @@ check-gate: toolchain-check
         # Fleet retains only the tail of the job log.
         if [[ -s "$logs/times" ]]; then sort -nr "$logs/times" | sed -n '1,5p'; fi
       fi
+      if ((status != 0)); then failed_tests; fi
       rm -rf -- "$logs"
       if [[ "$form" == full ]]; then about="$noted; $about"; fi
       echo "GATE END: $form gate $result, ${began:-a checkout with changes}; $about"
@@ -1446,7 +1464,7 @@ check-gate: toolchain-check
     timed_lane() {
       local name="$1" start=$SECONDS status=0
       shift
-      "$@" || status=$?
+      "$@" 2>&1 | tee "$logs/$name.log" || status=$?
       echo "$((SECONDS - start))s $name (exit $status)" >>"$logs/times"
       return "$status"
     }
@@ -1529,7 +1547,7 @@ check-gate: toolchain-check
     just retained-worker-interface-check failure-signals-check failure-signals-approval-check fmt structure-check docs-index-check protocol-contract-check typecheck model-intel-audit
     just design-check
     reap
-    env "$cargo_js" just evals-stats-oracle
+    timed_lane evals-stats-oracle env "$cargo_js" just evals-stats-oracle
     reap
     just query-benchmark-check idb-conformance-check site-check native-shell-check lint-plugins plugin-check
     reap
@@ -1540,8 +1558,9 @@ check-gate: toolchain-check
     background provider-build-check "$cargo_js"
     collect_named test-graph-build
     export MATRIX_TEST_GRAPH_ARTIFACTS="$PWD/target/test-graph/artifacts.json"
-    just test-rust-halves-check test-rust-sources
-    just composition-check
+    just test-rust-halves-check
+    timed_lane test-rust-sources just test-rust-sources
+    timed_lane composition-check just composition-check
     just evals-registry-check
     reap
     while ((${#pending[@]})); do
@@ -1571,9 +1590,8 @@ check-gate: toolchain-check
     run_post() {
       local name="$1"; shift
       (
-        SECONDS=0
-        "$@"
-        status=$?
+        SECONDS=0 status=0
+        "$@" || status=$?
         echo "($name took ${SECONDS}s)"
         echo "${SECONDS}s $name (exit $status)" >>"$logs/times"
         exit "$status"
