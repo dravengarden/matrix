@@ -222,13 +222,7 @@ async fn reconcile(state: &AppState, store: &Store, parent: &str) {
 }
 
 fn broadcast(state: &AppState, parent: &str) {
-    if let Some(info) = state.hub.session_info(parent) {
-        let view = state
-            .managed_calls
-            .approvals
-            .view(parent, &info.meta.provider);
-        state.hub.broadcast_call_approval(parent, view);
-    }
+    super::waiting_launch::show(state, parent);
 }
 
 impl Approvals {

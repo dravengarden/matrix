@@ -49,9 +49,8 @@ export function hermesEvent(alarm: Alarm) {
   return {
     version: 1,
     id: alarm.id,
-    // Hermes only counts, and does not show, a second event of an episode within 30
-    // minutes. So each change of state of each incident is an episode of its own.
-    episode_key: `matrix/${alarm.incident}/${alarm.state}`,
+    // One episode for the whole incident. The label `state: "resolved"` closes it.
+    episode_key: `matrix/${alarm.incident}`,
     source: "matrix-control-plane",
     machine: alarm.home,
     kind: "incident",

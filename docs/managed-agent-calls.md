@@ -913,6 +913,12 @@ The composer shows it in the tool-permission slot with the same material
   agents added to its targets.
 - `decline` makes their resubmissions fail with `calls_declined`.
 
+Deleting a session for good takes its open approvals back. This is for sessions that
+have moved to an actor (`chg-n24pzc-hub-sunset`). The transcript first gets the notice
+"Permanent deletion started". If the deletion does not finish, for example because the
+Controller stopped, the session is still there with that notice. Delete it again, or go
+on: the agent is not told, and has to ask again for a call that it still needs.
+
 Desktop `A`/`R` resolve it like a permission (Allow once / Decline). Limits
 still apply after approval; decisions expire after 30 minutes and are
 forgotten on Controller restart, where the agent simply asks again.

@@ -34,7 +34,7 @@ async fn shown_with(directory: &Path, machine: &Machine, gate: &Gate) -> (Actors
     let told = Reports::new(actors.host.clone(), scope, actors.hub.hub());
     told.show_all().unwrap();
     actors.run();
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    tokio::time::sleep(LANE_LOOKED).await;
     machine.hold_events(false);
     actors.hub.reconnect(machine).await;
     (actors, told)

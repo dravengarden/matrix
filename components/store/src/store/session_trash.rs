@@ -1,4 +1,5 @@
 use crate::model::settings_keys::{SESSION_TRASH_KEPT_PREFIX, SESSION_TRASHED_WITH_PREFIX};
+use crate::restored_queue::keep_automatic;
 use crate::store::observed_sql as sql;
 use anyhow::Result;
 use std::collections::HashMap;
@@ -234,12 +235,37 @@ macro_rules! queries {
                 Ok(())
             }
 
+            /// The Hub saves this before the restore. Were that save lost, a start would
+            /// still find the prompts in the queue, and send them.
+            async fn keep_automatic(
+                tx: &mut sqlx::Transaction<'_, $database>, id: &str,
+            ) -> Result<()> {
+                let stored: Option<(serde_json::Value, serde_json::Value)> = sql::query_as(concat!(
+                    "SELECT queue, drafts FROM sessions WHERE id = $1 AND trashed_at_ms IS NOT NULL",
+                    $for_update,
+                )).bind(id).fetch_optional(&mut **tx).await?;
+                let Some((queue, drafts)) = stored else { return Ok(()); };
+                let (Ok(mut queue), Ok(mut drafts)) =
+                    (serde_json::from_value(queue), serde_json::from_value(drafts))
+                else {
+                    return Ok(());
+                };
+                if keep_automatic(&mut queue, &mut drafts).is_empty() { return Ok(()); }
+                sql::query("UPDATE sessions SET queue = $2, drafts = $3 WHERE id = $1")
+                    .bind(id).bind(serde_json::to_value(queue)?).bind(serde_json::to_value(drafts)?)
+                    .execute(&mut **tx).await?;
+                Ok(())
+            }
+
             async fn write_trash_state(
                 tx: &mut sqlx::Transaction<'_, $database>, sessions: &[String],
                 trashed_at_ms: Option<i64>, cascade: &[(String, String)],
             ) -> Result<()> {
                 let memberships: HashMap<_, _> = cascade.iter().map(|(child, root)| (child.as_str(), root)).collect();
                 for id in sessions {
+                    if trashed_at_ms.is_none() {
+                        Self::keep_automatic(tx, id).await?;
+                    }
                     let updated = sql::query(concat!(
                         "UPDATE sessions SET trashed_at_ms = $2, ", $updated,
                         " WHERE id = $1 AND ", $deleted, " IS NULL",

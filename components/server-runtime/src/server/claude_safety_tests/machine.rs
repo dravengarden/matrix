@@ -625,7 +625,11 @@ impl Machine {
 
     /// Whether the Machine receives `count` prompts within a minute.
     pub(super) async fn wait_for(&self, count: usize) -> bool {
-        let reached = tokio::time::timeout(Duration::from_secs(60), async {
+        self.wait_within(count, Duration::from_secs(60)).await
+    }
+
+    pub(super) async fn wait_within(&self, count: usize, limit: Duration) -> bool {
+        let reached = tokio::time::timeout(limit, async {
             while self.0.lock().delivered.len() < count {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }

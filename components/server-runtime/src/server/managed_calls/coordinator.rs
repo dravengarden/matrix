@@ -104,6 +104,9 @@ pub struct Coordinator {
     pub child_lifecycle: tokio::sync::Mutex<()>,
     /// Children being retired: continuation is refused until they close.
     pub retiring: Mutex<HashSet<String>>,
+    /// Calls with a lease and, so far, no row ([`super::leased`]).
+    pub admitting: Mutex<HashSet<String>>,
+    pub follower: super::moved_session::follow::Follower,
 }
 
 const NATIVE_COMMAND_HINT: &str = "a managed call instruction is a task, not a native slash command: start it with text, for example \"Follow the /<command> workflow: ...\", and say what the reviewer or agent should do";

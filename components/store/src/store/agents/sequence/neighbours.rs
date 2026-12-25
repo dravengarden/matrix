@@ -592,3 +592,29 @@ async fn targets(store: &Store) -> Vec<String> {
     }
     lines
 }
+
+#[tokio::test]
+async fn defaults_behind_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store(dir.path(), false).await;
+    settings(&store, 1, 3).await;
+    let tools = json!({"memory":{"tools":true,"recall":false},"calls":{"enabled":true,"images":false,"self_images":false,"max_concurrent":2}});
+    let digest = crate::managed_calls::canonical_digest(&tools);
+    let edit = defaults::Defaults {
+        agent: "codex",
+        owner: OWNER,
+        operation: "narrow",
+        commit: None,
+        expected: [1; 3],
+        values: [
+            tools,
+            json!({}),
+            json!({"max_per_turn":3,"document":digest}),
+        ],
+    };
+    let work = store.persist_defaults(edit, |_| {}, Some(|_, values| values));
+    crate::store::fixtures::behind_writer(&store, work)
+        .await
+        .unwrap();
+    assert_eq!(store.defaults_revisions("codex").await.unwrap(), [2; 3]);
+}

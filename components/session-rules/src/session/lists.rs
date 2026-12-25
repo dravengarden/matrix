@@ -46,11 +46,20 @@ impl Turn<'_> {
         Ok(())
     }
 
+    /// Whether a message was made of this item that may have reached the agent.
+    fn is_unresolved(&self, id: &str) -> bool {
+        let row = self.s.unresolved.as_ref().and_then(|of| of.row.as_ref());
+        row.is_some_and(|row| row == id)
+    }
+
     /// Hold an item for `operation`, so that neither the queue, a timer nor an
     /// edit takes it meanwhile.
     pub(super) fn steer(&mut self, id: &str, operation: String) -> Done {
         self.refuse_trashed()?;
         self.refuse_held(id)?;
+        if self.is_unresolved(id) {
+            return Err(Refusal::Steered);
+        }
         let other = |held: &Steered| held.id == id && held.operation != operation;
         if self.s.steered.iter().any(other) {
             return Err(Refusal::Steered);
@@ -76,7 +85,7 @@ impl Turn<'_> {
     }
 
     pub(super) fn steer_ended(&mut self, operation: &str, delivered: bool) -> Done {
-        let found = |held: &Steered| held.operation == operation;
+        let found = |held: &Steered| held.operation == operation && !self.is_unresolved(&held.id);
         let at = self.s.steered.iter().position(found);
         let Steered { id, cancelled, .. } = self.s.steered.remove(at.ok_or(Refusal::NotCurrent)?);
         let queued = position(&self.s.queue, &id);
@@ -103,7 +112,35 @@ impl Turn<'_> {
         Ok(())
     }
 
-    fn settle_notice(&mut self, item: &Item) -> bool {
+    /// The text of this item may have reached the agent: only a person sends it now.
+    pub(super) fn park(&mut self, id: &str) {
+        let cancelled = |held: &Steered| held.id == id && held.cancelled;
+        let cancelled = self.s.steered.iter().any(cancelled);
+        let item = if let Some(at) = position(&self.s.queue, id) {
+            let item = self.s.queue.remove(at);
+            self.settle_notice(&item);
+            self.stop_editing(id);
+            self.s.steered.retain(|held| held.id != id);
+            item
+        } else if let Some(at) = position(&self.s.drafts, id) {
+            self.take_draft(at)
+        } else {
+            return;
+        };
+        let cmid = item.cmid.clone().filter(|_| cancelled);
+        (self.events).extend(cmid.map(|cmid| Event::CancelUncertain { cmid }));
+        self.s.drafts.push(Item {
+            kind: Kind::Recovery,
+            by: None,
+            schedule: None,
+            request: None,
+            ..item
+        });
+        self.events.push(Event::Parked { id: id.to_owned() });
+        self.settle_requests();
+    }
+
+    pub(super) fn settle_notice(&mut self, item: &Item) -> bool {
         let notice = item.cmid.clone().filter(|_| item.kind == Kind::Notice);
         let settled = notice.is_some();
         self.events
@@ -137,6 +174,9 @@ impl Turn<'_> {
         self.refuse(queue::Edit::Cancel, None)?;
         let item = &self.s.queue[at];
         let (id, prompt) = (&item.id, item.kind == Kind::Prompt);
+        if prompt && self.is_unresolved(id) {
+            return Err(Refusal::TooLate);
+        }
         if let Some(held) = self.s.steered.iter_mut().find(|held| held.id == *id) {
             // What another session may have by now cannot be taken back here.
             if !prompt || held.operation.starts_with(CHANGE) {

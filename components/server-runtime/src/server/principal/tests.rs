@@ -321,6 +321,70 @@ async fn an_interrupted_move_is_undone_or_finished_by_what_the_ledger_has() {
     assert_eq!(ledger_rows(dir), rows_before);
 }
 
+/// Only the ledger of the move can say how it ended. Without it the mark stays, and
+/// neither the old rows nor empty ones answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_open_move_without_its_ledger_leaves_the_preferences_unavailable() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    // A new installation has neither a ledger nor a mark.
+    let first = store(dir).await;
+    locate(&first, dir).await;
+    assert!(!state(dir).exists());
+    sequence::seed(&first, true).await.unwrap();
+    let home = open(dir).await;
+    move_to(&first, &home, dir).await.unwrap();
+    let before = sequence::contents(&first).await.unwrap();
+    first
+        .execute_for_test(
+            "UPDATE user_preference_owners SET revision=1 WHERE owner_user_id='matrix.preferences'",
+        )
+        .await
+        .unwrap();
+    let runtime = Arc::downgrade(&home.runtime().unwrap());
+    drop((first, home));
+    super::super::library::tests::gone(&runtime).await;
+
+    let (ledger, away) = (state(dir), dir.join("away"));
+    std::fs::rename(&ledger, &away).unwrap();
+    let refused = async || {
+        let next = store(dir).await;
+        locate(&next, dir).await;
+        let error = next.preferences(OWNER_ID, "about").await.unwrap_err();
+        assert!(
+            format!("{error:#}").starts_with("preferences unavailable: "),
+            "{error:#}"
+        );
+        let edit = change("about", 0, json!({"usage_order":["a"]}));
+        assert!(
+            next.update_preferences(OWNER_ID, "new", &edit)
+                .await
+                .is_err()
+        );
+        assert_eq!(mark(dir), [["1"]]);
+        next
+    };
+    let next = refused().await;
+    // The Home creates an empty ledger there, and the Store looks again.
+    let home = open(dir).await;
+    connect(&next, &home).await;
+    assert!(next.preferences(OWNER_ID, "about").await.is_err());
+    assert_eq!(mark(dir), [["1"]]);
+    let runtime = Arc::downgrade(&home.runtime().unwrap());
+    drop((next, home));
+    super::super::library::tests::gone(&runtime).await;
+    drop(refused().await);
+    std::fs::write(ledger.join("home.sqlite3"), b"damaged".repeat(1000)).unwrap();
+    drop(refused().await);
+
+    std::fs::remove_dir_all(&ledger).unwrap();
+    std::fs::rename(&away, &ledger).unwrap();
+    let next = store(dir).await;
+    locate(&next, dir).await;
+    assert_eq!(mark(dir), [["2"]]);
+    assert_eq!(sequence::contents(&next).await.unwrap(), before);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_moved_domain_is_read_before_the_home_opens_and_written_after() {
     let dir = tempfile::tempdir().unwrap();

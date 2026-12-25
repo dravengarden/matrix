@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { sessionAccountIdentity } from "./accountIdentity";
+import { MissingResultStatus } from "./MissingResultStatus";
 import { useNativeAccountUsage } from "./nativeAccountUsage";
 import { lowPriorityInterval } from "./network/bandwidth";
 import type { Status } from "./protocol";
@@ -103,7 +104,12 @@ export function ProviderQuotaStatus({
   }, [account, named, native.refresh]);
 
   // A governed (Antigravity) session's parked queue explains itself here.
-  const parked = <AccountParkedStatus sessionId={sessionId} desktop={desktop} />;
+  const parked = (
+    <>
+      <AccountParkedStatus sessionId={sessionId} desktop={desktop} />
+      <MissingResultStatus sessionId={sessionId} status={status} desktop={desktop} />
+    </>
+  );
   if (exhausted.length === 0) return parked;
   const activeTurn = status === "busy";
   const details = exhausted.map(limitDetail).join(" · ");

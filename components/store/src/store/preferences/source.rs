@@ -5,7 +5,11 @@
 use super::rows::{Command, Owed, PreferenceTables, Reply};
 use crate::{
     actor_ledger::Ledger,
-    store::{StorageBackend, Store, observed_sql as sql},
+    store::{
+        StorageBackend, Store,
+        ledger_place::{NO_WITNESS, open_read_only, says},
+        observed_sql as sql,
+    },
 };
 use anyhow::{Context as _, Result, bail, ensure};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
@@ -169,26 +173,10 @@ impl Home {
     }
 }
 
-/// Whether the ledger under `home` has the preferences. Creates nothing.
-pub(super) fn ledger_has_them(home: &Path) -> Result<bool> {
-    use rusqlite::{Connection, OpenFlags};
-    let path = home.join("home.sqlite3");
-    if !path.try_exists()? {
-        return Ok(false);
-    }
-    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    db.busy_timeout(Duration::from_secs(5))?;
-    let installed: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='core_preferences_moved')",
-        [],
-        |row| row.get(0),
-    )?;
-    Ok(installed
-        && db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM core_preferences_moved)",
-            [],
-            |row| row.get(0),
-        )?)
+/// Whether the ledger under `home` has the preferences. `None` without a file, and
+/// like `says`. Creates nothing.
+pub(super) fn ledger_has_them(home: &Path) -> Result<Option<bool>> {
+    open_read_only(home)?.map_or(Ok(None), |db| says(&db, "core_preferences_moved"))
 }
 
 impl Place {
@@ -420,19 +408,22 @@ impl Store {
             None => None,
         };
         let source = match (found, mark) {
-            (Some(Ok(true)), mark) => {
+            (Some(Ok(Some(true))), mark) => {
                 if mark != Some(MOVED) {
                     self.set_preference_mark(Some(MOVED)).await?;
                 }
                 Source::Home(Arc::new(Home::new(&home.context("missing Home")?)))
             }
-            (Some(Ok(false)), Some(MOVING)) => {
-                // The move ended before its commit.
+            (Some(Ok(Some(false))), Some(MOVING)) => {
+                // The move ended before its commit. Only its ledger can say so.
                 self.set_preference_mark(None).await?;
                 Source::Main
             }
-            (Some(Ok(false)) | None, None) => Source::Main,
-            (Some(Ok(false)), Some(_)) => Source::Lost("the Home ledger does not have them".into()),
+            (Some(Ok(_)) | None, None) => Source::Main,
+            (Some(Ok(None)), Some(_)) => Source::Lost(NO_WITNESS.into()),
+            (Some(Ok(Some(false))), Some(_)) => {
+                Source::Lost("the Home ledger does not have them".into())
+            }
             (None, Some(_)) => Source::Lost("no Home is configured".into()),
             (Some(Err(error)), _) => Source::Lost(format!("{error:#}").into()),
         };

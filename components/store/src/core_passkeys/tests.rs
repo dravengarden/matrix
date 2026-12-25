@@ -14,7 +14,15 @@ pub fn unlock_fixture_directories(path: &Path) {
     }
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
     for entry in std::fs::read_dir(path).unwrap() {
-        unlock_fixture_directories(&entry.unwrap().path());
+        let entry = entry.unwrap();
+        // SQLite can unlink a side file after read_dir lists it. file_type
+        // does not follow symlinks and may need a separate metadata lookup.
+        match entry.file_type() {
+            Ok(kind) if kind.is_dir() => unlock_fixture_directories(&entry.path()),
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => panic!("cannot inspect {}: {error}", entry.path().display()),
+        }
     }
 }
 

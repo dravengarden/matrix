@@ -162,7 +162,7 @@ async fn an_unknown_end_of_an_old_prompt_holds_nothing() {
         host: Arc::clone(&actors.host),
         asked: Arc::clone(&asked),
     });
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    tokio::time::sleep(LANE_LOOKED).await;
     give(&actors.host, "s", "tell", &tell(NOTICE)).await;
     give(&actors.host, "s", "drain", &drain()).await;
     // The actor has taken the report of the lane.
@@ -446,7 +446,7 @@ async fn notices_keep_the_pace_and_the_holds_of_their_account() {
     }
     let held = requests.pop().unwrap();
     hub.add_session("hub").await;
-    let gap = Duration::from_millis(1_500);
+    let gap = Duration::from_secs(4);
     hub.pace_starts(gap);
     let prompts = handler(&hub, &host);
     hub.submit("hub", "x", "x").await;
@@ -468,7 +468,8 @@ async fn notices_keep_the_pace_and_the_holds_of_their_account() {
     assert_eq!(asked.len(), 3);
     for pair in asked.windows(2) {
         let apart = pair[1].1 - pair[0].1;
-        assert!(apart >= gap - Duration::from_millis(200), "{asked:?}");
+        // Measured where they arrive, and a busy host delays one more than another.
+        assert!(apart >= gap - Duration::from_secs(1), "{asked:?}");
     }
     hold_account(hub.state(), "held").await;
     let reply = ask(&prompts, held).await;

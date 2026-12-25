@@ -429,6 +429,7 @@ fn a_prompt_that_waits_for_its_machine_leaves_by_a_retry_only() {
         },
         Command::ReleaseDelivery {
             operation: "op".into(),
+            by_person: false,
         },
     ];
     for command in quiet {

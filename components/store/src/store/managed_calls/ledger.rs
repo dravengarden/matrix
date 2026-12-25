@@ -289,6 +289,28 @@ pub fn admit(tx: &Tx<'_>, entry: &Entry) -> Result<()> {
     entry.stored()?.insert(tx)
 }
 
+/// Nothing, if this approval still allows a call for this request. In the commit of the
+/// admission, so that a withdrawal is before it or after it.
+///
+/// # Errors
+/// When it was taken back.
+pub fn check_launch(tx: &Tx<'_>, call: &Record, approval: &str) -> Result<()> {
+    let parent = &call.placement.parent_session_id;
+    let allows = approval_reads::allows(tx, parent, approval, &call.request_id)?;
+    ensure!(allows, approvals::WITHDRAWN);
+    Ok(())
+}
+
+/// Nothing, if this request has no call. In the commit of a withdrawal.
+///
+/// # Errors
+/// When a call was faster.
+pub fn check_no_call(tx: &Tx<'_>, parent: &str, request: &str) -> Result<()> {
+    let call = reads::by_request(tx, parent, request)?;
+    ensure!(call.is_none(), approvals::CALL_WAS_FASTER);
+    Ok(())
+}
+
 /// Replace a call that still has the revision `from`.
 ///
 /// # Errors

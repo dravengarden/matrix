@@ -16,8 +16,10 @@ import { productSessionSignal } from "./productSessionEnd.ts";
 import { isUiTelemetryBusy, recoverUiSpool } from "./uiTelemetry";
 import { emptySpool, type SpoolState } from "./uiSignalSpool";
 
+export const DATASET_SCHEMA = "dravengarden.cowboy.product-sync-dataset/v1";
+
 export interface SyncDataset {
-  readonly schema: "dravengarden.cowboy.product-sync-dataset/v1";
+  readonly schema: typeof DATASET_SCHEMA;
   readonly dataset_id: string;
   readonly user_id: string;
   readonly database_version: 2;
@@ -43,7 +45,7 @@ export function decodeSyncDataset(value: unknown, user: string): SyncDataset {
   if (
     Object.keys(row).sort().join(",") !==
       "database_version,dataset_id,outbox_contract,schema,user_id" ||
-    row.schema !== "dravengarden.cowboy.product-sync-dataset/v1" ||
+    row.schema !== DATASET_SCHEMA ||
     typeof row.dataset_id !== "string" ||
     !/^dataset-[0-9a-f]{64}$/.test(row.dataset_id) ||
     !/^[A-Za-z0-9_-]{1,128}$/.test(user) ||
@@ -740,7 +742,7 @@ if (import.meta.env?.NODE_ENV === "test" && "require" in meta && typeof meta.req
     const { FakeIndexedDb } = await import("./idbPersistence.fixture");
     const factory = new FakeIndexedDb();
     const db = createProductSyncDatabase(() => "owner", async () => ({
-      schema: "dravengarden.cowboy.product-sync-dataset/v1",
+      schema: DATASET_SCHEMA,
       dataset_id: "dataset-" + "a".repeat(64), user_id: "owner",
       database_version: 2, outbox_contract: "atomic-delta-v1",
     }), { factory });

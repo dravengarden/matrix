@@ -36,6 +36,8 @@ pub struct ActorView {
     pub drafts: Vec<Option<String>>,
     /// When its scheduled drafts are due.
     pub schedules: Vec<i64>,
+    /// The message IDs of those, as far as they have one.
+    pub scheduled: Vec<String>,
     pub paused: bool,
     /// Only a person may resume it or send past the pause.
     pub needs_person: bool,
@@ -261,6 +263,12 @@ impl Hub {
     pub(super) fn actor_parks(&self, s: &Session, cmid: &str) -> bool {
         let view = self.actor_view(&s.meta.id);
         view.is_some_and(|view| view.drafts.iter().flatten().any(|draft| draft == cmid))
+    }
+
+    /// Whether an actor keeps this prompt as a draft that no timer sends.
+    pub(super) fn actor_drafts(&self, s: &Session, cmid: &str) -> bool {
+        let timed = |view: &ActorView| view.scheduled.iter().any(|draft| draft == cmid);
+        self.actor_parks(s, cmid) && !self.actor_view(&s.meta.id).is_some_and(|view| timed(&view))
     }
 
     /// Whether an actor sends this very prompt, and no worker is known to have
